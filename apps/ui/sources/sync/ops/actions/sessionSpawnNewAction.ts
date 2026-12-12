@@ -21,6 +21,8 @@ import type { UiActionExecutorContext } from './defaultActionExecutor';
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { SessionRequesterBootstrapV1, SessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readDemoServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { demoUnavailableError } from '@/sync/runtime/demoUnavailable';
 import { createSpawnAttemptKeyForSessionSpawnNewInput } from '@/sync/domains/session/spawn/spawnAttemptKey';
 import {
     acquireSpawnAttemptCustody,
@@ -193,6 +195,21 @@ export { resolveSessionSpawnNewActionFailurePresentation, resolveSessionSpawnNew
     resolveSessionSpawnNewResultFailureMessage, resolveSessionSpawnNewOperationFailureMessage,
     resolveSessionSpawnNewInitialInputFailureMessage, type SessionSpawnNewActionFailurePresentation,
     type SessionSpawnNewActionFailureMessageKey, type SessionSpawnNewResultFailureMessageKey } from './sessionSpawnFailurePresentation';
+
+/** Ordinary launch custody needs a scope lifetime before its spawn Action reaches admission. */
+export async function captureManualSessionLaunchLifetime(serverId: string, signal: AbortSignal): Promise<Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    account?: LazyActionAccountContext;
+}>> {
+    const demo = readDemoServerCredentialAccountScope(serverId);
+    if (demo) {
+        signal.throwIfAborted();
+        if (demo.kind !== 'bound' || !demo.lifetime) throw demoUnavailableError('Session launch Home');
+        return { lifetime: demo.lifetime };
+    }
+    const account = await captureLazyActionAccountContext(serverId, signal);
+    return { lifetime: account.accountLifetime, account };
+}
 
 /**
  * UI's sole public ordinary Session-creation client. The Action executor owns

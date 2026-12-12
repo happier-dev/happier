@@ -36,7 +36,7 @@ import { getBuiltInProfile } from '@/sync/domains/profiles/profileUtils';
 import { isProfileCompatibleWithBackendTarget, type AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
 import type { SavedSecretReferenceResolution } from '@/sync/store/settings/savedSecretCatalogSnapshot';
-import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { getPromptLibraryCatalogValue } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { readCurrentPromptLibraryCatalogValue } from '@/sync/engine/settings/promptLibraryCatalogEngine';
@@ -169,6 +169,7 @@ import {
 } from '@/sync/domains/models/sessionModelsSeed';
 import {
     buildManualSessionCreationKey,
+    captureManualSessionLaunchLifetime,
     completeManualSessionSpawnNewActionCustody,
     executeManualSessionSpawnNewAction,
     executeSessionSpawnNewAction,
@@ -1415,6 +1416,8 @@ export function useCreateNewSession(params: Readonly<{
         let settlePresentedFirstTurnOnExit: (() => void) | undefined;
         let capturedOrdinarySourceAccount: LazyActionAccountContext | undefined;
         let capturedOrdinaryTargetAccount: LazyActionAccountContext | undefined;
+        let sourceDraftLifetime: ServerAccountScopeLifetime | undefined;
+        let targetLaunchLifetime: ServerAccountScopeLifetime | undefined;
         let submittedDraftCurrentness: ReturnType<typeof captureNewSessionDraftWorkflowCurrentness> | null = null;
         const clearCompletedDraft = async (launchUserAttemptId?: string): Promise<void> => {
             if (!current.draftScope || !current.draftId) return;
@@ -1458,11 +1461,13 @@ export function useCreateNewSession(params: Readonly<{
             const sourceDraftCancellation = new AbortController();
             launchAbortRef.current = sourceDraftCancellation;
             if (current.draftScope && !hostSpawnExecutorRef.current) {
-                capturedOrdinarySourceAccount = await captureLazyActionAccountContext(current.draftScope.serverId, sourceDraftCancellation.signal);
-                if (capturedOrdinarySourceAccount.accountId !== current.draftScope.accountId) {
+                const captured = await captureManualSessionLaunchLifetime(current.draftScope.serverId, sourceDraftCancellation.signal);
+                capturedOrdinarySourceAccount = captured.account;
+                sourceDraftLifetime = captured.lifetime;
+                if (sourceDraftLifetime.scope.accountId !== current.draftScope.accountId) {
                     throw new Error('action_account_scope_changed');
                 }
-                const sourceDraftRetirement = capturedOrdinarySourceAccount.accountLifetime.onRetire(() => sourceDraftCancellation.abort());
+                const sourceDraftRetirement = sourceDraftLifetime.onRetire(() => sourceDraftCancellation.abort());
                 disposeOrdinaryDraftLifetime = () => sourceDraftRetirement.dispose();
             }
             // A pre-Session creation host owns its admitted frame credential and
@@ -1473,8 +1478,10 @@ export function useCreateNewSession(params: Readonly<{
                 : current.draftScope && areServerProfileIdentifiersEquivalent(current.draftScope.serverId, resolvedTargetServerId)
                     ? current.draftScope : null;
             if (!resolvedExecutionAccountScope) {
-                capturedOrdinaryTargetAccount = await captureLazyActionAccountContext(resolvedTargetServerId, sourceDraftCancellation.signal);
-                resolvedExecutionAccountScope = capturedOrdinaryTargetAccount.accountLifetime.scope;
+                const captured = await captureManualSessionLaunchLifetime(resolvedTargetServerId, sourceDraftCancellation.signal);
+                capturedOrdinaryTargetAccount = captured.account;
+                targetLaunchLifetime = captured.lifetime;
+                resolvedExecutionAccountScope = targetLaunchLifetime.scope;
             }
             const executionAccountScope = resolvedExecutionAccountScope;
             const poolOrigin = current.authoringDraft?.executionTarget?.kind === 'machine'
@@ -1541,8 +1548,7 @@ export function useCreateNewSession(params: Readonly<{
             if (shouldPrepareInitialMessage && invocationScope && canInvokePromptTemplate(sessionPrompt)) await readCurrentPromptLibraryCatalogValue(invocationScope, 'invocations');
             if (!isLaunchScopeStillActive() || (invocationScope && !areServerAccountScopesEqual(invocationScope,
                 latestParamsRef.current.draftScope ?? selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), resolvedTargetServerId)))) return;
-            const inventoryLifetime = capturedOrdinaryTargetAccount?.accountLifetime
-                ?? capturedOrdinarySourceAccount?.accountLifetime ?? captureActiveServerAccountScopeLifetime();
+            const inventoryLifetime = targetLaunchLifetime ?? sourceDraftLifetime ?? captureActiveServerAccountScopeLifetime();
             const knownAgents = inventoryLifetime && areServerAccountScopesEqual(inventoryLifetime.scope, executionAccountScope)
                 ? readMachineAgentsForScope(inventoryLifetime, selectedMachineId) : undefined;
             if (!await collectAgentInstallConsent(current.selectedMachine ? getMachineSentenceName(current.selectedMachine) : selectedMachineId, knownAgents)
@@ -2139,7 +2145,7 @@ export function useCreateNewSession(params: Readonly<{
                             signal: sourceDraftCancellation.signal,
                         }, {
                             scope: executionAccountScope,
-                            ...(capturedOrdinarySourceAccount ? { sourceAccountLifetime: { isCurrent: () => {
+                            ...(sourceDraftLifetime ? { sourceAccountLifetime: { isCurrent: () => {
                                 // A draft may disappear or live input may change without a
                                 // React commit before custody completes. Retire the same
                                 // invocation signal used by approvals and Account capture.
@@ -2148,7 +2154,7 @@ export function useCreateNewSession(params: Readonly<{
                                         && !getSessionDraftSnapshot(current.draftScope, { kind: 'newSession', draftId: current.draftId }))) {
                                     sourceDraftCancellation.abort();
                                 }
-                                return capturedOrdinarySourceAccount?.accountLifetime.isCurrent() === true;
+                                return sourceDraftLifetime?.isCurrent() === true;
                             } } } : {}),
                             machineHomeDir: typeof current.selectedMachine?.metadata?.homeDir === 'string'
                                 ? current.selectedMachine.metadata.homeDir
