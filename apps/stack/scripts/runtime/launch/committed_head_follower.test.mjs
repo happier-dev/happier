@@ -1,12 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { readFile, writeFile } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import { copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
-import { postCommittedAdvanceRefusal, readCommittedHead, startCommittedHeadFollower, startCommittedStackFollower } from './committed_head_follower.mjs';
+import { sanitizeStackTestRunnerEnv } from '../../utils/test/test_env.mjs';
+import { postCommittedAdvanceRefusal, prepareCommittedStackWorktree, readCommittedHead, startCommittedHeadFollower, startCommittedStackFollower } from './committed_head_follower.mjs';
 
 const execFileAsync = promisify(execFile);
 const quiet = { log() {}, warn() {}, error() {} };
@@ -130,6 +134,100 @@ test('readCommittedHead names the checkout HEAD', async t => {
   assert.equal(await readCommittedHead(repoDir), head);
 });
 
+test('committed startup prepares Protocol policy before service launch and refreshes it on advance', async t => {
+  const { repoDir, git, commit } = await createRepo(t);
+  const sandbox = await createTempFixture(t, { prefix: 'hstack-committed-policy-' });
+  const generator = 'packages/protocol/scripts/generate-embedded-feature-policies.mjs';
+  const output = 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts';
+  const policyPath = '.github/feature-policy/preview.json';
+  const writePolicy = feature => writeFile(join(repoDir, policyPath), JSON.stringify({ buildPolicy: { allow: [feature] } }));
+  await mkdir(join(repoDir, 'packages/protocol/scripts'), { recursive: true });
+  await mkdir(join(repoDir, '.github/feature-policy'), { recursive: true });
+  await copyFile(new URL(`../../../../../${generator}`, import.meta.url), join(repoDir, generator));
+  await writeFile(join(repoDir, '.gitignore'), `/${output}\n`);
+  await writePolicy('committed.initial');
+  await writeFile(join(repoDir, '.github/feature-policy/production.json'), '{}');
+  await git('add', '.gitignore', '.github', generator);
+  const initial = await commit();
+  const worktreeDir = sandbox.path('committed');
+  await git('worktree', 'add', '--detach', '-q', worktreeDir, initial);
+  const generated = join(worktreeDir, output);
+  await assert.rejects(readFile(generated), { code: 'ENOENT' });
+  await writePolicy('uncommitted.primary');
+
+  let policyAtReadiness;
+  const server = createServer(async (_request, response) => {
+    policyAtReadiness ??= await readFile(generated, 'utf8').catch(error => error.code);
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ service: 'happier-server', status: 'ok' }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+
+  const runtimeStatePath = sandbox.path('runtime.json');
+  const child = spawn(process.execPath, [
+    fileURLToPath(new URL('../../dev.mjs', import.meta.url)),
+    '--no-server', `--server-url=http://127.0.0.1:${server.address().port}`, '--no-ui', '--no-daemon',
+    '--no-dev-targets', '--no-browser', '--watch',
+  ], {
+    cwd: sandbox.root,
+    env: {
+      ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: sandbox.root, repoDir: worktreeDir }),
+      HAPPIER_STACK_STACK: 'committed-policy-fixture',
+      HAPPIER_STACK_RUNTIME_STATE_PATH: runtimeStatePath,
+      HAPPIER_STACK_RUNTIME_MODE: 'committed',
+      HAPPIER_STACK_MANAGED_INFRA: '0',
+      HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
+      HAPPIER_REQUIRE_FEATURE_POLICY: '1',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let diagnostics = '';
+  child.stdout.on('data', chunk => { diagnostics += chunk; });
+  child.stderr.on('data', chunk => { diagnostics += chunk; });
+  const closed = once(child, 'close');
+  const waitForHead = (revision, phase = 'following') => waitFor(async () => {
+    assert.equal(child.exitCode, null, diagnostics);
+    const state = await readFile(runtimeStatePath, 'utf8').catch(error => {
+      if (error.code === 'ENOENT') return '{}';
+      throw error;
+    });
+    const head = JSON.parse(state).committedHead;
+    return head?.phase === phase && head.head === revision;
+  }, `${phase} ${revision.slice(0, 11)}`).catch(error => {
+    t.diagnostic(diagnostics);
+    throw error;
+  });
+  try {
+    await waitForHead(initial);
+    assert.match(await readFile(generated, 'utf8'), /allowRaw: "committed.initial"/);
+    assert.match(policyAtReadiness, /allowRaw: "committed.initial"/);
+    await assert.rejects(readFile(join(repoDir, output)), { code: 'ENOENT' });
+
+    const written = await stat(generated);
+    const samePolicy = await commit();
+    await waitForHead(samePolicy);
+    assert.equal((await stat(generated)).mtimeMs, written.mtimeMs);
+
+    await writeFile(join(repoDir, policyPath), '{invalid');
+    await git('add', policyPath);
+    const refused = await commit();
+    await waitForHead(refused, 'refused');
+    assert.equal(await readCommittedHead(worktreeDir), samePolicy);
+    assert.match(await readFile(generated, 'utf8'), /allowRaw: "committed.initial"/);
+
+    await writePolicy('committed.updated');
+    await git('add', policyPath);
+    const updated = await commit();
+    await waitForHead(updated);
+    assert.match(await readFile(generated, 'utf8'), /allowRaw: "committed.updated"/);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+  }
+});
+
 test('committed mode fast-forwards its own worktree to the primary checkout\'s newest HEAD and never runs the primary', async t => {
   const { repoDir, git, commit } = await createRepo(t);
   const start = await commit();
@@ -139,9 +237,10 @@ test('committed mode fast-forwards its own worktree to the primary checkout\'s n
   const runtimeStatePath = join(repoDir, '..', `${worktreeDir.split('/').pop()}.runtime.json`);
   await writeFile(runtimeStatePath, '{}');
   t.after(() => execFileAsync('rm', ['-f', runtimeStatePath]));
-  await assert.rejects(startCommittedStackFollower({ worktreeDir: repoDir, stackName: 's', logger: quiet }),
+  await assert.rejects(prepareCommittedStackWorktree({ worktreeDir: repoDir, logger: quiet }),
     { code: 'committed_checkout_not_worktree' });
-  const follower = await startCommittedStackFollower({ worktreeDir, stackName: 's', runtimeStatePath, logger: quiet });
+  const worktree = await prepareCommittedStackWorktree({ worktreeDir, logger: quiet });
+  const follower = await startCommittedStackFollower({ worktree, stackName: 's', runtimeStatePath, logger: quiet });
   t.after(() => follower.close());
   const worktreeHead = async () => (await execFileAsync('git', ['-C', worktreeDir, 'rev-parse', 'HEAD'])).stdout.trim();
   assert.equal(await worktreeHead(), start);

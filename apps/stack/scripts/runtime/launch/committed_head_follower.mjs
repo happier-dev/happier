@@ -1,9 +1,12 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
+import {
+  EMBEDDED_FEATURE_POLICIES_OUTPUT, REVISION_FEATURE_POLICY_INPUTS, prepareRevisionPolicy,
+} from '../../../../../scripts/workspaces/revisionFeaturePolicies.mjs';
 import { startDevReloadCoordinator } from '../../utils/dev/devReloadCoordinator.mjs';
 import { namesCommit, parseBoardPosts } from '../../perf/break-attribution.mjs';
 import { redactFailureDiagnostic } from '../../utils/proc/proc.mjs';
@@ -13,10 +16,11 @@ import { recordStackRuntimeUpdate } from '../../utils/stack/runtime_state.mjs';
 const execFileAsync = promisify(execFile);
 const short = sha => String(sha ?? 'none').slice(0, 11);
 
-async function git(repoDir, args) {
+async function git(repoDir, args, encoding = 'utf8') {
   // Lock-free reads: the shared checkout's index belongs to its writers.
-  return (await execFileAsync('git', ['-C', repoDir, ...args], { encoding: 'utf8', maxBuffer: 1 << 22,
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } })).stdout.trim();
+  const { stdout } = await execFileAsync('git', ['-C', repoDir, ...args], { encoding, maxBuffer: 1 << 22,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
+  return typeof stdout === 'string' ? stdout.trim() : stdout;
 }
 
 export async function readCommittedHead(repoDir) {
@@ -44,7 +48,7 @@ export async function startCommittedHeadFollower({ repoDir, loadedRevision, adva
       logger.log(`${label} HEAD ${short(loaded)} -> ${short(head)}`);
       await onState({ phase: 'advancing', loaded, head });
       try {
-        await advance(head);
+        await advance(head, loaded);
       } catch (error) {
         logger.error(`${label} advance to ${short(head)} refused; ${short(loaded)} stays loaded; the next commit retries`);
         await onState({ phase: 'refused', loaded, head, error });
@@ -132,14 +136,52 @@ async function fastForwardWorktree(worktreeDir, rev) {
   }
 }
 
+async function applyCommittedPolicy({ worktreeDir, revision, env, logger, checkout = async () => {} }) {
+  const tree = await git(worktreeDir, ['ls-tree', '-r', '--name-only', revision, '--', ...REVISION_FEATURE_POLICY_INPUTS]);
+  const bytes = await prepareRevisionPolicy({
+    read: path => git(worktreeDir, ['show', `${revision}:${path}`], 'buffer'),
+    paths: new Set(tree.split('\n')),
+    env,
+  });
+  if (!bytes) return await checkout();
+  const output = join(worktreeDir, EMBEDDED_FEATURE_POLICIES_OUTPUT);
+  const previous = await readFile(output).catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (previous?.equals(bytes)) return await checkout();
+
+  // Generate and stage before checkout so a preparation failure leaves the
+  // loaded revision intact. Publish after checkout so live readers see whole bytes.
+  await mkdir(dirname(output), { recursive: true });
+  const temporary = await mkdtemp(join(dirname(output), '.embedded-policy-'));
+  try {
+    const staged = join(temporary, 'policies');
+    await writeFile(staged, bytes);
+    await checkout();
+    await rename(staged, output);
+  } finally {
+    await rm(temporary, { recursive: true, force: true }).catch(error => {
+      logger.warn(`[committed] failed to clean up staged feature policy: ${error.code ?? error.message}`);
+    });
+  }
+}
+
+/** Prepare ignored compiler inputs before any service reads the committed worktree. */
+export async function prepareCommittedStackWorktree({ worktreeDir, env = process.env, logger = console }) {
+  const { sourceRepoDir } = await resolveCommittedSource(worktreeDir);
+  const loadedRevision = await readCommittedHead(worktreeDir);
+  await applyCommittedPolicy({ worktreeDir, revision: loadedRevision, env, logger });
+  return { worktreeDir, sourceRepoDir, loadedRevision };
+}
+
 /** dev.mjs wiring for committed mode: live mode rooted at a committed worktree
  * (`HAPPIER_STACK_REPO_DIR`), fast-forwarded to its primary checkout's newest HEAD.
  * Status: `committedHead` in the runtime state (stack info `runtime.committedHead`);
  * board: the Stack env `HAPPIER_STACK_BOARD` (relative to the primary checkout). */
-export async function startCommittedStackFollower({ worktreeDir, stackName, runtimeStatePath, env = process.env,
+export async function startCommittedStackFollower({ worktree: { worktreeDir, sourceRepoDir, loadedRevision },
+  stackName, runtimeStatePath, env = process.env,
   isShuttingDown, logger = console }) {
-  const { sourceRepoDir } = await resolveCommittedSource(worktreeDir);
-  const loadedRevision = await readCommittedHead(worktreeDir);
   const boardPath = String(env.HAPPIER_STACK_BOARD ?? '').trim();
   const board = boardPath ? resolve(sourceRepoDir, boardPath) : null;
   const record = state => runtimeStatePath ? recordStackRuntimeUpdate(runtimeStatePath, { committedHead: { phase: state.phase,
@@ -149,7 +191,12 @@ export async function startCommittedStackFollower({ worktreeDir, stackName, runt
   logger.log(`[committed:${stackName}] live mode on ${worktreeDir} at ${short(loadedRevision)}, following ${sourceRepoDir}`);
   return await startCommittedHeadFollower({ repoDir: sourceRepoDir, loadedRevision, stackName, isShuttingDown, logger,
     onState: record,
-    report: refusal => board ? postCommittedReloadRefusal({ repoDir: sourceRepoDir, board, stackName, env, ...refusal }) : Promise.resolve(),
-    advance: rev => fastForwardWorktree(worktreeDir, rev),
+    report: refusal => board ? postCommittedAdvanceRefusal({ repoDir: sourceRepoDir, board, stackName, env, ...refusal }) : Promise.resolve(),
+    async advance(revision, loaded) {
+      const checkout = () => fastForwardWorktree(worktreeDir, revision);
+      const changed = await git(worktreeDir, ['diff', '--name-only', loaded, revision, '--', ...REVISION_FEATURE_POLICY_INPUTS]);
+      if (changed) await applyCommittedPolicy({ worktreeDir, revision, env, logger, checkout });
+      else await checkout();
+    },
   });
 }

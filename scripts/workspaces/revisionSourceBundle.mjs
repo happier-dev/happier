@@ -4,16 +4,12 @@
 // wrapper's bundle gate (.project/scripts/p03/cw-head/headbuild.mjs) builds the CLI, server and script entries with it.
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { EMBEDDED_FEATURE_POLICIES_OUTPUT, FEATURE_POLICY_GENERATOR, prepareRevisionPolicy } from './revisionFeaturePolicies.mjs';
 
 const CODE = /\.(ts|tsx|mts|cts|js|mjs|cjs|json|jsx)$/;
-const POLICY_GENERATOR = 'packages/protocol/scripts/generate-embedded-feature-policies.mjs';
-const POLICY_FILES = ['.github/feature-policy/preview.json', '.github/feature-policy/production.json'];
-const POLICY_OUTPUT = 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts';
 const SERVER_GENERATED_CLIENT = /^apps\/server\/generated\/(?:default|sqlite|mysql)-client\//;
 const ALIAS = [['apps/cli/', 'apps/cli/src/'], ['apps/server/', 'apps/server/sources/']];
 const loaderOf = path => ({ '.ts': 'ts', '.mts': 'ts', '.cts': 'ts', '.tsx': 'tsx', '.jsx': 'jsx', '.json': 'json' }[extname(path)] ?? 'js');
@@ -58,7 +54,7 @@ export async function revisionSourceBundler({ repo, rev = 'HEAD', preloadRoots, 
     if (typeof manifest.name === 'string' && manifest.name) workspacePackages.set(manifest.name, { root: join(repo, dirname(file)), manifest });
   }
   const missing = [];
-  const generated = new Set(allAtRev.has(POLICY_GENERATOR) ? [POLICY_OUTPUT] : []);
+  const generated = new Set(allAtRev.has(FEATURE_POLICY_GENERATOR) ? [EMBEDDED_FEATURE_POLICIES_OUTPUT] : []);
   let policy;
   const recorder = { current: null };
   const has = rel => {
@@ -123,7 +119,7 @@ export async function revisionSourceBundler({ repo, rev = 'HEAD', preloadRoots, 
         let bytes = content.get(rel);
         if (!bytes && allAtRev.has(rel)) { try { bytes = show(rel); content.set(rel, bytes); } catch {} }
         if (!bytes && generated.has(rel)) {
-          policy ??= prepareRevisionPolicy(show, allAtRev);
+          policy ??= prepareRevisionPolicy({ read: show, paths: allAtRev });
           bytes = await policy;
         }
         if (!bytes) return { errors: [{ text: `NOT_AT_${rev}: ${rel}` }] };
@@ -132,23 +128,6 @@ export async function revisionSourceBundler({ repo, rev = 'HEAD', preloadRoots, 
     },
   };
   return { esbuild, plugin, missing, recorder, allAtRev, showText, workspacePackages };
-}
-
-/** Prepare the ignored Protocol input with the selected tree's generator and policies. */
-async function prepareRevisionPolicy(show, allAtRev) {
-  const dir = await mkdtemp(join(tmpdir(), 'happier-revision-policy-'));
-  try {
-    for (const path of [POLICY_GENERATOR, ...POLICY_FILES]) {
-      if (!allAtRev.has(path)) continue;
-      await mkdir(dirname(join(dir, path)), { recursive: true });
-      await writeFile(join(dir, path), show(path));
-    }
-    const { writeEmbeddedFeaturePolicies } = await import(pathToFileURL(join(dir, POLICY_GENERATOR)).href);
-    const { outPath } = await writeEmbeddedFeaturePolicies({ repoRoot: dir });
-    return await readFile(outPath);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
 }
 
 /**

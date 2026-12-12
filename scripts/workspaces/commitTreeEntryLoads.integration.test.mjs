@@ -543,10 +543,16 @@ function miniatureRevision(t, files) {
 test('revision bundles resolve candidate-only entry points and never load primary workspace dist', async t => {
   const entry = 'packages/plugins/machine-ssh/src/index.ts';
   const stale = 'packages/plugins/machine-ssh/dist/stale.js';
+  const generator = 'packages/protocol/scripts/generate-embedded-feature-policies.mjs';
+  const generated = 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts';
   const { repo, tree, write } = miniatureRevision(t, {
-    [entry]: "import { value } from '@happier-dev/protocol'; export default value;",
+    [entry]: "import { value, policy } from '@happier-dev/protocol'; export default [value, policy];",
     'packages/protocol/package.json': '{"name":"@happier-dev/protocol","exports":{".":{"happier-source":"./src/index.ts","default":"./dist/index.js"}}}',
-    'packages/protocol/src/index.ts': 'export const value = "judged revision";',
+    'packages/protocol/src/index.ts': `export const value = "judged revision";
+      export { EMBEDDED_FEATURE_BUILD_POLICY_RAW as policy } from "./features/embeddedFeaturePolicies.generated.js";`,
+    [generator]: fs.readFileSync(path.join(real, generator), 'utf8'),
+    '.github/feature-policy/preview.json': '{"buildPolicy":{"allow":["judged.feature"]}}',
+    '.github/feature-policy/production.json': '{}',
     'packages/plugins/machine-ssh/src/stale.ts': "export { value } from '../dist/stale.js';",
     'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
   });
@@ -566,6 +572,8 @@ test('revision bundles resolve candidate-only entry points and never load primar
     bundle: true, write: false, format: 'esm', logLevel: 'silent', plugins: [bundle.plugin] });
   const selected = await build(entry);
   assert.match(selected.outputFiles[0].text, /judged revision/);
+  assert.match(selected.outputFiles[0].text, /judged\.feature/);
+  assert.equal(fs.existsSync(path.join(repo, generated)), false);
   assert.doesNotMatch(selected.outputFiles[0].text, /primary checkout/);
   await build('packages/plugins/machine-ssh/src/stale.ts').catch(() => {});
   assert.ok(bundle.missing.some(line => line.includes(stale)), 'a primary dist file cannot satisfy an import');

@@ -327,9 +327,11 @@ refresh) rooted at a stable committed worktree of that checkout, so only committ
 code loads. Set it up once per host:
 `git worktree add --detach <path> HEAD`, then
 `hstack stack env <stack> set HAPPIER_STACK_REPO_DIR=<path> HAPPIER_STACK_RUNTIME_MODE=committed`
-and restart the Stack's `stack dev`. The follower watches the primary checkout's HEAD
+and restart the Stack's `stack dev`. Startup generates Protocol's embedded feature
+policy from the selected commit before launching services. The follower watches the primary checkout's HEAD
 reflog (no timer) and runs `git -C <path> checkout --detach <newest HEAD>`; Git
-rewrites only the changed files and the live watchers react as to an edit. The
+rewrites only the changed files. When the policy inputs change, the follower also
+refreshes the generated module. The live watchers react as to an edit. The
 reload coordinator coalesces: one advance at a time, and commits landing meanwhile
 end in one advance to the newest HEAD. Never edit the committed worktree: a local
 edit that a commit would overwrite refuses the advance, keeps the loaded revision,
