@@ -11,6 +11,8 @@ export {
     AnalyticsViewUpdateResultV1Schema,
     DataViewRefV1Schema,
     isDatabaseQueryAnalyticsViewV1,
+    resolveAnalyticsViewDefinitionV1,
+    type AnalyticsViewDefinitionV1,
     type AnalyticsViewDefinitionInputV1,
     type AnalyticsViewHostedConsentInputV1,
     type AnalyticsViewHostedTrustRefusalV1,

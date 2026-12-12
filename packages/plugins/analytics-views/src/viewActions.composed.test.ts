@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { DatabaseStatementReadSavedQueryInputV1Schema, encodeAnalyticsViewArtifact, type SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
+import {
+    DatabaseStatementReadSavedQueryInputV1Schema, encodeAnalyticsViewArtifact,
+    type AnalyticsViewDefinitionInputV1, type SavedDatabaseQueryRefV1,
+} from '@happier-dev/database-protocol/v1';
 import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1, parsePluginHostActionInvocation, type ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/database';
@@ -95,52 +98,60 @@ describe('hosted view edits through the Artifact transaction', () => {
 });
 
 describe('analytics view through declared Actions and the WorkBoard owner', () => {
-    it('opens hosted checkout conversion with the requested period in the chart and its detail context', async () => {
+    it('previews and opens hosted checkout conversion with the requested period in the chart and its detail context', async () => {
         const kit = await createPluginTestkit({ manifest: registeredPlugin.manifest, module: registeredPlugin });
         const resource = kit.registration('resources', ANALYTICS_VIEW_DETAIL_RESOURCE_ID);
         if (!resource) throw new Error('The saved-view detail is unavailable');
         const bucketMs = 60_000;
         const window = { serverId: 'home', environmentId: 'prod', since: 0, until: bucketMs, bucketMs };
         const range = { from: bucketMs, to: 2 * bucketMs };
-        const authored = encodeAnalyticsViewArtifact({ title: 'Checkout',
+        const definition = { title: 'Checkout',
             source: { kind: 'product-analytics', query: { operation: 'funnel', input: {
                 ...window, steps: [{ event: 'checkout_started' }, { event: 'purchase' }],
             } } },
             presentation: { kind: 'chart', measure: 'conversionFromStart' },
-        });
+        } satisfies AnalyticsViewDefinitionInputV1;
+        const authored = encodeAnalyticsViewArtifact(definition);
+        let artifactReads = 0;
         const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
         const execute = async (action: string, input: unknown): Promise<unknown> => {
-            if (action === 'artifact.get') return { artifact: { ...authored, artifactId, revision,
-                ownerAccountId: surface.accountId, access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
-            } };
+            if (action === 'artifact.get') {
+                artifactReads++;
+                return { artifact: { ...authored, artifactId, revision, ownerAccountId: surface.accountId, access: 'owner',
+                    publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 } };
+            }
             if (action !== DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1) return unavailable();
             expect(input).toMatchObject({ operation: 'funnel', input: { since: range.from, until: range.to } });
             return { ok: true, result: { definition: null, steps: [],
                 conversionBuckets: [{ at: range.from, conversionFromStart: 0.4 }],
             } };
         };
+        const invocation = { requesterAccount: { accountId: surface.accountId }, services: { actions: {
+            execute: execute as ActionsService['execute'], observe: unavailable,
+            executeAdmittedTargetedOperation: unavailable, observeAdmittedTargetedOperation: unavailable,
+            executeWithExecutionOrigin: unavailable, executeAdmittedTargetedOperationWithExecutionOrigin: unavailable,
+        } } };
+        const rows = [{ key: new Date(range.from).toISOString(), value: 0.4, partial: false }];
         try {
+            await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { definition, range }, invocation)).resolves.toMatchObject({
+                chart: { style: 'line', rows },
+            });
+            expect(artifactReads).toBe(0);
             const result = await resource.read(createTestResourceInvocationContext({
                 context: { kind: 'surface', mountInstanceKey: 'checkout', launchInput: { artifactId, range } },
-                readAction: async (ref, input) => ({ ok: true, result: await kit.invokeAction(ref.localId, input, {
-                    requesterAccount: { accountId: surface.accountId }, services: { actions: {
-                        execute: execute as ActionsService['execute'], observe: unavailable,
-                        executeAdmittedTargetedOperation: unavailable, observeAdmittedTargetedOperation: unavailable,
-                        executeWithExecutionOrigin: unavailable, executeAdmittedTargetedOperationWithExecutionOrigin: unavailable,
-                    } },
-                }) }),
+                readAction: async (ref, input) => ({ ok: true, result: await kit.invokeAction(ref.localId, input, invocation) }),
             }));
             const detail = JSON.parse(String(result));
             expect(detail).toMatchObject({ detail: { dimensions: ['period'], period: range } });
             expect(detail.document.root.children).toEqual(expect.arrayContaining([expect.objectContaining({
-                kind: 'chart', data: { kind: 'value', value: { rows: [{ key: new Date(range.from).toISOString(), value: 0.4, partial: false }] } },
+                kind: 'chart', data: { kind: 'value', value: { rows } },
             })]));
         } finally {
             await kit.dispose();
         }
     });
 
-    it('saves a database chart and displays its current period through the authorized source', async () => {
+    it('previews, saves and reopens a database chart through the authorized source', async () => {
         const plugin = registeredPlugin;
         const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
         const workbench = await createRegisteredWorkbenchFixture([savedQuery], {
@@ -150,9 +161,9 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
         const resource = kit.registration('resources', ANALYTICS_VIEW_DOCUMENT_ID);
         if (!resource) throw new Error('The saved-view document is unavailable');
         let saved: { header: Record<string, unknown>; body: string } | undefined;
-        function bindRequester(accountId: string) {
+        function bindRequester(accountId: string, sessionId?: string) {
             const execute = async (action: string | PluginContributionRef, input: JsonValue) => {
-                if (typeof action === 'object') return workbench.invoke(action, input, accountId);
+                if (typeof action === 'object') return workbench.invoke(action, input, accountId, sessionId);
                 if (action === 'artifact.create') {
                     saved = input as typeof saved;
                     return { artifactId, revision };
@@ -167,6 +178,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             };
             const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
             return { requesterAccount: { accountId },
+                ...(sessionId ? { surface: 'agent' as const, agentCaller: true, sessionId } : {}),
                 services: { actions: {
                     execute: execute as ActionsService['execute'],
                     observe: unavailable,
@@ -178,10 +190,21 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
         }
         const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-10T12:00:00Z'));
         try {
-            await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.create, {
+            const definition = {
                 title: 'Recent orders', source,
                 presentation: { kind: 'chart', series: { periodColumn: 'period', measureColumn: 'total', granularity: 'day' } },
-            }, bindRequester(surface.accountId))).resolves.toMatchObject({ artifactId });
+            } satisfies AnalyticsViewDefinitionInputV1;
+            const chart = { style: 'line', rows: [
+                { key: '2026-12-09T00:00:00.000Z', value: 4, partial: false },
+                { key: '2026-12-10T00:00:00.000Z (to date)', value: 2, partial: true },
+            ] };
+            await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { definition, includeTrust: true }, bindRequester('chart-viewer')))
+                .resolves.toMatchObject({ chart, trustStatus: 'draft' });
+            expect(saved).toBeUndefined();
+            await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { definition }, bindRequester('refused', 'refused-agent-session')))
+                .rejects.toMatchObject({ code: sourceRefusalCode });
+            await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.create, definition, bindRequester(surface.accountId)))
+                .resolves.toMatchObject({ artifactId });
             const document = JSON.parse(String(await resource.read(createTestResourceInvocationContext({
                 context: { kind: 'surface', mountInstanceKey: 'board-orders-chart', launchInput: { artifactId } },
                 readAction: async (ref, input) => ({
@@ -189,14 +212,11 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                 }),
             }))));
             expect(document.root.children).toEqual(expect.arrayContaining([expect.objectContaining({
-                kind: 'chart', style: 'line', data: { kind: 'value', value: { rows: [
-                    { key: '2026-12-09T00:00:00.000Z', value: 4, partial: false },
-                    { key: '2026-12-10T00:00:00.000Z (to date)', value: 2, partial: true },
-                ] } },
+                kind: 'chart', style: chart.style, data: { kind: 'value', value: { rows: chart.rows } },
             })]));
             await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { artifactId }, bindRequester('refused')))
                 .rejects.toMatchObject({ code: sourceRefusalCode });
-            expect(workbench.readSecretsFor).toEqual(['chart-viewer']);
+            expect(workbench.readSecretsFor).toEqual(['chart-viewer', 'chart-viewer']);
         } finally {
             clock.mockRestore();
             try { await kit.dispose(); }

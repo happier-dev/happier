@@ -14,7 +14,7 @@ import { AnalyticsViewWidgetInputV1Schema } from './viewInput.js';
 import type { AnalyticsViewSeriesMappingV1 } from './viewContract.js';
 import type { AnalyticsViewDetail } from './viewDetail.js';
 import type { readProductAnalyticsChart } from './viewProductAnalytics.js';
-import { projectDatabaseViewChartRows } from './viewSeries.js';
+import { projectDatabaseViewChart } from './viewChart.js';
 
 const columnKey = (index: number) => `c${index}`;
 const readAction = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.read };
@@ -136,6 +136,8 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             return resourceContent(document, {
                 sourceKind: source.kind, dimensions: query.operation === 'breakdown' ? [query.input.dimension.kind] : ['period'],
                 period: { from: query.input.since, to: query.input.until },
+                environmentId: query.input.environmentId,
+                chartSelection: { style: chart.style, measure },
             });
         }
         if (!value || typeof value !== 'object' || !('result' in value) || !('title' in value) || typeof value.title !== 'string') {
@@ -158,17 +160,13 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
         if (!result.ok) throw new PluginError({ code: result.code, details: result });
         if (result.completeness?.complete === false) children.push({ kind: 'text', text: 'Some results are unavailable.' });
         if ('chartSeries' in value && 'observedAtMs' in value && typeof value.observedAtMs === 'number') {
-            const [statement, other] = result.results.filter(item => item.columns.length > 0);
-            if (!statement || other) throw new PluginError({ code: 'analytics_view_invalid_source_result' });
             const mapping = value.chartSeries as AnalyticsViewSeriesMappingV1;
-            const points = projectDatabaseViewChartRows({ mapping, range: input.range, observedAtMs: value.observedAtMs, result: statement });
-            if ('unavailable' in points) {
-                throw new PluginError({ code: 'analytics_view_invalid_source_result', details: { reason: points.unavailable } });
-            }
-            const document = renderChart(children, mapping.measureColumn, {
-                style: 'line', rows: points.rows, hasMore: !statement.completeness.complete && result.completeness?.complete !== false,
+            const chart = projectDatabaseViewChart({ mapping, range: input.range, observedAtMs: value.observedAtMs, result });
+            const document = renderChart(children, mapping.measureColumn, chart);
+            return resourceContent(document, {
+                sourceKind: 'database-query', dimensions: ['period'], period: input.range,
+                chartSelection: { style: chart.style, measure: mapping.measureColumn },
             });
-            return resourceContent(document, { sourceKind: 'database-query', dimensions: ['period'], period: input.range });
         }
         const displayed: Array<{ table: Extract<PluginUiDeclarativeNodeV2, { kind: 'table' }>; rows: Array<Record<string, string>>; statement: typeof result.results[number] }> = [];
         for (const statement of result.results) {

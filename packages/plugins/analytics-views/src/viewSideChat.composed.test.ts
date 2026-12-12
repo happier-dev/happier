@@ -12,7 +12,7 @@ import {
     ANALYTICS_VIEWS_PLUGIN_ID,
 } from './actionIds.js';
 import { plugin } from './manifest.js';
-import { activateAnalyticsViewDetail, analyticsViewContext } from './viewDetail.js';
+import { activateAnalyticsViewDetail, analyticsViewContext, AnalyticsViewDetailSchema } from './viewDetail.js';
 
 describe('saved Analytics View Side Chat', () => {
     it('uses the Program F host methods on the registered saved-view surface', () => {
@@ -45,7 +45,9 @@ describe('saved Analytics View Side Chat', () => {
                 context: { kind: 'surface', mountInstanceKey: 'viewer-window', launchInput },
                 readAction: async () => ({ ok: true, result: {
                     title: 'Private title',
-                    source: { kind: 'product-analytics', query: { operation: 'trend', input: { since: 0, until: 60_000 } } },
+                    source: { kind: 'product-analytics', query: { operation: 'trend',
+                        input: { environmentId: 'published-site', since: 0, until: 60_000 },
+                    } },
                     chart: { style: 'line', rows: [{ key: 'private-row', value: 42, partial: false }], hasMore: false },
                     measure: 'events',
                 } }),
@@ -69,9 +71,10 @@ describe('saved Analytics View Side Chat', () => {
                     rows: [{ key: 'private-row', value: 42, partial: false }],
                 } } }),
             ]));
-            const context = analyticsViewContext(launchInput, payload.detail);
+            const context = analyticsViewContext(launchInput, AnalyticsViewDetailSchema.parse(payload.detail));
             expect(context.detail).toEqual({
                 viewId: 'private-view', sourceKind: 'product-analytics', dimensions: ['period'], period: { from: 0, to: 60_000 },
+                environmentId: 'published-site', chartSelection: { style: 'line', measure: 'events' },
             });
             expect(context.commands?.[0]?.command).toMatchObject({
                 kind: 'executeAction', action: ANALYTICS_VIEW_ACTION_IDS.read,

@@ -11,6 +11,7 @@ import {
     defineProtocolLiteral,
     defineProtocolObject,
     defineProtocolString,
+    defineProtocolUnion,
     projectNativeJsonValueForTransport,
     WorkflowMetricSeriesResultV1ProtocolSchema,
 } from '@happier-dev/plugin-sdk/protocol';
@@ -19,9 +20,11 @@ import {
     AnalyticsViewDefinitionInputV1Schema, AnalyticsViewHostedConsentInputV1Schema, AnalyticsViewHostedConsentResultV1Schema,
     AnalyticsViewSeriesInputV1Schema, AnalyticsViewUpdateInputV1Schema, AnalyticsViewUpdateResultV1Schema,
     isDatabaseQueryAnalyticsViewV1,
+    resolveAnalyticsViewDefinitionV1,
     type AnalyticsViewDefinitionInputV1, type AnalyticsViewSeriesInputV1,
     type AnalyticsViewHostedConsentInputV1, type AnalyticsViewUpdateInputV1,
 } from './viewContract.js';
+import { projectDatabaseViewChart } from './viewChart.js';
 import { analyticsViewInputFields, AnalyticsViewArtifactIdV1Schema } from './viewInput.js';
 import { readAnalyticsViewSeries, readAnalyticsViewSeriesDefinition } from './viewSeriesAction.js';
 import { readProductAnalyticsChart } from './viewProductAnalytics.js';
@@ -37,10 +40,15 @@ type ActionContext = Pick<PluginInvocationContext, 'signal' | 'invokedAtMs'> & {
 const text = defineProtocolString({ minLength: 1 });
 const closed = { policy: 'closed' } as const;
 const artifactRef = { artifactId: AnalyticsViewArtifactIdV1Schema };
-export const AnalyticsViewReadInputV1Schema = defineProtocolObject({
-    ...analyticsViewInputFields,
-    includeTrust: defineProtocolLiteral(true).optional(),
-}, closed);
+const includeTrustField = defineProtocolLiteral(true).optional();
+export const AnalyticsViewReadInputV1Schema = defineProtocolUnion([
+    defineProtocolObject({ ...analyticsViewInputFields, includeTrust: includeTrustField }, closed),
+    defineProtocolObject({
+        definition: AnalyticsViewDefinitionInputV1Schema,
+        range: analyticsViewInputFields.range,
+        includeTrust: includeTrustField,
+    }, closed),
+]);
 
 const common = {
     execution: { target: 'daemon' }, scopes: ['global'], surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'],
@@ -79,11 +87,15 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
         [ANALYTICS_VIEW_ACTION_IDS.read]: {
             ...readOnly, title: 'Read analytics view',
             inputSchema: AnalyticsViewReadInputV1Schema,
-            observeRead({ artifactId }: ReturnType<typeof AnalyticsViewReadInputV1Schema.parse>, invalidate: PluginActionReadInvalidation, context: PluginInvocationContext) {
-                return observeAnalyticsView(artifactId, queryReadAction, invalidate, context);
+            observeRead(input: ReturnType<typeof AnalyticsViewReadInputV1Schema.parse>, invalidate: PluginActionReadInvalidation, context: PluginInvocationContext) {
+                if ('artifactId' in input) return observeAnalyticsView(input.artifactId, queryReadAction, invalidate, context);
+                return { dispose() {} };
             },
-            async run({ artifactId, parameters, range, includeTrust }: ReturnType<typeof AnalyticsViewReadInputV1Schema.parse>, context: ActionContext) {
-                const view = await readAnalyticsView(context, artifactId);
+            async run(input: ReturnType<typeof AnalyticsViewReadInputV1Schema.parse>, context: ActionContext) {
+                const { range, includeTrust } = input;
+                const preview = 'definition' in input;
+                const view = preview ? resolveAnalyticsViewDefinitionV1(input.definition) : await readAnalyticsView(context, input.artifactId);
+                const parameters = 'parameters' in input ? input.parameters : undefined;
                 if (!isDatabaseQueryAnalyticsViewV1(view)) {
                     if (parameters !== undefined) throw new PluginError({ code: 'analytics_view_invalid' });
                     return projectNativeJsonValueForTransport(await readProductAnalyticsChart(view, context, range));
@@ -100,10 +112,20 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
                 if (!result.ok) return projectNativeJsonValueForTransport(result);
                 if (result.operation !== 'statement.run') throw new PluginError({ code: 'analytics_view_invalid_source_result' });
                 const trustStatus = includeTrust ? result.provenance?.status : undefined;
-                return projectNativeJsonValueForTransport({
-                    title: view.title, source: view.source, observedAtMs: context.invokedAtMs, result,
-                    ...(view.presentation.kind === 'chart' ? { chartSeries: view.presentation.series } : {}),
+                const data = {
+                    title: view.title, source: view.source, observedAtMs: context.invokedAtMs,
                     ...(trustStatus === undefined ? {} : { trustStatus }),
+                };
+                if (preview && view.presentation.kind === 'chart') {
+                    return projectNativeJsonValueForTransport({
+                        ...data,
+                        chart: projectDatabaseViewChart({ mapping: view.presentation.series, range, observedAtMs: data.observedAtMs, result }),
+                        ...(result.completeness === undefined ? {} : { completeness: result.completeness }),
+                    });
+                }
+                return projectNativeJsonValueForTransport({
+                    ...data, result,
+                    ...(view.presentation.kind === 'chart' ? { chartSeries: view.presentation.series } : {}),
                 });
             },
         },

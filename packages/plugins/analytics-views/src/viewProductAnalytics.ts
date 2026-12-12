@@ -10,11 +10,12 @@ import {
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 
-import type { AnalyticsViewSeriesInputV1, SavedAnalyticsViewV1 } from './viewContract.js';
+import type { AnalyticsViewDefinitionV1, AnalyticsViewSeriesInputV1 } from './viewContract.js';
 
-import { projectNativeAnalyticsConversionSeries, projectNativeAnalyticsTrendSeries, type AnalyticsViewSeriesResult } from './viewSeries.js';
+import { projectNativeAnalyticsBreakdownChart, projectNativeAnalyticsBucketChart, projectNativeAnalyticsConversionSeries,
+    projectNativeAnalyticsTrendSeries, type AnalyticsViewSeriesResult } from './viewSeries.js';
 
-type ProductView = Extract<SavedAnalyticsViewV1, { source: { kind: 'product-analytics' } }>;
+type ProductView = Extract<AnalyticsViewDefinitionV1, { source: { kind: 'product-analytics' } }>;
 type ProductReadContext = Pick<PluginInvocationContext, 'signal' | 'invokedAtMs'> & {
     services: { actions: Pick<ActionsService, 'execute'> };
 };
@@ -37,8 +38,8 @@ export async function readProductAnalyticsChart(view: ProductView, context: Prod
         const { since, until, bucketMs } = query.input;
         const buckets = schemas.funnelRead.hostedResult.parse((output as { result: unknown }).result).conversionBuckets ?? [];
         return { title: view.title, source, observedAtMs: invokedAtMs, measure: view.presentation.measure,
-            chart: { style: 'line' as const, rows: chartBuckets(buckets, bucket => bucket.conversionFromStart,
-                since, Math.min(until, invokedAtMs), bucketMs!), hasMore: false } };
+            chart: projectNativeAnalyticsBucketChart(buckets, bucket => bucket.conversionFromStart,
+                since, Math.min(until, invokedAtMs), bucketMs!) };
     }
     const { signal, invokedAtMs } = context;
     const { measure } = view.presentation;
@@ -50,13 +51,9 @@ export async function readProductAnalyticsChart(view: ProductView, context: Prod
     // Collector Actions validate the specific operation result. The hosted Action validates a union of results.
     const hostedResult = collectorMachineId ? undefined : (output as { result: unknown }).result;
     const result = query.operation === 'trend'
-        ? {
-            style: 'line' as const,
-            rows: chartBuckets((collectorMachineId ? output as TrendResult : schemas.trend.result.parse(hostedResult)).buckets,
-                bucket => bucket[measure], query.input.since, Math.min(query.input.until, invokedAtMs), query.input.bucketMs),
-            hasMore: false,
-        }
-        : chartBreakdown(collectorMachineId ? output as BreakdownResult : schemas.breakdown.result.parse(hostedResult), measure);
+        ? projectNativeAnalyticsBucketChart((collectorMachineId ? output as TrendResult : schemas.trend.result.parse(hostedResult)).buckets,
+            bucket => bucket[measure], query.input.since, Math.min(query.input.until, invokedAtMs), query.input.bucketMs)
+        : projectNativeAnalyticsBreakdownChart(collectorMachineId ? output as BreakdownResult : schemas.breakdown.result.parse(hostedResult), measure);
     return { title: view.title, source, observedAtMs: invokedAtMs, measure, chart: result };
 }
 
@@ -96,30 +93,7 @@ export async function readProductAnalyticsSeries(
         result: collectorMachineId ? output as TrendResult : schemas.trend.result.parse(hostedResult) });
 }
 
-function chartBuckets<T extends { at: number }>(
-    buckets: readonly T[], readValue: (bucket: T) => number | null, since: number, until: number, bucketMs: number,
-) {
-    return buckets.flatMap(bucket => {
-        const value = readValue(bucket);
-        if (value === null) return [];
-        const partial = bucket.at + bucketMs > until || bucket.at < since;
-        const period = new Date(bucket.at).toISOString();
-        return [{ key: partial ? `${period} (to date)` : period, value, partial }];
-    });
-}
-
 function executeHostedAnalytics(query: ProductView['source']['query'], { services, signal }: ProductReadContext): Promise<unknown> {
     const { actionId, input } = parsePluginHostActionInvocation('deployments.environments.analytics.query', query);
     return services.actions.execute(actionId, input, { signal });
-}
-
-function chartBreakdown(result: BreakdownResult, measure: Exclude<ProductView['presentation']['measure'], 'conversionFromStart'>) {
-    return {
-        style: 'bar' as const,
-        rows: result.rows.flatMap(row => {
-            const value = row[measure];
-            return value === null ? [] : [{ key: row.key, value, partial: false }];
-        }),
-        hasMore: result.hasMore,
-    };
 }

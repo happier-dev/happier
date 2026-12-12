@@ -16,6 +16,11 @@ export const AnalyticsViewDetailSchema = defineProtocolObject({
     sourceKind: defineProtocolUnion([defineProtocolLiteral('database-query'), defineProtocolLiteral('product-analytics')]),
     dimensions: defineProtocolArray(defineProtocolString()),
     period: AnalyticsViewRangeV1Schema.optional(),
+    environmentId: defineProtocolString({ minLength: 1 }).optional(),
+    chartSelection: defineProtocolObject({
+        style: defineProtocolUnion([defineProtocolLiteral('line'), defineProtocolLiteral('bar')]),
+        measure: defineProtocolString({ minLength: 1 }),
+    }, { policy: 'closed' }).optional(),
 }, { policy: 'closed' });
 export type AnalyticsViewDetail = ProtocolSchemaOutput<typeof AnalyticsViewDetailSchema>;
 
@@ -41,8 +46,7 @@ export function analyticsViewContext(
 ): PluginUiContextEnrichmentV1 {
     return {
         recordRef: { kind: 'analytics-view', id: input.artifactId },
-        detail: { viewId: input.artifactId, sourceKind: detail.sourceKind, dimensions: [...detail.dimensions],
-            ...(detail.period ? { period: detail.period } : {}) },
+        detail: { viewId: input.artifactId, ...detail },
         commands: [{ title: 'Read this saved view', command: {
             kind: 'executeAction', action: ANALYTICS_VIEW_ACTION_IDS.read,
             input: projectNativeJsonValueForTransport(input),

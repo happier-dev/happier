@@ -195,6 +195,32 @@ export function projectDatabaseViewChartRows({ mapping, range, observedAtMs, res
     return { rows };
 }
 
+export function projectNativeAnalyticsBucketChart<T extends { at: number }>(
+    buckets: readonly T[], readValue: (bucket: T) => number | null, since: number, until: number, bucketMs: number,
+) {
+    const rows = buckets.flatMap(bucket => {
+        const value = readValue(bucket);
+        if (value === null) return [];
+        const partial = bucket.at + bucketMs > until || bucket.at < since;
+        const period = new Date(bucket.at).toISOString();
+        return [{ key: partial ? `${period} (to date)` : period, value, partial }];
+    });
+    return { style: 'line' as const, rows, hasMore: false };
+}
+
+type NativeBreakdownResult = ProtocolSchemaOutput<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.result>;
+
+export function projectNativeAnalyticsBreakdownChart(result: NativeBreakdownResult, measure: 'events' | 'uniqueActors') {
+    return {
+        style: 'bar' as const,
+        rows: result.rows.flatMap(row => {
+            const value = row[measure];
+            return value === null ? [] : [{ key: row.key, value, partial: false }];
+        }),
+        hasMore: result.hasMore,
+    };
+}
+
 type MetricPoint = Readonly<{ period: Period; value: number }>;
 type MetricProvenance = Readonly<{
     queryRef: SavedDatabaseQueryRefV1 | AnalyticsViewSeriesInputV1['viewRef'] | Readonly<{ dataViewId: string; revision: number }>;

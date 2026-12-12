@@ -96,13 +96,18 @@ function resolveViewDefinition({ source, presentation, parameters }: ViewDefinit
     throw new PluginError({ code: 'analytics_view_invalid' });
 }
 
-export type SavedAnalyticsViewV1 = Readonly<ReturnType<typeof resolveViewDefinition> & ArtifactFacts & {
+export function resolveAnalyticsViewDefinitionV1(definition: AnalyticsViewDefinitionInputV1) {
+    const title = AnalyticsViewTitleV1Schema.parse(definition.title.trim());
+    return { title, ...resolveViewDefinition(definition) };
+}
+
+export type AnalyticsViewDefinitionV1 = Readonly<ReturnType<typeof resolveAnalyticsViewDefinitionV1>>;
+export type SavedAnalyticsViewV1 = Readonly<AnalyticsViewDefinitionV1 & ArtifactFacts & {
     v: 1;
-    title: string;
     hostedDataViewId?: string | undefined;
 }>;
 
-export function isDatabaseQueryAnalyticsViewV1(view: SavedAnalyticsViewV1): view is Extract<SavedAnalyticsViewV1, {
+export function isDatabaseQueryAnalyticsViewV1<View extends AnalyticsViewDefinitionV1>(view: View): view is Extract<View, {
     source: { kind: 'database-query' };
 }> {
     return view.source.kind === 'database-query';
@@ -113,10 +118,11 @@ const ViewArtifactBodyV1Schema = analyticsViewSchema({
     hostedDataViewId: id.optional(),
 });
 
-export function encodeAnalyticsViewArtifact(definition: ViewDefinition & Pick<SavedAnalyticsViewV1, 'title' | 'hostedDataViewId'>) {
+export function encodeAnalyticsViewArtifact(definition: AnalyticsViewDefinitionInputV1 & Pick<SavedAnalyticsViewV1, 'hostedDataViewId'>) {
+    const { title, ...body } = resolveAnalyticsViewDefinitionV1(definition);
     return {
-        header: { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, title: AnalyticsViewTitleV1Schema.parse(definition.title.trim()) },
-        body: JSON.stringify({ v: 1, ...resolveViewDefinition(definition), hostedDataViewId: definition.hostedDataViewId }),
+        header: { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, title },
+        body: JSON.stringify({ v: 1, ...body, hostedDataViewId: definition.hostedDataViewId }),
     };
 }
 
