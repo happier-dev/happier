@@ -194,15 +194,20 @@ it('keeps real How bodies quiet while unrelated current quota answers and Coach 
       console.info('USAGE-REAL-BODY-QUOTA', JSON.stringify({ source: quota.ref.accountId, rendered, changes: Object.fromEntries(changes) }));
       for (const [id, count] of Object.entries(rendered)) expect.soft(count, `${id}: quota publication does not execute a How body`).toBe(0);
     }
+    const detectorId = USAGE_COACH_DETECTOR_IDS.find(id => !originalCoachPreferences.disabledChecks.includes(id))!;
+    const coachStatus = (slice: UsageQueryResultSlice) => slice.coach?.evaluations.find(row => row.detectorId === detectorId)?.status;
+    await expect.poll(() => rawSlices.some(slice => coachStatus(slice) !== undefined)).toBe(true);
     const beforeCoachPreferences = new Map(executions);
     const priorSlices = new Map(rawSlices.map(slice => [slice.key, slice]));
-    const detectorId = USAGE_COACH_DETECTOR_IDS.find(id => !originalCoachPreferences.disabledChecks.includes(id))!;
+    const coachKeys = rawSlices.filter(slice => coachStatus(slice) !== undefined).map(slice => slice.key);
+    expect(rawSlices.filter(slice => coachStatus(slice) === 'disabled')).toEqual([]);
     changes.clear();
     await act(async () => { storage.getState().applySettingsLocal({ usageCoachPreferencesV1: { ...originalCoachPreferences,
       disabledChecks: [...originalCoachPreferences.disabledChecks, detectorId] } }); });
-    await expect.poll(() => rawSlices.some(slice => slice.shownQuery.includeCoach) && rawSlices
-      .filter(slice => slice.shownQuery.includeCoach).every(slice =>
-        slice.coach?.evaluations.some(row => row.detectorId === detectorId && row.status === 'disabled'))).toBe(true);
+    await expect.poll(() => coachKeys.every(key => {
+      const slice = rawSlices.find(row => row.key === key);
+      return slice !== undefined && coachStatus(slice) === 'disabled';
+    })).toBe(true);
     await flushHookEffects({ cycles: 30 });
     for (const slice of rawSlices) expect(slice.howYouWork, 'Coach-only preference retains the real private projection').toBe(priorSlices.get(slice.key)?.howYouWork);
     const preferenceRenders = Object.fromEntries([...executions].map(([id, count]) => [id, count - beforeCoachPreferences.get(id)!]));
