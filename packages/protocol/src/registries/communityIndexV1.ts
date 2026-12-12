@@ -41,6 +41,7 @@ export const CommunityIndexPublisherPreviewV1Schema = z.union([
     summary: listingMetadata.summary,
     license: listingMetadata.license,
     publisherByline: listingMetadata.publisherByline,
+    expectedWorkflowVersion: z.optional(CommunityIndexVersionV1Schema),
   }) }),
 ]);
 
@@ -50,6 +51,12 @@ export const CommunityIndexVersionInputV1Schema = lazyZodSchema(() => z.strictOb
   payload: RegistryItemPayloadV1Schema,
 }));
 export type CommunityIndexVersionInputV1 = z.infer<typeof CommunityIndexVersionInputV1Schema>;
+
+export const CommunityIndexRepublishInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...CommunityIndexVersionInputV1Schema.shape,
+  expectedWorkflowVersion: z.optional(CommunityIndexVersionV1Schema),
+}));
+export type CommunityIndexRepublishInputV1 = z.infer<typeof CommunityIndexRepublishInputV1Schema>;
 
 export const CommunityIndexPublishInputV1Schema = lazyZodSchema(() => z.strictObject({
   slug: CommunityIndexSlugV1Schema,

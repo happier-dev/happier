@@ -23,7 +23,7 @@ import {
   CommunityIndexPublishInputV1Schema,
   CommunityIndexPublishReceiptV1Schema,
   CommunityIndexSlugParamsV1Schema,
-  CommunityIndexVersionInputV1Schema,
+  CommunityIndexRepublishInputV1Schema,
 } from '../../registries/communityIndexV1.js';
 
 const root = COMMUNITY_INDEX_HTTP_PATH_V1;
@@ -62,7 +62,7 @@ export const COMMUNITY_INDEX_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.
     description: 'Publish new reviewed plaintext for an existing Community listing.',
     cliPath: ['store', 'listing', 'publish-version'], path: `${listing}/versions`,
     inputSchema: lazyZodSchema(() => z.strictObject({
-      ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexVersionInputV1Schema.shape,
+      ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexRepublishInputV1Schema.shape,
     })), outputSchema: CommunityIndexPublishReceiptV1Schema }),
     bindings: { mcpToolName: 'store_listing_publish_version' } },
   { ...homeDomainActionRow({ ...publication, id: ids.updateMetadata, title: 'Edit Store listing',

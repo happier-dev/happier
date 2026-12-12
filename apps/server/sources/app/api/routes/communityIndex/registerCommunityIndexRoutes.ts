@@ -31,7 +31,7 @@ import {
     CommunityIndexReportsV1Schema,
     CommunityIndexRestrictedV1Schema,
     CommunityIndexSlugParamsV1Schema,
-    CommunityIndexVersionInputV1Schema,
+    CommunityIndexRepublishInputV1Schema,
     CommunityIndexVersionParamsV1Schema,
     HappierCatalogV1Schema,
     RegistryItemV1Schema,
@@ -130,7 +130,7 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
     } }, async (request, reply) =>
         sendResult(reply, await updateCommunityIndexListing(request.userId, request.params.slug, request.body, await readRequestHomeEnv(request))));
     app.post(homeDomainActionPathForMethod(action.publishVersion, 'POST'), { ...publisher, schema: {
-        params, body: CommunityIndexVersionInputV1Schema, response: { 201: CommunityIndexPublishReceiptV1Schema },
+        params, body: CommunityIndexRepublishInputV1Schema, response: { 201: CommunityIndexPublishReceiptV1Schema },
     } }, async (request, reply) =>
         sendResult(reply, await addCommunityIndexVersion(request.userId, request.params.slug, request.body)));
     app.delete(homeDomainActionPathForMethod(action.withdraw, 'DELETE'), { ...publisher, schema: {

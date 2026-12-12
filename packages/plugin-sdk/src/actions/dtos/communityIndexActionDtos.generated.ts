@@ -24,6 +24,7 @@ export type CommunityIndexActionInputById = {
         version: string;
         payload: ActionDtoShape_5cdb00c1c22264cd;
         slug: string;
+        expectedWorkflowVersion?: string | undefined;
         changelog?: string | undefined;
     };
     readonly "store.listing.update_metadata": {

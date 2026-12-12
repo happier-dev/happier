@@ -21,7 +21,7 @@ import { inReadSnapshot, type Tx } from '@/storage/inTx';
 const versionFields = {
     id: true, version: true, changelog: true, createdAt: true, assetPackMetadata: true,
 } satisfies Prisma.CommunityIndexVersionSelect;
-const versionOrder = [{ createdAt: 'desc' }, { id: 'desc' }] satisfies Prisma.CommunityIndexVersionOrderByWithRelationInput[];
+export const versionOrder = [{ createdAt: 'desc' }, { id: 'desc' }] satisfies Prisma.CommunityIndexVersionOrderByWithRelationInput[];
 const listingFields = {
     slug: true, kind: true, title: true, summary: true, publisherByline: true, publisherAccountId: true, license: true, updatedAt: true,
     publisher: { select: { _count: { select: { communityIndexFollowers: true } } } },

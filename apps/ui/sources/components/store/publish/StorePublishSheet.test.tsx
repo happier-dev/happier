@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
+import { freezeRegistryWorkflowV1, type RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import {
@@ -75,6 +75,60 @@ async function fillAndConsent(
 }
 
 describe('Publish to Store', () => {
+  it('refreshes a conflicting Workflow version and requires consent before publishing to the new head', async () => {
+    const listingId = 'release-notes';
+    const indexUrl = 'https://home.example.test';
+    const payload = freezeRegistryWorkflowV1({ version: '2', definition: {
+      version: 1, inputs: [], defaults: {}, blocks: [
+        { kind: 'wait', id: 'release', document: { text: 'Release notes', references: [], attachments: [] } },
+      ],
+    } });
+    if (!payload) throw new Error('Expected a portable Workflow');
+    const posts: ServedHomeRequest[] = [];
+    let currentVersion = '4';
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: indexUrl, accountId, currentAccount: true }],
+      route: request => {
+        if (request.path === '/v1/community-index/publisher-preview') return Response.json({ listing: {
+          title: 'Release notes', summary: 'Prepare notes', license: 'CC0', publisherByline: 'Public Creator',
+          expectedWorkflowVersion: currentVersion,
+        } });
+        if (request.path !== `/v1/community-index/listings/${listingId}/versions`) return undefined;
+        posts.push(request);
+        if (posts.length === 1) {
+          currentVersion = '5';
+          return Response.json({ error: 'version_exists' }, { status: 409 });
+        }
+        return Response.json({ slug: listingId, version: '6' }, { status: 201 });
+      },
+    });
+    showStorePublishSheet({
+      scope: { serverId: served.homes.home!.id, accountId },
+      name: 'Release notes',
+      publication: { registryKind: 'workflow', payload, removed: [] },
+      publishedAs: { indexUrl: served.homes.home!.id, listingId },
+    });
+    const screen = await renderScreen(<ModalProvider />);
+    try {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Public Creator'));
+      await screen.pressByTestIdAsync('store.publish.consent');
+      await screen.pressByTestIdAsync('store.publish.primary');
+      await vi.waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0]?.body).toEqual({ version: '2', payload, expectedWorkflowVersion: '4' });
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.preview.retry')).not.toBeNull());
+      await screen.pressByTestIdAsync('store.publish.preview.retry');
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Public Creator'));
+      expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(true);
+      await screen.pressByTestIdAsync('store.publish.consent');
+      await screen.pressByTestIdAsync('store.publish.primary');
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
+      expect(posts[1]?.body).toEqual({ version: '2', payload, expectedWorkflowVersion: '5' });
+      expect(screen.getTextContent()).toContain('v6');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('previews and submits the destination public profile name without asking the publisher to type it', async () => {
     const { screen, posts } = await open(
       () => Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }),

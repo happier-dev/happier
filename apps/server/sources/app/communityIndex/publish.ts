@@ -3,9 +3,11 @@ import { decodePublishedDesignContentV1 } from '@happier-dev/plugins-design/publ
 import { freezeWave2StoreArtifactContentV1, isStorePublishAllowedRegistryKindV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
+    CommunityIndexVersionV1Schema,
     projectRegistryAssetPackListingV1,
     type CommunityIndexMetadataPatchV1,
     type CommunityIndexPublishInputV1,
+    type CommunityIndexRepublishInputV1,
     type CommunityIndexVersionInputV1,
 } from '@happier-dev/protocol/registries';
 
@@ -17,6 +19,7 @@ import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAcco
 import { isPrismaErrorCode } from '@/storage/db';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { removeCommunityIndexListingsInTx } from './erase';
+import { versionOrder } from './read';
 
 const notFound = { status: 404, body: { error: 'not_found' } } as const;
 const invalidPayload = { status: 400, body: { error: 'invalid_payload' } } as const;
@@ -50,10 +53,21 @@ export async function readCommunityIndexPublisherPublicByline(accountId: string,
 }
 
 export async function readOwnedCommunityIndexVersionPreview(accountId: string, slug: string) {
-    return inReadSnapshot(tx => tx.communityIndexListing.findUnique({
-        where: { slug, publisherAccountId: accountId },
-        select: { title: true, summary: true, license: true, publisherByline: true },
-    }));
+    return inReadSnapshot(async tx => {
+        const listing = await tx.communityIndexListing.findUnique({
+            where: { slug, publisherAccountId: accountId },
+            select: {
+                kind: true, title: true, summary: true, license: true, publisherByline: true,
+                versions: { select: { version: true }, orderBy: versionOrder, take: 1 },
+            },
+        });
+        if (!listing) return null;
+        const { kind, versions, ...metadata } = listing;
+        const current = versions[0]?.version;
+        return kind === 'workflow' && current && nextWorkflowVersion(current)
+            ? { ...metadata, expectedWorkflowVersion: current }
+            : metadata;
+    });
 }
 
 async function bylineMatches(tx: Tx, accountId: string, byline: string, env: NodeJS.ProcessEnv): Promise<boolean> {
@@ -61,10 +75,20 @@ async function bylineMatches(tx: Tx, accountId: string, byline: string, env: Nod
     return publicByline === null || publicByline === byline;
 }
 
-function prepareVersion(input: CommunityIndexVersionInputV1) {
-    const { payload, version, changelog } = input;
+function nextWorkflowVersion(version: string): string | null {
+    if (!/^[1-9][0-9]*$/u.test(version)) return null;
+    const next = CommunityIndexVersionV1Schema.safeParse(String(BigInt(version) + 1n));
+    return next.success ? next.data : null;
+}
+
+function versionPayloadBytes(payload: CommunityIndexVersionInputV1['payload'], version: string): Buffer {
+    return Buffer.from(JSON.stringify({ ...payload, version }), 'utf8');
+}
+
+function prepareVersion(input: CommunityIndexVersionInputV1, version = input.version) {
+    const { payload, changelog } = input;
     if (!isStorePublishAllowedRegistryKindV1(payload.kind)) return null;
-    if (!('version' in payload) || payload.version !== version) return null;
+    if (!('version' in payload) || payload.version !== input.version) return null;
     // Generic catalogs also support executable documents with local operands.
     if (payload.kind === 'workflow' && !('format' in payload)) return null;
     if (payload.kind === 'designTemplate' || payload.kind === 'designSystem') {
@@ -81,7 +105,7 @@ function prepareVersion(input: CommunityIndexVersionInputV1) {
         // The body text is stored verbatim, including content hidden from a JSON parser.
         if (!portable || portable.body !== payload.body || !sameStrictJsonValue(portable.header, payload.header)) return null;
     }
-    const payloadBytes = Buffer.from(JSON.stringify(payload), 'utf8');
+    const payloadBytes = versionPayloadBytes(payload, version);
     return {
         version, changelog, payloadBytes, byteSize: BigInt(payloadBytes.length),
         ...(payload.kind === 'asset' ? { assetPackMetadata: projectRegistryAssetPackListingV1(payload) } : {}),
@@ -130,8 +154,11 @@ export async function publishCommunityIndexListing(accountId: string, input: Com
     });
 }
 
-export async function addCommunityIndexVersion(accountId: string, slug: string, input: CommunityIndexVersionInputV1) {
-    const prepared = prepareVersion(input);
+export async function addCommunityIndexVersion(accountId: string, slug: string, input: CommunityIndexRepublishInputV1) {
+    const { expectedWorkflowVersion } = input;
+    const version = expectedWorkflowVersion === undefined ? input.version : nextWorkflowVersion(expectedWorkflowVersion);
+    if (!version || (expectedWorkflowVersion !== undefined && input.payload.kind !== 'workflow')) return invalidPayload;
+    const prepared = prepareVersion(input, version);
     if (!prepared) return invalidPayload;
     return inTx(async tx => {
         await admitPublisher(tx, accountId);
@@ -141,14 +168,22 @@ export async function addCommunityIndexVersion(accountId: string, slug: string, 
         if (!listing) return notFound;
         if (listing.kind !== input.payload.kind) return invalidPayload;
         if (listing.status === 'withdrawn') return listingUnavailable;
+        const current = expectedWorkflowVersion === undefined ? null : await tx.communityIndexVersion.findFirst({
+            where: { listingId: listing.id }, orderBy: versionOrder, select: { version: true, payloadBytes: true },
+        });
+        if (current && current.version === expectedWorkflowVersion
+            && versionPayloadBytes(input.payload, current.version).equals(current.payloadBytes)) {
+            return created(slug, current.version);
+        }
         const existing = await tx.communityIndexVersion.findUnique({
-            where: { listingId_version: { listingId: listing.id, version: input.version } },
+            where: { listingId_version: { listingId: listing.id, version } },
             select: { version: true, payloadBytes: true },
         });
         if (existing) {
-            return existing.version === input.version && prepared.payloadBytes.equals(existing.payloadBytes)
-                ? created(slug, input.version) : occupiedVersion;
+            return existing.version === version && prepared.payloadBytes.equals(existing.payloadBytes)
+                ? created(slug, version) : occupiedVersion;
         }
+        if (expectedWorkflowVersion !== undefined && current?.version !== expectedWorkflowVersion) return occupiedVersion;
         const quota = await checkPublicationBudget(tx, accountId, prepared.payloadBytes.length);
         if (quota) return quotaExceeded(quota);
         await tx.communityIndexListing.update({
@@ -156,7 +191,7 @@ export async function addCommunityIndexVersion(accountId: string, slug: string, 
             data: { updatedAt: new Date(), versions: { create: prepared } },
             select: { id: true },
         });
-        return created(slug, input.version);
+        return created(slug, version);
     }, { isolationLevel: 'ReadCommitted' }).catch(error => {
         if (isPrismaErrorCode(error, 'P2002')) return occupiedVersion;
         throw error;
@@ -220,7 +255,7 @@ export async function readOwnedCommunityIndexListings(accountId: string) {
             select: {
                 id: true, slug: true, kind: true, status: true, restrictionReason: true, title: true, summary: true,
                 markdownDescription: true, galleryKeys: true, tags: true, cover: true, category: true, license: true, publisherByline: true,
-                versions: { select: { version: true, changelog: true, createdAt: true }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] },
+                versions: { select: { version: true, changelog: true, createdAt: true }, orderBy: versionOrder },
                 _count: { select: { reports: true } },
             },
         });

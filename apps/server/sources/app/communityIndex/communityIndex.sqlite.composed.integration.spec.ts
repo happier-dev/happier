@@ -9,7 +9,8 @@ import { deriveArtifactStoredKindV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@hap
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1, CommunityIndexListingReadV1Schema,
-    CommunityIndexListingV1Schema, CommunityIndexPublisherPreviewV1Schema, RegistryItemPayloadV1Schema } from '@happier-dev/protocol/registries';
+    CommunityIndexListingV1Schema, CommunityIndexPublisherPreviewV1Schema, freezeRegistryWorkflowV1,
+    RegistryItemPayloadV1Schema } from '@happier-dev/protocol/registries';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import tweetnacl from 'tweetnacl';
 
@@ -145,6 +146,82 @@ describe('Community Index through the server API', () => {
             const previouslyCached = await app.inject({ url, headers: { 'if-none-match': oldTag } });
             expect.soft(previouslyCached.statusCode).toBe(200);
             expect((await app.inject({ url, headers: { 'if-none-match': cold.headers.etag! } })).statusCode).toBe(304);
+        }, { authentication: 'real' });
+    });
+
+    it('allocates distinct Store versions for successive Workflow member edits at the same root revision', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
+        const creator = await db.account.create({ data: { publicKey: 'workflow-member-version-creator' } });
+        const native = await auth.createToken(creator.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const directory = await auth.createToken(creator.id, undefined, { kind: 'account_directory', authority: 'present_user', signIn: 'new' });
+        const slug = 'member-edits-keep-root-version';
+        const metadata = { slug, kind: 'workflow', title: 'Release notes', summary: '', markdownDescription: '',
+            galleryKeys: [], tags: [], cover: null, category: null, license: 'CC0-1.0', publisherByline: 'Release author' };
+        const memberRef = '2a14018c-10cc-4bc6-8cec-cf5f7c25e831';
+        const memberKey = '00000000-0000-8000-8000-000000000001';
+        const revision = (version: string, text: string) => ({
+            version, payload: freezeRegistryWorkflowV1({ version,
+                definition: { version: 1, inputs: [], defaults: {},
+                    blocks: [{ kind: 'workflow', id: 'release-member', workflowRef: memberRef, input: {} }] },
+                members: [{ sourceRef: memberRef, key: memberKey, title: 'Document release', definition: {
+                    version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'release',
+                        document: { text, references: [], attachments: [] } }],
+                } }],
+            }),
+        });
+        await withAuthenticatedTestApp(app => {
+            registerCommunityIndexPublisherCredentialRoute(app);
+            registerCommunityIndexRoutes(app);
+        }, async app => {
+            const publish = (url: string, payload: object, token = native) => app.inject({ method: 'POST', url, headers: bearer(token), payload });
+            const listing = `/v1/community-index/listings/${slug}`;
+            const preview = async (token = native) => {
+                const response = await app.inject({
+                    url: `/v1/community-index/publisher-preview?slug=${slug}`,
+                    headers: bearer(token),
+                });
+                expect(response.statusCode).toBe(200);
+                return response.json().listing.expectedWorkflowVersion;
+            };
+            const created = await publish('/v1/community-index/listings', { ...metadata, ...revision('1', 'Prepare notes') });
+            expect(created.statusCode).toBe(201);
+            expect(await preview()).toBe('1');
+            const firstEdit = { ...revision('2', 'Review release notes'), expectedWorkflowVersion: '1' };
+            const first = await publish(`${listing}/versions`, firstEdit);
+            expect(first.statusCode).toBe(201);
+            expect(first.json()).toEqual({ slug, version: '2' });
+            const replay = await publish(`${listing}/versions`, firstEdit);
+            expect(replay.statusCode).toBe(201);
+            expect(replay.json()).toEqual({ slug, version: '2' });
+
+            const mint = await app.inject({ method: 'POST', url: publisherCredentialPath, headers: bearer(directory) });
+            expect(mint.statusCode).toBe(200);
+            const publisher = mint.json().token;
+            expect(await preview(publisher)).toBe('2');
+            const reopened = await publish(`${listing}/versions`, { ...firstEdit, expectedWorkflowVersion: '2' });
+            expect(reopened.statusCode).toBe(201);
+            expect(reopened.json()).toEqual({ slug, version: '2' });
+
+            const secondEdit = { ...revision('2', 'Publish release notes'), expectedWorkflowVersion: '2' };
+            const second = await publish(`${listing}/versions`, secondEdit, publisher);
+            expect(second.statusCode, JSON.stringify(second.json())).toBe(201);
+            expect(second.json()).toEqual({ slug, version: '3' });
+            expect((await publish(`${listing}/versions`, firstEdit)).json()).toEqual({ slug, version: '2' });
+            const conflict = await publish(`${listing}/versions`, { ...secondEdit, expectedWorkflowVersion: '1' });
+            expect(conflict.statusCode).toBe(409);
+            expect(conflict.json()).toEqual({ error: 'version_exists' });
+
+            for (const [label, expected] of [['2', firstEdit.payload], ['3', secondEdit.payload]] as const) {
+                const exact = await app.inject(`${listing}/versions/${label}`);
+                expect(exact.statusCode).toBe(200);
+                expect(exact.json().payload).toEqual({ ...expected, version: label });
+            }
+            const manual = await publish(`${listing}/versions`, revision('spring.4', 'Publish the report'));
+            expect(manual.statusCode).toBe(201);
+            expect(manual.json()).toEqual({ slug, version: 'spring.4' });
+            expect(await preview()).toBeUndefined();
+            expect((await publish(`${listing}/versions`, revision('spring.5', 'Archive the report'))).json())
+                .toEqual({ slug, version: 'spring.5' });
         }, { authentication: 'real' });
     });
 

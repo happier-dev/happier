@@ -21,7 +21,7 @@ import {
   type CommunityIndexPresentUserReportInputV1Schema,
   type CommunityIndexMetadataPatchV1,
   type CommunityIndexPublishInputV1,
-  type CommunityIndexVersionInputV1,
+  type CommunityIndexRepublishInputV1,
   type StorePublishedAsV1,
 } from '@happier-dev/protocol/registries';
 import { z } from 'zod/mini';
@@ -274,7 +274,7 @@ export function publishCommunityListingToDestination(
 export function publishCommunityListingVersionToDestination(
   destination: StorePublishDestination,
   slug: string,
-  input: CommunityIndexVersionInputV1,
+  input: CommunityIndexRepublishInputV1,
   signal?: AbortSignal,
 ) {
   return executePublisherMutation(destination, COMMUNITY_INDEX_ACTION_IDS_V1.publishVersion, { ...input, slug },

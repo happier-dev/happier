@@ -136,6 +136,7 @@ export function StorePublishSheet(
   const publisherFacts = activePreview?.ok ? activePreview.value : undefined;
   const publicByline = publisherFacts && 'publicByline' in publisherFacts ? publisherFacts.publicByline : null;
   const existingListing = publisherFacts && 'listing' in publisherFacts ? publisherFacts.listing : undefined;
+  const expectedWorkflowVersion = existingListing?.expectedWorkflowVersion;
   const refreshPreview = () => {
     setConsent(false);
     setPhase({ kind: 'draft', failure: null });
@@ -178,11 +179,12 @@ export function StorePublishSheet(
       ? await publishCommunityListingVersionToDestination(selectedDestination, publishedAs.listingId, {
           version: publication.payload.version,
           payload: publication.payload,
+          ...(expectedWorkflowVersion ? { expectedWorkflowVersion } : {}),
         })
       : await publishCommunityListingToDestination(selectedDestination, input!);
     if (result.ok) await saveSourceLink({ ...result.value, destination: selectedDestination });
     else setPhase({ kind: 'draft', failure: result });
-  }, [consent, existingListing, input, publication.payload, publishedAs, saveSourceLink, selectedDestination]);
+  }, [consent, existingListing, expectedWorkflowVersion, input, publication.payload, publishedAs, saveSourceLink, selectedDestination]);
 
   const published = phase.kind === 'published';
   const publishedSlug = published ? phase.slug : null;
@@ -374,6 +376,8 @@ export function StorePublishSheet(
   const disabled = phase.kind === 'publishing';
   const previewFailure = activePreview && !activePreview.ok ? activePreview : null;
   const failure = phase.kind === 'draft' ? phase.failure ?? previewFailure : null;
+  const needsPreviewRetry = previewFailure || failure?.code === 'byline_changed'
+    || expectedWorkflowVersion !== undefined && failure?.code === 'version_exists';
   return (
     <CorePluginUiPresentationScope>
       <View style={[styles.grid(phone), { paddingHorizontal: gutter }]}>
@@ -546,7 +550,7 @@ export function StorePublishSheet(
               size="line"
               testID="store.publish.failure"
               title={storePublishFailureMessage(failure ?? { ok: false, code: 'not_found' })}
-              action={previewFailure || failure?.code === 'byline_changed' ? {
+              action={needsPreviewRetry ? {
                 label: t('common.retry'), testID: 'store.publish.preview.retry', onPress: refreshPreview,
               } : undefined}
             />
