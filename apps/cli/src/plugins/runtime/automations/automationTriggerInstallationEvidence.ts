@@ -7,7 +7,7 @@ import {
 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import type { AutomationRunTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { openAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
-import type { AccountScopedContentCryptoMaterial, AccountScopedWriteRule } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 
 import axios from '@/api/client/credentialAxios';
@@ -23,7 +23,7 @@ type EvidenceInput = Readonly<{
   occurrence: AutomationTriggerInstallationOccurrenceV1;
   evidence: AutomationRunTriggerEvidenceV1;
   material: AccountScopedContentCryptoMaterial;
-  writeRule: AccountScopedWriteRule;
+  writePolicy: AdmittedAccountWritePolicy;
   randomBytes: (length: number) => Uint8Array;
   accountEnvelope?: AutomationTriggerEvidenceEnvelopeV1;
   signal?: AbortSignal;

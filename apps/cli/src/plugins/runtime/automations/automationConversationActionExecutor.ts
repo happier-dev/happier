@@ -364,7 +364,7 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
     const accountEnvelope = sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({ material, writePolicy, evidence, randomBytes });
     const executionEvidence = { ...evidence, observationReceivedAt: Date.now() };
     const installationEvidence = scopedTrigger && await writeInstallationEvidence?.({
-      accountId, automationId: input.automationId, material, writeRule: writePolicy.writeRule, randomBytes, accountEnvelope,
+      accountId, automationId: input.automationId, material, writePolicy, randomBytes, accountEnvelope,
       evidence: executionEvidence, signal: args.signal,
       occurrence: { triggerId: scopedTrigger.triggerId, triggerRevision: scopedTrigger.triggerRevision, occurrenceKey },
     });
