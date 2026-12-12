@@ -12,7 +12,8 @@ import {
     type VoiceProviderContribution,
 } from '@happier-dev/protocol/plugins/contributions/voice';
 import { PluginMachineExecutionOriginV1Schema, type PluginMachineExecutionOriginV1, type PluginMachineMaterializationExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import { PluginAvailabilityActionHttpPathsV1, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionInputV1Schema,
+    PluginAvailabilityIntentsListActionOutputV1Schema, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import type { PluginClientApi } from '@happier-dev/plugin-sdk';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -120,7 +121,7 @@ import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed } fr
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
 import { commitPreferredLanguage, getPreferredLanguage } from '@/text/preferredLanguage';
 import { pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
-import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
@@ -791,6 +792,28 @@ async function activateFixtureHome(serverId: string, serverUrl: string): Promise
     await setActiveServerId(serverId);
     storageState.activeServer = getActiveServerSnapshot();
     storageState.machines = inventory;
+}
+
+function answerEmptyAppShellAvailability() {
+    const paths: readonly string[] = Object.values(PluginAvailabilityActionHttpPathsV1);
+    return pushRuntimeFetchOverlay(next => async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']
+            && init?.method === 'POST' && typeof init.body === 'string') {
+            const { pluginIds } = PluginAvailabilityIntentsListActionInputV1Schema.parse(JSON.parse(init.body));
+            if (pluginIds) {
+                return Response.json(PluginAvailabilityIntentsListActionOutputV1Schema.parse({
+                    availabilityCursor: 0, pluginIds, failedPluginIds: [],
+                    intentReads: pluginIds.map(pluginId => ({ pluginId, response: {
+                        availabilityCursor: 0, intent: null, release: null,
+                        hostingCapability: { enabled: false }, packageAssets: [], uiArtifacts: [],
+                    } })),
+                }));
+            }
+        }
+        return (paths.includes(path) && createEmptyAccountBootstrapHttpResponse(path, init))
+            || await next(input, init);
+    });
 }
 
 async function publishActiveAccountCredentials(): Promise<void> {
@@ -2407,7 +2430,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
 
 
-    it('keeps last-known projection authority inert until reconnect re-description settles', async () => {
+    it('keeps a settled Machine projection usable during same-authority reconnect refresh', async () => {
         await act(async () => persistentStorage.setState({ endpointStatus: 'online' }));
         storageState.machines = [{
             id: 'machine-1',
@@ -2461,10 +2484,9 @@ describe('AppShellPluginUiProjectionProvider', () => {
         }));
 
         const reDescription = createDeferred<SupportedMachineContributionRegistryProjectionDescribeResult>();
-        projectionDescribeSpy.mockReturnValueOnce(reDescription.promise);
-        // A socket reconnect advances every machine's projection revision
-        // (`publishMachineContributionRegistryProjectionRefresh`), which is
-        // what makes the one per-machine owner re-describe.
+        projectionDescribeSpy.mockReturnValue(reDescription.promise);
+        // UI SYSTEM ORCH, 2026-12-12 18:54 UTC: an Account reconnect
+        // refreshes the same Machine authority and retains its settled answer.
         await act(async () => {
             persistentStorage.setState({ endpointStatus: 'online' });
             projectionRefreshState.publish();
@@ -2474,16 +2496,17 @@ describe('AppShellPluginUiProjectionProvider', () => {
         expect(projectionDescribeSpy.mock.calls.length).toBeGreaterThan(describesBeforeReconnect);
 
         expect(readProjection()).toEqual(expect.objectContaining({
-            interactionEnabled: false,
+            interactionEnabled: true,
             pluginUiProjection: expect.objectContaining({ generation: 5 }),
-            pluginBrowserProjection: null,
+            pluginBrowserProjection: expect.objectContaining({ generation: 5 }),
         }));
 
-        reDescription.resolve({
+        // A new clock with identical content does not republish a projection.
+        await act(async () => reDescription.resolve({
             supported: true,
-            projection: pluginUiProjectionWithAppTab({ generation: 6, pluginId, origin }),
-        });
-        await flushHookEffects({ cycles: 5 });
+            projection: pluginUiProjectionWithAppTab({ generation: 6, pluginId, origin, title: 'Reconnected panel' }),
+        }));
+        await flushHookEffects({ cycles: 7 });
         expect(readProjection()).toEqual(expect.objectContaining({
             interactionEnabled: true,
             pluginUiProjection: expect.objectContaining({ surfacePlacementsById: expect.objectContaining({
@@ -2909,37 +2932,43 @@ describe('AppShellPluginUiProjectionProvider', () => {
     });
 
     it('refetches the AppShell projection when its machine scope is invalidated after a plugin mutation', async () => {
-        storageState.machines = [{
-            id: 'machine-1', active: true, activeAt: Date.now(), metadata: { host: 'local' },
-        }];
+        storageState.machines = [createLiveMachine('machine-1')];
         const pluginId = 'acme.app-shell-invalidation-refresh';
         const origin = installSelectedAppScopePluginFixture({
             machineId: 'machine-1',
             pluginId,
             contributes: appTabContributes(),
         });
-        let generation = 5;
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Mutation fixture requires an active Account lifetime');
+        await publishMachineInventoryForTest(lifetime.scope, storageState.machines);
+        let described = pluginUiProjectionWithAppTab({ generation: 5, pluginId, origin });
         projectionDescribeSpy.mockImplementation(async () => ({
             supported: true,
-            projection: pluginUiProjectionWithAppTab({ generation, pluginId, origin }),
+            projection: described,
         }));
 
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const screen = await renderScreen(
             <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
-        await flushHookEffects({ cycles: 5 });
+        const readProjection = () => screen.findByType('ProjectionProbe' as never).props.value;
+        await flushHookEffects({ cycles: 7 });
+        expect(readProjection().pluginBrowserProjection?.generation).toBe(5);
         const describesBeforeInvalidation = projectionDescribeSpy.mock.calls.length;
 
-        generation = 6;
-        await act(async () => projectionRefreshState.publish());
-        await flushHookEffects({ cycles: 5 });
-
+        // Change a Machine declaration so this is a real registry publication.
+        described = pluginUiProjectionWithAppTab({ generation: 6, pluginId, origin, title: 'Updated panel' });
+        await act(async () => publishMachineContributionRegistryProjectionInvalidation({
+            machineId: 'machine-1', serverId: lifetime.scope.serverId,
+        }, 'refresh'));
+        await flushHookEffects({ cycles: 7 });
+        const projection = readProjection();
         expect(projectionDescribeSpy.mock.calls.length).toBeGreaterThan(describesBeforeInvalidation);
-        expect(screen.findByType('ProjectionProbe' as never).props.value.pluginUiProjection.surfacePlacementsById[
+        expect(projection.pluginUiProjection?.surfacePlacementsById[
             `surfacePlacement:${pluginId}:panel`
         ]?.display.title).toBe('Panel');
-        expect(screen.findByType('ProjectionProbe' as never).props.value.pluginBrowserProjection.generation).toBe(6);
+        expect(projection.pluginBrowserProjection?.generation).toBe(6);
     });
 
     it('excludes unreachable retained and replaced machines from Connected Account conflicts', async () => {
@@ -3892,6 +3921,8 @@ describe('AppShellPluginUiProjectionProvider', () => {
     });
 
     it('keeps divergent originless UI visible without inventing an execution conflict when the Administration machine changes', async () => {
+        await import('@/sync/syncEngine');
+        onTestFinished(answerEmptyAppShellAvailability());
         const machines = [createLiveMachine('machine-a'), createLiveMachine('machine-b')];
         storageState.machines = machines;
         const previous = persistentStorage.getState();
@@ -3921,6 +3952,9 @@ describe('AppShellPluginUiProjectionProvider', () => {
                 },
             },
         });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Divergent projection fixture requires an active Account lifetime');
+        await publishMachineInventoryForTest(lifetime.scope, machines);
         projectionDescribeSpy.mockImplementation(async (machineId: string) => ({
             supported: true,
             projection: pluginUiProjectionWithAppTab({
@@ -3929,12 +3963,16 @@ describe('AppShellPluginUiProjectionProvider', () => {
                 localId: machineId === 'machine-a' ? 'panel-a' : 'panel-b',
             }),
         }));
+        const { AppShellPluginUiProjectionProvider, useAppShellPluginUiPageProjection } = await import('./AppShellPluginUiProjection');
+        function PresentedPageProjection() {
+            return React.createElement('ProjectionProbe', { value: useAppShellPluginUiPageProjection() });
+        }
         const renderApp = () => (
-            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>
+            <AppShellPluginUiProjectionProvider>
+                <PresentedFixtureMachineTargets /><PresentedPageProjection />
+            </AppShellPluginUiProjectionProvider>
         );
-        const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const screen = await renderScreen(renderApp());
-        await flushHookEffects({ cycles: 6 });
 
         const readPlacements = () => {
             const projection = screen.tree.findByType('ProjectionProbe' as never).props.value.pluginUiProjection;
@@ -3945,6 +3983,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
                 })
                 : [];
         };
+        await flushHookEffects({ cycles: 7 });
         expect(readPlacements().map((placement) => placement.descriptorId)).toEqual(['panel-a', 'panel-b']);
         expect(readPlacements().every(placement => placement.hostCompatibility === 'compatible')).toBe(true);
         expect(readPluginUiContributionOrigin(readPlacements()[0])).toBeNull();
@@ -4187,12 +4226,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         // App entry registers Sync before a surface can demand the Account census.
         await import('@/sync/syncEngine');
         const pluginId = 'acme.source-page';
-        const availabilityPaths: readonly string[] = Object.values(PluginAvailabilityActionHttpPathsV1);
-        onTestFinished(pushRuntimeFetchOverlay(next => async (input, init) => {
-            const path = new URL(String(input)).pathname;
-            return (availabilityPaths.includes(path) && createEmptyAccountBootstrapHttpResponse(path, init))
-                || await next(input, init);
-        }));
+        onTestFinished(answerEmptyAppShellAvailability());
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         if (!accountLifetime) throw new Error('Source fixture must have an applied Account lifetime');
         storageState.machines = [createLiveMachine('machine-a'), createLiveMachine('machine-b')];
