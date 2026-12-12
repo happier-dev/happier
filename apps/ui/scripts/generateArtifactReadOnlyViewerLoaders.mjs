@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { collectBundledArtifactViewers } from '../../../scripts/workspaces/collectBundledArtifactViewers.mjs';
 
 const LOADERS = 'sources/components/artifacts/artifactReadOnlyViewerLoaders.generated';
+const VIEWER_IDS = 'sources/components/artifacts/artifactReadOnlyViewerIds.generated.ts';
 
 async function writeChanged(output, source, check) {
     if (await readFile(output, 'utf8').catch(error => {
@@ -19,7 +20,7 @@ async function writeChanged(output, source, check) {
 
 export async function generateArtifactReadOnlyViewerLoaders(uiPackageDir = fileURLToPath(new URL('..', import.meta.url)), { check = false } = {}) {
     const output = resolve(uiPackageDir, LOADERS);
-    const { viewers } = await collectBundledArtifactViewers(resolve(uiPackageDir, '../..'));
+    const { viewers, viewerIds } = await collectBundledArtifactViewers(resolve(uiPackageDir, '../..'));
     const rows = [...viewers].map(([kind, entryPath]) => {
         const path = relative(dirname(output), entryPath).split(sep).join('/');
         const specifier = path.startsWith('.') ? path : `./${path}`;
@@ -31,6 +32,9 @@ export async function generateArtifactReadOnlyViewerLoaders(uiPackageDir = fileU
         + 'export declare const artifactReadOnlyViewerLoaders: ReadonlyMap<string, () => Promise<ArtifactReadOnlyViewerV1>>;\n', check);
     await writeChanged(`${output}.js`, banner
         + 'export const artifactReadOnlyViewerLoaders = new Map([\n' + rows.join('\n') + '\n]);\n', check);
+    const idRows = [...viewerIds].map(entry => `    ${JSON.stringify(entry)},`);
+    await writeChanged(resolve(uiPackageDir, VIEWER_IDS), banner
+        + 'export const artifactReadOnlyViewerIds: ReadonlyMap<string, string> = new Map([\n' + idRows.join('\n') + '\n]);\n', check);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
