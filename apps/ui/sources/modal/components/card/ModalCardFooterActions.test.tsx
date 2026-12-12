@@ -51,6 +51,24 @@ describe('ModalCardFooterActions', () => {
     const note = screen.findByTestId('note')!;
     expect(flattenTestStyle(note.props.style).textAlign).toBe('center');
   });
+  // UI-FIDELITY-1212: a phone card that is not a sheet cut its note beside the actions ("You approve i…"); the note
+  // takes its own line above them there too, whole.
+  it('gives a phone card\'s note its own line above the actions rather than cutting it beside them', async () => {
+    const { Dimensions } = await import('react-native');
+    const window = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
+    try {
+      const screen = await renderScreen(
+        <ModalCardFooterActions note="Machine setup asks first. You approve it before it runs." noteTestID="note"
+          cancel={{ onPress: () => {}, testID: 'cancel' }} />,
+      );
+      let node = screen.findByTestId('note')!.parent;
+      while (node && !node.findAll(child => child.props?.testID === 'cancel').length) node = node.parent;
+      expect(flattenTestStyle(node!.props.style).flexDirection ?? 'column').not.toBe('row');
+      await screen.unmount();
+    } finally {
+      window.mockRestore();
+    }
+  });
   // JOURNEYS-PARTS5-ACCEPT-1204 A1: a phone sheet drops Cancel (the head's X closes) but never the footer's lead (the
   // Connect trust line, a Review start's Machine chip): it stands centred on its own line above the primary.
   it('keeps a phone sheet\'s lead centred on its own line above the actions, and leaves Cancel to the head', async () => {

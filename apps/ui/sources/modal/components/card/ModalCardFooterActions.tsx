@@ -85,7 +85,8 @@ export function ModalCardFooterActions(props: Readonly<{
   const ownLine = status && phoneSheet ? status : noteAction && phone ? noteAction
     : phoneSheet && props.lead ? <View style={{ alignSelf: 'center', maxWidth: '100%' }}>{props.lead}</View>
     : wideLead && leadFit.stacked ? <View testID="modal-card-footer:lead-line" style={{ alignSelf: 'flex-start', maxWidth: '100%' }}>{wideLead}</View>
-    : phoneSheet && note && !noteAction ? note : null;
+    // Any phone footer is too narrow for a sentence beside its actions: the note takes its own line there, whole.
+    : (phone || phoneSheet) && note && !noteAction ? note : null;
   const leadSlot = wideLead === null ? props.lead
     : leadFit.stacked ? <View ref={leadFit.roomRef} testID="modal-card-footer:lead-room" onLayout={leadFit.onRoomLayout} style={{ alignSelf: 'stretch' }} />
     : <View ref={leadFit.roomRef} testID="modal-card-footer:lead-room" onLayout={leadFit.onRoomLayout} style={{ flexDirection: 'row', overflow: 'hidden' }}>
