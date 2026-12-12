@@ -149,6 +149,39 @@ it('posts a Store sticker with a publication identity that survives uninstall an
   expect(mockHomeAssetRequest).not.toHaveBeenCalled();
 });
 
+it('reopens the exact posted sticker from a configured public inline Catalog', async () => {
+  const { readDiscussionAssetMembers } = await import('@/components/discussions/readDiscussionAssetMember');
+  const { projectInstalledPackMember } = await import('../catalog/resolveAssetPackPickerData');
+  const source = { sourceId: 'registry:fixture', itemId: 'agent-reactions', version: '3' };
+  const url = 'https://catalog.example/catalog.json';
+  const summary = {
+    ...source, kind: 'asset' as const, title: 'Agent reactions',
+    assetPackMetadata: projectRegistryAssetPackListingV1(pack),
+  };
+  mockExecute.mockResolvedValueOnce({ ok: true, result: { item: { summary, payload: pack, fetchedAt: 1 } } });
+  mockCreateArtifactDocument.mockImplementationOnce(async ({ artifactId }) => ({ artifactId }));
+  const artifactId = await adoptStoreAssetPack(source, recipient);
+  const { header, body } = mockCreateArtifactDocument.mock.calls[0]![0];
+  const installed = parseInstalledAssetPackArtifact({ id: artifactId, title: null, rawHeader: header, body });
+  const reference = installed && projectInstalledPackMember(installed, pack.items[0]!);
+  expect(reference).toMatchObject({ packId: 'registry:fixture/agent-reactions', version: '3', assetId: 'shipped' });
+
+  const configured = {
+    id: source.sourceId, url, format: 'happier-catalog', kinds: ['asset'], title: 'Example Catalog',
+    enabled: true, addedAt: 0, origin: { kind: 'user' }, removable: true,
+  };
+  mockExecute.mockResolvedValueOnce({ ok: true, result: { sources: [configured] } });
+  mockPublishedAssetFetch.mockImplementation(async (input, init) => {
+    if (String(input) !== url || init?.credentials !== 'omit') return new Response(null, { status: 404 });
+    return Response.json({ v: 1, kind: 'happier-catalog', items: [{ summary, payload: pack }] });
+  });
+  await expect(readDiscussionAssetMembers(recipient.scope, [reference!, { ...reference!, assetId: 'missing' }]))
+    .resolves.toEqual([{ bytes: new Uint8Array([0, 0, 0]), mediaType: 'image/png' }, null]);
+
+  mockExecute.mockResolvedValueOnce({ ok: true, result: { sources: [{ ...configured, token: { secretRef: 'private' } }] } });
+  await expect(readDiscussionAssetMembers(recipient.scope, [reference!])).resolves.toEqual([null]);
+});
+
 it('refuses a listing whose pinned version is no longer the asset pack it named', async () => {
   mockExecute.mockResolvedValueOnce({
     ok: true,
