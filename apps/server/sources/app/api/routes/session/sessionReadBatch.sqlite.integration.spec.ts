@@ -2,6 +2,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createCipheriv, randomBytes } from 'node:crypto';
+import { brotliDecompressSync } from 'node:zlib';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import type { Prisma } from '@prisma/client';
@@ -17,7 +18,7 @@ import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResol
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/messages/sessionTranscriptPageLimits';
 import { SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
-import { unpackSessionOwnerMetadataBatchV1 } from '@happier-dev/protocol/sessions/read/sessionOwnerMetadataBatchV1';
+import { SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE, unpackSessionOwnerMetadataBatchV1 } from '@happier-dev/protocol/sessions/read/sessionOwnerMetadataBatchV1';
 import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, V2SessionListResponseSchema, V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -38,6 +39,7 @@ import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { enableApiCompression } from '@/app/api/utils/enableApiCompression';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { evaluateAccountStoredContentCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import type { Fastify } from '@/app/api/types';
@@ -577,13 +579,17 @@ describe('Session id-batched reads (SQLite integration)', () => {
         await db.sessionDataKeyEnvelope.createMany({ data: records.map(record => ({
             sessionId: record.id, recipientAccountId: owner.id, encryptedDataKey: randomBytes(105),
         })) });
-        await withAuthenticatedTestApp(registerSessionReadBatchRoute, async app => {
+        await withAuthenticatedTestApp(async app => {
+            await enableApiCompression(app);
+            registerSessionReadBatchRoute(app);
+        }, async app => {
             const sessionIds = [...records.map(record => record.id), 'missing-session'];
-            const read = (userId: string, accept?: string) => app.inject({ method: 'POST',
+            const read = (userId: string, accept?: string, encoding = 'identity') => app.inject({ method: 'POST',
                 url: '/v2/sessions/read-batch?projection=owner-metadata',
-                headers: { 'x-test-user-id': userId, ...currentAccountStoredContentCompatibilityHeaders, ...(accept && { accept }) },
+                headers: { 'x-test-user-id': userId, ...currentAccountStoredContentCompatibilityHeaders,
+                    ...(accept && { accept }), 'accept-encoding': encoding },
                 payload: { sessionIds, accessProjectionVersion: 1, includeSnapshot: true, includeTurns: false, includeMessages: false } });
-            const packedType = 'application/vnd.happier.session-owner-metadata.v1';
+            const packedType = SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE;
             const packed = await read(owner.id, packedType);
             expect(packed.statusCode).toBe(200);
             expect(packed.rawPayload.length).toBeLessThanOrEqual(123_907);
@@ -595,7 +601,14 @@ describe('Session id-batched reads (SQLite integration)', () => {
             const refused = await read(stranger.id, packedType);
             expect(unpackSessionOwnerMetadataBatchV1(refused.rawPayload, sessionIds)
                 .results.every(row => row.detail?.status === 404)).toBe(true);
-            console.info('Work owner-metadata batch bytes', { ordinary: Buffer.byteLength(JSON.stringify(ordinary)), packed: packed.rawPayload.length });
+            const compressed = await read(owner.id, packedType, 'br');
+            expect(compressed.statusCode).toBe(200);
+            expect(compressed.headers['content-type']).toBe(packedType);
+            expect(compressed.headers['content-encoding']).toBe('br');
+            expect(compressed.rawPayload.length).toBeLessThan(packed.rawPayload.length);
+            expect(brotliDecompressSync(compressed.rawPayload)).toEqual(packed.rawPayload);
+            console.info('Work owner-metadata batch bytes', { ordinary: Buffer.byteLength(JSON.stringify(ordinary)),
+                packed: packed.rawPayload.length, brotli: compressed.rawPayload.length });
         });
     });
 

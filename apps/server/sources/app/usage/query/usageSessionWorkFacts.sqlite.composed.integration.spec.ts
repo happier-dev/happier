@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { brotliDecompressSync } from 'node:zlib';
 import type { Prisma } from '@prisma/client';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -6,7 +7,7 @@ import { z } from 'zod/mini';
 import { StrictJsonValueSchema, type StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol';
 import { openSessionDataKeyBundle, sealSessionDataKeyBundleV0, sealSessionMessageDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
-import { createUsageSessionEvidenceStreamDecoder, createUsageWorkEvidencePackedDecoder, type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
+import { createUsageSessionEvidenceStreamDecoder, createUsageWorkEvidencePackedDecoder, USAGE_WORK_EVIDENCE_PACKED_MEDIA_TYPE, type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { persistUsageHistoryFacts } from '@happier-dev/protocol/usage/usageHistoryRead';
 import { getUsageSessionFactRecordAddress, type UsageSessionFactKindV1 } from '@happier-dev/protocol/usage/usageSessionFactKinds';
 import { createUsageSessionFactRecordsV1, createUsageSessionWorkFactsV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -16,6 +17,7 @@ import { LegacyHostSessionSystemRecordSchema, LegacyHostSessionSystemRecordPageR
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { enableApiCompression } from '@/app/api/utils/enableApiCompression';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { deriveSessionSystemRecordAddressKeys } from '@/app/session/systemRecords/sessionSystemRecordAddressKeys';
@@ -127,15 +129,19 @@ describe('Usage compact work-facts evidence', () => {
         await db.session.createMany({ data: subjects });
         await Promise.all(subjects.map(({ id }) => record(owner.id, id, { t: 'encrypted', c: randomBytes(384).toString('base64') })));
         const denied = await session(other.id);
-        await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
-            const read = (accept: string) => app.inject({ method: 'POST', url: '/v2/usage/session-evidence',
+        await withAuthenticatedTestApp(async app => {
+            await enableApiCompression(app);
+            registerAccountUsageRoutes(app);
+        }, async app => {
+            const read = (accept: string, encoding = 'identity') => app.inject({ method: 'POST', url: '/v2/usage/session-evidence',
                 headers: { 'x-test-user-id': owner.id, ...currentAccountStoredContentCompatibilityHeaders, accept,
+                    'accept-encoding': encoding,
                     [SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER]: SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE },
                 payload: { nowMs: 400, readWorkFacts: true, requests: [{ sessionIds: [...subjects.map(row => row.id), denied.id],
                     query: normalizeUsageQuery({ includeSessionEvidence: false, includeWorkEvidence: false }), }] } });
             const legacy = await read('application/x-ndjson');
             const projected = await read('application/x-ndjson; work-access=dictionary');
-            const packed = await read('application/vnd.happier.usage-work-evidence.v1');
+            const packed = await read(USAGE_WORK_EVIDENCE_PACKED_MEDIA_TYPE);
             const decode = (body: string) => {
                 const result: UsageSessionEvidenceResponse = { requests: [], results: [] };
                 const decoder = createUsageSessionEvidenceStreamDecoder({ onRequests: requests => { result.requests = requests; },
@@ -154,7 +160,7 @@ describe('Usage compact work-facts evidence', () => {
             expect(projected.rawPayload.byteLength).toBeLessThan(legacy.rawPayload.byteLength * 0.8);
             expect(packed.statusCode).toBe(200);
             expect(packed.rawPayload.byteLength).toBeLessThan(projected.rawPayload.byteLength * 0.8);
-            expect(packed.headers['content-type']).toBe('application/vnd.happier.usage-work-evidence.v1');
+            expect(packed.headers['content-type']).toBe(USAGE_WORK_EVIDENCE_PACKED_MEDIA_TYPE);
             const result: UsageSessionEvidenceResponse = { requests: [], results: [] };
             const binary = createUsageWorkEvidencePackedDecoder({ onRequests: requests => { result.requests = requests; },
                 onResult: row => result.results.push(row) });
@@ -166,8 +172,14 @@ describe('Usage compact work-facts evidence', () => {
                 expect(first).toBeGreaterThanOrEqual(0);
                 expect(packed.rawPayload.indexOf(id, first + id.length)).toBe(-1);
             }
+            const compressed = await read(USAGE_WORK_EVIDENCE_PACKED_MEDIA_TYPE, 'br');
+            expect(compressed.statusCode).toBe(200);
+            expect(compressed.headers['content-type']).toBe(USAGE_WORK_EVIDENCE_PACKED_MEDIA_TYPE);
+            expect(compressed.headers['content-encoding']).toBe('br');
+            expect(compressed.rawPayload.byteLength).toBeLessThan(packed.rawPayload.byteLength);
+            expect(brotliDecompressSync(compressed.rawPayload)).toEqual(packed.rawPayload);
             console.info('Retained Usage evidence bytes', { legacy: legacy.rawPayload.length,
-                dictionary: projected.rawPayload.length, packed: packed.rawPayload.length });
+                dictionary: projected.rawPayload.length, packed: packed.rawPayload.length, brotli: compressed.rawPayload.length });
         });
     });
 
