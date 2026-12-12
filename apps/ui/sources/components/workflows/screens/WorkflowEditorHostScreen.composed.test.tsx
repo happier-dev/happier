@@ -11,6 +11,8 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { WorkflowTriggerSection } from '../triggers/WorkflowTriggerSection';
 import { WorkflowTriggerBlock } from '../triggers/WorkflowTriggerBlock';
 import { editWorkflowTriggerDraft } from '../triggers/workflowTriggerDraft';
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { WORKFLOW_DEVICE_DRAFT_PREFIX } from './useWorkflowDeviceDraft';
 import { flattenTestStyle, reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { ModalProvider as RealModalProvider, useModal } from '@/modal/ModalProvider';
 import type { AlertModalConfig, CustomModalConfig } from '@/modal/types';
@@ -682,6 +684,11 @@ afterEach(async () => {
     restoreWebGlobals?.();
     restoreWebGlobals = undefined;
     if (nativeRouteBoundary.platform === 'ios') resetServerFeaturesClientForTests();
+});
+
+beforeEach(() => {
+    const localStorage = getPersistenceStorage();
+    for (const key of localStorage.getAllKeys()) if (key.startsWith(WORKFLOW_DEVICE_DRAFT_PREFIX)) localStorage.delete(key);
 });
 
 describe('unresolved editor create identity (FIX194)', () => {
@@ -4347,6 +4354,101 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(actions.at(-1)?.id).toBe('discard');
         expect(actions[0]?.destructive).not.toBe(true);
         await screen.unmount();
+    });
+    it('recovers unsaved edits after abrupt editor loss, then saves them explicitly', async () => {
+        const boundary = await serveMountedDraftActionHome();
+        const project = { machineId: 'machine-a', directory: '/owned/recovered-workflow' };
+        setEditorMachines([createMachineFixture({ id: project.machineId, activeAt: Date.now() })]);
+        const source = { kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID } as const;
+        const screen = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+        await vi.waitFor(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
+        const draft = readBodyProps()!.draftStore.get();
+        const schedule = {
+            kind: 'schedule' as const, enabled: false,
+            schedule: { kind: 'cron' as const, scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'UTC' },
+        };
+        await act(async () => {
+            readBodyProps()!.onChange({ ...draft, name: 'Recovered rename', blocks: draft.blocks.map(block => block.kind === 'step'
+                ? { ...block, document: { ...block.document, text: 'Recovered step prompt' } } : block) });
+            readBodyProps()!.onChangeDescription?.('Recovered purpose');
+            readBodyProps()!.onChangeProjectTarget?.(project);
+        });
+        const section = readBodyProps()?.triggersSection;
+        if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(section)) throw new Error('Expected Workflow trigger editing');
+        await act(async () => section.props.onChangeDraft(editWorkflowTriggerDraft(section.props.draft, {
+            kind: 'add', clientId: 'recover-disabled-schedule', trigger: schedule,
+        })));
+        expect(boundary.updates).toHaveLength(0);
+        expect(boundary.automationCreates).toHaveLength(0);
+        await screen.unmount();
+
+        const reopened = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+        await vi.waitFor(() => expect(readBodyProps()?.draftStore.get().name).toBe('Recovered rename'));
+        expect(readBodyProps()!.description).toBe('Recovered purpose');
+        expect(readBodyProps()!.draftStore.get().blocks[0]).toMatchObject({ document: { text: 'Recovered step prompt' } });
+        expect(readBodyProps()!.mountedDraftActions!.getSnapshot()!.settings).toMatchObject({
+            projectTarget: project, triggers: { rows: [{ trigger: schedule }] },
+        });
+        expect(boundary.updates).toHaveLength(0);
+        expect(boundary.automationCreates).toHaveLength(0);
+        await reopened.pressByTestIdAsync('workflow-editor-save');
+        await vi.waitFor(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
+        expect(boundary.updates).toHaveLength(1);
+        expect(boundary.automationCreates).toHaveLength(1);
+        expect(getPersistenceStorage().getAllKeys().filter(key => key.startsWith(WORKFLOW_DEVICE_DRAFT_PREFIX))).toEqual([]);
+        await reopened.unmount();
+
+        // A leftover device draft would now compare against the updated revisions.
+        const afterSave = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+        await vi.waitFor(() => expect(readBodyProps()?.draftStore.get().name).toBe('Recovered rename'));
+        expect(readBodyProps()?.saveConflict).toBeNull();
+        await afterSave.unmount();
+    });
+    it('recovers an unfinished new Workflow without saving its credential input', async () => {
+        const source = { kind: 'new' } as const;
+        const first = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+        const pristine = readBodyProps()!.draftStore.get();
+        await act(async () => {
+            readBodyProps()!.onChange({ ...pristine, name: 'Local only', defaults: {
+                ...pristine.defaults, environmentVariables: { API_KEY: 'transient-test-value' },
+            } });
+        });
+        const storage = getPersistenceStorage();
+        const key = storage.getAllKeys().find(key => key.startsWith(WORKFLOW_DEVICE_DRAFT_PREFIX));
+        expect(key).toBeDefined();
+        expect(storage.getString(key!)).not.toContain('transient-test-value');
+        await first.unmount();
+        const recovered = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+        expect(readBodyProps()?.draftStore.get().name).toBe('Local only');
+        expect(readBodyProps()!.draftStore.get().defaults.environmentVariables).toBeUndefined();
+        expect(recovered.findByTestId('workflow-editor-device-draft-warning')).not.toBeNull();
+        expect(definitionActions.create).not.toHaveBeenCalled();
+        expect(runStartSpy).not.toHaveBeenCalled();
+        await recovered.unmount();
+    });
+    it('compares a recovered draft with a newer Workflow revision and leaves both intact', async () => {
+        const source = { kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID } as const;
+        const first = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+        const original = readBodyProps()!.draftStore.get();
+        await act(async () => readBodyProps()!.onChange({ ...original, name: 'Local revision' }));
+        await first.unmount();
+        definitionActions.get.mockImplementation(async ({ definitionId }) => ({
+            definitionId, access: 'owner', definition: createWorkflowDefinitionFixture({ defaults: original.defaults }),
+            revision: { headerVersion: 2, bodyVersion: 2 }, metadata: { title: 'Remote revision' },
+        }));
+
+        const reopened = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+        await vi.waitFor(() => expect(readBodyProps()?.draftStore.get().name).toBe('Local revision'));
+        expect(readBodyProps()!.saveConflict).toMatchObject({
+            currentDraft: { name: 'Remote revision' }, currentRevision: { headerVersion: 2, bodyVersion: 2 },
+        });
+        await act(async () => readBodyProps()!.onSave?.());
+        expect(definitionActions.update).not.toHaveBeenCalled();
+        await act(async () => readBodyProps()!.menuActions?.find(action => action.id === 'discardChanges')?.onSelect());
+        expect(readBodyProps()!.draftStore.get().name).toBe('Remote revision');
+        expect(definitionActions.update).not.toHaveBeenCalled();
+        expect(getPersistenceStorage().getAllKeys().filter(key => key.startsWith(WORKFLOW_DEVICE_DRAFT_PREFIX))).toEqual([]);
+        await reopened.unmount();
     });
     it('returns a saved workflow with edits to its saved version through Discard changes, and Undo brings the edits back (DESIGN-9 N44)', async () => {
         const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);

@@ -1119,6 +1119,8 @@ export const en = {
         saveAsCopy: 'Save as a copy',
         failedTitle: 'Could not save',
         failedBody: 'Your local work is still here.',
+        deviceDraftUnavailable: 'Draft storage is unavailable. Save before closing to keep your changes.',
+        deviceDraftPrivateValues: 'Re-enter any private values before saving this recovered draft.',
         deleteTitle: 'Delete this workflow?',
         deleteBody: 'Existing Workflows and runs are unaffected and keep working.',
         unsupportedAttachment: 'Attach media through a durable reference before saving this workflow.',

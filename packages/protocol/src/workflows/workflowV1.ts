@@ -446,7 +446,7 @@ export function resolveWorkflowStepResultContractV1(
     : step.result;
 }
 
-export const WorkflowStepSchema = lazyZodSchema(() => z.strictObject({
+const workflowStepFields = lazyZodSchema(() => z.strictObject({
   kind: z.literal('step'),
   id: WorkflowBlockIdSchema,
   name: WorkflowBlockNameV1Schema,
@@ -466,7 +466,9 @@ export const WorkflowStepSchema = lazyZodSchema(() => z.strictObject({
   runWhen: z.optional(WorkflowRunWhenV1Schema),
   ...canonicalFailureFields(),
   retry: z.optional(WorkflowRetryV1Schema),
-}).check(z.refine((step) => step.inputMode === 'none' || step.document.text.length > 0, {
+}));
+
+export const WorkflowStepSchema = lazyZodSchema(() => workflowStepFields.check(z.refine((step) => step.inputMode === 'none' || step.document.text.length > 0, {
   path: ['document', 'text'], message: 'An Agent step needs a prompt or explicit inputless creation',
 }), z.refine((step) => step.decisionMode === undefined || !RAW_TEMPLATE_INTERPOLATION_PATTERN.test(step.document.text), {
   path: ['document', 'text'],
@@ -801,10 +803,11 @@ function replaceWorkflowChildFields<T extends z.ZodMiniObject, Fields extends z.
 }
 
 /** One structural engine for canonical parsing, ingress and normalization. */
-function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInsertBlockV1>(dialect: 'canonical' | 'ingress' | 'insert' | 'stored'): z.ZodMiniType<T> {
+function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInsertBlockV1>(dialect: 'canonical' | 'ingress' | 'insert' | 'stored' | 'draft'): z.ZodMiniType<T> {
   const allowShorthand = dialect === 'ingress';
   const optionalIds = dialect === 'insert';
-  const step = optionalIds ? workflowFieldsWithOptionalId(WorkflowStepSchema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowStepSchema;
+  const step = dialect === 'draft' ? workflowStepFields
+    : optionalIds ? workflowFieldsWithOptionalId(WorkflowStepSchema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowStepSchema;
   const action = optionalIds ? workflowFieldsWithOptionalId(WorkflowActionLeafV1Schema).check(z.superRefine(refineWorkflowActionBindings), z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowActionLeafV1Schema;
   const workflow = optionalIds ? workflowFieldsWithOptionalId(WorkflowNestedLeafV1Schema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowNestedLeafV1Schema;
   const wait = optionalIds ? workflowFieldsWithOptionalId(WorkflowWaitLeafV1Schema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowWaitLeafV1Schema;
@@ -922,6 +925,8 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
 // cyclic composer/attachment imports have finished initializing.
 export const WorkflowBlockSchema = defineStoredReadProjection(lazyZodSchema(() => createWorkflowBlockSchema<WorkflowBlock>('canonical')),
   () => createWorkflowBlockSchema<WorkflowBlock>('stored'));
+/** Local editor snapshots can contain an Agent step whose prompt is still being written. */
+export const WorkflowDraftBlockSchema = lazyZodSchema(() => createWorkflowBlockSchema<WorkflowBlock>('draft'));
 export const WorkflowInsertBlockV1Schema = lazyZodSchema(() => createWorkflowBlockSchema<WorkflowInsertBlockV1>('insert'));
 
 export const WorkflowDefinitionBaseSchema = lazyZodSchema(() => z.strictObject({
