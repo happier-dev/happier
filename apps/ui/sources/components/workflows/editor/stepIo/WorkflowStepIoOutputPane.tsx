@@ -24,7 +24,7 @@ import {
 import { t } from '@/text';
 
 import { WorkflowAgentDetail } from '../../presentation/WorkflowAgentDetail';
-import { formatWorkflowProblemMessage } from '../../presentation/workflowProblemPresentation';
+import { describeKnownWorkflowRunFailure, formatWorkflowProblemMessage } from '../../presentation/workflowProblemPresentation';
 import { formatWorkflowUsageLabel } from '../../presentation/workflowUsagePresentation';
 import { WorkflowReviewValue } from '../../run/WorkflowReviewCard';
 import { useWorkflowRunStepOutput } from '../useWorkflowTestRunPresentation';
@@ -151,6 +151,9 @@ export function WorkflowStepIoOutputPane(
     lifetime: props.runLifetime,
     invocationId: props.invocationId,
   });
+  // A reason the Run already knows in words reads as those words; only an unknown code is shown as it was recorded.
+  const knownReason = run.state === 'ready' && run.reason?.code
+    ? describeKnownWorkflowRunFailure(run.reason.code)?.message ?? null : null;
   const pinned = findWorkflowPinnedOutput(props.pins, props.occurrencePath);
   const [reportOpen, setReportOpen] = React.useState(false);
   const [format, setFormat] = React.useState<OutputFormat>('preview');
@@ -255,10 +258,12 @@ export function WorkflowStepIoOutputPane(
         ) : null}
         {run.state === 'ready' && run.reason !== undefined ? (
           <View style={styles.failureCard} testID={`${testIDPrefix}-output-failure-diagnostics`}>
-            {run.reason.code ? (
+            {knownReason !== null ? (
+              <Text style={styles.failureMessage}>{knownReason}</Text>
+            ) : run.reason.code ? (
               <StatusPill variant="attention" label={run.reason.code} />
             ) : null}
-            {run.reason.message ? (
+            {run.reason.message && run.reason.message !== knownReason ? (
               <Text selectable style={styles.failureMessage}>{run.reason.message}</Text>
             ) : null}
           </View>
@@ -385,7 +390,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   tableHeaderCell: {
     flex: 1,
-    ...Typography.variant('meta', 'strong'),
+    ...Typography.variant('meta', 'semiBold'),
     color: theme.colors.text.secondary,
   },
   tableCell: {

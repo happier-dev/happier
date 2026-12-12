@@ -3,10 +3,7 @@ import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/work
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { buildCheckFirstSugarBlocks } from './checkFirstSugar';
 import { projectWorkflowFlow } from '../flow/workflowFlowProjection';
-import {
-    extractUiCodeStepToolReferences,
-    formatCodeStepPlacementDisclosure,
-} from './stepIo/WorkflowStepIoCodeTab';
+import { extractUiCodeStepToolReferences } from './stepIo/WorkflowStepIoCodeTab';
 import { formatQuietSkippedRunRowSubtitle } from '../run/workflowRunDetailPresentation';
 import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 import { validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
@@ -59,16 +56,6 @@ describe('PLAN-D1 U3 UI (Check first sugar, Code step overlay helpers, Quiet run
         expect(detected.happierActions).toEqual(['workflows.run.list', 'session.status.get']);
         expect(detected.mcpTools).toEqual(['mcp.sentry.get_issue']);
         expect(detected.all).toEqual(['workflows.run.list', 'session.status.get', 'mcp.sentry.get_issue']);
-    });
-
-    it('discloses Code step placement and compute honestly without claiming free', () => {
-        const machineText = formatCodeStepPlacementDisclosure({ placement: 'machine', machineLabel: 'dev-box' });
-        expect(machineText).toContain('Runs on dev-box');
-        expect(machineText.toLowerCase()).not.toContain('free');
-
-        const sandboxText = formatCodeStepPlacementDisclosure({ placement: 'sandbox' });
-        expect(sandboxText).toContain('Uses sandbox compute');
-        expect(sandboxText.toLowerCase()).not.toContain('free');
     });
 
     it('formats quiet outcomes from the settled reason and the recorded summary', () => {

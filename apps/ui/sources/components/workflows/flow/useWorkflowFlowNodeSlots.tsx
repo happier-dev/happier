@@ -137,13 +137,25 @@ export const workflowFlowStyles = StyleSheet.create((theme) => ({
 }));
 
 /** Leaf kinds that are numbered steps and carry a mark (lab `.wm-g`); containers are headers. */
-const FLOW_MARKED_KINDS: ReadonlySet<WorkflowFlowNode['kind']> = new Set(['step', 'action', 'wait', 'workflow', 'evaluator']);
+const FLOW_MARKED_KINDS: ReadonlySet<WorkflowFlowNode['kind']> = new Set(['step', 'action', 'wait', 'workflow', 'code', 'finish', 'evaluator']);
 
 /** A non-agent leaf's kind glyph: the one owner the editor's block headings and Add menu read. */
 const FLOW_KIND_GLYPH: Readonly<Partial<Record<WorkflowFlowNode['kind'], IconName>>> = {
     action: WORKFLOW_BLOCK_KIND_GLYPH.action,
     wait: WORKFLOW_BLOCK_KIND_GLYPH.wait,
     workflow: WORKFLOW_BLOCK_KIND_GLYPH.workflow,
+    code: WORKFLOW_BLOCK_KIND_GLYPH.code,
+    finish: WORKFLOW_BLOCK_KIND_GLYPH.finish,
+};
+
+/** On the editable Canvas a container says what it is with its mark too (lab canvas-authoring); a failure path's is rose. */
+const CANVAS_CONTAINER_GLYPH: Readonly<Partial<Record<WorkflowFlowNode['kind'], IconName>>> = {
+    if: WORKFLOW_BLOCK_KIND_GLYPH.if,
+    loop: WORKFLOW_BLOCK_KIND_GLYPH.loop,
+    group: WORKFLOW_BLOCK_KIND_GLYPH.group,
+    stepFailure: 'warning-circle',
+    onRunFailure: 'warning-circle',
+    alwaysAtEnd: 'checks',
 };
 
 const MAP_LABELS = {
@@ -181,6 +193,7 @@ type FlowNodeInputs = Readonly<{
     testIDPrefix: string;
     theme: Pick<ReturnType<typeof useUnistyles>['theme'], 'colors'>;
     /** Canvas edit hooks folded into per-node retention so untouched nodes keep identical prop references. */
+    /** Whether the node holds an editable list; absent off the editable Canvas. */
     hasSlots?: boolean;
     bindLeading?: (node: WorkflowFlowNode, leading: React.ReactNode) => React.ReactNode;
     renderFact?: (node: WorkflowFlowNode) => React.ReactNode;
@@ -231,6 +244,12 @@ function createNodeSlots(props: FlowNodeInputs) {
                                 : props.agentMarkForNode?.(node) ?? <ExecutionRunAgentMark agentId={null} size={markSize} />}
                     </View>
                 );
+            }
+            const containerGlyph = props.hasSlots === undefined ? undefined : CANVAS_CONTAINER_GLYPH[node.kind];
+            if (containerGlyph !== undefined) {
+                const failurePath = node.kind === 'stepFailure' || node.kind === 'onRunFailure';
+                leading = <Icon name={containerGlyph} size={ICON_SIZE.sm}
+                    color={failurePath ? theme.colors.state.danger.foreground : theme.colors.text.secondary} />;
             }
             return props.bindLeading === undefined ? leading : props.bindLeading(node, leading);
         })(),

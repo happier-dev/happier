@@ -64,6 +64,8 @@ type WorkMapItemProps<TNode extends HappierWorkMapNode> = Readonly<{
   /** The producer's title in place (a rename field); the card does not open while it is shown. */
   labelEditor?: ReactNode;
   onNodeKeyDown?: (node: TNode, key: string) => boolean;
+  /** The name's quiet fact (`labelDetail`) stands on its own line under the name, not after it. */
+  detailBelow: boolean;
   subtitle: ReactNode;
   status: ReactNode;
   detail: ReactNode;
@@ -140,6 +142,7 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
       })}
       style={({ pressed }) => [
         appearance === 'card' ? styles.card : appearance === 'lane' ? styles.laneCaption : styles.headerRow,
+        appearance === 'frame' && props.detailBelow && node.labelDetail !== undefined ? styles.headerRowDetailed : null,
         wrapRow ? styles.rowWrap : null,
         appearance === 'card' ? cardToneSurface(tone, theme.colors) : null,
         presentation.muted ? styles.cardMuted : null,
@@ -151,6 +154,7 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
         <View
           accessibilityElementsHidden
           importantForAccessibility="no-hide-descendants"
+          testID={`${testIDPrefix}-node-${node.nodeId}-mark`}
           style={appearance === 'card' ? styles.mark : styles.glyph}
           onLayout={onLeadingLayout}
         >
@@ -159,6 +163,7 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
       ) : null}
       <View style={[styles.copy, wrapRow ? { minWidth: copyMinWidth } : null]}>
         {editingLabel ? props.labelEditor : <Text
+          testID={`${testIDPrefix}-node-${node.nodeId}-label`}
           role={role}
           strong={selected}
           // A name is read in full (DESIGN-9 P5): the node grows rather than ellipsizing it. A compact map's
@@ -169,10 +174,14 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
           style={{ color: props.labelColor ?? (appearance === 'lane' ? theme.colors.secondaryText : theme.colors.text), overflow: 'hidden' }}
         >
           {node.label}
-          {node.labelDetail === undefined ? null : (
+          {node.labelDetail === undefined || props.detailBelow ? null : (
             <Text role={detailRole(compact)} style={{ color: theme.colors.secondaryText }}>{` \u00b7 ${node.labelDetail}`}</Text>
           )}
         </Text>}
+        {node.labelDetail === undefined || !props.detailBelow ? null : (
+          <Text testID={`${testIDPrefix}-node-${node.nodeId}-detail`} role={detailRole(compact)}
+            style={{ color: theme.colors.secondaryText }}>{node.labelDetail}</Text>
+        )}
         {subtitle ? <View style={styles.subtitle}>{subtitle}</View> : null}
         {stackStatus ? (
           <View style={styles.stackedStatus}>{props.status}</View>

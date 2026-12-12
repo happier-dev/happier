@@ -189,7 +189,7 @@ export function WorkflowFlowView(props: Readonly<{
             onFilterLoopItems: loopScope.filterItems,
             testIDPrefix,
             theme: nodeTheme,
-            hasSlots: canvasHoldsList?.(node) === true,
+            hasSlots: canvasHoldsList?.(node),
             bindLeading: canvasBindLeading,
             renderFact: canvasRenderFact,
         };

@@ -57,6 +57,15 @@ describe('workflow step label', () => {
     } }, leaf('after')];
     expect([...listWorkflowBlockOrdinalsV1(blocks)]).toEqual([['yes', '1'], ['no', '2'], ['judge', '3'], ['after', '4']]);
   });
+  it('numbers a Code and a Finish step like any other leaf', () => {
+    const blocks: WorkflowBlock[] = [
+      { kind: 'code', id: 'read', code: 'return 1;', input: [] },
+      { kind: 'if', id: 'choice', when: { kind: 'exists', value: { kind: 'literal', value: true } },
+        then: [{ ...step, id: 'work' }], otherwise: [{ kind: 'finish', id: 'done', outcome: 'no_work' }] },
+    ];
+    expect([...listWorkflowBlockOrdinalsV1(blocks)]).toEqual([['read', '1'], ['work', '2'], ['done', '3']]);
+  });
+
   it('keeps the prompt fallback separate from the full authored Session name', () => {
     const name = 'Implement '.repeat(12).trim();
     const named = { ...step, name, document: { ...step.document, text: `\n ${'A'.repeat(61)}\nDetails` } };

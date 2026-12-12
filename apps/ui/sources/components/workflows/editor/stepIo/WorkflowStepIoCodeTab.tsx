@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import {
@@ -9,17 +9,19 @@ import {
 import { extractCodeModeToolReferences } from '@happier-dev/protocol/workflows/extractCodeModeToolReferences';
 import type { WorkflowCodeLeafV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
-import { StatusPill } from '@/components/ui/status/StatusPill';
-import { Text, TextInput } from '@/components/ui/text/Text';
+import { CodeEditor } from '@/components/ui/code/editor/CodeEditor';
+import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { t } from '@/text';
 
 import {
     type WorkflowEditorDraftStore,
     useWorkflowEditorSelector,
 } from '../workflowEditorDraftStore';
+import { workflowEditorStyles } from '../workflowEditorStyles';
+import { WorkflowNumberField } from '../WorkflowNumberField';
+import { WorkflowFieldPair, WorkflowKindCardLabelTrack } from '../WorkflowStepDataEditor';
 
 const readDraft = (draft: WorkflowEditorDraft) => draft;
 
@@ -36,26 +38,9 @@ export function extractUiCodeStepToolReferences(code: string): CodeStepDetectedT
 }
 
 /**
- * Honest placement and compute disclosure for `kind: 'code'` steps.
- * Never claims "free" or general hosted read Actions.
- */
-export function formatCodeStepPlacementDisclosure(params: Readonly<{
-    placement: 'machine' | 'sandbox';
-    machineLabel?: string | null;
-}>): string {
-    if (params.placement === 'sandbox') {
-        return 'Uses sandbox compute · ordinary Sandbox access · per-call approvals apply';
-    }
-    const target = params.machineLabel?.trim() ? params.machineLabel.trim() : 'your Machine';
-    return `Runs on ${target} · ordinary Machine access · per-call approvals apply`;
-}
-
-/**
- * 3-column Step I/O overlay centre tab for `kind: 'code'` steps (PLAN-D1 U3):
- * - Honest placement/cost badge
- * - JavaScript code editor receiving `{ input, steps, trigger, tools, happier, mcp, console, signal }`
- * - User-adjustable timeout (seconds)
- * - Visibility-only detected tools list
+ * The Step I/O overlay's centre tab for a Code step (PLAN-D1 U3): the script in the shared code editor, then where
+ * it runs, how long it may run and which Happier and MCP calls it makes, as the Step tab's label/value rows. The
+ * placement is stated plainly: it never claims the run is free, and a detected call grants nothing.
  */
 export function WorkflowStepIoCodeTab(
     props: Readonly<{
@@ -110,8 +95,8 @@ function CodeTabBody(
         () => extractUiCodeStepToolReferences(block.code),
         [block.code],
     );
-    const disclosure = formatCodeStepPlacementDisclosure({ placement, machineLabel });
-    const timeoutSeconds = Math.max(1, Math.round((block.timeoutMs ?? 30_000) / 1000));
+    const stacked = React.useContext(WorkflowKindCardLabelTrack)?.stacked === true;
+    const rowStyle = [workflowEditorStyles.actionFieldRow, stacked ? workflowEditorStyles.actionFieldRowStacked : null];
 
     const writeCode = React.useCallback(
         (update: (current: WorkflowCodeLeafV1) => WorkflowCodeLeafV1, label: string) => {
@@ -127,120 +112,113 @@ function CodeTabBody(
     );
 
     return (
-        <View style={styles.root} testID={`${testIDPrefix}-code-tab`}>
-            <ItemGroup
-                title="Execution placement"
-                description={disclosure}
-            >
-                <SectionContentRow>
-                    <View style={styles.badgeRow}>
-                        <StatusPill
-                            testID={`${testIDPrefix}-code-placement`}
-                            variant="neutral"
-                            label={placement === 'sandbox' ? 'Uses sandbox compute' : `Runs on ${machineLabel?.trim() || 'your Machine'}`}
-                        />
-                    </View>
-                </SectionContentRow>
-            </ItemGroup>
-
-            <ItemGroup
-                title="JavaScript"
-                description="Receives { input, steps, trigger, tools, happier, mcp, console, signal } and returns JSON."
-            >
-                <SectionContentRow>
-                    <TextInput
-                        testID={`${testIDPrefix}-code-editor`}
-                        editable={editable}
-                        multiline
+        <ScrollView
+            style={styles.scroll}
+            contentContainerStyle={styles.root}
+            keyboardShouldPersistTaps="handled"
+            testID={`${testIDPrefix}-code-tab`}
+        >
+            <View style={styles.codeSection}>
+                <Text style={styles.sectionLabel}>{t('workflows.page.blocks.codeTitle')}</Text>
+                <View style={styles.editor}>
+                    <CodeEditor
+                        resetKey={block.id}
                         value={block.code}
-                        onChangeText={(nextCode) => writeCode((current) => ({ ...current, code: nextCode }), 'Edit code')}
-                        placeholder='return { outcome: "no_work", summary: "Nothing to do" };'
-                        style={styles.codeInput}
-                    />
-                </SectionContentRow>
-            </ItemGroup>
-
-            <ItemGroup
-                title="Timeout (seconds)"
-                description="Hard-kills the child process if the script does not settle in time."
-            >
-                <SectionContentRow>
-                    <TextInput
-                        testID={`${testIDPrefix}-code-timeout`}
-                        editable={editable}
-                        keyboardType="numeric"
-                        value={String(timeoutSeconds)}
-                        onChangeText={(raw) => {
-                            const parsed = Number.parseInt(raw.trim(), 10);
-                            if (Number.isFinite(parsed) && parsed > 0) {
-                                writeCode((current) => ({ ...current, timeoutMs: parsed * 1000 }), 'Edit timeout');
-                            }
+                        language="javascript"
+                        readOnly={!editable}
+                        // The draft saves on its own, so a keystroke reaches it at once rather than after a pause
+                        // that closing the step could cut short.
+                        changeDebounceMs={0}
+                        onChange={(nextCode) => {
+                            if (nextCode === block.code) return;
+                            writeCode((current) => ({ ...current, code: nextCode }), t('workflows.page.blocks.codeTitle'));
                         }}
-                        style={styles.timeoutInput}
+                        testID={`${testIDPrefix}-code-editor`}
                     />
-                </SectionContentRow>
-            </ItemGroup>
-
-            <ItemGroup
-                title="Detected tools"
-                description="Visibility only — normal per-call Action and MCP approvals apply at runtime."
-            >
-                <SectionContentRow>
-                    {detected.all.length === 0 ? (
-                        <Text testID={`${testIDPrefix}-code-tools-empty`} style={styles.mutedText}>
-                            No happier.* or mcp.* calls detected in this script.
+                </View>
+                <Text style={workflowEditorStyles.actionFieldNote}>{t('workflows.run.stepIo.codeReceives')}</Text>
+            </View>
+            <View style={styles.fields}>
+                <View style={rowStyle}>
+                    <WorkflowFieldPair
+                        label={t('workflows.triggers.editor.runsOn')}
+                        trackKey="code-runs-on"
+                        {...(placement === 'sandbox' ? {
+                            note: <Text style={workflowEditorStyles.actionFieldNote}>{t('workflows.run.stepIo.codeSandboxNote')}</Text>,
+                        } : {})}
+                    >
+                        <Text style={styles.value} testID={`${testIDPrefix}-code-placement`}>
+                            {placement === 'sandbox'
+                                ? t('workflows.run.stepIo.codeSandbox')
+                                : machineLabel?.trim() || t('workflows.run.stepIo.codeMachine')}
                         </Text>
-                    ) : (
-                        <View testID={`${testIDPrefix}-code-tools-list`} style={styles.toolsList}>
-                            {detected.all.map((toolName) => (
-                                <StatusPill
-                                    key={toolName}
-                                    variant="neutral"
-                                    label={toolName}
-                                />
-                            ))}
-                        </View>
-                    )}
-                </SectionContentRow>
-            </ItemGroup>
-        </View>
+                    </WorkflowFieldPair>
+                </View>
+                <View style={rowStyle} pointerEvents={editable ? 'auto' : 'none'}>
+                    <WorkflowFieldPair label={t('workflows.editor.timeoutTitle')} trackKey="code-timeout" labelAlign="control">
+                        <WorkflowNumberField
+                            presentation="track"
+                            label={t('workflows.editor.timeoutTitle')}
+                            value={block.timeoutMs}
+                            onChange={(timeoutMs) => writeCode(
+                                ({ timeoutMs: _previous, ...current }) => timeoutMs === undefined ? current : { ...current, timeoutMs },
+                                t('workflows.editor.timeoutTitle'),
+                            )}
+                            placeholder={t('workflows.run.stepIo.codeDefaultLimit')}
+                            {...(block.timeoutMs === undefined ? {} : { suffix: t('workflows.editor.timeoutUnit') })}
+                            accessibilityHint={t('workflows.run.stepIo.codeLimitExplain')}
+                            testID={`${testIDPrefix}-code-timeout`}
+                        />
+                    </WorkflowFieldPair>
+                </View>
+                <View style={rowStyle}>
+                    <WorkflowFieldPair
+                        label={t('workflows.run.stepIo.codeUses')}
+                        trackKey="code-uses"
+                        {...(detected.all.length === 0 ? {} : {
+                            note: <Text style={workflowEditorStyles.actionFieldNote}>{t('workflows.run.stepIo.codeUsesNote')}</Text>,
+                        })}
+                    >
+                        {detected.all.length === 0 ? (
+                            <Text testID={`${testIDPrefix}-code-tools-empty`} style={styles.quietValue}>
+                                {t('workflows.run.stepIo.codeUsesNone')}
+                            </Text>
+                        ) : (
+                            <View testID={`${testIDPrefix}-code-tools-list`} style={styles.tools}>
+                                {detected.all.map((toolName) => (
+                                    <Text key={toolName} style={styles.tool}>{toolName}</Text>
+                                ))}
+                            </View>
+                        )}
+                    </WorkflowFieldPair>
+                </View>
+            </View>
+        </ScrollView>
     );
 }
 
 const styles = StyleSheet.create((theme) => ({
-    root: {
-        gap: theme.space.s12,
+    scroll: { flex: 1, minHeight: 0 },
+    root: { flexGrow: 1, paddingBottom: theme.space.s24 },
+    // The script takes the room the facts below it leave.
+    codeSection: {
+        flexGrow: 1,
+        paddingHorizontal: theme.space.s16,
+        paddingTop: theme.space.s16,
+        gap: theme.space.s8,
     },
-    badgeRow: {
-        flexDirection: 'row',
-        flexWrap: 'wrap',
-        gap: theme.space.s4,
-    },
-    codeInput: {
-        ...Typography.mono(),
-        minHeight: 160,
-        color: theme.colors.text.primary,
-        backgroundColor: theme.colors.surface.base,
-        borderRadius: theme.borderRadius.md,
-        padding: theme.space.s8,
-        textAlignVertical: 'top',
-    },
-    timeoutInput: {
-        ...Typography.variant('body'),
-        color: theme.colors.text.primary,
-        backgroundColor: theme.colors.surface.base,
-        borderRadius: theme.borderRadius.sm,
-        paddingHorizontal: theme.space.s8,
-        paddingVertical: theme.space.s4,
-        width: 120,
-    },
-    toolsList: {
-        flexDirection: 'row',
-        flexWrap: 'wrap',
-        gap: theme.space.s4,
-    },
-    mutedText: {
-        ...Typography.variant('meta'),
+    sectionLabel: {
+        ...Typography.variant('body', 'medium'),
         color: theme.colors.text.secondary,
     },
+    editor: { flexGrow: 1, minHeight: 240 },
+    fields: {
+        paddingHorizontal: theme.space.s16,
+        paddingTop: theme.space.s16,
+        gap: theme.space.s16,
+    },
+    value: { ...Typography.variant('body'), color: theme.colors.text.primary },
+    quietValue: { ...Typography.variant('body'), color: theme.colors.text.secondary },
+    tools: { gap: theme.space.s2 },
+    tool: { ...Typography.variant('body'), ...Typography.mono(), color: theme.colors.text.primary },
 }));

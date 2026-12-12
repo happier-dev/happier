@@ -197,4 +197,51 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     expect(text).toContain('Action requires explicit approval');
     expect(screen.findByTestId('test-output-metrics')).not.toBeNull();
   });
+
+  it('says a reason the Run knows in words instead of its recorded code', async () => {
+    mockFactRef.current = {
+      id: 'inv-fail',
+      contentRevision: 2,
+      status: 'failed',
+      attemptNumber: 3,
+      createdAt: '2026-12-09T10:00:00.000Z',
+      updatedAt: '2026-12-09T10:00:04.000Z',
+      opened: {
+        index: { contentRevision: 2 },
+        progress: {
+          reason: {
+            code: 'approval_required',
+            message: 'Action requires explicit approval',
+          },
+          usage: { inputTokens: 500, outputTokens: 80, totalTokens: 580 },
+        },
+      },
+    };
+
+    const draftStore = createWorkflowEditorReadable({ name: 'Test', ...sampleDefinition });
+    const screen = await renderScreen(
+      <WorkflowStepIoOutputPane
+        draftStore={draftStore}
+        blockId="analyze"
+        onChange={vi.fn()}
+        editable={false}
+        runId="run-fail"
+        runDefinition={sampleDefinition}
+        runHistory={emptyHistory}
+        runLifetime={null}
+        invocationId="inv-fail"
+        occurrencePath={{ blockId: 'analyze', scope: [] }}
+        pinScope={null}
+        pins={[]}
+        testIDPrefix="test"
+      />,
+    );
+
+    const diagnostics = screen.findByTestId('test-output-failure-diagnostics');
+    expect(diagnostics).not.toBeNull();
+    const text = screen.getTextContent();
+    expect(text).not.toContain('approval_required');
+    expect(text).toContain('Action requires explicit approval');
+    expect(screen.findByTestId('test-output-metrics')).not.toBeNull();
+  });
 });

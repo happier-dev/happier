@@ -221,6 +221,11 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     expect(screen.findByTestId('wf-step-io-next')?.props.disabled).toBe(true);
     screen.pressByTestId('wf-step-io-previous');
     expect(onOpenBlock).toHaveBeenCalledWith('step-1');
+    // Each earlier step's result is named by its step, so two results never read alike.
+    const { Item } = await import('@/components/ui/lists/Item');
+    const inputs = screen.findAllByType(Item).filter((node) => String(node.props.testID).startsWith('wf-step-io-input-option-'))
+      .map((node) => node.props.title as string);
+    expect(inputs).toContain('Fetch release board');
   });
 
   it('does not duplicate the Repeat group title above the Repeat mode control in WorkflowLoopOptions', async () => {

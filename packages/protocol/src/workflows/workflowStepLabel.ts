@@ -201,8 +201,8 @@ export function readWorkflowSetupInstallPackagesV1(block: unknown): Readonly<{
 }
 
 /**
- * The one visible numbering of a workflow's blocks (lab `editor-E1`): every leaf — an Agent step, a
- * Wait for you, an Action, a Run a workflow, a loop's deciding step — is numbered 1, 2, 3 … in authored
+ * The one visible numbering of a workflow's blocks (lab `editor-E1`): every leaf — an Agent step, a Code
+ * or Finish step, a Wait for you, an Action, a Run a workflow, a loop's deciding step — is numbered 1, 2, 3 … in authored
  * execution order across lanes and bodies; containers (Side by side, Repeat, If) are unnumbered and show
  * their kind mark instead. The editor heading, the Flow/Run map, Activity rows and a step Session's title
  * all read this owner, so one step has one number everywhere. A nested workflow numbers its own blocks.
@@ -211,8 +211,9 @@ export function readWorkflowSetupInstallPackagesV1(block: unknown): Readonly<{
  */
 export function listWorkflowBlockOrdinalsV1(blocks: readonly WorkflowBlock[]): ReadonlyMap<string, string> {
   const ordinals = new Map<string, string>();
-  for (const block of walkWorkflowBlocks(blocks)) {
-    if (block.kind === 'step' || block.kind === 'wait' || block.kind === 'action' || block.kind === 'workflow') {
+  for (const block of walkWorkflowBlocks(blocks, 'execution')) {
+    if (block.kind === 'step' || block.kind === 'wait' || block.kind === 'action' || block.kind === 'workflow'
+      || block.kind === 'code' || block.kind === 'finish') {
       ordinals.set(block.id, String(ordinals.size + 1));
     }
   }

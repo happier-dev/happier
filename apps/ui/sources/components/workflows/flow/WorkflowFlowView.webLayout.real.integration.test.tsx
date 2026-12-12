@@ -359,6 +359,17 @@ describe('Flow readability in the actual browser layout (FF-N3DEEP)', () => {
         const otherwise = layout.rect('flow-node-post');
         expect(otherwise.left - yes.right).toBeGreaterThanOrEqual(24);
         expect(centre(layout.rect('flow-node-risk'))).toBeCloseTo(spine, 0);
+        // Its card reads like a step's: its mark, its name, and what it tests on the line under the name (lab `5 Any high-risk cards?`).
+        const question = host.querySelector('[data-testid="flow-node-risk"]')!;
+        expect(question.querySelector('[data-testid="flow-node-risk-mark"]')).not.toBeNull();
+        const name = layout.rect('flow-node-risk-label');
+        const tested = layout.rect('flow-node-risk-detail');
+        expect(tested.top).toBeGreaterThanOrEqual(name.bottom - 1);
+        expect(tested.left).toBeCloseTo(name.left, 0);
+        // What runs after the run carries its mark too.
+        for (const nodeId of ['#onRunFailure', '#alwaysAtEnd', 'fetch#onFailure']) {
+            expect(host.querySelector(`[data-testid="flow-node-${nodeId}-mark"]`), nodeId).not.toBeNull();
+        }
         // Nothing leaves the canvas.
         for (const node of projection.nodes) {
             const row = layout.rect(`flow-node-${node.nodeId}`);

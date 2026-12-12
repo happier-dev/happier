@@ -80,9 +80,18 @@ export function projectWorkflowFlow(
     otherwise: t('workflows.editor.otherwise'),
     evaluator: t('workflows.editor.evaluator'),
     groupAlways: t('workflows.runWhen.always'),
+    stepFailure: t('workflows.runWhen.ifFailure'),
+    onRunFailure: t('workflows.map.whenRunFails'),
+    alwaysAtEnd: t('workflows.map.alwaysAtEnd'),
   };
+  // Only the editable Canvas says when a run's closing lists run; a Run's map shows what ran.
+  const closingLists: Readonly<Partial<Record<string, string>>> = options.editableLists === true ? {
+    onRunFailure: t('workflows.map.whenRunFailsSub'),
+    alwaysAtEnd: t('workflows.map.alwaysAtEndSub'),
+  } : {};
   const nodes = projectWorkMapV1(definition, labels, { frozenChildren, blockLabels, ...options })
-    .map(node => declareFlowNode({ ...node, observed: false }));
+    .map(node => declareFlowNode({ ...node, observed: false,
+      ...(closingLists[node.kind] === undefined ? {} : { labelDetail: closingLists[node.kind] }) }));
   return { source: 'definition', ...buildHappierWorkMap({ relationships: 'authored', nodes }) };
 }
 

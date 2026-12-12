@@ -1,0 +1,75 @@
+import * as React from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+
+import type { CodeEditorProps } from '@/components/ui/code/editor/codeEditorTypes';
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+
+import { createWorkflowEditorReadable } from '../workflowEditorDraftStore';
+
+// The code editor is a platform surface (Monaco / a WebView) that cannot mount in the test renderer.
+vi.mock('@/components/ui/code/editor/CodeEditor', () => ({
+    CodeEditor: (props: CodeEditorProps) => React.createElement('MockCodeEditor', props),
+}));
+
+const { WorkflowStepIoCodeTab } = await import('./WorkflowStepIoCodeTab');
+
+const definition = (code: string, timeoutMs?: number): WorkflowDefinitionV1 => ({
+    version: 1,
+    defaults: {},
+    inputs: [],
+    blocks: [{ kind: 'code', id: 'fetch', name: 'Fetch', code, ...(timeoutMs === undefined ? {} : { timeoutMs }) }],
+});
+
+async function renderTab(code: string, options: Readonly<{ timeoutMs?: number; placement?: 'machine' | 'sandbox'; machineLabel?: string }> = {}) {
+    const onChange = vi.fn();
+    const screen = await renderScreen(
+        <WorkflowStepIoCodeTab
+            draftStore={createWorkflowEditorReadable({ name: 'Triage', ...definition(code, options.timeoutMs) })}
+            blockId="fetch"
+            onChange={onChange}
+            editable
+            {...(options.placement === undefined ? {} : { placement: options.placement })}
+            {...(options.machineLabel === undefined ? {} : { machineLabel: options.machineLabel })}
+            testIDPrefix="io"
+        />,
+    );
+    return { screen, onChange };
+}
+
+describe('WorkflowStepIoCodeTab', () => {
+    afterEach(standardCleanup);
+
+    it('names the Machine it runs on once, and says when a sandbox uses its own compute', async () => {
+        const onMachine = await renderTab('return {};', { machineLabel: 'dev-box' });
+        expect(onMachine.screen.getTextContent().split('dev-box')).toHaveLength(2);
+        standardCleanup();
+
+        const sandbox = await renderTab('return {};', { placement: 'sandbox', machineLabel: 'dev-box' });
+        expect(sandbox.screen.getTextContent()).not.toContain('dev-box');
+        expect(sandbox.screen.getTextContent()).toContain('Uses sandbox compute');
+        expect(sandbox.screen.getTextContent().toLowerCase()).not.toContain('free');
+    });
+
+    it('writes each edit to the step at once, and clearing the limit removes it', async () => {
+        const { screen, onChange } = await renderTab('return 1;', { timeoutMs: 5_000 });
+        const editor = screen.root.findByType('MockCodeEditor' as never);
+        expect(editor.props).toMatchObject({ value: 'return 1;', language: 'javascript', changeDebounceMs: 0 });
+
+        React.act(() => { editor.props.onChange('return 2;'); });
+        expect(onChange.mock.lastCall?.[0].blocks[0]).toMatchObject({ code: 'return 2;', timeoutMs: 5_000 });
+
+        await React.act(async () => { screen.changeTextByTestId('io-code-timeout', ''); });
+        expect(onChange.mock.lastCall?.[0].blocks[0]).not.toHaveProperty('timeoutMs');
+    });
+
+    it('lists the calls it found with what still guards them, or says there are none', async () => {
+        const used = await renderTab('return await happier["workflows.run.list"]({});');
+        expect(used.screen.getTextContent()).toContain('workflows.run.list');
+        expect(used.screen.getTextContent()).toContain('usual approval');
+        standardCleanup();
+
+        const none = await renderTab('return {};');
+        expect(none.screen.findByTestId('io-code-tools-empty')).not.toBeNull();
+    });
+});

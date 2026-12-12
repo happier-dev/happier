@@ -13,9 +13,11 @@ export function workflowBlockReferenceLabel(block: WorkflowBlock, fallbackLabel?
   switch (block.kind) {
     case 'step':
     case 'wait':
+    case 'code':
+    case 'finish':
     case 'parallel':
     case 'group':
-    case 'if': return workflowBlockKindLabel(block.kind) ?? '';
+    case 'if': return workflowBlockKindLabel(block.kind);
     case 'action': {
       // A Machine setup leaf is named after the software it installs, not the Action's generic title.
       const packages = readWorkflowSetupInstallPackagesV1(block)?.requested;
@@ -32,17 +34,18 @@ export function workflowBlockReferenceLabel(block: WorkflowBlock, fallbackLabel?
 }
 
 /** A kind's own noun ("Agent step", "Action", "Repeat"): what a named block is, said once beside its name. */
-export function workflowBlockKindLabel(kind: WorkflowBlock['kind']): string | null {
+export function workflowBlockKindLabel(kind: WorkflowBlock['kind']): string {
   switch (kind) {
     case 'step': return t('workflows.editor.addStep');
     case 'wait': return t('workflows.page.blocks.waitTitle');
+    case 'code': return t('workflows.page.blocks.codeTitle');
+    case 'finish': return t('workflows.page.blocks.finishTitle');
     case 'action': return t('workflows.page.blocks.menuAction');
     case 'workflow': return t('workflows.page.blocks.menuRun');
     case 'parallel': return t('workflows.editor.addParallel');
     case 'group': return t('workflows.editor.addGroup');
     case 'if': return t('workflows.editor.addIf');
     case 'loop': return t('workflows.editor.addLoop');
-    default: return null;
   }
 }
 

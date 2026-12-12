@@ -367,7 +367,7 @@ export function WorkflowStepIoInputPane(
                     return (
                       <Item
                         key={option.id}
-                        title={option.title}
+                        title={label}
                         {...(detail === undefined ? {} : { detail })}
                         density="compact"
                         showChevron={false}

@@ -245,6 +245,8 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
       paddingRight: theme.spacing.xsmall,
       borderRadius: theme.radii.control,
     },
+    // A header of two lines fills its height, so it keeps its own room before the frame's first content.
+    headerRowDetailed: { paddingBottom: theme.spacing.small },
     laneCaption: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -329,7 +331,7 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
 }
 
 export type WorkMapStyles = Record<
-  | 'container' | 'item' | 'card' | 'headerRow' | 'laneCaption' | 'frame'
+  | 'container' | 'item' | 'card' | 'headerRow' | 'headerRowDetailed' | 'laneCaption' | 'frame'
   | 'mark' | 'glyph' | 'copy' | 'rowWrap' | 'subtitle' | 'stackedStatus'
   | 'trailingStatus' | 'rowSelected' | 'rowPressed' | 'cardMuted'
   | 'sequence' | 'sequenceItem' | 'rail' | 'railEnd' | 'railFirst' | 'railEndFirst'
@@ -509,6 +511,8 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
         leading={props.renderLeading?.(node) ?? null}
         labelEditor={editing ? props.renderLabel?.(node) : undefined}
         onNodeKeyDown={editing ? props.onNodeKeyDown : undefined}
+        // On the spine a card or frame holds its fact on a second line (lab `canvas-authoring`); a caption at a bus keeps one line.
+        detailBelow={spine && (appearance === 'card' || appearance === 'frame')}
         subtitle={subtitle}
         status={status === undefined ? props.renderStatus?.(node) : (
           <Text role={detailRole} strong={status.tone !== undefined && status.tone !== 'neutral'}
