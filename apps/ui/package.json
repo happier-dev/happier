@@ -296,6 +296,7 @@
     "css-tree": "3.2.1",
     "diff": "^8.0.2",
     "expo": "58.1.2",
+    "expo-alternate-app-icons": "11.0.0",
     "expo-application": "~58.1.2",
     "expo-asset": "~58.0.21",
     "expo-audio": "~58.0.12",
