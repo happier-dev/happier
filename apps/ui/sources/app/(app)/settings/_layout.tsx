@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Stack } from '@/components/appShell/workspace/destinationRoute';
-import { useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { useDestinationInstanceKey, useDestinationPathname } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { useOptionalAuth } from '@/auth/context/AuthContext';
@@ -12,8 +12,25 @@ import { createAppStackScreenOptions, useAppStackUsesCustomHeader } from '@/comp
 import { getSettingsStackScreenDefinitions } from '@/components/settings/navigation/settingsRouteRegistry';
 import { createSettingsLayoutRoute } from '@/components/settings/navigation/createSettingsLayoutRoute';
 import { SettingsPresentationRouteKeeper } from '@/components/settings/navigation/SettingsPresentationRouteKeeper';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useHostedVoiceBalanceDemand } from '@/sync/domains/voice/hostedVoiceBalanceResource';
+import { useSetting } from '@/sync/store/hooks';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { getPreferredLanguage, t } from '@/text';
+
+function VoiceSettingsBalanceDemand() {
+    const path = useDestinationPathname();
+    const presented = useLayoutPresentationActive();
+    if (!presented || (path !== SETTINGS_ROUTES.voice && path !== SETTINGS_ROUTES.voiceDictation)) return null;
+    return <PresentedVoiceBalanceDemand dictation={path === SETTINGS_ROUTES.voiceDictation} />;
+}
+
+function PresentedVoiceBalanceDemand({ dictation }: { dictation: boolean }) {
+    const voice = useSetting('voice');
+    useHostedVoiceBalanceDemand(dictation || !!voice?.providerId);
+    return null;
+}
 
 function SettingsLayoutBody() {
     const showAccountNavigation = useOptionalAuth()?.isAuthenticated === true;
@@ -53,6 +70,7 @@ function SettingsLayoutBody() {
             <NavigationLargeTitleProvider largeTitle={deviceType === 'phone'}>
             <NavigationTitleChromeProvider showsTitle={hosted ? hostedShowsTitle : !isModalPresentation} publisher={publisher ?? undefined}>
             <SettingsShell showAccountNavigation={showAccountNavigation}>
+                <VoiceSettingsBalanceDemand />
                 {navigator}
             </SettingsShell>
             </NavigationTitleChromeProvider>

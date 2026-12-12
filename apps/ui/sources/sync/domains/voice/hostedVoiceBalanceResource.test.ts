@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { HostedVoiceBalance } from '@happier-dev/protocol/voice/hostedVoice';
+import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -16,7 +17,7 @@ import type { HostedVoiceBalanceEntry } from './hostedVoiceBalanceResource';
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { getStorage } = await import('@/sync/domains/state/storage');
-const { invalidateHostedVoiceBalance, refreshHostedVoiceBalance, useHostedVoiceBalance } =
+const { invalidateHostedVoiceBalance, refreshHostedVoiceBalance, useHostedVoiceBalance, useHostedVoiceBalanceDemand } =
     await import('./hostedVoiceBalanceResource');
 
 const path = '/v1/voice/balance';
@@ -73,6 +74,11 @@ describe('hosted Voice balance demand', () => {
 
     it.each(['complete', 'release'] as const)('refreshes a visible balance after hosted %s', async (action) => {
         await signInToHome(true);
+        const { settings } = getStorage().getState();
+        getStorage().setState({
+            settingsScope: { serverId, accountId: 'account-a' },
+            settings: { ...settings, voice: acceptHostedVoiceProcessing(settings.voice) },
+        });
         homes.answer(serverId, path, { body: balance(50) });
         homes.answer(serverId, 'POST /v1/voice/token', { body: {
             allowed: true, token: 'provider-token', leaseId: 'lease-1', bindingNonce: 'nonce-1',
@@ -143,28 +149,33 @@ describe('hosted Voice balance demand', () => {
         expect(surface.getCurrent().data).toEqual(balance(70));
     });
 
-    it('reuses a fresh balance across the hub-to-Dictation handoff and reads again on a later open', async () => {
+    it('shares one balance while the Settings parent remains presented, and reads again after leaving', async () => {
         await signInToHome(true);
         const now = Date.now();
         const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
         try {
             homes.answer(serverId, path, { body: balance(100) });
+            const settings = await renderHook(() => useHostedVoiceBalanceDemand(true));
             const hub = await renderHook(() => useHostedVoiceBalance(selectEntry));
             await vi.waitFor(() => expect(hub.getCurrent().data).toEqual(balance(100)));
             await hub.unmount();
 
-            clock.mockReturnValue(now + 1_314);
+            clock.mockReturnValue(now + 10_000);
             homes.answer(serverId, path, { body: balance(80) });
             const dictation = await renderHook(() => useHostedVoiceBalance(selectEntry));
+            await act(async () => {});
             expect(reads()).toBe(1);
             expect(dictation.getCurrent().data).toEqual(balance(100));
-            await dictation.unmount();
-
-            clock.mockReturnValue(now + 10_000);
-            expect(reads()).toBe(1);
-            const reopened = await renderHook(() => useHostedVoiceBalance(selectEntry));
-            await vi.waitFor(() => expect(reopened.getCurrent().data).toEqual(balance(80)));
+            await act(async () => { await refreshHostedVoiceBalance(); });
+            expect(dictation.getCurrent().data).toEqual(balance(80));
             expect(reads()).toBe(2);
+            await dictation.unmount();
+            await settings.unmount();
+
+            homes.answer(serverId, path, { body: balance(60) });
+            const reopened = await renderHook(() => useHostedVoiceBalance(selectEntry));
+            await vi.waitFor(() => expect(reopened.getCurrent().data).toEqual(balance(60)));
+            expect(reads()).toBe(3);
         } finally {
             clock.mockRestore();
         }
