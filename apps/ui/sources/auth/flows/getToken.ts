@@ -334,6 +334,40 @@ export type AuthGetTokenAtEndpointParams = Readonly<{
     verifiedServerFeaturesSnapshot?: ServerFeaturesSnapshot & { status: 'ready' };
 }>;
 
+function isReusableVerifiedServerFeaturesSnapshot(params: Readonly<{
+    snapshot: (ServerFeaturesSnapshot & { status: 'ready' }) | undefined;
+    expectedServerIdentityId: string | null;
+    requireKeyChallengeV2: boolean;
+}>): boolean {
+    const snapshot = params.snapshot;
+    if (!snapshot || snapshot.status !== 'ready') return false;
+    if (
+        params.expectedServerIdentityId
+        && readObservedServerIdentityId(snapshot) !== params.expectedServerIdentityId
+    ) {
+        return false;
+    }
+    if (readNestedBoolean(snapshot.features, ['features', 'auth', 'login', 'keyChallenge', 'enabled']) === false) {
+        return false;
+    }
+    if (params.requireKeyChallengeV2 && snapshot.features.capabilities.auth.keyChallenge.v2 !== true) {
+        return false;
+    }
+    return true;
+}
+
+function isStaleCapabilityAuthFailure(
+    error: unknown,
+    reusedSnapshot: ServerFeaturesSnapshot & { status: 'ready' },
+): boolean {
+    if (!(error instanceof HappyError) || error.code !== undefined) return false;
+    const usedV2 = reusedSnapshot.features.capabilities.auth.keyChallenge.v2 === true;
+    if (usedV2) {
+        return error.status === 404 || error.status === 405 || error.status === 501;
+    }
+    return error.status === 400 || error.status === 404 || error.status === 405 || error.status === 422;
+}
+
 /**
  * Authenticate against an explicitly selected Home/Account Service endpoint.
  * `canonicalServerUrl` is the stable v2 audience; any runtime transport origin
@@ -369,7 +403,24 @@ export async function authGetTokenAtEndpoint(
     };
     const rotated = params.locator !== undefined;
     if (rotated && params.admission) throw new Error('Rotated recovery key requires an existing Account');
-    const { credentials, proof } = await authGetTokenCore({
+    const credentialTarget: AuthCredentialTarget = params.credentialTarget ?? 'ordinary_home';
+    const requireKeyChallengeV2 = rotated || params.requireKeyChallengeV2;
+    const liveProbe = () => probeServerFeaturesAtUrl({
+        endpointUrl: params.endpointUrl,
+        ...(params.runtimeOrigin ? { runtimeOrigin: params.runtimeOrigin } : {}),
+        ...(params.homeCarrier ? { homeCarrier: params.homeCarrier } : {}),
+        serverId: targetServerId,
+        signal: params.signal,
+        force: true,
+    });
+    const reusableVerifiedSnapshot = isReusableVerifiedServerFeaturesSnapshot({
+        snapshot: params.verifiedServerFeaturesSnapshot,
+        expectedServerIdentityId,
+        requireKeyChallengeV2: requireKeyChallengeV2
+            || credentialTarget === 'account_directory'
+            || params.proofSuite === 'ml-dsa-65',
+    }) ? params.verifiedServerFeaturesSnapshot : undefined;
+    const runAuthCore = (probe: () => Promise<ServerFeaturesSnapshot>) => authGetTokenCore({
         secret: params.secret,
         locator: params.locator,
         ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
@@ -379,17 +430,10 @@ export async function authGetTokenAtEndpoint(
         ...(expectedServerIdentityId ? { expectedServerIdentityId } : {}),
         ...(params.issuedChallenge ? { issuedChallenge: params.issuedChallenge } : {}),
         ...(rotated ? { proofSuite: 'ml-dsa-65' } : params.proofSuite ? { proofSuite: params.proofSuite } : {}),
-        requireKeyChallengeV2: rotated || params.requireKeyChallengeV2,
-        credentialTarget: params.credentialTarget ?? 'ordinary_home',
+        requireKeyChallengeV2,
+        credentialTarget,
         request,
-        probe: async () => params.verifiedServerFeaturesSnapshot ?? await probeServerFeaturesAtUrl({
-                endpointUrl: params.endpointUrl,
-                ...(params.runtimeOrigin ? { runtimeOrigin: params.runtimeOrigin } : {}),
-                ...(params.homeCarrier ? { homeCarrier: params.homeCarrier } : {}),
-                serverId: targetServerId,
-                signal: params.signal,
-                force: true,
-            }),
+        probe,
         resolveAudience: (snapshot) => {
             const origin = canonicalizeKeyChallengeV2AudienceOrigin(anchorUrl);
             const observedIdentity = readObservedServerIdentityId(snapshot);
@@ -402,6 +446,23 @@ export async function authGetTokenAtEndpoint(
             };
         },
     });
+    let authResult: Awaited<ReturnType<typeof authGetTokenCore>>;
+    if (reusableVerifiedSnapshot) {
+        try {
+            authResult = await runAuthCore(async () => reusableVerifiedSnapshot);
+        } catch (error) {
+            const shouldFallbackToLiveProbe =
+                !params.issuedChallenge
+                && !params.signal?.aborted
+                && params.isCurrent?.() !== false
+                && isStaleCapabilityAuthFailure(error, reusableVerifiedSnapshot);
+            if (!shouldFallbackToLiveProbe) throw error;
+            authResult = await runAuthCore(liveProbe);
+        }
+    } else {
+        authResult = await runAuthCore(liveProbe);
+    }
+    const { credentials, proof } = authResult;
     assertCurrent();
     if (proof) params.onRedeemedKeyProof?.(proof);
     return credentials;

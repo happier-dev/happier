@@ -18,6 +18,10 @@ import { Modal } from '@/modal';
 import { digest } from '@/platform/digest';
 import { getRandomBytesAsync } from '@/platform/cryptoRandom';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
+import {
+    resolveCurrentVerifiedServerFeaturesSnapshotForTarget,
+    type VerifiedHomeServerFeaturesObservation,
+} from '@/sync/api/capabilities/serverFeaturesClient';
 import { guardAccountEncryptionFirstKeyCredentialMutation } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { formatOperationFailedDebugMessage } from '@/utils/errors/formatOperationFailedDebugMessage';
@@ -50,6 +54,8 @@ export type ExecuteHomeAuthenticationOptions = Readonly<{
     returnTo: string;
     transport?: AccountDirectoryAuthTransport;
     keyChallengeV2Available?: boolean;
+    /** Verified /v1/features observation from Welcome; reused only for the same current Home. */
+    verifiedServerFeatures?: VerifiedHomeServerFeaturesObservation;
     accountContinuation?: AccountHomeAuthenticationContinuation;
     signal?: AbortSignal;
     retryServerCheck?: () => void;
@@ -265,6 +271,13 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
             });
             if (!mayStart) return;
             secret = await getRandomBytesAsync(32);
+            const verifiedServerFeaturesSnapshot = resolveCurrentVerifiedServerFeaturesSnapshotForTarget({
+                verified: options.verifiedServerFeatures,
+                endpointUrl: resolvedTarget.endpointUrl,
+                ...transportFields(options.transport),
+                serverId: resolvedTarget.serverId,
+                serverIdentityId: resolvedTarget.serverIdentityId,
+            });
             const credentials = await authGetTokenAtEndpoint({
                 ...resolvedTarget,
                 ...transportFields(options.transport),
@@ -272,6 +285,7 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
                 secret,
                 ...(hostedTermsRequired ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
                 requireKeyChallengeV2: options.keyChallengeV2Available === true,
+                ...(verifiedServerFeaturesSnapshot ? { verifiedServerFeaturesSnapshot } : {}),
                 ...(options.teamAdmission?.invitationToken
                     ? { admission: { kind: 'team_invitation' as const, token: options.teamAdmission.invitationToken } }
                     : {}),

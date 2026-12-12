@@ -1,0 +1,809 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
+import { executeHomeAuthentication } from '@/auth/flows/executeHomeAuthentication';
+import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
+import { useAuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
+import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
+import { PreAuthOnboardingWizardEntry } from '@/components/onboarding/preAuth/PreAuthOnboardingWizardEntry';
+import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { homeConnectionDescriptorFixture } from '@/dev/testkit/fixtures/homeConnectionFixtures';
+import { encodeBase64 } from '@/encryption/base64';
+import {
+    deleteServerFeaturesSnapshot,
+    expireServerFeaturesSnapshotForReconnect,
+    primeServerFeaturesSnapshot,
+    resetServerFeaturesClientForTests,
+} from '@/sync/api/capabilities/serverFeaturesClient';
+import { resetServerRetentionPolicyClientForTests } from '@/sync/api/capabilities/serverRetentionPolicyClient';
+import {
+    adoptHomeProfile,
+    resetServerProfilesRuntimeForTests,
+} from '@/sync/domains/server/serverProfiles';
+import {
+    getActiveServerSnapshot,
+    setActiveServer,
+    upsertAndActivateServer,
+} from '@/sync/domains/server/serverRuntime';
+import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
+import { onboardingAuthHistoryState } from '@/sync/domains/state/onboardingUiState';
+import { storage } from '@/sync/domains/state/storageStore';
+import type { StorageState } from '@/sync/store/types';
+import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+
+installTokenStorageWebPlatformMocks();
+
+const browserStorage = await vi.hoisted(async () => {
+    const { installLocalStorageMock } = await import('@/auth/storage/tokenStorage.web.testHelpers');
+    return { ...installLocalStorageMock(), backend: globalThis.localStorage };
+});
+
+const routerMocks = vi.hoisted(() => ({
+    push: vi.fn(),
+    replace: vi.fn(),
+    back: vi.fn(),
+    params: {} as Record<string, string>,
+}));
+
+const authMock = vi.hoisted(() => ({
+    login: vi.fn(async () => ({ kind: 'completed' as const })),
+    loginWithCredentials: vi.fn(async () => ({ kind: 'completed' as const })),
+    refreshFromActiveServer: vi.fn(async () => {}),
+}));
+
+const modalAlertMock = vi.hoisted(() => vi.fn());
+const modalAlertAsyncMock = vi.hoisted(() => vi.fn(async () => {}));
+const modalShowMock = vi.hoisted(() => vi.fn(() => 'modal-id'));
+
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock({
+        Platform: { OS: 'web', select: (values: Record<string, unknown>) => values.web ?? values.default },
+        Dimensions: { get: () => ({ width: 1100, height: 720, scale: 2, fontScale: 1 }) },
+        useWindowDimensions: () => ({ width: 1100, height: 720, scale: 2, fontScale: 1 }),
+    });
+});
+
+vi.mock('react-native-unistyles', async () => {
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    return createUnistylesMock();
+});
+
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock({
+        params: () => routerMocks.params,
+        router: {
+            push: routerMocks.push,
+            replace: routerMocks.replace,
+            back: routerMocks.back,
+        },
+    }).module;
+});
+
+vi.mock('expo-image', async () => {
+    const R = await import('react');
+    return { Image: (props: Record<string, unknown>) => R.createElement('ExpoImage', props) };
+});
+
+vi.mock('@expo/vector-icons', async () => {
+    const R = await import('react');
+    return { Ionicons: (props: Record<string, unknown>) => R.createElement('Ionicons', props) };
+});
+vi.mock('@expo/vector-icons/Ionicons', async () => {
+    const R = await import('react');
+    return { default: (props: Record<string, unknown>) => R.createElement('Ionicons', props) };
+});
+
+vi.mock('@react-native/virtualized-lists', () => ({
+    VirtualizedList: 'VirtualizedList',
+    VirtualizedSectionList: 'VirtualizedSectionList',
+}));
+
+vi.mock('react-native-keyboard-controller', () => ({}));
+
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock({
+        spies: { show: modalShowMock, alert: modalAlertMock, alertAsync: modalAlertAsyncMock },
+    }).module;
+});
+
+vi.mock('@/assets/onboarding/planet-dark.jpg', () => ({ default: 'planet-dark.jpg' }));
+vi.mock('@/assets/onboarding/planet-light.jpg', () => ({ default: 'planet-light.jpg' }));
+vi.mock('@/assets/images/logotype-light.png', () => ({ default: 'logotype-light.png' }));
+
+vi.mock('@/agents/registry/AgentIcon', async () => {
+    const R = await import('react');
+    return { AgentIcon: (props: Record<string, unknown>) => R.createElement('AgentIcon', props) };
+});
+
+vi.mock('@/auth/context/AuthContext', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/auth/context/AuthContext')>();
+    return {
+        ...actual,
+        useAuth: () => ({
+            isAuthenticated: false,
+            login: authMock.login,
+            loginWithCredentials: authMock.loginWithCredentials,
+            refreshFromActiveServer: authMock.refreshFromActiveServer,
+        }),
+    };
+});
+
+vi.mock('@/track', () => ({
+    tracking: null,
+    trackAccountCreated: vi.fn(),
+}));
+
+vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/utils/platform/responsive')>()),
+    useIsLandscape: () => false,
+}));
+
+vi.mock('@/utils/platform/desktopHost', () => ({
+    desktopHostKind: () => null,
+    isDesktopHost: () => false,
+}));
+
+vi.mock('@/sync/domains/pending/pendingSetupIntent', () => ({
+    getPendingSetupIntent: () => null,
+    setPendingSetupIntent: vi.fn(),
+    clearPendingSetupIntent: () => {},
+}));
+
+vi.mock('@/sync/domains/server/readConfiguredServerUrlEnv', () => ({
+    readConfiguredServerUrlEnv: () => '',
+    readConfiguredServerUrlEnvRaw: () => '',
+}));
+
+vi.mock('@/text', async () => {
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock({ translate: (key: string) => key });
+});
+
+function signedOut({ children }: React.PropsWithChildren) {
+    return <InjectedAuthProvider credentials={null}>{children}</InjectedAuthProvider>;
+}
+
+const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+    });
+
+function buildFeaturesPayload(params: Readonly<{
+    canonicalServerUrl: string;
+    serverIdentityId: string;
+    keyChallengeV2: boolean;
+}>) {
+    return createRootLayoutFeaturesResponse({
+        capabilities: {
+            server: { canonicalServerUrl: params.canonicalServerUrl },
+            serverIdentity: { serverIdentityId: params.serverIdentityId },
+            auth: {
+                keyChallenge: { v2: params.keyChallengeV2 },
+                methods: [{
+                    id: 'key_challenge',
+                    actions: [{ id: 'provision', enabled: true, mode: 'keyed' }],
+                }],
+            },
+        },
+    });
+}
+
+function createGeneratedKeyRequest(profileId: string): WelcomeAuthenticationMethod {
+    const target = { kind: 'saved_profile' as const, profileRef: profileId };
+    return {
+        method: { id: 'key_challenge', enabledActions: [{ id: 'provision', mode: 'keyed' }] },
+        action: { id: 'provision', mode: 'keyed' },
+        execution: { kind: 'generated_key' },
+        authority: { purpose: 'home', target },
+        intendedHome: target,
+    };
+}
+
+function bearerFor(accountId: string): string {
+    return `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: accountId })), 'base64url')}.signature`;
+}
+
+describe('FO-2a: Welcome verified /v1/features reuse (same Home and while current only)', () => {
+    const network = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>();
+    let previousStorageState: StorageState;
+    let previousAuthHistory: boolean | undefined;
+
+    const featureCalls = () =>
+        network.mock.calls.filter(([input]) => new URL(String(input)).pathname === '/v1/features');
+    const featureOrigins = () =>
+        featureCalls().map(([input]) => new URL(String(input)).origin);
+
+    function installHomeServer(homes: Readonly<Record<string, Readonly<{
+        serverIdentityId: string;
+        canonicalServerUrl?: string;
+        keyChallengeV2?: boolean;
+        featuresStatus?: number;
+        challengeStatus?: number;
+        authHandler?: (body: Record<string, unknown>) => Response;
+    }>>>) {
+        network.mockImplementation(async (input, init) => {
+            const url = new URL(String(input));
+            const config = homes[url.origin];
+            if (!config) return new Response('', { status: 404 });
+            const canonicalUrl = config.canonicalServerUrl ?? url.origin;
+            const keyChallengeV2 = config.keyChallengeV2 ?? true;
+
+            if (url.pathname === '/health') return json({ status: 'ok' });
+            if (url.pathname === '/v1/auth/entry') return new Response('', { status: 404 });
+            if (url.pathname === '/v2/retention-policy') return new Response('', { status: 503 });
+            if (url.pathname === '/v1/features') {
+                if (config.featuresStatus && config.featuresStatus !== 200) {
+                    return new Response('', { status: config.featuresStatus });
+                }
+                return json(buildFeaturesPayload({
+                    canonicalServerUrl: canonicalUrl,
+                    serverIdentityId: config.serverIdentityId,
+                    keyChallengeV2,
+                }));
+            }
+            if (url.pathname === '/v1/auth/challenge') {
+                if (config.challengeStatus && config.challengeStatus !== 200) {
+                    return new Response('', { status: config.challengeStatus });
+                }
+                return json({
+                    challengeId: `challenge-${config.serverIdentityId}`,
+                    nonce: `nonce-${config.serverIdentityId}`,
+                    issuedAt: new Date().toISOString(),
+                    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                    audience: { origin: canonicalUrl, serverIdentityId: config.serverIdentityId },
+                });
+            }
+            if (url.pathname === '/v1/auth') {
+                const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
+                if (config.authHandler) return config.authHandler(body);
+                return json({ token: bearerFor(`acct-${config.serverIdentityId}`) });
+            }
+            if (url.pathname === '/v1/account/encryption') {
+                return json({ mode: 'plain', updatedAt: 1 });
+            }
+            return new Response('', { status: 404 });
+        });
+    }
+
+    beforeEach(() => {
+        vi.stubGlobal('localStorage', browserStorage.backend);
+        browserStorage.store.clear();
+        resetServerProfilesRuntimeForTests();
+        resetServerFeaturesClientForTests();
+        resetServerRetentionPolicyClientForTests();
+        routerMocks.params = {};
+        previousAuthHistory = onboardingAuthHistoryState.read('completed');
+        onboardingAuthHistoryState.set('completed', true);
+        previousStorageState = storage.getState();
+        act(() => {
+            storage.setState((state) => ({
+                ...state,
+                localSettings: { ...localSettingsDefaults },
+            }));
+        });
+        authMock.login.mockClear();
+        authMock.loginWithCredentials.mockClear();
+        authMock.refreshFromActiveServer.mockClear();
+        modalAlertMock.mockClear();
+        modalAlertAsyncMock.mockClear();
+        modalShowMock.mockClear();
+        network.mockReset();
+        setRuntimeFetch(network);
+    });
+
+    afterEach(() => {
+        if (previousAuthHistory === undefined) onboardingAuthHistoryState.remove('completed');
+        else onboardingAuthHistoryState.set('completed', previousAuthHistory);
+        act(() => {
+            storage.setState(previousStorageState, true);
+        });
+        standardCleanup();
+        vi.useRealTimers();
+        resetRuntimeFetch();
+        resetServerProfilesRuntimeForTests();
+        resetServerFeaturesClientForTests();
+    });
+
+    it('reuses Welcome verified /v1/features on Create Account for the same current Home (1 total, 0 on click)', async () => {
+        const homeA = 'https://home-a.example.test';
+        installHomeServer({
+            [homeA]: { serverIdentityId: 'srv_home_a', keyChallengeV2: true },
+        });
+        await upsertAndActivateServer({ serverUrl: homeA, name: 'Home A' });
+
+        const screen = await renderScreen(<PreAuthOnboardingWizardEntry />);
+        await flushHookEffects({ cycles: 4, turns: 4 });
+
+        const panel = screen.find((candidate) => (
+            candidate.props.authEntryOptions != null
+            && typeof candidate.props.onContinueWithHomeAuthentication === 'function'
+        ));
+        expect(panel).toBeTruthy();
+        await vi.waitFor(() => expect(panel!.props.authEntryOptions.serverAvailability).toBe('ready'));
+        expect(featureCalls()).toHaveLength(1);
+
+        const projected = panel!.props.authEntryOptions.authenticationActions.find(
+            (candidate: { execution: { kind: string } }) => candidate.execution.kind === 'generated_key',
+        );
+        expect(projected).toBeTruthy();
+
+        const callsBeforeClick = network.mock.calls.length;
+        await act(async () => {
+            await panel!.props.onContinueWithHomeAuthentication({
+                ...projected,
+                authority: { purpose: 'home', target: panel!.props.authEntryOptions.homeTarget },
+                intendedHome: panel!.props.authEntryOptions.homeTarget,
+            }, { signal: new AbortController().signal });
+        });
+        await flushHookEffects({ cycles: 2, turns: 2 });
+
+        expect(authMock.loginWithCredentials).toHaveBeenCalledTimes(1);
+        // Cost contract: 1 GET /v1/features on Welcome, 0 redundant re-probes on click.
+        expect(featureCalls()).toHaveLength(1);
+        const clickPaths = network.mock.calls
+            .slice(callsBeforeClick)
+            .map(([input]) => new URL(String(input)).pathname)
+            .filter((path) => path !== '/health');
+        expect(clickPaths).not.toContain('/v1/features');
+        expect(clickPaths).toEqual(['/v1/auth/challenge', '/v1/auth', '/v1/account/encryption']);
+    });
+
+    it('reuses Welcome verified /v1/features for a descriptor-backed enrollment transport on the same Home', async () => {
+        const canonical = 'http://localhost:3010';
+        const transportOrigin = 'https://srv-desc.example.test';
+        installHomeServer({
+            [transportOrigin]: {
+                serverIdentityId: 'srv_desc',
+                canonicalServerUrl: canonical,
+                keyChallengeV2: true,
+            },
+        });
+        const profile = await adoptHomeProfile({
+            descriptor: homeConnectionDescriptorFixture({
+                v: 1,
+                homeServerIdentityId: 'srv_desc',
+                canonicalServerUrl: canonical,
+                revision: 1,
+                endpoints: [{ kind: 'https', url: transportOrigin }],
+            }),
+            source: 'qr',
+            descriptorAuthority: 'advisory',
+        });
+        await setActiveServer({ serverId: profile.id, scope: 'device' });
+
+        const hook = await renderHook(() => useAuthEntryOptions(), { wrapper: signedOut });
+        await vi.waitFor(() => expect(hook.getCurrent().serverAvailability).toBe('ready'));
+        expect(featureCalls()).toHaveLength(1);
+
+        const loginWithCredentials = vi.fn(async () => ({ kind: 'completed' as const }));
+        await executeHomeAuthentication({
+            request: createGeneratedKeyRequest(profile.id),
+            loginWithCredentials,
+            returnTo: '/',
+            transport: hook.getCurrent().homeTransport,
+            keyChallengeV2Available: hook.getCurrent().keyChallengeV2Available,
+            verifiedServerFeatures: hook.getCurrent().verifiedServerFeatures,
+        });
+
+        expect(loginWithCredentials).toHaveBeenCalledTimes(1);
+        expect(featureCalls()).toHaveLength(1);
+        await hook.unmount();
+    });
+
+    it('NEVER reuses Home A verified snapshot when authenticating against a different Home URL (Home B)', async () => {
+        const homeA = 'https://home-a.example.test';
+        const homeB = 'https://home-b.example.test';
+        installHomeServer({
+            [homeA]: { serverIdentityId: 'srv_home_a', keyChallengeV2: true },
+            [homeB]: { serverIdentityId: 'srv_home_b', keyChallengeV2: true },
+        });
+        const profileB = await adoptHomeProfile({
+            descriptor: {
+                serverUrl: homeB,
+                canonicalServerUrl: homeB,
+                homeServerIdentityId: 'srv_home_b',
+            },
+            source: 'url',
+        });
+        await upsertAndActivateServer({ serverUrl: homeA, name: 'Home A' });
+
+        const hook = await renderHook(() => useAuthEntryOptions(), { wrapper: signedOut });
+        await vi.waitFor(() => expect(hook.getCurrent().serverAvailability).toBe('ready'));
+        expect(featureOrigins()).toEqual([homeA]);
+        const homeAVerified = hook.getCurrent().verifiedServerFeatures;
+        expect(homeAVerified).toBeDefined();
+
+        const loginWithCredentials = vi.fn(async () => ({ kind: 'completed' as const }));
+        await executeHomeAuthentication({
+            request: createGeneratedKeyRequest(profileB.id),
+            loginWithCredentials,
+            returnTo: '/',
+            keyChallengeV2Available: true,
+            verifiedServerFeatures: homeAVerified,
+        });
+
+        expect(loginWithCredentials).toHaveBeenCalledTimes(1);
+        expect(featureOrigins()).toEqual([homeA, homeB]);
+        await hook.unmount();
+    });
+
+    it('clears Home A verified snapshot immediately when Welcome switches to Home B', async () => {
+        const homeA = 'https://home-a.example.test';
+        const homeB = 'https://home-b.example.test';
+        installHomeServer({
+            [homeA]: { serverIdentityId: 'srv_home_a', keyChallengeV2: true },
+            [homeB]: { serverIdentityId: 'srv_home_b', keyChallengeV2: true },
+        });
+        await upsertAndActivateServer({ serverUrl: homeA, name: 'Home A' });
+        const hook = await renderHook(() => useAuthEntryOptions(), { wrapper: signedOut });
+        await vi.waitFor(() => expect(hook.getCurrent().serverAvailability).toBe('ready'));
+        expect(hook.getCurrent().verifiedServerFeatures?.endpointUrl).toBe(homeA);
+
+        await act(async () => {
+            await upsertAndActivateServer({ serverUrl: homeB, name: 'Home B' });
+        });
+        await vi.waitFor(() => expect(hook.getCurrent().verifiedServerFeatures?.endpointUrl).toBe(homeB));
+        expect(featureOrigins()).toEqual([homeA, homeB]);
+        await hook.unmount();
+    });
+
+    it('re-probes /v1/features when the verified snapshot was expired by reconnect or deleted', async () => {
+        const homeA = 'https://home-a.example.test';
+        installHomeServer({
+            [homeA]: { serverIdentityId: 'srv_home_a', keyChallengeV2: true },
+        });
+        await upsertAndActivateServer({ serverUrl: homeA, name: 'Home A' });
+        const hook = await renderHook(() => useAuthEntryOptions(), { wrapper: signedOut });
+        await vi.waitFor(() => expect(hook.getCurrent().serverAvailability).toBe('ready'));
+        const verified = hook.getCurrent().verifiedServerFeatures;
+        expect(verified).toBeDefined();
+        expect(featureCalls()).toHaveLength(1);
+
+        // Expire via the canonical reconnect owner (unmounted so no background listener auto-refreshes).
+        const profileId = getActiveServerSnapshot().serverId;
+        await hook.unmount();
+        expireServerFeaturesSnapshotForReconnect({ serverId: profileId });
+
+        const loginWithCredentials = vi.fn(async () => ({ kind: 'completed' as const }));
+        await executeHomeAuthentication({
+            request: createGeneratedKeyRequest(profileId),
+            loginWithCredentials,
+            returnTo: '/',
+            keyChallengeV2Available: true,
+            verifiedServerFeatures: verified,
+        });
+        expect(loginWithCredentials).toHaveBeenCalledTimes(1);
+        expect(featureCalls()).toHaveLength(2);
+
+        // Deleting the canonical cache entry must also force a fresh probe.
+        deleteServerFeaturesSnapshot({ serverId: profileId });
+        await executeHomeAuthentication({
+            request: createGeneratedKeyRequest(profileId),
+            loginWithCredentials,
+            returnTo: '/',
+            keyChallengeV2Available: true,
+            verifiedServerFeatures: verified,
+        });
+        expect(featureCalls()).toHaveLength(3);
+    });
+
+    it('re-probes /v1/features when Welcome only holds a degraded retained-on-error snapshot', async () => {
+        const homeA = 'https://home-a.example.test';
+        let featuresStatus = 503;
+        network.mockImplementation(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/health') return json({ status: 'ok' });
+            if (url.pathname === '/v1/auth/entry') return new Response('', { status: 503 });
+            if (url.pathname === '/v2/retention-policy') return new Response('', { status: 503 });
+            if (url.pathname === '/v1/features') {
+                if (featuresStatus !== 200) return new Response('', { status: featuresStatus });
+                return json(buildFeaturesPayload({
+                    canonicalServerUrl: homeA,
+                    serverIdentityId: 'srv_home_a',
+                    keyChallengeV2: true,
+                }));
+            }
+            if (url.pathname === '/v1/auth/challenge') {
+                return json({
+                    challengeId: 'challenge-srv_home_a',
+                    nonce: 'nonce-srv_home_a',
+                    issuedAt: new Date().toISOString(),
+                    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                    audience: { origin: homeA, serverIdentityId: 'srv_home_a' },
+                });
+            }
+            if (url.pathname === '/v1/auth') return json({ token: bearerFor('acct-a') });
+            if (url.pathname === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 1 });
+            return new Response('', { status: 404 });
+        });
+
+        const profile = await adoptHomeProfile({
+            descriptor: { serverUrl: homeA, canonicalServerUrl: homeA, homeServerIdentityId: 'srv_home_a' },
+            source: 'url',
+        });
+        await setActiveServer({ serverId: profile.id, scope: 'device' });
+
+        // Seed an expired snapshot, then fail live refresh with 503 so serverFeaturesClient
+        // retains the last-known snapshot while marking transientRetryAtByHome.
+        primeServerFeaturesSnapshot({
+            serverId: profile.id,
+            snapshot: {
+                status: 'ready',
+                serverIdentityId: 'srv_home_a',
+                features: buildFeaturesPayload({
+                    canonicalServerUrl: homeA,
+                    serverIdentityId: 'srv_home_a',
+                    keyChallengeV2: true,
+                }),
+            },
+        });
+        expireServerFeaturesSnapshotForReconnect({ serverId: profile.id });
+
+        const hook = await renderHook(() => useAuthEntryOptions(), { wrapper: signedOut });
+        await flushHookEffects({ cycles: 4, turns: 4 });
+        expect(hook.getCurrent().serverAvailability).toBe('ready');
+        const featuresBeforeClick = featureCalls().length;
+        expect(featuresBeforeClick).toBe(1);
+
+        // Now Home recovers; clicking Create Account must NOT trust the retained-on-error snapshot.
+        featuresStatus = 200;
+        const loginWithCredentials = vi.fn(async () => ({ kind: 'completed' as const }));
+        await executeHomeAuthentication({
+            request: createGeneratedKeyRequest(profile.id),
+            loginWithCredentials,
+            returnTo: '/',
+            keyChallengeV2Available: true,
+            verifiedServerFeatures: hook.getCurrent().verifiedServerFeatures,
+        });
+
+        expect(loginWithCredentials).toHaveBeenCalledTimes(1);
+        expect(featureCalls()).toHaveLength(featuresBeforeClick + 1);
+        await hook.unmount();
+    });
+
+    it('falls back cleanly to a live /v1/features probe when a reused snapshot hits a stale capability mismatch', async () => {
+        const homeA = 'https://home-a.example.test';
+        let upgradedToV2 = false;
+        network.mockImplementation(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/health') return json({ status: 'ok' });
+            if (url.pathname === '/v1/auth/entry') return new Response('', { status: 404 });
+            if (url.pathname === '/v2/retention-policy') return new Response('', { status: 503 });
+            if (url.pathname === '/v1/features') {
+                return json(buildFeaturesPayload({
+                    canonicalServerUrl: homeA,
+                    serverIdentityId: 'srv_home_a',
+                    keyChallengeV2: upgradedToV2,
+                }));
+            }
+            if (url.pathname === '/v1/auth/challenge') {
+                return json({
+                    challengeId: 'challenge-upgraded',
+                    nonce: 'nonce-upgraded',
+                    issuedAt: new Date().toISOString(),
+                    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                    audience: { origin: homeA, serverIdentityId: 'srv_home_a' },
+                });
+            }
+            if (url.pathname === '/v1/auth') {
+                const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
+                if (upgradedToV2 && typeof body.challengeId !== 'string') {
+                    // Upgraded v2-only Home rejects legacy v1 payload shape.
+                    return json({ error: 'v2_challenge_required' }, 400);
+                }
+                return json({ token: bearerFor('acct-upgraded') });
+            }
+            if (url.pathname === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 1 });
+            return new Response('', { status: 404 });
+        });
+
+        await upsertAndActivateServer({ serverUrl: homeA, name: 'Home A' });
+        const hook = await renderHook(() => useAuthEntryOptions(), { wrapper: signedOut });
+        await vi.waitFor(() => expect(hook.getCurrent().serverAvailability).toBe('ready'));
+        expect(featureCalls()).toHaveLength(1);
+
+        // Server upgrades from v1 to v2 between Welcome load and clicking Create Account.
+        upgradedToV2 = true;
+        const loginWithCredentials = vi.fn(async () => ({ kind: 'completed' as const }));
+        await executeHomeAuthentication({
+            request: createGeneratedKeyRequest(getActiveServerSnapshot().serverId),
+            loginWithCredentials,
+            returnTo: '/',
+            keyChallengeV2Available: false,
+            verifiedServerFeatures: hook.getCurrent().verifiedServerFeatures,
+        });
+
+        expect(loginWithCredentials).toHaveBeenCalledTimes(1);
+        // 1 initial Welcome probe + 1 fallback live probe after the v1->v2 protocol mismatch.
+        expect(featureCalls()).toHaveLength(2);
+        await hook.unmount();
+    });
+
+    it('re-probes cleanly when authGetTokenAtEndpoint receives a verified snapshot with a different serverIdentityId', async () => {
+        const homeB = 'https://home-b.example.test';
+        installHomeServer({
+            [homeB]: { serverIdentityId: 'srv_home_b', keyChallengeV2: true },
+        });
+        const wrongHomeSnapshot = {
+            status: 'ready' as const,
+            serverIdentityId: 'srv_home_a',
+            features: buildFeaturesPayload({
+                canonicalServerUrl: 'https://home-a.example.test',
+                serverIdentityId: 'srv_home_a',
+                keyChallengeV2: true,
+            }),
+        };
+
+        const credentials = await authGetTokenAtEndpoint({
+            endpointUrl: homeB,
+            canonicalServerUrl: homeB,
+            serverIdentityId: 'srv_home_b',
+            secret: new Uint8Array(32).fill(5),
+            requireKeyChallengeV2: true,
+            verifiedServerFeaturesSnapshot: wrongHomeSnapshot,
+        });
+
+        expect(credentials.token).toBeTruthy();
+        expect(featureOrigins()).toEqual([homeB]);
+    });
+
+    it('re-probes cleanly when transport runtimeOrigin differs from the verified Welcome observation', async () => {
+        const canonical = 'http://localhost:3010';
+        const originA = 'https://origin-a.example.test';
+        const originB = 'https://origin-b.example.test';
+        installHomeServer({
+            [originA]: { serverIdentityId: 'srv_desc_rt', canonicalServerUrl: canonical, keyChallengeV2: true },
+            [originB]: { serverIdentityId: 'srv_desc_rt', canonicalServerUrl: canonical, keyChallengeV2: true },
+        });
+        const profile = await adoptHomeProfile({
+            descriptor: homeConnectionDescriptorFixture({
+                v: 1,
+                homeServerIdentityId: 'srv_desc_rt',
+                canonicalServerUrl: canonical,
+                revision: 1,
+                endpoints: [{ kind: 'https', url: originA }],
+            }),
+            source: 'qr',
+            descriptorAuthority: 'advisory',
+        });
+        await setActiveServer({ serverId: profile.id, scope: 'device' });
+
+        const hook = await renderHook(() => useAuthEntryOptions(), { wrapper: signedOut });
+        await vi.waitFor(() => expect(hook.getCurrent().serverAvailability).toBe('ready'));
+        expect(featureOrigins()).toEqual([originA]);
+
+        const loginWithCredentials = vi.fn(async () => ({ kind: 'completed' as const }));
+        await executeHomeAuthentication({
+            request: createGeneratedKeyRequest(profile.id),
+            loginWithCredentials,
+            returnTo: '/',
+            transport: { runtimeOrigin: originB },
+            keyChallengeV2Available: true,
+            verifiedServerFeatures: hook.getCurrent().verifiedServerFeatures,
+        });
+
+        expect(loginWithCredentials).toHaveBeenCalledTimes(1);
+        expect(featureOrigins()).toEqual([originA, originB]);
+        await hook.unmount();
+    });
+
+    it('does not expose a verified snapshot for an unsupported (404) legacy Home and still probes on direct auth', async () => {
+        const legacyHome = 'https://legacy-home.example.test';
+        installHomeServer({
+            [legacyHome]: { serverIdentityId: 'srv_legacy', keyChallengeV2: false, featuresStatus: 404 },
+        });
+        const profile = await adoptHomeProfile({
+            descriptor: { serverUrl: legacyHome, canonicalServerUrl: legacyHome, homeServerIdentityId: 'srv_legacy' },
+            source: 'url',
+        });
+        await setActiveServer({ serverId: profile.id, scope: 'device' });
+
+        const hook = await renderHook(() => useAuthEntryOptions(), { wrapper: signedOut });
+        await vi.waitFor(() => expect(hook.getCurrent().serverAvailability).toBe('legacy'));
+        expect(hook.getCurrent().verifiedServerFeatures).toBeUndefined();
+        expect(featureCalls()).toHaveLength(1);
+        await hook.unmount();
+
+        // Direct call without Welcome verified snapshot still probes cleanly.
+        const directHome = 'https://direct-home.example.test';
+        installHomeServer({
+            [directHome]: { serverIdentityId: 'srv_direct', keyChallengeV2: true },
+        });
+        const directProfile = await adoptHomeProfile({
+            descriptor: { serverUrl: directHome, canonicalServerUrl: directHome, homeServerIdentityId: 'srv_direct' },
+            source: 'url',
+        });
+        network.mockClear();
+        const loginWithCredentials = vi.fn(async () => ({ kind: 'completed' as const }));
+        await executeHomeAuthentication({
+            request: createGeneratedKeyRequest(directProfile.id),
+            loginWithCredentials,
+            returnTo: '/',
+            keyChallengeV2Available: true,
+        });
+        expect(loginWithCredentials).toHaveBeenCalledTimes(1);
+        expect(featureOrigins()).toEqual([directHome]);
+    });
+
+    it('falls back to a live probe on v2->v1 downgrade (404 challenge) but does not retry 403 signup-disabled', async () => {
+        const homeA = 'https://home-a.example.test';
+        let downgraded = false;
+        let authPosts = 0;
+        let signupDisabled = false;
+        network.mockImplementation(async (input) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/health') return json({ status: 'ok' });
+            if (url.pathname === '/v1/auth/entry') return new Response('', { status: 404 });
+            if (url.pathname === '/v2/retention-policy') return new Response('', { status: 503 });
+            if (url.pathname === '/v1/features') {
+                return json(buildFeaturesPayload({
+                    canonicalServerUrl: homeA,
+                    serverIdentityId: 'srv_home_a',
+                    keyChallengeV2: !downgraded,
+                }));
+            }
+            if (url.pathname === '/v1/auth/challenge') {
+                if (downgraded) return new Response('', { status: 404 });
+                return json({
+                    challengeId: 'challenge-srv_home_a',
+                    nonce: 'nonce-srv_home_a',
+                    issuedAt: new Date().toISOString(),
+                    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                    audience: { origin: homeA, serverIdentityId: 'srv_home_a' },
+                });
+            }
+            if (url.pathname === '/v1/auth') {
+                authPosts += 1;
+                if (signupDisabled) return json({ error: 'signup-disabled' }, 403);
+                return json({ token: bearerFor('acct-downgraded') });
+            }
+            if (url.pathname === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 1 });
+            return new Response('', { status: 404 });
+        });
+
+        await upsertAndActivateServer({ serverUrl: homeA, name: 'Home A' });
+        const hook = await renderHook(() => useAuthEntryOptions(), { wrapper: signedOut });
+        await vi.waitFor(() => expect(hook.getCurrent().serverAvailability).toBe('ready'));
+        const verified = hook.getCurrent().verifiedServerFeatures;
+        expect(featureCalls()).toHaveLength(1);
+
+        // 403 signup-disabled must NOT silently retry /v1/auth.
+        signupDisabled = true;
+        const retryServerCheck = vi.fn();
+        const loginWithCredentials = vi.fn(async () => ({ kind: 'completed' as const }));
+        await executeHomeAuthentication({
+            request: createGeneratedKeyRequest(getActiveServerSnapshot().serverId),
+            loginWithCredentials,
+            returnTo: '/',
+            keyChallengeV2Available: false,
+            verifiedServerFeatures: verified,
+            retryServerCheck,
+        });
+        expect(authPosts).toBe(1);
+        expect(retryServerCheck).toHaveBeenCalledTimes(1);
+        expect(loginWithCredentials).not.toHaveBeenCalled();
+
+        // v2 -> v1 downgrade (challenge 404) falls back once to live /v1/features and completes v1 auth.
+        signupDisabled = false;
+        downgraded = true;
+        const featuresBeforeDowngrade = featureCalls().length;
+        await executeHomeAuthentication({
+            request: createGeneratedKeyRequest(getActiveServerSnapshot().serverId),
+            loginWithCredentials,
+            returnTo: '/',
+            keyChallengeV2Available: false,
+            verifiedServerFeatures: verified,
+        });
+        expect(loginWithCredentials).toHaveBeenCalledTimes(1);
+        expect(featureCalls()).toHaveLength(featuresBeforeDowngrade + 1);
+        await hook.unmount();
+    });
+});

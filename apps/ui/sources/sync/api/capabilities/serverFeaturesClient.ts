@@ -57,6 +57,16 @@ export type ServerFeaturesSnapshot =
     | Readonly<{ status: 'unsupported'; reason: 'endpoint_missing' | 'invalid_payload' }>
     | Readonly<{ status: 'error'; reason: 'network' | 'home_unreachable' | 'timeout' | 'response_status' | 'identity_conflict'; httpStatus?: number }>;
 
+export type VerifiedHomeServerFeaturesObservation = Readonly<{
+    snapshot: Extract<ServerFeaturesSnapshot, { status: 'ready' }>;
+    endpointUrl: string;
+    runtimeOrigin?: string;
+    homeCarrierEndpointId?: string;
+    serverId?: string;
+    serverIdentityId?: string;
+    source: 'active_snapshot' | 'endpoint_probe';
+}>;
+
 const cache = new AsyncTtlCache<ServerFeaturesSnapshot>({
     successTtlMs: TTL_READY_MS,
     errorTtlMs: TTL_ERROR_NETWORK_MS,
@@ -1338,4 +1348,79 @@ export function resetServerFeaturesClientForTests(): void {
         if (key.startsWith(PUBLIC_SNAPSHOT_STORAGE_PREFIX)) getPersistenceStorage().delete(key);
     }
     notifyServerFeaturesSnapshotChanged();
+}
+
+/**
+ * Returns a verified ready snapshot only when it matches the exact target Home
+ * and transport AND the canonical feature client still holds it as current
+ * (fresh and not retained from a failed refresh). Otherwise returns null so the
+ * caller falls back to a fresh probe.
+ */
+export function resolveCurrentVerifiedServerFeaturesSnapshotForTarget(params: Readonly<{
+    verified: VerifiedHomeServerFeaturesObservation | null | undefined;
+    endpointUrl: string;
+    runtimeOrigin?: string | null;
+    homeCarrier?: HomeCarrier;
+    serverId?: string;
+    serverIdentityId?: string;
+}>): Extract<ServerFeaturesSnapshot, { status: 'ready' }> | null {
+    const verified = params.verified;
+    if (!verified || verified.snapshot.status !== 'ready') return null;
+
+    const targetEndpointUrl = normalizeExplicitEndpointUrl(params.endpointUrl);
+    const verifiedEndpointUrl = normalizeExplicitEndpointUrl(verified.endpointUrl);
+    if (!targetEndpointUrl || !verifiedEndpointUrl || targetEndpointUrl !== verifiedEndpointUrl) {
+        return null;
+    }
+
+    const targetRuntimeOrigin = resolveEffectiveProbeRuntimeOrigin(targetEndpointUrl, params.runtimeOrigin);
+    const verifiedRuntimeOrigin = resolveEffectiveProbeRuntimeOrigin(verifiedEndpointUrl, verified.runtimeOrigin);
+    if (targetRuntimeOrigin !== verifiedRuntimeOrigin) return null;
+
+    const targetCarrierId = params.homeCarrier?.endpointId ?? null;
+    const verifiedCarrierId = verified.homeCarrierEndpointId ?? null;
+    if (targetCarrierId !== verifiedCarrierId) return null;
+
+    const expectedIdentity = String(params.serverIdentityId ?? '').trim() || null;
+    const verifiedIdentity = String(
+        verified.serverIdentityId
+        ?? verified.snapshot.serverIdentityId
+        ?? verified.snapshot.features.capabilities.serverIdentity.serverIdentityId
+        ?? '',
+    ).trim() || null;
+    if (expectedIdentity && verifiedIdentity !== expectedIdentity) return null;
+
+    if (verified.source === 'endpoint_probe') {
+        const endpointKey = getEndpointCacheKey(
+            verifiedEndpointUrl,
+            verifiedRuntimeOrigin,
+            params.homeCarrier,
+            String(verified.serverId ?? expectedIdentity ?? '').trim() || undefined,
+        );
+        const entry = endpointCache.get(endpointKey);
+        if (
+            entry?.kind !== 'success'
+            || !endpointCache.isFresh(entry)
+            || entry.value.status !== 'ready'
+            || entry.value !== verified.snapshot
+        ) {
+            return null;
+        }
+        return verified.snapshot;
+    }
+
+    const cacheKey = getCacheKey(params.serverId ?? verified.serverId ?? expectedIdentity ?? undefined);
+    if (transientRetryAtByHome.has(cacheKey)) return null;
+    const entry = cache.get(cacheKey);
+    if (
+        entry?.kind !== 'success'
+        || !cache.isFresh(entry)
+        || entry.value.status !== 'ready'
+        || entry.value !== verified.snapshot
+    ) {
+        return null;
+    }
+    const cachedUrl = normalizeExplicitEndpointUrl(publicSnapshotServerUrl(cacheKey));
+    if (!cachedUrl || cachedUrl !== targetEndpointUrl) return null;
+    return verified.snapshot;
 }

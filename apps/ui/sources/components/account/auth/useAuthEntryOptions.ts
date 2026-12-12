@@ -16,6 +16,7 @@ import {
     probeServerFeaturesAtUrl,
     subscribeServerFeaturesSnapshot,
     type ServerFeaturesSnapshot,
+    type VerifiedHomeServerFeaturesObservation,
 } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { t } from '@/text';
@@ -42,6 +43,8 @@ export type AuthEntryOptions = Readonly<{
     authenticationCatalog?: ProjectedAuthenticationCatalog;
     authenticationActions?: readonly HomeAuthenticationAction[];
     keyChallengeV2Available?: boolean;
+    /** Exact ready /v1/features observation verified by Welcome for the current Home. */
+    verifiedServerFeatures?: VerifiedHomeServerFeaturesObservation;
     /** The effective Home and this client both admit device pairing. */
     homePairingAvailable?: boolean;
     /** Home named by selection or its serving web origin; absent for a generic fallback profile. */
@@ -264,6 +267,10 @@ export function useAuthEntryOptions(): AuthEntryOptions {
         descriptor: typeof enrollmentDescriptor;
         transport: HomeEnrollmentTransport;
     }> | null>(null);
+    const [verifiedServerFeatures, setVerifiedServerFeatures] = React.useState<Readonly<{
+        key: string;
+        observation: VerifiedHomeServerFeaturesObservation;
+    }> | null>(null);
     const readCachedServerFeaturesSnapshot = React.useCallback(
         () => getCachedServerFeaturesSnapshot({ serverId: activeServerSnapshot.serverId || undefined }),
         [activeServerSnapshot.serverId],
@@ -327,6 +334,7 @@ export function useAuthEntryOptions(): AuthEntryOptions {
             if (transport) fireAndForget(transport.close(), { tag: 'useAuthEntryOptions.releaseEnrollmentTransport' });
         };
         setEnrollmentRead(null);
+        setVerifiedServerFeatures(null);
         const retainedObservation = lastUsableObservationRef.current?.key === activeObservationKey
             ? lastUsableObservationRef.current.observation
             : cachedObservationRef.current;
@@ -339,6 +347,7 @@ export function useAuthEntryOptions(): AuthEntryOptions {
             setServerAvailability(observation.serverAvailability);
         };
         const commitRetainedUnavailable = (observation: UsableAuthEntryObservation) => {
+            if (mounted) setVerifiedServerFeatures(null);
             commitUsableObservation({
                 ...observation,
                 options: { ...observation.options, authEntryUnavailable: true },
@@ -350,6 +359,7 @@ export function useAuthEntryOptions(): AuthEntryOptions {
         ) => {
             if (!mounted) return;
             lastUsableObservationRef.current = null;
+            setVerifiedServerFeatures(null);
             setOptions({ ...createUnobservedAuthEntryOptions(), authEntryRefusal });
             setServerAvailability(availability);
         };
@@ -489,6 +499,37 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                         transport: enrollmentTransport,
                     });
                 }
+                if (featuresSnapshot.status === 'ready') {
+                    const observedIdentity = featuresSnapshot.serverIdentityId
+                        ?? featuresSnapshot.features.capabilities.serverIdentity.serverIdentityId
+                        ?? undefined;
+                    setVerifiedServerFeatures({
+                        key: activeObservationKey,
+                        observation: {
+                            snapshot: featuresSnapshot,
+                            endpointUrl: enrollmentTransport
+                                ? enrollmentTransport.canonicalServerUrl
+                                : activeServerSnapshot.serverUrl,
+                            ...(enrollmentTransport?.runtimeOrigin
+                                ? { runtimeOrigin: enrollmentTransport.runtimeOrigin }
+                                : activeServerSnapshot.runtimeOrigin
+                                    ? { runtimeOrigin: activeServerSnapshot.runtimeOrigin }
+                                    : {}),
+                            ...(enrollmentTransport?.homeCarrier
+                                ? { homeCarrierEndpointId: enrollmentTransport.homeCarrier.endpointId }
+                                : activeHomeCarrier
+                                    ? { homeCarrierEndpointId: activeHomeCarrier.endpointId }
+                                    : {}),
+                            serverId: enrollmentTransport
+                                ? enrollmentTransport.homeServerIdentityId
+                                : activeServerSnapshot.serverId,
+                            ...(observedIdentity ? { serverIdentityId: observedIdentity } : {}),
+                            source: enrollmentTransport ? 'endpoint_probe' : 'active_snapshot',
+                        },
+                    });
+                } else {
+                    setVerifiedServerFeatures(null);
+                }
                 commitUsableObservation(observation, !!verifiedFeatures);
                 // This disclosure reader has no enrollment transport. A canonical loopback
                 // address can belong to another machine, so leave the disclosure absent here.
@@ -544,6 +585,10 @@ export function useAuthEntryOptions(): AuthEntryOptions {
     return {
         serverAvailability,
         serverUrlForCopy,
+        ...(verifiedServerFeatures?.key === activeObservationKey
+            && (!enrollmentDescriptor || exactEnrollmentTransport !== null)
+            ? { verifiedServerFeatures: verifiedServerFeatures.observation }
+            : {}),
         ...(activeServerSnapshot.serverId ? {
             homeTarget: { kind: 'saved_profile', profileRef: activeServerSnapshot.serverId } as const,
             ...(activeServerSnapshot.isSelectionExplicit === true
