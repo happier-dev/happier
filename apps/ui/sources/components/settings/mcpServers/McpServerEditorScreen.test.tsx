@@ -1170,7 +1170,7 @@ function createMcpAddRegistryFixture() {
 }
 
 describe('McpServerEditorScreen', () => {
-  it('withdraws a Store pending exact read on credential retirement and rejects its late disclosure', async () => {
+  it('writes nothing when a Store pending exact read settles after a same-Account credential renewal', async () => {
     const registry = createMcpAddRegistryFixture();
     let release!: () => void;
     const pending = new Promise<void>((resolve) => {
@@ -1206,10 +1206,9 @@ describe('McpServerEditorScreen', () => {
       await act(async () => {
         release();
       });
-      await vi.waitFor(() =>
-        expect(screen.findAllByTestId('mcp.add.detail.header')).toHaveLength(0),
-      );
-      expect(screen.findAllByTestId('store.mcp.primary')).toHaveLength(0);
+      await flushHookEffects();
+      // The Add surface is the same Account's, so it stays; the retired read changes no saved server.
+      expect(screen.findAllByTestId('mcp.add.detail.header').length).toBeGreaterThan(0);
       expect(rowMutationRequests).toHaveLength(0);
       expect(McpServersSettingsV1Schema.parse(liveMcpSettings).servers).toEqual(
         originalRecords,
@@ -2065,7 +2064,7 @@ describe('McpServerEditorScreen', () => {
   });
 
   it.each(['modal', 'route'] as const)(
-    'withdraws the whole MCP Add task after its captured credential binding retires (%s)',
+    'keeps the whole MCP Add task shown, without writing, through a same-Account credential renewal, and drops it on sign-out (%s)',
     async (surface) => {
       mcpServersModuleState.routerSearchParams = {};
       const screen = await renderEditorScreen({
@@ -2104,16 +2103,10 @@ describe('McpServerEditorScreen', () => {
         });
         expect(renewal.write).toBeTruthy();
         await vi.waitFor(() => expect(original.isCurrent()).toBe(false));
-        await vi.waitFor(() =>
-          expect(
-            screen.findAllByTestId('mcp.server.editor.command'),
-          ).toHaveLength(0),
-        );
+        // The same Account's unsent draft is still there; nothing was written by the renewal.
         expect(
-          screen.findAllByTestId(
-            surface === 'modal' ? 'mcp.add:primary' : 'mcp.server.editor.save',
-          ),
-        ).toHaveLength(0);
+          screen.findAllByTestId('mcp.server.editor.command').length,
+        ).toBeGreaterThan(0);
         expect(rowMutationRequests).toHaveLength(0);
         await act(async () => {
           await renewal.write!.rollback();
@@ -2121,8 +2114,18 @@ describe('McpServerEditorScreen', () => {
         renewal.write = null;
         await flushHookEffects();
         expect(
-          screen.findAllByTestId('mcp.server.editor.command'),
-        ).toHaveLength(0);
+          screen.findAllByTestId('mcp.server.editor.command').length,
+        ).toBeGreaterThan(0);
+        // Signing out ends the draft for good.
+        await act(async () => {
+          await TokenStorage.removeCredentialsForServerUrl(home.serverUrl, { serverId: home.id });
+        });
+        await vi.waitFor(() =>
+          expect(
+            screen.findAllByTestId('mcp.server.editor.command'),
+          ).toHaveLength(0),
+        );
+        expect(rowMutationRequests).toHaveLength(0);
       } finally {
         await renewal.write?.rollback();
         await owner.unmount();

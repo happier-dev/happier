@@ -8,7 +8,7 @@ import { reachRulesToDraftsV1 } from '@happier-dev/protocol/reach/reachRulesChan
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useDraftReachRules } from '@/components/capabilities/where/WhereItsOnControl';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
-import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { usePinnedServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { lintSkillMarkdown } from '../detail/SkillInstructionsSection';
@@ -23,8 +23,11 @@ type SkillDraftState = {
 
 export type SkillDraft = Readonly<{
   store: StoreApi<SkillDraftState>;
+  /** Authority to write: the draft's own Account is current. */
   current: boolean;
   isCurrent: () => boolean;
+  /** The draft is still shown: its own Account, current or only being rechecked. */
+  displayed: boolean;
   resolving: boolean;
   reach: ReturnType<typeof useDraftReachRules>;
   changeText: (text: string) => void;
@@ -35,10 +38,10 @@ export type SkillDraft = Readonly<{
 /** Explicit creation and receipt custody shared by Write and the existing new-skill route. */
 export function useSkillDraft(): SkillDraft {
   const scope = useAccountSettingsScope();
-  const { binding, resolution } = useServerCredentialAccountScopeBinding(scope?.serverId);
-  const captured = React.useRef<ServerCredentialAccountScopeBinding | null>(null);
-  if (!captured.current && binding) captured.current = binding;
-  const execution = useMountedActionExecution(captured.current?.scope ?? null);
+  const { displayBinding: shown, resolution } = usePinnedServerCredentialAccountScopeDisplayBinding(scope?.serverId);
+  const latest = React.useRef(shown);
+  latest.current = shown;
+  const execution = useMountedActionExecution(shown?.scope ?? null);
   const [store] = React.useState(() => createStore<SkillDraftState>(() => ({ text: SKILL_DRAFT_TEMPLATE, dirty: false, busy: false, receipt: null, error: null })));
   const reach = useDraftReachRules('skill');
   const [initialRules] = React.useState(() => reachRulesToDraftsV1(reach.rules));
@@ -46,8 +49,8 @@ export function useSkillDraft(): SkillDraft {
   liveReach.current = reach;
   const liveScope = React.useRef(scope);
   liveScope.current = scope;
-  const isCurrent = React.useCallback(() => captured.current?.isCurrent() === true
-    && areServerAccountScopesEqual(captured.current.scope, liveScope.current) && execution.isCurrent(), [execution.isCurrent]);
+  const isCurrent = React.useCallback(() => latest.current?.isCurrent() === true
+    && areServerAccountScopesEqual(latest.current.scope, liveScope.current) && execution.isCurrent(), [execution.isCurrent]);
   const current = isCurrent();
   const changeText = React.useCallback((text: string) => {
     if (!isCurrent()) return;
@@ -95,7 +98,7 @@ export function useSkillDraft(): SkillDraft {
     void liveReach.current.onChange({ kind: 'replace', rules: initialRules });
     store.setState({ text: SKILL_DRAFT_TEMPLATE, dirty: false, error: null, where: undefined });
   }, [initialRules, store]);
-  return { store, current, isCurrent, resolving: captured.current === null && resolution.kind === 'resolving',
+  return { store, current, isCurrent, displayed: shown !== null, resolving: shown === null && resolution.kind === 'resolving',
     reach: { ...reach, onChange: changeReach }, changeText, create, reset };
 }
 

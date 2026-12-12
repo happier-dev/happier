@@ -130,7 +130,7 @@ export function McpAddController(props: McpAddControllerProps): React.ReactNode 
   const draftStore = useMcpAddDraftStore(catalog.scope, props.params.initialSelection, props.params.continuationId);
   const binding = useMcpAddBinding(catalog.scope);
   const execution = useMountedActionExecution(catalog.scope);
-  if (!binding.current) return props.children(null, binding.resolving);
+  if (!binding.displayed) return props.children(null, binding.resolving);
   return props.inputs
     ? <McpAddInputsOwner {...props} catalog={catalog} draftStore={draftStore} execution={execution} binding={binding} />
     : <McpAddModalContent {...props} catalog={catalog} draftStore={draftStore} execution={execution} inputs={null} />;

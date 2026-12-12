@@ -443,6 +443,30 @@ export function useServerCredentialAccountScopeDisplayBinding(
     return React.useMemo(() => Object.freeze({ ...state, displayBinding }), [state, displayBinding]);
 }
 
+/**
+ * The display binding for a surface whose unsent state lives in a hook that outlives what it shows (an Add
+ * draft or a decision sheet captured at open). It is pinned to the Account it first showed: a different
+ * Account, or a settlement that withdraws that Account, ends the display for good, so the state is never shown
+ * to anyone else, even when the first Account later returns. `binding` is `null` once ended.
+ */
+export function usePinnedServerCredentialAccountScopeDisplayBinding(
+    serverId: string | null | undefined,
+): ServerCredentialAccountScopeDisplayState {
+    const state = useServerCredentialAccountScopeDisplayBinding(serverId);
+    const normalized = normalizeCredentialScopeServerId(serverId);
+    const pin = React.useRef<{ serverId: string | null; scope: ServerAccountScope | null; ended: boolean }>(
+        { serverId: normalized, scope: null, ended: false });
+    if (pin.current.serverId !== normalized) pin.current = { serverId: normalized, scope: null, ended: false };
+    const shown = state.displayBinding;
+    if (!pin.current.ended) {
+        if (shown === null) pin.current.ended = pin.current.scope !== null;
+        else if (pin.current.scope === null) pin.current.scope = shown.scope;
+        else pin.current.ended = !areServerAccountScopesEqual(pin.current.scope, shown.scope);
+    }
+    const ended = pin.current.ended;
+    return React.useMemo(() => ended ? Object.freeze({ ...state, binding: null, displayBinding: null }) : state, [ended, state]);
+}
+
 const InheritedServerCredentialAccountScopeContext = React.createContext<Readonly<{
     serverId: string;
     state: ServerCredentialAccountScopeBindingState;

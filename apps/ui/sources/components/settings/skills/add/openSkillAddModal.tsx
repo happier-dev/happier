@@ -130,7 +130,7 @@ export function SkillAddModal(props: SkillAddModalProps): React.ReactElement {
 /** One native draft, exact read and receipt owner for Add and Store listing hosts. */
 export function SkillAddController(props: SkillAddControllerProps): React.ReactNode {
   const writeDraft = useSkillDraft();
-  if (!writeDraft.current) return props.children(null, writeDraft.resolving, props.onClose);
+  if (!writeDraft.displayed) return props.children(null, writeDraft.resolving, props.onClose);
   return <SkillAddModalContent {...props} writeDraft={writeDraft} />;
 }
 

@@ -5,7 +5,7 @@ import { createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { removeServerProfile, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storage';
-import { useServerCredentialAccountScopeDisplayBinding } from './useServerCredentialAccountScopes';
+import { usePinnedServerCredentialAccountScopeDisplayBinding, useServerCredentialAccountScopeDisplayBinding } from './useServerCredentialAccountScopes';
 
 const homes: Array<Readonly<{ id: string; serverUrl: string }>> = [];
 const credentials = (accountId: string) => ({
@@ -110,5 +110,59 @@ describe('display binding across a credential recheck', () => {
         expect(hook.getCurrent().displayBinding).toBeNull();
         await act(async () => { settle(); });
         await vi.waitFor(() => expect(hook.getCurrent().displayBinding?.scope.serverId).toBe(homeB.id));
+    });
+
+    describe('pinned to the Account a surface first showed', () => {
+        it('keeps showing its Account through a same-Account recheck', async () => {
+            const home = await signedInHome('https://pinned-binding-same.example.test', 'account-a');
+            const hook = await renderHook(() => usePinnedServerCredentialAccountScopeDisplayBinding(home.id));
+            const first = hook.getCurrent().displayBinding!;
+            const settle = holdCredentialRead(home.serverUrl);
+            await act(async () => {
+                expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, credentials('account-a'))).toBe(true);
+            });
+            expect(hook.getCurrent().displayBinding).toBe(first);
+            await act(async () => { settle(); });
+            await vi.waitFor(() => expect(hook.getCurrent().binding?.isCurrent()).toBe(true));
+            expect(hook.getCurrent().displayBinding).toBe(hook.getCurrent().binding);
+        });
+
+        it('drops a different Account for good, even if the first Account returns', async () => {
+            const home = await signedInHome('https://pinned-binding-different.example.test', 'account-a');
+            const hook = await renderHook(() => ({
+                pinned: usePinnedServerCredentialAccountScopeDisplayBinding(home.id),
+                live: useServerCredentialAccountScopeDisplayBinding(home.id),
+            }));
+            expect(hook.getCurrent().pinned.displayBinding?.scope.accountId).toBe('account-a');
+            await act(async () => {
+                expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, credentials('account-b'))).toBe(true);
+            });
+            await vi.waitFor(() => expect(hook.getCurrent().live.binding?.accountId).toBe('account-b'));
+            expect(hook.getCurrent().pinned.displayBinding).toBeNull();
+            await act(async () => {
+                expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, credentials('account-a'))).toBe(true);
+            });
+            await vi.waitFor(() => expect(hook.getCurrent().live.binding?.accountId).toBe('account-a'));
+            expect(hook.getCurrent().pinned).toMatchObject({ binding: null, displayBinding: null });
+        });
+
+        it('drops the Account for good once it signs out', async () => {
+            const home = await signedInHome('https://pinned-binding-signed-out.example.test', 'account-a');
+            const hook = await renderHook(() => ({
+                pinned: usePinnedServerCredentialAccountScopeDisplayBinding(home.id),
+                live: useServerCredentialAccountScopeDisplayBinding(home.id),
+            }));
+            expect(hook.getCurrent().pinned.displayBinding).not.toBeNull();
+            await act(async () => {
+                await TokenStorage.removeCredentialsForServerUrl(home.serverUrl, { serverId: home.id });
+            });
+            await vi.waitFor(() => expect(hook.getCurrent().live.resolution.kind).toBe('signed_out'));
+            expect(hook.getCurrent().pinned.displayBinding).toBeNull();
+            await act(async () => {
+                expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, credentials('account-a'))).toBe(true);
+            });
+            await vi.waitFor(() => expect(hook.getCurrent().live.binding?.isCurrent()).toBe(true));
+            expect(hook.getCurrent().pinned).toMatchObject({ binding: null, displayBinding: null });
+        });
     });
 });

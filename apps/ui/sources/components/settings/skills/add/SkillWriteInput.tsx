@@ -44,7 +44,7 @@ const FILES: readonly SkillFile[] = [{ path: 'SKILL.md' }];
 export function SkillWriteInput(props: Props) {
   const { draft } = props;
   const state = useStore(draft.store);
-  if (!draft.current) return <SurfaceStateCard kind={draft.resolving ? 'loading' : 'error'} size="line"
+  if (!draft.displayed) return <SurfaceStateCard kind={draft.resolving ? 'loading' : 'error'} size="line"
     title={draft.resolving ? t('common.loading') : t('common.unavailable')} testID="skill.draft.unavailable" />;
   return props.ctx ? <SkillWriteFound {...props} ctx={props.ctx} state={state} /> : <SkillWriteEditor {...props} state={state} />;
 }

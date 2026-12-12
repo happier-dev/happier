@@ -45,7 +45,7 @@ const reachOf = (server: McpServerCatalogEntryV1): Reach['key'] => server.transp
 
 /** Retired Account drafts never mount readers or expose the previous Account's fields. */
 export function McpCustomInput(props: Props): React.ReactElement {
-    if (!props.draft.current) return <SurfaceStateCard kind={props.draft.resolving ? 'loading' : 'error'} size="line"
+    if (!props.draft.displayed) return <SurfaceStateCard kind={props.draft.resolving ? 'loading' : 'error'} size="line"
         title={props.draft.resolving ? t('common.loading') : t('common.unavailable')} testID="mcp.server.editor.unavailable" />;
     return props.ctx ? <McpCustomFound {...props} ctx={props.ctx} /> : <McpCustomEditor {...props} />;
 }

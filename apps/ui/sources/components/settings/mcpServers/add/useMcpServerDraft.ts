@@ -10,7 +10,7 @@ import { useDraftReachRules, type WhereItsOnControlProps } from '@/components/ca
 import { randomUUID } from '@/platform/randomUUID';
 import { requireUpdatedMcpServerCatalogMutation } from '@/sync/api/account/apiMcpServerCatalog';
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
-import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { usePinnedServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 import type { useMcpServersSettings } from '../useMcpServersSettings';
 
@@ -27,7 +27,10 @@ export type McpServerDraft = Readonly<{
     store: StoreApi<DraftState>;
     initialName: string;
     scope: AccountSettingsScope | null;
+    /** Authority to write: the draft's own Account is current. */
     current: boolean;
+    /** The draft is still shown: its own Account, current or only being rechecked. */
+    displayed: boolean;
     resolving: boolean;
     writable: boolean;
     reach: Readonly<{ rules: ReachRulesV1; where: ReachRulesChangeV1 | undefined; onChange: WhereItsOnControlProps['onChange'] }>;
@@ -59,24 +62,24 @@ export type McpAddBinding = Readonly<{
     scope: AccountSettingsScope | null;
     isCurrent: () => boolean;
     current: boolean;
+    displayed: boolean;
     resolving: boolean;
 }>;
 
-/** The one Account binding an Add surface writes under: captured once, current while the catalog keeps that scope. */
+/** The one Account binding an Add surface writes under: captured once; shown through a same-Account recheck, current while the catalog keeps that scope. */
 export function useMcpAddBinding(scope: AccountSettingsScope | null): McpAddBinding {
     const liveScope = React.useRef(scope);
     liveScope.current = scope;
     const capturedScope = React.useRef(scope);
     if (!capturedScope.current && scope) capturedScope.current = scope;
-    const { binding, resolution } = useServerCredentialAccountScopeBinding(capturedScope.current?.serverId);
-    const capturedBinding = React.useRef<ServerCredentialAccountScopeBinding | null>(null);
-    if (!capturedBinding.current && binding && areAccountSettingsScopesEqual(binding.scope, capturedScope.current)) {
-        capturedBinding.current = binding;
-    }
-    const isCurrent = React.useCallback(() => capturedBinding.current?.isCurrent() === true
+    const { displayBinding, resolution } = usePinnedServerCredentialAccountScopeDisplayBinding(capturedScope.current?.serverId);
+    const shown = displayBinding && areAccountSettingsScopesEqual(displayBinding.scope, capturedScope.current) ? displayBinding : null;
+    const latest = React.useRef(shown);
+    latest.current = shown;
+    const isCurrent = React.useCallback(() => latest.current?.isCurrent() === true
         && areAccountSettingsScopesEqual(capturedScope.current, liveScope.current), []);
-    return { scope: capturedScope.current, isCurrent, current: isCurrent(),
-        resolving: capturedBinding.current === null && resolution.kind === 'resolving' };
+    return { scope: capturedScope.current, isCurrent, current: isCurrent(), displayed: shown !== null,
+        resolving: shown === null && resolution.kind === 'resolving' };
 }
 
 /** Creation state outlives its visible input, without retaining Secret/place readers or rerendering the catalog on typing. */
@@ -154,12 +157,12 @@ export function useMcpServerDraft(catalog: Catalog, binding: McpAddBinding): Mcp
         void liveReach.current.onChange({ kind: 'replace', rules: initialReach });
         store.setState({ server: initial, dirty: false, error: null });
     }, [initial, initialReach, store]);
-    return { store, initialName: initial.name, scope: binding.scope, current: binding.current,
+    return { store, initialName: initial.name, scope: binding.scope, current: binding.current, displayed: binding.displayed,
         resolving: binding.resolving, writable: catalog.writable !== null,
         reach: { ...reach, onChange: changeReach }, changeServer, create, reset };
 }
 
 
 export function useMcpDraftDirty(draft: McpServerDraft) {
-    return useStore(draft.store, state => draft.current && state.dirty);
+    return useStore(draft.store, state => draft.displayed && state.dirty);
 }
