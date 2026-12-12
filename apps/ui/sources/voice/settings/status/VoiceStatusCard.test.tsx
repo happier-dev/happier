@@ -83,7 +83,7 @@ function plan(name: string | null) {
       toolOutputRetentionDays: null,
       pinnedSessions: 10,
       artifactStorageBytes: null,
-      voiceConcurrentSessions: 1,
+      voiceConcurrentSessions: name ? 1 : 0,
     },
     usage: { pinnedSessions: 0, artifactStorageBytes: null },
     supporter: {
@@ -214,6 +214,19 @@ describe('VoiceStatusCard', () => {
         day: 'numeric', month: 'short', year: 'numeric',
       }).format(new Date(at)),
     );
+  });
+
+  it('shows the Home’s conversation limit when prepaid minutes are the only allowance', async () => {
+    const prepaidBalance = balance({
+      remainingSeconds: 30 * 60,
+      monthlyIncludedSeconds: 0,
+      packRemainingSeconds: 30 * 60,
+      planId: null,
+      maxConcurrentSessions: 1,
+    });
+    const screen = await render(voiceIn('hosted'), prepaidBalance, null);
+
+    expect(text(screen, 'voice-status-card.facts')).toContain(t('settingsVoice.pages.minutes.atATime', { count: 1 }));
   });
 
   it('at 0 minutes leads with the primary Add minutes, and offers none when the server sells no top-up', async () => {

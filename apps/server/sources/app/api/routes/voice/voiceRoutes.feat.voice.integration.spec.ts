@@ -201,6 +201,10 @@ describe("voiceRoutes (integration, sqlite)", () => {
         voiceRoutes(app as any, () => true);
         await app.ready();
 
+        const balance = await app.inject({ method: "GET", url: "/v1/voice/balance", headers: { "x-test-user-id": user.id } });
+        expect(balance.statusCode).toBe(200);
+        expect(balance.json()).toMatchObject({ maxConcurrentSessions: maxConcurrent });
+
         const results = await Promise.all(
             Array.from({ length: burst }, (_, i) =>
                 app.inject({

@@ -370,6 +370,7 @@ export type PlansActionResultById = {
             canPurchaseTopUp: boolean;
             status: 'depleted' | 'low' | 'no_minutes_on_plan' | 'ready';
             sessionLimitSeconds?: number | undefined;
+            maxConcurrentSessions?: number | undefined;
             packNextExpiry?: ActionDtoShape_a20fe6d587b0f9de;
             packOffers?: undefined | {
                 minutes: number;

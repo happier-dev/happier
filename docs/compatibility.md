@@ -368,7 +368,9 @@ requires the mint response to confirm `purpose: "dictation"` before opening the
 socket. The bridge verifies those fields in the signed token and applies the same
 defaults to older tokens. `GET /v1/voice/balance` is an additive Account-authenticated
 read. Its monthly balance includes pending reservations and excludes expired,
-unattested time.
+unattested time. The balance and the Billing refresh Action can include
+`maxConcurrentSessions`, the Home's limit after applying plan, pack and grant
+allowances. Clients omit the concurrency label when the Home omits this field.
 
 Billing reconciliation records overdue payment separately from renewal and
 retention grace. Scheduled cancellation keeps monthly Voice through the paid

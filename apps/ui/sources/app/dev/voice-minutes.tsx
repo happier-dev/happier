@@ -36,6 +36,7 @@ const BAL = {
     packRemainingSeconds: 60 * 60,
     resetsAt: RESETS,
     planId: 'plus',
+    maxConcurrentSessions: 1,
     canPurchaseTopUp: true,
     packOffers: PACK_OFFERS,
     status: 'ready',
@@ -46,6 +47,7 @@ const BAL = {
     packRemainingSeconds: 0,
     resetsAt: RESETS,
     planId: 'plus',
+    maxConcurrentSessions: 1,
     canPurchaseTopUp: true,
     packOffers: PACK_OFFERS,
     status: 'low',
@@ -56,6 +58,7 @@ const BAL = {
     packRemainingSeconds: 0,
     resetsAt: RESETS,
     planId: 'plus',
+    maxConcurrentSessions: 1,
     canPurchaseTopUp: true,
     packOffers: PACK_OFFERS,
     status: 'depleted',
@@ -135,28 +138,24 @@ export default function VoiceMinutesSpecimenScreen() {
         mode="hosted"
         minutes={BAL.plus}
         planName="Plus"
-        concurrent={1}
         testID="card-hosted"
       />
       <VoiceStatusCardView
         mode="hosted"
         minutes={BAL.low}
         planName="Plus"
-        concurrent={1}
         testID="card-low"
       />
       <VoiceStatusCardView
         mode="hosted"
         minutes={BAL.out}
         planName="Plus"
-        concurrent={1}
         testID="card-out"
       />
       <VoiceStatusCardView
         mode="hosted"
         minutes={BAL.free}
         planName="Free"
-        concurrent={null}
         testID="card-free"
       />
       <VoiceStatusCardView
@@ -164,7 +163,6 @@ export default function VoiceMinutesSpecimenScreen() {
         facts={FACTS}
         minutes={BAL.plus}
         planName="Plus"
-        concurrent={1}
         testID="card-local"
       />
       <VoiceStatusCardView
@@ -172,7 +170,6 @@ export default function VoiceMinutesSpecimenScreen() {
         facts={FACTS}
         minutes={BAL.free}
         planName="Free"
-        concurrent={null}
         testID="card-external"
       />
       <ItemGroup title="Live dock · low" surface="none">

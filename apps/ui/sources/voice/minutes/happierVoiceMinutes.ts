@@ -29,6 +29,7 @@ export type HappierVoiceMinutes = Readonly<{
   monthlyIncludedMinutes: number;
   packMinutes: number;
   sessionLimitMinutes?: number;
+  maxConcurrentSessions: number | undefined;
   status: HostedVoiceBalance['status'];
   canPurchaseTopUp: boolean;
   packOffers: NonNullable<HostedVoiceBalance['packOffers']>;
@@ -60,6 +61,7 @@ export function projectHappierVoiceMinutes(
     ...(balance.sessionLimitSeconds === undefined ? {} : {
       sessionLimitMinutes: toMinutes(balance.sessionLimitSeconds),
     }),
+    maxConcurrentSessions: balance.maxConcurrentSessions,
     status: balance.status,
     canPurchaseTopUp: balance.canPurchaseTopUp && supportsHappierVoicePackCheckout() && Boolean(balance.packOffers?.length),
     packOffers: balance.packOffers ?? NO_PACK_OFFERS,
@@ -134,16 +136,8 @@ export function useHappierVoiceMinutes(
 /** `''` = a confirmed account with no plan (Free); `null` = the plan is not known (never read, or the read failed). */
 const selectPlanName = (entry: AccountPlanEntry): string | null =>
   entry.data ? (entry.data.plan?.name ?? '') : null;
-const selectConcurrentConversations = (
-  entry: AccountPlanEntry,
-): number | null => entry.data?.limits.voiceConcurrentSessions ?? null;
-
 /** The plan's name for minute copy. Never "Free" after a failed read: an unknown plan is `null`. */
 export function useHappierVoicePlanName(): string | null {
   const name = useAccountPlan(selectPlanName);
   return name === null ? null : name || t('planSurface.free');
-}
-
-export function useHappierVoiceConcurrentConversations(): number | null {
-  return useAccountPlan(selectConcurrentConversations);
 }

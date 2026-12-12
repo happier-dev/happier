@@ -4091,6 +4091,10 @@ allowance returns `voice_balance_depleted`. On admission, Home includes
 `deadlineCause` in the response and signs the same cause into the lease so the
 bridge can report which limit ended the connection.
 
+`GET /v1/voice/balance` can include `maxConcurrentSessions`, the Home's limit
+after applying the Account's plan, pack and grant allowances. The limit
+describes total capacity even when a conversation occupies a slot.
+
 ### Dev-only
 - `POST /logs-combined-from-cli-and-mobile-for-simple-ai-debugging` (only if enabled)
 

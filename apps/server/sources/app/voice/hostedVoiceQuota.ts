@@ -105,6 +105,7 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
         remainingSeconds,
         monthlyIncludedSeconds,
         ...(selfHostedDefault && { sessionLimitSeconds: maxSessionSeconds }),
+        maxConcurrentSessions,
         packRemainingSeconds,
         ...(nextExpiry && { packNextExpiry: { at: nextExpiry.at.toISOString(), amount: nextExpiry.amount } }),
         resetsAt: resetsAt.toISOString(),

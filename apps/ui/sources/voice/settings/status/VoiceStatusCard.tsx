@@ -22,7 +22,6 @@ import {
   formatHappierVoiceResetDate,
   happierVoiceAddMinutesLabel,
   happierVoiceMinutesLight,
-  useHappierVoiceConcurrentConversations,
   useHappierVoiceMinutes,
   useHappierVoicePlanName,
   type HappierVoiceMinutes,
@@ -78,14 +77,12 @@ function VoiceStatusCardBody(
   const presented = useLayoutPresentationActive();
   const minutes = useHappierVoiceMinutes(presented);
   const planName = useHappierVoicePlanName();
-  const concurrent = useHappierVoiceConcurrentConversations();
   return (
     <VoiceStatusCardView
       mode={props.mode}
       facts={props.facts}
       minutes={minutes}
       planName={planName}
-      concurrent={concurrent}
       testID={props.testID}
     />
   );
@@ -98,11 +95,11 @@ export function VoiceStatusCardView(
     facts?: VoiceStatusCardFacts;
     minutes: HappierVoiceMinutes | null;
     planName: string | null;
-    concurrent: number | null;
     testID: string;
   }>,
 ) {
-  const { minutes, planName, concurrent } = props;
+  const { minutes, planName } = props;
+  const concurrent = minutes?.maxConcurrentSessions ?? 0;
   const phone = useDeviceType() === 'phone';
   const hosted = props.mode === 'hosted';
   const left = minutes?.leftMinutes ?? 0;
@@ -128,7 +125,7 @@ export function VoiceStatusCardView(
             sessionLimit === undefined
               ? t('settingsVoice.pages.minutes.minLeft', { minutes: left })
               : t('settingsVoice.pages.minutes.perConversation', { minutes: sessionLimit }),
-            ...(concurrent !== null && concurrent > 0
+            ...(concurrent > 0
               ? [
                   t('settingsVoice.pages.minutes.atATime', {
                     count: concurrent,

@@ -106,6 +106,8 @@ export const hostedVoiceBalanceSchema = z.object({
     monthlyIncludedSeconds: seconds,
     /** A renewable self-hosted session limit, separate from monthly and pack credit. */
     sessionLimitSeconds: z.optional(seconds.check(z.positive())),
+    /** The Home's concurrent conversation limit after applying allowances. */
+    maxConcurrentSessions: z.optional(z.int().check(z.minimum(0))),
     packRemainingSeconds: seconds,
     packNextExpiry: z.optional(voicePackExpirySchema),
     resetsAt: z.iso.datetime(),
