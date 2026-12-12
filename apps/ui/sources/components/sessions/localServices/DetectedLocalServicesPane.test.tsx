@@ -1060,8 +1060,8 @@ describe('DetectedLocalServicesPane', () => {
             mode: 'secret_link' as const,
             state: 'active' as const,
             publicUrl: 'https://preview.example.test/s/public_preview_1',
-            issuedAt: 1_000,
-            expiresAt: 601_000,
+            issuedAt: Date.now(),
+            expiresAt: Date.now() + 600_000,
             auditEventIds: ['audit_1'],
             rateLimitProfileId: 'default',
         };

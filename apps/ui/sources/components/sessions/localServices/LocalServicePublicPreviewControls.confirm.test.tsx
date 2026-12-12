@@ -154,8 +154,8 @@ const activeDifferentPreviewExposure = {
     mode: 'secret_link',
     state: 'active',
     publicUrl: 'https://preview.example.test/s/public_preview_2',
-    issuedAt: 1_000,
-    expiresAt: 601_000,
+    issuedAt: Date.now(),
+    expiresAt: Date.now() + 600_000,
     auditEventIds: ['audit_2'],
     rateLimitProfileId: 'default',
 } satisfies LocalServicePublicExposureV1;
@@ -440,9 +440,9 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
 
         // The sheet names the service and is the surface that carries the consent.
         const config = modalSpies.show.mock.calls[0]?.[0] as Readonly<{
-            chrome?: Readonly<{ subtitle?: string }>;
+            chrome?: Readonly<{ title?: string }>;
         }>;
-        expect(config.chrome?.subtitle).toContain('Dashboard');
+        expect(config.chrome?.title).toContain('Dashboard');
 
         // The policy admits exactly one lifetime here, so the sheet offers exactly that one and the
         // exposure shape is explicit rather than a hard-coded 10 minutes.
@@ -556,13 +556,12 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
             ));
             const prefix = 'local-service-exposure-sheet:preview_1';
             const commit = () => sheet.findByTestId(`${prefix}-commit`);
-            expect(commit()?.props.disabled).toBe(true);
-            expect(runtimeActionExecute).not.toHaveBeenCalled();
-
-            await pressTestInstanceAsync(sheet.findByTestId(`${prefix}-route:tailscaleServe`), 'Tailscale Serve');
-            expect(sheet.getTextContent()).toContain(t('localServices.publicPreview.temporary.reachTailnet'));
-            await pressTestInstanceAsync(sheet.findByTestId(`${prefix}-route:cloudflareQuick`), 'Cloudflare Quick Tunnel');
+            // It opens on a way that works, so the primary is never a dead end.
+            expect(commit()?.props.disabled).toBe(false);
             expect(sheet.getTextContent()).toContain(t('localServices.publicPreview.temporary.reachPublic'));
+            await pressTestInstanceAsync(sheet.findByTestId(`${prefix}-mode:tailnet`), 'tailnet audience');
+            expect(sheet.getTextContent()).toContain(t('localServices.publicPreview.temporary.reachTailnet'));
+            await pressTestInstanceAsync(sheet.findByTestId(`${prefix}-mode:public`), 'anyone with the link');
             expect(runtimeActionExecute).not.toHaveBeenCalled();
 
             await pressTestInstanceAsync(commit(), 'create temporary link');
@@ -797,6 +796,11 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         const rendered = JSON.stringify(result.tree.toJSON());
         expect(rendered).toContain('Link expired');
         expect(rendered).not.toContain('Shareable link active');
+        // It reads as ended: nobody can open it, there is nothing left to revoke, and a new link can be shared.
+        expect(rendered).not.toContain(t('localServices.publicPreview.consequenceReach'));
+        expect(result.tree.root.findAll((node) =>
+            node.props?.testID === 'local-service-public-preview-controls-exposure:public_preview_1-revoke')).toHaveLength(0);
+        expect(resolveLocalServicePublicLinkOffer({ state: lapsedState, launchTarget: target })?.kind).toBe('create');
         const copy = result.tree.root.findAll((node) =>
             node.props?.testID === 'local-service-public-preview-controls-exposure:public_preview_1-copy'
             && node.props?.disabled !== undefined)[0];
@@ -821,7 +825,26 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         expect(screen.getTextContent()).toContain(t('localServices.publicPreview.temporary.tailnet'));
         expect(screen.getTextContent()).toContain(t('localServices.publicPreview.temporary.providerExited'));
         expect(screen.findByTestId('local-service-public-preview-controls-exposure:public_preview_1-copy')?.props.disabled).toBe(true);
+        expect(screen.getTextContent()).not.toContain(t('localServices.publicPreview.temporary.reachTailnet'));
         expect(resolveLocalServicePublicLinkOffer({ state, launchTarget: target })?.kind).toBe('create');
+    });
+
+    it('shows the live link alone once it replaces an ended one', async () => {
+        const now = Date.now();
+        const state = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
+            ...snapshot,
+            exposures: [
+                { ...activeCurrentPreviewExposure, exposureId: 'public_preview_old', issuedAt: now - 120_000, expiresAt: now - 60_000, state: 'expired' },
+                { ...activeCurrentPreviewExposure, issuedAt: now - 30_000, expiresAt: now + 60_000 },
+            ],
+        });
+        const screen = await renderScreen(
+            <LocalServicePublicPreviewControls launchTargets={[target]} state={state}
+                actions={{ create: vi.fn(), copyUrl: vi.fn(), revoke: vi.fn() }} shareInActionLine />,
+        );
+        expect(screen.findByTestId('local-service-public-preview-controls-exposure:public_preview_1')).not.toBeNull();
+        expect(screen.findByTestId('local-service-public-preview-controls-exposure:public_preview_old')).toBeNull();
+        expect(resolveLocalServicePublicLinkOffer({ state, launchTarget: target })).toBeNull();
     });
 
     it('renders the active exposure mode as localized product copy, not a raw protocol id', async () => {

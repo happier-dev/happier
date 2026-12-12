@@ -98,6 +98,30 @@ describe('showLocalServiceExposureSheet', () => {
         expect(decisions).toEqual([]);
     });
 
+    it('asks who can open it before how, and starts on a way that works when Home sharing is unavailable', async () => {
+        const decisions: unknown[] = [];
+        const screen = await renderSheet(openSheet({
+            modes: [],
+            ttls: [600_000],
+            temporaryOffers: [
+                { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false, availability: 'available' },
+                { provider: 'cloudflareQuick', audience: 'public', testOnly: true, availability: 'available' },
+            ],
+            onDecision: (decision) => decisions.push(decision),
+        }));
+        // Only the ways that reach the chosen people are offered: a tailnet address is not one of them.
+        expect(screen.findByTestId('sheet-route:cloudflareQuick')?.props.accessibilityState?.checked).toBe(true);
+        expect(screen.findByTestId('sheet-route:tailscaleServe')).toBeNull();
+
+        await pressTestInstanceAsync(screen.findByTestId('sheet-mode:tailnet'), 'tailnet audience');
+        expect(screen.findByTestId('sheet-route:cloudflareQuick')).toBeNull();
+        expect(screen.getTextContent()).toContain(t('localServices.publicPreview.temporary.reachTailnet'));
+
+        await pressTestInstanceAsync(screen.findByTestId('sheet-commit'), 'share with the tailnet');
+        await Promise.resolve();
+        expect(decisions).toEqual([{ mode: 'public', ttlMs: 600_000, temporaryProvider: 'tailscaleServe' }]);
+    });
+
     it('keeps Home as the default and shows why an occupied tailnet address cannot be selected', async () => {
         const decisions: unknown[] = [];
         const screen = await renderSheet(openSheet({
@@ -109,9 +133,11 @@ describe('showLocalServiceExposureSheet', () => {
             }],
             onDecision: (decision) => decisions.push(decision),
         }));
+        await pressTestInstanceAsync(screen.findByTestId('sheet-mode:tailnet'), 'tailnet audience');
         expect(screen.getTextContent()).toContain(t('localServices.publicPreview.temporary.tailscaleSlotOccupied'));
         expect(screen.findByTestId('sheet-route:tailscaleServe')?.props.accessibilityState?.disabled).toBe(true);
 
+        await pressTestInstanceAsync(screen.findByTestId('sheet-mode:secret_link'), 'anyone with the link');
         await pressTestInstanceAsync(screen.findByTestId('sheet-commit'), 'create the default Home link');
         expect(decisions).toEqual([{ mode: 'secret_link', ttlMs: 600_000 }]);
     });
@@ -119,7 +145,7 @@ describe('showLocalServiceExposureSheet', () => {
     it('shows the one allowed lifetime as a fact instead of hiding it when there is nothing to choose', async () => {
         const screen = await renderSheet(openSheet({ modes: ['secret_link'], ttls: [600_000] }));
 
-        // The expiry consequence promises "the lifetime below": it must be there to read.
+        // The link ends on its own: how long it lasts must be there to read.
         expect(screen.findByTestId('sheet-ttl-fixed')).not.toBeNull();
         expect(screen.getTextContent()).toContain('10 min');
         // Not a control: a single option is not a decision.

@@ -11,7 +11,6 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
-import type { TranslationKey } from '@/text/i18n';
 import { createDeferredOnce } from '@/modal/async/createDeferredOnce';
 import { t } from '@/text';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
@@ -49,24 +48,18 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingBottom: 14,
         gap: 18,
     },
-    consequences: {
-        gap: theme.space.s12,
-    },
-    consequence: {
+    reach: {
         flexDirection: 'row',
         alignItems: 'flex-start',
         gap: theme.space.s10,
     },
-    /**
-     * A fixed leading slot so the three sentences share one text edge. The glyph is nudged down
-     * a hair because a 16px icon centred on a 20px line box reads high against the first line.
-     */
-    consequenceIcon: {
+    /** The glyph is nudged down a hair: centred on a 20px line box it reads high against the first line. */
+    reachIcon: {
         width: 20,
         alignItems: 'center',
         paddingTop: 1,
     },
-    consequenceText: {
+    reachText: {
         flex: 1,
         minWidth: 0,
         fontSize: 13,
@@ -75,6 +68,9 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     choice: {
         gap: theme.space.s6,
+    },
+    reachUnderChoice: {
+        paddingTop: theme.space.s4,
     },
     /** Sentence-case, above its control: no uppercase group labels (DESIGN "Configuration surfaces"). */
     choiceLabel: {
@@ -99,35 +95,23 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
-function Consequence(props: Readonly<{
-    iconName: IconName;
-    text: string;
-    testID: string;
-}>): React.ReactElement {
-    const styles = stylesheet;
-    const { theme } = useUnistyles();
-    return (
-        <View style={styles.consequence} testID={props.testID}>
-            <View style={styles.consequenceIcon}>
-                <Icon name={props.iconName} size={16} color={theme.colors.text.secondary} />
-            </View>
-            <Text style={styles.consequenceText}>{props.text}</Text>
-        </View>
-    );
+/**
+ * Who can open the link, the first question of the sheet (lab tunnels `SHARE`): the Home's own link types,
+ * plus the audiences only a temporary address reaches.
+ */
+type ExposureAudienceChoice = LocalServicePublicExposureModeV1 | 'tailnet';
+
+type ExposureRouteChoice = 'home' | LocalServiceTemporaryAddressOffer['provider'];
+
+function offerReaches(offer: LocalServiceTemporaryAddressOffer, who: ExposureAudienceChoice): boolean {
+    return offer.audience === 'tailnet' ? who === 'tailnet' : who === 'secret_link' || who === 'public';
 }
 
-/**
- * Who can open the link, per link type — the one consequence that differs between them. The server
- * decides it (`public/runtime.ts`): a secret link opens for anyone holding it; a people share only
- * for a signed-in person in the audience chosen below.
- */
-const REACH_BY_MODE: Readonly<Record<LocalServicePublicExposureModeV1, TranslationKey>> = {
-    secret_link: 'localServices.publicPreview.consequenceReach',
-    public: 'localServices.publicPreview.consequenceReach',
-    people: 'localServices.publicPreview.consequenceReachPeople',
-};
+/** The order link types read in, and the first is the default (lab K): the secret link leads whatever order the server lists. */
+const LINK_TYPE_ORDER: readonly LocalServicePublicExposureModeV1[] = ['secret_link', 'people', 'public'];
 
 type ExposureSheetProps = CustomModalInjectedProps & Readonly<{
+    serviceTitle: string;
     modeChoices: readonly LocalServiceExposureModeChoice[];
     ttlChoices: readonly LocalServiceExposureTtlChoice[];
     temporaryOffers?: readonly LocalServiceTemporaryAddressOffer[];
@@ -139,59 +123,71 @@ type ExposureSheetProps = CustomModalInjectedProps & Readonly<{
 }>;
 
 /**
- * The consequence sheet for spending public-exposure trust (tunnels audit §9.1).
+ * The sheet for sharing one running service (tunnels audit §9.1, lab tunnels `SHARE`).
  *
- * It replaces THREE sequential dialogs — a two-string `Modal.confirm`, then a mode picker, then a
- * lifetime picker — with one moment. The three dialogs were not a smaller design: they asked the
- * user to commit before telling them the two facts that decide the answer (who can open the link;
- * the link expires on its own), and then made them answer two more questions afterwards, by which
- * point the decision was already made. Who can open it depends on the link type, so that sentence
- * follows the choice; a lifetime the server does not let them choose is still stated. `DESIGN.md` asks for privacy and cost consequences to be
- * explained *before* commitment and for choices to be described in terms of outcomes.
+ * It asks who can open the link first, then how it reaches them, then how long it lasts: the two
+ * facts that decide the answer are read before the primary, and only the ways that reach the chosen
+ * people are offered. It opens on an audience and a way that work, so the primary is never a dead end.
  *
- * Every control here is a primitive the corridor already owns: the card chrome is `@/modal`'s, the
- * two choices are the canonical `SegmentedTabBar` (which owns the sliding thumb, roving focus and
- * the tablist semantics), and the commit is `RoundButton`. This is not a second consent gate — it
- * IS the gate, and the daemon still rejects any create that does not carry the acknowledgement.
+ * Every control is a primitive the corridor already owns. This is not a second consent gate: it IS
+ * the gate, and the daemon still rejects any create that does not carry the acknowledgement.
  */
-/** The order link types read in, and the first is the default (lab K): the secret link leads whatever order the server lists. */
-const LINK_TYPE_ORDER: readonly LocalServicePublicExposureModeV1[] = ['secret_link', 'people', 'public'];
-type ExposureRouteChoice = 'home' | LocalServiceTemporaryAddressOffer['provider'];
-
 const LocalServiceExposureSheet: React.FC<ExposureSheetProps> = (props) => {
     const styles = stylesheet;
-    const { onResolve, onClose } = props;
-    const modeChoices = React.useMemo(() => [...props.modeChoices]
-        .sort((a, b) => LINK_TYPE_ORDER.indexOf(a.mode) - LINK_TYPE_ORDER.indexOf(b.mode)), [props.modeChoices]);
-    const [mode, setMode] = React.useState<LocalServicePublicExposureModeV1>(
-        () => modeChoices[0]?.mode ?? 'secret_link',
+    const { theme } = useUnistyles();
+    const { onResolve, onClose, modeChoices, temporaryOffers } = props;
+    const whoTabs = React.useMemo(() => {
+        const tabs: { id: ExposureAudienceChoice; label: string }[] = [...modeChoices]
+            .sort((a, b) => LINK_TYPE_ORDER.indexOf(a.mode) - LINK_TYPE_ORDER.indexOf(b.mode))
+            .map((choice) => ({ id: choice.mode, label: choice.label }));
+        const anyoneOffered = tabs.some((tab) => tab.id === 'secret_link' || tab.id === 'public');
+        if (!anyoneOffered && temporaryOffers?.some((offer) => offerReaches(offer, 'public'))) {
+            tabs.push({ id: 'public', label: t('localServices.publicPreview.publicMode') });
+        }
+        if (temporaryOffers?.some((offer) => offerReaches(offer, 'tailnet'))) {
+            tabs.push({ id: 'tailnet', label: t('localServices.publicPreview.temporary.tailnetAudience') });
+        }
+        return tabs;
+    }, [modeChoices, temporaryOffers]);
+    const routesFor = (choice: ExposureAudienceChoice): readonly SelectionTile<ExposureRouteChoice>[] => {
+        const homeAdmits = modeChoices.some((candidate) => candidate.mode === choice);
+        const routes = (temporaryOffers ?? []).filter((offer) => offerReaches(offer, choice))
+            .map((offer): SelectionTile<ExposureRouteChoice> => ({
+                id: offer.provider,
+                title: temporaryAddressProviderLabel(offer.provider),
+                subtitle: offer.availability === 'available'
+                    ? temporaryAddressAudienceLabel(offer)
+                    : `${temporaryAddressAudienceLabel(offer)}\n${temporaryAddressUnavailableSubtitle(offer)}`,
+                disabled: offer.availability === 'unavailable',
+            }));
+        const home: SelectionTile<ExposureRouteChoice> = {
+            id: 'home',
+            title: t('localServices.publicPreview.temporary.home'),
+            subtitle: homeAdmits ? undefined : props.homeUnavailableSubtitle ?? undefined,
+            disabled: !homeAdmits,
+        };
+        // Home cannot give a tailnet address; where it could give a public one but is off, it says why, last.
+        return homeAdmits ? [home, ...routes] : choice === 'tailnet' ? routes : [...routes, home];
+    };
+    const firstWorking = (choice: ExposureAudienceChoice) => routesFor(choice).find((candidate) => !candidate.disabled)?.id ?? null;
+    const [who, setWho] = React.useState<ExposureAudienceChoice>(
+        () => whoTabs.find((tab) => firstWorking(tab.id) !== null)?.id ?? whoTabs[0]?.id ?? 'secret_link',
     );
-    const [route, setRoute] = React.useState<ExposureRouteChoice | null>(() => modeChoices.length ? 'home' : null);
+    const [pickedRoute, setPickedRoute] = React.useState<ExposureRouteChoice | null>(null);
     const [ttlMs, setTtlMs] = React.useState<number>(() => props.ttlChoices[0]?.ttlMs ?? 0);
     const [audience, setAudience] = React.useState<NonNullable<LocalServiceExposureDecision['audience']>>([]);
     const scope = useActiveServerAccountScope(props.serverId);
+    const routes = routesFor(who);
+    const route = routes.some((candidate) => candidate.id === pickedRoute && !candidate.disabled) ? pickedRoute : firstWorking(who);
     const homeRoute = route === 'home';
-    const temporaryRoute = props.temporaryOffers?.find((offer) => offer.provider === route);
-    const canCommit = homeRoute ? mode !== 'people' || audience.length > 0 : temporaryRoute?.availability === 'available';
-    const reach = homeRoute ? t(REACH_BY_MODE[mode]) : temporaryRoute ? temporaryAddressReach(temporaryRoute) : null;
-    const routeChoices = props.temporaryOffers?.length ? [{
-        id: 'home',
-        title: t('localServices.publicPreview.temporary.home'),
-        subtitle: props.homeUnavailableSubtitle ?? undefined,
-        disabled: modeChoices.length === 0,
-    } satisfies SelectionTile<ExposureRouteChoice>, ...props.temporaryOffers.map((offer): SelectionTile<ExposureRouteChoice> => ({
-        id: offer.provider,
-        title: temporaryAddressProviderLabel(offer.provider),
-        subtitle: offer.availability === 'available'
-            ? temporaryAddressAudienceLabel(offer)
-            : `${temporaryAddressAudienceLabel(offer)}\n${temporaryAddressUnavailableSubtitle(offer)}`,
-        disabled: offer.availability === 'unavailable',
-    }))] : null;
+    const temporaryRoute = temporaryOffers?.find((offer) => offer.provider === route);
+    const canCommit = homeRoute ? who !== 'people' || audience.length > 0 : Boolean(temporaryRoute);
+    const reach = who === 'people' ? t('localServices.publicPreview.consequenceReachPeople')
+        : temporaryRoute ? temporaryAddressReach(temporaryRoute)
+        : who === 'tailnet' ? t('localServices.publicPreview.temporary.reachTailnet')
+        : t('localServices.publicPreview.consequenceReach');
+    const reachIcon: IconName = who === 'people' ? 'users' : who === 'tailnet' ? 'lock' : 'globe';
 
-    const modeTabs = React.useMemo(
-        () => modeChoices.map((choice) => ({ id: choice.mode, label: choice.label })),
-        [modeChoices],
-    );
     const ttlTabs = React.useMemo(
         () => props.ttlChoices.map((choice) => ({ id: String(choice.ttlMs), label: choice.label })),
         [props.ttlChoices],
@@ -203,76 +199,72 @@ const LocalServiceExposureSheet: React.FC<ExposureSheetProps> = (props) => {
         if (!canCommit) return;
         if (temporaryRoute) {
             onResolve({ mode: 'public', ttlMs, temporaryProvider: temporaryRoute.provider });
-        } else {
-            onResolve(mode === 'people' ? { mode, ttlMs, audience } : { mode, ttlMs });
+        } else if (who !== 'tailnet') {
+            onResolve(who === 'people' ? { mode: who, ttlMs, audience } : { mode: who, ttlMs });
         }
         onClose();
-    }, [audience, canCommit, mode, onClose, onResolve, temporaryRoute, ttlMs]);
+    }, [audience, canCommit, onClose, onResolve, temporaryRoute, ttlMs, who]);
 
     const cancel = React.useCallback(() => {
         onResolve(null);
         onClose();
     }, [onClose, onResolve]);
 
-    const footer = React.useMemo(() => <ModalCardFooterActions cancel={{ onPress: cancel, testID: `${props.testIDPrefix}-cancel` }}>
-        <RoundButton testID={`${props.testIDPrefix}-commit`} title={t('localServices.publicPreview.confirmCta')}
-            disabled={!canCommit} onPress={commit} />
-    </ModalCardFooterActions>, [cancel, canCommit, commit, props.testIDPrefix]);
+    const commitTitle = temporaryRoute?.provider === 'cloudflareQuick'
+        ? t('localServices.publicPreview.temporary.startTunnel') : t('common.share');
+    const footer = React.useMemo(() => <ModalCardFooterActions cancel={{ onPress: cancel, testID: `${props.testIDPrefix}-cancel` }}
+        note={t('localServices.publicPreview.consequenceRevoke')}>
+        <RoundButton testID={`${props.testIDPrefix}-commit`} title={commitTitle} disabled={!canCommit} onPress={commit} />
+    </ModalCardFooterActions>, [cancel, canCommit, commit, commitTitle, props.testIDPrefix]);
     useModalCardChrome(props.setChrome, {
-        kind: 'card', title: t('localServices.publicPreview.confirmTitle'),
+        kind: 'card', title: t('localServices.publicPreview.confirmTitle', { service: props.serviceTitle }),
         phonePresentation: 'sheet', bodyScroll: 'auto', footer,
     });
 
     return (
         <View style={styles.body}>
-            {routeChoices ? (
-                <SelectionTiles
-                    options={routeChoices}
-                    value={route}
-                    onChange={setRoute}
-                    accessibilityLabel={t('localServices.publicPreview.temporary.chooseAddress')}
-                    testIdPrefix={`${props.testIDPrefix}-route`}
-                    density="compact"
-                    maximumColumns={1}
-                />
-            ) : null}
-            <View style={styles.consequences}>
-                {reach ? <Consequence
-                    iconName="globe"
-                    text={reach}
-                    testID={`${props.testIDPrefix}-consequence-reach`}
-                /> : null}
-                <Consequence
-                    iconName="clock"
-                    text={t('localServices.publicPreview.consequenceExpiry')}
-                    testID={`${props.testIDPrefix}-consequence-expiry`}
-                />
-                <Consequence
-                    iconName="shield-check"
-                    text={t('localServices.publicPreview.consequenceRevoke')}
-                    testID={`${props.testIDPrefix}-consequence-revoke`}
-                />
-            </View>
-
-            {/* One allowed mode is not a decision: the bar appears only when the server offers a choice. */}
-            {homeRoute && modeTabs.length > 1 ? (
-                <View style={styles.choice}>
-                    <Text style={styles.choiceLabel}>{t('localServices.publicPreview.linkTypeLabel')}</Text>
+            <View style={styles.choice}>
+                {/* One audience is not a decision: its sentence alone says who can open the link. */}
+                {whoTabs.length > 1 ? <>
+                    <Text style={styles.choiceLabel}>{t('localServices.publicPreview.audienceLabel')}</Text>
                     <SegmentedTabBar
                         role="radiogroup"
-                        tabs={modeTabs}
-                        activeTabId={mode}
-                        onSelectTab={(next) => setMode(next as LocalServicePublicExposureModeV1)}
-                        accessibilityLabel={t('localServices.publicPreview.linkTypeLabel')}
+                        tabs={whoTabs}
+                        activeTabId={who}
+                        onSelectTab={(next) => setWho(next as ExposureAudienceChoice)}
+                        accessibilityLabel={t('localServices.publicPreview.audienceLabel')}
                         testIDPrefix={`${props.testIDPrefix}-mode`}
                         compact
                     />
+                </> : null}
+                <View style={[styles.reach, whoTabs.length > 1 ? styles.reachUnderChoice : null]} testID={`${props.testIDPrefix}-consequence-reach`}>
+                    <View style={styles.reachIcon}>
+                        {/* A link anyone can open is the one choice here that needs a second look. */}
+                        <Icon name={reachIcon} size={16}
+                            color={reachIcon === 'globe' ? theme.colors.state.warning.foreground : theme.colors.text.secondary} />
+                    </View>
+                    <Text style={styles.reachText}>{reach}</Text>
                 </View>
-            ) : null}
+            </View>
 
-            {homeRoute && mode === 'people' && scope ? (
+            {who === 'people' && scope ? (
                 <LocalServicePreviewAudienceEditor scope={scope} draft={audience} onChange={(draft) => setAudience([...draft])}
                     testID={`${props.testIDPrefix}-audience`} />
+            ) : null}
+
+            {temporaryOffers?.length ? (
+                <View style={styles.choice}>
+                    <Text style={styles.choiceLabel}>{t('localServices.publicPreview.temporary.chooseAddress')}</Text>
+                    <SelectionTiles
+                        options={routes}
+                        value={route}
+                        onChange={setPickedRoute}
+                        accessibilityLabel={t('localServices.publicPreview.temporary.chooseAddress')}
+                        testIdPrefix={`${props.testIDPrefix}-route`}
+                        density="compact"
+                        maximumColumns={1}
+                    />
+                </View>
             ) : null}
 
             {ttlTabs.length > 1 ? (
@@ -289,8 +281,8 @@ const LocalServiceExposureSheet: React.FC<ExposureSheetProps> = (props) => {
                     />
                 </View>
             ) : fixedTtlLabel ? (
-                // One allowed lifetime is not a decision, but it is still a consequence: the expiry
-                // line above promises it, so it is read here as a fact rather than hidden (F-PLAN-26).
+                // One allowed lifetime is not a decision, but it is still a consequence, so it is read
+                // here as a fact rather than hidden (F-PLAN-26).
                 <View style={styles.fixedChoice} testID={`${props.testIDPrefix}-ttl-fixed`}>
                     <Text style={styles.fixedChoiceLabel}>{t('localServices.publicPreview.lifetimeLabel')}</Text>
                     <Text style={styles.fixedChoiceValue}>{fixedTtlLabel}</Text>
@@ -321,6 +313,7 @@ export async function showLocalServiceExposureSheet(params: Readonly<{
     Modal.show({
         component: LocalServiceExposureSheet,
         props: {
+            serviceTitle: params.serviceTitle,
             modeChoices: params.modeChoices,
             ttlChoices: params.ttlChoices,
             temporaryOffers: params.temporaryOffers,
@@ -333,8 +326,7 @@ export async function showLocalServiceExposureSheet(params: Readonly<{
         chrome: {
             kind: 'card',
             phonePresentation: 'sheet',
-            title: t('localServices.publicPreview.confirmTitle'),
-            subtitle: t('localServices.publicPreview.confirmMessage', { service: params.serviceTitle }),
+            title: t('localServices.publicPreview.confirmTitle', { service: params.serviceTitle }),
             testID: `${testIDPrefix}-modal`,
             bodyScroll: 'auto',
             dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.default, maxHeightRatio: 0.85, size: 'md' },

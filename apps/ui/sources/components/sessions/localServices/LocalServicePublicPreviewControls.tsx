@@ -102,6 +102,14 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
     },
+    /** Why the link ended when nobody meant it to. A deliberate end stays in the secondary ink. */
+    ended: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
+    },
+    endedByFailure: {
+        color: theme.colors.state.danger.foreground,
+    },
     qrRow: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -224,20 +232,34 @@ function canPreparePreview(target: PublicPreviewTarget): boolean {
     return hasPreviewId(target) || ('id' in target.target && canRegisterLocalServicePreview(target.target));
 }
 
+/** The link can no longer be opened by anyone: there is nothing to revoke, and a new one can be shared. */
+function hasExposureEnded(exposure: LocalServicePublicExposureV1, nowMs: number): boolean {
+    return exposure.state === 'stopped' || selectLocalServicePublicExposureExpiry(exposure, nowMs).expired;
+}
+
 /**
  * Every exposure for a preview that is still worth showing.
  *
  * Deliberately NOT `state === 'active'`. Filtering to active is the §9.1 "Expire" defect: the row
  * simply vanished, and the user could not tell whether the link had expired or someone had revoked
  * it. A revoked one is hidden because the user just revoked it and its disappearance IS the
- * confirmation; everything else stays and says what it is.
+ * confirmation. The last one to end stays and says so until a new link takes its place.
  */
 function visibleExposuresForPreview(
     state: LocalServicePublicPreviewState,
     previewId: string,
 ): readonly LocalServicePublicExposureV1[] {
-    return selectLocalServicePublicPreviewRowsForPreview(state, previewId)
+    const now = Date.now();
+    const exposures = selectLocalServicePublicPreviewRowsForPreview(state, previewId)
         .filter((exposure) => exposure.state !== 'revoked');
+    const open = exposures.filter((exposure) => !hasExposureEnded(exposure, now));
+    if (open.length > 0) return open;
+    return exposures.length > 0 ? [exposures.reduce((last, next) => next.issuedAt > last.issuedAt ? next : last)] : [];
+}
+
+function countOpenExposures(state: LocalServicePublicPreviewState): number {
+    const now = Date.now();
+    return selectLocalServicePublicPreviewRows(state).filter((exposure) => isLocalServicePublicExposureLive(exposure, now)).length;
 }
 
 function visibleExposuresForTarget(
@@ -318,7 +340,8 @@ function resolvePublicLinkChoices(
     const allowedModes = state.policy?.allowedModes ?? [];
     return {
         modeChoices: homeDisabledSubtitle ? [] : (allowedModes.length > 0 ? allowedModes : (['secret_link'] as const))
-            .map((mode) => ({ mode, label: modeLabel(mode) })),
+            // The labels name who can open the link; "Secret link" only where the Home also admits one without a secret.
+            .map((mode) => ({ mode, label: modeLabel(mode === 'secret_link' && !allowedModes.includes('public') ? 'public' : mode) })),
         // A temporary-only daemon status has no Home policy. The Home features already carry its configured cap.
         ttlChoices: resolveTtlChoices(state.policy?.maxTtlMs ?? configuredMaxTtlMs)
             .map((ttlMs) => ({ ttlMs, label: ttlChoiceLabel(ttlMs) })),
@@ -437,12 +460,10 @@ export function resolveLocalServicePublicLinkOffer(input: Readonly<{
 }>): LocalServicePublicLinkOffer | null {
     const { state } = input;
     const [target] = publicPreviewTargets([input.launchTarget]);
-    if (!state || !target || visibleExposuresForTarget(state, target).some((exposure) =>
-        !exposure.temporaryRoute || (exposure.state !== 'stopped' && exposure.state !== 'expired'))) return null;
-    const activeExposureCount = selectLocalServicePublicPreviewRows(state)
-        .filter((exposure) => exposure.state === 'active')
-        .length;
-    return publicLinkOfferForTarget(target, state, activeExposureCount, input.capabilityDisabledReasons);
+    if (!state || !target) return null;
+    const now = Date.now();
+    if (visibleExposuresForTarget(state, target).some((exposure) => !hasExposureEnded(exposure, now))) return null;
+    return publicLinkOfferForTarget(target, state, countOpenExposures(state), input.capabilityDisabledReasons);
 }
 
 function pad2(value: number): string {
@@ -608,10 +629,11 @@ function ExposureRow(props: Readonly<{
 
     const temporaryRoute = exposure.temporaryRoute;
     const stopped = exposure.state === 'stopped';
-    const detail = stopped
+    const endedReason = stopped
         ? temporaryAddressStoppedSubtitle(exposure.stopReason)
-        : countdown.expired
-        ? t('localServices.publicPreview.expiredSubtitle')
+        : countdown.expired ? t('localServices.publicPreview.expiredSubtitle') : null;
+    const detail = endedReason !== null
+        ? null
         : temporaryRoute && exposure.state === 'pending'
             ? t('localServices.publicPreview.temporary.pending')
         : countdown.live
@@ -636,7 +658,7 @@ function ExposureRow(props: Readonly<{
             <View testID={props.testID} style={styles.link}>
                 <View style={styles.linkHeader}>
                     <Text style={styles.linkLabel}>{temporaryRoute ? temporaryAddressAudienceLabel(temporaryRoute) : exposureLinkTitle(exposure.mode)}</Text>
-                    <Text
+                    {detail !== null ? <Text
                         testID={`${props.testID}-countdown`}
                         style={[
                             styles.clock,
@@ -649,7 +671,7 @@ function ExposureRow(props: Readonly<{
                         accessibilityLiveRegion="polite"
                     >
                         {detail}
-                    </Text>
+                    </Text> : null}
                 </View>
                 <View style={styles.urlRow}>
                     <Text
@@ -690,10 +712,16 @@ function ExposureRow(props: Readonly<{
                         />
                     </View>
                 </View>
-                <View style={styles.linkFooter}>
+                {endedReason !== null ? <Text
+                    testID={`${props.testID}-ended`}
+                    style={[styles.ended, exposure.stopReason === 'connector_exited' ? styles.endedByFailure : null]}
+                    accessibilityLiveRegion="polite"
+                >
+                    {endedReason}
+                </Text> : <View style={styles.linkFooter}>
                     <Text style={styles.reach}>{reach}</Text>
                     {/* Revoke is a deliberate, confirmed act, not an alarm: a quiet button, red only in its confirmation. */}
-                    {!stopped ? <RoundButton
+                    <RoundButton
                         testID={`${props.testID}-revoke`}
                         size="mini"
                         display="secondary"
@@ -701,8 +729,8 @@ function ExposureRow(props: Readonly<{
                         accessibilityLabel={t('localServices.publicPreview.revokeActionA11y')}
                         loading={props.pending}
                         onPress={onRevoke}
-                    /> : null}
-                </View>
+                    />
+                </View>}
             </View>
             {/* The QR carries the secret link, so it appears only once the user reveals the link. */}
             {revealed && countdown.ready ? (
@@ -827,9 +855,7 @@ export function LocalServicePublicPreviewControls(props: Readonly<{
 
     // One scan of the exposure set for the whole pane. This used to run once per service row
     // because the group was mounted inside the row (U-10).
-    const activeExposureCount = selectLocalServicePublicPreviewRows(state)
-        .filter((exposure) => exposure.state === 'active')
-        .length;
+    const activeExposureCount = countOpenExposures(state);
     const targetRows = targets.map((target) => ({
         target,
         exposures: visibleExposuresForTarget(state, target),
