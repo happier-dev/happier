@@ -332,11 +332,12 @@ async function writeRevisionEntry(target, mode, bytes) {
 
 /**
  * Make a capture equal to the described revision plus overlay.
- * `files` is the capture's path list; `ownerDirs` are the capture's workspace
- * owner directories, which admit revision files the checkout has deleted.
+ * `files` is the capture's path list and `ownerDirs` supplies shipped-file
+ * declarations. `restoreOwnerDirs` supplies a fallback for older inventories.
  * @returns {Promise<string[]>} the revision capture's path list
  */
-export async function applySourceRevision({ captureDir, sourceDir, files, ownerDirs = [], descriptor, env = process.env, signal }) {
+export async function applySourceRevision({ captureDir, sourceDir, files, ownerDirs = [], restoreOwnerDirs = ownerDirs,
+  descriptor, env = process.env, signal }) {
   // Authored untracked paths (the controller's --exclude-standard list) are other lanes' uncommitted
   // work and never enter a revision capture, even under a package's shipped `files` dirs: only ignored
   // generated outputs may survive through that rule (untracked vault.json, 2026-11-16).
@@ -369,9 +370,9 @@ export async function applySourceRevision({ captureDir, sourceDir, files, ownerD
     if (item.status === 'added') result.add(item.path);
     else drift.push(item.path);
   }
-  // Revision files the checkout deleted are absent from its walk. Admit them
-  // inside the same workspace owners, under the owner's input rules.
-  const owners = ownerDirs.map(dir => `${dir.replaceAll('\\', '/').replace(/\/$/, '')}/`).filter(dir => dir !== '/');
+  // Older captures without a selected component inventory restore missing
+  // revision files within their workspace owners.
+  const owners = restoreOwnerDirs.map(dir => `${dir.replaceAll('\\', '/').replace(/\/$/, '')}/`).filter(dir => dir !== '/');
   const missingBlobs = Object.entries(descriptor.blobs).filter(([path]) => {
     if (result.has(path)) return false;
     const owner = owners.find(dir => path.startsWith(dir));

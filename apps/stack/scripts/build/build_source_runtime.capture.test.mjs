@@ -88,6 +88,54 @@ test('source capture includes new undeclared workspace imports and excludes unre
   });
 });
 
+test('pinned daemon capture keeps its selected component inputs across a UI-only commit', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-daemon-revision-ui-inputs-' });
+  const repoDir = fixture.path('repo');
+  await mkdir(repoDir);
+  const gitIn = (...args) => promisify(execFile)('git', ['-C', repoDir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
+  await gitIn('init', '--quiet');
+  const appSource = 'apps/ui/sources/expoOnly.ts';
+  const compiler = 'apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs';
+  const input = 'apps/ui/sources/compilerInput.json';
+  for (const [path, content] of Object.entries({
+    'package.json': JSON.stringify({ workspaces: ['apps/*'] }),
+    'pnpm-workspace.yaml': 'packages:\n  - apps/*\n',
+    'pnpm-lock.yaml': 'lockfileVersion: 9.0\n',
+    'apps/cli/package.json': JSON.stringify({ name: '@happier-dev/cli' }),
+    'apps/cli/src/index.ts': 'export {};',
+    'apps/server/package.json': JSON.stringify({ name: '@happier-dev/server' }),
+    'apps/server/sources/main.light.ts': 'export {};',
+    'apps/ui/package.json': JSON.stringify({ name: '@happier-dev/ui' }),
+    [appSource]: 'export const version = 1;',
+    [compiler]: 'export { default } from "../sources/compilerInput.json" with { type: "json" };',
+    [input]: '{"version":1}',
+  })) {
+    await mkdir(dirname(join(repoDir, path)), { recursive: true });
+    await writeFile(join(repoDir, path), content);
+  }
+  const capture = async (label, shared) => {
+    const revision = await resolveSourceRevision({ repoDir, outputDir: fixture.path(`descriptor-${label}`) });
+    const outputDir = fixture.path(`daemon-${label}`);
+    const args = { repoDir, component: 'daemon', outputDir };
+    if (!shared) return await captureSourceWebBuildInputs({ ...args, revision });
+    const sharedSourceInputs = await captureSourceRuntimeSharedInputs({ repoDir, outputDir: fixture.path(`shared-${label}`), revision });
+    return await captureSourceWebBuildInputs({ ...args, sharedSourceInputs });
+  };
+  await gitIn('add', '-A');
+  await gitIn('commit', '--quiet', '-m', 'Initial source');
+  const before = await capture('initial', true);
+  await writeFile(join(repoDir, appSource), 'export const version = 2;');
+  await gitIn('commit', '-a', '--quiet', '-m', 'Update only Expo');
+  const after = await capture('changed', true);
+  assert.equal(after.inputIdentity, before.inputIdentity, 'an Expo app edit leaves the selected daemon unchanged');
+  const direct = await capture('changed-direct', false);
+  for (const captured of [after, direct]) {
+    assert.equal(captured.files.includes(appSource), false);
+    await assert.rejects(access(join(captured.repoDir, appSource)), { code: 'ENOENT' });
+    assert.equal(await readFile(join(captured.repoDir, input), 'utf8'), '{"version":1}');
+  }
+});
+
 test('server source capture retains matching default and generated provider clients after live regeneration', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-source-provider-capture-', registerCleanup: false });
   t.after(async () => { await setBundleReadOnly(fixture.root, false); await fixture.cleanup(); });

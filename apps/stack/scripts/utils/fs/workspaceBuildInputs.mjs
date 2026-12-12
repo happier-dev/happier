@@ -87,13 +87,6 @@ function readRelativeImportClosure(repoDir, entries) {
   return [...closure];
 }
 
-// Retained source daemon emission and its preparation watcher consume the same
-// compiler/inventory inputs; neither borrows the app's unrelated source tree.
-export function resolveSourcePluginUiBuildInputPaths(repoDir) {
-  const root = join(repoDir, 'apps/ui');
-  return readWorkspaceBuildInputs(root, { sourceRoots: ['scripts'] }).map(path => join(root, path));
-}
-
 /** Plugin UI can bundle declared build dependencies as well as runtime ones.
  * Host applications are not plugin source inputs; their test dependencies must
  * not make a CLI-only edit rebuild every UI artifact. Inventory observation
@@ -282,16 +275,21 @@ export async function readSourceComponentBuildInputs({ repoDir, component }) {
   const files = new Set();
   const watchPaths = new Set();
   const ownerRoots = new Set(owners.map(({ root }) => root));
+  const pluginUiTooling = component === 'daemon' ? readRelativeImportClosure(repoDir, SOURCE_PLUGIN_UI_COMPILER_TOOLING) : [];
   const pendingRoots = [repoDir, ...ownerRoots];
   for (const root of pendingRoots) {
     const path = relative(repoDir, root).replaceAll('\\', '/');
+    const daemonUiInputs = component === 'daemon' && path === 'apps/ui';
     const options = {
       // Source author emission uses the workspace copier's declared package
       // files contract, including documentation/resources of SDK dependencies.
       // Capture those authored bytes; readWorkspaceBuildInputs excludes dist.
       includeShippedFiles: path.startsWith('packages/'),
       excludeGeneratedPluginArtifacts: path.startsWith('packages/plugins/'),
-      sourceRoots: component === 'daemon' && path === 'apps/ui' ? ['scripts'] : SOURCE_ROOTS,
+      // A daemon mounts the UI workspace for the Plugin UI compiler. Only
+      // that tooling and the CLI's generated projections need app files.
+      includeRootInputs: !daemonUiInputs,
+      sourceRoots: daemonUiInputs ? [] : SOURCE_ROOTS,
       additionalInputPaths: root === repoDir ? ['apps/cli/scripts/buildPublication.mjs',
         // Protocol's embedded feature-policy module is generated from these.
         '.github/feature-policy',
@@ -315,8 +313,10 @@ export async function readSourceComponentBuildInputs({ repoDir, component }) {
         // Expo preparation imports the authored tools tree, including nested
         // postinstall modules. Capture and invalidate it with the same owner.
         : path === 'apps/ui' && component === 'expo' ? ['index.ts', 'public', 'plugins', 'modules', 'tools', 'widgets', 'sources/dev/testkit']
-          : path === 'apps/ui' && component === 'daemon'
-            ? resolveBundledPluginUiProjectionInputPaths(repoDir).map(input => relative(root, input))
+          : daemonUiInputs ? [
+            ...resolveBundledPluginUiProjectionInputPaths(repoDir).map(input => relative(root, input)),
+            ...pluginUiTooling.filter(input => input.startsWith('apps/ui/')).map(input => input.slice('apps/ui/'.length)),
+          ]
           : path === 'apps/cli' ? ['native/processcustody', 'assets']
             : path === 'apps/server' ? ['prisma', relative(root, join(repoDir, COMMITTED_MIGRATIONS_DESCRIPTOR))]
               // Cargo resolves every declared workspace member, so the capture holds
@@ -355,6 +355,9 @@ export async function readSourceComponentBuildInputs({ repoDir, component }) {
       }
     }
     for (const input of resolveWorkspaceBuildInputWatchPaths(root, { ...options, inputPaths: inputs })) watchPaths.add(input);
+    // A daemon waiting on a missing compiler import can recover when the
+    // helper is created. The directory observation does not add capture bytes.
+    if (daemonUiInputs && existsSync(join(root, 'scripts'))) watchPaths.add(join(root, 'scripts'));
   }
   if (component === 'server') {
     // Follow transitive relative imports that cross out of the server's workspace
@@ -393,11 +396,7 @@ export async function readSourceComponentBuildInputs({ repoDir, component }) {
     files.add(relative(repoDir, path).split(sep).join('/'));
     watchPaths.add(path);
   }
-  if (component === 'daemon') for (const path of resolveSourcePluginUiBuildInputPaths(repoDir)) {
-    if (existsSync(path)) files.add(relative(repoDir, path).split(sep).join('/'));
-    watchPaths.add(path);
-  }
-  if (component === 'daemon') for (const path of readRelativeImportClosure(repoDir, SOURCE_PLUGIN_UI_COMPILER_TOOLING)) {
+  for (const path of pluginUiTooling) {
     files.add(path);
     watchPaths.add(join(repoDir, path));
   }
@@ -491,6 +490,7 @@ export function readWorkspaceBuildInputs(packageDir, {
   readDir = readdirSync,
   stat = lstatSync,
   includeShippedFiles = false,
+  includeRootInputs = true,
   includeDirectories = false,
   excludeGeneratedPluginManifest = false,
   excludeGeneratedPluginArtifacts = false,
@@ -530,12 +530,12 @@ export function readWorkspaceBuildInputs(packageDir, {
       (entry.isDirectory() && sourceRoots.includes(entry.name))
       // Authored declarations beside root JavaScript helpers are compiler
       // inputs, including before their package has any generated dist output.
-      || (entry.isFile() && (isWorkspaceBuildConfigFile(entry.name) || /\.(?:[cm]?js|d\.[cm]?ts)$/.test(entry.name)))
+      || (includeRootInputs && entry.isFile() && (isWorkspaceBuildConfigFile(entry.name) || /\.(?:[cm]?js|d\.[cm]?ts)$/.test(entry.name)))
     ) visit(join(packageDir, entry.name));
   }
   // Package admission and capture must consume the same explicitly referenced
   // build scripts, including TypeScript helpers outside the standard roots.
-  if (existsSync(join(packageDir, 'package.json'))) {
+  if (includeRootInputs && existsSync(join(packageDir, 'package.json'))) {
     const packageJson = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
     // Protocol's export generator inventories private .ts modules to publish
     // null subpaths. Its captured verifier needs those inputs too, even though

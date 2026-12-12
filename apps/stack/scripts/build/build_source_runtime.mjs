@@ -135,14 +135,17 @@ export async function captureSourceRuntimeSharedInputs({ repoDir, outputDir, sig
     if (descriptor) {
       // Both roles derive from the revision's one selected installation.
       const selectedFiles = Object.keys(filesByComponent).flatMap(component => descriptor.inputsByComponent?.[component]?.files ?? []);
+      const restoredOwners = Object.fromEntries(Object.entries(ownerDirsByComponent).map(([component, dirs]) =>
+        [component, descriptor.inputsByComponent?.[component] ? [] : dirs]));
       const files = await applySourceRevision({ captureDir: outputDir, sourceDir: dependencyRootDir,
         files: [...new Set([...capture.files, ...selectedFiles])],
-        ownerDirs: [...new Set(Object.values(ownerDirsByComponent).flat())], descriptor, env, signal });
+        ownerDirs: [...new Set(Object.values(ownerDirsByComponent).flat())],
+        restoreOwnerDirs: [...new Set(Object.values(restoredOwners).flat())], descriptor, env, signal });
       // A capture-owned Prisma layout's client package and clients belong to the server.
       const serverClientRoots = readRevisionServerClientRoots(outputDir);
       filesByComponent = Object.fromEntries(Object.entries(filesByComponent).map(([component, componentFiles]) => {
         const members = new Set(componentFiles);
-        const restored = [...ownerDirsByComponent[component], ...(component === 'server' ? serverClientRoots : [])];
+        const restored = [...restoredOwners[component], ...(component === 'server' ? serverClientRoots : [])];
         return [component, files.filter(path => members.has(path) || (!captured.has(path)
           && restored.some(dir => path.startsWith(`${dir}/`))))];
       }));
@@ -197,10 +200,16 @@ export async function captureSourceWebBuildInputs({ repoDir, outputDir, componen
     capture.files = await filterCommittedMigrations({ repoDir, captureDir: outputDir, files: capture.files, env });
   }
   // A shared capture already holds the revision's bytes; a direct capture applies it here.
-  if (descriptor) capture.files = await applySourceRevision({ captureDir: outputDir, sourceDir: dependencyRootDir,
-    files: [...new Set([...capture.files, ...(descriptor.inputsByComponent?.[component]?.files ?? []),
-      ...(guestInputs ? descriptor.inputsByComponent?.daemon?.files ?? [] : [])])],
-    ownerDirs: workspaceDirs, descriptor, env, signal });
+  if (descriptor) {
+    const restoreOwnerDirs = [
+      ...(descriptor.inputsByComponent?.[component] ? [] : inputs.workspaceDirs),
+      ...(guestInputs && !descriptor.inputsByComponent?.daemon ? guestInputs.workspaceDirs : []),
+    ];
+    capture.files = await applySourceRevision({ captureDir: outputDir, sourceDir: dependencyRootDir,
+      files: [...new Set([...capture.files, ...(descriptor.inputsByComponent?.[component]?.files ?? []),
+        ...(guestInputs ? descriptor.inputsByComponent?.daemon?.files ?? [] : [])])],
+      ownerDirs: workspaceDirs, restoreOwnerDirs, descriptor, env, signal });
+  }
   const revisionIdentity = sharedManifest?.revision ?? (descriptor ? sourceRevisionIdentity(descriptor) : undefined);
   // The checkout's workspace list can name another lane's untracked package,
   // which the revision drops; mount only the workspaces the capture holds.

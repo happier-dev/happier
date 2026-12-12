@@ -1360,6 +1360,11 @@ and narrow Stack-command failures include redacted worker output and the exit
 outcome, preserving the failing file and compiler or loader diagnostic.
 Source reloads retain these diagnostics, including author-package output and
 forwarded remote worker phases, in their existing `logs/run.reload.*.log`.
+Daemon source capture includes the UI files reached by the Plugin UI compiler,
+its generated projections, and the workspace manifests needed for resolution.
+Expo-only configuration and scripts remain inputs to the Expo build. Pinned
+source builds with a component inventory keep its selected authored membership
+and capture-local generated inputs.
 When a daemon rebuild matches a selected runtime's recorded author-package
 inputs, it reuses that package's sealed files by hardlink where supported and
 recreates its directories and symlink topology in the new runtime. Windows and
