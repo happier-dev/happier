@@ -195,7 +195,12 @@ If its ref update already succeeded, recovery verifies that commit and
 finishes reconciling its index.
 
 When a lane needs a full controller checkout, pass `--allow-full-reason=<reason>`.
-The command reports the reason before creating the tree. Add `--with-install`
+The command reports the reason before creating the tree. Broad lane checkouts
+include every workspace and omit archived lane12 screenshots and three legacy
+GitHub banner images. To work on archived captures, select their directory with
+`--sparse=.happier/design-lab/lane12-final/live`. If you need both the archives
+and every workspace, run `git sparse-checkout disable` inside your lane worktree.
+Add `--with-install`
 when that full checkout needs its own tools for exact-tree publication. It
 installs the frozen lockfile offline with hard links to the
 existing host pnpm store, including development dependencies. It skips lifecycle

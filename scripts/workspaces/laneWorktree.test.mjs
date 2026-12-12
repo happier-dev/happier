@@ -80,6 +80,31 @@ test('lane creator refuses destination traversal', async (t) => {
   assert.equal(repo.git('worktree', 'list', '--porcelain').match(/^worktree /gmu).length, 1);
 });
 
+test('broad lane checkouts skip historical artwork while explicit sparse lanes can request it', async (t) => {
+  const repo = await fixture(t);
+  const capture = '.happier/design-lab/lane12-final/live/capture.png';
+  const retained = '.happier/design-lab/_shared/product-tokens.css';
+  for (const file of [capture, retained, '.github/header-release.png', '.github/workflows/tests.yml']) {
+    await mkdir(dirname(join(repo.repo, file)), { recursive: true });
+    await writeFile(join(repo.repo, file), 'fixture\n');
+  }
+  repo.git('add', '--', '.github', '.happier');
+  repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'artwork');
+  const env = { ...repo.env };
+  delete env.HAPPIER_DEV_TARGET_EXECUTION;
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, env, args, write() {} });
+  const broad = await run('create', 'LANE-BROAD', '--allow-full-reason=package test needs all workspaces');
+  for (const file of [capture, '.github/header-release.png']) {
+    await assert.rejects(readFile(join(broad.path, file)), { code: 'ENOENT' });
+  }
+  for (const file of [retained, '.github/workflows/tests.yml']) {
+    assert.equal(await readFile(join(broad.path, file), 'utf8'), 'fixture\n');
+  }
+  const evidence = await run('create', 'LANE-EVIDENCE', '--sparse=.happier/design-lab/lane12-final/live');
+  assert.equal(await readFile(join(evidence.path, capture), 'utf8'), 'fixture\n');
+  assert.equal(await readFile(join(repo.repo, capture), 'utf8'), 'fixture\n');
+});
+
 test('lane creator materializes only the selected directory and does not enroll arbitrary worktrees', async (t) => {
   const repo = await fixture(t);
   const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {} });

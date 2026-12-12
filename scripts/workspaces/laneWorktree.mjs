@@ -38,6 +38,13 @@ const sessionHolderOutputs = [
 ];
 // Emitted by packages/protocol/scripts/generate-embedded-feature-policies.mjs.
 const embeddedPoliciesOutput = 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts';
+const broadCheckoutPatterns = [
+  '/*',
+  '!/.github/header-release.png',
+  '!/.github/header.png',
+  '!/.github/illustration.png',
+  '!/.happier/design-lab/lane12-final/live/',
+];
 const scratchEvidence = /\.(?:md|txt|patch|diff)$/iu;
 const protectedName = path => protectedConfig.test(path) || protectedData.test(path) || protectedSessionFile.test(path);
 
@@ -534,11 +541,10 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
     assertOwned();
     await publishRegistry(registry, [...current, record]);
     try {
-      await git(['worktree', 'add', '--detach', ...(sparse.length ? ['--no-checkout'] : []), '--', path, record.base]);
-      if (sparse.length) {
-        await git(['sparse-checkout', 'set', '--cone', '--', ...sparse], path);
-        await git(['checkout', '--detach', record.base], path);
-      }
+      await git(['worktree', 'add', '--detach', '--no-checkout', '--', path, record.base]);
+      const checkoutSelection = sparse.length ? ['--cone', '--', ...sparse] : ['--no-cone', '--', ...broadCheckoutPatterns];
+      await git(['sparse-checkout', 'set', ...checkoutSelection], path);
+      await git(['checkout', '--detach', record.base], path);
     } catch (error) {
       if (!await observeDirectory(path)) await publishRegistry(registry, current);
       else write(`Lane worktree creation incomplete; preserved reservation for ${path}`);
