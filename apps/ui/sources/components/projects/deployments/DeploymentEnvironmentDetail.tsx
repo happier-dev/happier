@@ -2295,6 +2295,10 @@ function overviewFacts(detail: DeploymentEnvironmentDetailV1, serviceCount: numb
   const health = detail.healthAggregate;
   // A missing check says where one is added, while it is missing, deploying or not, so the strip keeps its height.
   const unchecked = noCheckDetail !== null && deploymentEnvironmentHealthKind(health) === 'unchecked';
+  // Nothing watches this Environment: no Machine reports its services and no saved check reads it. The strip says so and
+  // offers the check (monitoring-1115 a2: "Not checked · Add a check", never an empty value). Still deploying keeps "—".
+  const nothingWatches = health?.status === 'unknown' && health.n === 0 && !health.primarySavedCheck
+    && latestState !== 'queued' && latestState !== 'running';
   const facts: FactStripFact[] = [{
     key: 'health',
     testID: 'project-deployments.environment.facts.health',
@@ -2309,10 +2313,6 @@ function overviewFacts(detail: DeploymentEnvironmentDetailV1, serviceCount: numb
       value: String(serviceCount) });
   }
   if (detail.content?.ownServer) {
-  // Nothing watches this Environment: no Machine reports its services and no saved check reads it. The strip says so and
-  // offers the check (monitoring-1115 a2: "Not checked · Add a check", never an empty value). Still deploying keeps "—".
-  const nothingWatches = health?.status === 'unknown' && health.n === 0 && !health.primarySavedCheck
-    && latestState !== 'queued' && latestState !== 'running';
     facts.push({ key: 'rollout', label: t('projects.deployments.sectionRollout'),
       value: detail.content.ownServer.rollout === 'startFirst'
         ? t('projects.deployments.rolloutFactStartFirst')
