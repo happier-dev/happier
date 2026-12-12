@@ -49,6 +49,7 @@ import { verifyExternalActionMachineRpcExecution, verifyExternalActionDomainExec
 import { ManagedControlAdmissionInputV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { db } from '@/storage/db';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
+import { machineSecretGrantTestKeys } from '@/testkit/machineSecretGrantKeys.testkit';
 import { inTx } from '@/storage/inTx';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { resolveArtifactAccessInTx } from '@/app/artifacts/artifactAccessService';
@@ -1489,6 +1490,8 @@ describe('reviewed create preparation authority', () => {
         const selected = await inTx(tx => createProjectSourceInTx(tx, f.actor.id, { serverId,
             requestKey: crypto.randomUUID(), name: 'Selected team Source', owner: { kind: 'team', teamId: team.id } }));
         if (!selected.ok) throw new Error(selected.error);
+        const { audienceTeams: creationAudienceTeams, ...sourceCustody } = selected.source;
+        expect(creationAudienceTeams).toContainEqual({ teamId: team.id, name: team.name });
         const templateRef = { sourceId: 'apps', itemId: 'web', version: '1',
             ref: { kind: 'content' as const, digest: `sha256:${'c'.repeat(64)}` } };
         // Separate literals keep each branch exact (a literal ternary would add `?: undefined` keys, which are not JSON).
@@ -1540,7 +1543,9 @@ describe('reviewed create preparation authority', () => {
             try {
                 const response = await read();
                 expect(response.statusCode, response.body).toBe(200);
-                expect(response.json()).toMatchObject({ ok: true, source: selected.source, canManage: true });
+                const result = response.json();
+                expect(result).toMatchObject({ ok: true, source: sourceCustody, canManage: true });
+                expect(result.source).not.toHaveProperty('audienceTeams');
                 expect(permissionReads).toBe(0);
                 expect(sourceReads).toBe(1);
                 for (const [sourceId, home] of [[f.destination.source.id, serverId], [selected.source.id, 'another-home']]) {
@@ -2122,6 +2127,8 @@ describe('reviewed create preparation authority', () => {
     });
     it('accepts reviewed deploy children when storage admission attaches an available approvalProfileId', async () => {
         const f = await fixture();
+        const { xWingPublicKey } = await machineSecretGrantTestKeys(f.key.secretKey);
+        await db.machine.update({ where: { id: f.machine.id }, data: { installationXWingPublicKey: new Uint8Array(xWingPublicKey) } });
         const { copyFrom: _copy, ...base } = f.input;
         const rootInput = { ...base, definition: { from: 'catalogApp' as const,
             templateRef: { sourceId: 'apps', itemId: 'web', version: '1',
