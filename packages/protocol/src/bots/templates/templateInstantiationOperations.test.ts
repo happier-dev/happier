@@ -265,6 +265,14 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
 }
 
 describe('template instantiation through ordinary creation', () => {
+  it.fails('starts the recipient Bot without writing a persona Instructions document (Presets and Crews U6, F8)', async () => {
+    const f = fixture();
+    const created = await f.run();
+    expect(created).toMatchObject({ ok: true });
+    expect(f.counts()).toEqual({ births: 1, launches: 1 });
+    expect(f.docs.size).toBe(0);
+  });
+
   it.each([undefined, 'authored-copy-key'])('keeps an agent Copy creation identity through approval and replay (%s)', async creationKey => {
     const caller = { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 } as const;
     const f = fixture(false, false, false, false, false, false, false, {
