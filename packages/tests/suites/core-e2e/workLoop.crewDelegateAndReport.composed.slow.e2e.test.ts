@@ -14,6 +14,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
+import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { SessionInitialTriggerV1Schema, WorkflowTriggerListResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -135,6 +136,38 @@ describe('Crew delegation through a signed Home and native Session Actions', () 
       && crewIds.some(id => `/v1/artifacts/${id}` === path.split('?')[0]));
   }
 
+  async function shareMachineWithRequester() {
+    const ownerId = readAccountIdFromToken(owner.credentials.token);
+    const requesterId = readAccountIdFromToken(requester.credentials.token);
+    if (!ownerId || !requesterId) throw new Error('Expected both signed Crew Account identities');
+    const readGrant = () => requester.execute('machines.access.grants.list', machine.target);
+    const existing = await readGrant();
+    if (existing.ok && MachineAccessGrantsListResponseV1Schema.safeParse(existing.result).data?.access.accessState === 'ready') return;
+    const team = await owner.executeAsPerson('teams.create', {
+      v: 1, name: 'Release collaborators', initialOwnerAccountId: ownerId, requestKey: randomUUID(),
+    });
+    const { id: teamId } = TeamSummaryV1Schema.parse(succeeded(team, 'teams.create'));
+    expect(await owner.executeAsPerson('teams.members.add', { v: 1, teamId,
+      accountId: requesterId, role: 'member', historyAccess: 'all_existing' })).toMatchObject({ ok: true });
+    const grant = await owner.executeAsPerson('machines.access.grant.set', {
+      ...machine.target, principal: { kind: 'account', accountId: requesterId }, level: 'view',
+    });
+    expect(grant, JSON.stringify(grant)).toMatchObject({ ok: true, result: { kind: 'saved' } });
+    const access = await readGrant();
+    if (access.ok && MachineAccessGrantsListResponseV1Schema.parse(access.result).access?.accessState === 'key_pending') {
+      await owner.executeAsPerson('machines.access.prepareKeys', machine.target);
+    }
+    expect(await readGrant()).toMatchObject({ ok: true, result: { access: { accessState: 'ready' } } });
+  }
+
+  it('grants the separate requester access to the native Machine and leaves the outsider excluded', async () => {
+    await shareMachineWithRequester();
+    expect(await outsider.executeAsPerson('session.spawn_new', {
+      executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+      terminal: { mode: 'plain' },
+    })).toMatchObject({ ok: false });
+  });
+
   it.fails('saves an authored branch and refuses a stale change without overwriting it (Presets and Crews U3, F5)', async () => {
     const child = { ...check, parentRowId: builder.rowId };
     const crew = { name: 'Release editor', lead, members: [builder, child] };
@@ -182,17 +215,7 @@ describe('Crew delegation through a signed Home and native Session Actions', () 
   });
 
   it.fails('starts and reports on the requester’s Crew from a Session on another Account’s Machine (Presets and Crews U3, F4)', async () => {
-    const requesterId = readAccountIdFromToken(requester.credentials.token);
-    if (!requesterId) throw new Error('Expected the signed Crew requester’s Account identity');
-    expect(await owner.executeAsPerson('machines.access.grant.set', {
-      ...machine.target, principal: { kind: 'account', accountId: requesterId }, level: 'view',
-    })).toMatchObject({ ok: true, result: { kind: 'saved' } });
-    const readGrant = () => requester.execute('machines.access.grants.list', machine.target);
-    const access = await readGrant();
-    if (access.ok && MachineAccessGrantsListResponseV1Schema.parse(access.result).access?.accessState === 'key_pending') {
-      await owner.executeAsPerson('machines.access.prepareKeys', machine.target);
-    }
-    expect(await readGrant()).toMatchObject({ ok: true, result: { access: { accessState: 'ready' } } });
+    await shareMachineWithRequester();
     const crewId = await createCrew({ name: 'Release Crew', lead, members: [builder, check] }, requester);
     fixture.takeRequestObservations();
     const leadId = await spawn(crewId, true, requester);
@@ -287,9 +310,11 @@ describe('Crew delegation through a signed Home and native Session Actions', () 
       setup: { kind: 'preset', presetId, presetName: 'Codex release reviewer' } };
     const crewId = await createCrew({ name: 'Release implementation and review', lead, members: [builder, reviewer] });
     const leadId = await spawn(crewId);
+    fixture.takeRequestObservations();
     const reviewerId = readSessionId(succeeded(await nativeAction(leadId, 'session.spawn_new', {
       crewRowId: reviewer.rowId,
     }), 'session.spawn_new'));
+    expect(artifactReads([crewId])).toEqual([]);
     expect(await roster(reviewerId)).toContain(reviewer.instructions);
     const prompt = 'Review the release evidence in the current folder.';
     expect(await owner.executeAsPerson('session.message.send', { sessionId: reviewerId, message: prompt, reply: 'none' }))
@@ -324,32 +349,34 @@ describe('Crew delegation through a signed Home and native Session Actions', () 
       .toEqual([]);
   }, 480_000);
 
-  it.fails('keeps inline rows scoped to their branch and replaces the roster for a referenced Crew (Presets and Crews U3, F13)', async () => {
+  it.fails('keeps inline and referenced branches scoped for a requester on another Account’s Machine (Presets and Crews U3, F13)', async () => {
+    await shareMachineWithRequester();
     const apiCheck = { ...check, rowId: 'api-check', job: 'Check the API release' };
-    const apiCrewId = await createCrew({ name: 'API Crew', lead, members: [apiCheck] });
+    const apiCrewId = await createCrew({ name: 'API Crew', lead, members: [apiCheck] }, requester);
     const apiLead = { rowId: 'api-lead', as: 'session', label: 'API lead', job: 'Lead the API release',
       instructions: 'Use the API changelog.', setup: { kind: 'crew', crewId: apiCrewId, crewName: 'API Crew' } };
-    const crewId = await createCrew({ name: 'Release branches', lead, members: [builder, { ...check, parentRowId: builder.rowId }, apiLead] });
-    const leadId = await spawn(crewId);
+    const crewId = await createCrew({ name: 'Release branches', lead,
+      members: [builder, { ...check, parentRowId: builder.rowId }, apiLead] }, requester);
+    const leadId = await spawn(crewId, false, requester);
     fixture.takeRequestObservations();
     const apiId = readSessionId(succeeded(await nativeAction(leadId, 'session.spawn_new', {
       crewRowId: apiLead.rowId,
-    }), 'session.spawn_new'));
+    }, requester), 'session.spawn_new'));
     expect(artifactReads([crewId, apiCrewId]).map(request => request.path.split('?')[0])).toEqual([`/v1/artifacts/${apiCrewId}`]);
-    const apiRoster = await roster(apiId);
+    const apiRoster = await roster(apiId, requester);
     expect(apiRoster).toContain(apiLead.instructions);
     expect(apiRoster).toContain(apiCheck.rowId);
     expect(apiRoster).not.toContain(builder.rowId);
     const hidden = await nativeAction(apiId, 'subagents.delegate.start', { sessionId: apiId, crewRowId: check.rowId,
-      instructions: 'This row belongs to the Web branch.' });
+      instructions: 'This row belongs to the Web branch.' }, requester);
     expect(hidden).toMatchObject({ ok: false, errorCode: expect.any(String) });
 
     const builderId = readSessionId(succeeded(await nativeAction(leadId, 'session.spawn_new', {
       crewRowId: builder.rowId,
-    }), 'session.spawn_new'));
+    }, requester), 'session.spawn_new'));
     const delegate = await nativeAction(builderId, 'subagents.delegate.start', {
       sessionId: builderId, crewRowId: check.rowId, instructions: 'Check the Web release evidence.',
-    });
+    }, requester);
     expect(prepareActionCompletionV1(getActionSpec('subagents.delegate.start').completion, delegate))
       .toMatchObject({ kind: 'awaiting' });
     expect(artifactReads([crewId, apiCrewId])).toEqual([]);
