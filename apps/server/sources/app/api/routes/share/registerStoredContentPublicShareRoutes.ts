@@ -61,6 +61,8 @@ const pageQueryShape = {
     beforeSeq: z.optional(z.coerce.number().check(z.int(), z.minimum(1))),
     limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(DISCUSSION_MAX_PAGE_SIZE_V1)), DISCUSSION_DEFAULT_PAGE_SIZE_V1),
 };
+export const artifactReviewOwnerPageQuerySchema = z.object({ ...pageQueryShape, messageSeq: pageQueryShape.beforeSeq })
+    .check(z.refine(input => input.messageSeq === undefined || input.beforeSeq === undefined));
 const lookupParams = z.object({ lookupId: z.string().check(z.minLength(1)) });
 const commentId = z.string().check(z.minLength(1));
 const exactArtifact = { artifactId: z.string().check(z.minLength(1)) };
@@ -166,7 +168,7 @@ function registerArtifactReviewRoutes(app: Fastify): void {
     });
 
     app.get('/v1/public-shares/:shareId/review-comments', { preHandler: app.authenticate, schema: {
-        params: shareParams, querystring: z.object({ ...exactArtifact, ...pageQueryShape }),
+        params: shareParams, querystring: z.safeExtend(artifactReviewOwnerPageQuerySchema, exactArtifact),
         response: { 200: PublicShareReviewOwnerCommentsV1Schema },
     } }, async (request, reply) => {
         const result = await inReadSnapshot(async tx => {

@@ -19,6 +19,7 @@ export type PluginUiResourceReference = Parameters<PluginUiHostApi['readResource
 /** Same-process producers invalidate without acquiring bytes to manufacture a digest hint. */
 type PluginUiResourceClientEvent = ResourceSubscriptionEvent | Readonly<{
   kind: 'invalidated'; digest?: undefined; contentIdentity?: object;
+  messageSeqs?: readonly number[];
   /** Transport recovery replaces an interrupted read; ordinary pushes coalesce. */
   supersede?: true;
 }> | Readonly<{ kind: 'watch-refused'; code: string }>;
@@ -152,7 +153,7 @@ export type PluginUiResourceAccountLifetime = Readonly<{
 
 export type PluginUiResourceEntry = Readonly<{
   getSnapshot(): PluginUiResourceSnapshot;
-  subscribe(listener: () => void, live: boolean): () => void;
+  subscribe(listener: (messageSeqs?: readonly number[]) => void, live: boolean): () => void;
   /** Settles after this refresh and its queued convergence reads, including failure or retirement. */
   refresh(options?: PluginUiResourceRefreshOptions): Promise<PluginUiResourceSnapshot>;
   select<T, Selected>(projection: PluginUiResourceProjection<T>,
@@ -170,7 +171,7 @@ type MutableEntry = {
   readonly key: string;
   readonly resource: PluginUiResourceReference;
   facade?: PluginUiResourceEntry;
-  readonly listeners: Set<() => void>;
+  readonly listeners: Set<(messageSeqs?: readonly number[]) => void>;
   readonly projections: Map<object, Readonly<{ update(snapshot: PluginUiResourceSnapshot): void; getSnapshot(): unknown }>>;
   snapshot: PluginUiResourceSnapshot;
   contentSource: 'read' | 'pages';
@@ -870,6 +871,10 @@ export function createPluginUiResourceStore(input: Readonly<{
       return;
     }
     if (event.kind === 'invalidated') {
+      if (event.messageSeqs) {
+        for (const listener of [...entry.listeners]) listener(event.messageSeqs);
+        return;
+      }
       if ('supersede' in event && event.supersede === true) supersedeRead(entry);
       const retainsFreshSnapshot = (
         (event.digest !== undefined ? entry.snapshot.digest === event.digest
@@ -1098,7 +1103,7 @@ export function createPluginUiResourceStore(input: Readonly<{
       const resolvedEntry = entry;
       const facade: PluginUiResourceEntry = Object.freeze({
         getSnapshot: () => resolvedEntry.snapshot,
-        subscribe(listener: () => void, live: boolean): () => void {
+        subscribe(listener: (messageSeqs?: readonly number[]) => void, live: boolean): () => void {
           if (!isEntryCurrent(resolvedEntry)) return () => {};
           const wasUnsubscribed = resolvedEntry.subscriberCount === 0;
           const hadNoLiveSubscribers = resolvedEntry.liveSubscriberCount === 0;

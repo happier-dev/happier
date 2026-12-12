@@ -129,6 +129,7 @@ export function projectDesignLinkReview(
     comments: readonly DesignLinkReviewComment[],
     link: DesignLinkReviewLink,
     work: DesignWorkV1,
+    reactionDiscussionId?: string,
 ): DesignCommentThread[] {
     const byId = new Map(comments.map(comment => [comment.id, comment]));
     const rootOf = (comment: DesignLinkReviewComment) => {
@@ -160,6 +161,7 @@ export function projectDesignLinkReview(
             where: pinned && frame ? `${frameTitle} › ${designLayerName(frame, pin!.nodeId)}` : frameTitle,
             resolved: false,
             source: 'link' as const,
+            ...(reactionDiscussionId ? { reactionDiscussionId } : {}),
             ...(pinned ? {} : { unpinned: true, ...(pin ? { earlier: true } : {}) }),
             parent: { kind: 'link-review', ...link, commentId: rootId } satisfies DesignLinkReviewParent,
             messages: messages.map(message => {

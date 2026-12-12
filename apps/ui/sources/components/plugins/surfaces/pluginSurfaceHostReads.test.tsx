@@ -652,17 +652,27 @@ describe('mounted native and hosted host reads', () => {
             expect(updated.digest).not.toBe(initial.digest);
             expect(JSON.stringify(frame.pushes)).not.toContain('Private title');
             expect(home!.requests.filter(request => request.path === '/v1/discussions/discussion-a')).toHaveLength(readsBefore + 1);
+            publishMountedDiscussionChanges({ serverId: lifetime.scope.serverId, accountId: 'account-a', afterCursor: 1003,
+                changes: [{ cursor: 1004, kind: 'discussion', entityId: 'discussion-a', changedAt: 1004, hint: {
+                    v: 1, discussions: true, changes: { resource: true },
+                    messageChanges: { latestSeq: 1, previousResourceCursor: 1003, previous: [] },
+                } }] });
+            await expect.poll(() => events.length).toBe(2);
+            await expect.poll(() => invalidations().length).toBe(2);
+            expect(events[1]).toMatchObject({ kind: 'invalidated', messageSeqs: [1] });
+            expect(JSON.stringify(invalidations()[1])).toContain('"messageSeqs":[1]');
+            expect(home!.requests.filter(request => request.path.startsWith('/v1/discussions/'))).toHaveLength(readsBefore + 1);
             await expect(native.api.watchResource({ hostRead: 'discussion.get', input: { discussionId: 'outsider' } }, () => {})).rejects.toMatchObject({ code: 'plugin_resource_not_found' });
             expect((await frame.send({ kind: 'subscribe', method: 'watchResource', requestId: 'outside',
                 subscriptionId: 'outside', payload: { resource: { hostRead: 'discussion.get', input: { discussionId: 'outsider' } } } })).payload)
                 .toMatchObject({ kind: 'error', error: { code: 'plugin_resource_not_found' } });
             readable = false;
-            publish(1004);
-            await expect.poll(() => events.length).toBe(2);
-            expect(events[1]).toMatchObject({ kind: 'error' });
-            expect(invalidations()).toHaveLength(1);
-            controller.dispose();
             publish(1005);
+            await expect.poll(() => events.length).toBe(3);
+            expect(events[2]).toMatchObject({ kind: 'error' });
+            expect(invalidations()).toHaveLength(2);
+            controller.dispose();
+            publish(1006);
             await expect(native.api.readResource(resource)).rejects.toMatchObject({ code: 'stale_surface' });
         } finally { leaveCore(); siblingWatches.forEach(release => release()); await watch?.dispose(); frame.dispose(); native.dispose(); }
     });

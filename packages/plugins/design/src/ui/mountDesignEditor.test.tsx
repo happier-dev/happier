@@ -680,6 +680,93 @@ describe('hosted Design editor mounted observation', () => {
         expect(disposeDiscussion).toHaveBeenCalledTimes(3);
     });
 
+    it('adds and removes a reaction on an open Design comment without reloading the discussion history', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const frame = work.frames['pricing-page']!;
+        const revision = { headerVersion: 1, bodyVersion: frame.frameRevision };
+        const ref = { serverId: 'home', artifactId: 'work' };
+        const discussionId = 'design-thread';
+        const message = {
+            id: 'comment', seq: 1, discussionId, createdAt: 1, localId: null, authorAccountId: 'designer', accountActor: null,
+            producerV1: null, mentionedAccountIds: [],
+            messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: 'comment' },
+            content: { kind: 'canvas_node_comment', node: { v: 1, ref, baseRevision: revision, frameId: frame.frameId,
+                frameRevision: frame.frameRevision, nodeId: layerIdByName(work, frame.frameId, 'Start a Team') },
+                content: { v: 1, parts: [{ t: 'text', text: 'Raise contrast here.' }] } },
+        };
+        const reaction = { kind: 'unicode', emoji: '👍' } as const;
+        const equalityToken = 'A'.repeat(43);
+        const pickExpression = vi.fn(async () => reaction);
+        const mutateDiscussionReaction = vi.fn<NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['mutateDiscussionReaction']>>(
+            async ({ change }) => ({ ok: true, reactions: change.operation === 'add' ? [{ reaction, equalityToken, actorId: 'designer' }] : [] }));
+        const packReaction = { kind: 'pack_asset', packId: 'emoji', assetId: 'celebrate', version: 'rev-1', label: 'celebrate' } as const;
+        const resolvePackAsset = vi.fn(async () => ({ mediaType: 'image/png', dataUrl: 'data:image/png;base64,AA==' }));
+        let pushChange: ((sequences: readonly number[]) => void) | undefined;
+        const executeAction = vi.fn(async (id: string, input: unknown) => {
+            if (id === DESIGN_ACTION_IDS.commentsList) return {
+                v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [{
+                    firstMessage: message, id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Design comments',
+                    anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+                    creationLocalId: null, messageSeq: 1, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0,
+                    recentAuthorAccountIds: [], archivedAt: null, capabilities: { postMessages: true, rename: true, archive: true,
+                        restore: true, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+                    latestMessage: { id: 'comment', seq: 1, localId: null, authorAccountId: 'designer', accountActor: null, producerV1: null, createdAt: 1 },
+                }],
+            };
+            if (id === 'discussion.read') return {
+                v: 1, serverId: 'home', discussionId, messages: [(input as { throughSeq?: number }).throughSeq === 1
+                    ? { ...message, reactions: [{ actorId: 'reviewer', equalityToken, reaction },
+                        { actorId: 'reviewer', equalityToken: 'B'.repeat(42) + 'A', reaction: packReaction }] } : message],
+                hasMoreOlder: false, messageSeq: 1, incomplete: false,
+            };
+            throw new Error(id);
+        });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            await act(async () => detach?.());
+            lifetime.abort();
+            host.remove();
+            vi.unstubAllGlobals();
+        });
+        await act(async () => { detach = mountDesignEditor({
+            element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome: 'studio', selfAccountId: 'designer',
+            opened: { artifactId: 'work', revision, title: 'Pricing', work }, canEdit: true,
+            expressionHost: { openExpressionPicker: pickExpression, resolvePackAsset, mutateDiscussionReaction },
+            watchDiscussion: async (id, listener) => {
+                expect(id).toBe(discussionId);
+                pushChange = listener;
+                return { dispose() {} };
+            },
+            onStatus: message => { host.dataset.status = message; },
+        }); });
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+        expect(host.querySelector('.dce-thread')?.textContent).toContain('Raise contrast here.');
+        const add = host.querySelector<HTMLButtonElement>('[aria-label="Add reaction"]');
+        expect(add).not.toBeNull();
+        await act(async () => add!.click());
+        expect(pickExpression).toHaveBeenCalledWith(expect.any(AbortSignal), 'react');
+        expect(mutateDiscussionReaction).toHaveBeenLastCalledWith({
+            discussionId, messageId: 'comment', change: { operation: 'add', reaction },
+        }, expect.anything());
+        const remove = host.querySelector<HTMLButtonElement>('[aria-label^="Remove reaction"]');
+        expect(remove?.textContent).toContain('👍 1');
+        await act(async () => remove!.click());
+        expect(mutateDiscussionReaction).toHaveBeenLastCalledWith({
+            discussionId, messageId: 'comment', change: { operation: 'remove', equalityToken },
+        }, expect.anything());
+        expect(host.querySelector('[aria-label^="Remove reaction"]')).toBeNull();
+        expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.read')).toHaveLength(1);
+        await act(async () => pushChange?.([1]));
+        expect(executeAction).toHaveBeenLastCalledWith('discussion.read', { discussionId, afterSeq: 0, throughSeq: 1 }, expect.anything());
+        expect(host.querySelector('[aria-label="Add reaction 👍, 1"]')?.textContent).toBe('👍 1');
+        expect(resolvePackAsset).toHaveBeenCalledWith(packReaction);
+        expect(host.querySelector('[aria-label="Add reaction :celebrate:, 1"] img')?.getAttribute('alt')).toBe(':celebrate:');
+    });
+
     it('reads guest comments on the Work’s preview link when Comments opens, replies as the owner and moderates through the link Actions', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
@@ -689,7 +776,7 @@ describe('hosted Design editor mounted observation', () => {
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
         const share = { id: 'share-1', subject: { kind: 'artifact', id: 'preview-1' }, expiresAt: null, maxUses: null, useCount: 3,
             isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', commentMode: 'open' };
-        const approval = { kind: 'unicode', emoji: '👍' };
+        const approval = { kind: 'unicode', emoji: '👍' } as const;
         const guest = { id: 'c1', createdAt: 1, hidden: false, author: 'guest', email: 'jules@example.test', content: { v: 1,
             parts: [{ t: 'text', text: 'Show the yearly price?' }], publicReview: { name: 'Jules Roche', pin: { frameId: 'pricing-page', nodeId: cta, x: 0.5, y: 0.5 } } },
             reactions: [
@@ -697,11 +784,16 @@ describe('hosted Design editor mounted observation', () => {
                 { actorId: 'mika', equalityToken: 'B'.repeat(42) + 'A', reaction: approval, mine: true },
             ] };
         let comments: unknown[] = [guest];
+        let pushReviewChange: ((messageSeqs?: readonly number[]) => void) | undefined;
+        const mutateDiscussionReaction = vi.fn(async () => ({ ok: true as const, reactions: [] }));
         const executeAction = vi.fn(async (id: string, input: unknown) => {
             if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
             if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'preview-1' }, { artifactId: 'older-preview' }] };
             if (id === 'artifact.public_link.list') return { publicShares: (input as { artifactId: string }).artifactId === 'preview-1' ? [share] : [] };
-            if (id === 'artifact.public_link.comments.list') return { discussionId: 'review', nextBeforeSeq: null, comments };
+            if (id === 'artifact.public_link.comments.list') return { discussionId: 'review', nextBeforeSeq: null,
+                comments: (input as { messageSeq?: number }).messageSeq === 1
+                    ? [{ ...guest, reactions: guest.reactions.slice(0, 1) }]
+                    : comments };
             if (id === 'account.profile.get') return { id: 'self', name: 'Mika Tanaka' };
             if (id === 'artifact.public_link.comments.reply') {
                 comments = [guest, { id: 'r1', replyTo: 'c1', createdAt: 2, hidden: false, author: 'owner',
@@ -724,6 +816,12 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
             opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work }, canEdit: true,
+            selfAccountId: 'mika', expressionHost: { mutateDiscussionReaction },
+            watchDiscussion: async (discussionId, listener) => {
+                expect(discussionId).toBe('review');
+                pushReviewChange = listener;
+                return { dispose() {} };
+            },
             onStatus: message => { host.dataset.status = message; },
         }); });
         // Mounting reads only the Work's Discussions; the link review is read when the person opens Comments.
@@ -742,9 +840,22 @@ describe('hosted Design editor mounted observation', () => {
         expect(pin).not.toBeNull();
         await act(async () => pin!.click());
         expect(host.querySelector('.dce-thread')?.textContent).toContain('jules@example.test');
-        const reactions = host.querySelectorAll('.dce-thread [aria-label="Reactions"] [role="listitem"]');
-        expect(reactions).toHaveLength(1);
-        expect(reactions[0]?.getAttribute('aria-label')).toBe('👍, 2 reactions, including yours');
+        const reactionGroups = host.querySelectorAll('.dce-thread [aria-label="Reactions"] [role="listitem"][aria-label]');
+        expect(reactionGroups).toHaveLength(1);
+        expect(reactionGroups[0]?.getAttribute('aria-label')).toBe('👍, 2 reactions, including yours');
+        const removeGuestCommentReaction = host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Remove reaction 👍, 2"]');
+        expect(removeGuestCommentReaction).toBeInstanceOf(HTMLButtonElement);
+        expect(removeGuestCommentReaction?.getAttribute('aria-pressed')).toBe('true');
+        await act(async () => removeGuestCommentReaction?.click());
+        expect(mutateDiscussionReaction).toHaveBeenCalledWith({ discussionId: 'review', messageId: 'c1', change: {
+            operation: 'remove', equalityToken: 'B'.repeat(42) + 'A',
+        } }, expect.anything());
+        expect(host.querySelector('.dce-thread [aria-label="Add reaction 👍, 1"]')).not.toBeNull();
+        await act(async () => pushReviewChange?.([1]));
+        expect(executeAction).toHaveBeenLastCalledWith('artifact.public_link.comments.list', {
+            artifactId: 'preview-1', shareId: 'share-1', messageSeq: 1,
+        }, expect.anything());
+        expect(host.querySelector('.dce-thread [aria-label="Add reaction 👍, 1"]')).not.toBeNull();
         const composer = host.querySelector<HTMLInputElement>('.dce-thread input')!;
         await act(async () => {
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(composer, 'Adding a toggle.');

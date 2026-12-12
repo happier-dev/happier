@@ -72,6 +72,12 @@ const selectedActionInput = {
 } as const;
 
 describe('plugin UI host API wire envelope', () => {
+  it('keeps the mounted reaction method out of a negotiated 1.7 client', () => {
+    expect(resolvePluginUiHostApiVersionV1('^1.7.0')).toBe('1.7.0');
+    expect(isPluginUiHostMethodSupportedInVersionV1('mutateDiscussionReaction', '1.7.0')).toBe(false);
+    expect(resolvePluginUiHostApiVersionV1('^1.8.0')).toBe('1.8.0');
+    expect(isPluginUiHostMethodSupportedInVersionV1('mutateDiscussionReaction', '1.8.0')).toBe(true);
+  });
   it('admits the media picker only at 1.7 while keeping 1.6 guests compatible', () => {
     expect(resolvePluginUiHostApiVersionV1('^1.6.0')).toBe('1.6.0');
     expect(isPluginUiHostMethodSupportedInVersionV1('openMediaSourcePicker', '1.6.0')).toBe(false);

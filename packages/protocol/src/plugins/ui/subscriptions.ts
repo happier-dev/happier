@@ -129,6 +129,8 @@ export const PluginUiResourceSubscriptionEventV1Schema = lazyZodSchema(() => z.d
     subscriptionId: z.string().check(z.trim(), z.minLength(1)),
     kind: z.literal('invalidated'),
     digest: PluginUiArtifactDigestV1Schema,
+    /** Existing Discussion rows changed while the content-free summary stayed current. */
+    messageSeqs: z.optional(z.array(z.number().check(z.int(), z.positive())).check(z.minLength(1))),
   }),
   z.strictObject({
     version: z.literal(1),

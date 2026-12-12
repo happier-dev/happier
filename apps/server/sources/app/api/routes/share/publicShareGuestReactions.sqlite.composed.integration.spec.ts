@@ -250,6 +250,26 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
                 expect.objectContaining({ actorId: guestAActorId, equalityToken: thumbsUpToken, mine: false }),
                 expect.objectContaining({ actorId: owner.id, equalityToken: ownerToken, mine: true }),
             ]));
+            const sibling = await app.inject({
+                method: 'POST', url: `${url}/comments`, headers: guestB,
+                payload: { localId: crypto.randomUUID(), content: { t: 'plain', v: {
+                    v: 1, parts: [{ t: 'text', text: 'Another comment' }], publicReview: { name: 'Bea' },
+                } } },
+            });
+            expect(sibling.statusCode, sibling.body).toBe(200);
+            const { seq } = await db.discussionMessage.findUniqueOrThrow({ where: { id: commentId }, select: { seq: true } });
+            const exactOwnerComment = await app.inject({
+                method: 'GET',
+                url: `/v1/public-shares/${publicShare.id}/review-comments?artifactId=${artifactId}&messageSeq=${seq}`,
+                headers: { 'x-test-user-id': owner.id },
+            });
+            expect(exactOwnerComment.statusCode, exactOwnerComment.body).toBe(200);
+            expect(exactOwnerComment.json()).toMatchObject({
+                nextBeforeSeq: null, comments: [{ id: commentId, reactions: expect.arrayContaining([
+                    expect.objectContaining({ actorId: guestAActorId, equalityToken: thumbsUpToken, mine: false }),
+                    expect.objectContaining({ actorId: owner.id, equalityToken: ownerToken, mine: true }),
+                ]) }],
+            });
 
             // Guest A replaces 👍 with 🔥
             const fire: MessageReactionV1 = { kind: 'unicode', emoji: '🔥' };

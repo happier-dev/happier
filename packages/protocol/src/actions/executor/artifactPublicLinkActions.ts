@@ -204,9 +204,10 @@ export function createArtifactPublicLinkActionsV1(params: Readonly<{
     }
   };
   const reviewPath = (shareId: string) => `/v1/public-shares/${encodeURIComponent(shareId)}/review-comments`;
-  const readOwnerReview = async (input: Readonly<{ artifactId: string; shareId: string; beforeSeq?: number; limit?: number }>, signal?: AbortSignal) => {
+  const readOwnerReview = async (input: Readonly<{ artifactId: string; shareId: string; beforeSeq?: number; limit?: number; messageSeq?: number }>, signal?: AbortSignal) => {
     const query = new URLSearchParams({ artifactId: input.artifactId,
       ...(input.beforeSeq === undefined ? {} : { beforeSeq: String(input.beforeSeq) }),
+      ...(input.messageSeq === undefined ? {} : { messageSeq: String(input.messageSeq) }),
       ...(input.limit === undefined ? {} : { limit: String(input.limit) }) });
     const page = PublicShareReviewOwnerCommentsV1Schema.parse(await params.request({ method: 'GET', path: `${reviewPath(input.shareId)}?${query}`, signal }));
     signal?.throwIfAborted();

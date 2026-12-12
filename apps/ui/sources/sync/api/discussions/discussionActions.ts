@@ -958,10 +958,12 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
         } finally { account?.dispose(); }
     };
     return {
-        mutateReaction: async (discussion: DiscussionMutationKeyContext, messageId: string, change: MessageReactionChangeV1,
+        mutateReaction: async (discussion: DiscussionMutationKeyContext | string, messageId: string, change: MessageReactionChangeV1,
             signal?: AbortSignal): Promise<DiscussionClientOutcome<OpenedMessageReactionV1[]>> => {
-            const result = await run(DISCUSSION_REACTION_MUTATE_ACTION_ID_V1, { discussionId: discussion.id, messageId, change },
-                signal, undefined, undefined, undefined, discussion);
+            const held = typeof discussion === 'string' ? undefined : discussion;
+            const result = await run(DISCUSSION_REACTION_MUTATE_ACTION_ID_V1,
+                { discussionId: typeof discussion === 'string' ? discussion : discussion.id, messageId, change },
+                signal, undefined, undefined, undefined, held);
             if (result.kind !== 'succeeded') return result;
             return result.value.ok ? { kind: 'succeeded', value: result.value.reactions }
                 : { kind: 'failed', errorCode: result.value.errorCode };

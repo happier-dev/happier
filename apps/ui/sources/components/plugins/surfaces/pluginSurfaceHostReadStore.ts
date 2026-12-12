@@ -35,7 +35,8 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
             let admitted = false;
             let permissionSnapshot = UNADMITTED;
             let admission: Promise<PluginUiResourceEntry | null> | null = null;
-            const subscriptions = new Set<{ listener(): void; live: boolean; release?: () => void }>();
+            type Subscription = { listener: Parameters<PluginUiResourceEntry['subscribe']>[0]; live: boolean; release?: () => void };
+            const subscriptions = new Set<Subscription>();
             const notify = () => { for (const subscription of [...subscriptions]) subscription.listener(); };
             const refuse = (code: string) => {
                 admitted = false;
@@ -65,7 +66,7 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
                     source = entry;
                     signedSource = signed;
                     for (const subscription of subscriptions) {
-                        subscription.release ??= entry.subscribe(() => sourceChanged(), subscription.live);
+                        subscription.release ??= watchSource(entry, subscription);
                     }
                     observed = entry.getSnapshot();
                     permissionSnapshot = UNADMITTED;
@@ -109,15 +110,20 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
                 // not disclose its next value through this mount's old proof.
                 return value === undefined || value === observed?.value ? source : null;
             };
+            const watchSource = (entry: PluginUiResourceEntry, subscription: Subscription) =>
+                entry.subscribe(messageSeqs => {
+                    if (!messageSeqs) { sourceChanged(); return; }
+                    if (readAdmittedSource() === entry) subscription.listener(messageSeqs);
+                }, subscription.live);
             const entry: PluginUiResourceEntry = Object.freeze({
                 getSnapshot() {
                     return readAdmittedSource()?.getSnapshot() ?? permissionSnapshot;
                 },
                 subscribe(listener, live) {
-                    const subscription: { listener(): void; live: boolean; release?: () => void } = { listener, live };
+                    const subscription: Subscription = { listener, live };
                     subscriptions.add(subscription);
                     if (signedSource && source && current()) {
-                        subscription.release = source.subscribe(() => sourceChanged(), live);
+                        subscription.release = watchSource(source, subscription);
                     } else {
                         // A cached borrowed value is not an admission for this consumer.
                         void ensureAdmission();

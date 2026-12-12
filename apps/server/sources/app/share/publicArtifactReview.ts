@@ -252,9 +252,10 @@ export async function modifyGuestReviewCommentInTx(tx: Tx, access: ReviewAccess,
     });
 }
 
-export async function readOwnerReviewCommentsInTx(tx: Tx, share: NonNullable<ReviewShare>, page: ReviewPage) {
+export async function readOwnerReviewCommentsInTx(tx: Tx, share: NonNullable<ReviewShare>, page: ReviewPage & Readonly<{ messageSeq?: number }>) {
     const rows = share.reviewDiscussionId ? await tx.discussionMessage.findMany({
-        where: { discussionId: share.reviewDiscussionId, ...reviewMessageOnly, ...reviewPageWhere(page.beforeSeq) },
+        where: { discussionId: share.reviewDiscussionId, ...reviewMessageOnly,
+            ...(page.messageSeq === undefined ? reviewPageWhere(page.beforeSeq) : { seq: page.messageSeq }) },
         select: { ...reviewMessageSelect, publicReviewEmail: true, publicReviewHidden: true },
         orderBy: { seq: 'desc' }, take: page.limit + 1,
     }) : [];

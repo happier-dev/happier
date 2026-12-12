@@ -1,9 +1,11 @@
 export * from './actionFailurePresentation.js';
 export {
     PluginUiExpressionPickV1Schema,
+    PluginUiOpenExpressionPickerRequestV1Schema,
     PluginUiResolveExpressionRequestV1Schema,
     PluginUiResolveExpressionResultV1Schema,
     type PluginUiExpressionPickV1,
+    type PluginUiOpenExpressionPickerRequestV1,
     type PluginUiResolveExpressionRequestV1,
     type PluginUiResolveExpressionResultV1,
 } from './hostApiRequests.js';

@@ -8,6 +8,7 @@ import {
 import { describePluginUiSelectActionInputRefusalV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiCurrentUiActionResultV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import { readPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
+import { DiscussionReactionMutationResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { PluginUiPresentActionFailureRequestV1Schema, PluginUiActionFailurePresentationV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiWidgetAreaRequestV1Schema, PluginUiWidgetAreaResultV1Schema, PluginUiWatchEntityDragDropRequestV1Schema, PluginUiEntityDragDropStateV1Schema, PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1, PLUGIN_UI_HOST_API_WIRE_VERSION_V1, PLUGIN_UI_HOST_METHODS_V1, PluginUiReadEntityDragItemRequestV1Schema, PluginUiReadEntityDragItemResultV1Schema, PluginUiUpdateEntityDragDropRequestV1Schema, PluginUiUpdateEntityDragDropResultV1Schema, PluginUiAcquireComposerInputLockRequestV1Schema, PluginUiActiveComposerResultV1Schema, PluginUiApplyComposerRequestV1Schema, PluginUiFocusComposerRequestV1Schema, PluginUiInspectComposerContentRequestV1Schema, PluginUiJsonObjectV1Schema, PluginUiOpenNewSessionRequestV1Schema, PluginUiOpenConnectedAccountsRequestV1Schema, PluginUiReadComposerRequestV1Schema, PluginUiPickComposerMediaRequestV1Schema, PluginUiPublishCurrentUiContextRequestV1Schema, PluginUiReleaseComposerContentRequestV1Schema, PluginUiReplacePageLocationRequestV1Schema, PluginUiReplacePageLocationResultV1Schema, PluginUiSetComposerDecorationsRequestV1Schema, PluginUiWatchComposerRequestV1Schema, PluginUiReadSessionRequestV1Schema, PluginUiReadStoredImageRequestV1Schema, PluginUiReadStoredImageResultV1Schema, PluginUiReadSessionResultV1Schema, PluginUiRespondToSessionPermissionRequestV1Schema, PluginUiRespondToSessionPermissionResultV1Schema, PluginUiWatchSessionRequestV1Schema, PluginLiveStreamReferenceV1Schema, PluginUiLiveStreamViewingV1Schema, PluginUiExecuteActionRequestV1Schema, PluginUiHostApiRenderContextSnapshotV1Schema, PluginUiSelectActionInputRequestV1Schema, PluginUiSelectActionInputResultV1Schema, PluginUiEphemeralInputSettlementV1Schema, PluginUiSelectedActionInputCarrierV1Schema, PluginUiHostApiWireEnvelopeV1Schema, pluginUiHostApiWireIdentitiesEqual, PluginUiResourceSubscriptionEventV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { ComposerDecorationResultV1Schema, ComposerFocusResultV1Schema, ComposerReadResultV1Schema, ComposerSnapshotV1Schema, ComposerTransactionResultV1Schema } from '@happier-dev/protocol/plugins/ui/composer';
@@ -1027,9 +1028,15 @@ export async function createPluginUiHostApiClientFromTransport(
             return parsed.data;
         },
         openExpressionPicker: async options => {
-            const result = await request('openExpressionPicker', null, options?.signal);
+            const result = await request('openExpressionPicker', options?.mode ? { mode: options.mode } : null, options?.signal);
             const parsed = PluginUiExpressionPickV1Schema.safeParse(result);
             if (!parsed.success) throw new PluginUiHostApiClientError('malformed_response', 'Expression choice is invalid.');
+            return parsed.data;
+        },
+        mutateDiscussionReaction: async (input, options) => {
+            const result = await request('mutateDiscussionReaction', input, options?.signal);
+            const parsed = DiscussionReactionMutationResultV1Schema.safeParse(result);
+            if (!parsed.success) throw new PluginUiHostApiClientError('malformed_response', 'Discussion reaction result is invalid.');
             return parsed.data;
         },
         resolveExpression: async (input, options) => {

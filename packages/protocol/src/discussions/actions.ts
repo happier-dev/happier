@@ -400,10 +400,12 @@ export const DiscussionReactionMutationInputV1Schema = lazyZodSchema(() => z.str
   messageId: DiscussionMessageIdSchema,
   change: MessageReactionChangeV1Schema,
 }));
+export type DiscussionReactionMutationInputV1 = z.infer<typeof DiscussionReactionMutationInputV1Schema>;
 export const DiscussionReactionMutationResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({ ok: z.literal(true), reactions: z.array(OpenedMessageReactionV1Schema) }),
   z.strictObject({ ok: z.literal(false), errorCode: z.enum(MESSAGE_REACTION_MUTATION_ERROR_CODES_V1) }),
 ]));
+export type DiscussionReactionMutationResultV1 = z.infer<typeof DiscussionReactionMutationResultV1Schema>;
 
 export interface DiscussionActionInputSchemasV1 {
   readonly 'discussion.list': typeof DiscussionListInputV1Schema;

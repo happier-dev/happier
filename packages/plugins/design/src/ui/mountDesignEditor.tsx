@@ -82,6 +82,7 @@ import {
   type DesignCommentModeration,
   type DesignCommentThread,
   type DesignPresenceSnapshot,
+  type DesignReactionChange,
 } from './editor/designCollaboration.js';
 import {
   loadDesignStudioPreviousLinkReviews,
@@ -165,7 +166,7 @@ export type DesignEditorMountInput = Readonly<{
   ) => Promise<{ dispose(): void } | Disposable>;
   watchDiscussion?(
     discussionId: string,
-    onInvalidated: () => void,
+    onInvalidated: (messageSeqs?: readonly number[]) => void,
     options: { signal: AbortSignal },
   ): Promise<{ dispose(): void | Promise<void> }>;
   /** Subscribe to live progress phases of an admitted Action operation (e.g. background removal). */
@@ -297,9 +298,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let projectedWork = work;
   let projectedBodyVersion = artifact?.revision.bodyVersion;
   // Guest comments on all associated preview links of this Work: read when the comment list opens and after the owner acts on one.
-  let linkReview: readonly { link: DesignLinkReviewLink; comments: readonly DesignLinkReviewComment[] }[] = [];
+  type LinkReview = Readonly<{ link: DesignLinkReviewLink; comments: readonly DesignLinkReviewComment[]; discussionId?: string }>;
+  let linkReview: readonly LinkReview[] = [];
   let linkReviewReading = false;
   let linkReviewInvalidated = false;
+  const linkReviewWatches = new Map<string, { lifetime: AbortController; shareId: string }>();
   let previousLinkReviewEntries: readonly DesignLinkReviewHistoryEntry[] = [];
   let previousLinkReviewNextByArtifact = new Map<string, string | null>();
   let previousLinkReviewLoading = false;
@@ -324,6 +327,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return {
       openThread,
       viewerAccountId: input.selfAccountId ?? null,
+      ...(artifact && input.selfAccountId && input.expressionHost?.mutateDiscussionReaction && !input.frozenPreview && !input.readOnly
+        ? { changeReaction } : {}),
       ...(cursor && !loadingPage ? { loadMore: loadMoreDiscussions } : {}),
       ...linkReviewDemand,
       ...(previousLinkReviews ? { previousLinkReviews } : {}),
@@ -435,7 +440,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       });
     };
     if (input.watchDiscussion) {
-      void input.watchDiscussion(discussionId, () => { void refresh(); }, { signal }).then(subscription => {
+      void input.watchDiscussion(discussionId, (sequences) => {
+        if (!sequences || discussion.throughSeq === undefined || sequences.some(seq => seq > discussion.throughSeq!)) void refresh();
+        const held = sequences?.filter(seq => discussion.throughSeq !== undefined && seq <= discussion.throughSeq);
+        if (held?.length) void refreshEditedMessages(held);
+      }, { signal }).then(subscription => {
         if (active()) dispose = () => finish(subscription);
         else finish(subscription);
       }).catch(error => {
@@ -445,8 +454,57 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       void refresh();
     }
     return () => { lifetime.abort(); void dispose?.(); };
+
+    async function refreshEditedMessages(sequences: readonly number[]) {
+      try {
+        const pages = await Promise.all([...new Set(sequences)].map(async seq => DiscussionReadResultV1Schema.parse(
+          await input.executeAction('discussion.read', { discussionId, afterSeq: seq - 1, throughSeq: seq }, { signal }))));
+        if (!active()) return;
+        for (const page of pages) {
+          if (page.serverId !== ref.serverId || page.discussionId !== discussionId) continue;
+          for (const row of page.messages) discussion.messages.set(row.id, projectDesignDiscussionMessage(row));
+        }
+        projectDiscussion(discussion);
+        render();
+      } catch (error) {
+        if (active()) input.onStatus(errorMessage(error, 'This discussion could not be refreshed.'));
+      }
+    }
   }
   function loadMoreDiscussions() { if (cursor) void loadDiscussions(); }
+
+  async function changeReaction(discussionId: string, messageId: string, change: DesignReactionChange) {
+    const discussion = discussions.get(discussionId);
+    const mutate = input.expressionHost?.mutateDiscussionReaction;
+    const viewer = input.selfAccountId;
+    const inDiscussion = discussion?.messages.has(messageId);
+    const inLinkReview = linkReview.some(review => review.discussionId === discussionId
+      && review.comments.some(comment => comment.id === messageId));
+    if ((!inDiscussion && !inLinkReview) || !mutate || !viewer) return;
+    try {
+      const result = await mutate({ discussionId, messageId, change }, { signal: observationSignal });
+      if (!root || observationSignal.aborted) return;
+      if (!result.ok) throw new PluginError({ code: result.errorCode });
+      const currentDiscussion = discussions.get(discussionId);
+      const row = currentDiscussion?.messages.get(messageId)?.row;
+      if (currentDiscussion && row) {
+        currentDiscussion.messages.set(messageId, projectDesignDiscussionMessage({ ...row, reactions: result.reactions }));
+        projectDiscussion(currentDiscussion);
+      }
+      if (inLinkReview) {
+        // The signed-in Discussion response carries Account facts. Keep the separately admitted guest projection.
+        const mine = result.reactions.filter(reaction => reaction.actorId === viewer).map(reaction => ({ ...reaction, mine: true }));
+        linkReview = linkReview.map(review => review.discussionId === discussionId ? { ...review,
+          comments: review.comments.map(comment => comment.id === messageId ? { ...comment,
+            reactions: [...(comment.reactions ?? []).filter(reaction => !reaction.mine), ...mine] } : comment),
+        } : review);
+        projected = undefined;
+      }
+      render();
+    } catch (error) {
+      if (root && !observationSignal.aborted) input.onStatus(errorMessage(error, 'The reaction could not be changed.'));
+    }
+  }
 
   async function readLinkReview() {
     const { ref } = artifactBasis();
@@ -455,33 +513,83 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const previewArtifactIds = isRecord(listed) && Array.isArray(listed.previews)
       ? listed.previews.flatMap((entry) => (isRecord(entry) && typeof entry.artifactId === 'string' ? [entry.artifactId] : []))
       : [];
-    if (previewArtifactIds.length === 0) {
-      return { previewArtifactIds, reviews: [], activeDiscussionIds: new Set<string>() };
-    }
-    const reviews: { link: DesignLinkReviewLink; comments: readonly DesignLinkReviewComment[] }[] = [];
-    const activeDiscussionIds = new Set<string>();
+    const reviews: LinkReview[] = [];
+    const activeDiscussions = new Map<string, DesignLinkReviewLink>();
     for (const artifactId of previewArtifactIds) {
       const { publicShares } = StoredContentPublicSharesListResponseV1Schema.parse(
         await input.executeAction('artifact.public_link.list', { artifactId }, { signal }));
       for (const share of publicShares) {
+        const link: DesignLinkReviewLink = { artifactId, shareId: share.id };
         const comments: DesignLinkReviewComment[] = [];
         let beforeSeq: number | undefined;
+        let discussionId: string | undefined;
         for (;;) {
           const page = PublicShareReviewOwnerOpenedCommentsV1Schema.parse(
             await input.executeAction(
               'artifact.public_link.comments.list',
-              beforeSeq === undefined ? { artifactId, shareId: share.id } : { artifactId, shareId: share.id, beforeSeq },
+              beforeSeq === undefined ? link : { ...link, beforeSeq },
               { signal },
             ));
-          if (page.discussionId) activeDiscussionIds.add(page.discussionId);
+          if (page.discussionId) {
+            discussionId = page.discussionId;
+            activeDiscussions.set(discussionId, link);
+          }
           comments.push(...page.comments);
           if (page.nextBeforeSeq === null || (beforeSeq !== undefined && page.nextBeforeSeq >= beforeSeq)) break;
           beforeSeq = page.nextBeforeSeq;
         }
-        if (comments.length) reviews.push({ link: { artifactId, shareId: share.id }, comments });
+        if (comments.length) reviews.push({ link, comments, ...(discussionId ? { discussionId } : {}) });
       }
     }
-    return { previewArtifactIds, reviews, activeDiscussionIds };
+    return { previewArtifactIds, reviews, activeDiscussions };
+  }
+
+  function watchLinkReviews(active: ReadonlyMap<string, DesignLinkReviewLink>) {
+    const watch = input.watchDiscussion;
+    if (!watch) return;
+    for (const [discussionId, entry] of linkReviewWatches) {
+      if (active.get(discussionId)?.shareId !== entry.shareId) {
+        entry.lifetime.abort();
+        linkReviewWatches.delete(discussionId);
+      }
+    }
+    for (const [discussionId, link] of active) {
+      if (linkReviewWatches.has(discussionId)) continue;
+      const lifetime = new AbortController();
+      const signal = AbortSignal.any([observationSignal, lifetime.signal]);
+      linkReviewWatches.set(discussionId, { lifetime, shareId: link.shareId });
+      void watch(discussionId, sequences => {
+        if (sequences?.length && !signal.aborted) void refreshLinkReviewComments(link, discussionId, sequences, signal);
+      }, { signal }).then(subscription => {
+        const release = () => { void Promise.resolve().then(() => subscription.dispose()).catch(error => {
+          if (root && !observationSignal.aborted) input.onStatus(errorMessage(error, 'This review observation could not be closed.'));
+        }); };
+        if (signal.aborted) release();
+        else signal.addEventListener('abort', release, { once: true });
+      }).catch((error: unknown) => {
+        if (signal.aborted) return;
+        linkReviewWatches.delete(discussionId);
+        input.onStatus(errorMessage(error, 'This review could not be watched.'));
+      });
+    }
+  }
+
+  async function refreshLinkReviewComments(link: DesignLinkReviewLink, discussionId: string, sequences: readonly number[], signal: AbortSignal) {
+    try {
+      const pages = await Promise.all([...new Set(sequences)].map(async messageSeq => PublicShareReviewOwnerOpenedCommentsV1Schema.parse(
+        await input.executeAction('artifact.public_link.comments.list', { ...link, messageSeq }, { signal }))));
+      if (!root || signal.aborted) return;
+      const changes = pages.flatMap(page => page.discussionId === discussionId ? page.comments : []);
+      if (!changes.length) return;
+      const current = linkReview.find(review => review.link.shareId === link.shareId);
+      const comments = new Map((current?.comments ?? []).map(comment => [comment.id, comment]));
+      for (const comment of changes) comments.set(comment.id, comment);
+      linkReview = [...linkReview.filter(review => review.link.shareId !== link.shareId), { link, discussionId, comments: [...comments.values()] }];
+      projected = undefined;
+      render();
+    } catch (error) {
+      if (root && !signal.aborted) input.onStatus(errorMessage(error, 'Comments on the preview link could not be refreshed.'));
+    }
   }
   async function loadPreviousLinkReviewsPage(append: boolean) {
     const fetchHistory = input.fetchPublicReviewDiscussions;
@@ -528,11 +636,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!root || input.signal.aborted) return;
     if (linkReviewReading) { linkReviewInvalidated = true; return; }
     linkReviewReading = true;
-    void readLinkReview().then(({ previewArtifactIds, reviews, activeDiscussionIds }) => {
+    void readLinkReview().then(({ previewArtifactIds, reviews, activeDiscussions }) => {
       if (!root || input.signal.aborted) return;
       linkReview = reviews;
       previousLinkReviewArtifactIds = previewArtifactIds;
-      previousLinkReviewActiveIds = activeDiscussionIds;
+      previousLinkReviewActiveIds = new Set(activeDiscussions.keys());
+      watchLinkReviews(activeDiscussions);
       projected = undefined;
       render();
       if (previewArtifactIds.length > 0 && input.fetchPublicReviewDiscussions) {
@@ -1350,7 +1459,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const projection = Array.from(discussions.values(), discussion => discussion.projection);
       projected = {
         comments: [...projection.flatMap(item => item.thread ? [item.thread] : []),
-          ...linkReview.flatMap(review => projectDesignLinkReview(review.comments, review.link, work))],
+          ...linkReview.flatMap(review => projectDesignLinkReview(review.comments, review.link, work, review.discussionId))],
         proposals: projection.flatMap(item => item.proposals),
       };
     }

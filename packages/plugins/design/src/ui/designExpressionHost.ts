@@ -8,9 +8,13 @@ export function createDesignExpressionHost(
     const methods = hostApi.version?.().methods ?? [];
     const pick = methods.includes('openExpressionPicker') ? hostApi.openExpressionPicker?.bind(hostApi) : undefined;
     const resolve = methods.includes('resolveExpression') ? hostApi.resolveExpression?.bind(hostApi) : undefined;
+    const mutate = methods.includes('mutateDiscussionReaction') ? hostApi.mutateDiscussionReaction?.bind(hostApi) : undefined;
 
     return {
-        ...(pick ? { openExpressionPicker: (request: AbortSignal) => pick({ signal: AbortSignal.any([signal, request]) }) } : {}),
+        ...(pick ? { openExpressionPicker: (request, mode) => pick({ mode, signal: AbortSignal.any([signal, request]) }) } : {}),
+        ...(mutate ? { mutateDiscussionReaction: (request, options) => mutate(request, {
+            signal: options?.signal ? AbortSignal.any([signal, options.signal]) : signal,
+        }) } : {}),
         ...(resolve ? {
             async resolvePackAsset(expression) {
                 const result = await resolve({ expression }, { signal });

@@ -266,8 +266,12 @@ export function createPluginSurfaceResourceWatchHandlers(input: Readonly<{
                     if (hostWatches.get(subscriptionId) === close) hostWatches.delete(subscriptionId);
                 };
                 hostWatches.set(subscriptionId, close);
-                release = entry.subscribe(() => {
+                release = entry.subscribe(messageSeqs => {
                     if (!established || signal?.aborted || input.isCurrent?.() === false) return;
+                    if (messageSeqs && lastDigest !== undefined) {
+                        input.deliver({ version: 1, subscriptionId, kind: 'invalidated', digest: lastDigest, messageSeqs: [...messageSeqs] });
+                        return;
+                    }
                     const snapshot = entry.getSnapshot();
                     if (!snapshot.value && snapshot.error) {
                         input.deliver(terminalEvent(subscriptionId, 'denied', snapshot.error.code ?? 'plugin_resource_unavailable'));

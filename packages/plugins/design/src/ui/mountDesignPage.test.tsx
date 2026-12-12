@@ -63,7 +63,7 @@ it.each(['work', 'preview', 'signed-in link'] as const)('mounts a full-height ph
     const work = root.querySelector<HTMLElement>('#work')!;
     expect(work.querySelector('.dce-touch [aria-label="Design canvas"]')?.hasAttribute('data-readonly')).toBe(origin !== 'work');
     expect(work.style.position).toBe('fixed');
-    expect(work.style.inset).toBe('0');
+    expect(work.style.inset).toMatch(/^0(?:px)?$/u);
     expect(work.style.height).toBe('100%');
     expect(root.textContent).not.toContain('internal_error');
     if (frozen) {

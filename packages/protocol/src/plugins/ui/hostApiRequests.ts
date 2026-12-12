@@ -951,6 +951,12 @@ export const PluginUiOpenNewSessionRequestV1Schema = lazyZodSchema(() => z.safeE
 }));
 export type PluginUiOpenNewSessionRequestV1 = z.infer<typeof PluginUiOpenNewSessionRequestV1Schema>;
 
+/** The original null request opens the composer picker. */
+export const PluginUiOpenExpressionPickerRequestV1Schema = lazyZodSchema(() => z.nullable(z.strictObject({
+    mode: z.literal('react'),
+})));
+export type PluginUiOpenExpressionPickerRequestV1 = NonNullable<z.infer<typeof PluginUiOpenExpressionPickerRequestV1Schema>>;
+
 /** A pick carries the existing portable reference, or Unicode for insertion into text. */
 export const PluginUiExpressionPickV1Schema = lazyZodSchema(() => z.nullable(z.union([
     MessageReactionV1Schema,

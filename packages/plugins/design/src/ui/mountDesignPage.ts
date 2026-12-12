@@ -117,7 +117,7 @@ export async function mountDesignPage(context: RenderContext) {
     const editorChrome = designEditorChrome(window.innerWidth, target.kind === 'session' ? 'session' : studioProject ? 'project' : 'app');
     const watchDiscussion: DesignEditorMountInput['watchDiscussion'] = (discussionId, onInvalidated, watchOptions) =>
         hostApi.watchResource({ hostRead: 'discussion.get', input: { discussionId } }, event => {
-            if (event.kind === 'invalidated') onInvalidated();
+            if (event.kind === 'invalidated') onInvalidated(event.messageSeqs);
         }, watchOptions);
     const watchBackgroundRemoval: DesignEditorMountInput['watchBackgroundRemoval'] = (requestId, onProgress, watchOptions) => {
         const actionId = buildQualifiedPluginContributionKey({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.assetsRemoveBackground });

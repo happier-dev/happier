@@ -4,6 +4,7 @@ import {
     PluginUiResolveExpressionResultV1Schema,
 } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiDeviceStateRequestV1Schema, PluginUiDeviceStateResultV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { DiscussionReactionMutationResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { PluginUiPresentActionFailureRequestV1Schema, PluginUiActionFailurePresentationV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import {
     PluginUiSetPageNavigationRequestV1Schema,
@@ -1213,8 +1214,17 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
         openExpressionPicker: async options => {
             assertActive(options?.signal);
             assertInstalled('openExpressionPicker');
-            const result = await transport.request('openExpressionPicker', null, options?.signal ? { signal: options.signal } : undefined);
+            const result = await transport.request('openExpressionPicker', options?.mode ? { mode: options.mode } : null,
+                options?.signal ? { signal: options.signal } : undefined);
             const parsed = PluginUiExpressionPickV1Schema.safeParse(result);
+            if (!parsed.success) throwHostApiError('invalid_response');
+            return parsed.data;
+        },
+        mutateDiscussionReaction: async (input, options) => {
+            assertActive(options?.signal);
+            assertInstalled('mutateDiscussionReaction');
+            const result = await transport.request('mutateDiscussionReaction', input, options?.signal ? { signal: options.signal } : undefined);
+            const parsed = DiscussionReactionMutationResultV1Schema.safeParse(result);
             if (!parsed.success) throwHostApiError('invalid_response');
             return parsed.data;
         },

@@ -421,10 +421,10 @@ export function createDiscussionRepository(options: Readonly<{
     const mountedAnchors = new Map<string, { anchor: ListAnchor; count: number }>();
     const mountedThreads = new Map<string, number>();
     const mountedSummaries = new Map<string, number>();
-    const summaryObservers = new Map<string, Set<() => void>>();
+    const summaryObservers = new Map<string, Set<(messageSeqs?: readonly number[]) => void>>();
     const settingsObservers = new Map<string, Set<() => void>>();
-    const notifySummaryObservers = (discussionId: string) => {
-        for (const listener of [...summaryObservers.get(discussionId) ?? []]) listener();
+    const notifySummaryObservers = (discussionId: string, messageSeqs?: readonly number[]) => {
+        for (const listener of [...summaryObservers.get(discussionId) ?? []]) listener(messageSeqs);
     };
     const intents = new Map<string, MutationIntent>();
     let client = options.client;
@@ -1575,6 +1575,9 @@ export function createDiscussionRepository(options: Readonly<{
                 work.push(refreshAttentionDiscussion(discussionId));
             }
             const docSourceChanged = summary?.anchor?.kind === 'doc' && docArtifactIds?.has(summary.anchor.doc.ref.artifactId);
+            if (changed?.seqs.size && changed.appendedSeq === undefined && summaryObservers.has(discussionId)) {
+                notifySummaryObservers(discussionId, [...changed.seqs]);
+            }
             if (changed?.exactOnly && !docSourceChanged) {
                 if (thread && mountedThreads.has(discussionId)) work.push(
                     readRetainedMessageBatch(discussionId, thread.messages.filter(row => changed.seqs.has(row.seq))));
@@ -1877,8 +1880,8 @@ export function createDiscussionRepository(options: Readonly<{
                 ? { kind: 'succeeded', value: { discussionId, revision: thread.changeRevision ?? 0 } }
                 : { kind: 'failed', errorCode: thread?.errorCode ?? 'discussion_not_found' };
         },
-        subscribeSummaryObservation(discussionId: string, listener: () => void) {
-            const observers = summaryObservers.get(discussionId) ?? new Set<() => void>();
+        subscribeSummaryObservation(discussionId: string, listener: (messageSeqs?: readonly number[]) => void) {
+            const observers = summaryObservers.get(discussionId) ?? new Set<typeof listener>();
             summaryObservers.set(discussionId, observers);
             observers.add(listener);
             return () => { observers.delete(listener); if (!observers.size) summaryObservers.delete(discussionId); };

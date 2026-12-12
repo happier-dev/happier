@@ -84,6 +84,8 @@ export function DesignPresenceStack(props: { viewers: readonly DesignPresenceVie
 
 export type DesignCommentAuthor = Readonly<{ name: string; initials: string; color: string; agent: boolean; relation?: string }>;
 export type DesignCommentExpression = NonNullable<ReturnType<typeof readDiscussionMessageExpressionV1>>;
+type MutateDiscussionReaction = NonNullable<PluginUiHostApi['mutateDiscussionReaction']>;
+export type DesignReactionChange = Parameters<MutateDiscussionReaction>[0]['change'];
 export type DesignCommentPart = Readonly<{ text: string; expression?: DesignCommentExpression }>;
 export type DesignCommentDraft = Readonly<{ text: string; expressions?: readonly DesignCommentExpression[] }>;
 export type DesignCommentInput = string | DesignCommentDraft;
@@ -103,7 +105,8 @@ export type DesignCommentExpressionHost = Readonly<{
         ref: Extract<DesignCommentExpression, { kind: 'linked_gif' }>,
         options?: Readonly<{ consent?: boolean }>,
     ) => Promise<DesignCommentLinkedGifResolution>;
-    openExpressionPicker?: (signal: AbortSignal) => Promise<DesignCommentExpressionPick>;
+    openExpressionPicker?: (signal: AbortSignal, mode?: 'react') => Promise<DesignCommentExpressionPick>;
+    mutateDiscussionReaction?: MutateDiscussionReaction;
 }>;
 
 /** Builds canonical Discussion message parts from either plain text or a rich draft with expressions. */
@@ -157,6 +160,8 @@ export type DesignCommentThread = Readonly<{
     parent: unknown;
     /** Guest review on the Work's preview link rather than a Work Discussion. */
     source?: 'link';
+    /** Home Discussion admitted by the owner review read. */
+    reactionDiscussionId?: string;
     /** No pin on the current canvas: its layer is gone (`earlier`) or its content could not be read. */
     unpinned?: boolean;
     earlier?: boolean;
@@ -166,6 +171,7 @@ export type DesignCommentModeration = 'hide' | 'show' | 'delete';
 export const DesignDiscussionDemand = createContext<Readonly<{
     openThread(threadId: string): (() => void) | undefined;
     viewerAccountId?: string | null;
+    changeReaction?: (threadId: string, messageId: string, change: DesignReactionChange) => Promise<void>;
     loadMore?: () => void;
     /** Read the guest comments on the Work's preview link; called when the comment list is shown. */
     openLinkReview?: () => void;
@@ -288,22 +294,48 @@ function DesignCommentPartView({
     return <span>{part.text}</span>;
 }
 
-function DesignCommentReactions({ reactions, viewerAccountId }: {
+function DesignCommentReactions({ reactions, viewerAccountId, expressionHost, changeReaction, pickReaction }: {
     reactions: readonly DesignCommentReaction[];
     viewerAccountId: string | null;
+    expressionHost?: DesignCommentExpressionHost;
+    changeReaction?: (change: DesignReactionChange) => Promise<void>;
+    pickReaction?: () => Promise<DesignCommentExpressionPick | undefined>;
 }) {
     const pills = summarizeMessageReactions(reactions, viewerAccountId, null);
+    const [pending, setPending] = useState(false);
+    const run = async (operation: () => Promise<void>) => {
+        setPending(true);
+        try { await operation(); }
+        finally { setPending(false); }
+    };
+    if (!pills.length && !pickReaction) return null;
     return (
         <div className="reactions" role="list" aria-label="Reactions">
-            {pills.map(({ key, reaction, count, mine }) => {
+            {pills.map(({ key, reaction, count, mine, viewerToken }) => {
                 const label = reaction.kind === 'unicode' ? reaction.emoji : formatExpressionFallbackV1(reaction);
+                const summary = `${label}, ${count} ${count === 1 ? 'reaction' : 'reactions'}${mine ? ', including yours' : ''}`;
+                const expression = reaction.kind === 'unicode' ? label
+                    : <DesignCommentPartView part={{ text: label, expression: reaction }} expressionHost={expressionHost} />;
+                if (changeReaction) {
+                    return <div key={key} role="listitem" aria-label={summary}><button type="button" className={mine ? 'mine' : undefined}
+                        aria-pressed={mine} aria-label={`${mine ? 'Remove' : 'Add'} reaction ${label}, ${count}`}
+                        disabled={pending} onClick={() => void run(() => changeReaction(viewerToken
+                            ? { operation: 'remove', equalityToken: viewerToken }
+                            : { operation: 'add', reaction }))}>{expression} {count}</button></div>;
+                }
                 return (
-                    <span key={key} role="listitem" className={mine ? 'mine' : undefined}
-                        aria-label={`${label}, ${count} ${count === 1 ? 'reaction' : 'reactions'}${mine ? ', including yours' : ''}`}>
-                        {label} {count}
+                    <span key={key} role="listitem" className={mine ? 'mine' : undefined} aria-label={summary}>
+                        {expression} {count}
                     </span>
                 );
             })}
+            {pickReaction && changeReaction ? <div role="listitem">
+                <button type="button" disabled={pending} aria-label="Add reaction" title="Add reaction"
+                    onClick={() => void run(async () => {
+                        const picked = await pickReaction();
+                        if (picked && picked.kind !== 'linked_gif') await changeReaction({ operation: 'add', reaction: picked });
+                    })}>+</button>
+            </div> : null}
         </div>
     );
 }
@@ -349,28 +381,34 @@ export function DesignCommentPopover(props: {
         setPendingExpressions([]);
     };
     const canAttachExpression = Boolean(props.expressionHost?.openExpressionPicker);
-    const openPicker = async () => {
+    const pickExpression = async (mode?: 'react') => {
         if (pickerRequest.current || !props.expressionHost?.openExpressionPicker) return;
         const request = new AbortController();
         setPickerFailed(false);
-        const from = composer.current?.selectionStart ?? draft.length;
-        const to = composer.current?.selectionEnd ?? from;
         pickerRequest.current = request;
         try {
-            const picked = await props.expressionHost.openExpressionPicker(request.signal);
-            if (!picked || request.signal.aborted) return;
-            if (picked.kind === 'unicode') {
-                setDraft(current => current.slice(0, from) + picked.emoji + current.slice(to));
-                composer.current?.focus();
-            } else {
-                setPendingExpressions(current => [...current, picked]);
-            }
+            const picked = await props.expressionHost.openExpressionPicker(request.signal, mode);
+            return request.signal.aborted ? undefined : picked;
         } catch {
             if (!request.signal.aborted) setPickerFailed(true);
         } finally {
             if (pickerRequest.current === request) pickerRequest.current = null;
         }
     };
+    const openPicker = async () => {
+        const from = composer.current?.selectionStart ?? draft.length;
+        const to = composer.current?.selectionEnd ?? from;
+        const picked = await pickExpression();
+        if (!picked) return;
+        if (picked.kind === 'unicode') {
+            setDraft(current => current.slice(0, from) + picked.emoji + current.slice(to));
+            composer.current?.focus();
+        } else {
+            setPendingExpressions(current => [...current, picked]);
+        }
+    };
+    const changeReaction = discussionDemand?.changeReaction;
+    const reactionDiscussionId = props.thread?.source === 'link' ? props.thread.reactionDiscussionId : threadId;
     return (
         <div className={props.placement === 'sheet' ? 'dce-thread sheet' : 'dce-flt dce-thread'} role={props.placement === 'sheet' ? 'group' : 'dialog'} aria-label={`Comments on ${props.where}`} style={props.style}>
             <div className="th">
@@ -397,10 +435,14 @@ export function DesignCommentPopover(props: {
                             <p>{message.parts ? message.parts.map((part, index) => (
                                 <DesignCommentPartView key={index} part={part} expressionHost={props.expressionHost} />
                             )) : message.text}</p>
-                            {message.reactions?.length ? <DesignCommentReactions reactions={message.reactions}
+                            <DesignCommentReactions reactions={message.reactions ?? []} expressionHost={props.expressionHost}
                                 viewerAccountId={props.thread?.source === 'link'
-                                    ? message.reactions.find(reaction => reaction.mine)?.actorId ?? null
-                                    : discussionDemand?.viewerAccountId ?? null} /> : null}
+                                    ? message.reactions?.find(reaction => reaction.mine)?.actorId ?? null
+                                    : discussionDemand?.viewerAccountId ?? null}
+                                {...(reactionDiscussionId && changeReaction ? {
+                                    changeReaction: (change) => changeReaction(reactionDiscussionId, message.id, change),
+                                    ...(canAttachExpression ? { pickReaction: () => pickExpression('react') } : {}),
+                                } : {})} />
                         </div>
                     </div>
                 ))}
@@ -620,7 +662,7 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-thread .body{flex:1;min-width:0}
 .dce-thread p{margin:2px 0 0;font-size:var(--dce-label-size);line-height:var(--dce-label-line)}
 .dce-thread .reactions{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;font-size:var(--dce-meta-size)}
-.dce-thread .reactions span{padding:1px 6px;border-radius:12px;background:var(--dce-field)}
+.dce-thread .reactions>span,.dce-thread .reactions button{padding:1px 6px;border:0;border-radius:12px;background:var(--dce-field);font:inherit;color:inherit}
 .dce-thread .reactions .mine{box-shadow:inset 0 0 0 1px var(--dce-accent)}
 .dce-thread .compose{display:flex;align-items:center;gap:6px;margin:0 10px 10px;padding:4px 4px 4px 0;border-radius:12px;box-shadow:inset 0 0 0 1px var(--dce-border)}
 .dce-thread .compose .dce-prompt{border:0;background:none}

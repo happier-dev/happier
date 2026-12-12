@@ -7,7 +7,9 @@ import {
     type PluginMediaSourceSearchResultV1,
 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import type { PluginUiExpressionPickV1 } from '@happier-dev/protocol/plugins/ui/client';
-import { PluginUiResolveExpressionRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { PluginUiOpenExpressionPickerRequestV1Schema, PluginUiResolveExpressionRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { DiscussionReactionMutationInputV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { readDiscussionAssetMembers } from '@/components/discussions/readDiscussionAssetMember';
 import { ExpressionPicker, ExpressionPickerView } from '@/components/expressions/ExpressionPicker';
@@ -26,6 +28,7 @@ import { t } from '@/text';
 import { createPluginSurfaceHostApiError, type PluginSurfaceHostApiHandlers } from './createPluginSurfaceHostApi';
 
 function HostedExpressionPicker(props: CustomModalInjectedProps & Readonly<{
+    mode: 'compose' | 'react';
     onPick(choice: PluginUiExpressionPickV1): void;
     scope: ServerAccountScope;
 }>) {
@@ -37,10 +40,13 @@ function HostedExpressionPicker(props: CustomModalInjectedProps & Readonly<{
     };
     if (!areServerAccountScopesEqual(presentScope, props.scope)) {
         // The installed inventory belongs to the active Account. Another mount can still pick offline emoji.
-        return <ExpressionPickerView mode="compose" attachments={false} gifSource={null} askBeforeLoadingExternalGifs
-            onAlwaysLoadGifs={onClose} onManagePacks={onClose} recentsScope={null} onPick={onPick} onClose={onClose} />;
+        const viewProps = { gifSource: null, askBeforeLoadingExternalGifs: true, onAlwaysLoadGifs: onClose,
+            onManagePacks: onClose, recentsScope: null, onPick, onClose };
+        return props.mode === 'react' ? <ExpressionPickerView mode="react" {...viewProps} />
+            : <ExpressionPickerView mode="compose" attachments={false} {...viewProps} />;
     }
-    return <ExpressionPicker mode="compose" onClose={onClose} onPick={onPick} />;
+    return props.mode === 'react' ? <ExpressionPicker mode="react" onClose={onClose} onPick={onPick} />
+        : <ExpressionPicker mode="compose" onClose={onClose} onPick={onPick} />;
 }
 
 type SourceChoice = Readonly<{ kind: PluginMediaKindV1; source: PluginMediaSource }>;
@@ -162,12 +168,15 @@ export function createHostedExpressionHandlers(input: Readonly<{
             if (!id) finish(null);
         });
     };
-    const openExpressionPicker: PluginSurfaceHostApiHandlers['openExpressionPicker'] = (_request, options) =>
-        openPicker<PluginUiExpressionPickV1>(options, finish => Modal.show({
-            component: HostedExpressionPicker, props: { onPick: finish, scope: accountLifetime.scope },
+    const openExpressionPicker: PluginSurfaceHostApiHandlers['openExpressionPicker'] = (request, options) => {
+        const parsed = PluginUiOpenExpressionPickerRequestV1Schema.safeParse(request.payload);
+        if (!parsed.success) return createPluginSurfaceHostApiError('invalid_payload');
+        return openPicker<PluginUiExpressionPickV1>(options, finish => Modal.show({
+            component: HostedExpressionPicker, props: { mode: parsed.data?.mode ?? 'compose', onPick: finish, scope: accountLifetime.scope },
             chrome: { kind: 'card', title: t('agentInput.expressions.open'), testID: 'hosted-expression-picker' },
             onRequestClose: () => finish(null), onHostUnmount: () => finish(null),
         }));
+    };
     const openMediaSourcePicker: PluginSurfaceHostApiHandlers['openMediaSourcePicker'] = (request, options) => {
         const parsed = PluginUiOpenMediaSourcePickerRequestV1Schema.safeParse(request.payload);
         if (!parsed.success) return createPluginSurfaceHostApiError('invalid_payload');
@@ -204,5 +213,20 @@ export function createHostedExpressionHandlers(input: Readonly<{
         return result.kind === 'linked' ? { kind: 'linked_gif', url: result.url, alt: result.label, attribution: result.attribution }
             : { kind: result.kind };
     };
-    return { handlers: { openExpressionPicker, openMediaSourcePicker, resolveExpression }, dispose: () => closePicker?.() };
+    const mutateDiscussionReaction: PluginSurfaceHostApiHandlers['mutateDiscussionReaction'] = async (request, options) => {
+        if (!options?.activeHostedWebUi) return createPluginSurfaceHostApiError('inactive_surface');
+        const parsed = DiscussionReactionMutationInputV1Schema.safeParse(request.payload);
+        if (!parsed.success) return createPluginSurfaceHostApiError('invalid_payload');
+        const { createDiscussionClient } = await import('@/sync/api/discussions/discussionActions');
+        if (!canRespond() || options.signal?.aborted) return createPluginSurfaceHostApiError('inactive_surface');
+        const { discussionId, messageId, change } = parsed.data;
+        const outcome = await createDiscussionClient({ scope: accountLifetime.scope, availability: 'available' })
+            .mutateReaction(discussionId, messageId, change, options.signal);
+        if (outcome.kind === 'failed') return createPluginSurfaceHostApiError(outcome.errorCode, [], undefined, {
+            requestId: outcome.requestId, failureCause: outcome.failureCause,
+        });
+        if (outcome.kind === 'approval_request_created') return createPluginSurfaceHostApiError('present_user_required');
+        return projectNativeJsonValueForTransport({ ok: true, reactions: outcome.value });
+    };
+    return { handlers: { openExpressionPicker, openMediaSourcePicker, resolveExpression, mutateDiscussionReaction }, dispose: () => closePicker?.() };
 }

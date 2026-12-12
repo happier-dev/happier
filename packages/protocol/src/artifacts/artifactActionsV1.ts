@@ -317,7 +317,8 @@ export const ArtifactActionInputSchemasV1 = {
   'artifact.public_link.revoke': ArtifactPublicLinkRevokeInputV1Schema,
   'artifact.public_link.comments.list': lazyZodSchema(() => z.extend(PublicShareReviewOwnerCommentTargetV1Schema, {
     shareId: z.string().check(z.minLength(1)), beforeSeq: z.optional(z.number().check(z.int(), z.positive())),
-  })),
+    messageSeq: z.optional(z.number().check(z.int(), z.positive())),
+  }).check(z.refine(input => input.messageSeq === undefined || input.beforeSeq === undefined))),
   'artifact.public_link.comments.set_hidden': lazyZodSchema(() => z.extend(PublicShareReviewOwnerModerationV1Schema, {
     shareId: z.string().check(z.minLength(1)), commentId: z.string().check(z.minLength(1)),
   })),

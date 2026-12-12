@@ -42,8 +42,8 @@ export function createPluginDiscussionHostReadStore(input: Readonly<{
             const discussionId = await discussionIdFor(resource);
             const owner = await repository();
             const unmount = owner.mount({ discussionId, projection: 'summary' });
-            const unwatch = owner.subscribeSummaryObservation(discussionId, () => {
-                if (input.lifetime.isCurrent()) listener({ kind: 'invalidated' });
+            const unwatch = owner.subscribeSummaryObservation(discussionId, messageSeqs => {
+                if (input.lifetime.isCurrent()) listener({ kind: 'invalidated', ...(messageSeqs ? { messageSeqs } : {}) });
             });
             const dispose = () => {
                 unwatch();

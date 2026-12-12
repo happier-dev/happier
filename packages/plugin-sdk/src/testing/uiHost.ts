@@ -1,4 +1,5 @@
 /** @moduleRealm daemon */
+import { DiscussionReactionMutationInputV1Schema, type DiscussionReactionMutationInputV1 } from '@happier-dev/protocol/discussions/actions';
 import { PluginUiOpenMediaSourcePickerRequestV1Schema } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { describePluginUiSelectActionInputRefusalV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiPresentActionFailureRequestV1Schema, PluginUiActionFailurePresentationV1Schema } from '@happier-dev/protocol/plugins/ui/client';
@@ -13,7 +14,7 @@ import { PluginUiActionControlRequestV1Schema, PluginUiActionControlEventV1Schem
 import { PluginUiReadAuthorityReferenceV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenManagedMachineConfigurationRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenDeploymentRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
-import { PluginUiResolveExpressionRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { PluginUiOpenExpressionPickerRequestV1Schema, PluginUiResolveExpressionRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenSideChatRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiSetUnsavedChangesRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { PluginUiPickWorkspaceFileRequestV1Schema, PluginUiPickWorkspaceFileResultV1Schema, type PluginUiPickWorkspaceFileResultV1 } from '@happier-dev/protocol/plugins/ui';
@@ -598,8 +599,10 @@ export type PluginUiTestkitHostHandlers = Readonly<{
         request: import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiOpenMediaSourcePickerRequestV1;
         signal: AbortSignal;
     }>) => ReturnType<NonNullable<import('../ui/hostApi.js').PluginUiHostApi['openMediaSourcePicker']>>;
-    openExpressionPicker?: (input: Readonly<{ signal: AbortSignal }>) =>
+    openExpressionPicker?: (input: Readonly<{ signal: AbortSignal; mode?: 'react' }>) =>
         ReturnType<NonNullable<import('../ui/hostApi.js').PluginUiHostApi['openExpressionPicker']>>;
+    mutateDiscussionReaction?: (input: Readonly<{ request: DiscussionReactionMutationInputV1; signal: AbortSignal }>) =>
+        ReturnType<NonNullable<import('../ui/hostApi.js').PluginUiHostApi['mutateDiscussionReaction']>>;
     resolveExpression?: (input: Readonly<{
         request: import('@happier-dev/protocol/plugins/ui/client').PluginUiResolveExpressionRequestV1;
         signal: AbortSignal;
@@ -753,6 +756,7 @@ const hostMethodPolicies = {
     openNewSession: 'openNewSession',
     openMediaSourcePicker: 'openMediaSourcePicker',
     openExpressionPicker: 'openExpressionPicker',
+    mutateDiscussionReaction: 'mutateDiscussionReaction',
     resolveExpression: 'resolveExpression',
     openSideChat: 'openSideChat',
     openAutomationEvent: 'openAutomationEvent',
@@ -1491,7 +1495,15 @@ async function createPluginUiTestkitInternal<TSurface>(
             }
             case 'openExpressionPicker': {
                 if (!handlers.openExpressionPicker) throw fixtureError('unsupported_method', 'openExpressionPicker is not installed.');
-                return handlers.openExpressionPicker({ signal });
+                const payload = PluginUiOpenExpressionPickerRequestV1Schema.safeParse(message.payload);
+                if (!payload.success) throw fixtureError('invalid_payload', 'Expression picker request is invalid.');
+                return handlers.openExpressionPicker({ signal, ...payload.data });
+            }
+            case 'mutateDiscussionReaction': {
+                if (!handlers.mutateDiscussionReaction) throw fixtureError('unsupported_method', 'mutateDiscussionReaction is not installed.');
+                const payload = DiscussionReactionMutationInputV1Schema.safeParse(message.payload);
+                if (!payload.success) throw fixtureError('invalid_payload', 'Discussion reaction request is invalid.');
+                return handlers.mutateDiscussionReaction({ request: payload.data, signal });
             }
             case 'resolveExpression': {
                 if (!handlers.resolveExpression) throw fixtureError('unsupported_method', 'resolveExpression is not installed.');

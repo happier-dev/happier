@@ -606,7 +606,13 @@ export interface PluginUiHostApi {
     /** Present a Side Chat in the current Window. A seed settles when its draft opens. */
     openSideChat(request: OpenSideChatRequest, options?: PluginCancellationOptions): Promise<void>;
     /** Opens the Account's installed expression picker and returns the selected portable reference or emoji. */
-    openExpressionPicker?(options?: PluginCancellationOptions): Promise<import('@happier-dev/protocol/plugins/ui/client').PluginUiExpressionPickV1>;
+    openExpressionPicker?(options?: PluginCancellationOptions & Partial<import('@happier-dev/protocol/plugins/ui/client').PluginUiOpenExpressionPickerRequestV1>):
+        Promise<import('@happier-dev/protocol/plugins/ui/client').PluginUiExpressionPickV1>;
+    /** Changes a reaction as the person using the mounted first-party discussion surface. */
+    mutateDiscussionReaction?(
+        request: import('@happier-dev/protocol/discussions/actions').DiscussionReactionMutationInputV1,
+        options?: PluginCancellationOptions,
+    ): Promise<import('@happier-dev/protocol/discussions/actions').DiscussionReactionMutationResultV1>;
     /** Resolves a previously selected expression within this mount's Account and the viewer's consent policy. */
     resolveExpression?(
         request: import('@happier-dev/protocol/plugins/ui/client').PluginUiResolveExpressionRequestV1,
