@@ -36,7 +36,7 @@ type LensGesture = Readonly<{
 
 async function renderMeasuredChart(
   node: unknown,
-  render: (children: React.ReactNode) => ReturnType<typeof renderScreen> = renderScreen,
+  render: (element: React.ReactElement) => ReturnType<typeof renderScreen> = renderScreen,
 ) {
   const screen = await render(
     <>{renderDeclarativeNode(node, context)}</>,
