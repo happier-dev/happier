@@ -1,6 +1,7 @@
 import { afterEach, expect, it } from 'vitest';
+import { loadOrganizationPolicy } from '@happier-dev/cli-common/organizationPolicy/readOrganizationPolicyFile';
 import { configuration } from '@/configuration';
-import { captureConsoleText } from '@/testkit/logger/captureOutput';
+import { captureConsoleText, captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { dispatchCli } from './dispatch';
 
 const originalPolicy = configuration.organizationPolicy;
@@ -16,4 +17,27 @@ it('keeps help available while showing only the typed organization policy diagno
     expect(output.text()).toContain('invalid_format');
     expect(output.text()).toMatch(/Usage\b/);
   } finally { output.restore(); }
+});
+
+it('preserves the installed policy refusal when MCP selects an explicit Home', async () => {
+  const policy = loadOrganizationPolicy({
+    platform: 'linux',
+    readFile: () => Buffer.from('{'),
+    resolveProgramFiles: () => { throw new Error('Expected the Linux policy location'); },
+  });
+  Object.defineProperty(configuration, 'organizationPolicy', { value: policy });
+  const output = captureStdoutJsonOutput();
+  const previousExitCode = process.exitCode;
+  const args = ['--server-url', 'https://mcp.home.test', 'mcp', 'serve', '--json'];
+  try {
+    await dispatchCli({ args, rawArgv: ['happier', ...args], terminalRuntime: null });
+    expect(output.json()).toMatchObject({
+      ok: false,
+      kind: 'cli_dispatch',
+      error: { code: 'organization_policy_invalid' },
+    });
+  } finally {
+    output.restore();
+    process.exitCode = previousExitCode;
+  }
 });

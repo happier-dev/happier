@@ -19,6 +19,7 @@ import { readStartedByArg } from '@/cli/readStartedByArg';
 import { HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { applyDaemonAutostartEnvForInvocation, shouldEnsureDaemonForInvocation } from '@/daemon/daemonAutostartPolicy';
+import { OrganizationPolicyActionError } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
 import { errorFrame } from '@happier-dev/cli-common/output';
 import { isTopLevelVersionRequest, printCliVersion } from '@/cli/version';
@@ -152,7 +153,7 @@ async function reportInvalidGlobalArguments(args: readonly string[], error: unkn
         ok: false,
         kind: 'cli_dispatch',
         error: {
-          code: 'invalid_arguments',
+          code: error instanceof OrganizationPolicyActionError ? error.code : 'invalid_arguments',
           message,
         },
       },
