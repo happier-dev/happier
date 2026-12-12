@@ -985,7 +985,7 @@ export function createPluginUiPrivatePresentationHost(
                 const retirement = lifetime.onRetire(stop);
                 return () => { stop(); retirement.dispose(); };
             },
-        } : {}),
+        } satisfies Pick<PluginUiPresentationHost, 'subscribeProjectRepositoryCatalog'> : {}),
         ...(automations ? {
             renderDeploymentInsights: input => <React.Suspense fallback={null}>
                 <LazyDeploymentInsights {...input} lifetime={automations.isCurrent() ? automations.accountLifetime : null} />
