@@ -24,6 +24,7 @@ import { DiscussionMessageRefV1Schema } from '@happier-dev/plugin-sdk/actions';
 import type { DesignHistoryActions } from './editor/DesignWorkHistory.js';
 import { listDesignProjects, type DesignProjectChoice } from './designProjects.js';
 import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS } from '../actions/designActionIds.js';
+import { DesignPreviewListResultSchema } from '../actions/designPreviewContracts.js';
 import { listDesignArtifacts, type DesignStoreCopy } from './designArtifactReads.js';
 import { DesignStoreUpdate } from './DesignStoreUpdate.js';
 import { readDesignCatalogPage } from './native/designCatalog.js';
@@ -513,39 +514,43 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function readLinkReview() {
     const { ref } = artifactBasis();
     const signal = observationSignal;
-    const listed = await input.executeAction(DESIGN_ACTION_IDS.previewList, { ref }, { signal });
-    const previewArtifactIds = isRecord(listed) && Array.isArray(listed.previews)
-      ? listed.previews.flatMap((entry) => (isRecord(entry) && typeof entry.artifactId === 'string' ? [entry.artifactId] : []))
-      : [];
+    const { previews, cloudPreviews = [] } = DesignPreviewListResultSchema.parse(
+      await input.executeAction(DESIGN_ACTION_IDS.previewList, { ref }, { signal }),
+    );
+    const publications: Omit<DesignLinkReviewLink, 'shareId'>[] = [...previews, ...cloudPreviews];
+    const previewArtifactIds = previews.map(({ artifactId }) => artifactId);
     const reviews: LinkReview[] = [];
     const activeDiscussions = new Map<string, DesignLinkReviewLink>();
-    for (const artifactId of previewArtifactIds) {
-      const { publicShares } = StoredContentPublicSharesListResponseV1Schema.parse(
-        await input.executeAction('artifact.public_link.list', { artifactId }, { signal }));
-      for (const share of publicShares) {
-        const link: DesignLinkReviewLink = { artifactId, shareId: share.id };
-        const comments: DesignLinkReviewComment[] = [];
-        let beforeSeq: number | undefined;
-        let discussionId: string | undefined;
-        for (;;) {
-          const page = PublicShareReviewOwnerOpenedCommentsV1Schema.parse(
-            await input.executeAction(
-              'artifact.public_link.comments.list',
-              beforeSeq === undefined ? link : { ...link, beforeSeq },
-              { signal },
+    let cloudFailure: { cause: unknown } | undefined;
+    for (const publication of publications) {
+      try {
+        const { publicShares } = StoredContentPublicSharesListResponseV1Schema.parse(
+          await input.executeAction('artifact.public_link.list', publication, { signal }));
+        for (const share of publicShares) {
+          const link: DesignLinkReviewLink = { ...publication, shareId: share.id };
+          const comments: DesignLinkReviewComment[] = [];
+          let beforeSeq: number | undefined;
+          let discussionId: string | undefined;
+          for (;;) {
+            const page = PublicShareReviewOwnerOpenedCommentsV1Schema.parse(await input.executeAction(
+              'artifact.public_link.comments.list', beforeSeq === undefined ? link : { ...link, beforeSeq }, { signal },
             ));
-          if (page.discussionId) {
-            discussionId = page.discussionId;
-            activeDiscussions.set(discussionId, link);
+            if (page.discussionId && !publication.cloudDestination) {
+              discussionId = page.discussionId;
+              activeDiscussions.set(discussionId, link);
+            }
+            comments.push(...page.comments);
+            if (page.nextBeforeSeq === null || (beforeSeq !== undefined && page.nextBeforeSeq >= beforeSeq)) break;
+            beforeSeq = page.nextBeforeSeq;
           }
-          comments.push(...page.comments);
-          if (page.nextBeforeSeq === null || (beforeSeq !== undefined && page.nextBeforeSeq >= beforeSeq)) break;
-          beforeSeq = page.nextBeforeSeq;
+          if (comments.length) reviews.push({ link, comments, ...(discussionId ? { discussionId } : {}) });
         }
-        if (comments.length) reviews.push({ link, comments, ...(discussionId ? { discussionId } : {}) });
+      } catch (cause) {
+        if (!publication.cloudDestination || signal.aborted) throw cause;
+        cloudFailure ??= { cause };
       }
     }
-    return { previewArtifactIds, reviews, activeDiscussions };
+    return { previewArtifactIds, reviews, activeDiscussions, cloudFailure };
   }
 
   function watchLinkReviews(active: ReadonlyMap<string, DesignLinkReviewLink>) {
@@ -640,7 +645,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!root || input.signal.aborted) return;
     if (linkReviewReading) { linkReviewInvalidated = true; return; }
     linkReviewReading = true;
-    void readLinkReview().then(({ previewArtifactIds, reviews, activeDiscussions }) => {
+    void readLinkReview().then(({ previewArtifactIds, reviews, activeDiscussions, cloudFailure }) => {
       if (!root || input.signal.aborted) return;
       linkReview = reviews;
       previousLinkReviewArtifactIds = previewArtifactIds;
@@ -648,6 +653,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       watchLinkReviews(activeDiscussions);
       projected = undefined;
       render();
+      if (cloudFailure) {
+        const { cause } = cloudFailure;
+        const presented = isPluginError(cause) ? input.presentFailure?.(cause, observationSignal) : undefined;
+        void Promise.resolve(presented).catch(() => undefined).then(message => {
+          if (root && !observationSignal.aborted) {
+            input.onStatus(message ?? errorMessage(cause, 'Comments on the Cloud preview link could not be read.'));
+          }
+        });
+      }
       if (previewArtifactIds.length > 0 && input.fetchPublicReviewDiscussions) {
         void loadPreviousLinkReviewsPage(false);
       }
@@ -667,6 +681,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const parts = buildDesignCommentParts(draft);
       const result = await input.executeAction('artifact.public_link.comments.reply', {
         artifactId: parent.artifactId, shareId: parent.shareId,
+        ...(parent.cloudDestination ? { cloudDestination: parent.cloudDestination } : {}),
         comment: { localId: globalThis.crypto.randomUUID(), replyTo: parent.commentId,
           content: { t: 'plain', v: { v: 1, parts, publicReview: { name } } } },
       } as unknown as JsonValue, options);
@@ -680,7 +695,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   function moderateLinkComment(thread: DesignCommentThread, commentId: string, change: DesignCommentModeration) {
     const parent = thread.parent;
     if (!isDesignLinkReviewParent(parent)) return;
-    const target = { artifactId: parent.artifactId, shareId: parent.shareId, commentId };
+    const target = { artifactId: parent.artifactId, shareId: parent.shareId, commentId,
+      ...(parent.cloudDestination ? { cloudDestination: parent.cloudDestination } : {}) };
     void input.executeAction(change === 'delete' ? 'artifact.public_link.comments.delete' : 'artifact.public_link.comments.set_hidden',
       change === 'delete' ? target : { ...target, hidden: change === 'hide' }, options).then(result => {
       if (isPluginActionApprovalRequestCreated(result) || !root || input.signal.aborted) return;

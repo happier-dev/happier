@@ -1,5 +1,23 @@
 # Compatibility and version skew
 
+## Cloud-hosted frozen Design previews (unreleased 0.3)
+
+The Design plugin's `preview-sources` collection advances from schema version 2
+to version 3. Retained rows keep their existing Home association. A Cloud row
+binds the private frozen Artifact to the selected Directory endpoint, server
+identity and Account. The Home `previews` result retains its shape. Cloud rows
+are exposed through the optional `cloudPreviews` result. Update and Studio guest
+review use the stored destination. A different signed-in Account on the same
+endpoint cannot inherit a publication. An unavailable destination returns a
+typed refusal.
+
+The Cloud server stores the encrypted publication and guest review data even
+when the source account on the Home is plaintext. The editable Work stays with
+its original storage owner. Home and Cloud links have independent lifecycles.
+Cloud link hosting uses the Home's `happierCloud.hostLinks` feature decision.
+The Cloud path requires matching unreleased 0.3 client, plugin and Cloud server
+builds. Existing Home links use the existing Home path.
+
 ## Hosted Product Analytics (unreleased 0.3)
 
 The Environment header projects the active telemetry placement from existing Home state.

@@ -1,5 +1,6 @@
 import { resolveEnvironmentDatabaseSurfaceActionTarget, type EnvironmentDatabaseSurfaceTarget } from './environmentDatabaseSurfaceCarrier';
-import { isArtifactLocalBinaryTransferActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { isArtifactLocalBinaryTransferActionIdV1, isCloudDesignPreviewOwnerActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/render-actions';
 import { isSocialScheduledPostActionIdV1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
 import { isPortableRelativePath } from '@happier-dev/protocol/filesystem/portablePathSegment';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -1188,6 +1189,17 @@ function isContributedActionEnabled(
     );
 }
 
+function isDirectActiveMountedUi(
+    input: DispatchPluginSurfaceActionInput,
+    context: ActionExecutorContext | undefined,
+): boolean {
+    return input.activeMountedUi === true
+        && (input.invocationSurface ?? 'ui') === 'ui'
+        && readActionOriginSurface(input) === 'ui'
+        && !input.resourceCaller && !input.invocation
+        && isPresentUserHostInvocation({ ...context, surface: 'ui', authority: context?.authority ?? 'present_user' });
+}
+
 function isActiveOwnMountedAction(
     input: DispatchPluginSurfaceActionInput,
     identity: PluginContributionIdentityV1,
@@ -1195,12 +1207,8 @@ function isActiveOwnMountedAction(
     action: PluginUiActionProjection,
 ): boolean {
     return action.confirmationWhen !== undefined && 'presentUserUi' in action.confirmationWhen
-        && input.activeMountedUi === true
-        && (input.invocationSurface ?? 'ui') === 'ui'
-        && readActionOriginSurface(input) === 'ui'
-        && !input.resourceCaller && !input.invocation
-        && resolveMountedPluginActionCaller(input)?.pluginId === identity.pluginId
-        && isPresentUserHostInvocation({ ...context, surface: 'ui', authority: context?.authority ?? 'present_user' });
+        && isDirectActiveMountedUi(input, context)
+        && resolveMountedPluginActionCaller(input)?.pluginId === identity.pluginId;
 }
 
 async function contributedInvocationAuthority(
@@ -2522,6 +2530,17 @@ async function executeHostAction(
     const originSurface = actionId === ACTION_INVOKE_ACTION_ID_V1 || actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1
         ? readActionOriginSurface(input) : null;
     let context = mountedHostActionContext(input, caller, clientCaller, actionId, originSurface);
+    if (caller?.pluginId === DESIGN_PLUGIN_ID && isCloudDesignPreviewOwnerActionIdV1(actionId)
+        && isPluginActionInputRecord(input.input) && input.input.cloudDestination !== undefined
+        && isDirectActiveMountedUi(input, binding.context)) {
+        const lifetime = input.actionAccountLifetime;
+        if (!lifetime?.isCurrent()) return failure('unavailable', 'action_account_scope_changed');
+        // The current Studio mount supplies this native owner control. Preserve the Home
+        // fence and ordinary UI confirmations while Directory custody admits the Cloud target.
+        context = { ...context, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
+            externalActionTarget: undefined, bypassApprovals: false };
+    }
     if (input.sessionAddress !== undefined) {
         const address = validateActionSessionAddressV1({ actionId, sessionTarget: getActionSpec(actionId).sessionTarget,
             input: input.input, sessionAddress: input.sessionAddress,

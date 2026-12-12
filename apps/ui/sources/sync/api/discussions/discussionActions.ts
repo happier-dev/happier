@@ -681,7 +681,10 @@ export async function openDiscussionContentInAccountContext(account: LazyActionA
         encryption: null, availability: 'available', assertCurrent: () => account.assertCurrent(),
         resolveEncryption: async () => (await account.resolveAccountEncryption(signal)).encryption }, discussionId, signal);
     account.assertCurrent();
-    if (!key) return null;
+    return key ? createDiscussionStoredContentCodec(key) : null;
+}
+
+export function createDiscussionStoredContentCodec(key: ResourceDataKey) {
     const context = resourceStoredContentContext(key);
     return {
         openReaction: (fact: Parameters<typeof openMessageReaction>[0]) => openMessageReaction(fact, key),

@@ -3352,6 +3352,9 @@
 | `./resources` | `CanvasLayerTextV1Schema` | value | any |
 | `./resources` | `CanvasLayerTreeV1Schema` | value | any |
 | `./resources` | `CanvasNodeRefV1` | type | any |
+| `./resources` | `CloudDesignPreviewDestinationV1` | type | any |
+| `./resources` | `CloudDesignPreviewDestinationV1ProtocolSchema` | value | any |
+| `./resources` | `CloudDesignPreviewDestinationV1Schema` | value | any |
 | `./resources` | `DESIGN_LAYER_EDIT_BATCH_LIMIT_V1` | value | any |
 | `./resources` | `DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1` | value | any |
 | `./resources` | `DESIGN_PREVIEW_ARTIFACT_KIND_V1` | value | any |

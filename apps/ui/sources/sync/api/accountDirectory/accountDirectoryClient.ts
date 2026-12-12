@@ -134,7 +134,7 @@ export function createAccountDirectoryClient(
     const { endpoint: baseUrl, serverIdentityId } = normalizeTarget(target);
     const credentialTarget = { endpoint: baseUrl, serverIdentityId };
     const custody = credentialCustody ?? captureAccountDirectoryCredentialCustody(credentialTarget);
-    const request = async <T>(path: string, init: RequestInit | undefined, schema: z.ZodMiniType<T>): Promise<T> => {
+    const requestResponse = async (path: string, init?: RequestInit, onIssued?: () => void): Promise<Response> => {
         if (!path.startsWith('/v1/account-directory/')) throw new Error('Account Service path is not an Account Directory route');
         const credentials = await custody.read();
         if (!custody.isCurrent()) throw new Error('Account Service credential custody superseded');
@@ -147,11 +147,14 @@ export function createAccountDirectoryClient(
             serverId: serverIdentityId,
             credentials,
         });
-        const response = await custody.issue(async () => await fetchAtEndpoint(
+        return await custody.issue(async () => await fetchAtEndpoint(
             path,
             { ...init, headers },
-            { includeAuth: Boolean(credentials), retry: 'none' },
+            { includeAuth: Boolean(credentials), retry: 'none', ...(onIssued ? { onIssued } : {}) },
         ));
+    };
+    const request = async <T>(path: string, init: RequestInit | undefined, schema: z.ZodMiniType<T>): Promise<T> => {
+        const response = await requestResponse(path, init);
         if (!response.ok) throw new AccountDirectoryRequestError(response.status, await readErrorCode(response));
         const payload: unknown = await response.json();
         const parsed = schema.safeParse(payload);
@@ -234,7 +237,8 @@ export function createAccountDirectoryClient(
         isCurrent: custody.isCurrent,
         logout: custody.logout,
         request,
-        getMe: () => request(ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, undefined, AccountDirectoryMeResponseV1Schema),
+        requestResponse,
+        getMe: (signal?: AbortSignal) => request(ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, { signal }, AccountDirectoryMeResponseV1Schema),
         listHomes,
         putHome,
         publishHomeDescriptor: async (home: Readonly<{

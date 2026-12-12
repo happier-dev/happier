@@ -2693,7 +2693,8 @@ export type AccountDirectoryCredentialCustody = Readonly<{
         signal?: AbortSignal,
     ) => Promise<'plain' | 'e2ee' | null>;
     readXWingPublicKey?: (signal?: AbortSignal) => Promise<Uint8Array | null>;
-    decryptEncryptionKey?: (encryptedDataKey: string, signal?: AbortSignal) => Promise<Uint8Array | null>;
+    decryptEncryptionKey?: (encryptedDataKey: string, signal?: AbortSignal, purpose?: 'private-label' | 'artifact' | 'discussion') => Promise<Uint8Array | null>;
+    openDesignPreviewReviewEmail?: (box: string, signal?: AbortSignal) => Promise<string | null>;
     issue: <T>(request: () => Promise<T>) => Promise<T>;
     logout: () => Promise<boolean>;
 }>;
@@ -2743,6 +2744,7 @@ function createAccountDirectoryCredentialCustody(
     const decryptEncryptionKey = async (
         encryptedDataKey: string,
         signal?: AbortSignal,
+        purpose: 'private-label' | 'artifact' | 'discussion' = 'private-label',
     ): Promise<Uint8Array | null> => {
         if (!isCurrent()) throw new Error('Account Service credential custody superseded');
         const record = await readCapturedRecord();
@@ -2763,7 +2765,7 @@ function createAccountDirectoryCredentialCustody(
                 return await encryption.decryptEncryptionKey(encryptedDataKey, {
                     signal,
                     shouldContinue: isCurrent,
-                    dataKeyPurpose: 'private-label',
+                    dataKeyPurpose: purpose,
                     workClass: 'interactive',
                 });
             } finally {
@@ -2790,6 +2792,30 @@ function createAccountDirectoryCredentialCustody(
             reported,
             custody: readAccountDirectoryE2eeCustody(record),
         });
+    };
+    const openDesignPreviewReviewEmail = async (box: string, signal?: AbortSignal): Promise<string | null> => {
+        throwIfAborted(signal);
+        if (!isCurrent()) throw new Error('Account Service credential custody superseded');
+        const [record, { openBoxBundleWithSecretKey }, { PublicShareReviewEmailV1Schema }] = await Promise.all([
+            readCapturedRecord(), import('@happier-dev/protocol/crypto/boxBundle'),
+            import('@happier-dev/protocol/sharing/storedContentPublicShareV1'),
+        ]);
+        throwIfAborted(signal);
+        if (!isCurrent()) throw new Error('Account Service credential custody superseded');
+        if (!record?.retainedContentKey) return null;
+        const recipientSecretKey = decodeBase64(record.retainedContentKey.machineKey, 'base64');
+        try {
+            const opened = openBoxBundleWithSecretKey({ bundle: decodeBase64(box, 'base64'), recipientSecretKey });
+            if (!opened) return null;
+            try {
+                const email = new TextDecoder().decode(opened);
+                return PublicShareReviewEmailV1Schema.safeParse({ t: 'plain', v: email }).success ? email : null;
+            } finally {
+                opened.fill(0);
+            }
+        } finally {
+            recipientSecretKey.fill(0);
+        }
     };
     return {
         isCurrent,
@@ -2820,6 +2846,7 @@ function createAccountDirectoryCredentialCustody(
         resolveContentEncryptionMode,
         readXWingPublicKey,
         decryptEncryptionKey,
+        openDesignPreviewReviewEmail,
         logout: async () => await logoutAccountDirectoryTarget(
             normalized,
             isCurrent,

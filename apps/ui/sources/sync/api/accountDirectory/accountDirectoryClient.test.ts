@@ -7,6 +7,7 @@ import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/
 import { PrivateLabelStoredV1Schema, projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import tweetnacl from 'tweetnacl';
 import { createHomeCredentialDestinationDigestV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { toAccountDirectoryHomeWire } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 
 const endpointFetchMock = vi.hoisted(() => vi.fn());
@@ -89,6 +90,31 @@ describe('account directory client', () => {
         endpointFetchMock.mockResolvedValueOnce(json({ v: 1, homes: [], preferredHomeServerIdentityId: null }));
         expect(await createAccountDirectoryClient(target).listHomes()).toEqual({ v: 1, homes: [], preferredHomeServerIdentityId: null });
         expect(createServerFetchAtEndpointMock).toHaveBeenLastCalledWith(expect.objectContaining({ credentials: { token: replacementToken } }));
+    });
+
+    it('passes through the Cloud Account quota and distinguishes an unreachable destination', async () => {
+        const { createAccountServiceDesignPreviewPublicationClient } = await import('./accountServiceDesignPreviewPublicationClient');
+        const target = { endpoint: 'https://directory.test', serverIdentityId: 'srv_dir_1' };
+        const quota = { error: 'quota_exceeded', budget: 'account', limitBytes: 512, usedBytes: 512 };
+        endpointFetchMock.mockResolvedValueOnce(json(quota, 413));
+        endpointFetchMock.mockRejectedValueOnce(new Error('Connection refused'));
+        endpointFetchMock.mockRejectedValueOnce(new Error('Connection refused'));
+
+        const client = createAccountServiceDesignPreviewPublicationClient(target);
+        const input = {
+            artifactId: '542dc8f8-998b-4ca3-9eb3-3cd44550592b', header: 'AA==', body: 'AA==', dataEncryptionKey: 'AA==',
+            expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(new Uint8Array(32)), lookupId: 'A'.repeat(43),
+            encryptedDataKey: 'AA==', hideGuestEmail: true,
+        };
+        await expect(client.publish(input)).rejects.toMatchObject({ status: 413, code: 'quota_exceeded', details: quota });
+        await expect(client.read(input.artifactId)).rejects.toMatchObject({ code: 'cloud_link_destination_unreachable' });
+        await expect(client.resolveOwnerRecipient()).rejects.toMatchObject({ code: 'cloud_link_destination_unreachable' });
+        expect(endpointFetchMock.mock.calls.map(([path]) => path)).toEqual([
+            '/v1/account-directory/design-preview-publications',
+            `/v1/account-directory/design-preview-publications/${input.artifactId}`,
+            '/v1/account-directory/me',
+        ]);
+        expect(activeSnapshotMock).not.toHaveBeenCalled();
     });
 
     it('sends the strict versioned body required by directory deletion', async () => {

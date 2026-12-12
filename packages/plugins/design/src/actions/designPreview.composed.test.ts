@@ -530,6 +530,40 @@ it('lists previews via bounded collection query without N+1 per-item sources.get
     } finally { await kit.dispose(); }
 });
 
+it('keeps a Cloud publication bound to its destination Account alongside existing Home previews', async () => {
+    const { kit, created, associations, nextVersion } = await setup({ packaged: true });
+    const caller = { accountScope, surface: 'ui' } as const;
+    const cloudDestination = { endpoint: 'https://cloud.example.test', serverIdentityId: 'srv_4luMRDbZRe1sLam081BDhxUa5LuzbXf3', accountId: 'cloud-account' };
+    try {
+        const home = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller) as { ref: typeof ref };
+        const cloud = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision, cloudDestination }, caller) as { ref: typeof ref };
+        expect(cloud.ref.artifactId).not.toBe(home.ref.artifactId);
+        expect(associations.get(cloud.ref.artifactId)).toMatchObject({ workArtifactId: ref.artifactId, cloudDestination });
+        const beforeCloud = created.get(cloud.ref.artifactId);
+        const beforeHome = created.get(home.ref.artifactId);
+
+        const basis = { existingPreviewRef: cloud.ref };
+        nextVersion();
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, basis, caller)).rejects.toMatchObject({ code: 'design_preview_source_unavailable' });
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, {
+            ...basis, cloudDestination: { ...cloudDestination, accountId: 'different-account' },
+        }, caller)).rejects.toMatchObject({ code: 'design_preview_source_unavailable' });
+        expect(created.get(cloud.ref.artifactId)).toEqual(beforeCloud);
+
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ...basis, cloudDestination }, caller)).resolves.toEqual({
+            ref: cloud.ref, revision: { headerVersion: 2, bodyVersion: 2 },
+        });
+        const updated = created.get(cloud.ref.artifactId)!.body;
+        expect(JSON.parse(typeof updated === 'string' ? updated : decodeDesignPackageV1(updated).snapshot))
+            .toMatchObject({ nodes: { frame: { title: 'Latest review' } } });
+        expect(created.get(home.ref.artifactId)).toEqual(beforeHome);
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewList, { ref }, caller)).resolves.toEqual({
+            previews: [{ artifactId: home.ref.artifactId }],
+            cloudPreviews: [{ artifactId: cloud.ref.artifactId, cloudDestination }],
+        });
+    } finally { await kit.dispose(); }
+});
+
 it('lists a checkout Work’s frozen previews by exact Machine, checkout and manifest', async () => {
     const { kit, created, associations } = await setup({ repo: true, packaged: true });
     const caller = { accountScope, surface: 'ui' } as const;

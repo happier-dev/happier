@@ -42,6 +42,19 @@ async function enrolledRecipient(accountId: string, signingSecret: Uint8Array) {
 }
 
 describe('keyholding Artifact public-link Actions', () => {
+  it('accepts a Cloud selector but refuses to route it through a Home public-link owner', async () => {
+    const cloudDestination = { endpoint: 'https://cloud.example.test', serverIdentityId: 'srv_cloud', accountId: 'cloud-account' };
+    const input = { artifactId: 'artifact-1', shareId: 'share-1', cloudDestination };
+    const execute = createArtifactPublicLinkActionsV1({
+      read: async () => { throw new Error('Cloud selection reached Home resource authority'); },
+      request: async () => { throw new Error('Cloud selection reached Home transport'); },
+      randomBytes: length => new Uint8Array(length),
+    });
+    expect(getActionSpec('artifact.public_link.comments.list').inputSchema.safeParse(input).success).toBe(true);
+    await expect(execute({ actionId: 'artifact.public_link.comments.list', input }))
+      .rejects.toMatchObject({ code: 'cloud_link_destination_unavailable' });
+  });
+
   it('passes anonymous review settings on create and updates the retained link without minting a new URL', async () => {
     const requests: Array<{ method: string; path: string; body?: unknown }> = [];
     const issued: ArtifactPublicLinkIssuedV1[] = [];

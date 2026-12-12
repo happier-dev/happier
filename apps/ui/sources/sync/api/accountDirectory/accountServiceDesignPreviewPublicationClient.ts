@@ -1,0 +1,157 @@
+import { z } from 'zod/mini';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ArtifactCreateIdV1Schema } from '@happier-dev/protocol/artifacts/artifactIdV1';
+import { ArtifactQuotaExceededV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, AccountDirectoryMeResponseV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import {
+    ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
+    PrivateLabelRecipientCensusResponseV1Schema,
+} from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import {
+    CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1,
+    CloudDesignPreviewPublicationCreateV1Schema,
+    CloudDesignPreviewPublicationUpdateV1Schema,
+    CloudDesignPreviewPublicationV1Schema,
+    PublicShareReviewCommentResultV1Schema,
+    PublicShareReviewMutationResultV1Schema,
+    PublicShareReviewOwnerCommentsV1Schema,
+    PublicShareReviewOwnerReplyV1Schema,
+    type CloudDesignPreviewPublicationCreateV1,
+    type CloudDesignPreviewPublicationUpdateV1,
+} from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import { requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+
+import type { AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
+import { captureAccountDirectoryCredentialCustody, type AccountDirectoryCredentialCustody,
+    type AccountDirectoryCredentialTarget } from '@/auth/storage/tokenStorage';
+import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
+import { createAccountDirectoryClient } from './accountDirectoryClient';
+
+const errorSchema = z.object({ error: z.string() });
+const reviewReplySchema = z.omit(PublicShareReviewOwnerReplyV1Schema, { artifactId: true });
+
+function publicationPath(artifactId: string): string {
+    return `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${ArtifactCreateIdV1Schema.parse(artifactId)}`;
+}
+
+type OwnerReviewTarget = Readonly<{ artifactId: string; shareId: string }>;
+
+function reviewPath({ artifactId, shareId, beforeSeq, limit, messageSeq, commentId }: OwnerReviewTarget & Readonly<{
+    beforeSeq?: number; limit?: number; messageSeq?: number; commentId?: string;
+}>): string {
+    const query = new URLSearchParams({ shareId });
+    if (beforeSeq !== undefined) query.set('beforeSeq', String(beforeSeq));
+    if (limit !== undefined) query.set('limit', String(limit));
+    if (messageSeq !== undefined) query.set('messageSeq', String(messageSeq));
+    const comment = commentId === undefined ? '' : `/${encodeURIComponent(commentId)}`;
+    return `${publicationPath(artifactId)}/review-comments${comment}?${query}`;
+}
+
+export function cloudDesignPreviewFailure(code: string, status?: number, details?: z.infer<typeof ArtifactQuotaExceededV1Schema>) {
+    return Object.assign(createActionExecuteFailureError({ ok: false, errorCode: code, error: code, ...(details ? { details } : {}) }),
+        { status });
+}
+
+const cloudFailure = cloudDesignPreviewFailure;
+
+/** The connected Account Service remains the credential and route owner for the exact Cloud destination. */
+export function createAccountServiceDesignPreviewPublicationClient(target: AccountDirectoryCredentialTarget,
+    options: Readonly<{ transport?: AccountDirectoryAuthTransport; custody?: AccountDirectoryCredentialCustody }> = {}) {
+    const custody = options.custody ?? captureAccountDirectoryCredentialCustody(target);
+    const directory = createAccountDirectoryClient(target, options.transport, custody);
+    const assertCurrent = () => {
+        if (!custody.isCurrent()) throw cloudFailure('action_account_scope_changed');
+    };
+
+    async function request<T>(path: string, method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+        schema: z.ZodMiniType<T>, body: unknown, signal?: AbortSignal): Promise<T> {
+        assertCurrent();
+        let issued = false;
+        let response: Response;
+        try {
+            response = await directory.requestResponse(path, { method, signal,
+                ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) },
+            () => { issued = true; });
+        } catch (error) {
+            assertCurrent();
+            const disposition = classifyHttpMutationRequestFailure({ error, issued, signal });
+            if (disposition === 'cancelled') throw cloudFailure('approval_canceled');
+            throw cloudFailure(method !== 'GET' && disposition === 'outcome_unknown'
+                ? 'cloud_link_destination_outcome_unknown' : 'cloud_link_destination_unreachable');
+        }
+        const payload: unknown = await response.json().catch(() => undefined);
+        assertCurrent();
+        signal?.throwIfAborted();
+        if (!response.ok) {
+            const quota = ArtifactQuotaExceededV1Schema.safeParse(payload);
+            throw cloudFailure(errorSchema.safeParse(payload).data?.error ?? 'public_share_request_failed',
+                response.status, quota.data);
+        }
+        const parsed = schema.safeParse(payload);
+        if (!parsed.success) throw cloudFailure('invalid_action_output', response.status);
+        return parsed.data;
+    }
+
+    async function readAccount(signal?: AbortSignal) {
+        if (!await custody.read()) throw cloudFailure('cloud_link_sign_in_required');
+        return await request(ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, 'GET', AccountDirectoryMeResponseV1Schema, undefined, signal);
+    }
+
+    return {
+        isCurrent: custody.isCurrent,
+        readAccount,
+        async resolveOwnerRecipient(signal?: AbortSignal) {
+            const [account, localPublicKey] = await Promise.all([readAccount(signal), custody.readXWingPublicKey?.(signal)]);
+            assertCurrent();
+            if (account.encryptionMode !== 'e2ee' || !localPublicKey) throw cloudFailure('artifact_encryption_material_unavailable');
+            const census = await request(ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, 'POST',
+                PrivateLabelRecipientCensusResponseV1Schema, { owner: { kind: 'account', accountId: account.accountId } }, signal);
+            const recipient = census.recipients.find(row => row.account.accountId === account.accountId);
+            const admitted = await requireOwnAccountSealRecipientV1({
+                homeId: directory.serverIdentityId, signedXWingRecipient: recipient?.signedXWingRecipient,
+                own: { accountId: account.accountId, xWingPublicKey: localPublicKey },
+            });
+            assertCurrent();
+            return admitted;
+        },
+        openDataKey: async (encryptedDataKey: string, purpose: 'artifact' | 'discussion', signal?: AbortSignal) => {
+            assertCurrent();
+            return await custody.decryptEncryptionKey?.(encryptedDataKey, signal, purpose) ?? null;
+        },
+        async openOwnerBox(box: string, signal?: AbortSignal) {
+            assertCurrent();
+            return await custody.openDesignPreviewReviewEmail?.(box, signal) ?? null;
+        },
+        publish(input: CloudDesignPreviewPublicationCreateV1, signal?: AbortSignal) {
+            return request(CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1, 'POST', CloudDesignPreviewPublicationV1Schema,
+                CloudDesignPreviewPublicationCreateV1Schema.parse(input), signal);
+        },
+        async read(artifactId: string, signal?: AbortSignal) {
+            try {
+                return await request(publicationPath(artifactId), 'GET', CloudDesignPreviewPublicationV1Schema, undefined, signal);
+            } catch (error) {
+                if (typeof error === 'object' && error && Reflect.get(error, 'status') === 404) return null;
+                throw error;
+            }
+        },
+        update(artifactId: string, input: CloudDesignPreviewPublicationUpdateV1, signal?: AbortSignal) {
+            return request(publicationPath(artifactId), 'PATCH', CloudDesignPreviewPublicationV1Schema,
+                CloudDesignPreviewPublicationUpdateV1Schema.parse(input), signal);
+        },
+        revoke(artifactId: string, signal?: AbortSignal) {
+            return request(publicationPath(artifactId), 'DELETE', PublicShareReviewMutationResultV1Schema, undefined, signal);
+        },
+        readReview(input: OwnerReviewTarget & Readonly<{ beforeSeq?: number; limit?: number; messageSeq?: number }>, signal?: AbortSignal) {
+            return request(reviewPath(input), 'GET', PublicShareReviewOwnerCommentsV1Schema, undefined, signal);
+        },
+        reply(input: OwnerReviewTarget & Readonly<{ comment: z.infer<typeof reviewReplySchema>['comment'] }>, signal?: AbortSignal) {
+            return request(reviewPath(input), 'POST', PublicShareReviewCommentResultV1Schema,
+                reviewReplySchema.parse({ comment: input.comment }), signal);
+        },
+        moderate(input: OwnerReviewTarget & Readonly<{ commentId: string; hidden?: boolean }>, signal?: AbortSignal) {
+            const { hidden } = input;
+            return request(reviewPath(input), hidden === undefined ? 'DELETE' : 'PATCH', PublicShareReviewMutationResultV1Schema,
+                hidden === undefined ? undefined : { hidden }, signal);
+        },
+    };
+}

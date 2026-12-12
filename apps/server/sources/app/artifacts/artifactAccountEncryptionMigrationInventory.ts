@@ -4,8 +4,7 @@ import type { Tx } from '@/storage/inTx';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { qualifyPluginArtifactAccountEncryptionMigrationInTx } from '@/app/plugins/availability/operations';
 import { artifactClassificationFromRelations } from './artifactClassification';
-import { readArtifactAccountEncryptionMigrationRowsInTx } from './artifactWriteService';
-import { projectArtifactPublicAudience } from './artifactAccessService';
+import { projectArtifactAccountEncryptionMigrationAudience, readArtifactAccountEncryptionMigrationRowsInTx } from './artifactWriteService';
 import { openArtifactStoredContentPair, openArtifactStoredContentBytes, openArtifactProvenanceBytes, artifactStoredProvenanceMatchesAccountMode } from './artifactStoredContent';
 import * as privacyKit from 'privacy-kit';
 
@@ -46,7 +45,7 @@ export async function readArtifactAccountEncryptionMigrationInventoryInTx(params
             : await qualifyPluginArtifactAccountEncryptionMigrationInTx({ tx: params.tx, accountId: params.accountId,
                 artifactId: row.id, uiRelease: row.pluginUiArtifact?.release ?? null, packageRelease: row.packageAssetRelease, envelopes });
         if (!ownership) return null;
-        items.push({ id: row.id, ownership, publicAudience: projectArtifactPublicAudience(row.publicShare ?? null, row.signedInLink != null),
+        items.push({ id: row.id, ownership, publicAudience: projectArtifactAccountEncryptionMigrationAudience(row),
             ...({ dataKeyPurpose: resolveArtifactDataKeyPurposeV1(decodeArtifactKindV1(row.kind).kindHint) }),
             header: Buffer.from(opened.header).toString('base64'), headerVersion: row.headerVersion,
             body: Buffer.from(opened.body).toString('base64'), bodyVersion: row.bodyVersion,

@@ -2570,6 +2570,9 @@ export type ActionDtoShape_09e295c662894d51 = [
         projectId: string;
     }
 ][0];
+export type ActionDtoShape_09e79a0f94252a13 = [
+    undefined | ActionDtoShape_e860364efd96095d
+][0];
 export type ActionDtoShape_09e8237325f8ea3c = [
     undefined | ActionDtoShape_a21cf609332e5592
 ][0];
@@ -53685,6 +53688,13 @@ export type ActionDtoShape_e85f50d5bc03053d = [
         cpuCores?: number | undefined;
         memoryBytes?: number | undefined;
         diskBytes?: number | undefined;
+    }
+][0];
+export type ActionDtoShape_e860364efd96095d = [
+    {
+        endpoint: string;
+        serverIdentityId: string;
+        accountId: string;
     }
 ][0];
 export type ActionDtoShape_e86370426b3c9488 = [

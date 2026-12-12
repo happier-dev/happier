@@ -213,6 +213,8 @@ export function SessionPublicLinkCard(props: Readonly<{
     onOpenPendingApproval: () => void;
     onCreate: (options: SessionPublicLinkCreateOptions) => Promise<PublicLinkCardPublication | null>;
     onDelete: () => Promise<void>;
+    canReplace?: boolean;
+    canConfigureIsolation?: boolean;
     /** Another operation on the issued link, drawn in the card's action row. */
     linkControl?: React.ReactNode;
     /** What the owner of this link learned about it, drawn first among the card's notices. */
@@ -248,7 +250,7 @@ export function SessionPublicLinkCard(props: Readonly<{
     // The Home said publication needs setup, so offering the options again could only fail again.
     // The refusal lives with this open card: a fresh open (or a Home change) starts clear and asks
     // the Home once more, so a repaired Home needs no remembered flag to recover.
-    const setupBlocked = mutationFailure?.code === 'public_share_isolation_unavailable';
+    const setupBlocked = props.canConfigureIsolation !== false && mutationFailure?.code === 'public_share_isolation_unavailable';
     const mutationsDisabled = props.readOnly || props.pendingApproval || busy;
     const creationDisabled = mutationsDisabled || (!networkOff && props.networkConsequenceStatus !== undefined
         && props.networkConsequenceStatus !== 'ready');
@@ -331,7 +333,7 @@ export function SessionPublicLinkCard(props: Readonly<{
             linkMark={<Icon name="link" size={15} color={theme.colors.text.secondary} />}
             statusMark={<StatusDot color={theme.colors.state.success.foreground} size={6} />}
             notices={<>{props.notice}{mutationFailure ? <PublicLinkFailureNotice
-                scope={mutationFailure.code === 'public_share_isolation_unavailable' ? props.configurationScope : undefined}
+                scope={setupBlocked ? props.configurationScope : undefined}
                 failure={mutationFailure}
             /> : null}{props.failed ? (
                 <SurfaceStateCard
@@ -387,7 +389,7 @@ export function SessionPublicLinkCard(props: Readonly<{
                     onPress={() => setShowQr((current) => !current)}
                 />
             ) : null}
-            newControl={setupBlocked ? null : <ToolbarButton
+            newControl={setupBlocked || props.canReplace === false ? null : <ToolbarButton
                 testID="session-public-link-new"
                 label={t('session.collaboration.pane.newLink')}
                 icon={<Icon name="arrow-clockwise" size={14} color={theme.colors.text.secondary} />}

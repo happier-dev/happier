@@ -8,7 +8,7 @@ import { formatExpressionFallbackV1, projectNativeJsonValueForTransport, readDis
     readDiscussionMessagePartsV1 } from '@happier-dev/plugin-sdk/protocol';
 import { classifyAccountActorLabelV1 } from '@happier-dev/plugin-sdk/ui';
 import type { CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
-import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import type { ArtifactRevisionV1, CloudDesignPreviewDestinationV1 } from '@happier-dev/plugin-sdk/resources';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 import { DesignLayerEditV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import type { DesignCommentReaction, DesignCommentThread, DesignProposalReviewItem } from '../ui/editor/designCollaboration.js';
@@ -110,7 +110,7 @@ export type DesignLinkReviewComment = Readonly<{
         publicReview?: Readonly<{ name: string; pin?: Readonly<{ frameId: string; nodeId: string }> }>;
     }> | null;
 }>;
-export type DesignLinkReviewLink = Readonly<{ artifactId: string; shareId: string }>;
+export type DesignLinkReviewLink = Readonly<{ artifactId: string; shareId: string; cloudDestination?: CloudDesignPreviewDestinationV1 }>;
 /** The reply target a link thread carries; the editor routes a reply on it to `artifact.public_link.comments.reply`. */
 export type DesignLinkReviewParent = DesignLinkReviewLink & Readonly<{ kind: 'link-review'; commentId: string }>;
 

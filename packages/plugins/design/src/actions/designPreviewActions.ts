@@ -1,4 +1,7 @@
-import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import {
+    CloudDesignPreviewDestinationV1ProtocolSchema, CloudDesignPreviewDestinationV1Schema,
+    DESIGN_PREVIEW_ARTIFACT_KIND_V1, type CloudDesignPreviewDestinationV1,
+} from '@happier-dev/plugin-sdk/resources';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     defineAccountCollection,
@@ -15,23 +18,26 @@ import { designWorkWithEffectiveTokens } from '../render/resolveDesignRenderScen
 import { designWorkWithEffectiveViewports } from '../ui/editor/designWorkProjection.js';
 import { DESIGN_COLLECTION_MIGRATIONS, DESIGN_COLLECTION_MIGRATIONS_ARTIFACT_ID } from '../collectionMigrations.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
+import type { DesignPreviewListResult } from './designPreviewContracts.js';
 import {
     completed, createDesignSnapshotArtifact, defineDesignAccountAction, designArtifactRef, designArtifactRevision,
     designRepoSaveBasis, designRepoWorkRef, type DesignWorkRefV1,
     openDesignArtifact, openWork, readDesignSettings, readMutation, readWorkBreakpoints, saveDesignPackageContent, saveDesignSnapshotContent,
 } from './designActions.js';
 
+const cloudDestination = z.optional(CloudDesignPreviewDestinationV1Schema);
 const publishInput = z.union([
-    z.strictObject({ ref: designArtifactRef, expectedRevision: designArtifactRevision, existingPreviewRef: designArtifactRef.optional() }),
-    z.strictObject({ ref: designRepoWorkRef, repoSaveBasis: designRepoSaveBasis, existingPreviewRef: designArtifactRef.optional() }),
-    z.strictObject({ existingPreviewRef: designArtifactRef }),
+    z.strictObject({ ref: designArtifactRef, expectedRevision: designArtifactRevision, existingPreviewRef: designArtifactRef.optional(), cloudDestination }),
+    z.strictObject({ ref: designRepoWorkRef, repoSaveBasis: designRepoSaveBasis, existingPreviewRef: designArtifactRef.optional(), cloudDestination }),
+    z.strictObject({ existingPreviewRef: designArtifactRef, cloudDestination }),
 ]);
 
 const id = defineProtocolString({ minLength: 1 });
 const repoSource = defineProtocolObject({ kind: defineProtocolLiteral('repo'), workspaceId: id, machineId: id, path: id }, { policy: 'closed' });
 export const designPreviewSources = defineAccountCollection({
-    id: 'preview-sources', schemaVersion: 2, readableSchemaVersions: [1], rowIdField: 'id', identityFields: ['id'], serverReadable: ['id'], indexes: [],
-    schema: defineProtocolObject({ id, workArtifactId: id.optional(), repo: repoSource.optional() }, { policy: 'closed' }),
+    id: 'preview-sources', schemaVersion: 3, readableSchemaVersions: [1, 2], rowIdField: 'id', identityFields: ['id'], serverReadable: ['id'], indexes: [],
+    schema: defineProtocolObject({ id, workArtifactId: id.optional(), repo: repoSource.optional(),
+        cloudDestination: CloudDesignPreviewDestinationV1ProtocolSchema.optional() }, { policy: 'closed' }),
     migrations: DESIGN_COLLECTION_MIGRATIONS['preview-sources'],
     migrationArtifact: { artifactId: DESIGN_COLLECTION_MIGRATIONS_ARTIFACT_ID, exportName: 'collectionMigrations' },
 });
@@ -59,14 +65,14 @@ const previewPage = z.object({
 export const designPreviewActions = {
     /** The frozen previews published from one Work, newest first: the association lives only in `preview-sources`. */
     [ids.previewList]: defineDesignAccountAction(ids.previewList, 'List Design previews', z.strictObject({ ref: z.union([designArtifactRef, designRepoWorkRef]) }), false,
-        async ({ ref }, context) => {
+        async ({ ref }, context): Promise<DesignPreviewListResult> => {
             const serverId = context.accountScope?.serverId;
             if (!serverId || ('serverId' in ref && ref.serverId !== serverId)) unavailableSource();
             const { signal } = context;
             const sources = requireAccountStorage(context, {
                 code: 'design_preview_source_unavailable', message: 'Preview sources need Account storage.',
             }).collection(designPreviewSources);
-            const matchingIds = new Set<string>();
+            const matching = new Map<string, CloudDesignPreviewDestinationV1 | undefined>();
             let sourceCursor: string | undefined;
             do {
                 const page = await sources.query({
@@ -77,11 +83,11 @@ export const designPreviewActions = {
                 }, { signal });
                 for (const row of page.rows) {
                     const source = associatedWork(row.value, serverId);
-                    if (source && sameSource(ref, source)) matchingIds.add(row.value.id);
+                    if (source && sameSource(ref, source)) matching.set(row.value.id, row.value.cloudDestination);
                 }
                 sourceCursor = page.nextCursor;
             } while (sourceCursor);
-            if (matchingIds.size === 0) return { previews: [] };
+            if (matching.size === 0) return { previews: [] };
             const previews: { artifactId: string; updatedAt: number }[] = [];
             let cursor: string | undefined;
             do {
@@ -89,15 +95,22 @@ export const designPreviewActions = {
                     kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, ...(cursor ? { cursor } : {}),
                 }, { signal })));
                 for (const item of page.items) {
-                    if (matchingIds.has(item.artifactId)) previews.push(item);
+                    if (matching.has(item.artifactId)) previews.push(item);
                 }
-                cursor = previews.length < matchingIds.size ? page.nextCursor : undefined;
+                cursor = previews.length < matching.size ? page.nextCursor : undefined;
             } while (cursor);
-            return { previews: previews.sort((left, right) => right.updatedAt - left.updatedAt).map(({ artifactId }) => ({ artifactId })) };
+            const homePreviews: { artifactId: string }[] = [];
+            const cloudPreviews: { artifactId: string; cloudDestination: CloudDesignPreviewDestinationV1 }[] = [];
+            for (const { artifactId } of previews.sort((left, right) => right.updatedAt - left.updatedAt)) {
+                const destination = matching.get(artifactId);
+                if (destination) cloudPreviews.push({ artifactId, cloudDestination: destination });
+                else homePreviews.push({ artifactId });
+            }
+            return { previews: homePreviews, ...(cloudPreviews.length ? { cloudPreviews } : {}) };
         }),
     [ids.previewPublish]: {
         ...defineDesignAccountAction(ids.previewPublish, 'Publish Design preview', publishInput, true, async (input, context) => {
-            const { existingPreviewRef } = input;
+            const { existingPreviewRef, cloudDestination } = input;
             const serverId = context.accountScope?.serverId;
             if (!serverId) unavailableSource();
             const { signal } = context;
@@ -110,6 +123,7 @@ export const designPreviewActions = {
                 if (existingPreviewRef.serverId !== serverId) unavailableSource();
                 const association = await sources.get(existingPreviewRef.artifactId, { signal });
                 if (!association) unavailableSource();
+                if (!pluginJsonValuesEqual(association.value.cloudDestination ?? null, cloudDestination ?? null)) unavailableSource();
                 const associatedRef = associatedWork(association.value, serverId);
                 if (!associatedRef || (sourceRef && !sameSource(sourceRef, associatedRef))) unavailableSource();
                 sourceRef = associatedRef;
@@ -150,7 +164,8 @@ export const designPreviewActions = {
                 return { ref: { serverId, artifactId: current.artifactId }, revision: saved.revision };
             }
             const artifactId = globalThis.crypto.randomUUID();
-            await sources.put({ id: artifactId, ...('artifact' in basis ? { workArtifactId: basis.artifact.artifactId } : { repo: basis.ref }) },
+            await sources.put({ id: artifactId, ...('artifact' in basis ? { workArtifactId: basis.artifact.artifactId } : { repo: basis.ref }),
+                ...(cloudDestination ? { cloudDestination } : {}) },
                 { expectedRevision: 'absent', signal });
             const created = await createDesignSnapshotArtifact(context, header, snapshot, media, artifactId);
             return { ref: { serverId, artifactId: created.artifactId }, revision: created.revision };

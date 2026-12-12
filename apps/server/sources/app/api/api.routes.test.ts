@@ -137,11 +137,21 @@ describe("registerApiRoutes", () => {
             .map(([route]) => route)
             .sort();
         expect(accountDirectoryOptIns).toEqual([
+            "DELETE /v1/account-directory/design-preview-publications/:artifactId",
+            "DELETE /v1/account-directory/design-preview-publications/:artifactId/review-comments/:commentId",
             "DELETE /v1/account-directory/homes/:homeServerIdentityId",
+            "GET /v1/account-directory/design-preview-publications/:artifactId",
+            "GET /v1/account-directory/design-preview-publications/:artifactId/review-comments",
             "GET /v1/account-directory/homes",
             "GET /v1/account-directory/me",
+            "PATCH /v1/account-directory/design-preview-publications/:artifactId",
+            "PATCH /v1/account-directory/design-preview-publications/:artifactId/review-comments/:commentId",
             "PATCH /v1/account-directory/homes/preferred",
+            "POST /v1/account-directory/community-index/publisher-credential",
+            "POST /v1/account-directory/design-preview-publications",
+            "POST /v1/account-directory/design-preview-publications/:artifactId/review-comments",
             "POST /v1/account-directory/homes/:homeServerIdentityId/login-assertion",
+            "POST /v1/account-directory/private-labels/recipient-census",
             "PUT /v1/account-directory/homes/:homeServerIdentityId",
         ]);
         for (const ordinaryRoute of [

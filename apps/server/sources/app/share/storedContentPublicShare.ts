@@ -261,6 +261,7 @@ async function persistStoredContentPublicShare(tx: Tx, input: Readonly<{
     networkOff?: boolean;
     configEnv?: NodeJS.ProcessEnv;
     reviewSettings?: Required<PublicShareCommentSettingsV1>;
+    cloudDesignSourceHasContentKey?: boolean;
 }>) {
     const { existing } = input;
     const id = existing?.id ?? randomUUID();
@@ -312,6 +313,7 @@ async function persistStoredContentPublicShare(tx: Tx, input: Readonly<{
     }
     const publicShare = existing ? await tx.publicSessionShare.update({ where: { id }, data })
         : await tx.publicSessionShare.create({ data: { ...data, id, createdByUserId: input.userId, tokenHash: hash!,
+                cloudDesignSourceHasContentKey: input.cloudDesignSourceHasContentKey,
                 ...(input.subject.kind === "session" ? { sessionId: input.subject.id } : { artifactId: input.subject.id }) } });
     return { type: "ok" as const, publicShare, changed: true };
 }
@@ -337,9 +339,11 @@ export function checkStoredContentPublicShareRateLimit(shareId: string, clientKe
         return "unavailable";
     return checker({ exposure: { exposureId: shareId, rateLimitProfileId: "stored-content" }, clientKey, nowMs: Date.now() }) ? "allowed" : "limited";
 }
-export async function writeArtifactPublicShare(input: Omit<SessionPublicShareWrite, "sessionId"> & {
+type ArtifactPublicShareWrite = Omit<SessionPublicShareWrite, "sessionId"> & {
     artifactId: string; reviewKeys?: PublicShareReviewKeyMaterialV1; useReviewDefaults?: true;
-} & PublicShareCommentSettingsV1) {
+} & PublicShareCommentSettingsV1;
+
+export async function writeArtifactPublicShare(input: ArtifactPublicShareWrite) {
     return inTx(async (tx) => {
         await acquireArtifactPublicationLocksInTx(tx, input.artifactId, [input.userId]);
         const artifact = await tx.artifact.findFirst({
@@ -378,65 +382,113 @@ export async function writeArtifactPublicShare(input: Omit<SessionPublicShareWri
             return { type: "error" as const, error: "artifact_kind_not_shareable" as const };
         }
         const existing = await tx.publicSessionShare.findUnique({ where: { artifactId: artifact.id } });
-        const rotates = !!input.lookupId && publicShareMaterialRotates(existing, createHash('sha256').update(input.lookupId).digest(), 'fragment_v1');
-        const commentMode = input.commentMode ?? (existing ? readArtifactPublicReviewSettings(existing).commentMode
-            : mode.mode === 'plain' || input.reviewKeys || input.useReviewDefaults ? defaultArtifactPublicShareCommentModeV1(shareKind) : 'off');
-        const needsReview = commentMode !== 'off' && mode.mode === 'e2ee'
-            && (rotates || !existing?.reviewDiscussionId || !existing.sealedDiscussionKey);
-        const review = needsReview && input.reviewKeys
-            ? await prepareEncryptedArtifactReviewInTx(tx, { accountId: input.userId, authentication: input.authentication, keys: input.reviewKeys })
-            : null;
-        if (needsReview && !review) return { type: 'error' as const,
-            error: input.reviewKeys ? 'public_share_invalid_review_key' as const : 'public_share_review_key_required' as const };
-        const result = await persistStoredContentPublicShare(tx, { ...input, subject: { kind: "artifact", id: artifact.id }, mode: mode.mode,
-            existing, material: input.lookupId, keyDerivation: "fragment_v1",
-            reviewSettings: {
-                commentMode,
-                commentVisibility: input.commentVisibility ?? (existing ? readArtifactPublicReviewSettings(existing).commentVisibility
-                    : DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1),
-            } });
-        if (result.type === "ok" && result.changed) {
-            if (review) {
-                await bindEncryptedArtifactReviewInTx(tx, result.publicShare.id, artifact.id, review);
-            } else if (rotates && mode.mode === 'e2ee' && existing?.reviewDiscussionId) {
-                // A fresh bearer never inherits a key wrapped to the old fragment.
-                await tx.publicSessionShare.update({ where: { id: result.publicShare.id }, data: {
-                    reviewDiscussionId: null, sealedDiscussionKey: null,
-                }, select: { id: true } });
-            }
-            await markAccountChanged(tx, { accountId: input.userId, kind: "artifact", entityId: artifact.id });
-        }
-        return result;
+        if (existing?.cloudDesignSourceHasContentKey != null) return { type: "forbidden" as const };
+        return writeAdmittedArtifactPublicShareInTx(tx, input, { mode: mode.mode, shareKind, existing });
     }, { isolationLevel: "ReadCommitted" });
 }
 
-/** Edits the admitted Artifact publication in place, preserving its bearer and visit ledger. */
-export async function updateArtifactPublicShare(input: PublicShareCommentSettingsV1 & Readonly<{
-    userId: string; artifactId: string; shareId: string;
+/** Completes publication of a new, already admitted, encrypted Cloud Design Artifact. */
+export async function writeNewCloudDesignPublicShareInTx(tx: Tx, input: ArtifactPublicShareWrite & {
+    cloudDesignSourceHasContentKey: boolean;
+}) {
+    return await writeAdmittedArtifactPublicShareInTx(tx, input, {
+        mode: 'e2ee', shareKind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, existing: null,
+        cloudDesignSourceHasContentKey: input.cloudDesignSourceHasContentKey,
+    });
+}
+
+async function writeAdmittedArtifactPublicShareInTx(tx: Tx, input: ArtifactPublicShareWrite, admitted: Readonly<{
+    mode: 'plain' | 'e2ee'; shareKind: unknown; existing: ShareRow | null; cloudDesignSourceHasContentKey?: boolean;
+}>) {
+    const { mode, shareKind, existing, cloudDesignSourceHasContentKey } = admitted;
+    const rotates = !!input.lookupId && publicShareMaterialRotates(existing, createHash('sha256').update(input.lookupId).digest(), 'fragment_v1');
+    const commentMode = input.commentMode ?? (existing ? readArtifactPublicReviewSettings(existing).commentMode
+        : mode === 'plain' || input.reviewKeys || input.useReviewDefaults ? defaultArtifactPublicShareCommentModeV1(shareKind) : 'off');
+    const needsReview = commentMode !== 'off' && mode === 'e2ee'
+        && (rotates || !existing?.reviewDiscussionId || !existing.sealedDiscussionKey);
+    const review = needsReview && input.reviewKeys
+        ? await prepareEncryptedArtifactReviewInTx(tx, { accountId: input.userId, authentication: input.authentication, keys: input.reviewKeys })
+        : null;
+    if (needsReview && !review) return { type: 'error' as const,
+        error: input.reviewKeys ? 'public_share_invalid_review_key' as const : 'public_share_review_key_required' as const };
+    const result = await persistStoredContentPublicShare(tx, { ...input, subject: { kind: "artifact", id: input.artifactId }, mode,
+        existing, material: input.lookupId, keyDerivation: "fragment_v1", cloudDesignSourceHasContentKey,
+        reviewSettings: {
+            commentMode,
+            commentVisibility: input.commentVisibility ?? (existing ? readArtifactPublicReviewSettings(existing).commentVisibility
+                : DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1),
+        } });
+    if (result.type !== 'ok' || !result.changed) return result;
+    let publicShare = result.publicShare;
+    if (review) {
+        const reviewDiscussionId = await bindEncryptedArtifactReviewInTx(tx, publicShare.id, input.artifactId, review);
+        publicShare = { ...publicShare, reviewDiscussionId, sealedDiscussionKey: review.sealedDiscussionKey };
+    } else if (rotates && mode === 'e2ee' && existing?.reviewDiscussionId) {
+        // A fresh bearer never inherits a key wrapped to the old fragment.
+        publicShare = await tx.publicSessionShare.update({ where: { id: publicShare.id }, data: {
+            reviewDiscussionId: null, sealedDiscussionKey: null,
+        } });
+    }
+    // A Cloud create already published the Artifact invalidation in this transaction.
+    if (cloudDesignSourceHasContentKey === undefined) {
+        await markAccountChanged(tx, { accountId: input.userId, kind: "artifact", entityId: input.artifactId });
+    }
+    return { ...result, publicShare, discussionDataEncryptionKey: review?.dataEncryptionKey ?? null };
+}
+
+type ArtifactPublicShareUpdate = PublicShareCommentSettingsV1 & Readonly<{
+    userId: string; artifactId: string;
     authentication: SessionPublicShareWrite['authentication'];
     activation?: Readonly<{ lookupId: string; keys: PublicShareReviewKeyMaterialV1 }>;
-}>) {
+}>;
+
+/** Edits the admitted Artifact publication in place, preserving its bearer and visit ledger. */
+export async function updateArtifactPublicShare(input: ArtifactPublicShareUpdate & { shareId: string }) {
     return inTx(async tx => {
         await acquireArtifactPublicationLocksInTx(tx, input.artifactId, [input.userId]);
         const share = await readOwnedArtifactReviewShareInTx(tx, { ...input, accountId: input.userId });
         if (!share) return { type: 'forbidden' as const };
-        const previous = readArtifactPublicReviewSettings(share);
-        const commentMode = input.commentMode ?? previous.commentMode;
-        const commentVisibility = input.commentVisibility ?? previous.commentVisibility;
-        if (commentMode !== 'off' && share.encryptedDataKey && (!share.reviewDiscussionId || !share.sealedDiscussionKey)) {
-            const activation = input.activation;
-            if (!activation || publicShareMaterialRotates(share, createHash('sha256').update(activation.lookupId).digest(), 'fragment_v1')) {
-                return { type: 'review-key-required' as const };
-            }
-            const review = await prepareEncryptedArtifactReviewInTx(tx, {
-                accountId: input.userId, authentication: input.authentication, keys: activation.keys,
-            });
-            if (!review) return { type: 'invalid-review-key' as const };
-            await bindEncryptedArtifactReviewInTx(tx, share.id, input.artifactId, review);
-        }
-        if (commentMode === previous.commentMode && commentVisibility === previous.commentVisibility) return { type: 'ok' as const, share };
-        const changed = await tx.publicSessionShare.update({ where: { id: share.id }, data: { commentMode, commentVisibility } });
-        await markAccountChanged(tx, { accountId: input.userId, kind: "artifact", entityId: input.artifactId });
-        return { type: 'ok' as const, share: changed };
+        return updateAdmittedArtifactPublicShareInTx(tx, share, input);
     }, { isolationLevel: "ReadCommitted" });
+}
+
+export async function updateAdmittedArtifactPublicShareInTx(tx: Tx, share: ShareRow,
+    input: ArtifactPublicShareUpdate & Readonly<{
+        expiresAt?: number | null; maxUses?: number | null; isConsentRequired?: boolean; networkOff?: boolean;
+        artifactChanged?: boolean;
+    }>) {
+    const previous = readArtifactPublicReviewSettings(share);
+    const commentMode = input.commentMode ?? previous.commentMode;
+    const commentVisibility = input.commentVisibility ?? previous.commentVisibility;
+    let discussionDataEncryptionKey: Uint8Array | undefined;
+    if (commentMode !== 'off' && share.encryptedDataKey && (!share.reviewDiscussionId || !share.sealedDiscussionKey)) {
+        const activation = input.activation;
+        if (!activation || publicShareMaterialRotates(share, createHash('sha256').update(activation.lookupId).digest(), 'fragment_v1')) {
+            return { type: 'review-key-required' as const };
+        }
+        const review = await prepareEncryptedArtifactReviewInTx(tx, {
+            accountId: input.userId, authentication: input.authentication, keys: activation.keys,
+        });
+        if (!review) return { type: 'invalid-review-key' as const };
+        const reviewDiscussionId = await bindEncryptedArtifactReviewInTx(tx, share.id, input.artifactId, review);
+        share = { ...share, reviewDiscussionId, sealedDiscussionKey: review.sealedDiscussionKey };
+        discussionDataEncryptionKey = review.dataEncryptionKey;
+    }
+    const expiresAt = input.expiresAt === undefined ? share.expiresAt
+        : input.expiresAt === null ? null : new Date(input.expiresAt);
+    const maxUses = input.maxUses === undefined ? share.maxUses : input.maxUses;
+    const isConsentRequired = input.isConsentRequired ?? share.isConsentRequired;
+    const networkOff = input.networkOff ?? share.networkOff;
+    const settingsChanged = commentMode !== previous.commentMode || commentVisibility !== previous.commentVisibility
+        || !equalDates(expiresAt, share.expiresAt) || maxUses !== share.maxUses
+        || isConsentRequired !== share.isConsentRequired || networkOff !== share.networkOff;
+    if (settingsChanged) {
+        share = await tx.publicSessionShare.update({ where: { id: share.id }, data: {
+            commentMode, commentVisibility, expiresAt, maxUses, isConsentRequired, networkOff,
+        } });
+    }
+    if (!input.artifactChanged && (settingsChanged || discussionDataEncryptionKey)) {
+        await markAccountChanged(tx, { accountId: input.userId, kind: "artifact", entityId: input.artifactId });
+    }
+    return { type: 'ok' as const, share, discussionDataEncryptionKey };
 }

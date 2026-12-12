@@ -17,6 +17,8 @@ export {
     CanvasLayerElementV1Schema,
     CanvasLayerTextV1Schema,
     CanvasLayerTreeV1Schema,
+    CloudDesignPreviewDestinationV1ProtocolSchema,
+    CloudDesignPreviewDestinationV1Schema,
     DESIGN_LAYER_EDIT_BATCH_LIMIT_V1,
     DESIGN_PREVIEW_ARTIFACT_KIND_V1,
     DESIGN_SYSTEM_ARTIFACT_KIND_V1,
@@ -29,6 +31,7 @@ export type {
     ArtifactRevisionV1,
     CanvasEditOperationV1,
     CanvasNodeRefV1,
+    CloudDesignPreviewDestinationV1,
 } from './artifacts.js';
 export {
     DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1,

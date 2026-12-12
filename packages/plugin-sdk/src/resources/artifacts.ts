@@ -25,8 +25,11 @@ export {
 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 export { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 export {
+    CloudDesignPreviewDestinationV1ProtocolSchema,
+    CloudDesignPreviewDestinationV1Schema,
     PublicShareReviewOwnerOpenedCommentsV1Schema,
     StoredContentPublicSharesListResponseV1Schema,
 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 export type { CanvasEditOperationV1, CanvasNodeRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 export type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
+export type { CloudDesignPreviewDestinationV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';

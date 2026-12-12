@@ -82,7 +82,7 @@ async function admitFragmentPublicShareInTx(tx: Tx, input: Readonly<{
 type ReviewRequest = Pick<import('fastify').FastifyRequest, 'headers' | 'hostname' | 'ip'>
     & { params: { lookupId: string }; query: { consent?: string } };
 
-type ReviewResult<T> = { ok: true; value: T } | { ok: false; error: DiscussionFailureCode | MessageReactionMutationError | 'public_share_review_email_invalid' };
+export type ReviewResult<T> = { ok: true; value: T } | { ok: false; error: DiscussionFailureCode | MessageReactionMutationError | 'public_share_review_email_invalid' };
 
 async function withGuestReview<T>(request: ReviewRequest, writable: boolean,
     operation: (tx: Tx, access: NonNullable<Awaited<ReturnType<typeof readGuestArtifactReviewInTx>>>) => Promise<ReviewResult<T>>) {
@@ -115,7 +115,7 @@ function sendGuestReview<T>(reply: import('fastify').FastifyReply, result: Await
     return reply.code(result.type === 'unavailable' ? 503 : 404).send({ error: 'public_share_unavailable' });
 }
 
-function sendReviewResult<T>(reply: import('fastify').FastifyReply, result: ReviewResult<T>) {
+export function sendReviewResult<T>(reply: import('fastify').FastifyReply, result: ReviewResult<T>) {
     if (result.ok) return reply.send(result.value);
     const status = result.error === 'public_share_review_email_invalid' ? 400
         : isMessageReactionMutationError(result.error) ? statusForMessageReactionMutationError(result.error)
@@ -327,7 +327,9 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
             if (!share.artifactId) return false;
             await acquireArtifactPublicationLocksInTx(tx, share.artifactId, [request.userId]);
             if (!await canManageSubject(tx, { kind: "artifact", id: share.artifactId }, request.userId, authentication)) return false;
-            const result = await tx.publicSessionShare.deleteMany({ where: { id: share.id, artifactId: share.artifactId } });
+            const result = await tx.publicSessionShare.deleteMany({
+                where: { id: share.id, artifactId: share.artifactId, cloudDesignSourceHasContentKey: null },
+            });
             if (result.count) await markAccountChanged(tx, { accountId: request.userId, kind: "artifact", entityId: share.artifactId });
             return result.count === 1;
         }, { isolationLevel: "ReadCommitted" });

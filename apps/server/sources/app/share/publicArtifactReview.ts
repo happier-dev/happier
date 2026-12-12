@@ -34,6 +34,7 @@ export async function readOwnedArtifactReviewShareInTx(tx: Tx, input: Readonly<{
 }>) {
     return await tx.publicSessionShare.findFirst({ where: {
         id: input.shareId, artifactId: input.artifactId, sessionId: null, createdByUserId: input.accountId,
+        cloudDesignSourceHasContentKey: null,
         artifact: { accountId: input.accountId, ...artifactVisibleWhere },
     } });
 }
@@ -91,10 +92,12 @@ export function readArtifactPublicReviewSettings(share: Pick<NonNullable<ReviewS
 
 export function projectPublicArtifactReview(share: NonNullable<ReviewShare>, mode: 'plain' | 'e2ee',
     owner: RecipientReadinessRow): PublicShareReviewOpenV1 | null {
+    if (share.cloudDesignSourceHasContentKey != null && mode !== 'e2ee') return null;
     const settings = readArtifactPublicReviewSettings(share);
     if (settings.commentMode !== 'off' && mode === 'e2ee' && (!share.reviewDiscussionId || !share.sealedDiscussionKey)) return null;
-    const readiness = mode === 'e2ee' && settings.commentMode !== 'off' ? deriveAccountRecipientEnvelopeReadinessFromRow(owner) : null;
-    const email: PublicShareReviewOpenV1['email'] = settings.commentMode === 'off' ? { mode: 'hidden' }
+    const hideEmail = settings.commentMode === 'off' || share.cloudDesignSourceHasContentKey === false;
+    const readiness = mode === 'e2ee' && !hideEmail ? deriveAccountRecipientEnvelopeReadinessFromRow(owner) : null;
+    const email: PublicShareReviewOpenV1['email'] = hideEmail ? { mode: 'hidden' }
         : mode === 'plain' ? { mode: 'plain' }
         : readiness?.status === 'available' ? { mode: 'encrypted', publicKey: Buffer.from(readiness.binding.contentPublicKey).toString('base64') }
         : { mode: 'hidden' };

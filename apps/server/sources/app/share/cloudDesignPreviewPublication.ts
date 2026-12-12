@@ -1,0 +1,226 @@
+import { createHash } from 'node:crypto';
+import type { Prisma } from '@prisma/client';
+import * as privacyKit from 'privacy-kit';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { readSessionDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
+import type { CloudDesignPreviewPublicationCreateV1, CloudDesignPreviewPublicationUpdateV1,
+    CloudDesignPreviewPublicationV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+
+import { acquireArtifactPublicationLocksInTx } from '@/app/artifacts/artifactAccessService';
+import { captureArtifactOrphanBlobsInTx, cleanupArtifactOrphanBlobsAfterCommit, cleanupRejectedArtifactBlobUploads,
+    discardArtifactBlobCandidate, prepareArtifactBlobCandidate, storeArtifactBlobCandidate,
+    type PreparedArtifactBlobWrite } from '@/app/artifacts/artifactBlobService';
+import { artifactVisibleWhere } from '@/app/artifacts/artifactClassification';
+import { deriveArtifactUpdateOperationKey } from '@/app/artifacts/artifactMutationHttpResponse';
+import { ArtifactCreateIdConflictError, createArtifactTx, deleteArtifact, updateArtifactTx } from '@/app/artifacts/artifactWriteService';
+import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { isPrismaErrorCode } from '@/storage/prisma';
+import { log } from '@/utils/logging/log';
+import { projectStoredContentPublicShare, updateAdmittedArtifactPublicShareInTx, writeNewCloudDesignPublicShareInTx } from './storedContentPublicShare';
+import { resolveStoredContentPublicShareSubjectOrigin } from './storedContentPublicShareOrigin';
+
+const storedDesignPreviewKind = deriveArtifactStoredKindV1({ kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 });
+
+type PublicationAddress = Readonly<{ artifactId: string; userId: string }>;
+type PublicationContext = PublicationAddress & Readonly<{
+    authentication: SessionAccessAuthentication;
+    configEnv: NodeJS.ProcessEnv;
+}>;
+
+function cloudDesignShareWhere(userId: string) {
+    return {
+        sessionId: null,
+        createdByUserId: userId,
+        cloudDesignSourceHasContentKey: { not: null },
+        keyDerivation: 'fragment_v1',
+        encryptedDataKey: { not: null },
+    } satisfies Prisma.PublicSessionShareWhereInput;
+}
+
+/** All Directory operations address an independently admitted publication of this exact Account. */
+export async function readCloudDesignPublicationInTx(tx: Tx, input: PublicationAddress & { shareId?: string }) {
+    return await tx.publicSessionShare.findFirst({ where: {
+        ...cloudDesignShareWhere(input.userId),
+        id: input.shareId,
+        artifactId: input.artifactId,
+        artifact: { ...artifactVisibleWhere, accountId: input.userId, kind: storedDesignPreviewKind },
+    }, include: {
+        artifact: { select: { headerVersion: true, bodyVersion: true, dataEncryptionKey: true } },
+        reviewDiscussion: { select: { dataEncryptionKey: true } },
+    } });
+}
+
+type PublicationArtifact = Readonly<{ headerVersion: number; bodyVersion: number; dataEncryptionKey: Uint8Array }>;
+type PublicationShare = Parameters<typeof projectStoredContentPublicShare>[0];
+type ShareRefusal = Extract<Awaited<ReturnType<typeof writeNewCloudDesignPublicShareInTx>>, { type: 'error' }>;
+type PublicationShareFailure = Readonly<{
+    ok: false;
+    error: ShareRefusal['error'];
+    missingPrerequisites?: Extract<ShareRefusal, { missingPrerequisites: unknown }>['missingPrerequisites'];
+}>;
+
+const fail = <T extends string>(error: T) => ({ ok: false as const, error });
+const unavailable = () => fail('public_share_unavailable');
+
+function projectPublication(artifact: PublicationArtifact, share: PublicationShare,
+    discussionDataEncryptionKey: Uint8Array | null | undefined, configEnv: NodeJS.ProcessEnv) {
+    const viewerOrigin = resolveStoredContentPublicShareSubjectOrigin(share, configEnv);
+    if (!viewerOrigin) return fail('public_share_isolation_unavailable');
+    const value: CloudDesignPreviewPublicationV1 = {
+        publicShare: { ...projectStoredContentPublicShare(share), keyDerivation: 'fragment_v1' },
+        viewerOrigin,
+        headerVersion: artifact.headerVersion,
+        bodyVersion: artifact.bodyVersion,
+        dataEncryptionKey: privacyKit.encodeBase64(artifact.dataEncryptionKey),
+        sealedDiscussionKey: share.sealedDiscussionKey ? privacyKit.encodeBase64(share.sealedDiscussionKey) : null,
+        discussionDataEncryptionKey: discussionDataEncryptionKey ? privacyKit.encodeBase64(discussionDataEncryptionKey) : null,
+    };
+    return { ok: true as const, value };
+}
+
+/** A refusal after an Artifact mutation rolls back that mutation and the public Discussion together. */
+class PublicationRefused extends Error {
+    constructor(readonly result: PublicationShareFailure) {
+        super(result.error);
+    }
+}
+
+function readCiphertext(value: string) {
+    const bytes = privacyKit.decodeBase64(value);
+    return readSessionDataKeyBundle(bytes).status === 'ready' ? bytes : null;
+}
+
+type BlobInput = CloudDesignPreviewPublicationCreateV1['blob'] | null;
+
+async function preparePublicationBlob(input: PublicationAddress, blob: BlobInput) {
+    if (!blob) return undefined;
+    await cleanupRejectedArtifactBlobUploads(input.userId);
+    return await storeArtifactBlobCandidate(prepareArtifactBlobCandidate({
+        accountId: input.userId, artifactId: input.artifactId, blobId: blob.blobId, content: blob.content,
+    }));
+}
+
+async function discardPublicationBlob(prepared: PreparedArtifactBlobWrite | undefined) {
+    try {
+        await discardArtifactBlobCandidate(prepared);
+    } catch (error) {
+        log({ module: 'cloud-design-publication', level: 'warn', errorName: error instanceof Error ? error.name : undefined },
+            'Rejected preview upload remains in Artifact custody');
+    }
+}
+
+export async function getCloudDesignPublication(input: PublicationAddress & Readonly<{ configEnv: NodeJS.ProcessEnv }>) {
+    return await inReadSnapshot(async tx => {
+        const publication = await readCloudDesignPublicationInTx(tx, input);
+        return publication?.artifact
+            ? projectPublication(publication.artifact, publication, publication.reviewDiscussion?.dataEncryptionKey, input.configEnv)
+            : unavailable();
+    });
+}
+
+export async function publishCloudDesignPreview(input: PublicationContext, request: CloudDesignPreviewPublicationCreateV1) {
+    const header = readCiphertext(request.header);
+    const body = readCiphertext(request.body);
+    if (!header || !body) return fail('invalid-params');
+    const tokenHash = createHash('sha256').update(request.lookupId).digest();
+    const readReplay = async (tx: Tx) => {
+        const publication = await readCloudDesignPublicationInTx(tx, input);
+        if (!publication?.artifact) return null;
+        return tokenHash.equals(publication.tokenHash) && publication.cloudDesignSourceHasContentKey === !request.hideGuestEmail
+            ? projectPublication(publication.artifact, publication, publication.reviewDiscussion?.dataEncryptionKey, input.configEnv)
+            : fail('conflict');
+    };
+    const blob = request.blob;
+    const preparedBlob = await preparePublicationBlob(input, blob);
+    let admittedBlob = false;
+    try {
+        const result = await inTx(async tx => {
+            const replay = await readReplay(tx);
+            if (replay) return { admittedBlob: false, value: replay };
+            const created = await createArtifactTx(tx, {
+                actorUserId: input.userId, artifactId: input.artifactId, kind: storedDesignPreviewKind, header, body,
+                dataEncryptionKey: privacyKit.decodeBase64(request.dataEncryptionKey),
+                expectedOwnerContentPublicKeyFingerprint: request.expectedOwnerContentPublicKeyFingerprint,
+                blob, preparedBlob, authentication: input.authentication,
+            });
+            if (!created.ok) return { admittedBlob: false, value: created };
+            if (!created.didWrite) return { admittedBlob: false, value: await readReplay(tx) ?? fail('conflict') };
+            const share = await writeNewCloudDesignPublicShareInTx(tx, {
+                ...request, ...input, cloudDesignSourceHasContentKey: !request.hideGuestEmail,
+            });
+            if (share.type !== 'ok') {
+                throw new PublicationRefused({ ...fail(share.error),
+                    ...('missingPrerequisites' in share ? { missingPrerequisites: share.missingPrerequisites } : {}) });
+            }
+            const value = projectPublication(created.artifact, share.publicShare,
+                'discussionDataEncryptionKey' in share ? share.discussionDataEncryptionKey : undefined, input.configEnv);
+            if (!value.ok) throw new PublicationRefused(value);
+            return { admittedBlob: true, value };
+        }, { transactionClass: 'artifact-create' });
+        admittedBlob = result.admittedBlob;
+        return result.value;
+    } catch (error) {
+        if (error instanceof PublicationRefused) return error.result;
+        if (error instanceof ArtifactCreateIdConflictError || isPrismaErrorCode(error, 'P2002')) {
+            return await inReadSnapshot(readReplay) ?? fail('conflict');
+        }
+        throw error;
+    } finally {
+        if (!admittedBlob) await discardPublicationBlob(preparedBlob);
+    }
+}
+
+export async function updateCloudDesignPublication(input: PublicationContext, request: CloudDesignPreviewPublicationUpdateV1) {
+    const header = request.header && readCiphertext(request.header.content);
+    const body = request.body && readCiphertext(request.body.content);
+    if (header === null || body === null) return fail('invalid-params');
+    const preparedBlob = await preparePublicationBlob(input, request.blob);
+    let admittedBlob = false;
+    try {
+        const result = await inTx(async tx => {
+            await acquireArtifactPublicationLocksInTx(tx, input.artifactId, [input.userId]);
+            const share = await readCloudDesignPublicationInTx(tx, input);
+            if (!share?.artifact) return { value: unavailable(), obsolete: [], admittedBlob: false };
+            let artifact = share.artifact;
+            let didWrite = false;
+            if (header || body) {
+                const updated = await updateArtifactTx(tx, {
+                    actorUserId: input.userId, artifactId: input.artifactId,
+                    updateOperationKey: deriveArtifactUpdateOperationKey(request),
+                    ...(header ? { kind: storedDesignPreviewKind } : {}),
+                    header: header && request.header ? { bytes: header, expectedVersion: request.header.expectedVersion } : undefined,
+                    body: body && request.body ? { bytes: body, expectedVersion: request.body.expectedVersion } : undefined,
+                    blob: request.blob, preparedBlob, authentication: input.authentication,
+                });
+                if (!updated.ok) return { value: updated, obsolete: [], admittedBlob: false };
+                if (!updated.didWrite) return { value: projectPublication(artifact, share, share.reviewDiscussion?.dataEncryptionKey, input.configEnv),
+                    obsolete: [], admittedBlob: false };
+                didWrite = true;
+                artifact = { ...artifact, headerVersion: updated.header?.version ?? artifact.headerVersion,
+                    bodyVersion: updated.body?.version ?? artifact.bodyVersion };
+            }
+            const updatedShare = await updateAdmittedArtifactPublicShareInTx(tx, share, { ...request, ...input, artifactChanged: didWrite });
+            if (updatedShare.type === 'review-key-required') throw new PublicationRefused(fail('public_share_review_key_required'));
+            if (updatedShare.type === 'invalid-review-key') throw new PublicationRefused(fail('public_share_invalid_review_key'));
+            const value = projectPublication(artifact, updatedShare.share,
+                updatedShare.discussionDataEncryptionKey ?? share.reviewDiscussion?.dataEncryptionKey, input.configEnv);
+            if (!value.ok) throw new PublicationRefused(value);
+            return { value, admittedBlob: didWrite, obsolete: didWrite && request.blob !== undefined
+                ? await captureArtifactOrphanBlobsInTx(tx, input.artifactId) : [] };
+        }, { transactionClass: 'artifact-update' });
+        admittedBlob = result.admittedBlob;
+        await cleanupArtifactOrphanBlobsAfterCommit(input.artifactId, result.obsolete);
+        return result.value;
+    } catch (error) {
+        if (error instanceof PublicationRefused) return error.result;
+        throw error;
+    } finally {
+        if (!admittedBlob) await discardPublicationBlob(preparedBlob);
+    }
+}
+
+export async function revokeCloudDesignPublication(input: PublicationAddress) {
+    return await deleteArtifact({ actorUserId: input.userId, artifactId: input.artifactId,
+        artifactWhereGuard: { kind: storedDesignPreviewKind, publicShare: cloudDesignShareWhere(input.userId) } });
+}

@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_00d26ddc7cdd3350, ActionDtoShape_051f738882fee3e4, ActionDtoShape_09d811bade4473f7, ActionDtoShape_13967b31fb9c1bf7, ActionDtoShape_201313031c7c8e48, ActionDtoShape_371a5fb2096803df, ActionDtoShape_3c9604df80ad667b, ActionDtoShape_3f3a2f548ec84c5e, ActionDtoShape_3fb130531d430505, ActionDtoShape_43ff8ea337fa3619, ActionDtoShape_52807e1ada1eaa02, ActionDtoShape_58923060484088e1, ActionDtoShape_6033b02b4c00ff62, ActionDtoShape_968a7793d24a089b, ActionDtoShape_9d64015e1b5ea4bd, ActionDtoShape_c1e23f91831b23bd, ActionDtoShape_cefc2e8b4aea04a0, ActionDtoShape_e914feb3ca85c660, ActionDtoShape_ebf6710e1667dc4b, ActionDtoShape_ecb7808c9463ba5e } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_00d26ddc7cdd3350, ActionDtoShape_051f738882fee3e4, ActionDtoShape_09d811bade4473f7, ActionDtoShape_09e79a0f94252a13, ActionDtoShape_13967b31fb9c1bf7, ActionDtoShape_201313031c7c8e48, ActionDtoShape_371a5fb2096803df, ActionDtoShape_3c9604df80ad667b, ActionDtoShape_3f3a2f548ec84c5e, ActionDtoShape_3fb130531d430505, ActionDtoShape_43ff8ea337fa3619, ActionDtoShape_52807e1ada1eaa02, ActionDtoShape_58923060484088e1, ActionDtoShape_6033b02b4c00ff62, ActionDtoShape_968a7793d24a089b, ActionDtoShape_9d64015e1b5ea4bd, ActionDtoShape_c1e23f91831b23bd, ActionDtoShape_cefc2e8b4aea04a0, ActionDtoShape_e914feb3ca85c660, ActionDtoShape_ebf6710e1667dc4b, ActionDtoShape_ecb7808c9463ba5e } from './pluginActionDtoShapes.generated.js';
 
 export type ArtifactsActionInputById = {
     readonly "artifact.create": {
@@ -145,17 +145,20 @@ export type ArtifactsActionInputById = {
         shareId: string;
         beforeSeq?: number | undefined;
         messageSeq?: number | undefined;
+        cloudDestination?: ActionDtoShape_09e79a0f94252a13;
     };
     readonly "artifact.public_link.comments.set_hidden": {
         artifactId: string;
         hidden: boolean;
         shareId: string;
         commentId: string;
+        cloudDestination?: ActionDtoShape_09e79a0f94252a13;
     };
     readonly "artifact.public_link.comments.delete": {
         artifactId: string;
         shareId: string;
         commentId: string;
+        cloudDestination?: ActionDtoShape_09e79a0f94252a13;
     };
     readonly "artifact.public_link.comments.reply": {
         artifactId: string;
@@ -168,9 +171,11 @@ export type ArtifactsActionInputById = {
             replyTo: string;
         };
         shareId: string;
+        cloudDestination?: ActionDtoShape_09e79a0f94252a13;
     };
     readonly "artifact.public_link.list": {
         artifactId: string;
+        cloudDestination?: ActionDtoShape_09e79a0f94252a13;
         audience?: 'anonymous' | 'signed_in' | undefined;
     };
     readonly "artifact.public_link.revoke": {

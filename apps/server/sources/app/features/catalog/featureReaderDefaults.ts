@@ -280,7 +280,7 @@ export const FEATURE_READER_DEFAULTS = {
 
     happierCloudRecommendSignInEnabled: { ...ON, ...HOME },
     happierCloudPublishToCommunityEnabled: { ...ON, ...HOME },
-    happierCloudHostLinksEnabled: { ...ON, ...HOME },
+    happierCloudHostLinksEnabled: { ...OFF, ...HOME },
     happierCloudSuggestEnabled: { ...OFF, ...HOME },
     happierCloudBuiltInContentServicesEnabled: { ...ON, ...HOME },
 

@@ -26,7 +26,8 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactSignedInLinkCreateRequestV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { StoredContentPublicShareCreateRequestV1Schema } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import { CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1, CloudDesignPreviewPublicationUpdateV1Schema,
+    StoredContentPublicShareCreateRequestV1Schema, type CloudDesignPreviewPublicationV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { useDocumentPublicLinkController } from './useDocumentPublicLinkController';
 import { DocumentPublicLinkSection } from './DocumentPublicLinkSection';
@@ -43,6 +44,13 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { accountDirectoryAuthCredentials } from '@/auth/storage/tokenStorage';
+import { resolveSelectedAccountServiceEndpoint, setAccountServiceEndpoint } from '@/sync/domains/server/serverProfiles';
+import { createDesignCloudPreviewPublicLink } from '@/sync/api/accountDirectory/designCloudPreviewPublicLink';
+import { createAccountServiceDesignPreviewPublicationClient } from '@/sync/api/accountDirectory/accountServiceDesignPreviewPublicationClient';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -104,6 +112,9 @@ const host = vi.hoisted(() => ({
     networkAtPublicCreate: [] as unknown[],
     publicDeleteError: null as string | null,
     publicUpdateError: null as string | null,
+    cloudPublication: null as CloudDesignPreviewPublicationV1 | null,
+    cloudRequests: [] as Array<Readonly<{ path: string; method: string; accountId: string | null }>>,
+    cloudUnreachable: false,
     documentUpdates: [] as Array<Readonly<Record<string, unknown>>>,
     documentUpdateGate: null as Promise<void> | null,
     documentUpdateError: null as string | null,
@@ -122,6 +133,23 @@ const host = vi.hoisted(() => ({
 
 /** A saved Workflow linked to the shared approval profile; its grants reuse the fixture's one roster. */
 const LINKED_WORKFLOW_ID = '33333333-3333-4333-8333-333333333333';
+const HOME_ENDPOINT = 'https://document-share-sheet.test';
+const CLOUD_ENDPOINT = 'https://document-share-focused.test';
+const CLOUD_IDENTITY = 'srv_document_share_cloud';
+const CLOUD_ACCOUNT = 'cloud-owner';
+const CLOUD_PREVIEW_ID = 'e95aec56-6c8d-4c12-92f0-56ed44794850';
+const CLOUD_DESTINATION = { endpoint: CLOUD_ENDPOINT, serverIdentityId: CLOUD_IDENTITY, accountId: CLOUD_ACCOUNT };
+
+async function connectCloudAccount(target = { endpoint: CLOUD_ENDPOINT, serverIdentityId: CLOUD_IDENTITY }) {
+    const previous = resolveSelectedAccountServiceEndpoint();
+    await setAccountServiceEndpoint({ url: target.endpoint, serverIdentityId: target.serverIdentityId, source: 'user' });
+    const token = `header.${Buffer.from(JSON.stringify({ sub: CLOUD_ACCOUNT })).toString('base64url')}.signature`;
+    await accountDirectoryAuthCredentials.set(target, { token });
+    return async () => {
+        await accountDirectoryAuthCredentials.remove(target);
+        await setAccountServiceEndpoint(previous);
+    };
+}
 const WORKFLOW_DOCUMENT = {
     header: { kind: 'workflow-definition.v1', definitionId: 'wf-1', revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Workflow' } },
     body: 'definition',
@@ -173,13 +201,42 @@ async function serveHome(): Promise<void> {
     });
     const served = await serveActionHomes({
         homes: [
-            { key: 'home', serverUrl: 'https://document-share-sheet.test', accountId: 'owner', currentAccount: true, settings: host.settings },
-            { key: 'focused', serverUrl: 'https://document-share-focused.test', accountId: 'another-owner' },
+            { key: 'home', serverUrl: HOME_ENDPOINT, accountId: 'owner', currentAccount: true, settings: host.settings },
+            { key: 'focused', serverUrl: CLOUD_ENDPOINT, serverIdentityId: CLOUD_IDENTITY, accountId: 'another-owner' },
         ],
         route: async (request) => {
             if (request.path.startsWith('/v1/artifacts')) host.artifactRequests.push({
                 home: request.home, method: request.method, path: request.path, accountId: request.accountId,
             });
+            if (request.path === ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1 && request.accountId === CLOUD_ACCOUNT) {
+                return Response.json({ v: 1, accountId: CLOUD_ACCOUNT, encryptionMode: 'e2ee',
+                    displayName: 'Cloud owner', avatar: null, linkedAuthenticationMethods: [] });
+            }
+            if (request.home === 'focused' && request.path === ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1) {
+                return Response.json({ error: 'invalid_token' }, { status: 401 });
+            }
+            if (request.home === 'focused' && request.path.startsWith(CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1)) {
+                host.cloudRequests.push({ path: request.path, method: request.method, accountId: request.accountId });
+                if (host.cloudUnreachable) throw new TypeError('Cloud test transport unreachable');
+                if (request.accountId === CLOUD_ACCOUNT && request.method === 'POST'
+                    && request.path === CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1) {
+                    return Response.json({ error: 'public_share_isolation_unavailable' }, { status: 503 });
+                }
+                if (request.accountId !== CLOUD_ACCOUNT || !host.cloudPublication
+                    || request.path !== `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${host.cloudPublication.publicShare.subject.id}`) {
+                    return Response.json({ error: 'public_share_unavailable' }, { status: 404 });
+                }
+                if (request.method === 'PATCH') {
+                    const { commentMode } = CloudDesignPreviewPublicationUpdateV1Schema.parse(request.body);
+                    host.cloudPublication = { ...host.cloudPublication, publicShare: { ...host.cloudPublication.publicShare,
+                        ...(commentMode ? { commentMode } : {}), updatedAt: host.cloudPublication.publicShare.updatedAt + 1 } };
+                }
+                if (request.method === 'DELETE') {
+                    host.cloudPublication = null;
+                    return Response.json({ success: true });
+                }
+                return Response.json(host.cloudPublication);
+            }
             // The sheet targets its captured profile scope, not the focused Home's transport.
             if (request.home !== 'home') return undefined;
             if (request.path === '/v3/automations/query' && request.method === 'POST') {
@@ -833,6 +890,9 @@ describe('DocumentShareSheet', () => {
         host.networkAtPublicCreate = [];
         host.publicDeleteError = null;
         host.publicUpdateError = null;
+        host.cloudPublication = null;
+        host.cloudRequests = [];
+        host.cloudUnreachable = false;
         modal.alert.mockClear();
         confirmAction.mockClear();
         showNetworkConfirmation.mockClear();
@@ -1507,6 +1567,121 @@ describe('DocumentShareSheet', () => {
             expect(screen.findByTestId('document-share-pane:link')).not.toBeNull();
             expect(host.publicRequests.filter(request => request.method === 'POST')).toHaveLength(1);
         } finally { await screen.unmount(); }
+    });
+
+    it('offers the connected Cloud Account only when its source Home enables Cloud links and leaves Home selected without publishing', async () => {
+        host.document = { header: { kind: 'design_work.v1', title: 'Garden' }, body: '{}' };
+        const disconnect = await connectCloudAccount();
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="design_work.v1" />);
+        try {
+            await settle();
+            await screen.pressByTestIdAsync('document-share-public-link');
+            expect(screen.findByTestId('document-share-link-destination:cloud')).toBeNull();
+            const features = createRootLayoutFeaturesResponse();
+            expect(tryWriteServerEnabledBitInPlace(features, 'sharing.public', true)).toBe(true);
+            expect(tryWriteServerEnabledBitInPlace(features, 'happierCloud.hostLinks', true)).toBe(true);
+            await act(async () => primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features } }));
+            await waitForHomeGovernance(() => {
+                expect(screen.findByTestId('document-share-link-destination:cloud')).not.toBeNull();
+                expect(screen.findByTestId('document-share-link-destination:home')?.props.accessibilityState.checked).toBe(true);
+            });
+            await screen.pressByTestIdAsync('document-share-link-destination:cloud');
+            expect(screen.findByTestId('document-share-link-destination:cloud')?.props.accessibilityState.checked).toBe(true);
+            expect(host.publicRequests.filter(request => request.method !== 'GET')).toEqual([]);
+            expect(host.cloudRequests.filter(request => request.method !== 'GET')).toEqual([]);
+            expect(host.artifactRequests.filter(request => request.method === 'POST' && request.path === '/v1/artifacts')).toEqual([]);
+            expect(host.documentUpdates).toEqual([]);
+        } finally {
+            await screen.unmount();
+            await disconnect();
+        }
+    });
+
+    it('does not offer a second link destination for the source Home', async () => {
+        host.document = { header: { kind: 'design_work.v1', title: 'Garden' }, body: '{}' };
+        // The Account Service knows its portable identity before this older saved Home profile does.
+        const disconnect = await connectCloudAccount({ endpoint: HOME_ENDPOINT, serverIdentityId: 'srv_source_home_directory' });
+        const features = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(features, 'sharing.public', true)).toBe(true);
+        expect(tryWriteServerEnabledBitInPlace(features, 'happierCloud.hostLinks', true)).toBe(true);
+        primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features } });
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="design_work.v1" />);
+        try {
+            await settle();
+            await screen.pressByTestIdAsync('document-share-public-link');
+            await waitForHomeGovernance(() => expect(servedHome?.httpRequests).toContainEqual(
+                expect.objectContaining({ home: 'home', path: ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, accountId: CLOUD_ACCOUNT }),
+            ));
+            await settle();
+            expect(screen.findByTestId('document-share-link-destination:cloud')).toBeNull();
+        } finally {
+            await screen.unmount();
+            await disconnect();
+        }
+    });
+
+    it('sets comments and revokes the existing Cloud preview with its Cloud Account, surfacing a failed destination request', async () => {
+        const disconnect = await connectCloudAccount();
+        host.cloudPublication = {
+            publicShare: { id: 'existing-cloud-share', subject: { kind: 'artifact', id: CLOUD_PREVIEW_ID }, expiresAt: null, maxUses: null,
+                useCount: 0, isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', commentMode: 'open' },
+            viewerOrigin: CLOUD_ENDPOINT, headerVersion: 1, bodyVersion: 1,
+            dataEncryptionKey: 'YQ==', sealedDiscussionKey: null, discussionDataEncryptionKey: null,
+        };
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const cloud = { key: CLOUD_ACCOUNT, link: createDesignCloudPreviewPublicLink({ scope, destination: CLOUD_DESTINATION }) };
+        const hook = await renderHook(() => useDocumentPublicLinkController({ scope, artifactId: CLOUD_PREVIEW_ID, cloud, enabled: true, canManage: true }));
+        try {
+            await settle();
+            expect(hook.getCurrent().publication?.id).toBe('existing-cloud-share');
+            host.cloudUnreachable = true;
+            const refused = await hook.getCurrent().updateComments({ commentMode: 'view_only' }).catch(parseActionExecuteFailure);
+            expect(refused).toMatchObject({ errorCode: 'cloud_link_destination_outcome_unknown' });
+            expect(hook.getCurrent().publication?.commentMode).toBe('open');
+            host.cloudUnreachable = false;
+            await act(async () => hook.getCurrent().updateComments({ commentMode: 'view_only' }));
+            expect(hook.getCurrent().publication).toMatchObject({ id: 'existing-cloud-share', commentMode: 'view_only' });
+            await act(async () => hook.getCurrent().remove());
+            expect(hook.getCurrent().publication).toBeNull();
+            expect(host.publicRequests).toEqual([]);
+            expect(host.cloudRequests.filter(request => request.method !== 'GET')).toEqual(['PATCH', 'PATCH', 'DELETE'].map(method => ({
+                path: `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${CLOUD_PREVIEW_ID}`, method, accountId: CLOUD_ACCOUNT,
+            })));
+        } finally {
+            await hook.unmount();
+            await disconnect();
+        }
+    });
+
+    it('keeps Cloud isolation recovery in the Link card when the source Home setup cannot resolve the refusal', async () => {
+        const disconnect = await connectCloudAccount();
+        const directory = createAccountServiceDesignPreviewPublicationClient(CLOUD_DESTINATION);
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const cloud = { key: CLOUD_ACCOUNT, link: createDesignCloudPreviewPublicLink({ scope, destination: CLOUD_DESTINATION }) };
+        function PreparedPreviewLink() {
+            const link = useDocumentPublicLinkController({ scope, cloud, artifactId: CLOUD_PREVIEW_ID, enabled: false, canManage: true });
+            // Fixture addresses the presentation boundary after source freeze and sealing.
+            const create = async () => (await directory.publish({
+                artifactId: CLOUD_PREVIEW_ID, lookupId: 'cloud-preview-lookup', header: 'YQ==', body: 'YQ==', dataEncryptionKey: 'YQ==',
+                expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(new Uint8Array(32)),
+                encryptedDataKey: 'YQ==', hideGuestEmail: true,
+            })).publicShare;
+            return <DocumentPublicLinkSection link={{ ...link, loaded: true, create }} idPrefix="" />;
+        }
+        const screen = await renderScreen(<PreparedPreviewLink />);
+        try {
+            await screen.pressByTestIdAsync('session-public-link-create');
+            await screen.pressByTestIdAsync('session-public-link-options-create');
+            await settle();
+            expect(diagnosticCodes(screen, 'session-public-link-mutation-error')).toContain('public_share_isolation_unavailable');
+            expect(host.cloudRequests).toEqual([{ path: CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1, method: 'POST', accountId: CLOUD_ACCOUNT }]);
+            expect(screen.findByTestId('session-public-link-configure')).toBeNull();
+            expect(screen.findByTestId('session-public-link-options-create')).not.toBeNull();
+            expect(screen.getTextContent()).not.toContain(t('session.collaboration.pane.linkUnavailable'));
+        } finally {
+            await screen.unmount();
+            await disconnect();
+        }
     });
 
     it('opens the checkout Work in the document link controls without writing an Artifact or grant', async () => {

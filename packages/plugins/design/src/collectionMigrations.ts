@@ -16,5 +16,10 @@ export const DESIGN_COLLECTION_MIGRATIONS = {
         migrate(value: unknown) {
             return previewSourceV1Schema.parse(value);
         },
+    }, {
+        id: 'retain-home-preview-sources',
+        fromSchemaVersion: 2,
+        toSchemaVersion: 3,
+        migrate: (value) => value,
     }],
 } as const satisfies Record<string, readonly PluginAccountCollectionMigration[]>;

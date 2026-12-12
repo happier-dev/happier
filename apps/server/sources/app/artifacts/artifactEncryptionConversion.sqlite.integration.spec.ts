@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, type AccountEncryptionMigrateArtifactsDirective } from '@happier-dev/protocol';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0,
+    type AccountEncryptionMigrateArtifactsDirective } from '@happier-dev/protocol';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import * as files from '@/storage/blob/files';
@@ -62,6 +64,39 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
         expect(await convert()).toEqual({ status: 'applied' });
         expect((await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).bodyVersion).toBe(2);
         expect((await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).lastUpdateOperation).toBeNull();
+    });
+
+    it('keeps an expired Cloud Design publication encrypted until the owner revokes it', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        const randomBytes = (size: number) => crypto.getRandomValues(new Uint8Array(size));
+        const dataKey = randomBytes(32);
+        const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy',
+            dataKey, recipientPublicKey: owner.contentPublicKey!, randomBytes });
+        const header = { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: 'Link ready to renew' };
+        const body = { body: 'Frozen' };
+        const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
+            kind: deriveArtifactStoredKindV1(header), headerVersion: 1, bodyVersion: 1, dataEncryptionKey,
+            header: await sealSessionDataKeyBundleV0(header, dataKey), body: await sealSessionDataKeyBundleV0(body, dataKey),
+        } });
+        await db.publicSessionShare.create({ data: {
+            artifactId: artifact.id, createdByUserId: owner.id, tokenHash: randomBytes(32),
+            expiresAt: new Date(0), keyDerivation: 'fragment_v1', encryptedDataKey: randomBytes(48),
+            cloudDesignSourceHasContentKey: false,
+        } });
+        const directive: AccountEncryptionMigrateArtifactsDirective = { action: 'migrate', items: [{
+            artifactId: artifact.id, expectedHeaderVersion: 1, expectedBodyVersion: 1,
+            expectedDataEncryptionKey: Buffer.from(dataEncryptionKey).toString('base64'),
+            header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent(body),
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, recipientKeyEnvelopes: [], revisions: [], blobs: [],
+        }] };
+        const convert = (directive: AccountEncryptionMigrateArtifactsDirective) => inTx(tx =>
+            migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id, fromMode: 'e2ee', toMode: 'plain', directive }));
+        expect(await convert(directive)).toEqual({ status: 'migration_incomplete' });
+        const inventory = await inTx(tx => readArtifactAccountEncryptionMigrationInventoryInTx({ tx, accountId: owner.id, limit: 10 }));
+        expect(inventory?.items).toMatchObject([{ id: artifact.id, publicAudience: 'retained' }]);
+        expect(await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).toEqual(artifact);
+        expect(await deleteArtifact({ actorUserId: owner.id, artifactId: artifact.id })).toMatchObject({ ok: true });
+        expect(await convert({ action: 'assert_empty' })).toEqual({ status: 'applied' });
     });
 
     async function sourceFixture() {

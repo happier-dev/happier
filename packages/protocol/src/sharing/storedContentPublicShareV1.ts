@@ -10,6 +10,9 @@ import { DiscussionLocalIdSchema, DiscussionMessageIdSchema, DiscussionTextMessa
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '../sessions/messages/sessionStoredMessageContent.js';
 import { SessionMessageRoleSchema } from '../sessions/messages/sessionMessageRole.js';
 import { OpenedMessageReactionV1Schema, ReactionFactV1Schema } from '../expressions/reactionsV1.js';
+import { ArtifactCreateIdV1Schema } from '../artifacts/artifactIdV1.js';
+import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentPublicKeyFingerprint.js';
+import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 
 /** Closed authority-bearing HTTP objects; no fragment secret is a transport field. */
 export const StoredContentPublicShareSubjectV1Schema = lazyZodSchema(() => z.strictObject({
@@ -191,6 +194,65 @@ export const StoredContentPublicShareCreateResponseV1Schema = lazyZodSchema(() =
   publicShare: StoredContentPublicShareV1Schema,
   viewerOrigin: z.string().check(z.url()),
 }));
+
+export const CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1 = '/v1/account-directory/design-preview-publications';
+
+export const CloudDesignPreviewDestinationV1Schema = lazyZodSchema(() => z.strictObject({
+  endpoint: z.string().check(z.url()),
+  serverIdentityId: z.string().check(z.minLength(1)),
+  accountId: z.string().check(z.minLength(1)),
+}));
+export type CloudDesignPreviewDestinationV1 = z.infer<typeof CloudDesignPreviewDestinationV1Schema>;
+export const CloudDesignPreviewDestinationV1ProtocolSchema = projectZodProtocolSchema(CloudDesignPreviewDestinationV1Schema);
+
+const cloudDesignCiphertext = z.base64().check(z.minLength(1));
+const cloudDesignBlob = z.strictObject({
+  blobId: z.string().check(z.uuid()),
+  content: z.strictObject({ t: z.literal('encrypted'), c: cloudDesignCiphertext }),
+});
+const cloudDesignVersion = z.number().check(z.int(), z.positive());
+const cloudDesignRevisionWrite = z.strictObject({
+  content: cloudDesignCiphertext,
+  expectedVersion: cloudDesignVersion,
+});
+
+/** The connected Account sends its own recipient envelope and the independent fragment envelope. */
+export const CloudDesignPreviewPublicationCreateV1Schema = lazyZodSchema(() => z.strictObject({
+  ...z.omit(StoredContentPublicShareCreateRequestV1Schema, { subject: true, keyDerivation: true, useReviewDefaults: true }).shape,
+  artifactId: ArtifactCreateIdV1Schema,
+  header: cloudDesignCiphertext,
+  body: cloudDesignCiphertext,
+  dataEncryptionKey: cloudDesignCiphertext,
+  expectedOwnerContentPublicKeyFingerprint: ContentPublicKeyFingerprintSchema,
+  encryptedDataKey: cloudDesignCiphertext,
+  hideGuestEmail: z.boolean(),
+  blob: z.optional(cloudDesignBlob),
+}));
+export type CloudDesignPreviewPublicationCreateV1 = z.infer<typeof CloudDesignPreviewPublicationCreateV1Schema>;
+
+/** A new revision keeps the Artifact recipient key, fragment, and review Discussion. */
+export const CloudDesignPreviewPublicationUpdateV1Schema = lazyZodSchema(() => z.strictObject({
+  ...z.omit(ArtifactPublicShareUpdateRequestV1Schema, { artifactId: true }).shape,
+  header: z.optional(cloudDesignRevisionWrite),
+  body: z.optional(cloudDesignRevisionWrite),
+  blob: z.optional(z.nullable(cloudDesignBlob)),
+  updateOperationId: z.optional(z.string().check(z.uuid())),
+  expiresAt: z.optional(StoredContentPublicShareV1Schema.shape.expiresAt),
+  maxUses: z.optional(StoredContentPublicShareV1Schema.shape.maxUses),
+  isConsentRequired: StoredContentPublicShareCreateRequestV1Schema.shape.isConsentRequired,
+  networkOff: StoredContentPublicShareCreateRequestV1Schema.shape.networkOff,
+}).check(z.refine(value => value.blob === undefined || value.body !== undefined)));
+export type CloudDesignPreviewPublicationUpdateV1 = z.infer<typeof CloudDesignPreviewPublicationUpdateV1Schema>;
+
+export const CloudDesignPreviewPublicationV1Schema = lazyZodSchema(() => z.strictObject({
+  ...StoredContentPublicShareCreateResponseV1Schema.shape,
+  headerVersion: cloudDesignVersion,
+  bodyVersion: cloudDesignVersion,
+  dataEncryptionKey: cloudDesignCiphertext,
+  sealedDiscussionKey: z.nullable(cloudDesignCiphertext),
+  discussionDataEncryptionKey: z.nullable(cloudDesignCiphertext),
+}));
+export type CloudDesignPreviewPublicationV1 = z.infer<typeof CloudDesignPreviewPublicationV1Schema>;
 
 export const StoredContentPublicShareAccessLogV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.minLength(1)), accessedAt: z.number().check(z.int(), z.nonnegative()),

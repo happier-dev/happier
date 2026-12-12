@@ -162,7 +162,7 @@ function openArtifactWriteRevision(input: Readonly<{ accountId: string; artifact
     return header ? { header } : null;
 }
 
-class ArtifactCreateIdConflictError extends Error {
+export class ArtifactCreateIdConflictError extends Error {
     constructor() { super("Artifact id was created concurrently"); this.name = "ArtifactCreateIdConflictError"; }
 }
 
@@ -206,7 +206,7 @@ export type ArtifactAccountEncryptionMigrationRow = Readonly<{
     currentBlobId: string | null;
     provenance: Uint8Array | null;
     provenanceDataEncryptionKey: Uint8Array | null;
-    publicShare: Readonly<{ expiresAt: Date | null }> | null;
+    publicShare: Readonly<{ expiresAt: Date | null; cloudDesignSourceHasContentKey: boolean | null }> | null;
     signedInLink: Readonly<{ artifactId: string }> | null;
     revisions: readonly Readonly<{ bodyVersion: number; body: Uint8Array; blobId: string | null; provenance: Uint8Array | null }>[];
     blobs: readonly Readonly<{ id: string; storageKey: string; encryptionMode: string; storedSizeBytes: bigint }>[];
@@ -223,6 +223,14 @@ export type ArtifactAccountEncryptionMigrationRow = Readonly<{
         version: string;
     }> | null;
 }>;
+
+export function projectArtifactAccountEncryptionMigrationAudience(
+    row: Pick<ArtifactAccountEncryptionMigrationRow, 'publicShare' | 'signedInLink'>,
+): 'retained' | 'none' {
+    // The owner can renew an expired Cloud publication with its existing fragment.
+    if (row.publicShare?.cloudDesignSourceHasContentKey != null) return 'retained';
+    return projectArtifactPublicAudience(row.publicShare, row.signedInLink !== null);
+}
 
 export async function readArtifactAccountEncryptionMigrationRowsInTx(
     tx: Tx,
@@ -244,7 +252,7 @@ export async function readArtifactAccountEncryptionMigrationRowsInTx(
             currentBlobId: true,
             provenance: true,
             provenanceDataEncryptionKey: true,
-            publicShare: { select: { expiresAt: true } },
+            publicShare: { select: { expiresAt: true, cloudDesignSourceHasContentKey: true } },
             signedInLink: { select: { artifactId: true } },
             revisions: { select: { bodyVersion: true, body: true, blobId: true, provenance: true } },
             reviewComments: { select: { id: true } },
@@ -482,7 +490,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
 
     // Issued links retain their audience, but this transition has no local URL
     // fragment with which to wrap the replacement key. Leave both unchanged.
-    if (rows.some(row => projectArtifactPublicAudience(row.publicShare ?? null, row.signedInLink != null) === 'retained')) {
+    if (rows.some(row => projectArtifactAccountEncryptionMigrationAudience(row) === 'retained')) {
         return { status: 'migration_incomplete' };
     }
 
@@ -2100,6 +2108,7 @@ export async function deleteArtifact(params: {
                     id: artifactId,
                     accountId: actorUserId,
                     ...artifactOrdinaryWhere,
+                    ...(params.artifactWhereGuard ? { AND: [params.artifactWhereGuard] } : {}),
                 },
                 select: {
                     id: true,

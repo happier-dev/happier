@@ -1001,6 +1001,100 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('.dce-thread')?.textContent).toContain('Hidden from guests');
     });
 
+    it('shows Home and Cloud guest reviews and addresses replies and moderation to the same Cloud publication', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const cloudDestination = { endpoint: 'https://cloud.example.test', serverIdentityId: 'srv_4luMRDbZRe1sLam081BDhxUa5LuzbXf3', accountId: 'cloud-account' };
+        const cloudPreview = { artifactId: 'cloud-preview', cloudDestination };
+        const cloudComment = { artifactId: cloudPreview.artifactId, shareId: 'cloud-link', cloudDestination };
+        const scopeChanged = new PluginError({ code: 'action_account_scope_changed' });
+        const signInNotice = 'Sign in to the linked Happier Cloud Account.';
+        const presentFailure = vi.fn(async () => signInNotice);
+        const watchedDiscussionIds: string[] = [];
+        let cloudSignedIn = false;
+        let hidden = false;
+        let reply: string | undefined;
+        const notices: string[] = [];
+        const executeAction = vi.fn(async (id: string, value: JsonValue) => {
+            if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'home-preview' }], cloudPreviews: [cloudPreview] };
+            if (id === 'account.profile.get') return { id: 'mika', name: 'Mika' };
+            const cloud = (value as { cloudDestination?: unknown }).cloudDestination !== undefined;
+            const artifactId = (value as { artifactId: string }).artifactId;
+            const content = (name: string, text: string) => ({ v: 1, parts: [{ t: 'text', text }], publicReview: { name } });
+            if (id === 'artifact.public_link.list') {
+                if (artifactId === cloudPreview.artifactId) {
+                    expect(value).toEqual(cloudPreview);
+                    if (!cloudSignedIn) throw scopeChanged;
+                }
+                return { publicShares: [{ id: cloud ? 'cloud-link' : 'home-link', subject: { kind: 'artifact', id: artifactId },
+                    expiresAt: null, maxUses: null, useCount: 1, commentMode: 'open', isConsentRequired: false, networkOff: false,
+                    createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' }] };
+            }
+            if (id === 'artifact.public_link.comments.list') {
+                if (cloud) expect(value).toEqual(cloudComment);
+                return { discussionId: cloud ? 'cloud-discussion' : 'home-discussion', nextBeforeSeq: null, comments: [
+                    { id: 'guest-comment', createdAt: 1, hidden: cloud && hidden, author: 'guest',
+                        content: content(cloud ? 'Cloud guest' : 'Home guest', cloud ? 'Review the Cloud preview.' : 'Review the Home preview.') },
+                    ...(cloud && reply ? [{ id: 'reply', replyTo: 'guest-comment', createdAt: 2, hidden: false, author: 'owner', content: content('Mika', reply) }] : []),
+                ] };
+            }
+            if (id === 'artifact.public_link.comments.reply') {
+                expect(value).toMatchObject({ ...cloudComment, comment: { replyTo: 'guest-comment' } });
+                reply = 'Cloud review reply.';
+                return { comment: { id: 'reply' } };
+            }
+            if (id === 'artifact.public_link.comments.set_hidden') {
+                expect(value).toEqual({ ...cloudComment, commentId: 'guest-comment', hidden: true });
+                hidden = true;
+                return { success: true };
+            }
+            throw new Error(id);
+        });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            await act(async () => detach?.());
+            lifetime.abort();
+            host.remove();
+            vi.unstubAllGlobals();
+        });
+        await act(async () => { detach = mountDesignEditor({ element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
+            opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work }, canEdit: true,
+            onStatus: message => notices.push(message), presentFailure,
+            watchDiscussion: async discussionId => {
+                watchedDiscussionIds.push(discussionId);
+                return { dispose() {} };
+            },
+        }); });
+        expect(executeAction.mock.calls.map(([id]) => id)).toEqual([DESIGN_ACTION_IDS.commentsList]);
+        const open = async (label: string) => act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+            .find(button => button.textContent?.includes(label))!.click());
+        await open('Comments');
+        expect(host.querySelector('.dce-cms')?.textContent).toContain('Review the Home preview.');
+        expect(presentFailure).toHaveBeenCalledWith(scopeChanged, expect.any(AbortSignal));
+        expect(notices).toContain(signInNotice);
+        await open('Layers');
+        cloudSignedIn = true;
+        await open('Comments');
+        const cloudRow = [...host.querySelectorAll<HTMLButtonElement>('.dce-cms [role="listitem"]')]
+            .find(row => row.textContent?.includes('Review the Cloud preview.'));
+        expect(cloudRow).toBeDefined();
+        expect(watchedDiscussionIds).toEqual(['home-discussion']);
+        await act(async () => cloudRow!.click());
+        const input = host.querySelector<HTMLInputElement>('.dce-thread input')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Cloud review reply.');
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
+        expect(host.querySelector('.dce-thread')?.textContent).toContain('Cloud review reply.');
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Hide from guests"]')!.click());
+        expect(host.querySelector('.dce-thread')?.textContent).toContain('Hidden from guests');
+    });
+
     it('a fresh Work gets its first page and frame, then a viewport, through the scene Actions', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');

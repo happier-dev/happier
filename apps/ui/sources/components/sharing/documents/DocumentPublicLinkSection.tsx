@@ -29,6 +29,7 @@ import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 
 type PublicShareCommentModeV1 = NonNullable<PublicShareCommentSettingsV1['commentMode']>;
 type PublicShareCommentVisibilityV1 = NonNullable<PublicShareCommentSettingsV1['commentVisibility']>;
+type LinkDestination = 'home' | 'cloud';
 
 const styles = StyleSheet.create(theme => ({
     audit: { marginTop: theme.space.s8, gap: theme.space.s8 },
@@ -40,6 +41,7 @@ const styles = StyleSheet.create(theme => ({
 export function DocumentPublicLinkSection(props: Readonly<{
     link: ReturnType<typeof useDocumentPublicLinkController>; idPrefix: string; kind?: DocumentShareKind;
     updatePreview?: (isCurrent: () => boolean) => Promise<PluginSurfaceActionDispatchOutcome>;
+    destination?: Readonly<{ selection: LinkDestination; select: (value: LinkDestination) => void }>;
 }>): React.ReactElement {
     const { link, idPrefix } = props;
     const visual = props.kind === 'html' || props.kind === 'widget-definition.v1';
@@ -105,6 +107,14 @@ export function DocumentPublicLinkSection(props: Readonly<{
         && parseActionExecuteFailure(comments.failure)?.errorCode === 'public_share_review_key_required';
     const auditIssue = audit.failed ? link.presentFailure(audit.failure, 'recipient') : null;
     return <View testID={`${idPrefix}document-share-public-link-controls`}>
+        {props.destination ? <SegmentedChoiceItem<LinkDestination>
+            testID={`${idPrefix}document-share-link-destination`} testIDPrefix={`${idPrefix}document-share-link-destination`}
+            presentation="flow" title={t('shareSheet.publicLink.linkLabel')}
+            options={[
+                { id: 'home', label: t('settingsAccount.thisHomeTitle') },
+                { id: 'cloud', label: t('setupOnboarding.relayCloudTitle') },
+            ]}
+            value={props.destination.selection} onChange={props.destination.select} /> : null}
         <SessionPublicLinkCard key={link.scopeKey} testID={`${idPrefix}document-share-public-link-card`}
             presentation="inline"
             configurationScope={link.configurationScope}
@@ -115,16 +125,16 @@ export function DocumentPublicLinkSection(props: Readonly<{
             presentFailure={link.presentFailure} readOnly={link.readOnly}
             pendingApproval={link.pendingApproval} onRetry={link.reload} onOpenPendingApproval={link.openPendingApproval}
             networkPolicyLabel={networkPolicyLabel} networkConsequenceStatus={networkConsequenceStatus}
-            onCreate={link.create} onDelete={link.remove}
+            onCreate={link.create} onDelete={link.remove} canReplace={!link.cloudHosted} canConfigureIsolation={!link.cloudHosted}
             notice={link.publicationGone ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-gone`} size="line"
                 kind="unavailable" title={t('shareSheet.publicLink.gone')} /> : undefined}
             linkControl={<>
                 {props.updatePreview && link.publication && !link.readOnly ? <ToolbarButton
                     testID={`${idPrefix}document-share-public-link-update-preview`} label={t('common.update')}
                     disabled={previewPending} busy={previewPending} onPress={() => { void updatePreview(); }} /> : null}
-                <ToolbarButton testID={`${idPrefix}document-share-public-link-audit`}
+                {!link.cloudHosted ? <ToolbarButton testID={`${idPrefix}document-share-public-link-audit`}
                     label={t('shareSheet.publicLink.audit')} disabled={link.readOnly || audit.loading} busy={audit.loading}
-                    onPress={() => { void readAudit(); }} />
+                    onPress={() => { void readAudit(); }} /> : null}
             </>} />
         {link.publication ? <View style={styles.comments}>
             <SegmentedChoiceItem<PublicShareCommentModeV1> testID={`${idPrefix}document-share-public-link-comments`}

@@ -25,6 +25,7 @@ import { Text } from '@/components/ui/text/Text';
 import { useStorePublishDestinations } from '@/components/store/publish/useStorePublishDestinations';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { useDesignCloudLinkDestination } from './useDesignCloudLinkDestination';
 
 export type DocumentShareSheetProps = Readonly<{
     artifactId: string;
@@ -115,14 +116,23 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     const { artifactId, scope } = props;
     const workSubject = React.useMemo(() => workPreview ? designWorkPreviewShareSubject(scope, artifactId, props.revision) : undefined,
         [workPreview, scope.serverId, scope.accountId, artifactId, props.revision]);
-    const publicLink = useDocumentPublicLinkController({ artifactId, scope, kind: anonymousKind, subject: workSubject,
+    const homeLink = useDocumentPublicLinkController({ artifactId, scope, kind: anonymousKind, subject: workSubject,
         enabled: publicLinkAllowed && controller.canLoadPublicLink, canManage: canManagePublicLink });
+    const linkDestination = useDesignCloudLinkDestination(scope, workPreview && canManagePublicLink);
+    const cloud = linkDestination.cloud;
+    const cloudSubject = React.useMemo(() => cloud ? designWorkPreviewShareSubject(scope, artifactId, props.revision, cloud.destination) : undefined,
+        [cloud, scope.serverId, scope.accountId, artifactId, props.revision]);
+    const cloudSelected = linkDestination.selection === 'cloud';
+    const cloudLink = useDocumentPublicLinkController({ artifactId, scope, subject: cloudSubject, cloud,
+        enabled: cloudSelected && controller.canLoadPublicLink, canManage: cloud !== undefined });
+    const publicLink = cloudSelected ? cloudLink : homeLink;
     const signedInLink = useDocumentPublicLinkController({ artifactId, scope, kind: props.kind, audience: 'signed_in',
         enabled: signedInLinkAllowed && controller.canLoadPublicLink, canManage: signedInRow });
     const signedInOperation = useSignedInLinkOperation(!signedInLink.loaded || signedInLink.loading || signedInLink.readOnly);
     const existingPreviewId = publicLink.publication?.subject.id;
     const updatePreview = anonymousKind === DESIGN_PREVIEW_ARTIFACT_KIND_V1 && canManagePublicLink && existingPreviewId
-        ? (isCurrent: () => boolean) => updateDesignPreviewLink(scope, existingPreviewId, isCurrent) : undefined;
+        ? (isCurrent: () => boolean) => updateDesignPreviewLink(scope, existingPreviewId, isCurrent,
+            cloudSelected && cloud ? { destination: cloud.destination, uploadPreview: cloudLink.uploadPreview } : undefined) : undefined;
     const folderSections = useDocumentSharedFolderSections({ scope: props.scope, artifactId: props.artifactId,
         editable: controller.model.editable });
     const publicLinkState = publicLink.error ? t('common.error')
@@ -201,8 +211,9 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
             ...(publicLink.loaded && !publicLink.error && publicLink.publication ? { tabDetail: t('common.on') } : {}),
             stateLabel: publicLinkState,
             renderContent: (context: Parameters<NonNullable<typeof baseAdapter.sections>>[0]) => <DocumentPublicLinkSection
-                    key={`${publicLink.publication?.id ?? 'off'}:${publicLink.publication?.updatedAt ?? ''}`}
-                    link={publicLink} idPrefix={context.idPrefix} kind={anonymousKind} updatePreview={updatePreview} />,
+                    key={`${publicLink.scopeKey}:${publicLink.publication?.id ?? 'off'}:${publicLink.publication?.updatedAt ?? ''}`}
+                    link={publicLink} idPrefix={context.idPrefix} kind={anonymousKind} updatePreview={updatePreview}
+                    destination={cloud ? linkDestination : undefined} />,
         } } : {}),
     };
     return <>
@@ -229,12 +240,22 @@ function RepoDocumentLink({ scope, repo }: RepoDocumentShareSheetProps): React.R
     const enabled = useFeatureEnabled('sharing.public', { scopeKind: 'spawn', serverId: scope.serverId });
     const subject = React.useMemo(() => designRepoPreviewShareSubject(scope, repo), [scope, repo]);
     const kind = DESIGN_PREVIEW_ARTIFACT_KIND_V1;
-    const link = useDocumentPublicLinkController({ scope, kind, subject, enabled, canManage: enabled });
+    const homeLink = useDocumentPublicLinkController({ scope, kind, subject, enabled, canManage: enabled });
+    const linkDestination = useDesignCloudLinkDestination(scope, enabled);
+    const cloud = linkDestination.cloud;
+    const cloudSubject = React.useMemo(() => designRepoPreviewShareSubject(scope, repo, cloud?.destination), [scope, repo, cloud]);
+    const cloudSelected = linkDestination.selection === 'cloud';
+    const cloudLink = useDocumentPublicLinkController({ scope, subject: cloudSubject, cloud,
+        enabled: cloudSelected, canManage: cloud !== undefined });
+    const link = cloudSelected ? cloudLink : homeLink;
     const previewId = link.publication?.subject.id;
-    const updatePreview = previewId ? (isCurrent: () => boolean) => updateDesignPreviewLink(scope, previewId, isCurrent) : undefined;
+    const updatePreview = previewId
+        ? (isCurrent: () => boolean) => updateDesignPreviewLink(scope, previewId, isCurrent,
+            cloudSelected && cloud ? { destination: cloud.destination, uploadPreview: cloudLink.uploadPreview } : undefined) : undefined;
     if (!enabled) return <Text>{t('shareSheet.documents.errors.unavailable')}</Text>;
-    return <DocumentPublicLinkSection key={`${link.publication?.id ?? 'off'}:${link.publication?.updatedAt ?? ''}`}
-        link={link} kind={kind} idPrefix="" updatePreview={updatePreview} />;
+    return <DocumentPublicLinkSection key={`${link.scopeKey}:${link.publication?.id ?? 'off'}:${link.publication?.updatedAt ?? ''}`}
+        link={link} kind={kind} idPrefix="" updatePreview={updatePreview}
+        destination={cloud ? linkDestination : undefined} />;
 }
 
 function ArtifactDocumentShareSheet(props: DocumentShareSheetProps): React.ReactElement {

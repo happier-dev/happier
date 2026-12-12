@@ -53,11 +53,20 @@ import { DiscussionMessageV1Schema, DiscussionSummaryV1Schema, type DiscussionMe
 import { createResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { resourceStoredContentContext } from '@/sync/encryption/resourceStoredContent';
 import { sealSessionStoredContent } from '@happier-dev/sync-client';
+import { CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { x25519 } from '@noble/curves/ed25519';
+import { setAccountServiceEndpoint } from '@/sync/domains/server/serverProfiles';
 import { executeDiscussionActionInAccountContext } from '@/sync/api/discussions/discussionActions';
 import { createArtifactActionsClient } from '@/components/artifacts/artifactActionsClient';
 import { createUsageSessionEvidenceHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { USAGE_SESSION_EVIDENCE_PATH } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/render-actions';
+import type { PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, createPlainArtifactHttpFixture, projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
 import {
     createLegacyAccountEncryptionCurrentnessFixture,
@@ -111,6 +120,133 @@ function installSessionBatchHttpFixture(accountId: string, route: (url: unknown,
 afterEach(() => { runtimeFetch.mockReset(); vi.restoreAllMocks(); });
 
 describe('scoped Account workflow Artifact operations', () => {
+    it('opens and replies to the exact Cloud publication review from a different Home Account', async () => {
+        const home = await upsertAndActivateServer({ serverUrl: 'https://studio-home.test', scope: 'tab' });
+        const token = (sub: string) => `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token: token('studio-owner') });
+        storage.setState({ settingsScope: { serverId: home.id, accountId: 'studio-owner' }, artifacts: {} });
+        const endpoint = 'https://studio-cloud.test';
+        const serverIdentityId = 'srv_studio_cloud';
+        const accountId = 'cloud-owner';
+        await setAccountServiceEndpoint({ url: endpoint, serverIdentityId, source: 'user' });
+        const cloudDestination = { endpoint, serverIdentityId, accountId };
+        const machineKey = new Uint8Array(32).fill(17);
+        const publicKey = x25519.getPublicKey(machineKey);
+        const contentRoot = new Uint8Array(32).fill(18);
+        const discussionKey = new Uint8Array(32).fill(19);
+        await TokenStorage.accountDirectoryAuthCredentials.set(cloudDestination, { token: token(accountId) }, {
+            retainedContentKey: { machineKey: encodeBase64(machineKey), publicKey: encodeBase64(publicKey), contentRoot: encodeBase64(contentRoot) },
+        });
+        const artifactId = '542dc8f8-998b-4ca3-9eb3-3cd44550592b';
+        const shareId = 'current-share';
+        const publicShare = { id: shareId, subject: { kind: 'artifact', id: artifactId }, expiresAt: null, maxUses: null,
+            useCount: 0, isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+        const randomBytes = (length: number) => new Uint8Array(length).fill(20);
+        const discussionDataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'discussion',
+            dataKey: discussionKey, randomBytes, recipientPublicKey: await deriveAccountXWingDraft11PublicKey(contentRoot),
+            kem: await loadXWingDraft11() }));
+        const email = 'guest@example.test';
+        const emailBox = encodeBase64(sealBoxBundle({ plaintext: new TextEncoder().encode(email), recipientPublicKey: publicKey, randomBytes }));
+        const guest = { v: 1, parts: [{ t: 'text', text: 'Looks good' }], publicReview: { name: 'Guest' } };
+        const guestContent = { t: 'encrypted', c: encodeBase64(await sealSessionDataKeyBundleV0(guest, discussionKey)) };
+        const requests: string[] = [];
+        const moderated: string[] = [];
+        runtimeFetch.mockImplementation(async (request: unknown, init?: RequestInit) => {
+            const url = new URL(String(request));
+            if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return json({});
+            expect(url.origin).toBe(endpoint);
+            expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token(accountId)}`);
+            requests.push(`${init?.method ?? 'GET'} ${url.pathname}${url.search}`);
+            if (url.pathname === '/v1/account-directory/me') return json({ v: 1, accountId, encryptionMode: 'e2ee',
+                displayName: null, avatar: null, linkedAuthenticationMethods: [], recoveryKey: 'key_only' });
+            if (url.pathname === `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${artifactId}`) return json({ publicShare,
+                viewerOrigin: 'https://studio-preview.test', headerVersion: 1, bodyVersion: 1, dataEncryptionKey: 'AA==',
+                sealedDiscussionKey: 'AA==', discussionDataEncryptionKey });
+            if (url.searchParams.get('shareId') !== shareId) return json({ error: 'discussion_not_found' }, 404);
+            const reviewPath = `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${artifactId}/review-comments`;
+            if (init?.method === 'PATCH' || init?.method === 'DELETE') {
+                expect(url.pathname).toBe(`${reviewPath}/guest-comment`);
+                if (init.method === 'PATCH') expect(JSON.parse(String(init.body))).toEqual({ hidden: true });
+                moderated.push(init.method);
+                return json({ success: true });
+            }
+            expect(url.pathname).toBe(reviewPath);
+            if (init?.method !== 'POST') return json({ discussionId: 'review-discussion', nextBeforeSeq: null, comments: [{ id: 'guest-comment',
+                content: guestContent, mine: false, createdAt: 1, hidden: false, author: 'guest', email: { t: 'encrypted', c: emailBox } }] });
+            const { comment } = JSON.parse(String(init.body));
+            expect(comment.content.t).toBe('encrypted');
+            const opened = await openSessionDataKeyBundleV0(decodeBase64(comment.content.c, 'base64'), discussionKey);
+            expect(opened).toMatchObject({ status: 'authenticated', value: { parts: [{ t: 'text', text: 'Thanks' }] } });
+            return json({ comment: { id: 'owner-reply', replyTo: comment.replyTo, content: comment.content, mine: true, createdAt: 2 } });
+        });
+        const account = await captureLazyActionAccountContext(home.id);
+        try {
+            const action = createUiArtifactAction(account);
+            const context = { surface: 'ui', authority: 'present_user', serverId: home.id } as const;
+            const { createPluginSurfaceActionDispatchHandler } = await import('@/components/plugins/surfaces/pluginSurfaceActionDispatch');
+            let confirmDelete = false;
+            const executor = createActionExecutor(createActionExecutorBoundaryFixture({ artifactAction: action,
+                presentUserActionConfirmation: async ({ actionId, input }) => {
+                    expect(actionId).toBe('artifact.public_link.comments.delete');
+                    expect(input).toMatchObject({ artifactId, shareId, cloudDestination, commentId: 'guest-comment' });
+                    return confirmDelete;
+                },
+            }));
+            const surface: PluginUiSurfaceContextV1 = { pluginId: DESIGN_PLUGIN_ID, contributionId: 'studio', surfaceId: 'studio-surface',
+                placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] };
+            const executeFromStudio = createPluginSurfaceActionDispatchHandler({ pluginId: surface.pluginId,
+                contributionId: surface.contributionId, actionAccountLifetime: account.accountLifetime,
+                callerBinding: { pluginId: surface.pluginId, contributionLocalId: surface.contributionId, occurrenceId: 'current-studio' },
+                hostAction: { execute: executor.execute, context: { ...context, runtimeAccountId: account.accountId } } });
+            const mountedReviewRequest = { version: 1, method: 'executeAction', surface, requestId: 'studio-review-read',
+                payload: { action: 'artifact.public_link.comments.list', input: { artifactId, cloudDestination, shareId } } } as const;
+            await expect(executeFromStudio(mountedReviewRequest, { activeHostedWebUi: true }))
+                .resolves.toMatchObject({ discussionId: 'review-discussion', comments: [{ content: guest, email }] });
+            const beforeAutomation = requests.length;
+            await expect(executeFromStudio({ ...mountedReviewRequest, requestId: 'inactive-studio-review' }))
+                .resolves.toMatchObject({ code: 'artifact_access_forbidden' });
+            expect(requests).toHaveLength(beforeAutomation);
+            await expect(action({ actionId: 'artifact.public_link.list', input: { artifactId, cloudDestination }, context }))
+                .resolves.toEqual({ publicShares: [publicShare] });
+            await expect(action({ actionId: 'artifact.public_link.comments.list', input: { artifactId, cloudDestination, shareId }, context }))
+                .resolves.toMatchObject({ discussionId: 'review-discussion', comments: [{ content: guest, email }] });
+            const reply = { localId: 'owner-local', replyTo: 'guest-comment', content: { t: 'plain',
+                v: { v: 1, parts: [{ t: 'text', text: 'Thanks' }], publicReview: { name: 'Owner' } } } };
+            await expect(executeFromStudio({ ...mountedReviewRequest, requestId: 'studio-review-reply',
+                payload: { action: 'artifact.public_link.comments.reply', input: { artifactId, cloudDestination, shareId, comment: reply } } },
+            { activeHostedWebUi: true }))
+                .resolves.toMatchObject({ comment: { id: 'owner-reply' } });
+            const comment = { artifactId, cloudDestination, shareId, commentId: 'guest-comment' };
+            await expect(executeFromStudio({ ...mountedReviewRequest, requestId: 'studio-review-hide',
+                payload: { action: 'artifact.public_link.comments.set_hidden', input: { ...comment, hidden: true } } }, { activeMountedUi: true }))
+                .resolves.toEqual({ success: true });
+            const deleteRequest = { ...mountedReviewRequest, requestId: 'studio-review-delete',
+                payload: { action: 'artifact.public_link.comments.delete', input: comment } };
+            await expect(executeFromStudio(deleteRequest, { activeHostedWebUi: true })).resolves.toMatchObject({ code: 'approval_canceled' });
+            expect(moderated).toEqual(['PATCH']);
+            confirmDelete = true;
+            await expect(executeFromStudio({ ...deleteRequest, requestId: 'studio-review-confirm-delete' }, { activeHostedWebUi: true }))
+                .resolves.toEqual({ success: true });
+            await expect(action({ actionId: 'artifact.public_link.comments.delete',
+                input: { artifactId, cloudDestination, shareId: 'older-share', commentId: 'guest-comment' }, context }))
+                .resolves.toMatchObject({ ok: false, errorCode: 'discussion_not_found' });
+            expect(moderated).toEqual(['PATCH', 'DELETE']);
+            const beforeWrongAccount = requests.length;
+            await expect(action({ actionId: 'artifact.public_link.list',
+                input: { artifactId, cloudDestination: { ...cloudDestination, accountId: 'another-owner' } }, context }))
+                .resolves.toMatchObject({ ok: false, errorCode: 'cloud_link_destination_changed' });
+            expect(requests.slice(beforeWrongAccount)).not.toContain(`GET ${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${artifactId}`);
+            const beforeSession = requests.length;
+            await expect(action({ actionId: 'artifact.public_link.comments.list', input: { artifactId, cloudDestination, shareId },
+                context: { ...context, actionCaller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } } }))
+                .resolves.toMatchObject({ ok: false, errorCode: 'artifact_access_forbidden' });
+            expect(requests).toHaveLength(beforeSession);
+        } finally {
+            account.dispose();
+            await TokenStorage.accountDirectoryAuthCredentials.remove(cloudDestination);
+        }
+    });
+
     it.each(['plain', 'e2ee'] as const)('opens Review associated content from admitted %s headers without reading its body', async mode => {
         const home = await upsertAndActivateServer({ serverUrl: `https://review-associated-${mode}.test`, scope: 'tab' });
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;

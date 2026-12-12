@@ -6015,6 +6015,8 @@ model PublicSessionShare {
     reviewDiscussionId String? @unique
     reviewDiscussion Discussion? @relation(fields: [reviewDiscussionId], references: [id], onDelete: SetNull)
     sealedDiscussionKey Bytes?
+    /// Set only for a Directory-hosted Design publication. A false source key fact hides guest email.
+    cloudDesignSourceHasContentKey Boolean?
     accessLogs        PublicShareAccessLog[]
     guestGrants       PublicShareGuestGrant[]
 

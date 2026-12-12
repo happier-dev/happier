@@ -106,10 +106,19 @@ describe("Account Directory central route admission", () => {
             .map((route) => `${route.method} ${route.path}`)
             .sort();
         expect(optedIn).toEqual([
+            "DELETE /v1/account-directory/design-preview-publications/:artifactId",
+            "DELETE /v1/account-directory/design-preview-publications/:artifactId/review-comments/:commentId",
             "DELETE /v1/account-directory/homes/:homeServerIdentityId",
+            "GET /v1/account-directory/design-preview-publications/:artifactId",
+            "GET /v1/account-directory/design-preview-publications/:artifactId/review-comments",
             "GET /v1/account-directory/homes",
             "GET /v1/account-directory/me",
+            "PATCH /v1/account-directory/design-preview-publications/:artifactId",
+            "PATCH /v1/account-directory/design-preview-publications/:artifactId/review-comments/:commentId",
             "PATCH /v1/account-directory/homes/preferred",
+            "POST /v1/account-directory/community-index/publisher-credential",
+            "POST /v1/account-directory/design-preview-publications",
+            "POST /v1/account-directory/design-preview-publications/:artifactId/review-comments",
             "POST /v1/account-directory/private-labels/recipient-census",
             "POST /v1/account-directory/homes/:homeServerIdentityId/login-assertion",
             "PUT /v1/account-directory/homes/:homeServerIdentityId",
@@ -117,8 +126,7 @@ describe("Account Directory central route admission", () => {
         expect(registrations
             .filter((route) => route.config?.allowAccountDirectoryToken === true)
             .every((route) => Array.isArray(route.preHandler)
-                && route.preHandler.length === 1
-                && route.preHandler[0] === fakeApp.authenticate))
+                && route.preHandler.at(-1) === fakeApp.authenticate))
             .toBe(true);
     });
 

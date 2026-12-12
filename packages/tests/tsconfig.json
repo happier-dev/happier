@@ -58,6 +58,7 @@
     "suites/core-e2e/accountDirectory.homeEnrollment.composedCaller.slow.e2e.test.ts",
     "suites/core-e2e/accountDirectory.homeEnrollment.destinationBinding.slow.e2e.test.ts",
     "suites/core-e2e/accountService.sameServiceHomeBridge.slow.e2e.test.ts",
+    "suites/core-e2e/happierCloud.hostLinks.e2e.test.ts",
     "suites/core-e2e/teamSetup.A.slow.e2e.test.ts",
     "suites/core-e2e/teamSetup.B.slow.e2e.test.ts",
     "suites/core-e2e/teamSetup.D.slow.e2e.test.ts",

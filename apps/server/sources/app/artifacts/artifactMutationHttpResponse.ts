@@ -29,6 +29,16 @@ export function readArtifactPrivateStorageHttpRefusal(error: unknown) {
         : null;
 }
 
+/** Bind a retry nonce to the exact mutation, with binary bytes identified by their admitted blob id. */
+export function deriveArtifactUpdateOperationKey(input: Readonly<{
+    updateOperationId?: string;
+    blob?: Readonly<{ blobId: string }> | null;
+}>) {
+    return input.updateOperationId ? createHash('sha256').update(
+        createCanonicalJsonSigningInput(projectNativeJsonValueForTransport({ ...input, blob: input.blob ? { blobId: input.blob.blobId } : input.blob })),
+    ).digest('hex') : undefined;
+}
+
 function memoryDecisionHttpFailure(error: string) {
     if (error === 'memory_decision_source_unavailable') return { statusCode: 404 as const, body: { error: 'memory_decision_source_unavailable' as const } };
     if (error === 'memory_decision_source_unsupported') return { statusCode: 409 as const, body: { error: 'memory_decision_source_unsupported' as const } };
@@ -176,9 +186,7 @@ export async function updateArtifactHttpMutation(userId: string, artifactId: str
 
             // The nonce distinguishes independent claims even when their content is identical.
             // Bind it to the entire admitted request; uploaded bytes already belong to blobId.
-            const updateOperationKey = input.updateOperationId ? createHash('sha256').update(
-                createCanonicalJsonSigningInput(projectNativeJsonValueForTransport({ ...input, blob: input.blob ? { blobId: input.blob.blobId } : input.blob })),
-            ).digest('hex') : undefined;
+            const updateOperationKey = deriveArtifactUpdateOperationKey(input);
             const result = await updateArtifact({
                 updateOperationKey,
                 transcriptVisualPublication: input.transcriptVisualPublication,

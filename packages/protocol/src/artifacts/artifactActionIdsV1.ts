@@ -20,6 +20,13 @@ export function isArtifactPublicLinkReviewActionIdV1(actionId: string): actionId
   return ARTIFACT_PUBLIC_LINK_REVIEW_ACTION_IDS_V1.some(id => id === actionId);
 }
 
+export type ArtifactPublicLinkOwnerReviewActionIdV1 = Exclude<ArtifactPublicLinkReviewActionIdV1, 'artifact.public_link.update'>;
+
+export function isCloudDesignPreviewOwnerActionIdV1(actionId: string): actionId is ArtifactPublicLinkOwnerReviewActionIdV1 | 'artifact.public_link.list' {
+  return actionId === 'artifact.public_link.list'
+    || (actionId !== 'artifact.public_link.update' && isArtifactPublicLinkReviewActionIdV1(actionId));
+}
+
 export const ARTIFACT_ACTION_IDS_V1 = [
   ARTIFACT_CREATE_ACTION_ID_V1, 'artifact.get', 'artifact.export', 'artifact.list', ARTIFACT_UPDATE_ACTION_ID_V1, 'artifact.delete',
   'artifact.publish_from_file', 'artifact.revisions.list', 'artifact.revisions.restore', ARTIFACT_REVISIONS_TRIM_ACTION_ID_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1,

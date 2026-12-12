@@ -7325,7 +7325,9 @@ These development contracts do not certify a deployed binary-capable server.
 
 The same development Account conversion refuses with the existing
 `artifacts` / `migration_incomplete` result while an Artifact has an active
-anonymous or signed-in link. The migration inventory carries the Artifact
+anonymous or signed-in link, or a retained Happier Cloud Design publication.
+That publication stays encrypted after expiry because the owner can renew it.
+The migration inventory carries the Artifact
 sharing owner's retained-audience projection, so client preparation stops before
 content encryption or private uploads; the transaction owner also refuses before
 any Artifact write. A Plain link has no client data-key envelope, and the server
@@ -9339,6 +9341,15 @@ encrypted publication in place. The Home checks that the lookup still identifies
 the current bearer before accepting wrapped Discussion keys. The fragment
 stays with the host. A host without the fragment receives
 `public_share_review_key_required` and can explicitly issue a replacement link.
+
+The optional Happier Cloud Design link in 0.3 development uses the connected
+Cloud Account and its Artifact storage allowance. The keyholding Home client
+freezes the preview and encrypts the copy to the Cloud Account before publishing
+it. The guest fragment wraps the copy's Artifact key and the review Discussion
+key. This applies to previews from Plain Homes too. The guest form omits email
+and the Discussion owner rejects email submissions when the source Home has no
+Account content key at publication. Studio review operations address the exact Cloud
+publication through that Account's Directory sign-in.
 
 The Home indexes the review Discussion by its owning Artifact independently of
 the active publication. The owner can find past Discussion IDs through

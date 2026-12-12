@@ -7,6 +7,7 @@ import { auth } from "@/app/auth/auth";
 import { createHomeApprovalGate } from "@/app/api/routes/auth/homeApprovalGate";
 import { registerAccountDirectoryPrivateLabelRecipientCensusRoute } from "@/app/api/routes/account/registerPrivateLabelRecipientCensusRoute";
 import { registerCommunityIndexPublisherCredentialRoute } from "@/app/api/routes/communityIndex/registerCommunityIndexPublisherCredentialRoute";
+import { registerCloudDesignPreviewPublicationRoutes } from "./registerCloudDesignPreviewPublicationRoutes";
 import {
     accountDirectoryProtocolErrorResponse,
 } from "./accountDirectoryErrors";
@@ -70,6 +71,7 @@ const ACCOUNT_DIRECTORY_BOUNDARY_ERROR_RESPONSES = {
 export function registerAccountDirectoryRoutes(app: Fastify): void {
     registerCommunityIndexPublisherCredentialRoute(app);
     registerAccountDirectoryPrivateLabelRecipientCensusRoute(app);
+    registerCloudDesignPreviewPublicationRoutes(app);
     app.get(ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, {
         errorHandler: accountDirectoryRouteErrorHandler,
         preHandler: [app.authenticate],
