@@ -1,5 +1,5 @@
 import type { AgentExternalSessionSource } from '@happier-dev/plugin-sdk/sessions/external';
-import { canonicalizePathSync } from '@happier-dev/plugin-sdk/fs';
+import { canonicalizePathSync, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { resolveSessionFileStoreDirsSync } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
 import { PI_SESSION_FILE_STORE_DESCRIPTOR_V1 } from '../sessionFileStoreDescriptor.js';
@@ -9,6 +9,14 @@ export type ResolvedPiExternalSessionSource = Readonly<{
   sessionsRoot: string;
   source: AgentExternalSessionSource;
 }>;
+
+export function describeOpenedPiTranscriptSource(
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+  sessionFile: string,
+): AgentExternalSessionSource | null {
+  return resolvePiExternalSessionSource({ env, cwd, source: { kind: 'piAgentDir', sessionFile } })?.source ?? null;
+}
 
 function readOptionalString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
@@ -24,11 +32,14 @@ function readOptionalString(value: unknown): string | null {
 export function resolvePiExternalSessionSource(params: Readonly<{
   source: AgentExternalSessionSource;
   env: NodeJS.ProcessEnv;
+  cwd?: string;
 }>): ResolvedPiExternalSessionSource | null {
   if (params.source.kind !== 'piAgentDir') return null;
   const configured = resolveSessionFileStoreDirsSync({
     product: PI_SESSION_FILE_STORE_DESCRIPTOR_V1,
     env: params.env,
+    homeDir: resolveHomeDirFromEnvironment(params.env),
+    cwd: params.cwd,
   });
   const requestedAgentDir = readOptionalString(params.source.agentDir);
   const agentDir = requestedAgentDir

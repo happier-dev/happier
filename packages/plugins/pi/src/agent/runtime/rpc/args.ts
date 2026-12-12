@@ -19,6 +19,18 @@ import type { PiPermissionMode } from './types.js';
 
 const HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY = 'HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON';
 
+export function readPiSessionStoreEnvironment(params: Readonly<{
+  env: Readonly<Record<string, string | undefined>>;
+  unsetEnvKeys?: readonly string[];
+  readEnvironment?: (keys: readonly string[]) => Readonly<Record<string, string>>;
+}>): NodeJS.ProcessEnv {
+  const product = PI_SESSION_FILE_STORE_DESCRIPTOR_V1;
+  const keys = [product.agentDirEnvVar, ...product.legacySessionDirEnvVars, 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH'];
+  const env = { ...params.readEnvironment?.(keys), ...params.env };
+  for (const key of params.unsetEnvKeys ?? []) delete env[key];
+  return env;
+}
+
 export async function resolvePiRpcSessionDirectory(params: Readonly<{
   cwd: string;
   env: Readonly<Record<string, string | undefined>>;
@@ -33,9 +45,7 @@ export async function resolvePiRpcSessionDirectory(params: Readonly<{
     : undefined;
   if (!resumeParent && !directory.requiresOverride) return undefined;
 
-  const keys = [product.agentDirEnvVar, ...product.legacySessionDirEnvVars, 'HOME'];
-  const env = { ...params.readEnvironment?.(keys), ...params.env };
-  for (const key of params.unsetEnvKeys ?? []) delete env[key];
+  const env = readPiSessionStoreEnvironment(params);
   if (product.legacySessionDirEnvVars.some(key => Boolean(env[key]))) return undefined;
 
   const homeDir = resolveHomeDirFromEnvironment(env);

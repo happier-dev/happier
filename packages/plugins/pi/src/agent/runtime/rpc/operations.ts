@@ -48,8 +48,9 @@ import {
   PI_REQUEST_AUTH_CAPABILITY_PATH_ENV,
   PI_REQUEST_AUTH_PRODUCER_VERSION_ENV,
 } from '../../auth/services/requestAuth/index.js';
+import { describeOpenedPiTranscriptSource } from '../../externalSessions/source.js';
 import { PI_THINKING_LEVEL_ENV, resolvePiThinkingLevelFromEnv } from '../../../protocol/thinking.js';
-import { buildPiRpcLaunch, readPiConnectedServiceIdFromEnv, resolvePiRpcSessionDirectory, supportsPiRegularTuiMode } from './args.js';
+import { buildPiRpcLaunch, readPiConnectedServiceIdFromEnv, readPiSessionStoreEnvironment, resolvePiRpcSessionDirectory, supportsPiRegularTuiMode } from './args.js';
 import {
   createPiJsonStreamRpcClient,
   PiRpcNegativeAcknowledgementError,
@@ -309,7 +310,7 @@ type PiRuntimeTurnOperations = Readonly<{
     turnId: string,
     reason: PendingCancellation['reason'],
   ): Promise<boolean>;
-  readSessionIdentity(): Readonly<{ sessionId: string | null }>;
+  readSessionIdentity(): PiOpenedSessionIdentity;
   updateSessionRuntimeConfig(update: AgentSessionConfigurationSnapshot): Promise<readonly string[]>;
   compactContext(request: AgentSessionCompactRequest): Promise<void>;
   publishRuntimeEvent(event: PiRuntimeEvent): void;
@@ -461,8 +462,13 @@ async function requireSupportedPiRequestAuthVersion(
   return compatibility.version;
 }
 
-function readSessionIdFromState(value: unknown): string | null {
-  return isRecord(value) ? readString(value.sessionId) : null;
+type PiOpenedSessionIdentity = Readonly<{ sessionId: string | null; sessionFile: string | null }>;
+
+function readSessionIdentityFromState(value: unknown): PiOpenedSessionIdentity {
+  if (!isRecord(value)) return { sessionId: null, sessionFile: null };
+  const sessionId = readString(value.sessionId);
+  const sessionFile = readString(value.sessionFile);
+  return { sessionId, sessionFile: sessionId && sessionFile && isAbsolute(sessionFile) ? sessionFile : null };
 }
 
 function readTimeoutMs(opts: Readonly<Record<string, unknown>> | undefined): number | null {
@@ -587,6 +593,7 @@ function createRuntimeOperations(params: Readonly<{
   let nativeMcpInventory: Set<string> | null = null;
   let nativeMcpInventoryIncomplete = false;
   let sessionId = params.initialSessionId;
+  let sessionFile: string | null = null;
   let activeTurn: ActiveTurnState | null = null;
   let activeTurnCheckpoint: PiTurnEntryCheckpoint | null = null;
   let activeTurnStartObserved = false;
@@ -1035,7 +1042,8 @@ function createRuntimeOperations(params: Readonly<{
           ownedLifecycle.remainingMs('provider session state'),
         ), 'provider session state');
         let openedState = stateBefore.data;
-        sessionId = readSessionIdFromState(openedState);
+        let observedIdentity = readSessionIdentityFromState(openedState);
+        sessionId = observedIdentity.sessionId;
         const forkSourceId = params.forkSourceProviderSessionId;
         if (forkSourceId) {
           // Pi also accepts prefixes on --session. Verify the opened native
@@ -1064,15 +1072,13 @@ function createRuntimeOperations(params: Readonly<{
             ownedLifecycle.remainingMs('provider session state'),
           ), 'provider session state');
           openedState = stateAfter.data;
-          sessionId = readDistinctNativeForkChildSessionId(readSessionIdFromState(openedState), forkSourceId);
+          observedIdentity = readSessionIdentityFromState(openedState);
+          sessionId = readDistinctNativeForkChildSessionId(observedIdentity.sessionId, forkSourceId);
           if (!sessionId) {
             throw new Error('Pi did not open a distinct native fork child');
           }
-          if (selectedChildId) {
-            const childFile = isRecord(openedState) ? readString(openedState.sessionFile) : null;
-            if (sessionId !== selectedChildId || !childFile || !isAbsolute(childFile)) {
-              throw new Error('Pi did not reopen the native child at the selected turn');
-            }
+          if (selectedChildId && (sessionId !== selectedChildId || !observedIdentity.sessionFile)) {
+            throw new Error('Pi did not reopen the native child at the selected turn');
           }
         } else if (!sessionId && !requestedResumeSelector) {
           await ownedLifecycle.waitFor(params.rpc.send(
@@ -1084,7 +1090,8 @@ function createRuntimeOperations(params: Readonly<{
             ownedLifecycle.remainingMs('provider session state'),
           ), 'provider session state');
           openedState = stateAfter.data;
-          sessionId = readSessionIdFromState(openedState);
+          observedIdentity = readSessionIdentityFromState(openedState);
+          sessionId = observedIdentity.sessionId;
         }
         if (!sessionId && requestedResumeSelector && requestedProviderSessionId) {
           sessionId = requestedProviderSessionId;
@@ -1092,6 +1099,7 @@ function createRuntimeOperations(params: Readonly<{
         if (!sessionId) {
           throw new Error('Pi did not return a session id');
         }
+        sessionFile = observedIdentity.sessionId === sessionId ? observedIdentity.sessionFile : null;
         publishResumeIdentity({
           isExistingResume: requestedResumeSelector !== null || forkSourceId !== undefined,
           hasResumeEvidence: isRecord(openedState) && typeof openedState.messageCount === 'number' && openedState.messageCount > 0,
@@ -1277,7 +1285,7 @@ function createRuntimeOperations(params: Readonly<{
       return true;
     },
     readSessionIdentity() {
-      return { sessionId };
+      return { sessionId, sessionFile };
     },
     async updateSessionRuntimeConfig(update): Promise<readonly string[]> {
       const changed: string[] = [];
@@ -1355,7 +1363,7 @@ export type PiExecutionRunConversationParams = Omit<PiRuntimeOperationsParams, '
 
 export type PiConversationRuntime<TEvent extends PiRuntimeEvent = PiRuntimeEvent> = Pick<
   AgentSessionRuntime,
-  'send' | 'cancel' | 'updateConfiguration' | 'compact' | 'dispose' | 'runtimeDescriptorV1' | 'conversationRollback'
+  'send' | 'cancel' | 'updateConfiguration' | 'compact' | 'dispose' | 'runtimeDescriptorV1' | 'conversationRollback' | 'describeExternalTranscriptSource'
 > & Readonly<{
   watch(listener: (event: TEvent) => void): Readonly<{ dispose(): void }>;
 }>;
@@ -2087,8 +2095,20 @@ async function createPiConversationRuntimeOperations(
     }
   }
   runtimeOwnsResources = true;
+  const sourceEnvironment = readPiSessionStoreEnvironment({
+    env: spec.launch.env,
+    unsetEnvKeys: spec.launch.unsetEnvKeys,
+    readEnvironment: params.services.exec.readEnvironment,
+  });
   return {
     ...runtime,
+    ...(happierSessionId ? {
+      describeExternalTranscriptSource({ providerSessionId, nativeSessionLogPath }) {
+        const opened = operations.readSessionIdentity();
+        const file = nativeSessionLogPath ?? (opened.sessionId === providerSessionId ? opened.sessionFile : null);
+        return file ? describeOpenedPiTranscriptSource(sourceEnvironment, params.cwd, file) : undefined;
+      },
+    } : {}),
     ...(happierSessionId ? { conversationRollback: createPiTurnRollbackControl({
       rpc,
       configPath: happierToolsExtension.configPath,
