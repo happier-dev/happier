@@ -7,6 +7,9 @@
 .entry__text { min-width: 0; }
 .entry__line { font-size: clamp(18px, 1.5vw, 21px); letter-spacing: -.02em; margin: 14px 0 0; }
 .entry__line b { font-weight: 500; }
+.linked::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--fg-4); }
+.linked[data-tone="live"]::before { background: var(--live); }
+.linked[data-tone="attention"]::before { background: var(--attention); }
 .linked { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; padding: 10px 14px; border-radius: var(--r-2); background: var(--fill); box-shadow: 0 0 0 1px var(--line) inset; font-size: 14.5px; color: var(--fg-2); text-wrap: pretty; }
 .entry-turn .pass { animation: passTurn 1s var(--ease-out) both; }
 @keyframes passTurn { from { transform: rotateY(-78deg) translateZ(-30px); opacity: 0; } 40% { opacity: 1; } }

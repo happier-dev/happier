@@ -1869,6 +1869,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/plans/githubStarV1',
     '@happier-dev/protocol/plans/happierCloudPlansCatalog',
     '@happier-dev/protocol/plans/hostedComputeSizes',
+    '@happier-dev/protocol/plans/planFactIds',
     '@happier-dev/protocol/plans/planLowerings',
     '@happier-dev/protocol/plans/providerOffersV1',
     '@happier-dev/protocol/plans/supporterV1',

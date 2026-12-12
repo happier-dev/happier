@@ -74,7 +74,12 @@ if (seats) {
     group(0, people, paid ? SEATS.seatLabel : 'Team Free');
     $('[data-seat-count]').textContent = `${people} ${people === 1 ? 'active member' : 'active members'}`;
     $('[data-seat-bill]').textContent = usd(paid * SEAT_MINOR);
-    $('[data-seat-note]').textContent = paid ? `a month: ${paid} seats at ${usd(SEAT_MINOR)}, each with ${SEATS.paidPlan}; up to ${paid * GUESTS_PER_SEAT} free guests` : `a month on Team Free, up to ${FREE_SEATS} people including guests`;
+    const note = $('[data-seat-note]'); note.replaceChildren();
+    if (paid) {
+      /* The plan's name stays on one line: "Pro · Always-On" never breaks at its hyphen. */
+      const plan = document.createElement('span'); plan.className = 'nw'; plan.textContent = SEATS.paidPlan;
+      note.append(`a month: ${paid} seats at ${usd(SEAT_MINOR)}, each with `, plan, `; up to ${paid * GUESTS_PER_SEAT} free guests`);
+    } else note.textContent = `a month on Team Free, up to ${FREE_SEATS} people including guests`;
     $('[data-seat-less]').disabled = people <= 1; $('[data-seat-more]').disabled = people >= 12;
     prevPeople = people;
   }

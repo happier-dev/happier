@@ -1871,6 +1871,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/plans/githubStarV1': () => import('../../plans/githubStarV1.js'),
     '@happier-dev/protocol/plans/happierCloudPlansCatalog': () => import('../../plans/happierCloudPlansCatalog.js'),
     '@happier-dev/protocol/plans/hostedComputeSizes': () => import('../../plans/hostedComputeSizes.js'),
+    '@happier-dev/protocol/plans/planFactIds': () => import('../../plans/planFactIds.js'),
     '@happier-dev/protocol/plans/planLowerings': () => import('../../plans/planLowerings.js'),
     '@happier-dev/protocol/plans/providerOffersV1': () => import('../../plans/providerOffersV1.js'),
     '@happier-dev/protocol/plans/supporterV1': () => import('../../plans/supporterV1.js'),

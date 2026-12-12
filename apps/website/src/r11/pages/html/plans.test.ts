@@ -3,7 +3,9 @@
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 as CATALOG } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { describe, expect, it } from 'vitest';
 
-import { catalogWithPublicLimits } from '../../data/cloudPlans';
+import { planCompareFactIds, planPrintFactIds } from '@happier-dev/protocol/plans/planFactIds';
+
+import { catalogWithPublicLimits, CLOUD_PLAN_COLUMNS } from '../../data/cloudPlans';
 import { HTML, renderPlans } from './plans';
 
 const dollars = (minor: number) =>
@@ -80,7 +82,7 @@ describe('/plans reads the Happier Cloud catalog', () => {
     const events = (count: number) => count.toLocaleString('en-US');
     expect(doc.querySelectorAll('.cc--labels [data-fact="analytics"][data-extra]')).toHaveLength(1);
     for (const id of ['free', 'lite', 'plus'] as const) {
-      expect(cells(doc, id)).toEqual(['—', undefined]);
+      expect(cells(doc, id)).toEqual(['Self-host', undefined]);
     }
     expect(cells(doc, 'pro')).toEqual([
       `${events(analytics.pro.eventsPerMonth)} events / month`,
@@ -88,7 +90,7 @@ describe('/plans reads the Happier Cloud catalog', () => {
     ]);
     expect(cells(doc, 'team')).toEqual([
       `${events(analytics.team.eventsPerMonthPooled)} pooled events / month`,
-      `${analytics.team.retentionDays} days retention · Team Free —`,
+      `${analytics.team.retentionDays} days retention`,
     ]);
 
     const changed = {
@@ -105,6 +107,22 @@ describe('/plans reads the Happier Cloud catalog', () => {
       '900,001 pooled events / month',
       '56 days retention · Team Free 6,000 events / month, 10 days retention',
     ]);
+  });
+
+  it('compares every limit the protocol plan-fact owner lists, the printed ones first', () => {
+    const limits = CLOUD_PLAN_COLUMNS.map((column) => column.limits);
+    const printed = planPrintFactIds(limits);
+    const expected = [...printed, ...planCompareFactIds(limits).filter((id) => !printed.includes(id))];
+    const doc = page();
+    const labelled = [...doc.querySelectorAll('.cc--labels [data-fact]')].map((row) => row.getAttribute('data-fact'));
+    expect(labelled).toEqual(expected);
+    // The six the app compares and the site once left out.
+    expect(labelled).toEqual(expect.arrayContaining(['machines', 'agents', 'alwaysOnEvents', 'crawl', 'searchConsole', 'social']));
+    // Every plan column carries every row, and a plan that runs none of a hosted allowance says so the same way.
+    for (const column of doc.querySelectorAll('[data-plan-col]')) {
+      expect([...column.querySelectorAll('[data-fact]')].map((row) => row.getAttribute('data-fact'))).toEqual(expected);
+    }
+    expect(doc.querySelector('[data-plan-col="free"] [data-fact="voiceSessions"] dd')?.textContent).toBe('Self-host');
   });
 
   it('prices the add-ons from the catalog and offers no Hosted Home', () => {

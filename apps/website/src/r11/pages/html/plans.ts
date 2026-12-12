@@ -184,7 +184,7 @@ const FAQ: ReadonlyArray<readonly [string, string]> = [
     ['What is free, and what do paid plans cover?', 'Happier does not sell permission to use software. Every software capability is MIT-licensed and free to run on your own infrastructure. Paid plans cover Team seats and what Happier Cloud operates for you: longer Cloud history and storage, Always-On connections, management and monitoring for servers on your provider account, hosted product analytics, Backup Vault, and Happier Voice. Model subscriptions, API keys, and cloud providers you connect are supplied and billed separately. Every option keeps an equal path you can run yourself.'],
     ['What happens when I reach a limit?', `Metered features stop at your limit; you are never billed past your plan. Requests running at the same moment can go slightly over a usage limit.${PUBLISHED_ADD_ONS.voicePack || PUBLISHED_ADD_ONS.extraManagedServer || PUBLISHED_ADD_ONS.extraServerMonitors ? ' Available add-ons are separate purchases you choose.' : ''}`],
     ...(lite ? [['What’s the difference between Lite and the Supporter Pack?', `Lite keeps more on Happier Cloud: sessions ${retention(lite.limits.sessionRetentionDays)} after their last activity, ${lite.limits.pinnedSessions} pins and subagent transcripts for ${retention(lite.limits.subagentRetentionDays)}. The Supporter Pack changes no limits. It’s a thank-you anyone can buy, on any server, self-hosted included.`] as const] : []),
-    [`What happens when a session reaches ${retention(free.sessionRetentionDays)}?`, 'The app shows eligible sessions in Keep or let go during the notice window, 30 days by default. A session leaves Happier Cloud only after your Account receives the current policy notice and that window has passed. Pin it or keep working in it and it stays. After it leaves, the session stays in your list under External, where you can keep reading it from your agent’s log while that log exists and its machine is online. We can’t bring our copy back, because it’s encrypted to your devices. You can export any session as Markdown or JSON first.'],
+    [`What happens when a session reaches ${retention(free.sessionRetentionDays)}?`, 'The app shows eligible sessions in Keep or let go during the notice window, 30 days by default. A session leaves Happier Cloud only after your Account receives the current policy notice and that window has passed. Pin it or keep working in it and it stays. After it leaves, the session stays in your list under External, where you can keep reading it from your agent’s log while that log exists and its machine is online. We can’t bring our copy back once it has left, so export any session as Markdown or JSON first.'],
     ['What happens if I cancel?', `Your subscription ends after the period you paid for. You keep your paid history limits for another ${CATALOG.config.graceDays} days, then Free limits apply. Pins above ${free.pinnedSessions} stay pinned.`],
     ['I self-host. Can I still get the Supporter Pack?', 'Yes. The Supporter Pack works from any server.'],
     ['Can these numbers change?', 'Yes. Nothing changes until everyone on Happier Cloud has had 30 days’ notice in the app. The Terms of Sale set out how.'],
@@ -249,7 +249,25 @@ export function renderPlans(analytics: CloudAnalyticsAllowances): string {
     <div class="below"><span>Prices are in ${CURRENCY_NAME_PLURAL}. Monthly subscriptions renew until you cancel. On the web, the Supporter Pack is also available as a one-time purchase. In the App Store and Google Play, it comes in fixed amounts.</span></div>
   </section>
 
-  <section class="s s--norule" id="runs-for-you" data-sky="dawn" aria-labelledby="runs-h"><div class="page">
+  <section class="s s--norule" id="history" data-sky="warm" aria-labelledby="hist-h"><div class="page">
+    <div class="head" data-quiet>
+      <h2 class="h2" id="hist-h">What keeping more looks like. <span class="soft">Same year, three plans.</span></h2>
+      <p class="lede">An example year: each tick is a session, gold dots are pinned. A session that leaves Happier Cloud stays in your list under External, and you can export anything first, on any plan.</p>
+    </div>
+    <div class="ribbons sheet">
+      ${RIBBONS}
+      <div class="rib__foot">
+        <div class="rib__axis" aria-hidden="true"><span>A year ago</span><span>6 months</span><span>Today</span></div>
+        <ul class="rib__legend">
+          <li><i class="k k--on"></i>On Happier Cloud</li>
+          <li><i class="k k--pin"></i>Pinned, stays</li>
+          <li><i class="k k--off"></i>In your list under External</li>
+        </ul>
+      </div>
+    </div>
+  </div></section>
+
+  <section class="s" id="runs-for-you" data-sky="dawn" aria-labelledby="runs-h"><div class="page">
     <div class="head" data-quiet>
       <p class="kicker"><canvas data-dot-icon="cloud" data-size="22" aria-hidden="true"></canvas>When Happier runs it for you</p>
       <h2 class="h2" id="runs-h">Run it on your own machines, or let Happier Cloud run it.</h2>
@@ -272,24 +290,6 @@ export function renderPlans(analytics: CloudAnalyticsAllowances): string {
       <p class="lede">Each is something Happier runs for you, with a free path on your own server.</p>
     </div>
     <ul class="addons sheet">${ADDONS_HTML}</ul>
-  </div></section>
-
-  <section class="s" id="history" data-sky="warm" aria-labelledby="hist-h"><div class="page">
-    <div class="head" data-quiet>
-      <h2 class="h2" id="hist-h">History on Happier Cloud.</h2>
-      <p class="lede">An example history: each tick is a session, gold dots are pinned.</p>
-    </div>
-    <div class="ribbons sheet">
-      ${RIBBONS}
-      <div class="rib__foot">
-        <div class="rib__axis" aria-hidden="true"><span>A year ago</span><span>6 months</span><span>Now</span></div>
-        <ul class="rib__legend">
-          <li><i class="k k--on"></i>On Happier Cloud</li>
-          <li><i class="k k--pin"></i>Pinned, stays</li>
-          <li><i class="k k--off"></i>In your list under External</li>
-        </ul>
-      </div>
-    </div>
   </div></section>
 
   ${CATALOG.config.teams ? `<section class="s" id="teams" data-sky="blue" aria-labelledby="teams-h"><div class="page">

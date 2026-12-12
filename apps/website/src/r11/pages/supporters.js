@@ -38,7 +38,9 @@ const linkedLine = !(linked in LINKED) ? null
     ? (retry && linked === 'none' ? DISCORD_LINKED.retry : DISCORD_LINKED[linked]) + (retry && linked === 'supporter' ? ` ${DISCORD_LINKED.retry}` : '')
     : LINKED[linked];
 function heroCopy(entry) {
-  const banner = linkedLine ? `<p class="linked">${esc(linkedLine)}</p>` : '';
+  /* The result's tone: a linked account is good news, an unverifiable one needs the person, "none" is only information. */
+  const tone = linked === 'error' || retry ? 'attention' : linked === 'none' ? 'quiet' : 'live';
+  const banner = linkedLine ? `<p class="linked" data-tone="${tone}" role="status">${esc(linkedLine)}</p>` : '';
   if (entryN && entry) {
     return `${banner}<div class="entry"><div class="tilt entry-turn" data-tilt>${passHtml({ edition: 'supporter', number: entry.number, name: entry.name ? esc(entry.name) : 'Supporter', since: entry.since ? String(entry.since) : '—', w: Math.min(300, innerWidth - 56) })}</div>
       <div class="entry__text"><h1 style="font-size:clamp(34px,3.6vw,52px)">Thank you.</h1><p class="entry__line">${supporterLineHtml(entry)}</p><p class="lede">This number is yours and it stays yours. Your dot on the planet is the one marked here.</p><div class="actions"><a class="btn btn--ghost" href="#wall">See your ${entry.name ? 'name' : 'number'} on the wall</a></div></div></div>`;
@@ -102,7 +104,8 @@ fetchPublicStat('supporters.json', parseSupporters).then((file) => {
   const entry = entryN ? file?.entries.find((row) => row.number === Number(entryN)) ?? null : null;
   paintHero(entry);
   renderWall(file, entry);
-  if (file) planet.show(file, { entry });
+  /* No readable wall still shows the planet, unlit: the hero's right half is never left empty. */
+  planet.show(file ?? { total: 0, entries: [] }, { entry });
 });
 world.onRepaint(() => paintPasses());
 world.onRepaint(() => paintOrbits($('[data-orbits] canvas')));

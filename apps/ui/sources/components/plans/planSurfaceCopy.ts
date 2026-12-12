@@ -1,5 +1,6 @@
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import type { AccountLimitsV1, AccountPlanResponseV1, PlanDefinitionV1, PlanPriceV1 } from '@happier-dev/protocol';
+import { PLAN_FACT_LIMIT_KEY, planCompareFactIds, planPrintFactIds, planFactAllowance, type PlanFactId } from '@happier-dev/protocol/plans/planFactIds';
 import { countSupporterMonths } from '@happier-dev/protocol/plans/supporterV1';
 
 import { showsHostedPrices, type CheckoutOpenResult } from '@/sync/domains/purchases/purchaseFlow';
@@ -88,24 +89,7 @@ export function buildPlanLadder(params: Readonly<{
     return columns;
 }
 
-export type PlanFactId =
-    | 'history'
-    | 'subagents'
-    | 'toolOutputs'
-    | 'pins'
-    | 'files'
-    | 'machines'
-    | 'agents'
-    | 'servers'
-    | 'monitors'
-    | 'voice'
-    | 'voiceSessions'
-    | 'automationRuns'
-    | 'alwaysOnEvents'
-    | 'analytics'
-    | 'crawl'
-    | 'searchConsole'
-    | 'social';
+export type { PlanFactId };
 
 /**
  * One plan fact, read from a column's limits: `key` is the leader's short key, `title` the comparison row's name and
@@ -119,10 +103,7 @@ export type PlanFact = Readonly<{
     value: (limits: AccountLimitsV1) => string;
 }>;
 
-/** A spend-bearing allowance: a positive number is what Happier runs for you; none means you run it yourself. */
-function allowance(value: number | null | undefined): number {
-    return typeof value === 'number' && value > 0 ? value : 0;
-}
+const allowance = planFactAllowance;
 
 function formatAllowance(value: number | null | undefined, locale?: string): string {
     const count = allowance(value);
@@ -143,20 +124,20 @@ function formatCapacity(value: number | null | undefined, locale?: string): stri
 /** Built per call, so a language change reaches the keys and titles. One list for the ladder, "What changes" and the Home's Plans page. */
 export function planFacts(): Readonly<Record<PlanFactId, PlanFact>> {
     return {
-    history: { id: 'history', limit: 'sessionRetentionDays', key: t('planSurface.factHistory'), title: t('planSurface.ladderSessions'), value: (limits) => formatRetentionPeriod(limits.sessionRetentionDays) },
-    subagents: { id: 'subagents', limit: 'subagentRetentionDays', key: t('planSurface.factSubagents'), title: t('planSurface.ladderSubagents'), value: (limits) => formatRetentionPeriod(limits.subagentRetentionDays) },
-    toolOutputs: { id: 'toolOutputs', limit: 'toolOutputRetentionDays', key: t('planSurface.factToolOutputs'), title: t('planSurface.ladderToolOutputs'), value: (limits) => formatRetentionPeriod(limits.toolOutputRetentionDays) },
-    pins: { id: 'pins', limit: 'pinnedSessions', key: t('planSurface.factPins'), title: t('planSurface.ladderPins'), value: (limits) => formatPinLimit(limits.pinnedSessions) },
-    files: { id: 'files', limit: 'artifactStorageBytes', key: t('planSurface.factFiles'), title: t('planSurface.ladderFiles'), value: (limits) => formatStorageLimit(limits.artifactStorageBytes) },
-    machines: { id: 'machines', limit: 'registeredPersistentMachinesMax', key: t('planSurface.factMachines'), title: t('planSurface.ladderMachines'), value: (limits) => formatCapacity(limits.registeredPersistentMachinesMax) },
-    agents: { id: 'agents', limit: 'concurrentInteractiveRuns', key: t('planSurface.factAgents'), title: t('planSurface.ladderAgentsAtOnce'), value: (limits) => formatCapacity(limits.concurrentInteractiveRuns) },
-    alwaysOnEvents: { id: 'alwaysOnEvents', limit: 'hostedIngressEventsPerMonth', key: t('planSurface.factAlwaysOnEvents'), title: t('planSurface.ladderAlwaysOnEvents'), value: (limits) => formatMonthlyAllowance(limits.hostedIngressEventsPerMonth) },
-    analytics: { id: 'analytics', limit: 'hostedAnalyticsEventsPerMonth', key: t('planSurface.factAnalytics'), title: t('planSurface.ladderAnalytics'), value: (limits) => formatMonthlyAllowance(limits.hostedAnalyticsEventsPerMonth) },
-    servers: { id: 'servers', limit: 'includedManagedServers', key: t('planSurface.factServers'), title: t('planSurface.ladderServers'), value: (limits) => formatAllowance(limits.includedManagedServers) },
-    monitors: { id: 'monitors', limit: 'includedServerMonitors', key: t('planSurface.factMonitors'), title: t('planSurface.ladderMonitors'), value: (limits) => formatAllowance(limits.includedServerMonitors) },
+    history: { id: 'history', limit: PLAN_FACT_LIMIT_KEY.history, key: t('planSurface.factHistory'), title: t('planSurface.ladderSessions'), value: (limits) => formatRetentionPeriod(limits.sessionRetentionDays) },
+    subagents: { id: 'subagents', limit: PLAN_FACT_LIMIT_KEY.subagents, key: t('planSurface.factSubagents'), title: t('planSurface.ladderSubagents'), value: (limits) => formatRetentionPeriod(limits.subagentRetentionDays) },
+    toolOutputs: { id: 'toolOutputs', limit: PLAN_FACT_LIMIT_KEY.toolOutputs, key: t('planSurface.factToolOutputs'), title: t('planSurface.ladderToolOutputs'), value: (limits) => formatRetentionPeriod(limits.toolOutputRetentionDays) },
+    pins: { id: 'pins', limit: PLAN_FACT_LIMIT_KEY.pins, key: t('planSurface.factPins'), title: t('planSurface.ladderPins'), value: (limits) => formatPinLimit(limits.pinnedSessions) },
+    files: { id: 'files', limit: PLAN_FACT_LIMIT_KEY.files, key: t('planSurface.factFiles'), title: t('planSurface.ladderFiles'), value: (limits) => formatStorageLimit(limits.artifactStorageBytes) },
+    machines: { id: 'machines', limit: PLAN_FACT_LIMIT_KEY.machines, key: t('planSurface.factMachines'), title: t('planSurface.ladderMachines'), value: (limits) => formatCapacity(limits.registeredPersistentMachinesMax) },
+    agents: { id: 'agents', limit: PLAN_FACT_LIMIT_KEY.agents, key: t('planSurface.factAgents'), title: t('planSurface.ladderAgentsAtOnce'), value: (limits) => formatCapacity(limits.concurrentInteractiveRuns) },
+    alwaysOnEvents: { id: 'alwaysOnEvents', limit: PLAN_FACT_LIMIT_KEY.alwaysOnEvents, key: t('planSurface.factAlwaysOnEvents'), title: t('planSurface.ladderAlwaysOnEvents'), value: (limits) => formatMonthlyAllowance(limits.hostedIngressEventsPerMonth) },
+    analytics: { id: 'analytics', limit: PLAN_FACT_LIMIT_KEY.analytics, key: t('planSurface.factAnalytics'), title: t('planSurface.ladderAnalytics'), value: (limits) => formatMonthlyAllowance(limits.hostedAnalyticsEventsPerMonth) },
+    servers: { id: 'servers', limit: PLAN_FACT_LIMIT_KEY.servers, key: t('planSurface.factServers'), title: t('planSurface.ladderServers'), value: (limits) => formatAllowance(limits.includedManagedServers) },
+    monitors: { id: 'monitors', limit: PLAN_FACT_LIMIT_KEY.monitors, key: t('planSurface.factMonitors'), title: t('planSurface.ladderMonitors'), value: (limits) => formatAllowance(limits.includedServerMonitors) },
     voice: {
         id: 'voice',
-        limit: 'voiceMinutesPerMonth',
+        limit: PLAN_FACT_LIMIT_KEY.voice,
         key: t('planSurface.factVoice'),
         title: t('planSurface.ladderVoice'),
         value: (limits) => {
@@ -164,12 +145,12 @@ export function planFacts(): Readonly<Record<PlanFactId, PlanFact>> {
             return minutes > 0 ? t('planSurface.voiceMinutesPerMonth', { count: minutes }) : t('planSurface.voiceOwnKey');
         },
     },
-    voiceSessions: { id: 'voiceSessions', limit: 'voiceConcurrentSessions', key: t('planSurface.factVoiceSessions'), title: t('planSurface.ladderVoiceSessions'), value: (limits) => formatAllowance(limits.voiceConcurrentSessions) },
-    automationRuns: { id: 'automationRuns', limit: 'automationConcurrentRuns', key: t('planSurface.factAutomationRuns'), title: t('planSurface.ladderAutomationRuns'), value: (limits) => formatAllowance(limits.automationConcurrentRuns) },
+    voiceSessions: { id: 'voiceSessions', limit: PLAN_FACT_LIMIT_KEY.voiceSessions, key: t('planSurface.factVoiceSessions'), title: t('planSurface.ladderVoiceSessions'), value: (limits) => formatAllowance(limits.voiceConcurrentSessions) },
+    automationRuns: { id: 'automationRuns', limit: PLAN_FACT_LIMIT_KEY.automationRuns, key: t('planSurface.factAutomationRuns'), title: t('planSurface.ladderAutomationRuns'), value: (limits) => formatAllowance(limits.automationConcurrentRuns) },
     // Growth's monthly allowances, named as the quota rows name them.
-    crawl: { id: 'crawl', limit: 'growthCrawlPagesPerMonth', key: t('planSurface.factCrawl'), title: t('planSurface.quota.crawl'), value: (limits) => formatMonthlyAllowance(limits.growthCrawlPagesPerMonth) },
-    searchConsole: { id: 'searchConsole', limit: 'growthGscSyncsPerMonth', key: t('planSurface.factSearchConsole'), title: t('planSurface.quota.searchConsole'), value: (limits) => formatMonthlyAllowance(limits.growthGscSyncsPerMonth) },
-    social: { id: 'social', limit: 'growthSocialJobsPerMonth', key: t('planSurface.factSocial'), title: t('planSurface.quota.social'), value: (limits) => formatMonthlyAllowance(limits.growthSocialJobsPerMonth) },
+    crawl: { id: 'crawl', limit: PLAN_FACT_LIMIT_KEY.crawl, key: t('planSurface.factCrawl'), title: t('planSurface.quota.crawl'), value: (limits) => formatMonthlyAllowance(limits.growthCrawlPagesPerMonth) },
+    searchConsole: { id: 'searchConsole', limit: PLAN_FACT_LIMIT_KEY.searchConsole, key: t('planSurface.factSearchConsole'), title: t('planSurface.quota.searchConsole'), value: (limits) => formatMonthlyAllowance(limits.growthGscSyncsPerMonth) },
+    social: { id: 'social', limit: PLAN_FACT_LIMIT_KEY.social, key: t('planSurface.factSocial'), title: t('planSurface.quota.social'), value: (limits) => formatMonthlyAllowance(limits.growthSocialJobsPerMonth) },
     };
 }
 
@@ -188,11 +169,6 @@ export function planAudienceLine(column: Pick<PlanLadderColumn, 'id'>): string |
     }
 }
 
-/** Whether any column carries the fact: a server that runs none of it for anyone has no row for it. */
-function anyColumn(columns: readonly PlanLadderColumn[], carries: (limits: AccountLimitsV1) => boolean): boolean {
-    return columns.some((column) => carries(column.limits));
-}
-
 /**
  * The few facts every plan prints the same way, so the eye runs across the plans: history, files (where the server
  * has a file budget), pins, managed servers and Happier Voice (where a plan includes them). A plan that runs none of
@@ -200,41 +176,13 @@ function anyColumn(columns: readonly PlanLadderColumn[], carries: (limits: Accou
  */
 export function planPrintFacts(columns: readonly PlanLadderColumn[]): PlanFact[] {
     const PLAN_FACTS = planFacts();
-    const facts: PlanFact[] = [PLAN_FACTS.history];
-    if (anyColumn(columns, (limits) => limits.artifactStorageBytes !== null)) facts.push(PLAN_FACTS.files);
-    facts.push(PLAN_FACTS.pins);
-    if (anyColumn(columns, (limits) => allowance(limits.includedManagedServers) > 0)) facts.push(PLAN_FACTS.servers);
-    if (anyColumn(columns, (limits) => allowance(limits.voiceMinutesPerMonth) > 0)) facts.push(PLAN_FACTS.voice);
-    return facts;
+    return planPrintFactIds(columns.map((column) => column.limits)).map((id) => PLAN_FACTS[id]);
 }
 
 /** Every limit the server sends for these plans, for "Compare all features" and the rows "What changes" picks from. */
 export function planCompareRows(columns: readonly PlanLadderColumn[]): PlanFact[] {
     const PLAN_FACTS = planFacts();
-    const rows: PlanFact[] = [PLAN_FACTS.history, PLAN_FACTS.subagents];
-    // Tool outputs are kept apart from their session only where the server separates them (0.3).
-    if (anyColumn(columns, (limits) => limits.toolOutputRetentionDays !== null)) rows.push(PLAN_FACTS.toolOutputs);
-    rows.push(PLAN_FACTS.pins);
-    if (anyColumn(columns, (limits) => limits.artifactStorageBytes !== null)) rows.push(PLAN_FACTS.files);
-    // Capacity rows appear where the server sends a number for some plan (Happier Cloud does; a self-hosted ladder may not).
-    if (anyColumn(columns, (limits) => typeof limits.registeredPersistentMachinesMax === 'number')) rows.push(PLAN_FACTS.machines);
-    if (anyColumn(columns, (limits) => typeof limits.concurrentInteractiveRuns === 'number')) rows.push(PLAN_FACTS.agents);
-    const hosted: readonly [PlanFactId, (limits: AccountLimitsV1) => number | null | undefined][] = [
-        ['servers', (limits) => limits.includedManagedServers],
-        ['monitors', (limits) => limits.includedServerMonitors],
-        ['alwaysOnEvents', (limits) => limits.hostedIngressEventsPerMonth],
-        ['voice', (limits) => limits.voiceMinutesPerMonth],
-        ['voiceSessions', (limits) => limits.voiceConcurrentSessions],
-        ['automationRuns', (limits) => limits.automationConcurrentRuns],
-        ['analytics', (limits) => limits.hostedAnalyticsEventsPerMonth],
-        ['crawl', (limits) => limits.growthCrawlPagesPerMonth],
-        ['searchConsole', (limits) => limits.growthGscSyncsPerMonth],
-        ['social', (limits) => limits.growthSocialJobsPerMonth],
-    ];
-    for (const [id, read] of hosted) {
-        if (anyColumn(columns, (limits) => allowance(read(limits)) > 0)) rows.push(PLAN_FACTS[id]);
-    }
-    return rows;
+    return planCompareFactIds(columns.map((column) => column.limits)).map((id) => PLAN_FACTS[id]);
 }
 
 /**

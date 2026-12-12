@@ -56,9 +56,11 @@
 .stepper { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: var(--r-2); box-shadow: 0 0 0 1px var(--line-2) inset; }
 .stepper button { width: 36px; height: 36px; border-radius: 7px; display: grid; place-items: center; color: var(--fg-2); transition: background-color .15s, color .15s; }
 .stepper button:hover:not(:disabled) { background: var(--fill); color: var(--fg); }
+.stepper button:focus-visible { outline: 2px solid var(--azure); outline-offset: -2px; }
+.stepper button:active:not(:disabled) { background: var(--fill-2); }
 .stepper button:disabled { color: var(--fg-4); cursor: default; }
 .stepper output { min-width: 84px; text-align: center; font-size: 14.5px; font-variant-numeric: tabular-nums; }
-.seats__bill { display: flex; flex-direction: column; align-items: flex-end; text-align: right; }
+.seats__bill { display: flex; flex-direction: column; align-items: flex-end; text-align: right; flex: 1 1 240px; }
 .seats__bill b { font-weight: 400; font-size: 30px; letter-spacing: -.035em; line-height: 1.1; }
 .seats__bill span { font-size: 13.5px; color: var(--fg-3); }
 @media (max-width: 900px) { .teams { grid-template-columns: minmax(0, 1fr); } }

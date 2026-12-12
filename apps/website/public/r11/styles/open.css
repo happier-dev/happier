@@ -115,3 +115,27 @@
 .dusk__note { margin: 24px auto 0; max-width: 60ch; color: var(--fg-2); font-size: var(--fs-lede); line-height: 1.55; text-wrap: pretty; }
 /* Phone: the stance's paragraphs read left-aligned; the diagram keeps its own centre. */
 @media (max-width: 620px) { #why .page { text-align: left; } .manifesto__lead, .manifesto__more { margin-inline: 0; } }
+
+/* Empty: what a visitor sees until the first approved month. */
+.mempty { display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: 24px; align-items: center; padding: clamp(24px, 3vw, 40px); }
+.mempty p { margin: 0; font-size: clamp(22px, 2.2vw, 30px); line-height: 1.2; letter-spacing: -.028em; text-wrap: balance; }
+.mempty small { display: block; margin-top: 10px; font-size: 15px; letter-spacing: -.01em; color: var(--fg-2); line-height: 1.5; }
+@media (max-width: 560px) { .mempty { grid-template-columns: minmax(0, 1fr); } }
+
+/* What we won't do: six refusals at reading size, two columns, ruled. */
+.never { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 clamp(24px, 4vw, 64px); }
+.never li { display: flex; gap: 14px; align-items: baseline; padding: 20px 0; border-top: 1px solid var(--line); font-size: clamp(20px, 1.9vw, 27px); line-height: 1.2; letter-spacing: -.026em; text-wrap: balance; }
+.never li:nth-child(-n+2) { border-top: 0; }
+.never svg { flex: none; color: var(--fg-3); transform: translateY(2px); }
+@media (max-width: 720px) { .never { grid-template-columns: minmax(0, 1fr); } .never li:nth-child(2) { border-top: 1px solid var(--line); } }
+
+/* The limit log: dated entries, newest first. */
+.log { padding: clamp(20px, 2.4vw, 28px); }
+.log__entry + .log__entry { margin-top: 24px; padding-top: 24px; border-top: 1px solid var(--line); }
+.log__dates { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; justify-content: space-between; padding-bottom: 16px; margin-bottom: 16px; border-bottom: 1px solid var(--line); }
+.log__dates dl { margin: 0; display: flex; flex-wrap: wrap; gap: 8px 24px; font-size: 14px; }
+.log__dates dl div { display: flex; gap: 8px; align-items: center; }
+.log__dates dt { color: var(--fg-3); }
+.log__dates dd { margin: 0; font-variant-numeric: tabular-nums; }
+.log p { margin: 0; color: var(--fg-2); font-size: 16px; line-height: 1.62; text-wrap: pretty; }
+.log .log__none { color: var(--fg-2); }

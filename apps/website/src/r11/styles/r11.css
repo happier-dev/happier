@@ -24,12 +24,20 @@ html.light {
   --card-border: rgba(0, 0, 0, 0.08);
 }
 
+/* Dark is one family, the way light is: DESIGN.md's rule, neutral ink on faintly warm surfaces. globals.css's cool
+   #050507 page and the lab's warm ink used to meet here, so cool text sat on warm sheets. Surfaces stay the lab's warm
+   neutrals (lab.css :root); text, the muted steps and the rules are R=G=B. */
 html.dark {
-  --fg-primary: #f2efe9;
-  --fg-primary-soft: rgba(242, 239, 233, 0.58);
-  --muted: rgba(242, 239, 233, 0.56);
+  color-scheme: dark;
+  --bg: #0c0b0a; --bg-1: #131210; --bg-2: #1a1916; --bg-3: #23211d;
+  --fg: #f5f5f5; --fg-2: rgba(255, 255, 255, 0.7); --fg-3: rgba(255, 255, 255, 0.56); --fg-4: rgba(255, 255, 255, 0.3);
+  --line: rgba(255, 255, 255, 0.08); --line-2: rgba(255, 255, 255, 0.14); --fill: rgba(255, 255, 255, 0.045); --fill-2: rgba(255, 255, 255, 0.085);
+  --btn: #f5f5f5; --on-btn: #0c0b0a;
+  --fg-primary: #f5f5f5;
+  --fg-primary-soft: rgba(255, 255, 255, 0.58);
+  --muted: rgba(255, 255, 255, 0.56);
   --card: rgba(255, 255, 255, 0.03);
-  --card-border: rgba(242, 239, 233, 0.08);
+  --card-border: rgba(255, 255, 255, 0.08);
 }
 
 /* Lab-only corner switcher is never shown on production happier.dev */

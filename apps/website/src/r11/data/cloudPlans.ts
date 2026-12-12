@@ -7,6 +7,7 @@
  */
 import { CLOUD_TEAM_MEMBER_LIMITS, HAPPIER_CLOUD_PLANS_CATALOG_V1 as BASE_CATALOG } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { AccountLimitsV1Schema, PlanPriceV1Schema, type AccountLimitsV1, type PlanDefinitionV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { planCompareFactIds, planFactAllowance, planPrintFactIds, type PlanFactId } from '@happier-dev/protocol/plans/planFactIds';
 import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from '@happier-dev/protocol/sessions/organization/constants';
 
 declare const __HAPPIER_PUBLIC_PLANS__: unknown;
@@ -220,7 +221,7 @@ export const CLOUD_PLAN_COLUMNS: readonly CloudPlanColumn[] = [
     id: 'free',
     ...splitName(CATALOG.free.name),
     priceMinor: CATALOG.free.amountMinor,
-    per: 'a month',
+    per: 'forever',
     limits: CATALOG.free.limits,
     managedServers: CATALOG.free.limits.includedManagedServers ?? 0,
     voiceIncluded: (CATALOG.free.limits.voiceMinutesPerMonth ?? 0) > 0,
@@ -278,57 +279,37 @@ const selfHost = { value: 'Self-host' };
 const extraServer = money(CATALOG.addOns.extraManagedServer.amountMinor);
 
 function analyticsFact(events: number, days: number, pooled = false): PlanFactValue {
-  if (events === 0) return { value: '—' };
+  if (events === 0) return selfHost;
   return {
     value: `${count(events)} ${pooled ? 'pooled events' : 'events'} / month`,
     sub: `${retention(days)} retention`,
   };
 }
 
-/** The rows every column prints, in the app's order (planPrintFacts, then planCompareRows). */
-export const planFacts = (analytics: CloudAnalyticsAllowances): readonly PlanFact[] => [
-  {
-    id: 'history',
-    label: 'Session history',
-    sub: 'After last activity',
-    core: true,
-    value: (c) => ({ value: retention(c.limits.sessionRetentionDays) }),
-  },
-  {
-    id: 'files',
-    label: 'Files',
-    core: true,
-    value: (c) => ({ value: storage(c.limits.artifactStorageBytes) }),
-  },
-  {
-    id: 'pins',
-    label: 'Pins',
-    core: true,
-    value: (c) => ({
-      value:
-        c.limits.pinnedSessions === null
-          ? 'No limit'
-          : count(c.limits.pinnedSessions),
-    }),
-  },
-  {
-    id: 'servers',
+/** The count a plan prints for a numeric capacity: the number, or "No limit" where the plan sets none. */
+const capacity = (value: number | null | undefined): PlanFactValue => ({ value: typeof value === 'number' ? count(value) : 'No limit' });
+/** A hosted allowance: the number a plan runs for you, or "Self-host" where it runs none. */
+const hosted = (value: number | null | undefined): PlanFactValue => (planFactAllowance(value) > 0 ? { value: count(value!) } : selfHost);
+const perMonth = (value: number | null | undefined): PlanFactValue => (planFactAllowance(value) > 0 ? { value: `${count(value!)} / month` } : selfHost);
+const perMember = (c: CloudPlanColumn, fact: PlanFactValue): PlanFactValue => (c.perMember ? { ...fact, sub: 'Per member' } : fact);
+
+/**
+ * How each fact reads. WHICH facts a set of plans carries, and their order, is the protocol's
+ * (`planFactIds.ts`, the same owner the app's ladder reads); this record only names and formats them, so a limit the
+ * protocol adds is a type error here until the site words it.
+ */
+const FACTS = (analytics: CloudAnalyticsAllowances): Record<PlanFactId, Omit<PlanFact, 'id' | 'core'>> => ({
+  history: { label: 'Session history', sub: 'After last activity', value: (c) => ({ value: retention(c.limits.sessionRetentionDays) }) },
+  files: { label: 'Files', value: (c) => ({ value: storage(c.limits.artifactStorageBytes) }) },
+  pins: { label: 'Pins', value: (c) => ({ value: c.limits.pinnedSessions === null ? 'No limit' : count(c.limits.pinnedSessions) }) },
+  servers: {
     label: 'Managed servers',
     sub: 'Managed on your provider account',
-    core: true,
-    value: (c) =>
-      c.managedServers > 0
-        ? {
-            value: `${c.managedServers} included`,
-            sub: `+${extraServer} a month each`,
-          }
-        : selfHost,
+    value: (c) => (c.managedServers > 0 ? { value: `${c.managedServers} included`, sub: `+${extraServer} a month each` } : selfHost),
   },
-  {
-    id: 'voice',
+  voice: {
     label: 'Happier Voice',
     sub: 'Dictation or your own Voice setup on any plan',
-    core: true,
     value: (c) =>
       c.voiceIncluded
         ? {
@@ -337,51 +318,16 @@ export const planFacts = (analytics: CloudAnalyticsAllowances): readonly PlanFac
           }
         : { value: 'Dictation or own setup' },
   },
-  {
-    id: 'subagents',
-    label: 'Subagent transcripts',
-    core: false,
-    value: (c) => ({ value: retention(c.limits.subagentRetentionDays) }),
-  },
-  {
-    id: 'toolOutputs',
-    label: 'Tool outputs',
-    core: false,
-    value: (c) => ({
-      value: retention(c.limits.toolOutputRetentionDays ?? null),
-    }),
-  },
-  {
-    id: 'monitors',
-    label: 'Server monitors',
-    core: false,
-    value: (c) =>
-      (c.limits.includedServerMonitors ?? 0) > 0
-        ? { value: count(c.limits.includedServerMonitors!) }
-        : selfHost,
-  },
-  {
-    id: 'voiceSessions',
-    label: 'Voice sessions at once',
-    core: false,
-    value: (c) =>
-      (c.limits.voiceConcurrentSessions ?? 0) > 0
-        ? { value: count(c.limits.voiceConcurrentSessions!) }
-        : { value: 'Own key' },
-  },
-  {
-    id: 'automationRuns',
-    label: 'Automation runs at once',
-    core: false,
-    value: (c) => {
-            const runs = c.limits.automationConcurrentRuns;
-            return { value: runs === null || runs === undefined ? 'No limit' : count(runs) };
-        },
-  },
-  {
-    id: 'analytics',
+  subagents: { label: 'Subagent transcripts', value: (c) => ({ value: retention(c.limits.subagentRetentionDays) }) },
+  toolOutputs: { label: 'Tool outputs', value: (c) => ({ value: retention(c.limits.toolOutputRetentionDays ?? null) }) },
+  machines: { label: 'Connected machines', value: (c) => perMember(c, capacity(c.limits.registeredPersistentMachinesMax)) },
+  agents: { label: 'Agents working at once', value: (c) => perMember(c, capacity(c.limits.concurrentInteractiveRuns)) },
+  alwaysOnEvents: { label: 'Always-On events', value: (c) => perMember(c, perMonth(c.limits.hostedIngressEventsPerMonth)) },
+  monitors: { label: 'Server monitors', value: (c) => hosted(c.limits.includedServerMonitors) },
+  voiceSessions: { label: 'Voice sessions at once', value: (c) => hosted(c.limits.voiceConcurrentSessions) },
+  automationRuns: { label: 'Automation runs at once', value: (c) => hosted(c.limits.automationConcurrentRuns) },
+  analytics: {
     label: 'Hosted product analytics',
-    core: false,
     value: (c) => {
       const allowance = analytics[c.id];
       if ('eventsPerMonth' in allowance) {
@@ -390,10 +336,25 @@ export const planFacts = (analytics: CloudAnalyticsAllowances): readonly PlanFac
       const paid = analyticsFact(allowance.eventsPerMonthPooled, allowance.retentionDays, true);
       const free = analyticsFact(analytics.teamFree.eventsPerMonth, analytics.teamFree.retentionDays);
       const freeDetail = free.sub ? `${free.value}, ${free.sub}` : free.value;
-      return { value: paid.value, sub: [paid.sub, `Team Free ${freeDetail}`].filter(Boolean).join(' · ') };
+      return { value: paid.value, sub: [paid.sub, free.value === selfHost.value ? '' : `Team Free ${freeDetail}`].filter(Boolean).join(' · ') };
     },
   },
-];
+  crawl: { label: 'Crawl pages', sub: 'Growth site audits', value: (c) => perMonth(c.limits.growthCrawlPagesPerMonth) },
+  searchConsole: { label: 'Search Console syncs', sub: 'Search performance imports', value: (c) => perMonth(c.limits.growthGscSyncsPerMonth) },
+  social: { label: 'Social jobs', sub: 'Scheduled posts', value: (c) => perMonth(c.limits.growthSocialJobsPerMonth) },
+});
+
+/**
+ * The rows every column prints: the facts all plans print the same way, then, behind "Compare every limit", every
+ * other limit the catalog carries. Which rows, and their order, come from the protocol's plan fact owner.
+ */
+export const planFacts = (analytics: CloudAnalyticsAllowances): readonly PlanFact[] => {
+  const all = CLOUD_PLAN_COLUMNS.map((c) => c.limits);
+  const describe = FACTS(analytics);
+  const printed = planPrintFactIds(all);
+  const rest = planCompareFactIds(all).filter((id) => !printed.includes(id));
+  return [...printed.map((id) => ({ id, core: true, ...describe[id] })), ...rest.map((id) => ({ id, core: false, ...describe[id] }))];
+};
 
 /** The Supporter Pack and the Company / Self-Hosted Server pass, for /plans, /open and /supporters. */
 export const SUPPORTER_FROM = money(

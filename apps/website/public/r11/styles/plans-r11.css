@@ -149,14 +149,11 @@
   .rib canvas { height: 56px; }
 }
 
-/* ── R19 P7 phone: "When Happier runs it for you" follows the Cloud plans above it: one swipe strip, one service wide with
-   the next peeking, and each card keeps both ways to run it, labelled, so neither reads as the lesser path. ─────────── */
+/* ── Phone: "When Happier runs it for you" follows the Cloud plans above it: one column, a service per block, and each
+   block keeps both ways to run it, labelled, so neither reads as the lesser path. Nothing hides behind a swipe. ─────── */
 @media (max-width: 620px) {
   .runs__head { display: none; }
-  .runs__rows { display: flex; overflow-x: auto; overflow-y: clip; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
-  .runs__rows::-webkit-scrollbar { display: none; }
-  .run { flex: 0 0 84%; display: flex; flex-direction: column; gap: 0; padding: 24px 20px; scroll-snap-align: start; }
-  .run + .run { border-top: 0; border-left: 1px solid var(--line); }
+  .run { display: flex; flex-direction: column; gap: 0; padding: 24px 20px; }
   .run__id { display: block; }
   .run__price { margin-top: 4px; text-align: left; }
   .run__cell { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
@@ -165,15 +162,16 @@
   .runs__note { margin-top: 14px; padding-inline: 0; }
 }
 
-/* ── Below 980: the ladder becomes one swipe strip, a plan and a half wide on tablets and one plan with the next peeking
-   on phones (R19 lane G's strip, now for all five). Each card names its own rows, in the same order, so swiping compares
-   them line by line; the button moves to the card's foot. "Export or self-host anytime" moves under the strip. ─────── */
+/* ── Below 980: the ladder stacks. Every plan is a full card in one column (two across on a tablet), each naming its own
+   rows in the same order, so prices and limits compare by scrolling, never by swiping. The button sits at the card's
+   foot; "Export or self-host anytime" moves under the stack. ─────── */
 @media (max-width: 980px) {
-  .cloud { display: flex; padding: 0; overflow-x: auto; overflow-y: clip; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
-  .cloud::-webkit-scrollbar { display: none; }
+  .cloud { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: none; align-items: stretch; padding: 0; }
   .cloud > .cc--labels { display: none; }
-  .cc { flex: 0 0 min(42%, 320px); display: flex; flex-direction: column; padding: 26px 24px 24px; scroll-snap-align: start; }
-  .cc + .cc { border-left: 1px solid var(--line); }
+  .cc { grid-row: auto; display: flex; flex-direction: column; padding: 26px 24px 24px; border-top: 1px solid var(--line); }
+  .cc:nth-child(2), .cc:nth-child(3) { border-top: 0; }
+  .cc:nth-child(odd) { border-left: 1px solid var(--line); }
+  .cc:last-child:nth-child(even) { grid-column: 1 / -1; border-left: 0; }
   .cc > *, .cc__row { padding-inline: 0; }
   .cc__head { padding-top: 0; }
   .cc__row { order: 1; display: flex; align-items: baseline; justify-content: space-between; gap: 14px; padding-block: 11px; }
@@ -185,8 +183,11 @@
   .cc--plus { background: radial-gradient(80% 20% at 50% 0%, color-mix(in oklab, var(--sun) 9%, transparent), transparent 100%); }
   .cloudmore__exit { display: block; }
 }
-@media (max-width: 620px) {
-  .cc { flex-basis: 84%; padding: 22px 20px 22px; }
+@media (max-width: 700px) {
+  .cloud { grid-template-columns: minmax(0, 1fr); }
+  .cc, .cc:nth-child(odd), .cc:nth-child(2), .cc:nth-child(3) { border-left: 0; border-top: 1px solid var(--line); }
+  .cc.cc--free { border-top: 0; }
+  .cc { padding: 22px 20px 22px; }
   .cc__head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
   .cc__mark { grid-column: 2; grid-row: 1; margin: -10px -8px -10px 0; }
   .cc h3 { grid-column: 1; grid-row: 1; }
@@ -213,3 +214,6 @@
   .addon__price small { margin-top: 0; }
   .addon__price b { white-space: normal; }
 }
+
+/* The headline breaks where its meaning does: the free half, then the paid half, never an orphaned "Pay". */
+.plainhero--center h1 .soft { display: block; }

@@ -1,8 +1,8 @@
 // /open: how Happier stays free. Words from the R20 copy deck (owner 2026-12-04: free and accessible to everyone, and
 // honest that building it costs money); the money rules are the 0.2 site's (components/MoneySheet.tsx in the 0.2 tree).
 // The money sheet reads finances.json from stats.happier.dev with the same whole-document check; until an approved month
-// is published the whole section stays out of the page (owner 2026-11-30: no numbers, no block). The supporter planet is
-// the shared one from /supporters (engines/supporter-planet.js).
+// is published the section is its plan-06 empty state with no figure (owner 2026-11-30: no numbers); the limit log is
+// data/limitChanges.ts. The supporter planet is the shared one from /supporters (engines/supporter-planet.js).
 import { boot, $, $$, q, stateBar, mountPlanetStage, avatar } from '../engines/support-shim.js';
 import { paintCoverMark, prep } from '../engines/badge-art.js';
 import { mountSupporterPlanet } from '../engines/supporter-planet.js';
@@ -88,11 +88,10 @@ const LEAD = 'Costs are what it takes to build and run Happier; income is what p
 let finances = null;
 let chart = null; // { shown, future, scale } while figures are on the page
 
-/* Only an approved, whole finances.json puts the section on the page; the hero names the numbers only then. */
+/* Only an approved, whole finances.json puts figures in the section; the hero names the numbers only then. */
 function renderMoney() {
   const host = $('[data-money]'); const line = $('[data-money-line]');
   if (!finances) return;
-  $('#money').hidden = false;
   $('[data-hero-lede]').textContent = 'Every part of Happier is MIT-licensed and free to use, on your own machines or on Happier Cloud. Building and running it still costs real money, so we fund it through optional hosted convenience, supporters and sponsors, never by locking features behind a paywall. We publish the numbers early each month.';
   const F = finances; const cur = F.currency;
   line.textContent = `Up to ${dayLong(F.asOf)}, in ${currencyName(cur)}. ${F.scope}${/[.!?]$/.test(F.scope) ? '' : '.'} ${LEAD}`;
@@ -180,6 +179,7 @@ function paintChart() {
   });
 }
 function paintCover() { $$('canvas[data-cover]').forEach((c) => paintCoverMark(c, +c.dataset.cover, { size: +c.dataset.size })); }
+paintCover();
 
 /* ── The manifesto: light moves across the words with reading position ── */
 const litEls = $$('[data-lit]');
