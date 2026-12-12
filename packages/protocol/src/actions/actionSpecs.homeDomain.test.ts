@@ -17,6 +17,11 @@ import {
   DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1,
 } from '../deployments/deploymentActionIdsV1.js';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1 } from '../deployments/hostedAnalyticsQueryV1.js';
+import {
+  HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1,
+  HOSTED_DATA_VIEW_PREPARE_DELIVERY_ACTION_ID_V1,
+  HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1,
+} from '../dataViews/hostedDataViewActionIdsV1.js';
 import { describeApprovalActionFields } from './actionApprovalPresentation.js';
 import { serializeActionSpec } from './actionCatalog.js';
 import { isActionDiscoverableOnToolSurface } from './actionToolExposure.js';
@@ -33,6 +38,7 @@ import { zodSchemaToJsonSchemaObject } from './actionInputJsonSchema.js';
 import { buildApprovalPreviewSummary } from './executor/approvalPreparation.js';
 import { ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1,
   ACCOUNT_MACHINE_DRIVE_REACH_GET_ACTION_ID_V1, ACCOUNT_MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
+  CUSTOMER_REFERRAL_CLAIM_ACTION_ID, CUSTOMER_REFERRAL_LINK_ACTION_ID,
   MACHINE_DRIVE_REACH_GET_ACTION_ID_V1, MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
   MACHINE_MAINTENANCE_GET_ACTION_ID_V1, MACHINE_MAINTENANCE_SET_ACTION_ID_V1 } from './actionIds.js';
 
@@ -582,7 +588,7 @@ describe('Home and Teams Action family', () => {
   it('derives every host transport lookup from the row that declared it', () => {
     for (const actionId of HOME_DOMAIN_ACTION_IDS_V1) {
       const declared = getActionSpec(actionId).serverTransport;
-      expect(declared?.path, actionId).toMatch(/^\/v[12]\//);
+      expect(declared?.path, actionId).toMatch(/^\/v[1-9]\d*\//);
       expect(homeDomainActionTransportV1(actionId), actionId).toEqual(declared);
     }
   });
@@ -818,19 +824,24 @@ describe('Home and Teams Action family', () => {
   });
 
   /**
-   * Every public family row is reachable from the two human hosts. The one
-   * host-internal invitation preparation row is asserted separately above.
-   * Agent exposure is asserted over Lane 01's public rows only: a contributed
-   * row may deliberately withhold it, and forcing agent exposure family-wide
-   * would overrule that owner's narrower admission.
+   * Referral and delivery preparation require a person in the app. Hosted
+   * publication and invalidation are plugin operations. The internal invitation
+   * preparation row is covered separately above.
    */
-  it('reaches UI and CLI while preserving the owning plugin grammar', () => {
+  it('preserves the declared UI, CLI and plugin exposure for Home Actions', () => {
+    const appOnly = new Set<string>([
+      CUSTOMER_REFERRAL_LINK_ACTION_ID, CUSTOMER_REFERRAL_CLAIM_ACTION_ID,
+      HOSTED_DATA_VIEW_PREPARE_DELIVERY_ACTION_ID_V1,
+    ]);
+    const pluginOnly = new Set<string>([
+      HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1, HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1,
+    ]);
     for (const actionId of HOME_DOMAIN_ACTION_IDS_V1) {
       if (actionId === 'teams.invitations.accept.prepareApproval') continue;
       const surfaces = getActionSpec(actionId).surfaces;
       expect({ ui: surfaces.ui, cli: surfaces.cli, plugin: surfaces.plugin }, actionId).toEqual({
-        ui: true,
-        cli: true,
+        ui: !pluginOnly.has(actionId),
+        cli: !pluginOnly.has(actionId) && !appOnly.has(actionId),
         plugin: PluginInvocableActionIdSchema.safeParse(actionId).success,
       });
     }
