@@ -9,6 +9,7 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { publishAppliedActiveServerRuntimeAvailability, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { buildOrdinarySessionListHomeState } from '@/sync/domains/session/listing/ordinarySessionListHomeState';
+import { createSessionListViewFilterDefaults } from '@/components/sessions/shell/search/sessionListViewFilters';
 import { resolveSessionListQueryPresentation } from '@/sync/domains/session/listing/sessionListIndexPresentation';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -169,6 +170,68 @@ describe('HomeReachabilityGate', () => {
         expect(screen.findAllByTestId('home-unreachable-retry').length).toBeGreaterThan(0);
         await act(async () => { storage.setState({ endpointStatus: 'online', socketStatus: 'connected' }); });
         expect(screen.findAllByType(SurfaceStateCard as never)).toHaveLength(0);
+    });
+
+    describe('in the Sessions list, when its only Home is the one that does not answer', () => {
+        const filters = { ...createSessionListViewFilterDefaults(), homeServerIds: [] };
+        const listState = (overrides: Record<string, unknown> = {}) => ({
+            presentation: { kind: 'partial' as const, unavailableHomes: [{ serverId: appliedHomeId, reason: 'offline' as const }] },
+            visibleSessionCount: 0, selectedHomeServerIds: [appliedHomeId], filters, defaults: filters,
+            viewContext: { kind: 'global' as const }, includeInactive: true, hasHiddenInactiveSessions: false,
+            onRetry: vi.fn(), onLoadMore: vi.fn(), onClearFilters: vi.fn(), onBrowseAllAccessible: vi.fn(), onShowInactive: vi.fn(),
+            ...overrides,
+        });
+
+        it.each([
+            { kind: 'partial' as const, unavailableHomes: undefined },
+            { kind: 'error' as const, retainedRows: false },
+        ])('names that Home once instead of speaking of some Homes ($kind)', async (presentation) => {
+            setHealth('server_unreachable');
+            const { SessionListViewEmptyState } = await import('@/components/sessions/shell/SessionListViewEmptyState');
+            const state = listState(presentation.kind === 'error' ? { presentation } : {});
+            const screen = await renderScreen(<SessionListViewEmptyState {...state} />);
+
+            expect(screen.getTextContent()).toContain('Studio');
+            expect(screen.findAllByTestId('home-unreachable-retry').length).toBeGreaterThan(0);
+            expect(screen.findByTestId('session-list-query-empty-state')).toBeNull();
+        });
+
+        it('adds nothing under kept rows, whose list already carries the line', async () => {
+            setHealth('server_unreachable');
+            const { SessionListViewEmptyState } = await import('@/components/sessions/shell/SessionListViewEmptyState');
+            const screen = await renderScreen(<SessionListViewEmptyState {...listState({ visibleSessionCount: 3 })} />);
+
+            expect(screen.getTextContent()).toBe('');
+        });
+
+        it('keeps the list\'s own notice when another selected Home is also missing', async () => {
+            setHealth('server_unreachable');
+            const { SessionListViewEmptyState } = await import('@/components/sessions/shell/SessionListViewEmptyState');
+            const screen = await renderScreen(<SessionListViewEmptyState {...listState({
+                selectedHomeServerIds: [appliedHomeId, 'another-home'],
+                presentation: { kind: 'partial', unavailableHomes: [
+                    { serverId: appliedHomeId, reason: 'offline' }, { serverId: 'another-home', reason: 'offline' },
+                ] },
+            })} />);
+
+            expect(screen.findByTestId('session-list-query-empty-state')).toBeTruthy();
+        });
+
+        it('says so in place of an invitation to start when the column has no Sessions', async () => {
+            const { SessionsListPaneEmptyState } = await import('@/components/sessions/shell/SessionsListPaneContent');
+            const paneState = { hasHiddenInactiveSessions: false } as React.ComponentProps<typeof SessionsListPaneEmptyState>['sessionListPaneState'];
+            const column = <SessionsListPaneEmptyState fallbackGuidanceVariant="sidebar" sessionListPaneState={paneState} storageKind="direct" />;
+            await act(async () => { storage.setState({ endpointStatus: 'online', socketStatus: 'connected' }); });
+            const screen = await renderScreen(column);
+            const invitation = screen.getTextContent();
+            expect(invitation).not.toBe('');
+            expect(invitation).not.toContain('Studio');
+
+            await act(async () => { setHealth('server_unreachable'); });
+            expect(screen.getTextContent()).toContain('Studio');
+            expect(screen.getTextContent()).not.toContain(invitation);
+            expect(screen.findAllByTestId('home-unreachable-retry').length).toBeGreaterThan(0);
+        });
     });
 
     it('does not report the active Home for a list scoped only to another Home', async () => {

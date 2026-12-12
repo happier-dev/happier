@@ -81,6 +81,11 @@ const stylesheet = StyleSheet.create(() => ({
     emptyStateContentContainer: {
         flexShrink: 0,
     },
+    // Inside the column's list the state is list content: it takes its own height, since a share of the list's
+    // remaining height is nothing there.
+    emptyStateInList: {
+        flexShrink: 0,
+    },
 }));
 
 const EMPTY_SESSIONS_LIST_PANE_STATE: VisibleSessionListPaneState = {
@@ -136,7 +141,7 @@ function PhoneEmptyDrafts(props: Readonly<{ dataActive: boolean }>) {
     );
 }
 
-function SessionsListPaneEmptyState(props: Pick<SessionsListPaneContentViewProps, 'fallbackGuidanceVariant' | 'sessionListPaneState' | 'storageKind'> & Readonly<{
+export function SessionsListPaneEmptyState(props: Pick<SessionsListPaneContentViewProps, 'fallbackGuidanceVariant' | 'sessionListPaneState' | 'storageKind'> & Readonly<{
     /** Drawn under the phone tab shell's line, above the guidance. */
     drafts?: React.ReactNode;
 }>) {
@@ -159,22 +164,11 @@ function SessionsListPaneEmptyState(props: Pick<SessionsListPaneContentViewProps
         );
     }
 
-    if (props.storageKind === 'persisted' && props.sessionListPaneState.hasHiddenInactiveSessions) {
-        return (
-            <>
-                <PhoneTabNavRowWithoutList />
-                {props.drafts}
-                <View style={styles.emptyStateContainer}>
-                    <View style={styles.emptyStateContentContainer}>
-                        <HiddenInactiveSessionsEmptyState />
-                    </View>
-                </View>
-            </>
-        );
-    }
-
+    const inList = props.fallbackGuidanceVariant === 'sidebar';
     const emptyStateKind = resolveSessionsListEmptyStateKind(gettingStarted.kind, props.storageKind);
-    const content = emptyStateKind === 'external'
+    const content = props.storageKind === 'persisted' && props.sessionListPaneState.hasHiddenInactiveSessions
+        ? <HiddenInactiveSessionsEmptyState />
+        : emptyStateKind === 'external'
         ? <ExternalSessionsEmptyState surface={props.fallbackGuidanceVariant === 'sidebar' ? 'sidebar' : 'default'} />
         : emptyStateKind
             ? (
@@ -190,9 +184,10 @@ function SessionsListPaneEmptyState(props: Pick<SessionsListPaneContentViewProps
         <>
             <PhoneTabNavRowWithoutList />
             {props.drafts}
-            <View style={styles.emptyStateContainer}>
-                <View style={styles.emptyStateContentContainer}>
-                    {content}
+            <View style={inList ? styles.emptyStateInList : styles.emptyStateContainer}>
+                <View style={inList ? styles.emptyStateInList : styles.emptyStateContentContainer}>
+                    {/* A Home that does not answer cannot say it has no Sessions, nor start one. */}
+                    <HomeReachabilityGate variant="line">{content}</HomeReachabilityGate>
                 </View>
             </View>
         </>

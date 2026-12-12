@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 import { resolveHref } from 'expo-router/build/link/href';
 
 import { buildHomeRecoveryHref } from '@/components/settings/server/navigation/serverSettingsRouteParams';
@@ -197,8 +199,10 @@ export function HomeReachabilityGate(props: Readonly<{
     if (relevant && summary && accountRestoring && cold) {
         const requestedProfile = getServerProfileById(requested.serverId);
         const requestedHome = resolveHomeDisplayLabel(requestedProfile, requested.serverId, requested.serverId);
-        return <HomeAdmissionRecoveryCard admission={cold} summary={summary} returnTo={accountRestoring.returnTo} home={requestedHome}
+        const card = <HomeAdmissionRecoveryCard admission={cold} summary={summary} returnTo={accountRestoring.returnTo} home={requestedHome}
             unreachableHome={resolveHomeNameOrHost(requestedProfile)} retry={retry} />;
+        // While the Account is restored there is no shell around the pane: it is the whole window, so it centres itself.
+        return props.variant === 'pane' ? <View style={styles.restoringWindow}>{card}</View> : card;
     }
     if (!unavailable || !relevant) return <>{props.children}</>;
     if (props.variant === 'line' && props.presentation === 'inline') {
@@ -227,6 +231,10 @@ export function HomeReachabilityGate(props: Readonly<{
     }
     return <HomeUnreachablePane home={home} onRetry={retryHome} />;
 }
+
+const styles = StyleSheet.create(() => ({
+    restoringWindow: { flex: 1, justifyContent: 'center' },
+}));
 
 function retryHome(): void {
     fireAndForget(retryActiveServerConnection(), { tag: 'HomeReachabilityGate.retry' });

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { HomeReachabilityGate } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
+import { HomeReachabilityGate, useFailureExplainedByUnreachableHome } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { markLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
 import { usePhoneTabNavRow } from '@/components/navigation/shell/phoneTabNavRow';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -17,6 +17,8 @@ import {
     type SessionListViewEmptyStateAction,
 } from './sessionListViewEmptyStateModel';
 import { SessionListSidebarSkeletonRows, SessionListSkeletonRows } from './SessionListSkeletonRows';
+
+const NO_HOMES: readonly string[] = Object.freeze([]);
 
 const stylesheet = StyleSheet.create(() => ({
     line: {
@@ -68,12 +70,20 @@ export const SessionListViewEmptyState = React.memo((props: SessionListViewEmpty
     const model = resolveSessionListViewEmptyState(props);
     const phoneTabShell = usePhoneTabNavRow() !== null;
     const presented = useLayoutPresentationActive();
+    const failed = props.presentation.kind === 'partial' || props.presentation.kind === 'error';
+    const homeUnreachable = useFailureExplainedByUnreachableHome(failed ? props.selectedHomeServerIds ?? NO_HOMES : NO_HOMES);
     if (props.presentation.kind === 'initial_loading') {
         // A Home that does not answer ends the wait with "Can't reach {Home}. Retry".
         return <HomeReachabilityGate variant="line" relevantServerIds={props.selectedHomeServerIds}
             onUnavailable={phoneTabShell && presented ? markLaunchDestinationBodyMounted : undefined}>
             {props.rowHeight === undefined ? <SessionListSidebarSkeletonRows /> : <SessionListSkeletonRows rowHeight={props.rowHeight} />}
         </HomeReachabilityGate>;
+    }
+    if (homeUnreachable) {
+        // The list's only Home is the one that does not answer: say that once, by name. Kept rows already stand
+        // under the list's own line.
+        return props.visibleSessionCount > 0 ? null
+            : <HomeReachabilityGate variant="line" relevantServerIds={props.selectedHomeServerIds}>{null}</HomeReachabilityGate>;
     }
     if (model.mode === 'none') return null;
 
