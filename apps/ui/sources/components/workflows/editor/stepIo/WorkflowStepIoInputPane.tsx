@@ -234,16 +234,21 @@ export function WorkflowStepIoInputPane(
           .includes(search)),
   );
 
-  // A payloadless trigger leading the workflow gives the first step nothing: the pane is one narrow note.
+  // A payloadless trigger leading the workflow gives the first step nothing: the pane is its heading and one note.
   if (options.length === 0) {
     return (
-      <View style={styles.note} testID={`${testIDPrefix}-input-empty`}>
-        <Text style={styles.noteText}>
-          {props.valueContext?.triggerEvents !== undefined &&
-          props.valueContext.triggerEvents.length > 0
-            ? t('workflows.run.stepIo.triggerNoPayload')
-            : t('workflows.run.stepIo.noValues')}
-        </Text>
+      <View style={styles.root} testID={`${testIDPrefix}-input-empty`}>
+        <View style={styles.headerRow}>
+          <Text style={styles.headerTitle} numberOfLines={1}>{t('workflows.run.stepIo.input')}</Text>
+        </View>
+        <View style={styles.note}>
+          <Text style={styles.noteText}>
+            {props.valueContext?.triggerEvents !== undefined &&
+            props.valueContext.triggerEvents.length > 0
+              ? t('workflows.run.stepIo.triggerNoPayload')
+              : t('workflows.run.stepIo.noValues')}
+          </Text>
+        </View>
       </View>
     );
   }
