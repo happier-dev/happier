@@ -109,7 +109,7 @@ export function TriggerEventDiagnostic(props: Readonly<{
             disabled={!props.trigger || props.disabled || testing} loading={testing} onPress={test} showChevron={false} />
         {tested && tested.trigger === props.trigger && tested.observationSource === observationSource && tested.lifetime.isCurrent()
             ? <Text testID={`${props.testID}-result`} accessibilityLiveRegion="polite" style={styles.testResult}>
-                {t(`workflows.triggers.activity.${tested.result}`)}{tested.field ? ` · ${tested.field}` : ''}
+                {`${t(`workflows.triggers.activity.${tested.result}`)}${tested.field ? ` · ${tested.field}` : ''}`}
             </Text> : null}
     </>;
 }
