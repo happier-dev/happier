@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { BrowserEventBatchV1Schema } from '@happier-dev/protocol/browser/events/v1';
@@ -19,6 +20,9 @@ import type { BrowserContextRoutes } from '../context/routes';
 import type { BrowserAutomationRoutes } from '../automation/routes';
 import { createExtensionCdpControlTransport } from '../extensionBridge/extensionCdpControlTransport';
 import {
+  connectNativeMessagingHostToDaemon,
+  createNativeMessageFrameDecoder,
+  encodeNativeMessageFrame,
   EXTENSION_BRIDGE_CONNECTION_HEADER,
   EXTENSION_BRIDGE_EVENTS_PATH,
   EXTENSION_BRIDGE_REPLY_PATH,
@@ -627,7 +631,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
     }
   });
 
-  it('publishes live frames and viewport for an admitted extension view and delivers a redacted draft capture', async () => {
+  it('publishes the admitted view and a redacted draft capture through the authenticated Native Host', async () => {
     const custodianAccountId = 'acct-custodian-diag';
     const extensionBridge = createExtensionCdpControlTransport({ custodianAccountId });
     const captureRegistry = createMachineLiveStreamCaptureRegistry();
@@ -715,36 +719,69 @@ describe('daemon live extension bridge wiring (composed)', () => {
       shutdownSignal: new AbortController().signal,
     });
 
-    const detach = extensionBridge.attachBridgeWriter((frame) => {
-      if (frame.kind === 'open_tab' && typeof frame.requestId === 'string') {
-        extensionBridge.handleIncomingBridgeMessage({
+    const controlToken = 'test-daemon-native-capture-token';
+    const controlServer = await startDaemonControlServer({
+      getChildren: () => [],
+      machineId: 'machine-ext-diag',
+      stopSession: async () => false,
+      spawnSession: async () => ({ type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'unused' }),
+      requestShutdown: () => {},
+      onHappySessionWebhook: () => {},
+      controlToken,
+      extensionBridge,
+    });
+
+    // Browser APIs and the connected UI are the boundaries. The native shim and authenticated daemon routes run for real.
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const sendBrowserFrame = (message: unknown): void => { stdin.write(encodeNativeMessageFrame(message)); };
+    const acknowledgements = new Map<string, Record<string, unknown>>();
+    const decoder = createNativeMessageFrameDecoder((message) => {
+      const frame = message as Record<string, unknown>;
+      if (typeof frame.requestId !== 'string') return;
+      if (frame.kind === 'capture_ack') {
+        acknowledgements.set(frame.requestId, frame);
+      } else if (frame.kind === 'open_tab') {
+        sendBrowserFrame({
           kind: 'bridge_reply',
           requestId: frame.requestId,
           ok: true,
           result: { targetId: 'tab-diag-1', sessionId: 'ext-diag-1', mine: true },
         });
-        return;
-      }
-      if (frame.kind === 'cdp_command' && typeof frame.requestId === 'string') {
-        if (frame.method === 'Runtime.evaluate') {
-          extensionBridge.handleIncomingBridgeMessage({
-            kind: 'bridge_reply',
-            requestId: frame.requestId,
-            ok: true,
-            result: { result: { type: 'string', value: 'ext-eval-ok' } },
-          });
-          return;
-        }
-        extensionBridge.handleIncomingBridgeMessage({
+      } else if (frame.kind === 'cdp_command') {
+        sendBrowserFrame({
           kind: 'bridge_reply',
           requestId: frame.requestId,
           ok: true,
-          result: {},
+          result: frame.method === 'Runtime.evaluate'
+            ? { result: { type: 'string', value: 'ext-eval-ok' } }
+            : {},
         });
       }
     });
+    stdout.on('data', (chunk: Buffer) => decoder.push(chunk));
+
+    const submitCapture = async (
+      requestId: string,
+      frame: Parameters<typeof extensionBridge.handleCaptureSubmit>[0],
+    ) => {
+      sendBrowserFrame({ ...frame, requestId });
+      return await vi.waitFor(() => {
+        const acknowledgement = acknowledgements.get(requestId);
+        expect(acknowledgement).toBeDefined();
+        return acknowledgement;
+      });
+    };
+    let nativeHost: Awaited<ReturnType<typeof connectNativeMessagingHostToDaemon>> | undefined;
 
     try {
+      await expect(connectNativeMessagingHostToDaemon({
+        daemonPort: controlServer.port, controlToken: 'invalid-token', stdin, stdout,
+      })).rejects.toThrow('HTTP 401');
+      expect(extensionBridge.isConnected()).toBe(false);
+      nativeHost = await connectNativeMessagingHostToDaemon({
+        daemonPort: controlServer.port, controlToken, stdin, stdout,
+      });
       await publication.refreshBrowserRouteOwners();
       expect(publishedControlRoutes).not.toBeNull();
       expect(publishedDiagnosticsRoutes).not.toBeNull();
@@ -807,7 +844,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
       });
       if (!started.ok) throw new Error(`Extension stream did not start: ${started.reasonCode}`);
       try {
-        extensionBridge.handleIncomingBridgeMessage({
+        sendBrowserFrame({
           kind: 'cdp_event', sessionId: 'ext-diag-1', method: 'Page.screencastFrame',
           params: { sessionId: 7, data: 'YWJj', metadata: { deviceWidth: 800, deviceHeight: 600 } },
         });
@@ -827,7 +864,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
       }
 
       // Emit a CDP console error event from the extension -> reaches diagnostics store
-      extensionBridge.handleIncomingBridgeMessage({
+      sendBrowserFrame({
         kind: 'cdp_event',
         sessionId: 'ext-diag-1',
         method: 'Runtime.consoleAPICalled',
@@ -838,20 +875,20 @@ describe('daemon live extension bridge wiring (composed)', () => {
         },
       });
 
-      const { snapshot } = await publishedDiagnosticsRoutes!.readViewSnapshot({
-        browserSessionId: 'sess-diag-1',
-        viewId: 'view-diag-1',
-        navigationGeneration: 0,
+      await vi.waitFor(async () => {
+        const { snapshot } = await publishedDiagnosticsRoutes!.readViewSnapshot({
+          browserSessionId: 'sess-diag-1',
+          viewId: 'view-diag-1',
+          navigationGeneration: 0,
+        });
+        expect(snapshot.events.some(
+          entry => entry.kind === 'console.entry' && JSON.stringify(entry).includes('Extension diagnostics error'),
+        )).toBe(true);
       });
-      expect(
-        snapshot.events.some(
-          (entry) => entry.kind === 'console.entry' && JSON.stringify(entry).includes('Extension diagnostics error'),
-        ),
-      ).toBe(true);
 
       // Default production capture sink delivers to session.draft.append (never stageTranscriptMessage)
       // with ALL outgoing fields redacted (including relative URL query values in markup and title).
-      const delivery = await extensionBridge.handleCaptureSubmit({
+      const delivery = await submitCapture('capture-element', {
         kind: 'capture_submit',
         mode: 'element',
         destination: 'active_session',
@@ -866,7 +903,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
           sensitiveValues: ['CENSUSED-TITLE-SECRET'],
         },
       });
-      expect(delivery).toEqual({ captured: true });
+      expect(delivery).toEqual({ kind: 'capture_ack', requestId: 'capture-element', ok: true });
       expect(stagedMessages).toHaveLength(0);
       expect(appendedDrafts).toHaveLength(1);
       expect(appendedDrafts[0]!.sessionId).toBe('sess-diag-1');
@@ -888,7 +925,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
       expect(appendedDrafts[0]).not.toHaveProperty('text');
 
       // Capture without an explicit sessionId MUST NOT fall back blindly to the first bound Browser Session.
-      const missingSession = await extensionBridge.handleCaptureSubmit({
+      const missingSession = await submitCapture('capture-without-session', {
         kind: 'capture_submit',
         mode: 'tab',
         destination: 'active_session',
@@ -896,12 +933,12 @@ describe('daemon live extension bridge wiring (composed)', () => {
         title: 'No Session Target',
         payload: { kind: 'tab', textExcerpt: 'hello' },
       });
-      expect(missingSession).toMatchObject({ captured: false, errorCode: 'capture_target_unavailable' });
+      expect(missingSession).toMatchObject({ ok: false, errorCode: 'capture_target_unavailable' });
       expect(appendedDrafts).toHaveLength(1);
       expect(stagedMessages).toHaveLength(0);
 
       // Side Chat destination without an open Side Chat MUST fail closed without dumping into stageTranscriptMessage.
-      const unboundSideChat = await extensionBridge.handleCaptureSubmit({
+      const unboundSideChat = await submitCapture('capture-without-side-chat', {
         kind: 'capture_submit',
         mode: 'tab',
         destination: 'side_chat',
@@ -909,13 +946,20 @@ describe('daemon live extension bridge wiring (composed)', () => {
         title: 'Side Chat Target',
         payload: { kind: 'tab', textExcerpt: 'hello' },
       });
-      expect(unboundSideChat).toMatchObject({ captured: false, errorCode: 'capture_target_unavailable' });
+      expect(unboundSideChat).toMatchObject({ ok: false, errorCode: 'capture_target_unavailable' });
       expect(appendedDrafts).toHaveLength(1);
       expect(stagedMessages).toHaveLength(0);
+
+      stdin.end();
+      await nativeHost.closed;
+      await vi.waitFor(() => expect(extensionBridge.isConnected()).toBe(false));
     } finally {
-      detach();
+      nativeHost?.close();
+      stdin.destroy();
+      stdout.destroy();
       await publication.dispose();
       extensionBridge.dispose();
+      await controlServer.stop();
     }
   });
 
