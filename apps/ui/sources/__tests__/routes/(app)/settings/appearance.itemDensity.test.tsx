@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { standardCleanup } from '@/dev/testkit';
+import { BOT_FACE_PREVIEW_TILE_MIN_WIDTH_PX } from '@/components/settings/appearance/BotFaceStylePreview';
 import { storage } from '@/sync/domains/state/storageStore';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { localSettingsParse } from '@/sync/domains/settings/localSettings';
@@ -239,6 +240,19 @@ describe('Appearance settings item density', () => {
 
         await screen.pressByTestIdAsync('settings-appearance-pageSectionSurface:flat');
         await vi.waitFor(() => expect(storage.getState().localSettings.uiPageSectionSurface).toBe('flat'));
+    });
+
+    it('lets each Bot face tile keep the width of its three faces on a phone, dropping a column rather than cutting the side faces', async () => {
+        const screen = await renderSettingsView(React.createElement(AppearanceSettingsScreen));
+        const tile = () => screen.tree.findAll((node: any) => node.props?.testID === 'settings-appearance-botFaceStyle:dither'
+            && typeof node.props?.style === 'function')[0]!;
+        let grid: any = tile().parent;
+        while (grid && !grid.props?.onLayout) grid = grid.parent;
+        // A phone's section column: five tiles at an equal share would each be about 55 px, narrower than the faces.
+        await act(async () => { grid.props.onLayout({ nativeEvent: { layout: { width: 318, height: 120, x: 0, y: 0 } } }); });
+        const resolved = tile().props.style({ pressed: false });
+        const width = Object.assign({}, ...(Array.isArray(resolved) ? resolved.flat(Infinity).filter(Boolean) : [resolved])).width;
+        expect(width === '100%' || width >= BOT_FACE_PREVIEW_TILE_MIN_WIDTH_PX).toBe(true);
     });
 
     it('renders the settings navigation sidebar toggle and updates the local setting', async () => {

@@ -27,7 +27,7 @@ import { requestHomeCustomize } from '@/components/hub/header/homeCustomizeReque
 import { useMachineSummarySettingValue } from '@/components/machines/summary/useMachineSummarySetting';
 import { machineSummaryStyleTitle } from '@/components/machines/summary/MachineSummaryStyleTiles';
 import { AvatarStylePreview } from '@/components/settings/appearance/AvatarStylePreview';
-import { BotFaceStylePreview } from '@/components/settings/appearance/BotFaceStylePreview';
+import { BOT_FACE_PREVIEW_TILE_MIN_WIDTH_PX, BotFaceStylePreview } from '@/components/settings/appearance/BotFaceStylePreview';
 import { NeedsYouHighlightPreview, WorkingIndicatorPreview } from '@/components/settings/appearance/NeedsYouHighlightPreview';
 import { HAPPIER_NEEDS_YOU_HIGHLIGHTS, HappierThemeSurfaceScope } from '@happier-dev/plugin-ui/presentation';
 import { BOT_FACE_STYLES } from '@/components/sessions/bots/face/botFaceIdentity';
@@ -697,6 +697,7 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
                             <SelectionTiles
                                 variant="visual"
                                 tileSizing="fill"
+                                minimumTileWidth={BOT_FACE_PREVIEW_TILE_MIN_WIDTH_PX}
                                 accessibilityLabel={t('settingsAppearance.botFaceStyle')}
                                 testIdPrefix="settings-appearance-botFaceStyle"
                                 value={botFaceStyle}
