@@ -360,7 +360,8 @@ export function createCliActionExecutorHarness(
     // failed, including post-claim executing -> failed approval_stale) must
     // sign through the PAT external-action carrier and never borrow the
     // installed daemon Account bearer.
-    const isPreClaimRevokedPatStale = request.status === 'failed'
+    const isPreClaimRevokedPatStale = 'artifactId' in args
+      && request.status === 'failed'
       && args.expectedStatus === 'approved'
       && request.v === 2 && request.execution?.ok === false
       && request.execution.effectAttempted === false
