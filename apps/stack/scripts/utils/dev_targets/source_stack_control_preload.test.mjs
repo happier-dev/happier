@@ -195,8 +195,11 @@ test('placed activation, rollback and named daemon commands use the runtime’s 
     const dotenv = join(root, 'apps/stack/scripts/utils/env/dotenv.mjs');
     await mkdir(dirname(launcher), { recursive: true });
     await mkdir(dirname(observer), { recursive: true });
-    await writeFile(launcher, witness === 'moving' ? 'const = malformedStack;\n' :
-      `if (['start','daemon'].includes(process.argv[3])) console.log(${JSON.stringify(witness)} + ' ' + process.argv.slice(3).join(' '));\n`);
+    await writeFile(launcher, witness === 'moving' ? 'const = malformedStack;\n' : `
+      import assert from 'node:assert/strict';
+      assert.equal(process.env.HAPPIER_STACK_COMMITTED_TOOLING_REPO, process.cwd());
+      if (['start','daemon'].includes(process.argv[3])) console.log(${JSON.stringify(witness)} + ' ' + process.argv.slice(3).join(' '));
+    `);
     await writeFile(observer, '');
     await mkdir(dirname(sourceBootstrap), { recursive: true });
     await mkdir(dirname(database), { recursive: true });

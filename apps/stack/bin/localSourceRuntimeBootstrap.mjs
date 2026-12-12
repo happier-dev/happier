@@ -22,10 +22,16 @@ export async function bootstrapLocalStackSourceRuntime() {
   // Inherited preloads must not turn emitted CLI/server product children into
   // source consumers. Only repository tooling participates in this bootstrap.
   if (!registerStackToolingPackagePin({ repoDir })) return;
-  // This preload precedes dependency repair and finite capacity admission.
-  // Protect its installed import only, then release before the entry runs.
-  const { withDependencyConsumption } = await import('../scripts/utils/proc/dependency_refresh.mjs');
-  await withDependencyConsumption({ installDir: repoDir }, () => import(source.href));
+  const committedToolingRoot = process.env.HAPPIER_STACK_COMMITTED_TOOLING_REPO;
+  if (committedToolingRoot && resolve(committedToolingRoot) === resolve(repoDir)) {
+    // The placed Stack owner holds the exact install for this committed root.
+    await import(source.href);
+  } else {
+    // Protect the mutable checkout's import before dependency repair and
+    // finite capacity admission, then release before the entry runs.
+    const { withDependencyConsumption } = await import('../scripts/utils/proc/dependency_refresh.mjs');
+    await withDependencyConsumption({ installDir: repoDir }, () => import(source.href));
+  }
   // Source-tool children inherit this registration and re-evaluate entry ownership.
   const option = `--import=${JSON.stringify(fileURLToPath(import.meta.url))}`;
   if (!String(process.env.NODE_OPTIONS ?? '').includes(option)) {

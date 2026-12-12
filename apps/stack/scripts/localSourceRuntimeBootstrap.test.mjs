@@ -52,6 +52,34 @@ test('ordinary source tools retain source runtime registration', () => {
   assert.deepEqual(result.externalRequests, ['tsx/esm/api']);
 });
 
+test('a remote Stack preload consumes the admitted revision install for its own root', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-placed-preload-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const relative of ['apps/stack/bin', 'apps/stack/scripts/utils', 'packages/cli-common', 'scripts/workspaces']) {
+    await mkdir(dirname(join(root, relative)), { recursive: true });
+    await cp(join(sourceBootstrapRepoDir, relative), join(root, relative), { recursive: true,
+      filter: source => !/[/\\](?:node_modules|dist|\.git)(?:[/\\]|$)|\.test\./u.test(source) });
+  }
+  await symlink(join(sourceBootstrapRepoDir, 'node_modules'), join(root, 'node_modules'),
+    process.platform === 'win32' ? 'junction' : 'dir');
+  const entry = join(root, 'apps/stack/scripts/probe.mjs');
+  await writeFile(entry, 'import { answer } from "./probe.ts"; console.log(answer);\n');
+  await writeFile(join(root, 'apps/stack/scripts/probe.ts'), 'export const answer: string = "source loaded";\n');
+  const run = toolingRepoDir => spawnSync(process.execPath, ['--conditions=happier-source',
+    '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs', entry], {
+    cwd: root, encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '', HAPPIER_DEV_TARGET_EXECUTION: '1',
+      HAPPIER_STACK_COMMITTED_TOOLING_REPO: toolingRepoDir, HAPPIER_STACK_TOOLING_PACKAGES: 'live' },
+  });
+
+  const unadmitted = run(sourceBootstrapRepoDir);
+  assert.notEqual(unadmitted.status, 0);
+  assert.match(unadmitted.stderr, /HAPPIER_DEPENDENCIES_BORROWED/);
+
+  const admitted = run(root);
+  assert.equal(admitted.status, 0, admitted.stderr);
+  assert.equal(admitted.stdout.trim(), 'source loaded');
+});
+
 test('OS custody runs without loading source tooling or installed dependencies', async t => {
   if (process.platform === 'win32') return t.skip('POSIX foreground group custody');
   const root = await mkdtemp(join(tmpdir(), 'happier-os-custody-bootstrap-'));

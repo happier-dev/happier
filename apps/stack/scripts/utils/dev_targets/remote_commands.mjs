@@ -2859,11 +2859,18 @@ function remoteStackWorkingDirectory(target, invocation) {
   if (invocation.runtimeMode !== 'source-snapshot') return [windows
     ? `Set-Location -LiteralPath ${quote(target.repoDir)}` : `cd -- ${quote(target.repoDir)}`];
   const source = `process.stdout.write(${remoteStackControlDirectory(target, invocation)});`;
-  // Resolve control custody using native Node without the source replica's
-  // inherited preload. The Stack still reads product inputs from its env file.
-  return windows ? ["$env:NODE_OPTIONS = ''", `$stackControlRoot = node -e ${powershellNativeArgument(source)}`,
-    'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }', 'Set-Location -LiteralPath $stackControlRoot']
-    : ['unset NODE_OPTIONS', `stackControlRoot=$(node -e ${quote(source)})`, 'cd -- "$stackControlRoot"'];
+  // Resolve control custody without the replica's inherited preload. The
+  // selected retained root already owns its install, just like preparation.
+  return windows ? [
+    "$env:NODE_OPTIONS = ''", `$stackControlRoot = node -e ${powershellNativeArgument(source)}`,
+    'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }',
+    `if ($stackControlRoot -ne ${quote(target.repoDir)}) { $env:HAPPIER_STACK_COMMITTED_TOOLING_REPO = $stackControlRoot } else { $env:HAPPIER_STACK_COMMITTED_TOOLING_REPO = $null }`,
+    'Set-Location -LiteralPath $stackControlRoot',
+  ] : [
+    'unset NODE_OPTIONS', `stackControlRoot=$(node -e ${quote(source)})`,
+    `if [ "$stackControlRoot" != ${quote(target.repoDir)} ]; then export HAPPIER_STACK_COMMITTED_TOOLING_REPO="$stackControlRoot"; else unset HAPPIER_STACK_COMMITTED_TOOLING_REPO; fi`,
+    'cd -- "$stackControlRoot"',
+  ];
 }
 
 function buildWindowsRemoteStackPrelude(target, invocation) {
