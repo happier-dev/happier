@@ -418,6 +418,19 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         if (!desktopRef.current) Keyboard.dismiss();
         restoreOpener();
     }, [lifetime, presentation, restoreOpener]);
+    const focusWindow = React.useCallback((sessionId: string | null) => {
+        if (!presentation) return;
+        const current = draftPresented.current;
+        const floatingDraft = draftVisible && current?.frame.placement === 'floating' ? current : null;
+        if (sessionId !== null) {
+            presentation.focus(sessionId, floatingDraft?.frame.zOrder);
+        } else if (floatingDraft) {
+            const raised = presentation.raiseFrame(floatingDraft.frame);
+            if (raised === floatingDraft.frame) return;
+            setDraft(draft => draft?.owner === presentation && draft.frame.stagger === raised.stagger
+                ? { ...draft, frame: { ...draft.frame, zOrder: raised.zOrder } } : draft);
+        }
+    }, [draftVisible, presentation]);
     const value = React.useMemo(() => lifetime && presentation ? {
         serverId: lifetime.scope.serverId, presentation, open, openDraft, toggleSwitcher,
     } : null, [lifetime, presentation, open, openDraft, toggleSwitcher]);
@@ -482,6 +495,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                         toggleSwitcher={toggleSwitcher}
                         restoreOpener={restoreOpener}
                         closeChat={close}
+                        focusWindow={focusWindow}
                         reclaim={reclaim}
                         withdrawPhoneSession={phoneSwitcherOpen || draftVisible}
                         draftDocked={draftDocked}
@@ -686,6 +700,7 @@ const SideChatActiveOverlay = React.memo(function SideChatActiveOverlay(props: R
     toggleSwitcher: (anchor: SwitcherAnchor, origin?: FocusReturnTarget) => void;
     restoreOpener: () => void;
     closeChat: (sessionId: string) => void;
+    focusWindow: (sessionId: string | null) => void;
     reclaim: (chat: SideChat) => Promise<void> | undefined;
     withdrawPhoneSession: boolean;
     draftDocked: boolean;
@@ -703,7 +718,7 @@ const SideChatActiveOverlay = React.memo(function SideChatActiveOverlay(props: R
                 desktop={props.desktop}
                 docked={docked} dockHost={props.dockHost}
                 toggleSwitcher={props.toggleSwitcher} restoreOpener={props.restoreOpener}
-                closeChat={props.closeChat} reclaim={props.reclaim}
+                closeChat={props.closeChat} focusWindow={props.focusWindow} reclaim={props.reclaim}
                 withdrawn={props.desktop ? docked && props.draftDocked : props.withdrawPhoneSession} />;
     });
     // Both the draft and the Session it creates use the window identity assigned when it opened.
@@ -711,7 +726,7 @@ const SideChatActiveOverlay = React.memo(function SideChatActiveOverlay(props: R
         windows.push(<SideChatWindow key={draftFrame.stagger} sessionId={null} presentation={props.presentation}
             desktop={props.desktop} docked={props.desktop && draftFrame.placement === 'docked'} dockHost={props.dockHost}
             toggleSwitcher={props.toggleSwitcher} restoreOpener={props.restoreOpener}
-            closeChat={props.closeChat} reclaim={props.reclaim} withdrawn={props.draftWithdrawn}
+            closeChat={props.closeChat} focusWindow={props.focusWindow} reclaim={props.reclaim} withdrawn={props.draftWithdrawn}
             draft={{ frame: draftFrame, content: props.draftContent, place: props.placeDraft, commit: props.commitDraftRect, close: props.closeNew }} />);
     }
     return <>{windows}</>;
@@ -837,6 +852,7 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     toggleSwitcher: (anchor: SwitcherAnchor, origin?: FocusReturnTarget) => void;
     restoreOpener: () => void;
     closeChat: (sessionId: string) => void;
+    focusWindow: (sessionId: string | null) => void;
     reclaim: (chat: SideChat) => Promise<void> | undefined;
     withdrawn?: boolean;
     draft?: Readonly<{
@@ -848,7 +864,7 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     }>;
 }>) {
     const { theme } = useUnistyles();
-    const { sessionId, presentation, desktop, toggleSwitcher, restoreOpener, closeChat, reclaim: reclaimProp } = props;
+    const { sessionId, presentation, desktop, toggleSwitcher, restoreOpener, closeChat, focusWindow, reclaim: reclaimProp } = props;
     const slice = useSideChatWindowSlice(presentation, sessionId, Boolean(props.docked));
     const chat = slice?.chat ?? null;
     const chatRef = React.useRef(chat);
@@ -862,7 +878,7 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     const collapsed = chat ? !isSideChatBodyVisible(chat, pageTookSeat) : false;
     const anchor = React.useRef<React.ComponentRef<typeof View>>(null);
     const headerHeight = HAPPIER_ICON_BUTTON_SIZE + theme.space.s16;
-    const focus = React.useCallback(() => { if (sessionId !== null) presentation.focus(sessionId); }, [presentation, sessionId]);
+    const focus = React.useCallback(() => focusWindow(sessionId), [focusWindow, sessionId]);
     const collapse = React.useCallback(() => {
         if (sessionId === null) return;
         presentation.collapse(sessionId);

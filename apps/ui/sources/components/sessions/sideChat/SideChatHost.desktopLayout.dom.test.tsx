@@ -220,6 +220,14 @@ describe('SideChatHost on a desktop window', () => {
 
       const previous = { serverId: 'home', sessionId: 'previous' };
       await act(async () => { context!.presentation!.open(previous); });
+      const otherResize = [...host.container.querySelectorAll<HTMLButtonElement>('button[aria-label]')]
+        .find(button => button !== resize && button.getAttribute('aria-label') === t('sideChat.resize'))!;
+      const otherFrame = otherResize.parentElement!;
+      expect(Number(frame.style.zIndex)).toBeLessThan(Number(otherFrame.style.zIndex));
+      await act(async () => { input.dispatchEvent(new Event('pointerdown', { bubbles: true })); });
+      expect(Number(frame.style.zIndex)).toBeGreaterThan(Number(otherFrame.style.zIndex));
+      await act(async () => { otherResize.dispatchEvent(new Event('pointerdown', { bubbles: true })); });
+      expect(Number(otherFrame.style.zIndex)).toBeGreaterThan(Number(frame.style.zIndex));
       await act(async () => { expect(await context!.open(previous)).toEqual({ status: 'applied' }); });
       await act(async () => { await vi.dynamicImportSettled(); });
       const transcript = host.container.querySelector('[data-testid="transcript-previous"]')!;

@@ -185,6 +185,10 @@ export function createSideChatPresentation(
         return { placement: device.placement, stagger: nextStagger++, zOrder: nextZOrder++ };
     }
 
+    function raiseFrame<Frame extends SideChatFrame>(frame: Frame, above = chats.at(-1)?.zOrder ?? 0): Frame {
+        return frame.zOrder >= above ? frame : { ...frame, zOrder: nextZOrder++ };
+    }
+
     function choosePlacement(placement: SideChatPlacement) {
         if (device.placement === placement && device.placementExplicit) return;
         remember({ ...device, placement, placementExplicit: true });
@@ -316,18 +320,23 @@ export function createSideChatPresentation(
             if (isSideChatOpenPresented(result)) presentation.open(target, recordRef);
             return result;
         },
-        focus(sessionId: string) {
+        raiseFrame,
+        focus(sessionId: string, draftOrder = 0) {
             const existing = chats.find(entry => entry.address.sessionId === sessionId);
-            if (existing && existing !== chats.at(-1)) {
-                const prevFrontId = chats[chats.length - 1]?.address.sessionId;
-                const docked = existing.placement === 'docked';
-                update(
-                    [...chats.filter(entry => entry !== existing), { ...existing, zOrder: nextZOrder++ }],
-                    'focus',
-                    docked ? undefined : sessionId,
-                    docked ? undefined : prevFrontId,
-                );
+            if (!existing) return;
+            const previousFront = chats.at(-1);
+            const docked = existing.placement === 'docked';
+            if (existing === previousFront) {
+                const raised = docked ? existing : raiseFrame(existing, draftOrder);
+                if (raised !== existing) update([...chats.slice(0, -1), raised], 'floating-state', sessionId);
+                return;
             }
+            update(
+                [...chats.filter(entry => entry !== existing), raiseFrame(existing)],
+                'focus',
+                docked ? undefined : sessionId,
+                docked ? undefined : previousFront?.address.sessionId,
+            );
         },
         collapse(sessionId: string) {
             const existing = chats.find(entry => entry.address.sessionId === sessionId && !entry.collapsed);

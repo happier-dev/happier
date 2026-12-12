@@ -89,6 +89,19 @@ export const SideChatFloatingFrame = React.memo(function SideChatFloatingFrame(
   lastPainted.current = { ...activeRect, height: activeHeight };
 
   React.useLayoutEffect(() => {
+    const element = frame.current;
+    if (!element) return;
+    const { onFocus } = props;
+    // The draft's portaled composer is a DOM descendant of this frame.
+    element.addEventListener('pointerdown', onFocus, true);
+    element.addEventListener('focus', onFocus, true);
+    return () => {
+      element.removeEventListener('pointerdown', onFocus, true);
+      element.removeEventListener('focus', onFocus, true);
+    };
+  }, [props.onFocus]);
+
+  React.useLayoutEffect(() => {
     if (
       readReducedMotionPreference() ||
       typeof frame.current?.animate !== 'function'
@@ -129,8 +142,6 @@ export const SideChatFloatingFrame = React.memo(function SideChatFloatingFrame(
   return (
     <div
       ref={frame}
-      onPointerDownCapture={props.onFocus}
-      onFocusCapture={props.onFocus}
       onPointerDown={startMove}
       onPointerMove={gesture.move}
       onPointerUp={gesture.finish}
