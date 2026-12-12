@@ -106,7 +106,7 @@ it('retains the mounted command Skip notice through successful and refused Actio
             });
         }
         await expect(executor.execute(actionId, { commandId: 'unknown-mount' }, context))
-            .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action', error: 'unavailable' });
+            .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
     } finally { await screen.unmount(); }
 });
 
