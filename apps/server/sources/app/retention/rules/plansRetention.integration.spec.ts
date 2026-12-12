@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
 import { recordDeliveredSessionRetentionNotice } from '@/app/retention/sessionRetentionNoticeDelivery';
 import { runRetentionSweep } from '@/app/retention/runtime/runRetentionSweep';
@@ -150,6 +152,16 @@ describe('plan retention through the production sweep', () => {
         expect(swept.byRule).toMatchObject({ sessions: 1, sessionSidechainMessages: 1, toolOutputs: 4 });
         expect(await db.session.findUniqueOrThrow({ where: { id: unpinned.id } })).toMatchObject({
             currentStorageState: 'machine_only', cloudCopyLeftAt: now,
+        });
+        await withAuthenticatedTestApp(registerSessionListingRoutes, async app => {
+            const headers = { 'x-test-user-id': free.account.id };
+            const retained = { id: unpinned.id, currentStorageState: 'machine_only', cloudCopyLeftAt: now.getTime() };
+            const list = await app.inject({ url: '/v2/sessions', headers });
+            expect(list.statusCode).toBe(200);
+            expect(list.json().sessions).toContainEqual(expect.objectContaining(retained));
+            const detail = await app.inject({ url: `/v2/sessions/${unpinned.id}`, headers });
+            expect(detail.statusCode).toBe(200);
+            expect(detail.json()).toMatchObject({ session: retained });
         });
         expect(await db.sessionMessage.count({ where: { sessionId: unpinned.id } })).toBe(0);
         expect(await db.sessionMessage.findUnique({ where: { id: sidechain.id } })).toBeNull();

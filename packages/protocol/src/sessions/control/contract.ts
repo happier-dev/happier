@@ -480,6 +480,7 @@ export const V2SessionRecordSchema = lazyZodSchema(() => z.looseObject({
     thinking: z.optional(z.boolean()),
     thinkingAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
     currentStorageState: z.optional(ExternalSessionStorageStateV1Schema),
+    cloudCopyLeftAt: z.optional(z.number().check(z.int(), z.nonnegative())),
     acceptedThroughServerSeq: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
     materializedThroughSourceAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
     publishedThroughServerSeq: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),

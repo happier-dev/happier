@@ -323,6 +323,7 @@ type PostgresSessionDetailRawRow = Readonly<{
     updatedAt: Date | string;
     meaningfulActivityAt: Date | string | null;
     archivedAt: Date | string | null;
+    cloudCopyLeftAt: Date | string | null;
     encryptionMode: string;
     metadata: string;
     metadataBytes: Uint8Array | Buffer | null;
@@ -448,6 +449,7 @@ const POSTGRES_SESSION_DETAIL_BATCH_SQL = `SELECT
     s."updatedAt",
     s."meaningfulActivityAt",
     s."archivedAt",
+    s."cloudCopyLeftAt",
     s."encryptionMode",
     s."metadata",
     s."metadataBytes",
@@ -750,6 +752,7 @@ function hydratePostgresSessionDetailRow(raw: PostgresSessionDetailRawRow, userI
         updatedAt: toPgDate(raw.updatedAt),
         meaningfulActivityAt: toPgNullableDate(raw.meaningfulActivityAt),
         archivedAt: toPgNullableDate(raw.archivedAt),
+        cloudCopyLeftAt: toPgNullableDate(raw.cloudCopyLeftAt),
         encryptionMode: raw.encryptionMode,
         metadata: raw.metadata,
         metadataBytes: toPgNullableBytes(raw.metadataBytes),
