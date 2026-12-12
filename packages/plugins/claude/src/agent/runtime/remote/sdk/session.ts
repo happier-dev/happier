@@ -429,7 +429,22 @@ function readMessageId(message: unknown, fallback: string): string {
         ?? fallback;
 }
 
-function readProviderFailureEvidence(message: SDKMessage): ClaudeProviderFailureEvidence | null {
+function readSdkFailureUsageLimit(
+    message: SDKMessage,
+    rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null,
+): ClaudeSessionRuntimeUsageLimitDetails | null {
+    const terminal = mapClaudeProviderFailureToUsageDetails(message);
+    if (!rejectedAllowance || !terminal || terminal.providerLimitId
+        || (terminal.limitCategory !== 'rate_limit' && terminal.limitCategory !== 'usage_limit')
+        || (terminal.quotaScope !== 'unknown' && terminal.quotaScope !== 'account')
+        || !isClaudePrimaryNativeActivity(message)) return terminal;
+    return { ...rejectedAllowance, retryAfterMs: terminal.retryAfterMs ?? rejectedAllowance.retryAfterMs };
+}
+
+function readProviderFailureEvidence(
+    message: SDKMessage,
+    rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null = null,
+): ClaudeProviderFailureEvidence | null {
     if (!isSdkAssistantMessage(message)) return null;
     const record = message as Readonly<Record<string, unknown>>;
     const providerErrorCode = readString(record.error);
@@ -451,30 +466,27 @@ function readProviderFailureEvidence(message: SDKMessage): ClaudeProviderFailure
         source: classifyFailureSource({ code, preview }),
         preview,
         ...(failureCause ? { failureCause } : {}),
-        usageLimit: mapClaudeProviderFailureToUsageDetails(message),
+        usageLimit: readSdkFailureUsageLimit(message, rejectedAllowance),
     };
 }
 
 function buildResultFailureEvidence(
     message: SDKResultMessage,
-    providerFailure: ClaudeProviderFailureEvidence | null,
+    rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null,
 ): ClaudeProviderFailureEvidence {
-    const resultPreview = sanitizeProviderErrorPreview(readClaudeAgentSdkResultFailure(message) ?? message.result);
-    const code = providerFailure?.code
-        ?? normalizeProviderErrorCode(readString(message.subtype) ?? 'result_error');
-    const preview = providerFailure?.preview ?? resultPreview;
+    const preview = sanitizeProviderErrorPreview(readClaudeAgentSdkResultFailure(message) ?? message.result);
+    const code = normalizeProviderErrorCode(readString(message.subtype) ?? 'result_error');
     return {
         code,
-        occurredAtMs: providerFailure?.occurredAtMs ?? readClaudeJsonlRowTimestampMs(message as Readonly<Record<string, unknown>>) ?? Date.now(),
-        source: providerFailure?.source ?? classifyFailureSource({ code, preview }),
+        occurredAtMs: readClaudeJsonlRowTimestampMs(message) ?? Date.now(),
+        source: classifyFailureSource({ code, preview }),
         preview,
-        usageLimit: providerFailure?.usageLimit ?? mapClaudeProviderFailureToUsageDetails(message),
+        usageLimit: readSdkFailureUsageLimit(message, rejectedAllowance),
     };
 }
 
-function createResultError(message: SDKResultMessage, providerFailure: ClaudeProviderFailureEvidence | null): Error {
+function createResultError(message: SDKResultMessage, failure: ClaudeProviderFailureEvidence): Error {
     const subtype = readString(message.subtype) ?? 'unknown';
-    const failure = buildResultFailureEvidence(message, providerFailure);
     const details = [
         `is_error=${message.is_error === true ? 'true' : 'false'}`,
         `code=${failure.code}`,
@@ -565,7 +577,6 @@ function mapSdkRuntimeEvent(params: Readonly<{
     message: SDKMessage;
     sessionId: string;
     turnId: string | null;
-    providerFailure?: ClaudeProviderFailureEvidence | null;
 }>): ProviderEventMessage | null {
     const text = extractTextDeltaFromStreamEvent(params.message)
         ?? extractTextStartFromStreamEvent(params.message);
@@ -591,23 +602,6 @@ function mapSdkRuntimeEvent(params: Readonly<{
                 agentId: 'claude',
                 result: params.message.result ?? null,
             },
-        });
-    }
-    if (isSdkResultMessage(params.message)) {
-        const failure = buildResultFailureEvidence(params.message, params.providerFailure ?? null);
-        return ClaudeProviderEventSchema.parse({
-            sessionId: params.sessionId,
-            emittedAtMs: Date.now(),
-            kind: 'turn-failed',
-            turnId: params.turnId,
-            issue: buildClaudeSessionRuntimeIssue({
-                code: failure.code,
-                source: failure.source,
-                occurredAt: Date.now(),
-                agentId: 'claude',
-                sanitizedPreview: failure.preview,
-                usageLimit: failure.usageLimit,
-            }),
         });
     }
     return readClaudeProviderEvent(params.message);
@@ -1709,7 +1703,6 @@ export function createClaudeAgentSdkTurnOperations(
         completion: DeferredCompletion;
         message: SDKResultMessage;
         messageSequence: number;
-        providerFailure: ClaudeProviderFailureEvidence | null;
         publishedTranscriptText: boolean;
         turnQuery: ClaudeSdkQuery;
         turnId: string | null;
@@ -1766,7 +1759,6 @@ export function createClaudeAgentSdkTurnOperations(
             message: turn.message,
             sessionId: readRuntimeEventSessionId(),
             turnId: turn.turnId ?? 'claude-agent-sdk-turn',
-            providerFailure: turn.providerFailure,
         })!);
         reconcileProviderTaskRuntimeActivityForCurrentQuery('foreground-result');
         turn.completion.resolve();
@@ -2020,7 +2012,7 @@ export function createClaudeAgentSdkTurnOperations(
         let retainQueryForNextTurn = false;
         let messageSequence = 0;
         let publishedTranscriptText = false;
-        let providerFailure: ClaudeProviderFailureEvidence | null = null;
+        let rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null = null;
         let foregroundCompleted = false;
         const projectRetryProgress = createClaudeAgentSdkRetryProgress();
         const readForegroundTurnId = (): string | null => !foregroundCompleted
@@ -2155,12 +2147,20 @@ export function createClaudeAgentSdkTurnOperations(
                 const providerRetryAuthCause = currentProviderModel && readForegroundTurnId()
                     ? readClaudeAgentSdkBoundProviderRetryAuthCause(message)
                     : undefined;
+                if (message.type === 'rate_limit_event' && readForegroundTurnId() && isClaudePrimaryNativeActivity(message)) {
+                    const nativeSessionId = readClaudeProviderIdentityValue(message.session_id);
+                    if (!nativeSessionId || !providerSessionId || nativeSessionId === providerSessionId) {
+                        // The quota event describes availability. Only the same turn's failed
+                        // assistant or result can turn it into a Session issue.
+                        const allowance = mapClaudeProviderFailureToUsageDetails(message);
+                        rejectedAllowance = allowance?.limitCategory === 'usage_limit'
+                            && allowance.overage?.status !== 'allowed' && allowance.overage?.status !== 'allowed_warning'
+                            ? allowance : null;
+                    }
+                }
                 const nextProviderFailure: ClaudeProviderFailureEvidence | null = providerRetryAuthCause
                     ? { code: 'claude_authentication_failed', source: 'auth_error', preview: null, failureCause: providerRetryAuthCause }
-                    : readProviderFailureEvidence(message);
-                if (nextProviderFailure) {
-                    providerFailure = nextProviderFailure;
-                }
+                    : readProviderFailureEvidence(message, rejectedAllowance);
                 observeSessionWorkStateMessage(message);
                 if (isSdkSystemMessage(message) && message.subtype === 'compact_boundary'
                     && !isReplayClaudeAgentSdkMessage(message)) {
@@ -2203,7 +2203,6 @@ export function createClaudeAgentSdkTurnOperations(
                         message,
                         sessionId: providerSessionId ?? readString(params.happierSessionId) ?? 'claude-agent-sdk',
                         turnId: readForegroundTurnId(),
-                        providerFailure,
                     });
                     publishRuntimeEvent(runtimeEvent);
                 }
@@ -2325,7 +2324,6 @@ export function createClaudeAgentSdkTurnOperations(
                     completion,
                     message,
                     messageSequence,
-                    providerFailure,
                     publishedTranscriptText,
                     turnQuery,
                     turnId,
@@ -2342,9 +2340,10 @@ export function createClaudeAgentSdkTurnOperations(
                     completedMessageCandidate = null;
                     if (!isSuccessfulResultMessage) {
                         params.ctx.logger.warn('[ClaudeAgentSdk] Earlier result failed while user turns remain queued', {
-                            error: createResultError(message, providerFailure),
+                            error: createResultError(message, buildResultFailureEvidence(message, rejectedAllowance)),
                         });
                     }
+                    rejectedAllowance = null;
                     reconcileProviderTaskRuntimeActivityForCurrentQuery('result-with-queued-user-turns');
                     continue;
                 }
@@ -2356,6 +2355,7 @@ export function createClaudeAgentSdkTurnOperations(
                     publishResultEvidence(resultTurn);
                     completedMessageCandidate = null;
                     publishedTranscriptText = false;
+                    rejectedAllowance = null;
                     continue;
                 }
                 const usedSkills = skillUsage.finish();
@@ -2422,13 +2422,9 @@ export function createClaudeAgentSdkTurnOperations(
                     }
                     providerActivityLedger.completeQueryObservation(turnQuery);
                     reconcileProviderTaskRuntimeActivityForCurrentQuery('result-error');
-                    publishTerminal(mapSdkRuntimeEvent({
-                        message,
-                        sessionId: readRuntimeEventSessionId(),
-                        turnId: turnId ?? 'claude-agent-sdk-turn',
-                        providerFailure,
-                    })!);
-                    const resultError = createResultError(message, providerFailure);
+                    const failure = buildResultFailureEvidence(message, rejectedAllowance);
+                    publishProviderFailureTerminal(failure);
+                    const resultError = createResultError(message, failure);
                     lastTurnCompletionFailure = resultError;
                     completion.reject(resultError);
                 }

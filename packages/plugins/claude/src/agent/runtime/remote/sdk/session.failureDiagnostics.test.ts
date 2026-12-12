@@ -70,6 +70,38 @@ describe('Claude SDK turn failure diagnostics', () => {
         } finally { await native.dispose(); }
     });
 
+    it.each(['assistant', 'result'] as const)('carries the recorded Claude SDK allowance into a terminal %s failure', async terminal => {
+        const exec = createSdkExecFixture();
+        const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+        const operations = createClaudeAgentSdkTurnOperations({
+            ctx, directory: '/tmp/claude-diagnostics', launchEnv: {}, happierSessionId: 'claude-allowance-session', permissionMode: 'default',
+        });
+        const issues: unknown[] = [];
+        operations.subscribeProviderEvents(event => { if (event.kind === 'turn-failed') issues.push(event.issue); });
+        const resetsAt = Math.ceil(Date.now() / 1000) + 60;
+        try {
+            operations.beginProviderTurn('allowance-turn');
+            await operations.sendProviderTurnPrompt('prompt');
+            const completion = expect(operations.waitForProviderTurnCompletion()).rejects.toThrow();
+            // Recorded native sequences: anthropics/claude-code#57096 and paperclipai/paperclip#9730.
+            await exec.emit({ type: 'rate_limit_event', rate_limit_info: {
+                status: 'rejected', rateLimitType: 'five_hour', resetsAt,
+                overageStatus: 'rejected', overageDisabledReason: 'org_level_disabled', isUsingOverage: false,
+            } });
+            if (terminal === 'assistant') {
+                await exec.emit({ type: 'assistant', error: 'rate_limit', isApiErrorMessage: true, apiErrorStatus: 429,
+                    message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: "You've hit your 5-hour limit" }] } });
+            }
+            await exec.emit({ type: 'result', subtype: 'success', is_error: true, api_error_status: 429,
+                result: "You've hit your session limit", session_id: 'native-allowance' });
+            await completion;
+            expect(issues).toEqual([expect.objectContaining({ usageLimit: expect.objectContaining({
+                limitCategory: 'usage_limit', quotaScope: 'account', providerLimitId: 'five_hour',
+                resetAtMs: resetsAt * 1000,
+            }) })]);
+        } finally { await operations.disposeProviderSession(); }
+    });
+
     it('keeps an unnamed SDK rate rejection out of account quota and allowance recovery', async () => {
         const exec = createSdkExecFixture();
         const snapshots: unknown[] = [];

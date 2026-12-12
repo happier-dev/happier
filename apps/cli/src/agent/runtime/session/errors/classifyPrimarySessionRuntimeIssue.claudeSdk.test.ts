@@ -68,12 +68,12 @@ describe('Claude SDK quota failure through the primary runtime issue owner', () 
           await expect(native.send({ inputIds: ['single-profile-input'], input: { text: 'prompt' },
             delivery: { kind: 'newTurn', turnId } })).resolves.toEqual({ status: 'admitted' });
           await exec.emit({ type: 'rate_limit_event', rate_limit_info: {
-            status: 'rejected', rateLimitType: 'five_hour',
+            status: 'rejected', rateLimitType: 'five_hour', resetsAt: resetAtMs / 1000,
+            overageStatus: 'rejected', overageDisabledReason: 'org_level_disabled', isUsingOverage: false,
             unifiedWindows: { five_hour: { utilization: 1, resetsAt: resetAtMs / 1000 } },
           } });
-          await exec.emit({ type: 'result', subtype: 'error_during_execution', is_error: true,
-            session_id: 'native-single-profile', apiErrorStatus: 429, error: 'rate_limit_error', errors: ['Usage limit reached'],
-            quotaLimits: { providerLimitId: 'five_hour', utilization: 100, resetAtMs },
+          await exec.emit({ type: 'result', subtype: 'success', is_error: true,
+            session_id: 'native-single-profile', api_error_status: 429, result: "You've hit your session limit",
           });
           await vi.waitFor(() => expect(failures).toHaveLength(1));
           const failure = failures[0]!;
