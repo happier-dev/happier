@@ -48,77 +48,110 @@ import {
   DeploymentTargetRoleResultV1ProtocolSchema,
   deploymentTargetRoleWithNativeSelectorV1,
   type DeploymentSourceMaterializationPortV1,
+  type DeploymentTargetDeployInputV1,
   type DeploymentTargetRoleResultV1,
+  type PluginInvocationContext,
 } from '@happier-dev/plugin-sdk';
 import type { DeploymentExecEnvPortV1 } from '@happier-dev/plugin-sdk/exec';
+import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
 
-const selector = { type: 'object', properties: {}, additionalProperties: false } as const;
+const exactSourceDeploySelector = { type: 'object', properties: {}, additionalProperties: false } as const;
 
-export const deployAction = {
-  title: 'Deploy reviewed release',
-  scopes: ['global'],
-  surfaces: ['plugin'],
-  dangerLevel: 'writesLocal',
-  readOnly: false,
-  inputSchema: deploymentTargetRoleWithNativeSelectorV1(
-    DeploymentTargetRoleInputProtocolSchemasV1.deploy.jsonSchema,
-    selector,
-  ),
-  resultSchema: DeploymentTargetRoleResultV1ProtocolSchema.jsonSchema,
-  async run(input, context): Promise<DeploymentTargetRoleResultV1> {
-    const deploymentSource: DeploymentSourceMaterializationPortV1 = context.services.deploymentSource;
-    const deploymentExecEnv: DeploymentExecEnvPortV1 = context.services.deploymentExecEnv;
-    const { exec } = context.services;
-    const { signal } = context;
+export function createExactSourceDeployAction(config: Readonly<{
+  executable: ManagedExecutableRef;
+  args: readonly string[];
+}>) {
+  return {
+    title: 'Deploy reviewed release',
+    scopes: ['global'] as const,
+    surfaces: ['plugin'] as const,
+    dangerLevel: 'writesLocal' as const,
+    readOnly: false,
+    inputSchema: deploymentTargetRoleWithNativeSelectorV1(
+      DeploymentTargetRoleInputProtocolSchemasV1.deploy.jsonSchema,
+      exactSourceDeploySelector,
+    ),
+    resultSchema: DeploymentTargetRoleResultV1ProtocolSchema.jsonSchema,
+    async run(
+      input: DeploymentTargetDeployInputV1,
+      context: PluginInvocationContext,
+    ): Promise<DeploymentTargetRoleResultV1> {
+      const deploymentSource: DeploymentSourceMaterializationPortV1 = context.services.deploymentSource;
+      const deploymentExecEnv: DeploymentExecEnvPortV1 = context.services.deploymentExecEnv;
+      const { exec, logger } = context.services;
+      const { signal } = context;
 
-    const source = await deploymentSource.materialize(
-      { environmentId: input.environmentId, deploymentId: input.deploymentId },
-      { signal },
-    );
-    let committed = false;
-    try {
-      await source.assertCurrent();
-      const deploymentEnv = await deploymentExecEnv.prepare(
-        { source, phase: 'runtime' },
+      const reportCleanupFailure = (step: 'deploymentEnv.dispose' | 'source.abort', error: unknown): void => {
+        logger.warn('Deployment cleanup failed after settlement', {
+          step,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      };
+
+      const source = await deploymentSource.materialize(
+        { environmentId: input.environmentId, deploymentId: input.deploymentId },
         { signal },
       );
+      let committed = false;
       try {
-        // Use a native launch command that waits for activation before a successful exit.
-        const result = await exec.run(
-          { executable, args, cwd: source.rootPath, deploymentEnv },
+        await source.assertCurrent();
+        const deploymentEnv = await deploymentExecEnv.prepare(
+          { source, phase: 'runtime' },
           { signal },
         );
-        const exit = result.termination.observed;
-        if (exit.kind !== 'exit' || exit.exitCode !== 0) {
+        try {
+          // Use a native launch command that waits for activation before a successful exit.
+          const result = await exec.run(
+            { executable: config.executable, args: config.args, cwd: source.rootPath, deploymentEnv },
+            { signal },
+          );
+          const exit = result.termination.observed;
+          if (exit.kind !== 'exit' || exit.exitCode !== 0) {
+            return {
+              v: 1,
+              state: 'failed',
+              observedAtMs: Date.now(),
+              steps: [{ id: 'activate', label: 'Activate release', state: 'failed' }],
+            };
+          }
+          await source.commit();
+          committed = true;
           return {
             v: 1,
-            state: 'failed',
+            state: 'succeeded',
+            providerDeploymentId: source.deploymentId,
             observedAtMs: Date.now(),
-            steps: [{ id: 'activate', label: 'Activate release', state: 'failed' }],
+            steps: [{ id: 'activate', label: 'Activate release', state: 'succeeded' }],
           };
+        } finally {
+          try {
+            await deploymentEnv.dispose();
+          } catch (cleanupError) {
+            reportCleanupFailure('deploymentEnv.dispose', cleanupError);
+          }
         }
-        await source.commit();
-        committed = true;
-        return {
-          v: 1,
-          state: 'succeeded',
-          providerDeploymentId: source.deploymentId,
-          observedAtMs: Date.now(),
-          steps: [{ id: 'activate', label: 'Activate release', state: 'succeeded' }],
-        };
       } finally {
-        await deploymentEnv.dispose();
+        if (!committed) {
+          try {
+            await source.abort();
+          } catch (cleanupError) {
+            reportCleanupFailure('source.abort', cleanupError);
+          }
+        }
       }
-    } finally {
-      if (!committed) await source.abort();
-    }
-  },
-};
+    },
+  };
+}
 ```
 
 Call `source.commit()` only after the native lifecycle confirms activation; if
 activation fails or throws before commit, `source.abort()` releases the
 uncommitted staging tree without touching any committed serving release.
+Catch and log cleanup rejections from `deploymentEnv.dispose()` and
+`source.abort()` so teardown failures never overwrite or hide the settled
+activation result or typed refusal. The maintained copy lives in
+`packages/plugin-sdk/examples/public-authoring/daemon.ts`
+(`createExactSourceDeployAction`).
 The host owns the source path and binding values. The attachment supplies the
 admitted runtime inputs to Exec and redacts their values from captured output.
 A stopped or stale invocation, mismatched receipt, or unavailable role returns
@@ -146,11 +179,12 @@ availability and import entrypoints:
 | `context.services.deploymentTelemetry` | Read Home-authoritative collector assignments (`readAssignments`, `subscribeAssignmentsChanged`) and publish the runtime listener endpoint (`exposeEndpoint`). | Daemon collector background materialization; returns Environment IDs and token hashes, never raw tokens. |
 | `context.services.deploymentDatabases` | Discover, authorize, and resolve admitted Environment databases (`listTargets`, `admit`, `resolve`) through the deployment host's custody owner. | Available when the invocation carries admitted Environment database access; credentials stay in process. |
 
-The maintained public-authoring companion (`reviewExactDeploymentSource`,
-`runDeploymentRuntimeProbe`, and `runBackupDestinationProbe` in
+The maintained public-authoring companion (`createExactSourceDeployAction`,
+`reviewExactDeploymentSource`, `runDeploymentRuntimeProbe`, and
+`runBackupDestinationProbe` in
 `packages/plugin-sdk/examples/public-authoring/daemon.ts`) demonstrates exact
-source review, opaque runtime execution, and backup-destination custody through
-these ports. [Deployment target declarations](/plugins/manifest/contributions#deployment-target-declarations-03-development-source) ·
+source deploy, source review, opaque runtime execution, and backup-destination
+custody through these ports. [Deployment target declarations](/plugins/manifest/contributions#deployment-target-declarations-03-development-source) ·
 [Exec and source custody](/plugins/services/exec#deployment-environment-custody-03-development-source) ·
 [Managed database targets](/plugins/guides/cross-plugin-contributions#managed-database-targets-in-03-development-source)
 

@@ -18,10 +18,14 @@ import {
     DeploymentTargetRoleInputProtocolSchemasV1,
     DeploymentTargetRoleResultV1ProtocolSchema,
     deploymentTargetRoleWithNativeSelectorV1,
+    type DeploymentTargetDeployInputV1,
     type JsonValue,
     type PluginInvocationContext,
 } from '@happier-dev/plugin-sdk';
-import { runDeploymentRuntimeProbe } from '../../../../../packages/plugin-sdk/examples/public-authoring/daemon.js';
+import {
+    createExactSourceDeployAction,
+    runDeploymentRuntimeProbe,
+} from '../../../../../packages/plugin-sdk/examples/public-authoring/daemon.js';
 import { reloadConfiguration } from '@/configuration';
 import * as installationStore from '@/daemon/identity/store';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
@@ -231,8 +235,22 @@ describe('documented deployment service ports separate readback', () => {
                     assertTargetAccountMaterializable: async () => undefined,
                 });
 
-                let committedRootPath: string | undefined;
-                let observedFingerprint: string | undefined;
+                const markerPath = join(homeDir, 'd25-committed-root-marker.txt');
+                const deployExample = createExactSourceDeployAction({
+                    executable: { kind: 'systemTool', id: 'fixture.node' },
+                    args: [
+                        '-e',
+                        [
+                            'const fs = require("node:fs");',
+                            'const compose = fs.readFileSync("compose.yaml", "utf8");',
+                            'if (!compose.includes("nginx:alpine")) process.exit(2);',
+                            `if ((process.env.ROLE_SECRET || "").length !== ${secretValue.length}) process.exit(3);`,
+                            `fs.writeFileSync(${JSON.stringify(markerPath)}, process.cwd(), "utf8");`,
+                            'process.stdout.write(process.env.ROLE_SECRET + " runtime-ok");',
+                        ].join(' '),
+                    ],
+                });
+
                 let observedStdout = '';
                 let observePortStates: { deploymentSource: string; deploymentExecEnv: string } | undefined;
 
@@ -298,30 +316,26 @@ describe('documented deployment service ports separate readback', () => {
                             registration: {
                                 family: 'actions',
                                 localId: 'deploy',
-                                value: async (_input: JsonValue, context: PluginInvocationContext) => {
+                                value: async (input: JsonValue, context: PluginInvocationContext) => {
                                     expect(context.services.availability('deploymentSource')).toMatchObject({ status: 'available' });
                                     expect(context.services.availability('deploymentExecEnv')).toMatchObject({ status: 'available' });
-                                    const source = await context.services.deploymentSource.materialize(
+
+                                    // Verify negative boundaries and stdout secret redaction on the admitted ports.
+                                    const probeSource = await context.services.deploymentSource.materialize(
                                         {
                                             environmentId: storedDeploy.input.environmentId,
                                             deploymentId: storedDeploy.state.receipt.deployment.id,
                                         },
                                         { signal: context.signal },
                                     );
-                                    let committed = false;
                                     try {
-                                        await source.assertCurrent();
-                                        const composeText = await readFile(join(source.rootPath, 'compose.yaml'), 'utf8');
-                                        expect(composeText).toContain('nginx:alpine');
-                                        observedFingerprint = source.manifestFingerprint;
-
-                                        await expect(context.services.deploymentExecEnv.prepare({ source, phase: 'build' }))
+                                        expect(probeSource.manifestFingerprint).toMatch(/^sha256:/u);
+                                        await expect(context.services.deploymentExecEnv.prepare({ source: probeSource, phase: 'build' }))
                                             .rejects.toMatchObject({ data: { code: 'unavailable' } });
-                                        await expect(context.services.deploymentExecEnv.prepare({ source: { ...source }, phase: 'runtime' }))
+                                        await expect(context.services.deploymentExecEnv.prepare({ source: { ...probeSource }, phase: 'runtime' }))
                                             .rejects.toMatchObject({ data: { code: 'unavailable' } });
-
-                                        const execResult = await runDeploymentRuntimeProbe({
-                                            source,
+                                        const probeResult = await runDeploymentRuntimeProbe({
+                                            source: probeSource,
                                             execEnv: context.services.deploymentExecEnv,
                                             exec: context.services.exec,
                                             executable: { kind: 'systemTool', id: 'fixture.node' },
@@ -331,22 +345,14 @@ describe('documented deployment service ports separate readback', () => {
                                             ],
                                             signal: context.signal,
                                         });
-                                        expect(execResult.termination.observed).toEqual({ kind: 'exit', exitCode: 0 });
-                                        observedStdout = new TextDecoder().decode(execResult.stdout);
-
-                                        await source.commit();
-                                        committed = true;
-                                        committedRootPath = source.rootPath;
-                                        return {
-                                            v: 1,
-                                            state: 'succeeded',
-                                            providerDeploymentId: source.deploymentId,
-                                            observedAtMs: 1000,
-                                            steps: [{ id: 'activate', label: 'Activate release', state: 'succeeded' }],
-                                        };
+                                        expect(probeResult.termination.observed).toEqual({ kind: 'exit', exitCode: 0 });
+                                        observedStdout = new TextDecoder().decode(probeResult.stdout);
                                     } finally {
-                                        if (!committed) await source.abort();
+                                        await probeSource.abort();
                                     }
+
+                                    // Execute the exact published public-authoring deploy Action example directly.
+                                    return await deployExample.run(input as DeploymentTargetDeployInputV1, context);
                                 },
                             },
                         },
@@ -425,12 +431,12 @@ describe('documented deployment service ports separate readback', () => {
                     });
 
                     // Separate readback: committed exact source survives invocation settlement; secret was delivered then redacted.
-                    expect(observedFingerprint).toMatch(/^sha256:/u);
+                    const committedRootPath = (await readFile(markerPath, 'utf8')).trim();
                     expect(committedRootPath).toBeTruthy();
-                    expect(await readFile(join(committedRootPath!, 'compose.yaml'), 'utf8')).toContain('nginx:alpine');
+                    expect(await readFile(join(committedRootPath, 'compose.yaml'), 'utf8')).toContain('nginx:alpine');
                     expect(observedStdout).toContain(`runtime-ok len=${secretValue.length}`);
                     expect(observedStdout).not.toContain(secretValue);
-                    expect(launchAdmissionRequests).toHaveLength(1);
+                    expect(launchAdmissionRequests).toHaveLength(2);
 
                     // Separate readback: observe role cannot access deploymentSource or deploymentExecEnv.
                     const observeResult = await target.invoke({
@@ -464,6 +470,85 @@ describe('documented deployment service ports separate readback', () => {
                 reloadConfiguration();
             }
         });
+    });
+
+    it('preserves the primary activation failure from createExactSourceDeployAction when deploymentEnv.dispose and source.abort reject', async () => {
+        const storedDeploy = createDeploymentTargetRoleAdmissionFixture('deploy');
+        const warnings: Array<{ message: string; fields?: Readonly<Record<string, JsonValue>> }> = [];
+        let commitCalls = 0;
+        let abortCalls = 0;
+        let disposeCalls = 0;
+
+        const deployExample = createExactSourceDeployAction({
+            executable: { kind: 'systemTool', id: 'fixture.node' },
+            args: ['-e', 'process.exit(1)'],
+        });
+        const mockSource = {
+            environmentId: storedDeploy.input.environmentId,
+            environmentInstanceId: 'inst-d25',
+            deploymentId: storedDeploy.state.receipt.deployment.id,
+            machineId: 'runtime',
+            installationId: 'runtime-installation',
+            rootPath: '/tmp/d25-uncommitted-staging',
+            manifestFingerprint: `sha256:${'c'.repeat(64)}`,
+            async assertCurrent() {},
+            async commit() { commitCalls += 1; },
+            async abort() {
+                abortCalls += 1;
+                throw new Error('staging_abort_failed');
+            },
+        };
+        const mockAttachment = {
+            async dispose() {
+                disposeCalls += 1;
+                throw new Error('exec_env_dispose_failed');
+            },
+        };
+        const context = {
+            signal: new AbortController().signal,
+            services: {
+                deploymentSource: {
+                    async materialize() { return mockSource; },
+                },
+                deploymentExecEnv: {
+                    async prepare() { return mockAttachment; },
+                },
+                exec: {
+                    async run() {
+                        return {
+                            termination: { observed: { kind: 'exit', exitCode: 1 } },
+                            stdout: new Uint8Array(),
+                            stderr: new Uint8Array(),
+                        };
+                    },
+                },
+                logger: {
+                    warn(message: string, fields?: Readonly<Record<string, JsonValue>>) {
+                        warnings.push({ message, fields });
+                    },
+                },
+            },
+        } as unknown as PluginInvocationContext;
+
+        const result = await deployExample.run(storedDeploy.input as DeploymentTargetDeployInputV1, context);
+        expect(result).toMatchObject({
+            v: 1,
+            state: 'failed',
+            steps: [{ id: 'activate', label: 'Activate release', state: 'failed' }],
+        });
+        expect(commitCalls).toBe(0);
+        expect(disposeCalls).toBe(1);
+        expect(abortCalls).toBe(1);
+        expect(warnings).toEqual([
+            {
+                message: 'Deployment cleanup failed after settlement',
+                fields: { step: 'deploymentEnv.dispose', error: 'exec_env_dispose_failed' },
+            },
+            {
+                message: 'Deployment cleanup failed after settlement',
+                fields: { step: 'source.abort', error: 'staging_abort_failed' },
+            },
+        ]);
     });
 
     it('proves separate readback through deploymentTelemetry assignments, change subscription, endpoint publication, and unavailable boundary', async () => {

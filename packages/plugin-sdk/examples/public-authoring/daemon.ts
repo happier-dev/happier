@@ -1,9 +1,15 @@
-import type {
-    ComposerReferenceRuntime,
-    DeploymentSourceMaterializationV1,
-    DeploymentSourceMaterializationPortV1,
-    DeploymentSourceMaterializationRequestV1,
-    PluginApi,
+import {
+    DeploymentTargetRoleInputProtocolSchemasV1,
+    DeploymentTargetRoleResultV1ProtocolSchema,
+    deploymentTargetRoleWithNativeSelectorV1,
+    type ComposerReferenceRuntime,
+    type DeploymentSourceMaterializationV1,
+    type DeploymentSourceMaterializationPortV1,
+    type DeploymentSourceMaterializationRequestV1,
+    type DeploymentTargetDeployInputV1,
+    type DeploymentTargetRoleResultV1,
+    type PluginApi,
+    type PluginInvocationContext,
 } from '@happier-dev/plugin-sdk';
 import type { ExecService, DeploymentExecEnvPortV1 } from '@happier-dev/plugin-sdk/exec';
 import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
@@ -96,6 +102,95 @@ export async function runDeploymentRuntimeProbe(input: Readonly<{
     } finally {
         await deploymentEnv.dispose();
     }
+}
+
+const exactSourceDeploySelector = { type: 'object', properties: {}, additionalProperties: false } as const;
+
+/** Exact-source/runtime deploy role Action with accounted cleanup. */
+export function createExactSourceDeployAction(config: Readonly<{
+    executable: ManagedExecutableRef;
+    args: readonly string[];
+}>) {
+    return {
+        title: 'Deploy reviewed release',
+        scopes: ['global'] as const,
+        surfaces: ['plugin'] as const,
+        dangerLevel: 'writesLocal' as const,
+        readOnly: false,
+        inputSchema: deploymentTargetRoleWithNativeSelectorV1(
+            DeploymentTargetRoleInputProtocolSchemasV1.deploy.jsonSchema,
+            exactSourceDeploySelector,
+        ),
+        resultSchema: DeploymentTargetRoleResultV1ProtocolSchema.jsonSchema,
+        async run(
+            input: DeploymentTargetDeployInputV1,
+            context: PluginInvocationContext,
+        ): Promise<DeploymentTargetRoleResultV1> {
+            const deploymentSource: DeploymentSourceMaterializationPortV1 = context.services.deploymentSource;
+            const deploymentExecEnv: DeploymentExecEnvPortV1 = context.services.deploymentExecEnv;
+            const { exec, logger } = context.services;
+            const { signal } = context;
+
+            const reportCleanupFailure = (step: 'deploymentEnv.dispose' | 'source.abort', error: unknown): void => {
+                logger.warn('Deployment cleanup failed after settlement', {
+                    step,
+                    error: error instanceof Error ? error.message : String(error),
+                });
+            };
+
+            const source = await deploymentSource.materialize(
+                { environmentId: input.environmentId, deploymentId: input.deploymentId },
+                { signal },
+            );
+            let committed = false;
+            try {
+                await source.assertCurrent();
+                const deploymentEnv = await deploymentExecEnv.prepare(
+                    { source, phase: 'runtime' },
+                    { signal },
+                );
+                try {
+                    // Use a native launch command that waits for activation before a successful exit.
+                    const result = await exec.run(
+                        { executable: config.executable, args: config.args, cwd: source.rootPath, deploymentEnv },
+                        { signal },
+                    );
+                    const exit = result.termination.observed;
+                    if (exit.kind !== 'exit' || exit.exitCode !== 0) {
+                        return {
+                            v: 1,
+                            state: 'failed',
+                            observedAtMs: Date.now(),
+                            steps: [{ id: 'activate', label: 'Activate release', state: 'failed' }],
+                        };
+                    }
+                    await source.commit();
+                    committed = true;
+                    return {
+                        v: 1,
+                        state: 'succeeded',
+                        providerDeploymentId: source.deploymentId,
+                        observedAtMs: Date.now(),
+                        steps: [{ id: 'activate', label: 'Activate release', state: 'succeeded' }],
+                    };
+                } finally {
+                    try {
+                        await deploymentEnv.dispose();
+                    } catch (cleanupError) {
+                        reportCleanupFailure('deploymentEnv.dispose', cleanupError);
+                    }
+                }
+            } finally {
+                if (!committed) {
+                    try {
+                        await source.abort();
+                    } catch (cleanupError) {
+                        reportCleanupFailure('source.abort', cleanupError);
+                    }
+                }
+            }
+        },
+    };
 }
 
 /** The host's current destination supplies roles; the adapter never reads their values. */
