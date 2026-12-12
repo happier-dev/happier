@@ -296,6 +296,9 @@ test('sync startup reports a failed WSL target while healthy targets repair and 
   const sourceDir = fixture.path('source');
   await mkdir(bin);
   await mkdir(sourceDir);
+  for (const args of [['init', '--quiet'], ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '--quiet', '-m', 'cut']]) {
+    assert.equal(spawnSync('git', ['-C', sourceDir, ...args]).status, 0);
+  }
   const callsPath = fixture.path('calls.jsonl');
   // Replace only external SSH/PowerShell and Mutagen. Runtime preparation,
   // project safety/setup, conflict repair and persisted target statuses stay real.
@@ -306,10 +309,14 @@ test('sync startup reports a failed WSL target while healthy targets repair and 
     'if (command === "ssh" && (args.includes("windows-host") || args.includes("windows1-linux"))) {',
     '  console.error("user not found"); process.exit(1);',
     '}',
-    'if (command === "mutagen" && args[0] === "sync" && args[1] === "list") {',
+    // The native flush barrier reads the health record format, not JSON.
+    'if (command === "mutagen" && args[0] === "sync" && String(args[4]).startsWith("{{range")) {',
+    '  console.log([args[2],"Watching",false,true,1,"0/0","0/0",true,1,"0/0","0/0","active",1,"ok",0,0,"WatchModePortable","WatchModePortable","project"].join("|"));',
+    '} else if (command === "mutagen" && args[0] === "sync" && args[1] === "list") {',
     '  const name = args[2];',
+    '  const flushed = fs.readFileSync(process.env.HSTACK_TEST_CALLS, "utf8").includes("\\"sync\\",\\"flush\\"");',
     '  if (name === "--template") console.log("[]");',
-    '  else console.log(JSON.stringify([{name,paused:false,status:"watching",successfulCycles:1,mode:"one-way-replica",alpha:{connected:true,scanned:true},beta:{connected:true,scanned:true},conflicts:[{root:"apps/ui/stale-repair",alphaChanges:[{path:"apps/ui/stale-repair",old:{kind:"directory"},new:null}],betaChanges:[{path:"apps/ui/stale-repair/node_modules",old:null,new:{kind:"untracked"}}]}]}]));',
+    '  else console.log(JSON.stringify([{name,paused:false,status:"watching",successfulCycles:1,mode:"one-way-replica",alpha:{connected:true,scanned:true},beta:{connected:true,scanned:true},conflicts:flushed?[]:[{root:"apps/ui/stale-repair",alphaChanges:[{path:"apps/ui/stale-repair",old:{kind:"directory"},new:null}],betaChanges:[{path:"apps/ui/stale-repair/node_modules",old:null,new:{kind:"untracked"}}]}]}]));',
     '}',
   ].join('\n'));
   for (const command of ['ssh', 'mutagen']) {
@@ -344,7 +351,7 @@ test('sync startup reports a failed WSL target while healthy targets repair and 
   const calls = (await readFile(callsPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   const healthySession = resolveMutagenSessionName('healthy', sourceDir);
   assert.deepEqual(calls.filter(call => call.command === 'mutagen' && ['reset', 'flush'].includes(call.args[1])).map(call => call.args), [
-    ['sync', 'reset', healthySession], ['sync', 'flush', healthySession],
+    ['sync', 'flush', healthySession],
   ]);
   assert.equal(calls.some(call => call.command === 'ssh' && call.args.includes('windows1-linux')), false, 'a failed runtime must not block later project preparation through its guest SSH');
   assert.equal(monitors[0].args.length, 4);
