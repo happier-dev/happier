@@ -192,6 +192,7 @@ const savedV2Profile = { ...createEmptyCustomProfile(), id: 'profile-v2', name: 
 const profileFixture = { profiles: [] as Array<AiLaunchProfile | ReturnType<typeof LaunchProfileArtifactReferenceV1Schema.parse>> };
 const profileRows = new Map<string, Readonly<{ record: ProfileRecordV1; revision: number }>>();
 let profileRevision = 1;
+let refuseNextProfileWrite = false;
 let publishedArtifactId: string | null = null;
 const runtime = installSessionPaneRuntimeTestHarness({ request: async (url, init) => {
     const path = new URL(String(url)).pathname;
@@ -207,6 +208,10 @@ const runtime = installSessionPaneRuntimeTestHarness({ request: async (url, init
     if (path === PROFILE_RECORDS_ROUTE_V1 && init?.method === 'POST') {
         const mutation = ProfileRowMutationV1Schema.parse(JSON.parse(String(init.body)));
         applyProfileSaveSpy(mutation);
+        if (refuseNextProfileWrite) {
+            refuseNextProfileWrite = false;
+            return Response.json(ProfileRowMutationResponseV1Schema.parse({ status: 'conflict', revision: profileRevision }));
+        }
         if (mutation.content?.t !== 'plain') throw new Error('Expected plain Profile authoring');
         const record = ProfileRecordV1Schema.parse(mutation.content.v);
         profileRows.set(record.id, { record, revision: ++profileRevision });
@@ -308,6 +313,7 @@ describe('Settings › Profiles detail: machine scope and unsaved navigation', (
     profileRows.clear();
     profileRevision = 1;
         applyProfileSaveSpy.mockReset();
+        refuseNextProfileWrite = false;
         routerSpies.replace?.mockClear();
 
         machineFixtureState.available = true;
@@ -471,6 +477,39 @@ describe('Settings › Profiles detail: machine scope and unsaved navigation', (
         await waitForHomeGovernance(() => {
             expect(navigationState.dispatch).toHaveBeenCalledWith({ type: 'GO_BACK', key: 'save-on-exit' });
         });
+    });
+
+    it('keeps the typed draft on a Home refusal and selects the same Preset after retrying Save', async () => {
+        const screen = await renderDetail({ kind: 'draft', cloneFrom: null });
+        const name = 'Release review with read-only tools';
+        await editProfileName(screen, name);
+        const draftId = capturedEditFormProps?.profile.id;
+        if (!draftId) throw new Error('Expected the mounted draft identity');
+        const originalRevision = profileRevision;
+        const save = async () => {
+            const button = screen.findHostByTestId('settings.profiles.detail.save');
+            if (!button || typeof button.props.onPress !== 'function') throw new Error('Expected the mounted Save button');
+            await act(async () => { await button.props.onPress(); });
+        };
+
+        refuseNextProfileWrite = true;
+        shareState.alerts = [];
+        await save();
+
+        expect(applyProfileSaveSpy).toHaveBeenCalledOnce();
+        expect(shareState.alerts).toContainEqual([expect.any(String), 'profile_revision_conflict']);
+        expect(screen.findHostByTestId('profile-slim-name')?.props.value).toBe(name);
+        expect(profileRows.get(draftId)).toBeUndefined();
+        expect(routerSpies.replace).not.toHaveBeenCalled();
+
+        await save();
+
+        expect(applyProfileSaveSpy).toHaveBeenCalledTimes(2);
+        expect(applyProfileSaveSpy.mock.calls.map(([mutation]) => mutation.id)).toEqual([draftId, draftId]);
+        expect(profileRows.get(draftId)).toMatchObject({ revision: originalRevision + 1,
+            record: { id: draftId, definition: { kind: 'inline', profile: { name } } } });
+        expect(routerSpies.replace).toHaveBeenCalledOnce();
+        expect(routerSpies.replace).toHaveBeenCalledWith(`/settings/profiles/${encodeURIComponent(draftId)}`);
     });
 
     it('keeps built-in Save As prompt semantics', async () => {
