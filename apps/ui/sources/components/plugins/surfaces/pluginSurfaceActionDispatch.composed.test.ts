@@ -1,5 +1,6 @@
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
+import { prepareCanvasDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import * as React from 'react';
@@ -6595,6 +6596,43 @@ function executeActionRequest(payload: PluginUiJsonValueV1): PluginUiHostApiRequ
         payload,
     };
 }
+
+it.each([
+    { active: true, explicitAsk: false, writes: true },
+    { active: false, explicitAsk: false, writes: false },
+    { active: true, explicitAsk: true, writes: false },
+])('settles an anchored Studio comment through Home (active=$active, Ask=$explicitAsk)', async ({ active, explicitAsk, writes }) => {
+    const lifetime = clientAccountLifetime('comment-home');
+    const pluginId = 'happier.design';
+    const surface = surfaceContext(pluginId);
+    const action = prepareCanvasDiscussionMutationV1({
+        target: { v: 1, ref: { serverId: lifetime.scope.serverId, artifactId: 'work' },
+            baseRevision: { headerVersion: 1, bodyVersion: 1 }, frameId: 'pricing', frameRevision: 1, nodeId: 'heading' },
+        localId: 'comment-local', content: { v: 1, parts: [{ t: 'text', text: 'Raise contrast here.' }] },
+    }, lifetime.scope.serverId);
+    const actions = explicitAsk ? { [action.actionId]: { approvalRequiredSurfaces: ['ui'] } } : {};
+    const discussionAction = vi.fn(async () => ({ ok: false as const, errorCode: 'discussion_not_found' }));
+    const approvalsCreate = vi.fn(async () => ({ artifactId: 'comment-approval' }));
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({ discussionAction, approvalsCreate }));
+    const api = createPluginSurfaceActionHostApi({ surfaceContext: surface, callerBinding: mountedCallerBinding({ pluginId }),
+        callerSourceCustody: TARGET_SOURCE_CUSTODY, actionAccountLifetime: lifetime,
+        hostAction: { execute: executor.execute, context: {
+            serverId: lifetime.scope.serverId, runtimeAccountId: lifetime.scope.accountId,
+            authority: 'present_user', actionsSettings: normalizeActionsSettingsV1({ v: 1, actions }),
+        } },
+    });
+    onTestFinished(() => { api.dispose?.(); lifetime.retire(); });
+    const result = await api.handleRequest({ ...executeActionRequest({ action: action.actionId, input: action.input }), surface },
+        active ? { activeHostedWebUi: true } : undefined);
+    if (writes) {
+        expect(discussionAction).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ actionId: action.actionId,
+            input: action.input, context: expect.objectContaining({ surface: 'plugin', authority: 'account_automation' }) }));
+        expect(approvalsCreate).not.toHaveBeenCalled();
+    } else {
+        expect(result).toMatchObject({ kind: 'approval_request_created', artifactId: 'comment-approval' });
+        expect(discussionAction).not.toHaveBeenCalled();
+    }
+});
 
 describe('client Action declared SessionTarget admission', () => {
     it.each([

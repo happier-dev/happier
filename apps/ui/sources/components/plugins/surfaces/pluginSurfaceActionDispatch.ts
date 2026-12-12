@@ -405,6 +405,8 @@ export type DispatchPluginSurfaceActionInput = Readonly<{
     managedBootstrapCredential?: import('@happier-dev/protocol/actions/executor/types').ManagedBootstrapCredentialInvocationBinding;
     /** Trusted mounted renderer activity, carried only by this finite request. */
     activeMountedUi?: true;
+    /** The installed web bridge admitted this finite request from the active guest. */
+    activeHostedWebUi?: true;
     /** Host-owned dynamic Resource identity, never a mounted surface or Action. */
     resourceCaller?: Readonly<{
         pluginId: string;
@@ -1206,7 +1208,7 @@ function isDirectActiveMountedUi(
     input: DispatchPluginSurfaceActionInput,
     context: ActionExecutorContext | undefined,
 ): boolean {
-    return input.activeMountedUi === true
+    return (input.activeMountedUi === true || input.activeHostedWebUi === true)
         && (input.invocationSurface ?? 'ui') === 'ui'
         && readActionOriginSurface(input) === 'ui'
         && !input.resourceCaller && !input.invocation
@@ -2549,6 +2551,10 @@ async function executeHostAction(
         : actionId === ACTION_INVOKE_ACTION_ID_V1 || actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1
         ? readActionOriginSurface(input) : null;
     let context = mountedHostActionContext(input, caller, clientCaller, actionId, originSurface);
+    if (caller && input.activeHostedWebUi && input.actionAccountLifetime?.isCurrent()
+        && isDirectActiveMountedUi(input, binding.context) && getActionSpec(actionId).approvalPolicy?.mountedHostedUiDirect) {
+        context = { ...context, mountedHostedUiEffect: true };
+    }
     if (caller?.pluginId === DESIGN_PLUGIN_ID && isCloudDesignPreviewOwnerActionIdV1(actionId)
         && isPluginActionInputRecord(input.input) && input.input.cloudDestination !== undefined
         && isDirectActiveMountedUi(input, binding.context)) {
@@ -2609,7 +2615,8 @@ function mountedHostActionContext(input: DispatchPluginSurfaceActionInput, calle
     const declarationBinding = caller?.mountedBinding ?? clientCaller;
     const sourceCustody = input.callerSourceCustody ?? declarationBinding?.sourceCustody;
     const { sessionListAccess, resourceActionInvocation: _resourceActionInvocation,
-        presentUserSessionSend: _presentUserSessionSend, ...hostContext } = input.hostAction?.context ?? {};
+        presentUserSessionSend: _presentUserSessionSend, mountedHostedUiEffect: _mountedHostedUiEffect,
+        ...hostContext } = input.hostAction?.context ?? {};
     const resourceCaller = input.resourceCaller;
     // A mounted read belongs to one invocation. Re-derive it at each entry;
     // a nested autonomous Action cannot retain its parent's UI read scope.
@@ -3234,7 +3241,8 @@ export function createPluginSurfaceActionDispatchHandler(
         const outcome = await dispatchPluginSurfaceAction({
             actionRequestId: request.requestId,
             ...(source && options?.actionFile ? { actionFile: { source, file: options.actionFile } } : {}),
-            ...(options?.activeMountedUi || options?.activeHostedWebUi ? { activeMountedUi: true as const } : {}),
+            ...(options?.activeMountedUi ? { activeMountedUi: true as const } : {}),
+            ...(options?.activeHostedWebUi ? { activeHostedWebUi: true as const } : {}),
             ...(options?.onDaemonActionOperationAdmitted ? {
                 onDaemonActionOperationAdmitted: (_operation, requestId) => options.onDaemonActionOperationAdmitted?.(requestId),
             } : {}),
