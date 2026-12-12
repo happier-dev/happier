@@ -18,7 +18,8 @@ describe('dropping a Session on Side Chat', () => {
         const release = registerSideChatActionOwner({
             lifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
             presentation, isWindowPresented: () => true, open: target => presentation.openExisting(target, undefined, {
-                isCurrent: () => true, resolve: async () => targetAvailable ? null : 'not_found', claim: async () => 'claimed',
+                isCurrent: () => true, resolve: async () => targetAvailable ? null : 'not_found',
+                claim: async () => ({ status: 'applied' }),
             }), close: presentation.close,
         });
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({

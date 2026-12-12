@@ -21,7 +21,7 @@ describe('mounted Side Chat Actions', () => {
             lifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
             presentation, isWindowPresented: () => true, open: target => presentation.openExisting(target, undefined, {
                 isCurrent: () => true, resolve: async () => target.sessionId === 'missing' ? 'not_found' : null,
-                claim: async () => 'claimed',
+                claim: async () => ({ status: 'applied' }),
             }), close: presentation.close,
         });
         const applied = { ok: true, result: { status: 'applied' } };
