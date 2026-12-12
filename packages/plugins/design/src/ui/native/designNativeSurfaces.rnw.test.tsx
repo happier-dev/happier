@@ -904,7 +904,7 @@ describe('Project Design tab (native)', () => {
       renderMarkdown: () => null,
       renderCodeBlock: () => null,
       renderPopover: () => null,
-      renderIcon: () => null,
+      renderIcon: ({ name }: { name: string }) => <span data-glyph={name} />,
       subscribeProjectRepositoryCatalog: (_catalog: unknown, listener: () => void) => {
         change = listener;
         return () => { change = undefined; };
@@ -921,6 +921,8 @@ describe('Project Design tab (native)', () => {
     expect(view.text()).toContain('Account Works');
     expect(view.text()).toContain('In repository (.happier/designs)');
     expect(view.text()).toContain('Hero');
+    const repoRow = [...document.querySelectorAll('button, [role="button"]')].find(row => row.textContent?.includes('Launch checkout'));
+    expect(repoRow?.querySelector('[data-glyph="edit"]')).toBeTruthy();
     await view.pressStarting('Launch checkout');
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.listRepo)).toEqual([
       { id: DESIGN_ACTION_IDS.listRepo, input: { workspaceId: 'checkout', machineId: 'machine' } },
