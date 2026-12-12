@@ -22,3 +22,17 @@ test('handoff workflow can write existing labels on both issues and pull request
   assert.equal(permissions.issues, 'write');
   assert.equal(permissions['pull-requests'], 'write');
 });
+
+test('automation comments skip the handoff job so they never take a runner', async () => {
+  const workflow = YAML.parse(await readFile(resolve(repoRoot, '.github/workflows/issue-needs-handoff.yml'), 'utf8'));
+  const condition = workflow.jobs.reconcile.if;
+  assert.ok(condition, 'the reconcile job declares an if condition');
+  // Evaluate the GitHub expression for representative events.
+  const runs = (event) => new Function('github', `return ${condition.replaceAll("'", '"')};`)({ event_name: event.name, event });
+  const comment = (login, type) => ({ name: 'issue_comment', comment: { user: { login, type } } });
+  assert.equal(runs(comment('happier-bot', 'User')), false);
+  assert.equal(runs(comment('coderabbitai[bot]', 'Bot')), false);
+  assert.equal(runs(comment('reporter', 'User')), true);
+  assert.equal(runs({ name: 'issues' }), true);
+  assert.equal(runs({ name: 'pull_request_target' }), true);
+});
