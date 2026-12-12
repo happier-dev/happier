@@ -77,12 +77,14 @@ function createInstalledPacksSource(kind: PluginMediaKindV1, packs: readonly Ins
 
 function createUnsplashSource(lifetime: ServerAccountScopeLifetime): BrowsableMediaSource {
     const client = createUnsplashMediaClient(lifetime);
+    const describeRefusal = (result: Extract<PluginUiBrowseMediaResultV1<'search'>, { kind: 'refused' }>) =>
+        result.code === 'unsplash_unavailable' ? { ...result, message: t('common.unavailable') } : result;
     return {
         source: { sourceId: UNSPLASH_MEDIA_SOURCE_ID_V1, kind: 'photo', name: 'Unsplash', delivery: 'linked' },
         async search({ query, cursor }, signal) {
             if (!query.trim()) return { kind: 'results', items: [] };
             const result = await client.search({ query, ...(cursor ? { cursor } : {}) }, signal);
-            if (result.kind === 'refused') return result;
+            if (result.kind === 'refused') return describeRefusal(result);
             return { kind: 'results',
                 items: result.value.items.map(photo => ({ itemRef: photo.photoId, label: photo.label, previewUrl: photo.previewUrl,
                     credit: { text: photo.credit.text, url: photo.credit.url } })),
@@ -91,7 +93,7 @@ function createUnsplashSource(lifetime: ServerAccountScopeLifetime): BrowsableMe
         },
         async acquire(photoId, signal) {
             const result = await client.acquire(photoId, signal);
-            return result.kind === 'refused' ? result : { kind: 'linked_image', image: result.value };
+            return result.kind === 'refused' ? describeRefusal(result) : { kind: 'linked_image', image: result.value };
         },
     };
 }

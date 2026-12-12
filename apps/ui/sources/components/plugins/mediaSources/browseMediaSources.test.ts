@@ -102,6 +102,32 @@ it('lists, searches and acquires installed packs and Home photos for the mounted
     }
 }, 120_000);
 
+it('preserves the keyless Home’s Unsplash refusal with a readable unavailable state', async () => {
+    const fixture = await createArtifactInventoryDemandHarness({ handleRequest: async url => {
+        if (url.pathname === UNSPLASH_MEDIA_SOURCE_PATHS_V1.search || url.pathname === UNSPLASH_MEDIA_SOURCE_PATHS_V1.acquire) {
+            return Response.json({ error: 'unsplash_unavailable' }, { status: 404 });
+        }
+        return null;
+    } });
+    let serverId: string | undefined;
+    try {
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the Studio Account lifetime');
+        ({ serverId } = accountLifetime.scope);
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {
+            happierCloud: { builtInContentServices: { enabled: true } },
+        } }) } });
+        const browse = mountPage(accountLifetime, { accountLifetime, readProjection: () => null });
+        const source = { sourceId: UNSPLASH_MEDIA_SOURCE_ID_V1, kind: 'photo' as const };
+        const unavailable = { kind: 'refused', code: 'unsplash_unavailable', message: expect.any(String) };
+        expect(await browse({ op: 'search', ...source, query: 'mountain' })).toEqual(unavailable);
+        expect(await browse({ op: 'acquire', ...source, itemRef: 'mountain' })).toEqual(unavailable);
+    } finally {
+        if (serverId) deleteServerFeaturesSnapshot({ serverId });
+        await fixture.dispose();
+    }
+}, 120_000);
+
 it('browses the approved Iconify sets and keeps starter art available with the Home service off', async () => {
     const calls: URL[] = [];
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0 0L24 24"/></svg>';
