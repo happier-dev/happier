@@ -6,6 +6,7 @@ import type { SessionUsageLimitRecoveryResumePromptModeV1, ActionExecutorDeps, A
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { readRuntimeAuthUsageLimitRecoveryAttemptId } from '@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -45,7 +46,7 @@ export function createCliUsageLimitRecoveryActionDeps(
     sessionId: string,
     operation: 'enable' | 'cancel' | 'checkNow' | 'switchAccountNow' | 'consumeResetCredit',
     request: Record<string, unknown>,
-    { context, serverId }: Readonly<{ context?: ActionExecutorContext; serverId?: string | null }>,
+    { context, serverId }: Readonly<{ context?: RpcActionExecutorContext; serverId?: string | null }>,
   ): Promise<unknown> => {
     if (!params.credentials) {
       const { normalizeUsageLimitRecoveryOperationResult } = await import("@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult");
@@ -53,6 +54,14 @@ export function createCliUsageLimitRecoveryActionDeps(
         { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' },
         { sessionId },
       );
+    }
+
+    // Received work for another person already runs as their Account. Without it, the installed Account cannot stand in.
+    const { resolveReceivedSessionRequester } = await import('@/daemon/sessionEncryption/requesterAccountActionContext');
+    if (resolveReceivedSessionRequester(context) === 'unavailable') {
+      const { normalizeUsageLimitRecoveryOperationResult } = await import("@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult");
+      return normalizeUsageLimitRecoveryOperationResult(
+        { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }, { sessionId });
     }
 
     const transport = await resolveTransportForSession(sessionId);

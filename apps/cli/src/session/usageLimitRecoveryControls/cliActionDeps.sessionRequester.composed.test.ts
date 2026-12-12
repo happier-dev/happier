@@ -4,6 +4,7 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { createCliActionDeps, type MachineActionDirectTargetTransport } from '@/session/actions/createCliActionDeps';
@@ -75,6 +76,18 @@ describe('usage-limit recovery controls requested by a Session Agent', () => {
     expect(invoke.mock.calls.map(([called]) => called)).toEqual([method]);
     expect(invoke.mock.calls[0]![2]).toMatchObject({ admissionResult: { ok: true },
       localActionContext: { externalActionExecutionAuthorization: { binding: { actionId, accountId: 'owner' } } } });
+  });
+
+  it.each(controls)('refuses another person\'s %s before opening the Session as the installed Account', async (actionId, _method, input) => {
+    const invoke = vi.fn<MachineActionDirectTargetTransport['invoke']>();
+    const context = sessionRequesterContext(actionId);
+    const result = await createExecutor(invoke).execute(actionId as ActionId, { sessionId, ...input }, { ...context,
+      machineAdmission: { ...context.machineAdmission!, actorAccountId: 'grantee', role: 'use' } });
+    expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    // The executor's own target check stays signed as the requester. No read may go out as the installed Account.
+    const sessionReads = vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).includes('/v2/sessions/'));
+    expect(sessionReads.filter(([, config]) => !config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER])).toEqual([]);
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it.each([

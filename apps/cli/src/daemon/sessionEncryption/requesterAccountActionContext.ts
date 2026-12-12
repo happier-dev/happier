@@ -5,6 +5,8 @@ import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol
 import type { ExternalActionExecutionAuthorizationV1, ExternalActionRequesterAccountProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ExternalActionRequesterAccountContextPurposeV1, ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { StoredCredentials } from '@/persistence';
+import type { RpcHandlerContext } from '@/api/rpc/types';
+import type { AdmittedRequesterSessionBootstrap } from './requesterSessionCredentials';
 import type { AccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createRequesterSettingsUnavailableError, createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createRequesterAccountSettingsPublication } from '@/settings/accountSettings/requesterAccountSettingsPublication';
@@ -82,6 +84,22 @@ function readRequesterAccountCarrierContext(authorization?: ExternalActionExecut
 export function readRequesterAccountActionTransportContext(authorization?: ExternalActionExecutionAuthorizationV1):
   RequesterAccountActionTransportContext | null {
   return readRequesterAccountCarrierContext(authorization);
+}
+
+/**
+ * Whose Account a received Session control runs as: the admitted requester's custody, null for
+ * the installed Account, or 'unavailable' when another person arrived without their own.
+ */
+export function resolveReceivedSessionRequester(context?: Pick<RpcHandlerContext,
+  'requesterSessionBootstrap' | 'machineAdmission' | 'callerInputAuthorization'> & Readonly<{
+    externalActionExecutionAuthorization?: ExternalActionExecutionAuthorizationV1;
+  }>): AdmittedRequesterSessionBootstrap | RequesterAccountActionContext | RequesterAccountActionTransportContext | 'unavailable' | null {
+  if (context?.requesterSessionBootstrap) return context.requesterSessionBootstrap;
+  const authorization = context?.callerInputAuthorization ?? context?.externalActionExecutionAuthorization;
+  const isOther = context?.machineAdmission
+    ? context.machineAdmission.actorAccountId !== context.machineAdmission.custodianAccountId
+    : authorization !== undefined && authorization.binding.accountId !== authorization.binding.custodianAccountId;
+  return isOther ? readRequesterAccountCarrierContext(authorization) ?? 'unavailable' : null;
 }
 
 /** Enumerable only for host-local object spread; HTTP header enumeration omits Symbols. */
