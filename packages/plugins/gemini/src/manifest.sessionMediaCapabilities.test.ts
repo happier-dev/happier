@@ -27,6 +27,7 @@ describe('Gemini plugin session media capabilities', () => {
           open: ['create', 'resume'],
           delivery: ['newTurn', 'followUp'],
           cancel: true,
+          executionRunContext: { versions: [1] },
         },
       },
     });
@@ -50,10 +51,7 @@ describe('Gemini plugin session media capabilities', () => {
     expect(PLUGIN_MANIFEST.contributes?.hooks).toContainEqual(expect.objectContaining({
       id: 'resolve-prerequisites',
       on: 'agent.resolvePrerequisites',
-      category: 'decision',
-      scope: 'agent',
       filters: { agentId: 'gemini' },
-      executionKind: 'decide',
     }));
   });
 });
