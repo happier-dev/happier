@@ -313,7 +313,10 @@ describe('workflow Add Action picker', () => {
             expect(onAdd).toHaveBeenCalledWith({ kind: 'workflow', workflowRef: 'readable' });
         } finally { await dispose(); }
     });
-    it('searches the real nested picker and inserts the selected eligible Action', async () => {
+    it.each([
+        { query: 'Notify me', actionId: 'notifications.notify_me' },
+        { query: 'Rename path', actionId: 'daemon.filesystem.rename' },
+    ] as const)('inserts $query through the ordinary Workflow Action picker', async ({ query, actionId }) => {
         await serveActionCatalog();
         const onAdd = vi.fn();
         const screen = await renderScreen(<WorkflowAddBlockMenu scopeLabel="Workflow" testID="add" onAdd={onAdd} onUseExample={vi.fn()} />);
@@ -321,7 +324,8 @@ describe('workflow Add Action picker', () => {
         expect(screen.findByTestId('selection-list:add-root:option:add-example') === null).toBe(true);
         await screen.pressByTestIdAsync('selection-list:add-root:option:add-action');
         const { listWorkflowStepActionSpecs } = await import('../presentation/workflowActionCatalog');
-        const description = listWorkflowStepActionSpecs().find(spec => spec.id === 'notifications.notify_me')!.description;
+        const description = listWorkflowStepActionSpecs().find(spec => spec.id === actionId)?.description;
+        if (!description) throw new Error(`Missing Workflow Action ${actionId}`);
         await vi.waitFor(async () => {
             await act(async () => {});
             expect(screen.getTextContent()).toContain(description);
@@ -330,11 +334,12 @@ describe('workflow Add Action picker', () => {
         expect(screen.getTextContent().split(t('workflows.page.blocks.noAgentTurn')).length).toBeLessThanOrEqual(2);
         const inputs = screen.findAll((node) => (node.type as unknown) === 'TextInput' && typeof node.props.onChangeText === 'function');
         expect(inputs).toHaveLength(1);
-        await act(async () => { inputs[0]!.props.onChangeText('Notify me'); });
+        await act(async () => { inputs[0]!.props.onChangeText(query); });
         const options = screen.findAll((node) => typeof node.type === 'string'
             && typeof node.props.testID === 'string' && node.props.testID.startsWith('selection-list:add-action:option:'));
-        expect(options.map((node) => node.props.testID)).toEqual(['selection-list:add-action:option:add-action:notifications.notify_me']);
-        await screen.pressByTestIdAsync('selection-list:add-action:option:add-action:notifications.notify_me');
-        expect(onAdd).toHaveBeenCalledWith({ kind: 'action', actionId: 'notifications.notify_me' });
+        const optionId = `selection-list:add-action:option:add-action:${actionId}`;
+        expect(options.map((node) => node.props.testID)).toEqual([optionId]);
+        await screen.pressByTestIdAsync(optionId);
+        expect(onAdd).toHaveBeenCalledWith({ kind: 'action', actionId });
     });
 });
