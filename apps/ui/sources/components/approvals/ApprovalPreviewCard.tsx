@@ -16,6 +16,7 @@ import { presentUnresolvedMachineSetupSources } from '@/sync/ops/machines/manage
 import { MachineSetupReviewedStepV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
 import { TEAM_SETUP_RUN_ACTION_ID_V1, TeamSetupBatchInputV1Schema } from '@happier-dev/protocol/teams';
 import { presentActionApproval, readActionApprovalSubject, readApprovalPreviewSummary, type ApprovalSummaryInput } from './actionApprovalPresentation';
+import { getBuiltInApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { readSettledSessionTeamApproval, type SettledSessionTeamApproval } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { useApprovalPrincipalName } from './approvalPrincipalReading';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
@@ -60,7 +61,11 @@ export const ApprovalPreviewSummary = React.memo(function ApprovalPreviewSummary
         return <HomeLayoutGroupPreview {...props} request={request} widgetIds={layoutEffect.widgetIds} />;
     }
     if (props.request?.actionId === 'scm.diffSummary.result.clear') return <ClearApprovalPreview {...props} request={props.request} />;
-    return <ApprovalPreviewText summary={summary} />;
+    const profile = request?.status === 'open' && request.approval?.profile?.status === 'available'
+        ? getBuiltInApprovalProfileV1(request.approval.profile.requestedId)
+        : null;
+    const profileLine = profile ? `${t('workflows.triggers.guided.profile.title')} · ${profile.name}` : null;
+    return <ApprovalPreviewText summary={summary && profileLine ? `${summary}\n${profileLine}` : summary ?? profileLine} />;
 });
 
 /** These family consequences remain visible even when the host already renders the review's sentence. */

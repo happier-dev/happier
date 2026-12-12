@@ -109,7 +109,8 @@ function readGovernanceSummaryFromInput(spec: ReturnType<typeof getActionSpec>, 
 }
 
 export type ApprovalSummaryInput = Readonly<{ actionId: string; actionArgs: unknown; status?: ApprovalRequest['status'];
-    executionOriginV1?: StoredApprovalRequestV2['executionOriginV1']; execution?: ApprovalRequest['execution'] }>;
+    executionOriginV1?: StoredApprovalRequestV2['executionOriginV1']; execution?: ApprovalRequest['execution'];
+    approval?: ApprovalRequest['approval'] }>;
 
 function readCarriedApprovalSummary(preview: unknown): string | null {
     const { summary } = readRecord(preview);

@@ -332,6 +332,23 @@ describe('ApprovalPromptCard', () => {
         />, createApprovalTestSource());
     }
 
+    it('shows the admitted approval profile on an ordinary held send', async () => {
+        const { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } = await import('@happier-dev/protocol/actions/approvalProfiles');
+        const request = ApprovalRequestSchema.parse({
+            ...approvalRequest(),
+            actionId: 'session.message.send',
+            actionArgs: { sessionId: 'session-1', message: 'Send the requested update' },
+            preview: { summary: 'Send the requested update' },
+            approval: { result: 'required', profile: {
+                status: 'available', requestedId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
+            } },
+        });
+        const screen = await renderCard(request);
+        expect(screen.getTextContent()).toContain('External / Restricted');
+        const ordinary = await renderCard({ ...request, approval: { result: 'required' } }, { serverId: headerHomeId });
+        expect(ordinary.getTextContent()).not.toContain('External / Restricted');
+    });
+
     function preparedMachinePetApproval(): ApprovalRequest {
         return ApprovalRequestSchema.parse({
             ...approvalRequest(),
