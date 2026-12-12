@@ -1,10 +1,11 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { WORKFLOW_RUN_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListResultV1Schema,
     DeploymentDomainListResultV1Schema, type DeploymentEnvironmentListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -73,6 +74,11 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
         if (!result.ok) throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: result.errorCode, error: result.errorCode }), { cause: result });
         return WorkflowInvocationListResultV1Schema.parse(result.result);
     };
+    const readCreationDefinition = async (runId: string) => {
+        const result = await input.executor.execute(WORKFLOW_RUN_GET_ACTION_ID_V1, { runId, includeUsage: false }, context);
+        if (!result.ok) throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: result.errorCode, error: result.errorCode }), { cause: result });
+        return WorkflowRunGetResultV1Schema.parse(result.result).definition;
+    };
     return resolvePreviewWorkflowForHost({ templateRef: input.templateRef, event: input.event, occurrenceKey: input.occurrenceKey,
         sourceEnrollment: input.sourceEnrollment, readCurrentPullRequest: input.readCurrentPullRequest,
         readEnvironment: async reference => { selectedTemplate = await readEnvironment(reference); return selectedTemplate; },
@@ -129,7 +135,7 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
             const domain = domains?.kind === 'ready' ? domains.domains.find(domain => domain.id === existing.id) : undefined;
             return { environment: child.environment,
                 ...(domain ? { domainRevision: domain.revision } : {}),
-                nativeData: await readPreviewCopyReadinessForHost(child, readInvocations, companion) ? 'ready' : 'incomplete' };
+                nativeData: await readPreviewCopyReadinessForHost(child, { readInvocations, readCreationDefinition }, companion) ? 'ready' : 'incomplete' };
         },
         readCloseDefinition: async () => readPreviewCloseWorkflowForHost({
             readEnvironments: () => readChildren(true), readCompanions,

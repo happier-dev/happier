@@ -1,8 +1,13 @@
 import { expect, it } from 'vitest';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1,
+    DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows';
 import { readPreviewCopyReadinessForHost } from './previewCopyReadinessForHost';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+
+const unexpectedDefinition = async () => { throw new Error('The original graph should only be needed for unresolved managed data'); };
 
 it.each(['restored', 'rolledBack', 'review-only', 'foreign-child', 'wrong-database'] as const)(
     'requires the original native copy result before a preview app may start again: %s', async outcome => {
@@ -31,7 +36,8 @@ it.each(['restored', 'rolledBack', 'review-only', 'foreign-child', 'wrong-databa
                         destination: { kind: 'database', service: 'database', database: outcome === 'wrong-database' ? 'other' : 'app' } },
                     ...(outcome === 'review-only' ? {} : { output: outcome === 'rolledBack'
                         ? { kind: 'rolledBack', verified: false, nextAction: 'review', evidence: {} } : successful }) } } }] });
-        expect(await readPreviewCopyReadinessForHost(child, async () => page)).toBe(outcome === 'restored');
+        expect(await readPreviewCopyReadinessForHost(child, { readInvocations: async () => page,
+            readCreationDefinition: unexpectedDefinition })).toBe(outcome === 'restored');
     });
 
 it.each(['missing', 'not-created', 'review-only', 'main-incomplete', 'legacy-managed', 'restored', 'foreign-parent', 'wrong-runtime', 'wrong-database',
@@ -105,7 +111,7 @@ it.each(['missing', 'not-created', 'review-only', 'main-incomplete', 'legacy-man
             parentRevision: 1, nextCursor: 'companion-page' }), WorkflowInvocationListResultV1Schema.parse({
             invocations: companionRows.map(row => row.index), invocationDetails: companionRows, parentRevision: 1 })];
         const readInvocations = async ({ cursor }: { cursor?: string }) => pages[cursor ? 1 : 0]!;
-        expect(await readPreviewCopyReadinessForHost(main, readInvocations,
+        expect(await readPreviewCopyReadinessForHost(main, { readInvocations, readCreationDefinition: unexpectedDefinition },
             outcome === 'missing' || outcome === 'legacy-managed' ? null : companion))
             .toBe(outcome === 'restored' || outcome === 'legacy-managed' || outcome === 'empty' || outcome === 'empty-app-failed');
     });
@@ -132,6 +138,53 @@ it('stops paging workflow invocations once appDeployAdmitted is found without a 
         if (!cursor) return page1;
         throw new Error('Should not fetch page 2 after appDeployAdmitted');
     };
-    expect(await readPreviewCopyReadinessForHost(child, readInvocations)).toBe(true);
+    expect(await readPreviewCopyReadinessForHost(child, { readInvocations, readCreationDefinition: unexpectedDefinition })).toBe(true);
     expect(calls).toBe(1);
+});
+
+it('keeps a retained preview incomplete when its managed connection Save only partially settles', async () => {
+    const child = createDeploymentEnvironmentDetailV1();
+    const runId = 'creation-run';
+    child.content.previewCreationRunId = runId;
+    Object.assign(child.environment, { purpose: 'preview', previewTemplateEnvironmentId: 'template',
+        previewRepositoryId: child.environment.projectSourceId, previewPullRequestId: '17', previewTargetLinkId: 'template-runtime' });
+    const invocation = (blockId: string, actionId: string, sequence: string, input: unknown, output?: unknown) => {
+        const index = { id: blockId, runId, sequence, parentRecordId: null, memberOrdinal: '0', attempt: '0', contentRevision: '0',
+            lifecycle: 'completed', createdAt: '2026-11-10T00:00:00.000Z', updatedAt: '2026-11-10T00:00:01.000Z' };
+        return { index, parentRevision: 1, progress: { kind: 'happier.workflow-progress.v1', blockKind: 'action',
+            invocationPath: { blockId, scope: [] }, logicalInvocationRecordId: blockId, attempt: '0',
+            execution: { kind: 'action', actionId, actionRequestId: blockId, localInputId: blockId, input: normalizeStrictJsonValue(input),
+                ...(output === undefined ? {} : { output: normalizeStrictJsonValue(output) }) } } };
+    };
+    const create = invocation('preview-create', DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, '0', {
+        serverId: child.environment.serverId, requestKey: 'create', contentArtifactId: 'content', contentHeaderVersion: 1,
+        contentBodyVersion: 1, projectSourceId: child.environment.projectSourceId, protection: 'nonProduction', purpose: 'preview',
+        deployerMode: 'managers', controllerMachineId: 'machine-a', preview: { templateEnvironmentId: 'template',
+            expectedTemplateRevision: 1, pullRequestId: '17', runtimeTargetLinkId: 'template-runtime' },
+    }, { ok: true, environmentId: child.environment.id, revision: 1, runtimeTargetLinkId: child.environment.runtimeTargetLinkId,
+        previewDataTargets: [{ templateDataTargetLinkId: 'template-data', targetLinkId: 'child-data', targetLinkRevision: 1 }] });
+    const saveAction = 'happier.deploy.neon/actions/connections-save';
+    const partial = invocation('preview-data-save-0', saveAction, '1',
+        { environmentId: child.environment.id, targetLinkId: 'child-data' }, { status: 'partial',
+            connections: { DATABASE_URL: { ref: 'saved:pooled', resourceRevision: 1 } }, code: 'plugin_secret_custody_unavailable' });
+    const app = invocation('preview-deploy', DEPLOYMENT_DEPLOY_ACTION_ID_V1, '2', {
+        serverId: child.environment.serverId, environmentId: child.environment.id, targetLinkId: child.environment.runtimeTargetLinkId,
+        requestKey: 'deploy', sha: 'c'.repeat(40),
+    });
+    app.index.lifecycle = 'running';
+    const plannerBlocks = [{ id: 'preview-create', kind: 'action', actionId: DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, input: {} },
+        { id: 'preview-deploy', kind: 'action', actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1, input: {} }];
+    const managedBlocks = [plannerBlocks[0], { id: 'preview-data-link-0', kind: 'action', actionId: DEPLOYMENT_TARGET_LINK_ACTION_ID_V1,
+        input: { role: { kind: 'literal', value: 'data' } } }, { id: 'preview-data-save-0', kind: 'action', actionId: saveAction, input: {} },
+        plannerBlocks[1]];
+    const read = (rows: readonly (typeof create)[], blocks: unknown = managedBlocks) => ({
+        readInvocations: async () => WorkflowInvocationListResultV1Schema.parse({
+            invocations: rows.map(row => row.index), invocationDetails: rows, parentRevision: 1,
+        }),
+        readCreationDefinition: async () => WorkflowDefinitionV1Schema.parse({ version: 1, blocks }),
+    });
+    expect(await readPreviewCopyReadinessForHost(child, read([create, app]))).toBe(true);
+    expect(await readPreviewCopyReadinessForHost(child, read([create, partial]))).toBe(false);
+    expect(await readPreviewCopyReadinessForHost(child, read([create]))).toBe(false);
+    expect(await readPreviewCopyReadinessForHost(child, read([create], plannerBlocks))).toBe(true);
 });

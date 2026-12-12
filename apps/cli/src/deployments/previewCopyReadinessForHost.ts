@@ -1,9 +1,11 @@
 import type { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import type { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import type { z } from 'zod/mini';
 import { DeploymentBackupRestoreInputV1Schema, DeploymentBackupRestoreResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1,
-    DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+    DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1,
+    DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentEnvironmentCreateActionInputV1Schema, DeploymentEnvironmentCreateResultV1Schema,
     DeploymentBindingsSetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentDeployActionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
@@ -12,10 +14,13 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import type { EnvironmentVariableBindingInputV1 } from '@happier-dev/protocol';
 import { readPreviewTemplateNativeDataForHost } from './templates/previewCreate';
 
-/** A later PR event requires the original native data provisioning and companion connection to finish. */
+/** A later PR event reuses data only after the original preview has satisfied its prerequisites. */
 export async function readPreviewCopyReadinessForHost(
     child: Pick<Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>, 'environment' | 'content'>,
-    readInvocations: (input: Readonly<{ runId: string; cursor?: string }>) => Promise<z.infer<typeof WorkflowInvocationListResultV1Schema>>,
+    { readInvocations, readCreationDefinition }: Readonly<{
+        readInvocations: (input: Readonly<{ runId: string; cursor?: string }>) => Promise<z.infer<typeof WorkflowInvocationListResultV1Schema>>;
+        readCreationDefinition: (runId: string) => Promise<Pick<WorkflowDefinitionV1, 'blocks'>>;
+    }>,
     companionChild?: Pick<Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>, 'environment' | 'content'> | null,
 ): Promise<boolean> {
     const expected = readPreviewTemplateNativeDataForHost(child.content);
@@ -24,6 +29,7 @@ export async function readPreviewCopyReadinessForHost(
     if (companionChild && (companionChild.environment.previewCompanionOfEnvironmentId !== child.environment.id
         || companionChild.environment.serverId !== child.environment.serverId)) return false;
     let companionRequired = Boolean(companionChild);
+    let dataTargetsCreated = false;
     let appDeployAdmitted = false;
     let companionData: readonly Readonly<{ service: string; database: string }>[] = [];
     let companionBindings: readonly EnvironmentVariableBindingInputV1[] = [];
@@ -49,6 +55,7 @@ export async function readPreviewCopyReadinessForHost(
                 if (mainInput && invocation.index.lifecycle !== 'completed') return false;
                 if (invocation.index.lifecycle !== 'completed' || !output.success || !output.data.ok) continue;
                 if (output.data.environmentId === header.id) companionRequired ||= output.data.previewCompanionRequired === true;
+                if (mainInput && output.data.environmentId === header.id) dataTargetsCreated ||= Boolean(output.data.previewDataTargets?.length);
                 if (companionChild && input.data.previewCompanionOfEnvironmentId === header.id
                     && output.data.environmentId === companionChild.environment.id
                     && output.data.runtimeTargetLinkId === companionChild.environment.runtimeTargetLinkId) {
@@ -69,7 +76,8 @@ export async function readPreviewCopyReadinessForHost(
             // the data prerequisites. An app failure after admission leaves that data reusable.
             if (execution.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1
                 && invocation.progress.invocationPath.blockId === 'preview-deploy') {
-                if (invocation.index.lifecycle !== 'completed' && invocation.index.lifecycle !== 'failed') continue;
+                const lifecycle = invocation.index.lifecycle;
+                if (lifecycle !== 'completed' && lifecycle !== 'failed' && !(dataTargetsCreated && lifecycle === 'running')) continue;
                 const input = DeploymentDeployActionInputV1Schema.safeParse(execution.input);
                 if (input.success && input.data.serverId === child.environment.serverId
                     && input.data.environmentId === child.environment.id && !('services' in input.data && input.data.services)
@@ -90,7 +98,7 @@ export async function readPreviewCopyReadinessForHost(
             && connections.some(connection => companionBindings.every(expected =>
                 connection.set.some(binding => sameStrictJsonValue(binding, expected)))));
         if (appDeployAdmitted && companionSatisfied) return true;
-        if (companionSatisfied && (expected.length > 0 || companionData.length > 0)
+        if (!dataTargetsCreated && companionSatisfied && (expected.length > 0 || companionData.length > 0)
             && expected.every(target => restored.has(restoreKey(child.environment.id, child.environment.runtimeTargetLinkId, target.service, target.database)))
             && companionData.every(target => restored.has(restoreKey(companionChild!.environment.id,
                 companionChild!.environment.runtimeTargetLinkId, target.service, target.database)))) {
@@ -102,6 +110,13 @@ export async function readPreviewCopyReadinessForHost(
         || !connections.some(connection => companionBindings.every(expected =>
             connection.set.some(binding => sameStrictJsonValue(binding, expected)))))) return false;
     if (appDeployAdmitted) return true;
+    if (dataTargetsCreated) {
+        // Both provider-native and Happier-managed selections produce these links at Create.
+        // The accepted graph is the original decision to require a managed branch relink.
+        const definition = await readCreationDefinition(runId);
+        if (definition.blocks.some(block => block.kind === 'action' && block.actionId === DEPLOYMENT_TARGET_LINK_ACTION_ID_V1
+            && block.input.role?.kind === 'literal' && block.input.role.value === 'data')) return false;
+    }
     return expected.every(target => restored.has(restoreKey(child.environment.id, child.environment.runtimeTargetLinkId, target.service, target.database)))
         && companionData.every(target => restored.has(restoreKey(companionChild!.environment.id,
             companionChild!.environment.runtimeTargetLinkId, target.service, target.database)));
