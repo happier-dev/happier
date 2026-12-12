@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +9,9 @@ import { join } from 'node:path';
 import { ModelPackManifestSchema } from '@happier-dev/protocol';
 import { DaemonVoiceInferenceSttStreamStartRequestSchema, DaemonVoiceInferenceSttStreamStartResponseSchema, DaemonVoiceInferenceSttStreamCancelResponseSchema, } from '@happier-dev/protocol/daemon/voiceInference';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SOCKET_RPC_EVENTS, SocketRpcContinuationFrameV1Schema, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import { callSocketRpc } from '@happier-dev/sync-client';
+import type { Socket } from 'socket.io-client';
 
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -18,6 +22,7 @@ import type { VoiceInferenceRuntime } from '@/daemon/voiceInference/voiceInferen
 
 import { registerMachineVoiceInferenceRpcHandlers } from './rpcHandlers.voiceInference';
 import { registerMachineInferenceModelRpcHandlers } from './rpcHandlers.inferenceModels';
+import { authorizeMachineRpcRequest } from './machineRpcAuthorization';
 
 import { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import type { RpcHandler as Handler } from '../rpc/types';
@@ -116,6 +121,76 @@ afterEach(async () => {
 });
 
 describe('registerMachineVoiceInferenceRpcHandlers transfer lifecycle', () => {
+  it.each([
+    ['settles a finite inventory read through a Home without withdrawal support', false],
+    ['opens one scoped Machine inventory stream, sends a changed pack, and settles on caller abort', true],
+  ] as const)('%s', async (_title, homeObservesAccess) => {
+    const packId = 'kokoro-82m-v1.0-onnx-q8-wasm';
+    const worker = await createWorker();
+    const owner = { machineId: 'machine', resolveCustodianAccountId: async () => 'custodian',
+      resolveInstallationId: () => 'installation',
+      verifyMachineAdmission: async () => { throw new Error('Authenticated Home already admitted the call'); } };
+    const manager = new RpcHandlerManager({ scopePrefix: 'machine', localMachineId: 'machine', encryptionMode: 'plain', logger: () => {},
+      authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, owner, source) });
+    registerMachineInferenceModelRpcHandlers({ rpcHandlerManager: manager, worker });
+
+    const client = new EventEmitter();
+    const daemon = new EventEmitter();
+    const relay = (senderSocketId: string, receiver: EventEmitter, requestId: string, value: unknown) => {
+      const { returnTo, ...frame } = SocketRpcContinuationFrameV1Schema.parse(value);
+      receiver.emit(SOCKET_RPC_EVENTS.CONTINUATION, { ...frame, senderSocketId, requestId: returnTo?.requestId ?? requestId });
+    };
+    manager.onSocketConnect({ on: daemon.on.bind(daemon), off: daemon.off.bind(daemon),
+      emit(event: string, value: unknown) {
+        if (event === SOCKET_RPC_EVENTS.CONTINUATION) relay('daemon-socket', client, 'client-request', value);
+      },
+    } as unknown as Socket);
+    const controller = new AbortController();
+    const frames: unknown[] = [];
+    const firstFrame = Promise.withResolvers<'frame'>();
+    let remoteCompletion: Promise<unknown> | undefined;
+    const waiting = callSocketRpc({
+      socket: { connected: true, on: client.on.bind(client), off: client.off.bind(client),
+        emit(event: string, value: unknown, ack?: (result: unknown) => void) {
+          if (event === SOCKET_RPC_EVENTS.CONTINUATION) relay('client-socket', daemon, 'daemon-request', value);
+          if (event === SOCKET_RPC_EVENTS.CANCEL) manager.cancelTransportRequest('daemon-request');
+          if (event !== SOCKET_RPC_EVENTS.CALL) return;
+          const request = value as SocketRpcRequestPayload;
+          client.emit(SOCKET_RPC_EVENTS.CONTINUATION, { requestId: 'client-request', selectedSocketId: 'daemon-socket' });
+          remoteCompletion = manager.handleRequest({ ...request, requestId: 'daemon-request',
+            continuationReturn: { socketId: 'client-socket', requestId: 'client-request' },
+            ...(homeObservesAccess ? { modelInventoryAccessObserved: true as const } : {}),
+            machineAdmission: { actorAccountId: 'observer', custodianAccountId: 'custodian', machineId: 'machine',
+              installationId: 'installation', role: 'use', encryptionMode: 'plain' },
+          }, undefined, 'authenticated_home_socket');
+          void remoteCompletion.then(result => ack?.({ ok: true, result }));
+        },
+      },
+      randomBytes, method: RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS, target: { kind: 'machine', id: 'machine' },
+      requestId: 'client-request', content: { mode: 'plain' }, params: {}, timeoutMs: null, signal: controller.signal,
+      async onContinuation(value) { frames.push(value); firstFrame.resolve('frame'); return null; },
+    });
+    void waiting.catch(() => {});
+    try {
+      if (!homeObservesAccess) {
+        await expect(Promise.race([waiting, firstFrame.promise])).resolves.toMatchObject({ ok: true, models: expect.arrayContaining([
+          expect.objectContaining({ packId, installState: 'installed' }),
+        ]) });
+        expect(frames).toEqual([]);
+        return;
+      }
+      await vi.waitFor(() => expect(frames).toMatchObject([{ kind: 'snapshot', models: expect.arrayContaining([
+        expect.objectContaining({ packId, installState: 'installed' }),
+      ]) }]));
+      await worker.removeModel(packId);
+      await vi.waitFor(() => expect(frames[1]).toMatchObject({ kind: 'change', models: [{ packId, installState: 'not_installed' }] }));
+    } finally {
+      controller.abort();
+      await waiting.catch(() => {});
+    }
+    await expect(remoteCompletion).resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
+  });
+
   it('holds Voice model install status until progress changes and aborts a withdrawn wait', async () => {
     const packId = 'kokoro-82m-v1.0-onnx-q8-wasm';
     const worker = await createWorker();

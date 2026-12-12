@@ -1424,14 +1424,15 @@ export class RpcHandlerManager {
                     content: { mode: 'plain' }, returnTo: returnTo.data, signal: controller.signal,
                     onRequest: async () => { throw new Error('Host Resource watch only sends updates'); } });
             }
-            if (request.continuation === true && privateMethod === RPC_METHODS.DAEMON_AGENTS_INSTALL_READ) {
+            if (request.continuation === true && (privateMethod === RPC_METHODS.DAEMON_AGENTS_INSTALL_READ
+                || (privateMethod === RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS && request.modelInventoryAccessObserved === true))) {
                 const returnTo = SocketRpcContinuationReturnV1Schema.safeParse(request.continuationReturn);
                 if (source !== 'authenticated_home_socket' || !machineAdmission?.success || !returnTo.success || !this.socket || !requestId) {
                     return await deny('machine_admission');
                 }
                 operationContinuation = createSocketRpcContinuation({ socket: this.socket, requestId, method: request.method,
                     content: rpcContent, returnTo: returnTo.data, signal: controller.signal,
-                    onRequest: async () => { throw new Error('Agent install observation only sends updates'); } });
+                    onRequest: async () => { throw new Error('Machine observation only sends updates'); } });
             }
             if (privateMethod === RPC_METHODS.DAEMON_CONNECTED_SERVICE_POOL_SELECTION_GET_BATCH_V1) {
                 if (source !== 'authenticated_home_socket' || !machineAdmission?.success) return await deny('machine_admission');
@@ -1471,6 +1472,8 @@ export class RpcHandlerManager {
                     ? { sendHostResourceWatchFrame: operationContinuation.call } : {}),
                 ...(privateMethod === RPC_METHODS.DAEMON_AGENTS_INSTALL_READ && operationContinuation
                     ? { sendAgentInstallJobUpdate: operationContinuation.call } : {}),
+                ...(privateMethod === RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS && operationContinuation
+                    ? { sendModelInventoryUpdate: operationContinuation.call } : {}),
                 ...(privateMethod === RPC_METHODS.DAEMON_CONNECTED_SERVICE_POOL_SELECTION_GET_BATCH_V1 && operationContinuation
                     ? { sendPoolSelectionResult: operationContinuation.call } : {}),
                 reportSessionEffect: (effect: NonNullable<RpcHandlerActiveExecution['sessionEffect']>) => this.reportSessionEffect(handlerExecutionId, effect),

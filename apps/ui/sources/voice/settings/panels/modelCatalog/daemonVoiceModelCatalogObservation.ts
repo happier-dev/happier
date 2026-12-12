@@ -1,5 +1,6 @@
 import { readActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveCanonicalModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
+import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import {
     hasDaemonVoiceInferenceInstallChanged,
     type DaemonVoiceInferenceInstallObservation,
@@ -12,12 +13,12 @@ import {
 } from '@/sync/domains/scope/activeServerAccountScope';
 import { getMachineContributionRegistryProjectionRevision } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import type { DaemonVoiceInferenceClient } from '@/voice/runtime/daemonInference/DaemonVoiceInferenceClient';
-import { readDaemonVoiceInferenceClientErrorCode, type DaemonVoiceInferenceClientErrorCode } from '@/voice/runtime/daemonInference/daemonVoiceInferenceErrors';
+import { createDaemonVoiceInferenceClientError, readDaemonVoiceInferenceClientErrorCode, type DaemonVoiceInferenceClientErrorCode } from '@/voice/runtime/daemonInference/daemonVoiceInferenceErrors';
 import { createAbortRacer } from '@/voice/agent/voiceAgentAbort';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 
-export type DaemonVoiceModelCatalogErrorCode = DaemonVoiceInferenceClientErrorCode | null;
+export type DaemonVoiceModelCatalogErrorCode = DaemonVoiceInferenceClientErrorCode | typeof RPC_ERROR_CODES.FORBIDDEN | null;
 
 export type DaemonVoiceModelCatalogObservationState = Readonly<{
     statuses: readonly DaemonVoiceInferenceModelStatus[];
@@ -32,17 +33,18 @@ export type DaemonVoiceModelCatalogObservationState = Readonly<{
 const EMPTY_OBSERVATION: DaemonVoiceModelCatalogObservationState = {
     statuses: [], errorCode: null, loading: false, stale: true,
 };
-type CatalogClient = Pick<DaemonVoiceInferenceClient, 'getModelsStatus'>;
+type CatalogClient = Pick<DaemonVoiceInferenceClient, 'getModelsStatus'> & Partial<Pick<DaemonVoiceInferenceClient, 'followModelInventory'>>;
 type InstallProgressDemand = Readonly<{ client: CatalogClient; includeIdlePacks: boolean }>;
 
-export function readDaemonVoiceModelCatalogErrorCode(error: unknown): Exclude<DaemonVoiceModelCatalogErrorCode, null> {
+export function readDaemonVoiceModelCatalogErrorCode(error: unknown): DaemonVoiceInferenceClientErrorCode {
     return readDaemonVoiceInferenceClientErrorCode(error) ?? 'internal_error';
 }
 
 /** Keep the daemon client's existing message and content-free diagnostic together. */
 export function readDaemonVoiceModelCatalogFailure(error: unknown) {
     const failureCause = error && typeof error === 'object' && 'failureCause' in error ? readActionFailureCauseV1(error.failureCause) : undefined;
-    return { errorCode: readDaemonVoiceModelCatalogErrorCode(error),
+    const rpcError = readRpcErrorCode(error);
+    return { errorCode: rpcError === RPC_ERROR_CODES.FORBIDDEN ? rpcError : readDaemonVoiceModelCatalogErrorCode(error),
         message: error instanceof Error ? error.message : undefined, failureCause };
 }
 
@@ -61,15 +63,33 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
     const progressDemands = new Set<InstallProgressDemand>();
     const activeInstalls = new Set<Readonly<{ packId: string }>>();
     let progress: Readonly<{ controller: AbortController; observed: readonly DaemonVoiceInferenceInstallObservation[] }> | null = null;
+    let inventory: { controller: AbortController; initial: Promise<readonly DaemonVoiceInferenceModelStatus[] | null>; received: boolean } | null = null;
+    let finiteInventory = false;
     const visibility = typeof document !== 'undefined' ? document : undefined;
 
+    function clearInventory() {
+        inventory?.controller.abort();
+        inventory = null;
+    }
     function clearInstallProgress() {
         progress?.controller.abort();
         progress = null;
     }
     function scheduleInstallProgress() {
         const demand = [...progressDemands].find(item => item.includeIdlePacks) ?? progressDemands.values().next().value;
-        if (!demand || visibility?.visibilityState === 'hidden' || pending || snapshot.errorCode || !targetIsCurrent()) {
+        if (!demand?.includeIdlePacks || visibility?.visibilityState === 'hidden') finiteInventory = false;
+        if (!demand || visibility?.visibilityState === 'hidden' || snapshot.errorCode || !targetIsCurrent()) {
+            clearInventory();
+            clearInstallProgress();
+            return;
+        }
+        if (demand.includeIdlePacks && demand.client.followModelInventory && !finiteInventory) {
+            clearInstallProgress();
+            if (!inventory) startInventory(demand.client, demand.client.followModelInventory);
+            return;
+        }
+        clearInventory();
+        if (pending) {
             clearInstallProgress();
             return;
         }
@@ -110,6 +130,49 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
             progress = null;
             publish({ ...snapshot, ...readDaemonVoiceModelCatalogFailure(error) });
         }).finally(() => retirement.dispose());
+    }
+    function startInventory(client: CatalogClient, follow: DaemonVoiceInferenceClient['followModelInventory']) {
+        const controller = new AbortController();
+        const first = Promise.withResolvers<readonly DaemonVoiceInferenceModelStatus[] | null>();
+        const request = { controller, initial: first.promise, received: false };
+        inventory = request;
+        const account = target.account ?? captureActiveServerAccountScopeCurrentness();
+        const retirement = account.onRetire(() => controller.abort());
+        const current = () => inventory === request && !controller.signal.aborted && targetIsCurrent();
+        controller.signal.addEventListener('abort', () => first.resolve(null), { once: true });
+        publish({ ...snapshot, loading: snapshot.statuses.length === 0 });
+        const scope = target.machineId ? { machineId: target.machineId } : undefined;
+        void follow.call(client, scope, controller.signal, update => {
+            if (!current()) return;
+            if (update.kind === 'change') {
+                if (!request.received) throw createDaemonVoiceInferenceClientError('internal_error');
+                publish({ ...snapshot, statuses: mergeModelStatuses(update.models) });
+                return;
+            }
+            request.received = true;
+            publish({ statuses: update.models, errorCode: null, loading: false, stale: false });
+            first.resolve(update.models);
+        }).then(statuses => {
+            if (!current()) return;
+            if (request.received) throw createDaemonVoiceInferenceClientError('machine_unreachable');
+            // Older answering daemons return the regular finite status result.
+            finiteInventory = true;
+            first.resolve(statuses);
+            publish({ statuses, errorCode: null, loading: false, stale: false });
+        }).catch((error: unknown) => {
+            if (!current()) return;
+            publish({ ...snapshot, ...readDaemonVoiceModelCatalogFailure(error), loading: false });
+        }).finally(() => {
+            first.resolve(null);
+            retirement.dispose();
+        });
+    }
+    function mergeModelStatuses(models: readonly DaemonVoiceInferenceModelStatus[]) {
+        return [...new Map([...snapshot.statuses, ...models]
+            .map(status => [resolveCanonicalModelPackId(status.packId), status])).values()];
+    }
+    function hasLiveInventory() {
+        return inventory?.received === true && targetIsCurrent();
     }
     const publish = (next: DaemonVoiceModelCatalogObservationState) => {
         if (snapshot.statuses !== next.statuses) {
@@ -167,6 +230,7 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
             // published catalog pack beside discovered ones, for every task.
             const statuses = await input.client.getModelsStatus(input.packIds ?? null, scope, controller.signal);
             if (sequence !== requestSequence || !current()) return null;
+            if (hasLiveInventory()) return statuses;
             // A partial check replaces only queried packs. It cannot certify
             // missing packs or resurrect rows withdrawn by an invalidation.
             const queried = new Set(input.packIds?.map(resolveCanonicalModelPackId));
@@ -176,7 +240,7 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
             publish({ statuses: observed, errorCode: null, loading: false, stale: input.packIds ? snapshot.stale : false });
             return statuses;
         }).catch((error: unknown) => {
-            if (sequence === requestSequence && current() && !controller.signal.aborted) {
+            if (sequence === requestSequence && current() && !controller.signal.aborted && !hasLiveInventory()) {
                 publish({ ...snapshot, ...readDaemonVoiceModelCatalogFailure(error), loading: false, stale: snapshot.stale || !input.packIds });
             }
             if (controller.signal.aborted) return null;
@@ -193,6 +257,14 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
     };
     return {
         getSnapshot: () => snapshot,
+        hasLiveInventory,
+        refreshInventory: () => {
+            clearInventory();
+            finiteInventory = false;
+            publish({ ...snapshot, errorCode: null, message: undefined, failureCause: undefined });
+            scheduleInstallProgress();
+            return inventory?.initial;
+        },
         watchInstallProgress: (input: InstallProgressDemand) => {
             const demand = { ...input };
             if (progressDemands.size === 0) {
@@ -222,12 +294,12 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
         /** A model returned by the Machine can update this observation directly. */
         observeModels: (models: readonly DaemonVoiceInferenceModelStatus[]) => {
             if (!targetIsCurrent() || models.length === 0) return false;
+            if (hasLiveInventory()) return true;
             // Withdraw reads that began before the Machine returned these rows.
             requestSequence += 1;
             pending?.controller.abort();
             pending = null;
-            const statuses = [...new Map([...snapshot.statuses, ...models]
-                .map(status => [resolveCanonicalModelPackId(status.packId), status])).values()];
+            const statuses = mergeModelStatuses(models);
             publish({ statuses, errorCode: null, loading: false, stale: snapshot.stale });
             return true;
         },
@@ -238,10 +310,13 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
         publish,
         read,
         invalidate: () => {
+            clearInventory();
+            finiteInventory = false;
             requestSequence += 1;
             pending?.controller.abort();
             pending = null;
             publish(EMPTY_OBSERVATION);
+            scheduleInstallProgress();
         },
     };
 }

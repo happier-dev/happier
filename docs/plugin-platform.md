@@ -15955,6 +15955,16 @@ A pack that requires consent returns `local_inference_license_required` until
 a person accepts its current licence through model management.
 
 The Machine's `daemon.inference.models.*` routes serve the shared pack catalog.
+Local models follows the selected Machine through the authenticated status RPC
+continuation. The first frame supplies its batched inventory. Later frames
+carry changed packs from the installer or licence owner while the shelf is open.
+Closing the shelf or its connection ends the observer. Home ends it when it
+withdraws the requester's Machine access.
+The continuation uses the Account's existing Machine RPC content mode. The
+daemon streams inventory only when the authenticated Home reports that it is
+observing the requester's access for this read. Older Homes and daemons can
+still answer with the finite status response and serve held install-state
+reads. The pack format is the same in both cases.
 Design uses BiRefNet Lite (~98.5 MB) by default and offers BiRefNet General
 (~473.5 MB). Both run through the same local CPU runtime. The Vision worker
 releases its resident model after the last admitted use and exits the slot.

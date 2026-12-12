@@ -467,6 +467,8 @@ export type SocketRpcRequestPayload = Readonly<{
   continuation?: true;
   /** Authenticated relay stamp; inbound caller fields are never forwarded here. */
   continuationReturn?: SocketRpcContinuationReturnV1;
+  /** Home ends this continued Machine model read when the admitted grant is withdrawn. */
+  modelInventoryAccessObserved?: true;
   /** Payload-free diagnostics only; never grants cancellation or execution custody. */
   traceId?: string;
   /** Optional initiator code metadata. Home consumes it locally without relaying it. */

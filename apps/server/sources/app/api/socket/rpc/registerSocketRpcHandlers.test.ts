@@ -58,6 +58,7 @@ import { callSocketRpc } from '@happier-dev/sync-client';
 import { createHash } from 'node:crypto';
 import { evaluateAccountStoredContentSocketCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { TransactionAcquisitionUnavailableError } from '@/storage/transactionErrors';
+import { eventRouter } from '@/app/events/eventRouter';
 
 type RpcTargetEmitWithAck = (
     event: string,
@@ -3504,6 +3505,58 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             requestId: 'source-request', callId: '22'.repeat(16), params: 'late',
         });
         expect(delivered).toHaveLength(2);
+    });
+
+    it('closes a live model inventory when Home withdraws the admitted Machine grant', async () => {
+        machineFindFirstMock.mockImplementation(async () => ({ revokedAt: null, replacedByMachineId: null,
+            kind: 'persistent', installationId: 'installation-1', lastActiveAt: new Date(),
+            grants: [{ id: 'model-view-grant', principalKind: 'account', accountId: 'model-observer',
+                teamId: null, teamGroupId: null, team: null, teamGroup: null,
+                account: { id: 'model-observer', status: 'active', firstName: null, lastName: null, username: null, avatar: null },
+                accessLevel: 'view', accessClass: 'full', accountSelfRestricted: false, memberRestrictions: [],
+            }],
+        }));
+        const method = `machine-1:${RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS}`;
+        const pending = Promise.withResolvers<unknown>();
+        const dispatch = vi.fn<RpcTargetEmitWithAck>(() => pending.promise);
+        const daemonId = 'installed-daemon';
+        const { io, rooms, addToRoom, createRoomAwareSocket, emitToRoom } = createRoomAwareIo();
+        const daemon = createRoomAwareSocket({ id: daemonId, data: { clientType: 'machine-scoped',
+            machineId: 'machine-1', verifiedMachineInstallationId: 'installation-1' },
+            timeout: (_duration: number, options?: { signal?: AbortSignal }) => ({
+                emitWithAck: async (...args: Parameters<RpcTargetEmitWithAck>) => {
+                    options?.signal?.addEventListener('abort', () => pending.reject(options.signal?.reason), { once: true });
+                    return await dispatch(...args);
+                },
+            }) });
+        addToRoom(daemonId, daemon);
+        registerSocketRpcHandlers({ userId: 'user-1', socket: daemon as unknown as Socket, io });
+        await triggerSocketHandler(daemon, SOCKET_RPC_EVENTS.REGISTER, { method });
+        expect(rooms.get(`rpc:user-1:${method}`)?.has(daemon)).toBe(true);
+        const caller = createRoomAwareSocket({ id: 'listening-client', data: { clientType: 'user-scoped' } });
+        registerSocketRpcHandlers({ userId: 'model-observer', socket: caller as unknown as Socket, io });
+        const acknowledge = vi.fn();
+        const call = triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, { method, params: {},
+            requestId: 'model-observation', continuation: true, timeoutMs: null }, acknowledge);
+        try {
+            await vi.waitFor(() => {
+                expect(acknowledge.mock.calls).toEqual([]);
+                expect(dispatch).toHaveBeenCalledOnce();
+            });
+            const request = dispatch.mock.calls[0]![1];
+            expect(request).toMatchObject({ modelInventoryAccessObserved: true,
+                machineAdmission: { actorAccountId: 'model-observer', custodianAccountId: 'user-1' } });
+            eventRouter.receiveMachineAccessLoss({ accountId: 'other-observer', machineId: 'machine-1' });
+            expect(emitToRoom).not.toHaveBeenCalledWith(daemonId, SOCKET_RPC_EVENTS.CANCEL, expect.anything());
+            eventRouter.receiveMachineAccessLoss({ accountId: 'model-observer', machineId: 'machine-1' });
+            expect(emitToRoom).toHaveBeenCalledWith(daemonId, SOCKET_RPC_EVENTS.CANCEL, { requestId: request.requestId });
+            await vi.waitFor(() => expect(acknowledge).toHaveBeenCalledWith(expect.objectContaining({
+                ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
+            })));
+        } finally {
+            pending.resolve({ ok: false, errorCode: 'cancelled' });
+            await call;
+        }
     });
 
     it('drops continuation frames with forged, missing, or cross-socket returnTo addresses instead of injecting into arbitrary rooms', async () => {

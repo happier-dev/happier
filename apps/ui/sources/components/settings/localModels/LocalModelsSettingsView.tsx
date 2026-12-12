@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { formatHappierDataBytes, HappierProgress } from '@happier-dev/plugin-ui/presentation';
 import type { ModelPackTask } from '@happier-dev/protocol/modelPacks/manifest';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 import { useCurrentRouteParamsSelector } from '@/components/appShell/workspace/currentRouteLocation';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
@@ -57,6 +58,7 @@ const formatSize = (bytes: number) => formatHappierDataBytes(bytes, { kind: 'sto
 function presentReadFailure(errorCode: DaemonVoiceModelCatalogErrorCode): Readonly<{ title: string; retryable: boolean }> | null {
     switch (errorCode) {
         case null: return null;
+        case RPC_ERROR_CODES.FORBIDDEN: return { title: t('errors.permissionDenied'), retryable: false };
         case 'feature_disabled': return { title: t('localModels.readOff'), retryable: false };
         case 'unsupported_runtime_family': return { title: t('localModels.readUnsupported'), retryable: false };
         default: return { title: t('localModels.readFailed'), retryable: true };

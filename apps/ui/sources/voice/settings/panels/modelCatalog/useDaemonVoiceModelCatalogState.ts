@@ -57,7 +57,8 @@ export type DaemonVoiceModelCatalogState = Readonly<{
     }> | null;
 }>;
 
-type DaemonVoiceModelCatalogClient = Pick<DaemonVoiceInferenceClient, 'getModelsStatus'>;
+type DaemonVoiceModelCatalogClient = Pick<DaemonVoiceInferenceClient, 'getModelsStatus'>
+    & Partial<Pick<DaemonVoiceInferenceClient, 'followModelInventory'>>;
 
 type CatalogActionState = Pick<DaemonVoiceModelCatalogState, 'actionPackId' | 'actionError'>;
 
@@ -106,6 +107,7 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
         () => providedClient ?? targetClient ?? new DaemonVoiceInferenceClient(),
         [providedClient, targetClient],
     );
+    const followsInventory = isLocalModels && client.followModelInventory !== undefined;
     const serverId = scope?.serverId ?? null;
     const subscribeRevision = React.useCallback((listener: () => void) => machineId
         ? subscribeMachineContributionRegistryProjectionInvalidation({ machineId, serverId }, listener)
@@ -142,9 +144,11 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
             return;
         }
         try {
+            if (followsInventory && !requireNewObservation) return;
             const signal = readLifetimeRef.current?.signal;
             if (!signal || signal.aborted) return;
-            const statuses = await observation.read({ client, requireNewObservation, signal });
+            const statuses = followsInventory ? await observation.refreshInventory()
+                : await observation.read({ client, requireNewObservation, signal });
             if (!statuses) return;
             if (refreshSequenceRef.current !== sequence) return;
             setActionState((current) => {
@@ -161,7 +165,7 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
         } catch {
             // The shared observation retains the typed read failure.
         }
-    }, [client, enabled, observation]);
+    }, [client, enabled, followsInventory, observation]);
     const refresh = React.useCallback(() => refreshCatalog(true), [refreshCatalog]);
 
     React.useEffect(() => {

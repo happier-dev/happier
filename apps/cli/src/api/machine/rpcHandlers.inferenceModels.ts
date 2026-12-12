@@ -27,6 +27,15 @@ export function registerMachineInferenceModelRpcHandlers(params: Readonly<{
       return toVoiceInferenceError(new Error('invalid_parameters'));
     }
     try {
+      if (context?.sendModelInventoryUpdate) {
+        if (parsed.data.packIds || parsed.data.waitForInstallChange) {
+          return toVoiceInferenceError(new Error('invalid_parameters'));
+        }
+        return parseVoiceInferenceResponse(DaemonVoiceInferenceModelsStatusResponseSchema, {
+          ok: true,
+          models: await worker.getModelsStatus(null, { send: context.sendModelInventoryUpdate, signal: context.signal }),
+        });
+      }
       return parseVoiceInferenceResponse(DaemonVoiceInferenceModelsStatusResponseSchema, {
         ok: true,
         models: parsed.data.waitForInstallChange

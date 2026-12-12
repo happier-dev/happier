@@ -133,6 +133,7 @@ export type RpcHandlerContext = Readonly<{
     transportRequestId?: string;
     sendHostResourceWatchFrame?: (frame: unknown) => Promise<unknown>;
     sendAgentInstallJobUpdate?: (update: import('@happier-dev/protocol/daemon/agent-install-jobs').AgentInstallJobUpdate) => Promise<unknown>;
+    sendModelInventoryUpdate?: (update: import('@happier-dev/protocol/daemon/voiceInference').DaemonInferenceModelInventoryUpdate) => Promise<unknown>;
     sendPoolSelectionResult?: (result: import('@happier-dev/protocol/connect/connectedServicePoolSelection').ConnectedServicePoolSelectionBatchResultV1) => Promise<unknown>;
     followHostResource?: Pick<Parameters<import('@/plugins/runtime/invocation/services/uiResourceWatch').PluginUiResourceWatchOwner['followHost']>[0],
         'onOpen' | 'onEvent'>;

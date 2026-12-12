@@ -336,6 +336,13 @@ export const DaemonVoiceInferenceModelsStatusResponseSchema = lazyZodSchema(() =
 ]));
 export type DaemonVoiceInferenceModelsStatusResponse = z.infer<typeof DaemonVoiceInferenceModelsStatusResponseSchema>;
 
+/** Frames on the optional continuation of an unscoped Machine model status call. */
+export const DaemonInferenceModelInventoryUpdateSchema = lazyZodSchema(() => z.strictObject({
+  kind: z.enum(['snapshot', 'change']),
+  models: z.array(DaemonVoiceInferenceModelStatusSchema),
+}));
+export type DaemonInferenceModelInventoryUpdate = z.infer<typeof DaemonInferenceModelInventoryUpdateSchema>;
+
 export const DaemonVoiceInferenceModelsWarmResponseSchema = lazyZodSchema(() => z.union([
   z.looseObject({
     ok: z.literal(true),

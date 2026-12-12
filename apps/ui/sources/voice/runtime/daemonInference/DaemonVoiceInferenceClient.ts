@@ -1,5 +1,7 @@
 import {
     DAEMON_VOICE_INFERENCE_STT_STREAM_CHUNK_BASE64_MAX_LENGTH,
+    DaemonInferenceModelInventoryUpdateSchema,
+    type DaemonInferenceModelInventoryUpdate,
     DaemonVoiceInferenceModelsInstallResponseSchema,
     DaemonVoiceInferenceModelLicenseAcceptResponseSchema,
     DaemonVoiceInferenceModelsListResponseSchema,
@@ -298,6 +300,25 @@ export class DaemonVoiceInferenceClient {
                     : packIds && packIds.length > 0 ? { packIds } : {},
             }),
         );
+        throwIfErrorResponse(response);
+        return response.models;
+    }
+
+    async followModelInventory(
+        scope: DaemonVoiceInferenceModelMachineScope | undefined,
+        signal: AbortSignal,
+        receive: (update: DaemonInferenceModelInventoryUpdate) => void,
+    ): Promise<readonly DaemonVoiceInferenceModelStatus[]> {
+        const machineId = await this.resolveMachineId(scope);
+        const response = parseSchema(DaemonVoiceInferenceModelsStatusResponseSchema,
+            await this.deps.machineRpcWithServerScope({
+                machineId, method: RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS, signal,
+                payload: {}, timeoutMs: null, preferScoped: true,
+                onContinuation: async value => {
+                    receive(parseSchema(DaemonInferenceModelInventoryUpdateSchema, value));
+                    return null;
+                },
+            }));
         throwIfErrorResponse(response);
         return response.models;
     }

@@ -55,6 +55,7 @@ import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/acti
 import { resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { prepareManagedFiniteActionWake } from '@/app/machines/managed/managedWake';
 import { auth } from "@/app/auth/auth";
+import { eventRouter } from '@/app/events/eventRouter';
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { hasCurrentSocketCredential, readCurrentSocketCredential } from "../socketCredentialCurrentness";
 import { transferRelayLifecycle } from "../transferRelayLifecycle";
@@ -1294,6 +1295,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
         let method: string | null = null;
         let callerRequestId: string | undefined;
         let cancellation: ActiveSocketRpcCancellation | undefined;
+        let releaseModelInventoryAccess: (() => void) | undefined;
+        let modelInventoryAccessWithdrawn = false;
         let machineAdmission: SocketRpcMachineAdmissionContextV1 | undefined;
         let disconnectedMachineDiagnostic: MachineAvailabilityDiagnosticV1 | undefined;
         let receivingMachineAdmission: SocketRpcMachineAdmissionContextV1 | undefined;
@@ -2466,6 +2469,16 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 machineAdmission = admitted;
                 machineAdmissionGuard = createCurrentMachineAdmissionTargetGuard(admitted);
             } else if (machinePrefix && sessionWriteTargetUserId === null && !sourceKeyPreparationTargetGuard) {
+                if (machineRpcMethod === RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS
+                    && (data as { continuation?: unknown })?.continuation === true && cancellation) {
+                    // This open-ended read follows the granted Account, even while the custodian stays connected.
+                    const active = cancellation;
+                    releaseModelInventoryAccess = eventRouter.onMachineAccessLoss(({ accountId, machineId }) => {
+                        if (accountId !== actorAccountId || machineId !== machinePrefix) return;
+                        modelInventoryAccessWithdrawn = true;
+                        cancelActiveSocketRpcCall({ io: params.io, active, retireAck: true });
+                    });
+                }
                 const machine = detachedMachine ?? await readMachineAdmissionFactsInTx(db, { actorAccountId, machineId: machinePrefix });
                 if (reverseClientContinuation && (!machine || machine.accountId !== params.userId || classifyMachineAvailabilityState(machine) !== 'available')) {
                     callback?.(buildForbiddenRpcResponse()); return;
@@ -2691,6 +2704,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     ? { projectOpenRequestId: callerRequestId } : {}),
                 ...((data as { continuation?: unknown })?.continuation === true && callerRequestId
                     ? { continuationReturn: { socketId: params.socket.id, requestId: callerRequestId } } : {}),
+                ...(releaseModelInventoryAccess ? { modelInventoryAccessObserved: true as const } : {}),
                 ...(sessionAuthorization?.routeToSessionOwnerDaemon && !requesterApprovalMachine ? {
                     isTargetUnavailable: async () => !await resolveCurrentSessionMachineFromServer({
                         io: params.io, presence: params.sessionPublisherPresence, accountId: targetUserId,
@@ -2789,6 +2803,10 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     : {}),
             });
             forwardCompletedAt = Date.now();
+            if (modelInventoryAccessWithdrawn) {
+                callback?.(buildForbiddenRpcResponse());
+                return;
+            }
             const unscopedMethod = method.slice(method.lastIndexOf(":") + 1);
             const presentationClientId = callParams && typeof callParams === "object" && !Array.isArray(callParams)
                 ? (callParams as { clientId?: unknown }).clientId
@@ -2863,6 +2881,10 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 ? { ok: true, result: forwarded.result, ...(workspaceSyncSeedCarrier ? { workspaceSyncSeedCarrier } : {}) }
                 : forwarded);
         } catch (error) {
+            if (modelInventoryAccessWithdrawn) {
+                callback?.(buildForbiddenRpcResponse());
+                return;
+            }
             if (method) {
                 recordRpcCallFailure(method, "internal_error");
                 observeRpcCall({
@@ -2890,6 +2912,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 failureCause: forwardedCause.success ? forwardedCause.data : projectActionFailureCauseV1(error, 'rpc.relay'),
             });
         } finally {
+            releaseModelInventoryAccess?.();
             if (callerTraceId || completionDiagnostic.failure) {
                 const machineCall = method && (machineAdmission || parseMachineScopedRpcMethod(method));
                 log({ module: "websocket-rpc", event: machineCall ? "machine-rpc-relay-completed" : "rpc-call-completed",

@@ -13,12 +13,14 @@ import {
     DaemonVoiceInferenceModelsStatusRequestSchema,
     type DaemonVoiceInferenceModelStatus,
 } from '@happier-dev/protocol/daemon/voiceInference';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { answerVoiceModelCatalogRpcRequest } from '@/dev/testkit/harness/voiceModelCatalogRpcBoundary';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { t } from '@/text';
 
 vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
@@ -26,12 +28,13 @@ vi.mock('socket.io-client', async (importOriginal) => (
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock({ platformOS: 'ios' }));
 
 const account = createProviderSettingsAccountHarness();
+const withdrawnModelAccess = { ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, error: 'Forbidden' } as const;
 let respond: Parameters<typeof installSessionActionRpcBoundary>[0];
 const installSignals: AbortSignal[] = [];
 const requests = installSessionActionRpcBoundary((request, context) => {
     if (request.method.endsWith('.install')) installSignals.push(context.signal);
     return respond(request, context);
-});
+}, { transformAcknowledgement: ack => ack.result === withdrawnModelAccess ? withdrawnModelAccess : ack });
 const { LocalModelsSettingsView } = await import('./LocalModelsSettingsView');
 const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
 const { storage } = await import('@/sync/domains/state/storage');
@@ -273,25 +276,55 @@ describe('LocalModelsSettingsView', () => {
         expect(storage.getState().settings.voice.executionMachine).toEqual({ mode: 'fixed', machineId: 'machine-a' });
     });
 
-    it('updates an idle row when another client installs its pack', async () => {
+    it('receives successive peer changes on the Machine inventory stream opened with the shelf', async () => {
         const { serverId } = await restore();
         await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
         const packId = BIREFNET_LITE_MODEL_PACK_ID;
-        const installedByPeer = createDeferred<unknown>();
         reply([status(packId)]);
         const initialRead = respond;
-        respond = (request, context) => readStatusWait(request.params)?.some(observed =>
-            observed.packId === packId && observed.installState === 'not_installed')
-            ? installedByPeer.promise : initialRead(request, context);
+        let push: ((value: unknown) => Promise<void>) | undefined;
+        let streamSignal: AbortSignal | undefined;
+        respond = async (request, context) => {
+            if (!request.method.endsWith('.models.status') || !context.continueRpc) return initialRead(request, context);
+            push = context.continueRpc;
+            streamSignal = context.signal;
+            await push({ kind: 'snapshot', models: [status(packId)] });
+            await new Promise<void>(resolve => context.signal.addEventListener('abort', () => resolve(), { once: true }));
+            return { ok: false, errorCode: 'cancelled' };
+        };
         const tree = await mount();
         expect(byTestId(tree, `local-model-${packId}-download`).length).toBeGreaterThan(0);
+        expect(push).toBeDefined();
 
-        await act(async () => {
-            installedByPeer.resolve({ ok: true, models: [status(packId, { installState: 'installed' })] });
-        });
+        await act(async () => { await push!({ kind: 'change', models: [status(packId, { installState: 'installed' })] }); });
         await settle();
         expect(byTestId(tree, `local-model-${packId}-more`).length).toBeGreaterThan(0);
         expect(byTestId(tree, `local-model-${packId}-download`)).toEqual([]);
+        await act(async () => { await push!({ kind: 'change', models: [status(packId)] }); });
+        await settle();
+        expect(byTestId(tree, `local-model-${packId}-download`).length).toBeGreaterThan(0);
+        expect(requests.filter(request => request.method.endsWith('.models.status'))).toHaveLength(1);
+        await act(async () => { tree.unmount(); });
+        expect(streamSignal?.aborted).toBe(true);
+    });
+
+    it('shows that the selected Machine denied access when Home withdraws the inventory stream', async () => {
+        const { serverId } = await restore();
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const packId = BIREFNET_LITE_MODEL_PACK_ID;
+        const access = createDeferred<typeof withdrawnModelAccess>();
+        respond = async (_request, context) => {
+            await context.continueRpc?.({ kind: 'snapshot', models: [status(packId)] });
+            return await access.promise;
+        };
+        const tree = await mount();
+        expect(byTestId(tree, `local-model-${packId}-download`).length).toBeGreaterThan(0);
+        await act(async () => { access.resolve(withdrawnModelAccess); });
+        await settle();
+
+        expect(byTestId(tree, 'local-models-read-failure')[0]?.props.title).toBe(t('errors.permissionDenied'));
+        expect(byTestId(tree, 'local-models-retry')).toHaveLength(0);
+        expect(byTestId(tree, `local-model-${packId}-download`)).toHaveLength(0);
         expect(catalogReads()).toHaveLength(1);
     });
 

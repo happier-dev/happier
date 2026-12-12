@@ -241,6 +241,7 @@ async function executeRpcForwardCall(params: Readonly<{
     /** Caller Action identity admitted by Home, separate from the fresh target cancellation ID. */
     projectOpenRequestId?: SocketRpcRequestPayload['projectOpenRequestId'];
     continuationReturn?: SocketRpcRequestPayload['continuationReturn'];
+    modelInventoryAccessObserved?: SocketRpcRequestPayload['modelInventoryAccessObserved'];
     /** Home-minted observation only, independent of cancellation/signed request identity. */
     traceId?: string;
     /** Diagnostic joins only. Never forwarded to the target or used for admission. */
@@ -534,6 +535,7 @@ async function executeRpcForwardCall(params: Readonly<{
             ...(targetRequestId ? { requestId: targetRequestId } : {}),
             ...(params.projectOpenRequestId ? { projectOpenRequestId: params.projectOpenRequestId } : {}),
             ...(signedContinuationReturn ? { continuation: true as const, continuationReturn: signedContinuationReturn } : {}),
+            ...(signedContinuationReturn && params.modelInventoryAccessObserved ? { modelInventoryAccessObserved: true as const } : {}),
             ...(params.cancellation?.ackSignal ? { waitForResultOnCancel: true } : {}),
             ...(params.traceId ? { traceId: params.traceId } : {}),
             ...(params.authorization ? { authorization: params.authorization } : {}),

@@ -470,7 +470,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
       });
       const accepted = await resolve(input.qualifiedPackId);
       if (!accepted) throw new Error('voice_model_pack_license_state_missing');
-      notifyChanged();
+      notifyChanged(input.qualifiedPackId);
       return accepted;
     },
     install: async ({ key, signal, reportProgress }) => {

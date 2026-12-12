@@ -7,7 +7,12 @@ import type {
   DaemonVoiceInferenceNormalizationDecision,
   ModelPackManifest,
 } from '@happier-dev/protocol';
-import { hasDaemonVoiceInferenceInstallChanged, type DaemonVoiceInferenceInstallObservation } from '@happier-dev/protocol/daemon/voiceInference';
+import {
+  hasDaemonVoiceInferenceInstallChanged,
+  type DaemonInferenceModelInventoryUpdate,
+  type DaemonVoiceInferenceInstallObservation,
+} from '@happier-dev/protocol/daemon/voiceInference';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { getModelPackCatalogEntry, isPublishedModelPackCatalogEntry, listModelPackCatalogEntries } from '@happier-dev/protocol/modelPacks/catalog';
 import {
   deriveVoiceModelPackLicenseTextDigestV1,
@@ -75,7 +80,10 @@ export type VoiceInferenceWorkerLifecycleHandle = Readonly<{
     models: readonly DaemonVoiceInferenceModelStatus[];
   }>>;
   listModels: () => Promise<readonly DaemonVoiceInferenceModelStatus[]>;
-  getModelsStatus: (packIds?: readonly string[] | null) => Promise<readonly DaemonVoiceInferenceModelStatus[]>;
+  getModelsStatus: (...input: [packIds?: readonly string[] | null] | [packIds: null, observation: Readonly<{
+    send: (update: DaemonInferenceModelInventoryUpdate) => Promise<unknown>;
+    signal: AbortSignal;
+  }>]) => Promise<readonly DaemonVoiceInferenceModelStatus[]>;
   waitForModelInstallChange: (
     observed: readonly DaemonVoiceInferenceInstallObservation[],
     signal?: AbortSignal,
@@ -714,6 +722,69 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
     return await Promise.all(targetPackIds.map(packId => buildModelStatus(packId, publicSnapshot, snapshot, mode)));
   }
 
+  async function observeModelChanges(
+    observed: readonly DaemonVoiceInferenceInstallObservation[] | null,
+    send: (update: DaemonInferenceModelInventoryUpdate) => Promise<unknown>,
+    callerSignal?: AbortSignal,
+  ): Promise<readonly DaemonVoiceInferenceModelStatus[]> {
+    const signal = callerSignal
+      ? AbortSignal.any([stopScopedController.signal, callerSignal]) : stopScopedController.signal;
+    const baseline = observed && new Map(observed.map(model => [model.packId, model]));
+    const published = new Map<string, DaemonVoiceInferenceModelStatus>();
+    const dirty = new Set(baseline?.keys());
+    let changed = Promise.withResolvers<void>();
+    const onAbort = () => changed.resolve();
+    const onChange = (packId?: string) => {
+      if (!packId || (baseline && !baseline.has(packId))) return;
+      dirty.add(packId);
+      changed.resolve();
+    };
+    const unobserve = installBookkeeping.subscribeToModelChanges(onChange);
+    const unobservePublic = publicModelPacks?.subscribeChanges(onChange);
+    signal.addEventListener('abort', onAbort, { once: true });
+    const checkLifetime = () => {
+      if (signal.aborted) throw createVoiceInferenceError('cancelled', 'voice_inference_cancelled');
+    };
+    try {
+      checkLifetime();
+      if (!baseline) {
+        // Subscribe before reading so first-use changes and concurrent imports
+        // reach this stream after the initial shallow inventory.
+        const models = await getModelsStatus(null, 'inventory');
+        checkLifetime();
+        for (const model of models) published.set(model.packId, model);
+        await send({ kind: 'snapshot', models });
+      }
+      while (!signal.aborted) {
+        if (dirty.size === 0) await changed.promise;
+        checkLifetime();
+        const packIds = [...dirty];
+        dirty.clear();
+        changed = Promise.withResolvers<void>();
+        const models = await getModelsStatus(packIds, 'inventory');
+        checkLifetime();
+        if (baseline) {
+          const updates = models.filter(model => {
+            const previous = baseline.get(model.packId);
+            return previous && hasDaemonVoiceInferenceInstallChanged(previous, model);
+          });
+          if (updates.length > 0) return updates;
+        } else {
+          const updates = models.filter(model => !sameStrictJsonValue(published.get(model.packId) ?? null, model,
+            { omitUndefinedObjectMembers: true }));
+          if (updates.length === 0) continue;
+          for (const model of updates) published.set(model.packId, model);
+          await send({ kind: 'change', models: updates });
+        }
+      }
+      throw createVoiceInferenceError('cancelled', 'voice_inference_cancelled');
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+      unobserve();
+      unobservePublic?.();
+    }
+  }
+
   // One lease on the singleton Vision slot per admitted pack. Callers queued
   // for the same pack share that lease until their own lifetimes settle.
   const visionLeases = new Map<string, ReturnType<typeof beginVisionLease>>();
@@ -846,47 +917,10 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       const snapshot = await listKnownPackIds(publicSnapshot);
       return await Promise.all(snapshot.packIds.map(async (packId) => await buildModelStatus(packId, publicSnapshot, snapshot)));
     },
-    getModelsStatus,
-    waitForModelInstallChange: async (observed, callerSignal) => {
-      const signal = callerSignal
-        ? AbortSignal.any([stopScopedController.signal, callerSignal])
-        : stopScopedController.signal;
-      const byPackId = new Map(observed.map(model => [model.packId, model]));
-      const cancelled = () => createVoiceInferenceError('cancelled', 'voice_inference_cancelled');
-      // Bridge changes between the initial inventory response and this wait.
-      // Subsequent checks project only the packs named by the lifecycle owner.
-      const dirty = new Set(byPackId.keys());
-      let changed = Promise.withResolvers<void>();
-      const onAbort = () => changed.resolve();
-      const onChange = (packId?: string) => {
-        if (!packId || !byPackId.has(packId)) return;
-        dirty.add(packId);
-        changed.resolve();
-      };
-      const unobserve = installBookkeeping.subscribeToModelChanges(onChange);
-      const unobservePublic = publicModelPacks?.subscribeChanges(onChange);
-      signal.addEventListener('abort', onAbort, { once: true });
-      try {
-        while (!signal.aborted) {
-          const packIds = [...dirty];
-          dirty.clear();
-          changed = Promise.withResolvers<void>();
-          const models = await getModelsStatus(packIds, 'inventory');
-          if (signal.aborted) break;
-          const updates = models.filter(model => {
-            const previous = byPackId.get(model.packId);
-            return previous && hasDaemonVoiceInferenceInstallChanged(previous, model);
-          });
-          if (updates.length > 0) return updates;
-          await changed.promise;
-        }
-        throw cancelled();
-      } finally {
-        signal.removeEventListener('abort', onAbort);
-        unobserve();
-        unobservePublic?.();
-      }
-    },
+    getModelsStatus: (packIds, observation) => observation
+      ? observeModelChanges(null, observation.send, observation.signal)
+      : getModelsStatus(packIds),
+    waitForModelInstallChange: async (observed, signal) => await observeModelChanges(observed, async () => {}, signal),
     resolveInstalledPack: async (packId) => {
       await recoverPacks();
       const publicEntry = getModelPackCatalogEntry(packId) ? null : await publicModelPacks?.resolve(packId);
