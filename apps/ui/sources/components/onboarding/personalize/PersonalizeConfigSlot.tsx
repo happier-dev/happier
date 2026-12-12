@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
+import { ScrollView, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierModalCardFooterActions } from '@happier-dev/plugin-ui/presentation';
 
@@ -43,6 +43,8 @@ export type PersonalizeConfigSlotProps = Readonly<{
     layout?: PersonalizeConfigSlotLayout;
     /** Scroll layout on a phone sheet: its actions take the shared phone footer (`HappierModalCardFooterActions`). */
     primarySizing?: 'content' | 'fill';
+    /** The phone rail's layout, for a host that keeps what floats at the window's bottom above it. */
+    onActionsLayout?: (event: LayoutChangeEvent) => void;
     testID?: string;
 }>;
 
@@ -234,7 +236,7 @@ export function PersonalizeConfigSlot(props: PersonalizeConfigSlotProps): React.
             {hasActions && props.primarySizing === 'fill' ? (
                 // The phone rail (lab pphone-P1): Skip leads as a quiet text action at its own width, and the button
                 // actions take the rest through the shared phone footer, the primary last, nearest the thumb.
-                <View testID={`${testID}-actions`} style={[styles.phoneRail, { gap: theme.space.s16 }]}>
+                <View testID={`${testID}-actions`} onLayout={props.onActionsLayout} style={[styles.phoneRail, { gap: theme.space.s16 }]}>
                     {showSkip && controller.onSkip ? <ConfigActionButton testID={`${testID}-skip`}
                         label={controller.skipLabel ?? t('common.skip')} disabled={controller.skipDisabled}
                         onPress={controller.onSkip} quiet sheet /> : null}

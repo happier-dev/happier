@@ -20,6 +20,7 @@ import { PERSONALIZE_STEPS, isPersonalizeStep, type PersonalizePageId } from './
 import { personalizeStepName } from './personalizeLabels';
 import { usePersonalizeFlow, type PersonalizeFlow } from './usePersonalizeFlow';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { useBottomEdgeBar } from '@/modal/components/card/bottomFooterExtent';
 
 /** Where the page stands in the six steps: the optional style sits between Look and Conversation. */
 function resolveProgress(page: PersonalizePageId): number {
@@ -64,6 +65,9 @@ function buildController(flow: PersonalizeFlow, body: React.ReactNode, phone: bo
         footerHint: failed ? t('personalize.saveFailed') : flow.page === 'summary' ? t('personalize.summaryFooter') : null,
     };
 }
+
+/** The space step under the phone sheet's rail; the rail reports it with its own height (`useBottomEdgeBar`). */
+const SHEET_BOTTOM_STEP = 's16' as const;
 
 /** Six segments: one per step, filled up to the current one. Each is the canonical meter. */
 function PersonalizeProgress(props: Readonly<{ done: number; testID: string }>) {
@@ -166,6 +170,8 @@ function PersonalizePhonePresentation(props: Readonly<{ flow: PersonalizeFlow; t
     const { flow } = props;
     const progress = resolveProgress(flow.page);
     const heading = pageHeading(flow);
+    // The rail's Skip and Next sit on the sheet's bottom edge: they report how far they reach up, so a notice stands above them.
+    const onActionsLayout = useBottomEdgeBar(theme.space[SHEET_BOTTOM_STEP]);
     const body = (
         <SlideTransitionSwitch contentKey={flow.page} direction={flow.direction} preset="routine">
             <View style={styles.body}>
@@ -207,7 +213,8 @@ function PersonalizePhonePresentation(props: Readonly<{ flow: PersonalizeFlow; t
                 </HappierPressable>
             </View>
             <PersonalizeProgress done={progress} testID={`${testID}-progress`} />
-            <PersonalizeConfigSlot controller={buildController(flow, body, true)} layout="scroll" primarySizing="fill" testID={`${testID}-config`} />
+            <PersonalizeConfigSlot controller={buildController(flow, body, true)} layout="scroll" primarySizing="fill"
+                onActionsLayout={onActionsLayout} testID={`${testID}-config`} />
         </View>
     );
 }
@@ -269,7 +276,7 @@ const styles = StyleSheet.create((theme) => ({
         minHeight: 0,
         paddingHorizontal: PAGE_LIST_METRICS.sheetInsetPx,
         paddingTop: theme.space.s8,
-        paddingBottom: theme.space.s16,
+        paddingBottom: theme.space[SHEET_BOTTOM_STEP],
         gap: theme.space.s12,
     },
     sheetHeader: {

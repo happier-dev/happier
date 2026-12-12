@@ -20,7 +20,7 @@ import { ModalCardFlowBackContext, type ModalCardFlowBack } from './ModalCardFoo
 import { SheetDragHandlersProvider, SheetDragZone, SheetGrabber, useIsBottomSheet, useSheetDismiss, useSheetDrag } from './sheetDragDismiss';
 import { HAPPIER_MODAL_HEADER_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { ModalCardShownHeightContext, type ModalCardShownHeight } from './modalCardShownHeight';
-import { useReportBottomFooterExtent } from './bottomFooterExtent';
+import { BottomEdgeFootContext, useBottomEdgeBarExtent } from './bottomFooterExtent';
 import { useModalCardDimensions, type ModalCardDimensionOptions, type ModalCardSizePreset } from './useModalCardDimensions';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
@@ -374,14 +374,11 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     }, [props.screenKey]);
     const [frameHeight, setFrameHeight] = React.useState(0);
     // A bottom-anchored card (a phone sheet, a fullscreen page) owns the window's bottom edge and its footer carries the
-    // primary: it reports how far that footer reaches up, so what floats at the bottom stands above it.
-    const [footerHeight, setFooterHeight] = React.useState(0);
-    const onFooterLayout = React.useCallback((event: LayoutChangeEvent) => {
-        const height = Math.round(event.nativeEvent.layout.height);
-        setFooterHeight(previous => (previous === height ? previous : height));
-    }, []);
-    const bottomEdgeInset = sheet ? props.sheetBottomInset ?? 0 : fullscreen ? props.safeAreaInsets?.bottom ?? 0 : null;
-    useReportBottomFooterExtent(framed && props.footer != null && bottomEdgeInset !== null ? footerHeight + bottomEdgeInset : null);
+    // primary: the frame reports how far its footer reaches up, and what it keeps under its content, so what floats at
+    // the bottom stands above it (a bar drawn in the content reports the same way, on this foot).
+    const bottomFootPx = sheet ? (props.footer != null ? 0 : theme.space.s12) + (props.sheetBottomInset ?? 0)
+        : fullscreen ? props.safeAreaInsets?.bottom ?? 0 : null;
+    const onFooterLayout = useBottomEdgeBarExtent(framed && props.footer != null ? bottomFootPx : null);
     const dragLayout = dismiss ? drag.onLayout : null;
     const reportFrameHeight = props.onFrameHeightChange;
     const onFrameLayout = React.useCallback((event: LayoutChangeEvent) => {
@@ -437,6 +434,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
 
     return (
         <CorePluginUiPresentationScope inherit>
+        <BottomEdgeFootContext.Provider value={bottomFootPx}>
         <Animated.View
             ref={frameRef as React.Ref<View>}
             testID={props.testID}
@@ -577,6 +575,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
             </GlassSurface>
             </GlassLivePictureBackdropContext.Provider>
         </Animated.View>
+        </BottomEdgeFootContext.Provider>
         </CorePluginUiPresentationScope>
     );
 }
