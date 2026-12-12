@@ -8,6 +8,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { t } from '@/text';
+import { describeRegistrySourceFailure, type RegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
 import { buildBotTemplateRecipientRoute } from './botTemplateRecipientDestination';
 import { useBotTemplateFollowState, type BotTemplateFollowOffer } from './useBotTemplateFollowOffer';
 
@@ -33,8 +34,9 @@ export function BotTemplateRecipientInfo({ instance: suppliedInstance, serverId,
     const displayedInstance = React.useMemo<BotTemplateInstance>(() => instance.source.kind === 'artifact' && follow.registrySource
         ? { ...instance, v: 2, source: follow.registrySource } : instance, [instance, follow.registrySource]);
     const review = () => router.pushRetainingCurrent(buildBotTemplateRecipientRoute(displayedInstance.source, serverId, sessionRef) as Href);
-    const present = (current: BotTemplateFollowOffer | null) => {
+    const present = (current: BotTemplateFollowOffer | null, failure?: Readonly<{ status: RegistryFailureStatus | null }>) => {
         const availableVersion = instance.follow && current?.offer === 'available' ? current.version : null;
+        const restricted = failure?.status?.state === 'restricted';
         const details = <>
         <Item testID="bot-template-source" title={t('botTemplateRecipient.source')}
             onPress={() => router.pushRetainingCurrent(buildBotTemplateRecipientRoute(displayedInstance.source, serverId) as Href)} />
@@ -42,7 +44,10 @@ export function BotTemplateRecipientInfo({ instance: suppliedInstance, serverId,
             onPress={() => router.pushRetainingCurrent(buildBotTemplateRecipientRoute({ kind: 'artifact', ...instance.acceptedBase }, serverId) as Href)} />
         <Item title={t('botTemplateRecipient.follow')} subtitle={instance.follow ? undefined : t('botTemplateRecipient.independentCopy')}
             detail={t(instance.follow ? 'common.on' : 'common.off')} mode="info" showChevron={false} />
-        {instance.follow && current?.offer !== 'current' && current?.offer !== 'skipped' && (!renderTemplate || !availableVersion)
+        {failure ? <Item testID="bot-template-update-refusal"
+            title={t(restricted ? 'capabilities.store.community.listing.restrictedTitle' : 'common.update')}
+            subtitle={describeRegistrySourceFailure(failure.status)} mode="info" showChevron={false} /> : null}
+        {instance.follow && !restricted && current?.offer !== 'current' && current?.offer !== 'skipped' && (!renderTemplate || !availableVersion)
             ? <Item testID="bot-template-review-updates"
                 title={t(availableVersion ? 'botTemplateRecipient.updatesTitle' : 'botTemplateRecipient.reviewUpdates')}
                 onPress={review} /> : null}

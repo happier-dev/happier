@@ -3,6 +3,7 @@ import { selectRegistryBotTemplateUpdatePointerV1 } from '@happier-dev/protocol/
 import { readBotTemplateArtifactV1, type BotTemplateInstance, type BotTemplateReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { readBotTemplateUpdateOfferV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { useRegistryItem } from '@/registries/useRegistryItem';
+import type { RegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -13,14 +14,14 @@ import type { BotTemplateFollowOffer } from './useBotTemplateFollowOffer';
 export default function BotTemplatePluginFollowOffer(props: Readonly<{
     instance: BotTemplateInstance & { source: Extract<BotTemplateInstance['source'], { kind: 'plugin' | 'registry' }> };
     serverId: string;
-    children: (offer: BotTemplateFollowOffer | null) => React.ReactNode;
+    children: (offer: BotTemplateFollowOffer | null, failure?: Readonly<{ status: RegistryFailureStatus | null }>) => React.ReactNode;
 }>) {
     const { instance, serverId } = props;
     const active = useActiveServerSnapshot();
     const enabled = instance.follow && areServerProfileIdentifiersEquivalent(active.serverId, serverId);
     const pointer = instance.source.registryItem;
     const plugin = instance.source.kind === 'plugin';
-    const { item, refresh } = useRegistryItem({ kind: plugin ? 'plugin' : 'botTemplate', sourceId: pointer.sourceId, itemId: pointer.itemId }, enabled);
+    const { item, error, status, refresh } = useRegistryItem({ kind: plugin ? 'plugin' : 'botTemplate', sourceId: pointer.sourceId, itemId: pointer.itemId }, enabled);
     const listing = plugin && item?.payload.kind === 'plugin' && 'listing' in item.payload ? item.payload.listing : null;
     const storeArtifact = !plugin && item?.payload.kind === 'botTemplate' ? readBotTemplateArtifactV1(item.payload) : null;
     const storeRelease = storeArtifact?.state === 'released' ? storeArtifact.release : null;
@@ -50,5 +51,6 @@ export default function BotTemplatePluginFollowOffer(props: Readonly<{
         : preview ? { offer: readBotTemplateUpdateOfferV1(instance, preview.release.version),
             name: preview.release.content.identity.name, author: preview.presentation?.ownerDisplayName ?? null,
             version: preview.release.version } : null;
+    if (enabled && (status || error)) return props.children(null, { status });
     return props.children(offer);
 }

@@ -375,7 +375,7 @@ describe('Template Info slot', () => {
             await screen.unmount();
         } finally { await home.dispose(); }
     });
-    it('checks the latest Community payload for a direct Store source while Info is open', async () => {
+    it('checks the latest Community payload and shows a restriction when reopening Bot Info', async () => {
         const serverUrl = 'https://template-follow-store-source.test';
         const sourceUrl = `${serverUrl}/v1/community-index/catalog.json`;
         const sourceId = deriveMarketplaceSourceId(sourceUrl);
@@ -390,12 +390,17 @@ describe('Template Info slot', () => {
             value: { v: 2, disabledSourceIds: [], sources: [{ id: sourceId, title: 'Garden catalog', format: 'happier-catalog',
                 kinds: ['botTemplate'], url: sourceUrl, enabled: true, addedAt: 1 }] } }] });
         const previewSources: unknown[] = [];
+        const restrictionReason = 'The published instructions were reported';
+        let restricted = false;
         const home = await createPlainArtifactHomeFixture(serverUrl, { currentAccount: true, handleRequest: async (path, init) => {
             const catalogResponse = await catalog.handle(path, init);
             if (catalogResponse) return catalogResponse;
             if (path === '/v1/community-index/catalog.json') return Response.json({ v: 1, kind: 'happier-catalog', items: [{
                 summary: { ...pointer, kind: 'botTemplate', title: 'Garden' },
             }] });
+            if (path === '/v1/community-index/listings/garden-bot/versions' && restricted) {
+                return Response.json({ status: 'restricted', reason: restrictionReason }, { status: 403 });
+            }
             if (path === '/v1/community-index/listings/garden-bot/versions') return Response.json({ fetchedAt: 1,
                 summary: { ...pointer, kind: 'botTemplate', title: 'Garden', version: '1.1.0' }, payload: { kind: 'botTemplate', version: '1.1.0',
                     artifactKind: BOT_TEMPLATE_ARTIFACT_KIND_V1, header: projectBotTemplateArtifactHeaderV1(artifact), body: JSON.stringify(artifact) } });
@@ -411,16 +416,29 @@ describe('Template Info slot', () => {
             const source = { kind: 'registry' as const, registryItem: pointer };
             const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
             let availableVersion: string | null = null;
-            const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><BotTemplateRecipientInfo instance={{ v: 2, source, acceptedVersion: '1.0.0',
+            const recipient = <InjectedAuthProvider credentials={credentials}><BotTemplateRecipientInfo instance={{ v: 2, source, acceptedVersion: '1.0.0',
                 acceptedBase: { serverId: home.home.id, artifactId: 'base' }, skillIds: {}, mcpServerIds: {}, follow: true }}
                 serverId={home.home.id} sessionRef={{ serverId: home.home.id, sessionId: 'recipient' }}
-                renderTemplate={facts => { availableVersion = facts.availableVersion; return facts.details; }} /></InjectedAuthProvider>);
+                renderTemplate={facts => { availableVersion = facts.availableVersion; return facts.details; }} /></InjectedAuthProvider>;
+            const screen = await renderScreen(recipient);
             await waitForHomeGovernance(() => expect(home.requests.map(request => request.path))
                 .toContain('/v1/community-index/listings/garden-bot/versions'));
             await waitForHomeGovernance(() => expect(availableVersion).toBe('1.1.0'));
             expect(previewSources).toEqual([]);
             expect(home.requests.some(request => request.path.startsWith('/v1/artifacts/'))).toBe(false);
             await screen.unmount();
+
+            const countVersionReads = () => home.requests.filter(request => request.path === '/v1/community-index/listings/garden-bot/versions').length;
+            const versionReadsBeforeReopen = countVersionReads();
+            restricted = true;
+            const reopened = await renderScreen(recipient);
+            try {
+                await waitForHomeGovernance(() => expect(countVersionReads()).toBeGreaterThan(versionReadsBeforeReopen));
+                await waitForHomeGovernance(() => expect(reopened.getTextContent()).toContain(restrictionReason));
+                expect(availableVersion).toBeNull();
+                expect(reopened.findByTestId('bot-template-review-updates')).toBeNull();
+                expect(reopened.findByTestId('bot-template-info-stop-following')).not.toBeNull();
+            } finally { await reopened.unmount(); }
         } finally { await home.dispose(); }
     });
     it('consumes pushed release headers and suppresses only the accepted or specifically skipped offer', async () => {
