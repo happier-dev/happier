@@ -1446,14 +1446,17 @@ describe('multi-Home Session creation composition', () => {
         sessionHttpBoundary = async url => coreHttp(new URL(url).pathname);
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('home-composer-first-keys', { applyConnectionManager: true }));
         const { HubComposerSection } = await import('@/components/hub/composer/HubComposerSection');
+        const { AtmosphereBandBoundary } = await import('@/components/atmosphere/atmosphereBandBoundary');
         const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
         const { AgentInput } = await import('@/components/sessions/agentInput');
         const navigation = { push: routeBoundary.push, replace: routeBoundary.replace, back: () => {} };
+        // Home's hero is placed by this box, so it is always the composer on screen.
+        const boundary = { ref: React.createRef<View>(), onLayout: () => {}, onFocusChange: () => {} };
         const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: homeAToken }}>
             <DestinationInstanceContext.Provider value={{ tabId: 'home', ref: { kind: 'home', params: {} }, pathname: '/', focused: true, isFocused: () => true, visible: true, navigation }}>
-                <HubComposerSection suggestions="none" />
+                <AtmosphereBandBoundary.Provider value={boundary}><HubComposerSection suggestions="none" /></AtmosphereBandBoundary.Provider>
             </DestinationInstanceContext.Provider>
-        </InjectedAuthProvider>);
+        </InjectedAuthProvider>, { createNodeMock: ({ props }) => props.testID === 'new-session-composer-band' ? {} : null });
         try {
             const input = screen.findByTestId('hub-composer.open')!;
             expect(screen.root.findAllByType(AgentInput)).toHaveLength(0);
@@ -1465,6 +1468,8 @@ describe('multi-Home Session creation composition', () => {
                 input.props.onChangeText('Review the patch');
             });
             await vi.waitFor(() => expect(composerText(screen.root.findByType(AgentInput))).toBe('Review the patch'));
+            await vi.waitFor(() => expect(screen.findByTestId('hub-composer.open')).toBeNull());
+            expect(boundary.ref.current).not.toBeNull();
         } finally { await screen.unmount(); }
     });
 

@@ -3,7 +3,7 @@ import { Platform, Pressable, StyleSheet as NativeStyleSheet, TextInput as Nativ
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 
-import { useAtmosphereBandBoundary } from '@/components/atmosphere/atmosphereBandBoundary';
+import { AtmosphereBandBoundary, useAtmosphereBandBoundary } from '@/components/atmosphere/atmosphereBandBoundary';
 import { AgentInputNewSessionRestingBox } from '@/components/sessions/agentInput/components/AgentInputNewSessionRestingBox';
 import { ComposerBannerCollapseProvider } from '@/components/sessions/composerBanners/ComposerBannerCollapseProvider';
 import { NewSessionScreenEntry } from '@/components/sessions/new/NewSessionScreenEntry';
@@ -219,6 +219,7 @@ function HubComposerSectionContent(props: HubComposerSectionProps & Readonly<{ c
     }, [markDemanded, setHostParams]);
 
     const hero = props.hero;
+    const boundary = useAtmosphereBandBoundary();
     const composer = (
         <View
             onLayout={(event) => {
@@ -236,7 +237,10 @@ function HubComposerSectionContent(props: HubComposerSectionProps & Readonly<{ c
                         importantForAccessibility={editorPresented ? 'auto' : 'no-hide-descendants'}>
                         <React.Suspense fallback={null}>
                             <ComposerBannerCollapseProvider key={draftId ?? 'home-composer'}>
-                                <NewSessionScreenEntry presentation="embedded" onDraftPresented={onDraftPresented} />
+                                {/* One composer is measured at a time: the resting one leaves its place as the editor takes it. */}
+                                <AtmosphereBandBoundary.Provider value={editorPresented ? boundary : null}>
+                                    <NewSessionScreenEntry presentation="embedded" onDraftPresented={onDraftPresented} />
+                                </AtmosphereBandBoundary.Provider>
                             </ComposerBannerCollapseProvider>
                         </React.Suspense>
                     </View>
