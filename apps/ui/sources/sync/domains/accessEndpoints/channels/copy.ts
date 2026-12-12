@@ -54,12 +54,6 @@ const limitationCopyKeys = {
 } as const satisfies Readonly<Record<AccessChannelLimitation['reason'], TranslationKey>>;
 
 const remediationActionCopyKeys = {
-    'tailscale.install': 'settings.accessEndpoints.remediation.tailscale.install',
-    'tailscale.login': 'settings.accessEndpoints.remediation.tailscale.login',
-    'tailscale.serve.enable': 'settings.accessEndpoints.remediation.tailscale.serve.enable',
-    'tailscale.serve.approve': 'settings.accessEndpoints.remediation.tailscale.serve.approve',
-    'tailscale.funnel.approve': 'settings.accessEndpoints.remediation.tailscale.funnel.approve',
-    'cloudflare.configure': 'settings.accessEndpoints.remediation.cloudflare.configure',
     'serverProfile.configureShareableUrl': 'settings.accessEndpoints.remediation.serverProfile.configureShareableUrl',
     'remoteHost.add': 'settings.accessEndpoints.remediation.remoteHost.add',
     'remoteHost.setup': 'settings.accessEndpoints.remediation.remoteHost.setup',

@@ -9,10 +9,6 @@ import {
     type LocalRuntimeAccessEndpointCandidate,
 } from './sources/localRuntimeSource';
 import {
-    buildRelayAccessEndpoints,
-    type RelayAccessEndpointInput,
-} from './sources/relayAccessSource';
-import {
     buildRemoteHostAccessEndpointRemediations,
     type RemoteHostAccessEndpointInput,
 } from './sources/remoteHostSource';
@@ -33,7 +29,6 @@ import {
 export type BuildAccessEndpointProjectionParams = Readonly<{
     clientContext?: AccessEndpointClientContext;
     serverProfiles?: readonly ServerProfileAccessEndpointInput[];
-    relayAccess?: readonly RelayAccessEndpointInput[];
     localRuntimeCandidates?: readonly LocalRuntimeAccessEndpointCandidate[];
     remoteHosts?: readonly RemoteHostAccessEndpointInput[];
     sshTunnelSnapshots?: readonly SshTunnelAccessEndpointInput[];
@@ -148,10 +143,6 @@ export function buildAccessEndpointProjection(
     const endpoints = [
         ...buildServerProfileAccessEndpoints({
             profiles: params.serverProfiles ?? [],
-            clientContext,
-        }),
-        ...buildRelayAccessEndpoints({
-            relayAccess: params.relayAccess ?? [],
             clientContext,
         }),
         ...buildLocalRuntimeAccessEndpoints({

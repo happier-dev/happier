@@ -6,7 +6,7 @@ function endpoint(overrides: Partial<AccessEndpoint>): AccessEndpoint {
     return {
         id: 'endpoint-a',
         label: 'Endpoint A',
-        source: 'relay-access',
+        source: 'server-profile',
         reachability: 'public',
         hostedHttpsCompatibility: 'compatible',
         durability: 'persistent',
@@ -17,17 +17,15 @@ function endpoint(overrides: Partial<AccessEndpoint>): AccessEndpoint {
 }
 
 describe('access channel projection', () => {
-    it('keeps outward relay access separate from device-local SSH tunnel channels', async () => {
+    it('keeps a public server profile separate from device-local SSH tunnel channels', async () => {
         const loaded = await import('./buildProjection').catch(() => null);
         expect(loaded).not.toBeNull();
 
         const channels = loaded!.buildAccessChannelProjection({
             endpoints: [
                 endpoint({
-                    id: 'relay-access:tailscaleFunnel',
-                    source: 'relay-access',
-                    providerId: 'tailscaleFunnel',
-                    label: 'Tailscale Funnel',
+                    id: 'server-profile:public-home:canonical',
+                    label: 'Public Home',
                 }),
                 endpoint({
                     id: 'ssh-tunnel-native:key-a',
@@ -42,7 +40,7 @@ describe('access channel projection', () => {
         });
 
         expect(channels.map((channel) => [channel.kind, channel.direction])).toEqual([
-            ['relay-access-provider', 'make-current-server-reachable'],
+            ['server-profile-url', 'make-current-server-reachable'],
             ['ssh-tunnel-native', 'reach-remote-server-from-this-device'],
         ]);
         expect(channels.find((channel) => channel.kind === 'ssh-tunnel-native')?.limitations.map((limitation) => limitation.reason)).toEqual(expect.arrayContaining([

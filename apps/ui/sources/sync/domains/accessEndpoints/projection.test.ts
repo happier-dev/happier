@@ -1,11 +1,9 @@
-import { createBuiltinRelayAccessSelection as relaySelection } from '@happier-dev/cli-common/relayAccess/catalog';
 import { describe, expect, it } from 'vitest';
 
 type Endpoint = Readonly<{
     id: string;
     label: string;
     source: string;
-    providerId?: string;
     reachability: string;
     hostedHttpsCompatibility: string;
     durability: string;
@@ -40,10 +38,6 @@ type ProjectionModule = Readonly<{
             serverUrl: string;
             shareableServerUrl?: string | null;
             shareableServerUrlValidatedAgainstServerUrl?: string | null;
-        }>[];
-        relayAccess?: readonly Readonly<{
-            config: Readonly<Record<string, unknown>>;
-            status: Readonly<{ state: string; shareUrl?: string; details?: unknown }>;
         }>[];
         localRuntimeCandidates?: readonly Readonly<{
             url: string;
@@ -197,96 +191,6 @@ describe('AccessEndpoint projection', () => {
         expect(shareable?.diagnostics?.map((diagnostic) => diagnostic.id)).toEqual(['server-profile.shareable-url.stale-validation']);
     });
 
-    it('maps relay access statuses through provider descriptors and remediation owners', async () => {
-        const projectionModule = await loadProjectionModule();
-
-        const projection = projectionModule.buildAccessEndpointProjection({
-            clientContext: 'hosted-https-web',
-            relayAccess: [
-                {
-                    config: relaySelection('lan', { url: 'http://192.168.1.44:3005' }),
-                    status: { state: 'enabled', shareUrl: 'http://192.168.1.44:3005/' },
-                },
-                {
-                    config: relaySelection('tailscaleFunnel'),
-                    status: {
-                        state: 'needs_auth',
-                        shareUrl: 'https://funnel.tailnet.ts.net',
-                        details: { reason: 'tailscale_funnel_approval_required' },
-                    },
-                },
-                {
-                    config: relaySelection('cloudflareNamed', { hostname: 'team.example.test' }, [{ purpose: 'tunnel.manage', credentialRef: { kind: 'connectedAccount', account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'projection-account' } } }]),
-                    status: {
-                        state: 'error',
-                        shareUrl: 'https://team.example.test',
-                        details: { reason: 'missing_token' },
-                    },
-                },
-            ],
-        });
-
-        expect(projection.endpoints.map((endpoint) => [endpoint.id, endpoint.status, endpoint.reachability])).toEqual([
-            ['relay-access:lan', 'available', 'lan'],
-            ['relay-access:tailscaleFunnel', 'needs-auth', 'public'],
-            ['relay-access:cloudflareNamed', 'unavailable', 'public'],
-        ]);
-        expect(projection.endpoints.find((endpoint) => endpoint.providerId === 'lan')).toMatchObject({
-            hostedHttpsCompatibility: 'mixed-content-blocked',
-            durability: 'persistent',
-        });
-        expect(projection.endpoints.find((endpoint) => endpoint.providerId === 'tailscaleFunnel')?.remediationActions).toEqual([{
-            id: 'tailscale.funnel.approve',
-            label: 'tailscale.funnel.approve',
-            ownerSurface: 'tailscale.funnel.approve',
-        }]);
-        expect(projection.endpoints.find((endpoint) => endpoint.providerId === 'cloudflareNamed')?.remediationActions).toEqual([{
-            id: 'cloudflare.configure',
-            label: 'cloudflare.configure',
-            ownerSurface: 'cloudflare.configure',
-        }]);
-    });
-
-    it('keeps relay candidates repairable when enabled statuses lack a valid public URL', async () => {
-        const projectionModule = await loadProjectionModule();
-
-        const projection = projectionModule.buildAccessEndpointProjection({
-            clientContext: 'hosted-https-web',
-            relayAccess: [
-                {
-                    config: relaySelection('tailscaleServe'),
-                    status: {
-                        state: 'enabled',
-                        details: { reason: 'tailscale_not_installed' },
-                    },
-                },
-                {
-                    config: relaySelection('cloudflareNamed', { hostname: 'fallback.example.test' }, [{ purpose: 'tunnel.manage', credentialRef: { kind: 'connectedAccount', account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'projection-account' } } }]),
-                    status: { state: 'enabled' },
-                },
-                {
-                    config: relaySelection('lan', { url: 'lan.example.test' }),
-                    status: { state: 'enabled', shareUrl: 'lan.example.test' },
-                },
-            ],
-        });
-
-        expect(projection.endpoints.map((endpoint) => [endpoint.id, endpoint.status, endpoint.httpBaseUrl])).toEqual([
-            ['relay-access:cloudflareNamed', 'requires-configuration', ''],
-            ['relay-access:tailscaleServe', 'requires-configuration', ''],
-            ['relay-access:lan', 'requires-configuration', ''],
-        ]);
-        expect(projection.endpoints.find((endpoint) => endpoint.providerId === 'lan')?.wsBaseUrl).toBeUndefined();
-        expect(projection.endpoints.find((endpoint) => endpoint.providerId === 'tailscaleServe')?.remediationActions).toEqual([{
-            id: 'tailscale.install',
-            label: 'tailscale.install',
-            ownerSurface: 'tailscale.install',
-        }]);
-        expect(projection.endpoints.flatMap((endpoint) => endpoint.diagnostics?.map((diagnostic) => diagnostic.id) ?? [])).toContain(
-            'relay-access.share-url.missing-or-invalid',
-        );
-    });
-
     it('projects local runtime candidates and remote-host repair descriptors without emitting ssh tunnel endpoints', async () => {
         const projectionModule = await loadProjectionModule();
 
@@ -397,7 +301,6 @@ describe('AccessEndpoint projection', () => {
             httpBaseUrl: 'http://127.0.0.1:49152',
             wsBaseUrl: 'ws://127.0.0.1:49152',
         });
-        expect(projection.endpoints[0].providerId).toBeUndefined();
         expect(projection.endpoints[0].diagnostics?.map((diagnostic) => diagnostic.id)).toContain('ssh-tunnel.local-device-only');
         expect(projection.endpoints[0].remediationActions?.map((action) => action.ownerSurface)).toEqual([
             'sshTunnel.stop',
@@ -467,15 +370,15 @@ describe('AccessEndpoint projection', () => {
                 id: 'local-dev',
                 name: 'Local dev',
                 serverUrl: 'http://127.0.0.1:3005',
-            }],
-            relayAccess: [{
-                config: relaySelection('cloudflareNamed', { hostname: 'team.example.test' }, [{ purpose: 'tunnel.manage', credentialRef: { kind: 'connectedAccount', account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'projection-account' } } }]),
-                status: { state: 'enabled', shareUrl: 'https://team.example.test' },
+            }, {
+                id: 'public-home',
+                name: 'Public Home',
+                serverUrl: 'https://team.example.test',
             }],
         });
 
         expect(projection.endpoints.map((endpoint) => endpoint.id)).toEqual([
-            'relay-access:cloudflareNamed',
+            'server-profile:public-home:canonical',
             'server-profile:local-dev:canonical',
         ]);
     });
@@ -494,9 +397,9 @@ describe('AccessEndpoint projection', () => {
                 httpBaseUrl: 'http://127.0.0.1:3005',
             },
             {
-                id: 'cloudflare',
-                label: 'Cloudflare',
-                source: 'relay-access',
+                id: 'public-home',
+                label: 'Public Home',
+                source: 'server-profile',
                 reachability: 'public',
                 hostedHttpsCompatibility: 'compatible',
                 durability: 'persistent',
@@ -506,12 +409,12 @@ describe('AccessEndpoint projection', () => {
         ];
 
         expect(projectionModule.sortAccessEndpoints(endpoints, 'hosted-https-web').map((endpoint) => endpoint.id)).toEqual([
-            'cloudflare',
+            'public-home',
             'loopback',
         ]);
         expect(projectionModule.sortAccessEndpoints(endpoints, 'desktop').map((endpoint) => endpoint.id)).toEqual([
             'loopback',
-            'cloudflare',
+            'public-home',
         ]);
     });
 

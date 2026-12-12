@@ -1,8 +1,5 @@
-import type { RelayAccessProviderId, RelayAccessRemedyId } from '@happier-dev/cli-common/relayAccess/catalog';
-
 export type AccessEndpointSource =
     | 'server-profile'
-    | 'relay-access'
     | 'remote-host'
     | 'local-runtime'
     | 'ssh-tunnel-desktop'
@@ -48,7 +45,6 @@ export type AccessEndpointDiagnostic = Readonly<{
 }>;
 
 export type AccessEndpointRemediationOwnerSurface =
-    | RelayAccessRemedyId
     | 'serverProfile.configureShareableUrl'
     | 'remoteHost.add'
     | 'remoteHost.setup'
@@ -69,7 +65,6 @@ export type AccessEndpoint = Readonly<{
     id: string;
     label: string;
     source: AccessEndpointSource;
-    providerId?: RelayAccessProviderId;
     remoteHostId?: string;
     reachability: AccessEndpointReachability;
     hostedHttpsCompatibility: AccessEndpointHostedHttpsCompatibility;

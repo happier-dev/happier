@@ -3,8 +3,6 @@ import type { AccessChannelDirection, AccessChannelKind } from './model';
 
 export function classifyAccessChannelKind(endpoint: AccessEndpoint): AccessChannelKind {
     switch (endpoint.source) {
-        case 'relay-access':
-            return 'relay-access-provider';
         case 'ssh-tunnel-desktop':
             return 'ssh-tunnel-desktop';
         case 'ssh-tunnel-native':
