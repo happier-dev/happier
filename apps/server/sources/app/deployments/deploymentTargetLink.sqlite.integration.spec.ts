@@ -15,6 +15,7 @@ import { inTx } from '@/storage/inTx';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { machineSecretGrantTestKeys } from '@/testkit/machineSecretGrantKeys.testkit';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
@@ -471,12 +472,14 @@ describe('current runtime membership replacement', () => {
             } }));
         if (!source.ok) throw new Error(source.error);
         const keys = nacl.sign.keyPair();
+        const { xWingPublicKey } = await machineSecretGrantTestKeys(keys.secretKey);
         const members = await Promise.all(Array.from({ length: count }, (_, index) => db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: index === 0 ? owner.id : custodian.id, installationId: crypto.randomUUID(), active: true,
             metadata: encodePlainMachineStoredContent({ host: 'Release member', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/release', happyHomeDir: '/home/release/.happier' }),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             installationPublicKey: new Uint8Array(keys.publicKey),
+            installationXWingPublicKey: new Uint8Array(xWingPublicKey),
         } })));
         const first = members[0]!;
         const builder = count === 2 && !baseline ? await db.machine.create({ data: {
