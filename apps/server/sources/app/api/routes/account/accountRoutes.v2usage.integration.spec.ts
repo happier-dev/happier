@@ -80,7 +80,7 @@ describe("accountRoutes v2 usage", () => {
         ]);
     });
 
-    it('reads accepted native import coverage across SQL chunks in Account scope without a connected Machine', async () => {
+    it('reads accepted native import coverage for wide selectors in Account scope without a connected Machine', async () => {
         const account = await db.account.create({ data: { publicKey: 'native-import-coverage' } });
         const other = await db.account.create({ data: { publicKey: 'native-import-coverage-other' } });
         const seed = (accountId: string, agentId: string, observedAt: number, createdAt: number,

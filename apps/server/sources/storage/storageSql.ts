@@ -1,4 +1,5 @@
-import { getActivePrismaRuntime, getDbProviderFromEnv } from "./prisma";
+import { resolveDbSqlDialect, type DbSqlDialect } from "@/config/databaseProvider";
+import { getActivePrismaRuntime, getDbProviderFromEnv, prismaRuntime } from "./prisma";
 
 export function storageSql() {
     const sql = getActivePrismaRuntime();
@@ -9,7 +10,17 @@ export function storageSql() {
     const textBytes = (column: string) => provider === 'sqlite'
         ? sql.sql`LENGTH(CAST(${identifier(column)} AS BLOB))`
         : bytes(column);
-    return { sql, identifier, bytes, textBytes, mysql };
+    return { sql, identifier, bytes, textBytes, mysql, dialect: resolveDbSqlDialect(provider) };
+}
+
+/** Bind each selector set once. MySQL uses the same collation as the destination expression. */
+export function sqlTextSetSubquery(dialect: DbSqlDialect, ids: readonly string[],
+    mysqlCollation: 'utf8mb4_unicode_ci' | 'utf8mb4_bin') {
+    const input = JSON.stringify(ids);
+    if (dialect === 'postgres') return prismaRuntime.sql`SELECT jsonb_array_elements_text(${input}::jsonb)`;
+    if (dialect === 'mysql') return prismaRuntime.sql`SELECT JSON_UNQUOTE(selector.value) COLLATE ${prismaRuntime.raw(mysqlCollation)}
+        FROM JSON_TABLE(${input}, '$[*]' COLUMNS (value JSON PATH '$')) AS selector`;
+    return prismaRuntime.sql`SELECT value FROM json_each(${input})`;
 }
 
 export function storedDateTimestamp(date: Date | bigint | number | string): number {

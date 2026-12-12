@@ -413,6 +413,7 @@ describe("W60-SRV-P5 Server Scale-to-500k SQL N+1, Duplicate Reads & SQLite P202
                     source: "claude_jsonl",
                     scope: "turn",
                     observedAt: new Date("2026-12-02T00:00:00.000Z"),
+                    createdAt: new Date("2026-12-02T00:01:00.000Z"),
                     metadata: { captureOrigin: "native" },
                     inputTokens: 100,
                     outputTokens: 50,
@@ -426,12 +427,23 @@ describe("W60-SRV-P5 Server Scale-to-500k SQL N+1, Duplicate Reads & SQLite P202
                     source: "codex_jsonl",
                     scope: "turn",
                     observedAt: new Date("2026-12-03T00:00:00.000Z"),
+                    createdAt: new Date("2026-12-03T00:01:00.000Z"),
                     metadata: { captureOrigin: "native" },
                     inputTokens: 200,
                     outputTokens: 60,
                     totalTokens: 260,
                 },
             ],
+        });
+        // SQLite also retains DateTime cells written as UTC text by SQL defaults.
+        await db.$executeRaw`UPDATE "UsageEvent"
+            SET "observedAt" = '2026-12-03 00:00:00.345', "createdAt" = '2026-12-03 00:01:00.567'
+            WHERE "accountId" = ${account.id} AND "machineId" = ${machineLate}`;
+        await db.usageEvent.createMany({
+            data: [{ captureOrigin: ['native'] }, { captureOrigin: 'NATIVE' }, { captureOrigin: null }].map(metadata => ({
+                accountId: account.id, machineId: machineEarly, agentId: 'claude', source: 'claude_jsonl',
+                scope: 'turn', observedAt: new Date("2026-12-05T00:00:00.000Z"), metadata,
+            })),
         });
         const machines = [
             machineEarly,
@@ -442,7 +454,32 @@ describe("W60-SRV-P5 Server Scale-to-500k SQL N+1, Duplicate Reads & SQLite P202
             readNativeUsageImportCoverage(account.id, { machines, agents: [], sources: [] }),
         );
         expect(coverage.imports.map((item) => item.machineId)).toEqual([machineEarly, machineLate]);
-        expect(countTableVerb(covSummary!, "SELECT", "UsageEvent")).toBeGreaterThanOrEqual(2);
+        expect(countTableVerb(covSummary!, "SELECT", "UsageEvent")).toBe(1);
+
+        resetBindTracker();
+        const { result: filtered, summary: filteredSummary } = await captureSqlTelemetry(() =>
+            readNativeUsageImportCoverage(account.id, {
+                sources: ["claude_jsonl", ...Array.from({ length: 940 }, (_, index) => `w60-source-pad-${index}`), "codex_jsonl"],
+                agents: ["claude", "codex", ...Array.from({ length: 10 }, (_, index) => `w60-agent-pad-${index}`)],
+                machines: [machineEarly, ...machines.slice(1, 11), machineLate],
+            }),
+        );
+        expect(filtered.imports).toEqual([
+            {
+                machineId: machineEarly, agentId: "claude", recordCount: 1,
+                firstObservedAtMs: Date.parse("2026-12-02T00:00:00.000Z"),
+                lastObservedAtMs: Date.parse("2026-12-02T00:00:00.000Z"),
+                lastReceivedAtMs: Date.parse("2026-12-02T00:01:00.000Z"),
+            },
+            {
+                machineId: machineLate, agentId: "codex", recordCount: 1,
+                firstObservedAtMs: Date.parse("2026-12-03T00:00:00.345Z"),
+                lastObservedAtMs: Date.parse("2026-12-03T00:00:00.345Z"),
+                lastReceivedAtMs: Date.parse("2026-12-03T00:01:00.567Z"),
+            },
+        ]);
+        expectPortableBindCeiling("readNativeUsageImportCoverage with source, Agent and Machine selectors");
+        expect(countTableVerb(filteredSummary!, "SELECT", "UsageEvent")).toBe(1);
     });
 
     it("4. Retention rules, DataViews, AccountSettings pruning & Billing polarAddOnSnapshot survive 1,050 IDs on SQLite", async () => {

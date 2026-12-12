@@ -7,6 +7,7 @@ import { resolveEffectiveSessionAccessWhere } from '@/app/session/access/session
 import type { Tx } from '@/storage/inTx';
 import { prismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { sqlTextSetSubquery } from '@/storage/storageSql';
 import { sessionEvidenceSql } from './sessionEvidenceSql';
 
 /** Named wakes admit only their exact candidate headers. */
@@ -56,16 +57,6 @@ type EvidenceSubjectScope =
         owned: Readonly<{ accountId: string; sessionId?: string }>;
         recipientIds: readonly string[];
     } }>;
-
-/** Bind each selector set once. MySQL uses the same collation as the destination expression. */
-function evidenceIdSetSubquery(dialect: ReturnType<typeof sessionEvidenceSql>['dialect'], ids: readonly string[],
-    mysqlCollation: 'utf8mb4_unicode_ci' | 'utf8mb4_bin') {
-    const input = JSON.stringify(ids);
-    if (dialect === 'postgres') return prismaRuntime.sql`SELECT jsonb_array_elements_text(${input}::jsonb)`;
-    if (dialect === 'mysql') return prismaRuntime.sql`SELECT JSON_UNQUOTE(selector.value) COLLATE ${prismaRuntime.raw(mysqlCollation)}
-        FROM JSON_TABLE(${input}, '$[*]' COLUMNS (value JSON PATH '$')) AS selector`;
-    return prismaRuntime.sql`SELECT value FROM json_each(${input})`;
-}
 
 /** Window predicates use producer timing; unrelated protected bodies stay in storage. */
 export async function selectSessionEvidenceSubjectsInTx(tx: Tx, input: Readonly<{
@@ -132,11 +123,11 @@ async function readSessionEvidenceSubjectsInWindowInTx(tx: Tx, input: Readonly<{
         OR (${prismaRuntime.raw(c('s', 'metadataLayoutVersion'))}=1 AND ${prismaRuntime.raw(j.text(ownerEnvelope, 't'))}='encrypted'))`;
     const agentFilter = input.query.agents.length ? prismaRuntime.sql`AND (${opaqueFacts} OR EXISTS (SELECT 1 FROM ${prismaRuntime.raw(j.column('SessionTurn'))} a
         WHERE ${prismaRuntime.raw(c('a', 'sessionId'))}=${prismaRuntime.raw(c('s', 'id'))}
-        AND ${prismaRuntime.raw(c('a', 'agentId'))} IN (${evidenceIdSetSubquery(j.dialect, expandAgentRoutingIdAliases(input.query.agents), 'utf8mb4_unicode_ci')})))` : prismaRuntime.empty;
+        AND ${prismaRuntime.raw(c('a', 'agentId'))} IN (${sqlTextSetSubquery(j.dialect, expandAgentRoutingIdAliases(input.query.agents), 'utf8mb4_unicode_ci')})))` : prismaRuntime.empty;
     const machineFilter = input.query.machines.length ? prismaRuntime.sql`AND (
         ${opaqueFacts}
         OR (${prismaRuntime.raw(j.machineId(metadata, ownerEnvelope, c('s', 'metadataLayoutVersion')))})
-            IN (${evidenceIdSetSubquery(j.dialect, input.query.machines, 'utf8mb4_bin')}))` : prismaRuntime.empty;
+            IN (${sqlTextSetSubquery(j.dialect, input.query.machines, 'utf8mb4_bin')}))` : prismaRuntime.empty;
     const filters = prismaRuntime.sql`${agentFilter} ${machineFilter}`;
     // Known bounds retain exact handling in both modes; only unknowns use activity.
     const predicate = prismaRuntime.join([privateDocumentsWindow, turnWindow, messageWindow, createdOrigin, managerReport], ' OR ');
@@ -158,7 +149,7 @@ async function readSessionEvidenceSubjectsInWindowInTx(tx: Tx, input: Readonly<{
         // Disjoint owner and recipient arms can use their own indexes. Passing
         // the admitted recipient IDs as one set avoids per-chunk window reads.
         return read(recipientIds.length === 0 ? [owner]
-            : [owner, prismaRuntime.sql`${id} IN (${evidenceIdSetSubquery(j.dialect, recipientIds, 'utf8mb4_unicode_ci')})`]);
+            : [owner, prismaRuntime.sql`${id} IN (${sqlTextSetSubquery(j.dialect, recipientIds, 'utf8mb4_unicode_ci')})`]);
     }
 
     const selected: string[] = [];
