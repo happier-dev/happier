@@ -1,5 +1,6 @@
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { SessionAwarenessProjectionV1, SessionStatusResult } from '@happier-dev/protocol';
+import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { listPendingRequests, projectSessionStatusPendingRequestsV1, readSharedMetadataActionConfirmationState, type PendingRequestFacts } from '@happier-dev/session-core/pending';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
@@ -38,6 +39,7 @@ export type GetSessionStatusResult =
       projectContextSource?: SessionStatusResult['projectContextSource'];
       agentTarget?: SessionStatusResult['agentTarget'];
       compaction: NonNullable<SessionStatusResult['compaction']>;
+      triggeringPendingRequest?: NonNullable<SessionStatusResult['pendingRequests']>[number];
       pendingRequests: SessionStatusResult['pendingRequests'] }>
   | Readonly<{ ok: false; code: 'session_not_found' | 'session_id_ambiguous' | 'session_lookup_timeout' | 'unsupported' | 'encryption_material_unavailable'; candidates?: string[] }>;
 
@@ -77,6 +79,7 @@ export async function getSessionStatus(params: Readonly<{
   idOrPrefix: string;
   /** Host-admitted routing tuple; fresh status reads cannot select a different Session. */
   expectedSessionAddress?: Parameters<typeof resolveSessionTransportContext>[0]['expectedSessionAddress'];
+  workflowAutomationCause?: AutomationRunCause;
   live: boolean;
   readiness?: boolean;
   includeAcceptedWorkspace?: boolean;
@@ -193,6 +196,16 @@ export async function getSessionStatus(params: Readonly<{
     openRequests = listPendingRequests({ ...pendingFacts, sessionTurns });
   }
   const pendingRequests = openRequests === null ? null : projectSessionStatusPendingRequestsV1(openRequests);
+  const cause = params.workflowAutomationCause;
+  let triggeringPendingRequest: NonNullable<SessionStatusResult['pendingRequests']>[number] | undefined;
+  if (cause?.kind === 'trigger' && cause.triggerKind === 'sessionLifecycle' && cause.evidence.event === 'userActionRequired'
+    && cause.evidence.sourceSessionId === sessionTarget.sessionId) {
+    const { requestId, sourceTurnId, requestKind } = cause.evidence;
+    // A republished question can share the original request and Turn IDs.
+    const index = openRequests?.findIndex(request => request.id === requestId && request.turnId === sourceTurnId
+      && request.kind === requestKind && (request.kind !== 'user_action' || request.createdAt === cause.occurredAt)) ?? -1;
+    triggeringPendingRequest = pendingRequests?.[index];
+  }
 
   const connectedServices = ConnectedServiceBindingsV2IngressSchema.safeParse(ownerMetadata?.connectedServices);
   const observedControls = accessRole === 'owner' ? projectSessionObservedControlsV1(ownerMetadata) : undefined;
@@ -242,6 +255,7 @@ export async function getSessionStatus(params: Readonly<{
     }),
     agentState: agentStateSummary,
     pendingRequests,
+    ...(triggeringPendingRequest ? { triggeringPendingRequest } : {}),
     awareness,
     ...(readiness !== undefined ? { readiness } : {}),
   };

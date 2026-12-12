@@ -26,6 +26,15 @@ import { SessionStatusActionResultV1Schema } from '@happier-dev/protocol/session
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
+import { AutomationRunCauseSchema, createActionExecutor } from '@happier-dev/protocol';
+import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
+import { setWorkflowStepExecutionField } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { deriveActivitySummaryFromAgentState } from '@/api/session/deriveActivitySummaryFromAgentState';
+import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from '@/daemon/workflows/workflowCoordinator.testkit';
+import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 
 const { mockIo } = vi.hoisted(() => ({ mockIo: vi.fn() }));
 vi.mock('axios', async (importOriginal) => {
@@ -544,6 +553,99 @@ describe('getSessionStatus awareness acquisition', () => {
         { requestId: 'ask-choice', kind: 'user_action', tool: 'AskUserQuestion', arguments: { questions: [{ id: 'choice', question: 'Continue?' }] } },
       ],
     });
+  });
+
+  it.each(['plain', 'e2ee'] as const)('skips the superseded occurrence before classifying a republished question (%s)', async mode => {
+    const selectedCredentials = mode === 'plain' ? credentials : e2eeCredentials;
+    const requestId = 'republished-question';
+    const turnId = 'turn-in-progress';
+    const first = { requests: { [requestId]: {
+      kind: 'user_action' as const, tool: 'AskUserQuestion', turnId, createdAt: 100, arguments: { question: 'Continue?' },
+    } } };
+    const replacement = { requests: { [requestId]: { ...first.requests[requestId], createdAt: 200 } } };
+    const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+      credentials: selectedCredentials, accountEncryptionMode: mode, storedContentMode: mode,
+      ...(mode === 'e2ee' ? { encryptionKey: new Uint8Array(32).fill(19), encryptionVariant: 'dataKey' as const } : {}),
+      metadata: { path: '/workspace', host: 'host' }, agentState: replacement,
+    });
+    const turns = buildSessionTurnsProjectionV1({ sessionId, updatedAt: 300,
+      turns: [{ turnId, status: 'in_progress', startedAt: 1, updatedAt: 300 }] });
+    const reads: string[] = [];
+    vi.mocked(axios.get).mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      reads.push(path);
+      if (path === '/v1/account/encryption/currentness') return { status: 200,
+        data: createAccountEncryptionCurrentnessFixture(mode === 'plain' ? {} : { mode: 'e2ee',
+          recipientEnvelopeReadiness: { status: 'available' },
+          contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+            createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+              material: { type: 'dataKey', machineKey }, dataKeyPublicKey: publicKey }).contentPublicKeyFingerprint) }) };
+      if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: createSessionRecordFixture({
+        id: sessionId, share: null, active: true, encryptionMode: mode, metadataLayoutVersion: 1,
+        metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: fields.agentState,
+        ...(mode === 'e2ee' ? { dataEncryptionKey } : {}), latestTurnId: turnId, latestTurnStatus: 'in_progress',
+      }) } };
+      if (path === `/v1/sessions/${sessionId}/turns`) return { status: 200, data: turns };
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'triage-session-questions')!;
+    const definition = setWorkflowStepExecutionField(
+      { ...starter.definition, defaults: { ...starter.definition.defaults,
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } } }, 'triage', 'roleId', undefined,
+    );
+    const sessionStatusGet = createCliActionDeps({
+      credentials: selectedCredentials, token: selectedCredentials.token, sessionId,
+      mode, ctx: mode === 'plain' ? null : { encryptionKey: new Uint8Array(32).fill(19), encryptionVariant: 'dataKey' },
+    }).sessionStatusGet;
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), sessionStatusGet,
+      notificationsNotifyMe: async () => ({ attemptedChannels: 1, deliveredChannels: 1 }),
+    });
+    const occurrences = [...deriveActivitySummaryFromAgentState(first).newUserActionRequiredOccurrences,
+      ...deriveActivitySummaryFromAgentState(replacement, first).newUserActionRequiredOccurrences];
+    expect(occurrences.map(occurrence => occurrence.occurredAt)).toEqual([100, 200]);
+    const results = [];
+    for (const occurrence of occurrences) {
+      const triggerId = 'question-triage';
+      const evidence = { event: 'userActionRequired', sourceSessionId: sessionId, sourceTurnId: occurrence.sourceTurnId,
+        requestId: occurrence.requestId, requestKind: occurrence.requestKind, attentionKind: 'decision' } as const;
+      const automationCause = AutomationRunCauseSchema.parse({
+        kind: 'trigger', triggerId, triggerRevision: 1, triggerKind: 'sessionLifecycle', occurredAt: occurrence.occurredAt,
+        occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'sessionLifecycle',
+          event: evidence.event, sourceSessionId: sessionId, sourceTurnId: occurrence.sourceTurnId, requestId: occurrence.requestId,
+          requestKind: occurrence.requestKind, facts: { attentionKind: 'decision' }, occurredAt: occurrence.occurredAt } }),
+        evidence: { ...evidence, policy: { kind: 'everyMatch' } },
+      });
+      let classifierTurns = 0;
+      const coordinator = createTestWorkflowCoordinator({
+        store: createInMemoryWorkflowCoordinatorStore(),
+        resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } }),
+        executeStep: async invocation => {
+          await invocation.beforeInputAdmission();
+          classifierTurns++;
+          return { kind: 'completed', resultEncoding: 'typed', result: { decision: 'abstain', reason: 'Ask the person' } };
+        },
+        action: {
+          executor, observeRun: async () => { throw new Error('Unexpected Run'); },
+          buildContext: async execution => ({ ...buildWorkflowActionContext(execution),
+            runtimeAccountId: 'requester', expectedAccountId: 'requester' }),
+        },
+      });
+      reads.length = 0;
+      const outcome = await coordinator.run({
+        runId: `republished-question-${occurrence.occurredAt}`, definition, automationCause,
+        inputs: { sourceSessionId: sessionId }, executionTarget: { kind: 'session' },
+        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+      });
+      results.push({ outcome, classifierTurns,
+        statusReads: reads.filter(path => path === `/v2/sessions/${sessionId}`).length,
+        turnReads: reads.filter(path => path === `/v1/sessions/${sessionId}/turns`).length });
+    }
+
+    expect(results).toMatchObject([
+      { outcome: { state: 'skipped', reason: 'stale' }, classifierTurns: 0, statusReads: 1, turnReads: 1 },
+      { outcome: { state: 'skipped', reason: 'abstain' }, classifierTurns: 1, statusReads: 1, turnReads: 1 },
+    ]);
   });
 
   it.each(['plain', 'e2ee'] as const)('does not reopen a hostless historical-Turn question after unarchive (%s)', async mode => {

@@ -235,7 +235,8 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
       ...createUnavailableActionTransportDeps(),
       sessionStatusGet: async () => {
         statusReads += 1;
-        return { session, pendingRequests: [{ ...triggeringRequest, requestId: 'unrelated', arguments: { question: 'Another question' } }, triggeringRequest] };
+        return { session, triggeringPendingRequest: triggeringRequest,
+          pendingRequests: [{ ...triggeringRequest, requestId: 'unrelated', arguments: { question: 'Another question' } }, triggeringRequest] };
       },
       sessionUserActionAnswer: async (request) => { answers.push(request.answers); return { ok: true }; },
       notificationsNotifyMe: async () => ({ attemptedChannels: 1, deliveredChannels: 1 }),
@@ -300,7 +301,7 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
     let approval: ApprovalRequestV2 | null = null;
     const executor = createActionExecutor({
       ...createUnavailableActionTransportDeps(),
-      sessionStatusGet: async () => ({ session, pendingRequests: [pendingPermission] }),
+      sessionStatusGet: async () => ({ session, pendingRequests: [pendingPermission], triggeringPendingRequest: pendingPermission }),
       sessionPermissionRespond: async (request) => { responses.push(request.decision); return { ok: true }; },
       approvalsCreate: async ({ request }) => {
         approval = ApprovalRequestV2Schema.parse(request);
@@ -348,186 +349,40 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
     }
   });
 
-  it('W4: pre-classifier currentness check settles resolved or missing-turnId asks as skipped/stale with zero classifier turns', async () => {
-    const triage = WORKFLOW_STARTER_EXAMPLES_V1.find((ex) => ex.key === 'triage-session-questions');
-    expect(triage).toBeDefined();
-
-    const attentionCause = AutomationRunCauseSchema.parse({
-      kind: 'trigger',
-      triggerId: 'trig-att-w4',
-      triggerRevision: 1,
-      triggerKind: 'sessionLifecycle',
-        occurrenceKey: 'A'.repeat(43),
-        occurredAt: 2000,
-      evidence: {
-        event: 'userActionRequired',
-        sourceSessionId: 'sess-1',
-        sourceTurnId: 'turn-1',
-        requestId: 'req-1',
-        requestKind: 'user_action',
-        attentionKind: 'decision',
-        policy: { kind: 'everyMatch' },
-      },
-    });
-
-    for (const scenario of [
-      { name: 'human-resolved', pendingRequests: [] },
-      { name: 'missing-turnId', pendingRequests: [{ requestId: 'req-1', kind: 'user_action', tool: 'AskUserQuestion' }] },
-      { name: 'mismatched-turnId', pendingRequests: [{ requestId: 'req-1', turnId: 'turn-2', kind: 'user_action', tool: 'AskUserQuestion' }] },
-    ]) {
-      let classifierCalls = 0;
-      const store = createInMemoryWorkflowCoordinatorStore();
-      const coordinator = createTestWorkflowCoordinator({
-        store,
-        resolveWorkspace: async () => ({
-          ok: true,
-          workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' },
-        }),
-        executeStep: async () => {
-          classifierCalls += 1;
-          return { kind: 'completed', result: { disposition: 'abstain', reason: 'must not run' } };
-        },
-        action: {
-          buildContext: async (ctx) => ({
-            surface: 'agent',
-            authority: 'account_automation',
-            workflowRunId: ctx.runId,
-            workflowAuthorization: ctx.authorization,
-          } as never),
-          observeRun: async () => { throw new Error('unused'); },
-          executor: {
-            prepare: async (actionId: string) => {
-              if (actionId === 'session.status.get') {
-                return {
-                  kind: 'ready' as const,
-                  invocation: {
-                    run: async () => ({
-                      ok: true as const,
-                      result: {
-                        session: projectSessionSummaryV1({
-                          row: {
-                            id: 'sess-1',
-                            active: true,
-                            activeAt: 2000,
-                            createdAt: 1000,
-                            updatedAt: 2000,
-                          },
-                          metadata: null,
-                          encryption: null,
-                        }),
-                        pendingRequests: scenario.pendingRequests,
-                      },
-                    }),
-                  },
-                };
-              }
-              return {
-                kind: 'ready' as const,
-                invocation: { run: async () => ({ ok: true as const, result: null }) },
-              };
-            },
-          } as never,
-        },
-      });
-
-      const triageDefinition = setWorkflowStepExecutionField(
-        { ...triage!.definition, defaults: { ...triage!.definition.defaults, agentTarget } }, 'triage', 'roleId', undefined,
-      );
-      const runInput = {
-        runId: `w4-precheck-${scenario.name}`,
-        inputs: { sourceSessionId: 'sess-1' },
-        automationCause: attentionCause,
-        definition: triageDefinition,
-        executionTarget: { kind: 'session' as const },
-        authorization: { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } },
-      };
-      const outcome = await coordinator.run(runInput);
-      expect(store.readCurrent({ runId: runInput.runId, blockId: 'status', scope: [], memberOrdinal: '0' })).toMatchObject({
-        lifecycle: 'skipped', reason: 'stale',
-      });
-      expect(await coordinator.run(runInput)).toEqual(outcome);
-
-      expect(classifierCalls, scenario.name).toBe(0);
-      expect(outcome, `${scenario.name}: ${JSON.stringify(outcome)}`).toMatchObject({
-        state: 'skipped',
-        reason: 'stale',
-        skippedReason: 'stale',
-      });
-    }
-
-    // Unopenable / unavailable session status (pendingRequests: null) must settle as
-    // skipped/source_unavailable (never coerced to empty list -> false stale).
-    let unavailableClassifierCalls = 0;
-    const unavailableStore = createInMemoryWorkflowCoordinatorStore();
-    const unavailableCoordinator = createTestWorkflowCoordinator({
-      store: unavailableStore,
-      resolveWorkspace: async () => ({
-        ok: true,
-        workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' },
-      }),
-      executeStep: async () => {
-        unavailableClassifierCalls += 1;
-        return { kind: 'completed', result: { disposition: 'abstain', reason: 'must not run' } };
-      },
-      action: {
-        buildContext: async (ctx) => ({
-          surface: 'agent',
-          authority: 'account_automation',
-          workflowRunId: ctx.runId,
-          workflowAuthorization: ctx.authorization,
-        } as never),
-        observeRun: async () => { throw new Error('unused'); },
-        executor: {
-          prepare: async (actionId: string) => {
-            if (actionId === 'session.status.get') {
-              return {
-                kind: 'ready' as const,
-                invocation: {
-                  run: async () => ({
-                    ok: true as const,
-                    result: {
-                      session: projectSessionSummaryV1({
-                        row: {
-                          id: 'sess-1',
-                          active: true,
-                          activeAt: 2000,
-                          createdAt: 1000,
-                          updatedAt: 2000,
-                        },
-                        metadata: null,
-                        encryption: null,
-                      }),
-                      pendingRequests: null,
-                    },
-                  }),
-                },
-              };
-            }
-            return {
-              kind: 'ready' as const,
-              invocation: { run: async () => ({ ok: true as const, result: null }) },
-            };
-          },
-        } as never,
-      },
-    });
-    const unavailableDefinition = setWorkflowStepExecutionField(
-      { ...triage!.definition, defaults: { ...triage!.definition.defaults, agentTarget } }, 'triage', 'roleId', undefined,
+  it.each([
+    { pendingRequests: [], reason: 'stale' },
+    { pendingRequests: null, reason: 'source_unavailable' },
+  ] as const)('W4: settles $reason without entering the classifier when status has no triggering request', async ({ pendingRequests, reason }) => {
+    const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'triage-session-questions')!;
+    const definition = setWorkflowStepExecutionField(
+      { ...starter.definition, defaults: { ...starter.definition.defaults, agentTarget } }, 'triage', 'roleId', undefined,
     );
-    const unavailableOutcome = await unavailableCoordinator.run({
-      runId: 'w4-precheck-unavailable',
-      inputs: { sourceSessionId: 'sess-1' },
-      automationCause: attentionCause,
-      definition: unavailableDefinition,
-      executionTarget: { kind: 'session' },
-      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    const session = projectSessionSummaryV1({ row: { id: 'sess-1', active: true, activeAt: 2000, createdAt: 1000, updatedAt: 2000 }, metadata: null, encryption: null });
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } }),
+      executeStep: async () => { throw new Error('Unexpected classifier'); },
+      action: {
+        buildContext: async execution => buildWorkflowActionContext(execution),
+        observeRun: async () => { throw new Error('Unexpected Run'); },
+        executor: createActionExecutor({
+          ...createUnavailableActionTransportDeps(),
+          sessionStatusGet: async () => ({ session, pendingRequests: pendingRequests === null ? null : [] }),
+        }),
+      },
     });
-    expect(unavailableClassifierCalls).toBe(0);
-    expect(unavailableOutcome).toMatchObject({
-      state: 'skipped',
-      reason: 'source_unavailable',
-      skippedReason: 'source_unavailable',
+    const runInput = {
+      runId: `w4-precheck-${reason}`, definition, inputs: { sourceSessionId: 'sess-1' }, automationCause: attentionCause,
+      executionTarget: { kind: 'session' as const },
+      authorization: { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } },
+    };
+    const outcome = await coordinator.run(runInput);
+    expect(outcome).toMatchObject({ state: 'skipped', reason, skippedReason: reason });
+    expect(store.readCurrent({ runId: runInput.runId, blockId: 'status', scope: [], memberOrdinal: '0' })).toMatchObject({
+      lifecycle: 'skipped', reason,
     });
+    expect(await coordinator.run(runInput)).toEqual(outcome);
   });
 
   it('W4: buildWorkflowActionContext sources sessionAttentionProjectId from source Session cause, never execution workspaceRefId', async () => {

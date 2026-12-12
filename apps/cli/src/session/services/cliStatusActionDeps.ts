@@ -69,6 +69,7 @@ export function createCliSessionStatusActionDeps(
       const { getSessionStatus } = await import("@/session/services/getSessionStatus");
       const read = () => getSessionStatus({ credentials, idOrPrefix: sessionId, live: live === true,
         ...(context?.expectedSessionAddress ? { expectedSessionAddress: context.expectedSessionAddress } : {}),
+        ...(context?.workflowAutomationCause ? { workflowAutomationCause: context.workflowAutomationCause } : {}),
         ...(includeAcceptedWorkspace === true ? { includeAcceptedWorkspace: true, readAcceptedWorkspaceContext: async (metadata: unknown, resolvedSessionId: string) => {
           const unavailable = { projectContextSource: { kind: 'unavailable' as const } };
           if (await projectAccountAdmission(serverId ?? undefined, context)) return unavailable;

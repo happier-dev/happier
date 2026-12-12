@@ -46,11 +46,7 @@ import {
   type WorkflowCodeMcpApprovalRequester,
   type WorkflowCodeMcpBrokerHandle,
 } from './createWorkflowCodeModeConnection';
-import {
-  checkSessionAttentionRequestCurrentnessV1,
-  settleSessionAttentionResponseV1,
-  type SessionAttentionPendingRequestRefV1,
-} from './sessionAttentionResolution';
+import { settleSessionAttentionResponseV1 } from './sessionAttentionResolution';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readWorkflowActionApprovalSettlement, type WorkflowActionApprovalContext } from './actionApproval';
@@ -3471,9 +3467,10 @@ async function executeActionBlock(
   // The Action owner's definitive refusal is data to its other callers; here it settles the step.
   const refusal = validated.ok ? readWorkflowActionOutputRefusalV1(actionId, validated.value) : null;
   if (refusal && validated.ok) return await fail(refusal.code, 'failed', true, validated.value, refusal.failureCause);
-  const actionResult = validated.ok && actionId === 'session.status.get'
-    ? await projectSessionAttentionStatus({ row, result: validated.value, context })
-    : validated.ok ? validated.value : null;
+  if (validated.ok && actionId === 'session.status.get') {
+    await settleWorkflowSessionAttentionStatus({ row, result: validated.value, context });
+  }
+  const actionResult = validated.ok ? validated.value : null;
   const reviewRequired = classifyWorkflowReviewEntryV1({ mayEnterReview: true, pauseForReview: leaf.pauseForReview === true,
     isGeneration: false, inputCompleted: true, observation: { kind: validated.ok ? 'completed' : 'failed' } }) === 'waiting_for_review';
   if (!validated.ok && !reviewRequired) return await fail('schema_mismatch');
@@ -3495,43 +3492,29 @@ async function executeActionBlock(
   return row.result ?? actionResult;
 }
 
-async function projectSessionAttentionStatus(params: Readonly<{
-  row: Pick<WorkflowCoordinatorInvocation, 'key' | 'execution'>;
+async function settleWorkflowSessionAttentionStatus(params: Readonly<{
+  row: Pick<WorkflowCoordinatorInvocation, 'key'>;
   result: WorkflowJsonValue;
   context: ExecutionContext;
-}>): Promise<WorkflowJsonValue> {
+}>): Promise<void> {
+  const { automationCause: cause } = params.context;
+  const { result } = params;
   if (
-    params.context.automationCause?.kind !== 'trigger'
-    || params.context.automationCause.triggerKind !== 'sessionLifecycle'
-    || params.context.automationCause.evidence.event !== 'userActionRequired'
+    cause?.kind !== 'trigger'
+    || cause.triggerKind !== 'sessionLifecycle'
+    || cause.evidence.event !== 'userActionRequired'
+    || !isWorkflowJsonObject(result)
+    || !isWorkflowJsonObject(result.session)
+    || result.session.id !== cause.evidence.sourceSessionId
+    || result.triggeringPendingRequest !== undefined
   ) {
-    return params.result;
+    return;
   }
-  const evidence = params.context.automationCause.evidence;
-  const input = params.row.execution?.kind === 'action' ? params.row.execution.input : undefined;
-  if (!isWorkflowJsonObject(input) || input.sessionId !== evidence.sourceSessionId) {
-    return params.result;
-  }
-  const resultRecord = isWorkflowJsonObject(params.result) ? params.result : null;
-  const pending = resultRecord?.pendingRequests;
-  const pendingRequests = Array.isArray(pending)
-    ? pending.filter(
-        (candidate): candidate is Readonly<Record<string, WorkflowJsonValue>> & SessionAttentionPendingRequestRefV1 =>
-          isWorkflowJsonObject(candidate) && typeof candidate.requestId === 'string',
-      )
-    : null;
-  const currentness = checkSessionAttentionRequestCurrentnessV1({
-    requestId: evidence.requestId,
-    sourceTurnId: evidence.sourceTurnId,
-    pendingRequests,
-  });
-  if (!currentness.current) {
-    const reason = currentness.settlement.reason;
-    const summary = currentness.settlement.detail ?? 'Session attention request already resolved or superseded';
-    await params.context.deps.store.commitFact({ key: params.row.key, lifecycle: 'skipped', reason, reasonMessage: summary });
-    throw new WorkflowFinishNoWorkTermination(reason, summary);
-  }
-  return { ...resultRecord, triggeringPendingRequest: currentness.request };
+  const available = Array.isArray(result.pendingRequests);
+  const reason = available ? 'stale' : 'source_unavailable';
+  const summary = available ? 'Session attention request already resolved or superseded' : 'Session pending requests are unavailable';
+  await params.context.deps.store.commitFact({ key: params.row.key, lifecycle: 'skipped', reason, reasonMessage: summary });
+  throw new WorkflowFinishNoWorkTermination(reason, summary);
 }
 
 function canAdvanceCompletedFrontier(
