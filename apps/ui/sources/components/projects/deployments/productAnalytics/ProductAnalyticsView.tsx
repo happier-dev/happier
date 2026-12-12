@@ -697,6 +697,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
             <ProductTrendChart
               metric={metric}
               trend={ready.trend}
+              bucketMs={ready.trendBucketMs}
               markers={ready.markers}
               form={form}
               onFormChange={setForm}

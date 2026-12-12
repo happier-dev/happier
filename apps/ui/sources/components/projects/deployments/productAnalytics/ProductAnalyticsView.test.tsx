@@ -137,6 +137,21 @@ async function layOutTrend(screen: Awaited<ReturnType<typeof renderScreen>>, tes
   });
 }
 
+it('labels sparse hourly observations by their query grain', async () => {
+  const data = createProductAnalyticsFixture();
+  const base = data.trend[0]!;
+  const hour = 3_600_000;
+  const screen = await renderScreen(view({ data: {
+    ...data,
+    trend: [base, { ...base, at: base.at + 24 * hour }],
+  } }));
+  const expected = t('deploymentTelemetry.product.perBucket', {
+    metric: t('deploymentTelemetry.product.metrics.visitors'),
+    bucket: t('deploymentTelemetry.product.bucket.hour'),
+  });
+  expect(screen.findAll(node => textIn(node) === expected).length).toBeGreaterThan(0);
+});
+
 type NamedFunnel = { id: string; name: string; steps: { event: string; propertyFilter?: { key: string; value: string } }[] };
 
 /** The collector's Actions as one Environment answers them: named funnels, a receipt, and retention. */
@@ -259,6 +274,24 @@ function productTab(
 }
 
 describe('ProductAnalyticsView', () => {
+  it('reads retention once for same-day event pushes and refreshes it at the next UTC day', async () => {
+    const { reads, calls } = productReads();
+    const retentionRequests = () => calls.filter(({ actionId }) => actionId === database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1);
+    const screen = await renderScreen(productTab(reads, PRODUCT_ANALYTICS_NOW));
+    try {
+      await vi.waitFor(() => expect(retentionRequests()).toHaveLength(1));
+      for (const offset of [5_000, 10_000, 15_000, 20_000, 25_000]) {
+        await screen.update(productTab(reads, PRODUCT_ANALYTICS_NOW + offset));
+      }
+      expect(retentionRequests()).toHaveLength(1);
+
+      await screen.update(productTab(reads, DAY_START + 86_400_000));
+      await vi.waitFor(() => expect(retentionRequests()).toHaveLength(2));
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('lets in-flight Product queries finish and rejoins the most recent event push once', async () => {
     let release!: () => void;
     const pending = new Promise<void>((resolve) => { release = resolve; });

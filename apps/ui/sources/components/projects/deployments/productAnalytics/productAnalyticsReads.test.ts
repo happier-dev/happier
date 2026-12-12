@@ -87,6 +87,7 @@ describe('readProductAnalytics', () => {
       { id: 'visits', value: 3, previous: 1, spark: [2, 1] },
       { id: 'bounceRate', value: 1 / 3, previous: 1, spark: [0.5, 0] },
     ]);
+    expect(data).toMatchObject({ trendBucketMs: hour });
     expect(data.trend.map(({ values, previous }) => [values.visits, previous.bounceRate])).toEqual([[2, 1], [1, null]]);
   });
 

@@ -250,6 +250,8 @@ export type ProductAnalyticsData = Readonly<{
   /** Unique visitors and the funnel need `actorId`; without any, they read "—" with the reason. */
   actorsAvailable: boolean;
   kpis: readonly ProductKpi[];
+  /** The bucket width admitted for this trend, including when observations are sparse. */
+  trendBucketMs: number;
   trend: readonly ProductTrendBucket[];
   markers: readonly ProductDeployMarker[];
   breakdowns: ProductBreakdowns;

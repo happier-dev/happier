@@ -151,6 +151,7 @@ export function ProductTrendChart(
   props: Readonly<{
     metric: ProductMetricId;
     trend: readonly ProductTrendBucket[];
+    bucketMs: number;
     markers: readonly ProductDeployMarker[];
     form: ProductChartForm;
     onFormChange: (form: ProductChartForm) => void;
@@ -173,7 +174,7 @@ export function ProductTrendChart(
   const label = t(
     `deploymentTelemetry.product.metrics.${impact ? 'conversionRate' : metric}`,
   );
-  const bucketMs = trend.length > 1 ? trend[1]!.at - trend[0]!.at : HOUR_MS;
+  const bucketMs = impact?.windowMs ?? props.bucketMs;
   const bucketWord =
     bucketMs >= DAY_MS
       ? t('deploymentTelemetry.product.bucket.day')

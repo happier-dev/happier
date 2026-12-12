@@ -150,6 +150,7 @@ export function createProductAnalyticsFixture(
     lastEventAt: PRODUCT_ANALYTICS_NOW - 3_000,
     offlineSince: null,
     actorsAvailable: true,
+    trendBucketMs: HOUR,
     kpis: [
       {
         id: 'visitors',

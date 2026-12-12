@@ -360,6 +360,7 @@ export async function readProductAnalytics(
     offlineSince: null,
     actorsAvailable: visitors !== null,
     kpis,
+    trendBucketMs: query.bucketMs,
     trend: buckets,
     markers: [],
     breakdowns: {
