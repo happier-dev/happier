@@ -21,6 +21,14 @@ const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 /** The canonical board in the checkout that holds this script. */
 export const defaultBoard = path.join(repoRoot, BOARD_PATH);
 
+/**
+ * The lock and the draft exist for milliseconds. Source sync ignores `.tmp`; beside the board, a
+ * worker's sync tried to copy them after they were gone and refused routed commands.
+ */
+function transientPath(board) {
+  return path.join(path.dirname(board), '.tmp', path.basename(board));
+}
+
 function refuseArchivedBoard(board) {
   const archived = path.sep + path.normalize(ARCHIVED_BOARD_PATH);
   if (path.resolve(board).endsWith(archived)) {
@@ -436,7 +444,7 @@ function preserveHeadings(current, output) {
 }
 
 async function replaceBoard(board, current, candidate, archived, mode, minimumBytes) {
-  const temporary = `${board}.${randomUUID()}.tmp`;
+  const temporary = `${transientPath(board)}.${randomUUID()}.tmp`;
   try {
     await fs.writeFile(temporary, candidate, { flag: 'wx', mode });
     const written = await fs.stat(temporary);
@@ -507,7 +515,8 @@ export async function postBoardEntry(board, entryFile, { rotateBefore, repo = re
   }
   const boardPath = await fs.realpath(board);
   refuseArchivedBoard(boardPath);
-  const lockPath = `${boardPath}.lock`;
+  const lockPath = `${transientPath(boardPath)}.lock`;
+  await fs.mkdir(path.dirname(lockPath), { recursive: true });
   const release = await acquireLock(lockPath);
   try {
     const current = await fs.readFile(boardPath);

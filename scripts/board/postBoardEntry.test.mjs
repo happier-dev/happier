@@ -2,12 +2,14 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { watch } from 'node:fs';
 import fs from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
+import { DEV_TARGET_MUTAGEN_IGNORE_PATHS } from '../../apps/stack/scripts/utils/dev_targets/mutagen_ignore_paths.mjs';
 import { postBoardEntry } from './postBoardEntry.mjs';
 
 const writer = fileURLToPath(new URL('./postBoardEntry.mjs', import.meta.url));
@@ -89,7 +91,7 @@ test('refuses a short temporary write and preserves the current board', async (t
   ));
   await assert.rejects(postBoardEntry(board, entryFile), /shrink/i);
   assert.deepEqual(await fs.readFile(board), before);
-  assert.equal((await fs.readdir(path.dirname(board))).some((name) => name.endsWith('.tmp')), false);
+  assert.deepEqual(await fs.readdir(path.join(path.dirname(board), '.tmp')), []);
 });
 
 function startWriter(board, entryFile) {
@@ -115,12 +117,30 @@ function startWriter(board, entryFile) {
   return { waiting, done, child };
 }
 
+async function heldLockPath(board) {
+  const directory = path.join(path.dirname(board), '.tmp');
+  await fs.mkdir(directory, { recursive: true });
+  return path.join(directory, `${path.basename(board)}.lock`);
+}
+
+test('a post creates its short-lived files only inside the folder that source sync ignores', async (t) => {
+  const { directory, board, entryFile } = await fixture(t);
+  assert.ok(DEV_TARGET_MUTAGEN_IGNORE_PATHS.includes('.tmp'));
+  const seen = new Set();
+  const watcher = watch(directory, (_event, name) => seen.add(name));
+  t.after(() => watcher.close());
+  await run(process.execPath, [writer, board, entryFile]);
+  // The board rename is the last event in this folder; wait until it was delivered.
+  while (!seen.has(path.basename(board))) await once(watcher, 'change');
+  assert.deepEqual([...seen].filter(name => !['.tmp', '.board-backups', path.basename(board)].includes(name)), []);
+});
+
 test('two concurrent processes reread under the lock and both entries land', async (t) => {
   const { directory, board, entryFile } = await fixture(t);
   const before = await fs.readFile(board);
   const secondEntry = path.join(directory, 'second.md');
   await fs.writeFile(secondEntry, '### 2026-10-31 13:01 UTC — Writer → LANE-A — ASK — second\nSecond body.\n\n');
-  const lock = `${board}.lock`;
+  const lock = await heldLockPath(board);
   await fs.mkdir(lock);
   const holder = path.join(lock, 'test-holder.json');
   await fs.writeFile(holder, JSON.stringify({ pid: process.pid, hostname: hostname() }));
@@ -142,7 +162,7 @@ test('two concurrent processes reread under the lock and both entries land', asy
     Buffer.from(header), a, b, originalPosts, holderPost,
   ]));
   assert.ok(possibilities.some((expected) => actual.equals(expected)));
-  assert.equal((await fs.readdir(directory)).includes(path.basename(lock)), false);
+  assert.equal((await fs.readdir(path.dirname(lock))).includes(path.basename(lock)), false);
 });
 
 for (const format of ['directory', 'legacy PID file']) {
@@ -151,7 +171,7 @@ for (const format of ['directory', 'legacy PID file']) {
     const before = await fs.readFile(board);
     // Use the PID of an actually exited process rather than guessing an unused PID.
     const { stdout } = await run(process.execPath, ['-e', 'console.log(process.pid)']);
-    const lock = `${board}.lock`;
+    const lock = await heldLockPath(board);
     if (format === 'directory') {
       await fs.mkdir(lock);
       await fs.writeFile(path.join(lock, 'dead-holder.json'), JSON.stringify({ pid: Number(stdout.trim()), hostname: hostname() }));
@@ -168,14 +188,14 @@ for (const format of ['directory', 'legacy PID file']) {
     assert.ok([entries, entries.toReversed()].some(([a, b]) => actual.equals(Buffer.concat([
       Buffer.from(header), a, b, before.subarray(Buffer.byteLength(header)),
     ]))));
-    assert.equal((await fs.readdir(directory)).includes(path.basename(lock)), false);
+    assert.equal((await fs.readdir(path.dirname(lock))).includes(path.basename(lock)), false);
   });
 }
 
 test('an unidentified legacy lock refuses publication without deleting the lock or board', async (t) => {
   const { board, entryFile } = await fixture(t);
   const before = await fs.readFile(board);
-  const lock = `${board}.lock`;
+  const lock = await heldLockPath(board);
   await fs.writeFile(lock, '');
   await assert.rejects(postBoardEntry(board, entryFile), /no verifiable local holder/i);
   assert.deepEqual(await fs.readFile(board), before);
@@ -187,12 +207,12 @@ test('a waiting writer recovers when the live holder exits without releasing', {
   const holder = spawn(process.execPath, ['--input-type=module', '-e', `
     import fs from 'node:fs/promises';
     import { hostname } from 'node:os';
-    const lock = process.argv[1] + '.lock';
+    const lock = process.argv[1];
     await fs.mkdir(lock);
     await fs.writeFile(lock + '/exiting-holder.json', JSON.stringify({pid: process.pid, hostname: hostname()}));
     process.stdin.resume();
     process.stdout.write('ready');
-  `, board], { stdio: ['pipe', 'pipe', 'inherit'] });
+  `, await heldLockPath(board)], { stdio: ['pipe', 'pipe', 'inherit'] });
   t.after(() => holder.kill());
   await once(holder.stdout, 'data');
   const writer = startWriter(board, entryFile);
