@@ -210,7 +210,7 @@ describe('named funnels', () => {
       new AbortController().signal,
     );
     expect(calls.map((call) => call.input)).toEqual([
-      { ...ADDRESS, since: NOW - 86_400_000, until: NOW },
+      { ...ADDRESS, since: NOW - 86_400_000, until: NOW, comparisonBucketMs: 3_600_000 },
     ]);
     expect(result).toMatchObject({
       funnel: null,
