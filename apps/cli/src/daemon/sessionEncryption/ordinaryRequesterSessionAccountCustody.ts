@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import tweetnacl from 'tweetnacl';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { CliReloginRequiredError, hasStoredSessionCredentialProvenance, readAccountE2eeCustody, readStoredCredentialsForServerId } from '@/persistence';
+import { CliReloginRequiredError, hasStoredSessionCredentialProvenance, readAccountE2eeCustody, readStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';

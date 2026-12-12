@@ -12,9 +12,10 @@ import {
 
 import { createOutboundMcpTransport, type OutboundMcpPeer, type OutboundMcpTransport } from './outboundMcpTransport';
 
-type HttpOptions = Readonly<{ headers?: HeadersInit; fetch?: FetchLike }>;
+type McpHttpHeaders = Parameters<typeof createMcp2026HttpRequestHeadersV1>[1];
+type HttpOptions = Readonly<{ headers?: McpHttpHeaders; fetch?: FetchLike }>;
 
-function requestHeaders(message: JSONRPCRequest, configured?: HeadersInit): Headers {
+function requestHeaders(message: JSONRPCRequest, configured?: McpHttpHeaders): Headers {
   const headers = createMcp2026HttpRequestHeadersV1(message.method, configured);
   const name = message.method === 'resources/read' ? message.params?.uri
     : message.method === 'tools/call' || message.method === 'prompts/get' ? message.params?.name
