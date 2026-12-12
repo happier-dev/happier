@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 import { canRetryDeploymentReceiptObservationOnWake } from '@happier-dev/plugins-machine-services';
 import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import { buildDeploymentTeardownInputV1, DeploymentDeployInputV1Schema, DeploymentReceiptObserveInputV1Schema, DeploymentTeardownDetachInputV1Schema,
@@ -161,7 +162,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             const registry = lease.registry.contributes;
             const descriptor = readRuntimeDescriptor(link, registry);
             return { children: [{ action: readRoleAction(descriptor, role, registry).action, role }] };
-        } finally { await lease.release(); }
+        } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.contributed_target.cleanup'); }
     }
 
     async function withRole<T>(request: ScopeRequest, environment: DeploymentTargetRoleEnvironment, role: Role | 'link',
@@ -241,7 +242,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 gitSource: descriptor.gitSource, gitProviders: descriptor.sources?.gitIntegration,
                 pendingReceiptEvents: descriptor.statusIntervalMs === undefined ? undefined : lease.registry.stableEventsBroker,
             });
-        } finally { await lease.release(); }
+        } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.contributed_target.cleanup'); }
     }
 
     function readSource(request: Omit<Parameters<typeof readDeploymentSourceIntentForHost>[0]['request'], 'retainFolderExport'>, scope: SourceScope,
@@ -420,7 +421,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 targetLinkId: link.id, expectedTargetLinkRevision: link.revision, requestKey: request.requestKey ?? randomUUID(),
                 reason: request.reason, detachKeepRunning: true }),
                 preview: deploymentTeardownDetachPreview };
-        } finally { await lease.release(); }
+        } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.contributed_target.cleanup'); }
     }
 
     async function prepareTeardownChildren(request: ScopeRequest,

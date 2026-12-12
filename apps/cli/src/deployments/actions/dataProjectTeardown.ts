@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 import { DeploymentTeardownDetachInputV1Schema, DeploymentTeardownInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
 import type { ActionExecutorDeps, DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol';
 import { DeploymentProviderTeardownContentV1Schema, type DeploymentEnvironmentDetailV1, type DeploymentProviderTeardownContentV1, type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
@@ -136,7 +137,7 @@ export function createDataProjectTeardownForHost(host: DataTeardownHost) {
                     }),
                         hostReviewedChildren: { children: [{ action, role: 'projects.delete', input: child },
                             ...(observeAction ? [{ action: observeAction, role: 'projects.observe' as const, input: child }] : [])] } };
-                } finally { await lease.release(); }
+                } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.data_project_teardown.cleanup'); }
             } catch (error) { return projectDeploymentException(error, { signal: context.signal }); }
         },
         async executeProject(request: DeploymentReceiptDispatchV1, receipt: DeploymentReceiptDetailV1, link: Link) {
@@ -167,7 +168,7 @@ export function createDataProjectTeardownForHost(host: DataTeardownHost) {
                         role: deleting ? 'projects.delete' : 'projects.observe',
                         input: projectInput(request.input, content.platform),
                         invocationServices: { deploymentAcceptedReceipt: acceptedReceiptOperand(receipt) } });
-                } finally { await lease.release(); }
+                } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.data_project_teardown.cleanup'); }
             } catch (error) { response = { ...projectDeploymentException(error, { signal: request.context.signal }), effectAttempted: true }; }
             const observation = response.ok ? DeploymentTargetDataRemovalResultV1Schema.safeParse(response.result) : null;
             const childFailure: ActionExecuteFailure | null = response.ok

@@ -1,4 +1,4 @@
-import { createActionExecuteFailureError, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DEPLOYMENT_COLLECTOR_PRIVATE_BINDING_FAILURE_PHASE_V1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { refuseDeploymentAuthorization } from '@/deployments/deploymentAuthorizationFailure';
 import { join } from 'node:path';
@@ -20,6 +20,7 @@ import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/con
 import { decodeBase64 } from '@/api/encryption';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
+import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import type { StoredCredentials } from '@/persistence';
 import { readDeploymentSourceIntentForHost } from '@/deployments/readDeploymentSourceIntentForHost';
@@ -202,7 +203,10 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                         rootPath, assertCurrentAuthority: assertAuthority, manifest: retained.manifestEntries,
                         manifestFingerprint: retained.manifestFingerprint }));
                     try { await assertRetainedRoot(); }
-                    catch (error) { await folderExport.dispose(); throw error; }
+                    catch (error) {
+                        await settleDeploymentCleanup('folder_export', () => folderExport.dispose(), 'deployment.own_server.runtime.cleanup');
+                        throw error;
+                    }
                     return { sourceIntent, folderExport, assertSourceCurrent: assertAuthority };
                 };
                 const repoOnlyBackup = content !== undefined && (request.actionId === 'deployments.backups.inventory'
@@ -535,47 +539,50 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                         // later controls carry their own signals/admission; ending
                         // this finite caller must not close their generation IO.
                         const processCustody = readPluginExecProcessCustodyForHost(exec);
-                        try { await settleNative(); await processCustody.requestStop(); }
-                        finally {
-                            privateSeed.fill(0);
-                            // Follow the incumbent launch-lease settlement
-                            // contract without holding an incomplete-stop
-                            // response open or deleting another acquisition.
-                            try {
-                                const cleanupRegistry = processCustody.waitForSettlement().then(removeRegistryConfigDirectory);
-                                if (processCustody.hasUnsettledProcesses()) void cleanupRegistry.catch(() => {
-                                    logger.infoFile('[Deployment] Private registry cleanup failed', { code: 'registry_config_cleanup_failed' });
+                        await settleDeploymentCleanup('settle_native', () => settleNative(), 'deployment.own_server.runtime.cleanup');
+                        await settleDeploymentCleanup('stop_exec_processes', () => processCustody.requestStop(), 'deployment.own_server.runtime.cleanup');
+                        privateSeed.fill(0);
+                        // Follow the incumbent launch-lease settlement
+                        // contract without holding an incomplete-stop
+                        // response open or deleting another acquisition.
+                        await settleDeploymentCleanup('registry_config_cleanup', () => {
+                            const cleanupRegistry = processCustody.waitForSettlement().then(removeRegistryConfigDirectory);
+                            if (processCustody.hasUnsettledProcesses()) {
+                                void cleanupRegistry.catch(cleanupError => {
+                                    logger.warnLocalFile('[Deployment] Cleanup failed', {
+                                        step: 'registry_config_cleanup',
+                                        failureCause: projectActionFailureCauseV1(cleanupError, 'deployment.own_server.runtime.cleanup'),
+                                    });
                                 });
-                                else await cleanupRegistry;
-                            } finally {
-                                try { if (buildExecutionDirectory) await rm(buildExecutionDirectory, { recursive: true, force: true }); }
-                                finally {
-                                    try { if (backupRepositoryDirectory) await rm(backupRepositoryDirectory, { recursive: true, force: true }); }
-                                    finally {
-                                        try { await referenceForwards.release(); }
-                                        finally {
-                                            try { await capturedSource.folderExport?.dispose(); }
-                                            finally { try { await admission.release?.(); } finally { await retainedLease.release(); } }
-                                        }
-                                    }
-                                }
+                                return;
                             }
-                        }
+                            return cleanupRegistry;
+                        }, 'deployment.own_server.runtime.cleanup');
+                        await settleDeploymentCleanup('build_execution_directory', buildExecutionDirectory
+                            ? () => rm(buildExecutionDirectory, { recursive: true, force: true }) : undefined, 'deployment.own_server.runtime.cleanup');
+                        await settleDeploymentCleanup('backup_repository_directory', backupRepositoryDirectory
+                            ? () => rm(backupRepositoryDirectory, { recursive: true, force: true }) : undefined, 'deployment.own_server.runtime.cleanup');
+                        await settleDeploymentCleanup('reference_forwards', () => referenceForwards.release(), 'deployment.own_server.runtime.cleanup');
+                        await settleDeploymentCleanup('folder_export', capturedSource.folderExport
+                            ? () => capturedSource.folderExport!.dispose() : undefined, 'deployment.own_server.runtime.cleanup');
+                        await settleDeploymentCleanup('secret_admission', admission.release
+                            ? () => admission.release!() : undefined, 'deployment.own_server.runtime.cleanup');
+                        await settleDeploymentCleanup('plugin_runtime_registry_lease', () => retainedLease.release(), 'deployment.own_server.runtime.cleanup');
                     },
                 };
             } catch (error) {
                 privateSeed.fill(0);
-                try { await removeRegistryConfigDirectory(); }
-                finally {
-                    try { if (buildExecutionDirectory) await rm(buildExecutionDirectory, { recursive: true, force: true }); }
-                    finally {
-                        try { if (backupRepositoryDirectory) await rm(backupRepositoryDirectory, { recursive: true, force: true }); }
-                        finally {
-                            try { await captured?.folderExport?.dispose(); }
-                            finally { try { await secretAdmission?.release?.(); } finally { await lease?.release(); } }
-                        }
-                    }
-                }
+                await settleDeploymentCleanup('registry_config_cleanup', () => removeRegistryConfigDirectory(), 'deployment.own_server.runtime.cleanup');
+                await settleDeploymentCleanup('build_execution_directory', buildExecutionDirectory
+                    ? () => rm(buildExecutionDirectory, { recursive: true, force: true }) : undefined, 'deployment.own_server.runtime.cleanup');
+                await settleDeploymentCleanup('backup_repository_directory', backupRepositoryDirectory
+                    ? () => rm(backupRepositoryDirectory, { recursive: true, force: true }) : undefined, 'deployment.own_server.runtime.cleanup');
+                await settleDeploymentCleanup('folder_export', captured?.folderExport
+                    ? () => captured.folderExport!.dispose() : undefined, 'deployment.own_server.runtime.cleanup');
+                await settleDeploymentCleanup('secret_admission', secretAdmission?.release
+                    ? () => secretAdmission.release!() : undefined, 'deployment.own_server.runtime.cleanup');
+                await settleDeploymentCleanup('plugin_runtime_registry_lease', lease
+                    ? () => lease.release() : undefined, 'deployment.own_server.runtime.cleanup');
                 throw error;
             }
     }
@@ -611,7 +618,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                         await visit(handle);
                     }
                 }
-            } finally { await lease.release(); }
+            } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.own_server.runtime.cleanup'); }
         };
         return { ...native, deploymentRoot, assertCurrent,
           async expectEnvironmentStop(scope: ObserverScope) {

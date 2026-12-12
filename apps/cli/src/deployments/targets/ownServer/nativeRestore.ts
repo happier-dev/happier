@@ -23,6 +23,7 @@ import { readCredentialRedactionValues } from '@/plugins/runtime/invocation/serv
 import { admitServiceCommandInputForHost } from '@/daemon/local/services/launch/serviceCommand';
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { createBufferTransferPayloadSource } from '@/machines/transfer/transferPayloadSource';
+import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 import type { AdmittedDeploymentRestoreUpload } from '@/transfers/targets/deploymentRestoreUpload';
 import { createNativeSqliteRestore } from './nativeSqliteRestore';
 import { admitOwnServerRestoreUpload } from './restoreUpload';
@@ -150,6 +151,7 @@ export function observeOwnServerNativeRestoreDestination(input: NativeRestoreSer
 export async function observeOwnServerNativeRestoreDestination(input: NativeRestoreServiceInput,
     capture: DatabaseObservation & Readonly<{ target: PostgresTarget | SqliteTarget | MongoTarget }>): Promise<DeploymentRestoreDatabaseDestinationV1 | DeploymentRestoreSqliteDestinationV1 | DeploymentRestoreMongoDestinationV1> {
     const services = restoreServices(input);
+    let hasPrimaryError = false;
     try {
         return await machineNativeEffectAdmission.runStage(input.context, async () => {
             if (capture.target.adapter === 'mongo-v1') {
@@ -204,7 +206,20 @@ export async function observeOwnServerNativeRestoreDestination(input: NativeRest
                 stagingDatabase: `happier_${identity}_stage`, recoveryDatabase: `happier_${identity}_old`,
                 databaseExists, hasMeaningfulData: databaseExists, writerServices };
         });
-    } finally { try { await input.project.settleNative(); } finally { await services.dispose(); } }
+    } catch (error) {
+        hasPrimaryError = true;
+        throw error;
+    } finally {
+        try {
+            if (hasPrimaryError) {
+                await settleDeploymentCleanup('settle_native', () => input.project.settleNative(), 'deployment.restore.cleanup');
+            } else {
+                await input.project.settleNative();
+            }
+        } finally {
+            await settleDeploymentCleanup('restore_services', () => services.dispose(), 'deployment.restore.cleanup');
+        }
+    }
 }
 
 /** P41 resolves the logical volume once; the restore keeps its physical binding
@@ -216,6 +231,7 @@ export async function observeOwnServerNativeVolumeRestoreDestination(input: Nati
     const selected = input.render.review.services.find(value => value.name === capture.target.service);
     if (!binding || !selected?.mounts.some(mount => mount.type === 'volume' && mount.source === binding.volume)) return unsupported();
     const services = restoreServices(input);
+    let hasPrimaryError = false;
     try {
         return await machineNativeEffectAdmission.runStage(input.context, async () => {
             const runningServices: string[] = [], writerServices: string[] = [];
@@ -231,7 +247,20 @@ export async function observeOwnServerNativeVolumeRestoreDestination(input: Nati
                 currentVolume: binding.physicalName, stagingVolume: `happier_${identity}_stage`,
                 hasMeaningfulData: true, writerServices, runningServices };
         });
-    } finally { try { await input.project.settleNative(); } finally { await services.dispose(); } }
+    } catch (error) {
+        hasPrimaryError = true;
+        throw error;
+    } finally {
+        try {
+            if (hasPrimaryError) {
+                await settleDeploymentCleanup('settle_native', () => input.project.settleNative(), 'deployment.restore.cleanup');
+            } else {
+                await input.project.settleNative();
+            }
+        } finally {
+            await settleDeploymentCleanup('restore_services', () => services.dispose(), 'deployment.restore.cleanup');
+        }
+    }
 }
 
 type NativeBackupTarget = (Pick<DeploymentRestoreDatabaseDestinationV1, 'service' | 'database'> & Readonly<{ adapter?: 'postgres-v1' | 'mysql-v1' | 'mongo-v1' }>)
@@ -245,6 +274,7 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
     const services = restoreServices(input);
     const stoppedServices = new Set<string>();
     const volumeProjects: NativeComposeEnvironmentProject[] = [];
+    let hasPrimaryError = false;
     try {
         const access = 'readAccess' in input ? input.readAccess() : undefined;
         const nativeService = services.lifecycle;
@@ -382,9 +412,15 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                                 runtimeImage, request, selector: source, destinationAttachment: attachment, signal });
                             return await executeAdmittedServiceCommand(admitted);
                         } finally {
-                            const started = await execute({ kind: 'writers', operation: 'start', services: writers });
-                            if (started.kind !== 'completed' || started.exitCode !== 0) throw new PluginError({
-                                code: 'outcome_unknown', message: 'The volume backup writer restart did not settle' });
+                            await settleDeploymentCleanup('volume_backup_writer_restart', async () => {
+                                const started = await execute({ kind: 'writers', operation: 'start', services: writers });
+                                if (started.kind !== 'completed' || started.exitCode !== 0) {
+                                    throw new PluginError({
+                                        code: 'outcome_unknown',
+                                        message: 'The volume backup writer restart did not settle',
+                                    });
+                                }
+                            }, 'deployment.backup.cleanup');
                         }
                     }, { protected: true, onStopPending: input.onStopPending });
                 }
@@ -457,13 +493,24 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                 return effect();
             },
                 { protected: true, onStopPending: input.onStopPending }) });
+    } catch (error) {
+        hasPrimaryError = true;
+        throw error;
     } finally {
         // runProtectedStage joins its children before returning. Native custody
         // also settles before the job returns the one reusable P42 attachment.
-        try { await input.project.settleNative(); }
-        finally {
-            try { for (const project of volumeProjects) await project.dispose(); await services.dispose(); }
-            finally { attachment?.dispose(); }
+        try {
+            if (hasPrimaryError) {
+                await settleDeploymentCleanup('settle_native', () => input.project.settleNative(), 'deployment.restore.cleanup');
+            } else {
+                await input.project.settleNative();
+            }
+        } finally {
+            for (const project of volumeProjects) {
+                await settleDeploymentCleanup('volume_project', () => project.dispose(), 'deployment.restore.cleanup');
+            }
+            await settleDeploymentCleanup('restore_services', () => services.dispose(), 'deployment.restore.cleanup');
+            await settleDeploymentCleanup('backup_attachment', attachment ? () => attachment.dispose() : undefined, 'deployment.restore.cleanup');
         }
     }
 }

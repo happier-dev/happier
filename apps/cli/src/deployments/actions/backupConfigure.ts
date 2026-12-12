@@ -13,6 +13,7 @@ import type { readDeploymentEnvironmentForHost } from '../readEnvironmentForHost
 import type { BackupAnotherMachinePreparation } from '../backups/anotherMachineForHost';
 import type { DeploymentBackupAnotherMachineSetupV1 } from '@happier-dev/protocol/deployments/deploymentBackupAnotherMachineV1';
 import { projectDeploymentException, projectDeploymentFailure } from '../deploymentFailure';
+import { settleDeploymentCleanup } from '../settleDeploymentCleanup';
 
 export type DeploymentBackupConfigurationEnvironmentForHost = Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>;
 
@@ -89,7 +90,7 @@ export function createDeploymentBackupConfigureActionForHost<TRegistry extends R
                         ...(saved.details && typeof saved.details === 'object' && !Array.isArray(saved.details) ? saved.details : {}),
                         environmentId: input.environmentId, revision: input.expectedRevision, backupBindings: bindings } };
                     return { kind: 'configured', environmentId: input.environmentId, revision: saved.revision, configuration: current };
-                } finally { await lease.release(); }
+                } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.backup_configure.cleanup'); }
             }
             let configuration = input.configuration;
             let bindings = input.backupBindings ?? [];
@@ -158,7 +159,7 @@ export function createDeploymentBackupConfigureActionForHost<TRegistry extends R
                 return { kind: 'configured', environmentId: saved.environmentId, revision,
                     configuration: prepared.configuration, ...settledSetup,
                     ...(Object.keys(nativeReview).length ? { review: nativeReview } : {}) };
-            } finally { await lease.release(); }
+            } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.backup_configure.cleanup'); }
         } catch (error) {
             return retainSetupFailure(projectDeploymentException(error, { signal: context.signal }));
         }

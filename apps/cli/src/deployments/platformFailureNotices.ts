@@ -1,5 +1,6 @@
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { settleDeploymentCleanup } from './settleDeploymentCleanup';
 import { type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentFailedEventV1Schema, DeploymentReceiptOutcomeEventV1Schema, DeploymentReceiptEventSourceConfigV1Schema,
     DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
@@ -106,7 +107,7 @@ export function createPlatformFailureNotices(host: PlatformFailureNoticeHost) {
             }
             return { kind: 'consumed', changed: committed.changed, artifactId: committed.artifactId };
         } finally {
-            await lease.release();
+            await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.platform_failure_notice.cleanup');
         }
     };
 }

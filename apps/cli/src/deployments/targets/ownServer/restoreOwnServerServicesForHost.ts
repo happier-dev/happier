@@ -1,4 +1,5 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 import type { EnvironmentServiceRecoveryRow } from '@/plugins/runtime/invocation/services/environmentServiceRecovery';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListResultV1Schema, DeploymentReceiptGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
@@ -159,8 +160,8 @@ export async function restoreOwnServerServicesForHost(input: Readonly<{
                             referenceAddresses: addresses, host, context, signal: input.signal, owner: lease.registry.projectManagedServices,
                             homeServerIdentityId, installationId: input.installationId, privateKey: decodeBase64(identity.privateKey, 'base64url'),
                             readEnvironment: dependencies.readDeploymentEnvironment, docker, engine, onFailure });
-                        return { async close() { try { await restored.close(); } finally { await lease.release(); } } };
-                    } catch (error) { await lease.release(); throw error; }
+                        return { async close() { try { await restored.close(); } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.service_restoration.cleanup'); } } };
+                    } catch (error) { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.service_restoration.cleanup'); throw error; }
                 } });
         }));
         for (const result of restored) {

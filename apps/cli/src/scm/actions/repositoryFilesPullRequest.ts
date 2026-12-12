@@ -8,6 +8,8 @@ import { ScmPullRequestOpenOrReuseResponseSchema } from '@happier-dev/protocol/s
 import { FilesystemMutationOutputSchema, FilesystemWriteFileOutputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { ScmStatusSnapshotResponseSchema } from '@happier-dev/protocol/scm';
 import type { ScmRepositoryFilesPullRequestPartialV1, ScmRepositoryFilesPullRequestResultV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { logger } from '@/ui/logger';
 
 export type RepositoryFilesPullRequestHost = Readonly<{
   executeScm(actionId: ScmActionId, input: unknown): Promise<unknown>;
@@ -140,10 +142,25 @@ export async function openRepositoryFilesPullRequest(review: RepositoryFilesPull
       pullRequest = opened.pullRequest;
     }
     stage = 'cleanup';
-    const removed = ScmWorktreeRemoveResponseSchema.parse(await host.executeScm('scm.worktree.remove', {
-      cwd: review.cwd, worktreePath: worktree.path, confirmed: true, authorizationToken: SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN,
-    }));
-    if (!removed.success) return partial(removed.errorCode ?? 'COMMAND_FAILED');
+    try {
+      const removed = ScmWorktreeRemoveResponseSchema.parse(await host.executeScm('scm.worktree.remove', {
+        cwd: review.cwd, worktreePath: worktree.path, confirmed: true, authorizationToken: SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN,
+      }));
+      if (!removed.success) {
+        logger.warnLocalFile('[SCM] Repository files pull request worktree cleanup failed', {
+          step: 'scm_worktree_remove',
+          failureCause: projectActionFailureCauseV1(
+            Object.assign(new Error(removed.error ?? removed.errorCode ?? 'COMMAND_FAILED'), { code: removed.errorCode ?? 'COMMAND_FAILED' }),
+            'scm.pull_request.cleanup',
+          ),
+        });
+      }
+    } catch (error) {
+      logger.warnLocalFile('[SCM] Repository files pull request worktree cleanup failed', {
+        step: 'scm_worktree_remove',
+        failureCause: projectActionFailureCauseV1(error, 'scm.pull_request.cleanup'),
+      });
+    }
     return { kind: 'pullRequest', pullRequest, headCommit, branchName: worktree.branchName };
   } catch (error) {
     return partial(error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'invalid_action_output');

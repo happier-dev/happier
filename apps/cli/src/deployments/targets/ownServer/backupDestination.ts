@@ -3,6 +3,7 @@ import type { DeploymentPreMigrationBackupReviewV1 } from '@happier-dev/protocol
 import { PluginError, BackupDestinationOpenV1ProtocolSchema, type BackupDestinationOpenV1, type BackupDestinationOpenInputV1 } from '@happier-dev/plugin-sdk';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { createActionExecuteFailureError, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { environmentSecretBindingIdentityV1, type DeploymentBackupConfigurationV1, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBackupRunInputV1, DeploymentRestoreDatabaseDestinationV1 } from '@happier-dev/deployments';
@@ -290,7 +291,10 @@ export function createPrepareDeploymentBackupConfigurationDestinationForHost(hos
                 backupVaultCredentials: captured.backupVaultCredentials,
                 isCurrent: () => !signal.aborted, preparation: { ...captured.preparation, grants: prepared.grants } }), release,
                 ...(capacity ? { capacity } : {}) };
-        } catch (error) { await release(); throw error; }
+        } catch (error) {
+            await settleDeploymentCleanup('backup_destination_release', release, 'deployment.backup.cleanup');
+            throw error;
+        }
     };
 }
 
@@ -394,7 +398,12 @@ export async function prepareOwnServerPreMigrationBackupOperandsForHost(input: B
         const destination = prepared.destinations.find(target => target.service === source?.service);
         if (!destination || destination.adapter !== 'postgres-v1') return refuse('unsupported_action');
         return { ...prepared, destination };
-    } catch (error) { if ('dispose' in prepared) await prepared.dispose(); throw error; }
+    } catch (error) {
+        if ('dispose' in prepared) {
+            await settleDeploymentCleanup('pre_migration_backup_operands', () => prepared.dispose(), 'deployment.backup.cleanup');
+        }
+        throw error;
+    }
 }
 
 /** The public database field remains literal. SQLite's declared service path is

@@ -15,6 +15,7 @@ import { createDeploymentGitRegistry } from '@/deployments/targets/ownServer/exa
 import { createGithubForgeHttpFixture } from '@/testkit/scm/githubForgeHttp';
 import { createLocalGitForgeHostConfig, createLocalGitForgeTransport } from '@/testkit/scm/localGitForgeTransport';
 import { createBareGitRemoteFixture } from '@/testkit/scm/scmBackendContractFixtures';
+import { logger } from '@/ui/logger';
 
 it('retains a typed HTTPS push refusal after committing the reviewed files', async () => {
   const git = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'definition-pr-denied-' });
@@ -121,4 +122,83 @@ describe('repository definition pull request composition', () => {
       await rm(fixture.rootPath, { recursive: true, force: true });
     }
   });
+
+  it.each(['unsuccessful', 'throws'] as const)(
+    'preserves opened pullRequest when scm.worktree.remove fails (%s) and logs warning',
+    async mode => {
+      const warnLocalFile = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+      const pullRequest = {
+        provider: {
+          id: 'happier.scm.forge.github/github',
+          kind: 'github' as const,
+          displayName: 'GitHub',
+          baseUrl: 'https://github.com',
+          nameWithOwner: 'owner/repo',
+          urlSafety: { allowedSchemes: ['https:'] },
+        },
+        number: 42,
+        title: 'Move definition',
+        url: 'https://github.com/owner/repo/pull/42',
+        headBranch: 'happier/move-1',
+        baseBranch: 'main',
+        state: 'open' as const,
+      };
+      const host = {
+        async executeScm(actionId: string) {
+          if (actionId === 'scm.worktree.create') {
+            return { success: true, reused: false, worktreePath: '/repo/.worktrees/move-1', branchName: 'happier/move-1' };
+          }
+          if (actionId === 'scm.commit.create') {
+            return {
+              success: true,
+              publication: {
+                state: 'published',
+                expectedHeadOid: 'a'.repeat(40),
+                expectedRef: 'refs/heads/happier/move-1',
+                candidateOid: 'b'.repeat(40),
+                indexReconciliation: 'reconciled',
+              },
+            };
+          }
+          if (actionId === 'scm.pullRequest.openOrReuse') {
+            return { success: true, pullRequest, nextAction: { kind: 'none' } };
+          }
+          if (actionId === 'scm.worktree.remove') {
+            if (mode === 'throws') throw new Error('worktree_remove_boom');
+            return { success: false, errorCode: 'COMMAND_FAILED', error: 'worktree locked' };
+          }
+          throw new Error(`Unexpected SCM action: ${actionId}`);
+        },
+        writeFile: async () => ({ success: true, hash: 'a'.repeat(64) }),
+        deleteFile: async () => ({ success: true }),
+      };
+
+      try {
+        const result = await openRepositoryFilesPullRequest({
+          cwd: '/repo',
+          baseCommit: 'a'.repeat(40),
+          baseBranch: 'main',
+          branchName: 'happier/move-1',
+          title: 'Move definition',
+          files: [{ path: 'compose.yaml', before: null, content: 'services: {}\n', expectedHash: null }],
+        }, host as never);
+
+        expect(result).toEqual({
+          kind: 'pullRequest',
+          pullRequest,
+          headCommit: 'b'.repeat(40),
+          branchName: 'happier/move-1',
+        });
+        expect(warnLocalFile).toHaveBeenCalledWith(
+          expect.stringContaining('worktree cleanup failed'),
+          expect.objectContaining({
+            step: 'scm_worktree_remove',
+            failureCause: expect.objectContaining({ phase: 'scm.pull_request.cleanup' }),
+          }),
+        );
+      } finally {
+        warnLocalFile.mockRestore();
+      }
+    },
+  );
 });

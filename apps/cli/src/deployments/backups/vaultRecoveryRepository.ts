@@ -9,6 +9,7 @@ import { createDeploymentExecEnvPortForHost } from '@/deployments/secrets/deploy
 import { createEnvironmentBackupDestinationConfigForHost } from '@/deployments/secrets/environmentBackupDestinationConfig';
 import { createOwnServerNativeRuntime } from '@/deployments/targets/ownServer/nativeRuntime';
 import { readBackupVaultAccessForHost } from './vaultAccess';
+import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 
 export async function verifyVaultRecoveryRepository(input: Readonly<{
     accountId: string; token: string; serverHttpBaseUrl: string; password: string; signal: AbortSignal;
@@ -52,5 +53,7 @@ export async function verifyVaultRecoveryRepository(input: Readonly<{
         if (result.reason === 'repository_password_incorrect') return 'incorrect';
         signal.throwIfAborted();
         throw new Error('backup_vault_recovery_repository_unavailable');
-    } finally { await rm(directory, { recursive: true, force: true }); }
+    } finally {
+        await settleDeploymentCleanup('vault_recovery_directory', () => rm(directory, { recursive: true, force: true }), 'deployment.vault_recovery.cleanup');
+    }
 }

@@ -22,6 +22,7 @@ import { resolveRegistryConnectedAccountActionFormPurposeAuthorization } from '@
 import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { DeploymentEnvironmentListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { prepareProposedPreviewForkEligibilityForHost, withAdmittedPreviewForkEligibilityForHost } from './previewAdmissionForHost';
+import { settleDeploymentCleanup } from './settleDeploymentCleanup';
 import type { DaemonConnectedAccountPurposeBindingRuntime } from '@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
 
 type UpdateInput = Pick<DeploymentEnvironmentUpdateInputV1, 'environmentId' | 'mode' | 'patch' | 'previewWatcher'>;
@@ -71,7 +72,7 @@ export function createPreviewEnrollmentForHost(host: Readonly<{
         try {
             return await run((lease.registry.contributes.automationEligibleEvents ?? []).filter(item =>
                 item.event.automation.source.scmPullRequestLifecycle?.providerKind === kind), lease);
-        } finally { await lease.release(); }
+        } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.preview_enrollment.cleanup'); }
     }
     type Event = NonNullable<PluginRuntimeRegistryLease['registry']['contributes']['automationEligibleEvents']>[number];
 

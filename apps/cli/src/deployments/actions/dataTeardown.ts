@@ -8,6 +8,7 @@ import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, typ
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { DeploymentExecutionFailureDetailsV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { projectDeploymentException, projectDeploymentReceiptFailure } from '../deploymentFailure';
+import { settleDeploymentCleanup } from '../settleDeploymentCleanup';
 import { createDeploymentTargetRoleAdmissionHost } from '../targets/createDeploymentTargetRoleAdmissionHost';
 import { acceptedReceiptOperand, admitDeploymentTargetRoleForHost } from '../targets/admitDeploymentTargetRoleForHost';
 import { resolveRegistryConnectedAccountActionCredentialPurposeAuthorization } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
@@ -135,7 +136,7 @@ export function createDataTeardownForHost(host: DataTeardownHost) {
                             registry: lease.registry.contributes, qualifiedActionId: buildQualifiedPluginContributionKey(retained.result.deleteAction),
                             fieldPath: 'credentialRef', requireSelect: false }) }, { ...admission,
                         readEnvironment: async () => environment });
-                } finally { await lease.release(); }
+                } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.data_teardown.cleanup'); }
                 if (existing?.success && !sameStrictJsonValue(existing.data, content)) return failure('deployment_conflict');
                 const prepared = supplied ? await (async () => {
                     const { dataCreation: _reference, ...intent } = input;

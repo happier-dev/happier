@@ -10,6 +10,7 @@ import { createDomainDnsActionsForHost } from './targets/domainDnsActionsForHost
 import { isDeploymentDomainDnsActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { deploymentOutputValidationFailure } from './outputValidation';
 import { projectDeploymentException, projectDeploymentFailure, stripDurableDeploymentReceiptTextExcerpts } from './deploymentFailure';
+import { settleDeploymentCleanup } from './settleDeploymentCleanup';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { readExpectedDownDomainReferencesForHost, readTelemetryCollectorDomainForHost,
@@ -1140,7 +1141,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         const declaration = action ? readResolvedActionContribution(lease.registry.contributes, action) : null;
                         return action && declaration?.definition.inputSchema
                             ? { target, action, inputSchema: declaration.definition.inputSchema } : null;
-                    } finally { await lease.release(); }
+                    } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.registry_lease.cleanup'); }
                 },
             });
             if ('errorCode' in copy) return copy;
@@ -1371,7 +1372,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             ? await host.acquirePluginRuntimeRegistryLease() : tryAcquireAuthoritativePluginRuntimeRegistryLease();
         if (!lease) return null;
         try { return readDeploymentTargetV1(source, lease.registry.contributes.deploymentTargets); }
-        finally { await lease.release(); }
+        finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.registry_lease.cleanup'); }
     }
     const failureEnrollment = createPlatformFailureEnrollmentForHost({ ...host,
         readEnvironment: targetHostReaders.readEnvironment });
@@ -2758,7 +2759,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 signal.throwIfAborted();
                 if (error instanceof Error && 'code' in error && error.code === 'reference_unavailable') return null;
                 throw error;
-            } finally { await lease.release(); }
+            } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.registry_lease.cleanup'); }
         },
         readDeploymentEnvironment: targetHostReaders.readEnvironment,
         readPreparedDeploymentContent,

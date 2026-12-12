@@ -13,6 +13,7 @@ import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/contro
 import { resolveCloudflaredExecutable } from '@/packagedRuntime/installables/sourceAdapters/cloudflared';
 import { readOwnServerLoopbackPublishedPort } from './dockerEndpoint';
 import { resolveOwnServerDeploymentEnvironmentInstanceIdForHost } from './paths';
+import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 
 type NativeHost = Readonly<{
     acquirePluginRuntimeRegistryLease(): Promise<PluginRuntimeRegistryLease>;
@@ -89,7 +90,7 @@ async function readOrigin(host: NativeHost, input: OriginSelection, signal: Abor
             if (!retained) observation.dispose();
         }
     } finally {
-        await lease.release();
+        await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.temporary_domain.cleanup');
     }
 }
 

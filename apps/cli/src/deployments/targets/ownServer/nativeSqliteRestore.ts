@@ -7,6 +7,7 @@ import type { AdmittedServiceExecContextV1 } from '@/daemon/local/services/launc
 import { admitServiceCommandInputForHost } from '@/daemon/local/services/launch/serviceCommand';
 import type { NativeSqliteOperation } from '@/daemon/local/services/launch/nativeSqliteCommand';
 import type { OwnServerNativeRestoreInput, OwnServerNativeUploadRestoreInput } from './nativeRestore';
+import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 
 type Input = Pick<OwnServerNativeRestoreInput, 'project' | 'render' | 'context'>
     & Partial<Pick<OwnServerNativeRestoreInput, 'runtimeImage' | 'readAccess'>>
@@ -99,12 +100,26 @@ export function createNativeSqliteRestore(input: Input, admitRestic: (request: R
             const operationId = context.operation.operationId;
             const physicalName = `happier_${createHash('sha256').update(operationId + target.service).digest('hex')}_backup`;
             const owned = await project.openVolumeRestoreStage({ ...common(), operationId, physicalName, mode: 'fresh' });
+            let hasPrimaryError = false;
             try {
                 checked(await sqlite(target, { kind: 'snapshot', destination: 'backup' }, owned));
                 return await executeAdmittedServiceCommand(admitServiceCommandStreamForHost({
                     producer: await owned.admit({ ...common(), runtimeImage: await resticImage(), file: { mode: 'read', name: 'backup' } }),
                     consumer: await admitRestic(request) }));
-            } finally { await project.settleNative(); await owned.dispose(); }
+            } catch (error) {
+                hasPrimaryError = true;
+                throw error;
+            } finally {
+                try {
+                    if (hasPrimaryError) {
+                        await settleDeploymentCleanup('settle_native', () => project.settleNative(), 'deployment.sqlite_backup.cleanup');
+                    } else {
+                        await project.settleNative();
+                    }
+                } finally {
+                    await settleDeploymentCleanup('sqlite_backup_stage', () => owned.dispose(), 'deployment.sqlite_backup.cleanup');
+                }
+            }
         },
     };
 }

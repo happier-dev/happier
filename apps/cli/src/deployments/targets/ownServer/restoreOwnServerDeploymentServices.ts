@@ -19,6 +19,7 @@ import { createOwnServerTelemetryRelayForward, ownServerTelemetryRelayKey } from
 import { acquirePrivateServiceContainerBridge, resolvePrivateServiceContainerRelayHost, type PrivateServiceContainerBridge } from './privateServiceContainerBridge';
 import { retainServiceReferenceForwardCleanup } from './serviceReferenceForwardCustody';
 import { logger } from '@/ui/logger';
+import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 
 export type RestoreOwnServerDeploymentServicesInput = Readonly<{
     serverId: string;
@@ -87,13 +88,16 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
     let closingReferences: Promise<void> | undefined;
     const closeReferences = (): Promise<void> => closingReferences ??= (async () => {
         try {
-            for (const observation of relayObservations) observation.dispose();
-            const results = await Promise.allSettled([serviceReferences?.close(), ...[...telemetryRelays.values()].map(async pending => {
-                const relay = await pending.catch(() => undefined);
-                await relay?.close();
-            })]);
-            const failure = results.find(result => result.status === 'rejected');
-            if (failure) throw failure.reason;
+            for (const observation of relayObservations) {
+                await settleDeploymentCleanup('telemetry_relay_observation', () => observation.dispose(), 'deployment.service_restoration.cleanup');
+            }
+            await settleDeploymentCleanup('service_references', serviceReferences ? () => serviceReferences!.close() : undefined, 'deployment.service_restoration.cleanup');
+            for (const pending of telemetryRelays.values()) {
+                await settleDeploymentCleanup('telemetry_relay', async () => {
+                    const relay = await pending.catch(() => undefined);
+                    await relay?.close();
+                }, 'deployment.service_restoration.cleanup');
+            }
         } finally { forwardCleanup?.forget(); }
     })();
     const consumers: Awaited<ReturnType<typeof produceEnvironmentProjectServices>>[number][] = [];
@@ -116,8 +120,10 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
     let references = 1;
     const release = async () => {
         if (--references !== 0) return;
-        try { try { await closeReferences(); } finally { await launch?.release(); await runtime.settleNative(); } }
-        finally { await readPluginExecProcessCustodyForHost(runtime.exec).requestStop(); }
+        await settleDeploymentCleanup('close_service_references', () => closeReferences(), 'deployment.service_restoration.cleanup');
+        await settleDeploymentCleanup('launch_lease', launch ? () => launch!.release() : undefined, 'deployment.service_restoration.cleanup');
+        await settleDeploymentCleanup('settle_native', () => runtime.settleNative(), 'deployment.service_restoration.cleanup');
+        await settleDeploymentCleanup('stop_exec_processes', () => readPluginExecProcessCustodyForHost(runtime.exec).requestStop(), 'deployment.service_restoration.cleanup');
     };
     try {
         const tool = await runtime.exec.systemTools.resolve({ toolId: 'docker', purpose: 'deployment-native-compose',
