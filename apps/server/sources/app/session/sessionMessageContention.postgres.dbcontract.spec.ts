@@ -17,7 +17,7 @@ import { enqueuePendingMessage } from "@/app/session/pending/pendingMessageServi
 import { createSessionMessage } from "@/app/session/sessionWriteService";
 import { lockShareableSessionInTx } from "@/app/share/lockShareableSessionInTx";
 import { db, initDbPostgres } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { afterTx, inTx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 
 function latch() {
@@ -672,6 +672,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
 
         const legacyWritePublished = latch();
         const release = latch();
+        const concurrentTxEntered = latch();
+        const releaseConcurrentTx = latch();
+        let legacyCommitEffect = false;
         let legacyPid: number | undefined;
         const legacyShareChange = inTx(async tx => {
             // The released share deletion updates the grant and Account rows without taking a Session write lock.
@@ -683,10 +686,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
             await markAccountChanged(tx, { accountId: collaborator.id, kind: "session", entityId: sessionId });
             legacyWritePublished.resolve();
             await release.promise;
+            afterTx(tx, () => { legacyCommitEffect = true; });
         });
         void legacyShareChange.catch(() => undefined);
 
         let send: ReturnType<typeof createSessionMessage> | undefined;
+        let concurrentTx: Promise<void> | undefined;
         try {
             await Promise.race([legacyWritePublished.promise, legacyShareChange]);
             send = createSessionMessage({ ...owner, localId: randomUUID(), ciphertext: "new transcript message" });
@@ -697,20 +702,28 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
                 `;
                 return Number(count);
             }).toBe(1);
+            concurrentTx = inTx(async tx => {
+                await tx.$queryRaw`SELECT 1`;
+                concurrentTxEntered.resolve();
+                await releaseConcurrentTx.promise;
+            });
+            void concurrentTx.catch(() => undefined);
+            await Promise.race([concurrentTxEntered.promise, concurrentTx]);
             release.resolve();
             await legacyShareChange;
             const result = await send;
             expect(result).toMatchObject({ ok: true, didWrite: true });
             if (!result.ok) throw new Error("Expected transcript write to succeed");
-            expect(result.participantCursors.map(cursor => cursor.accountId).sort())
-                .toEqual([owner.actorUserId, currentRecipient.id].sort());
+            expect({ recipients: result.participantCursors.map(cursor => cursor.accountId).sort(), legacyCommitEffect })
+                .toEqual({ recipients: [owner.actorUserId, currentRecipient.id].sort(), legacyCommitEffect: true });
             const change = await db.accountChange.findUniqueOrThrow({ where: { accountId_kind_entityId: {
                 accountId: collaborator.id, kind: "session", entityId: sessionId,
             } } });
             expect(change.hint).toBeNull();
         } finally {
             release.resolve();
-            await Promise.allSettled([legacyShareChange, send]);
+            releaseConcurrentTx.resolve();
+            await Promise.allSettled([legacyShareChange, send, concurrentTx]);
         }
     });
 

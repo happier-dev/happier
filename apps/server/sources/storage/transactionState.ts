@@ -1,18 +1,17 @@
 import type { TransactionClient } from "@/storage/prisma";
 
-const transactionState = Symbol();
-
 type TransactionState = {
     afterCommit: Array<() => void>;
     postgresReadCommitted: boolean;
 };
 
-type ManagedTransaction = TransactionClient & { [transactionState]?: TransactionState };
+// Native Prisma transaction proxies can share their backing target. Each proxy is its own transaction.
+const transactionStates = new WeakMap<TransactionClient, TransactionState>();
 
 export function attachTransactionState(tx: TransactionClient, state: TransactionState): void {
-    (tx as ManagedTransaction)[transactionState] = state;
+    transactionStates.set(tx, state);
 }
 
 export function readTransactionState(tx: TransactionClient): TransactionState | undefined {
-    return (tx as ManagedTransaction)[transactionState];
+    return transactionStates.get(tx);
 }

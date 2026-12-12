@@ -392,8 +392,11 @@ share grant while verifying access, so downgrades and revocations from older ser
 are ordered with the send during an upgrade. Read Committed publications verify the
 recipient set after advancing its Account cursors. A share change that committed
 while the publisher waited rolls back and replays the publication with current recipients.
-Older servers publish share changes in actor-first order, so across sessions a mixed
-deployment can still encounter a deadlock and use the existing transaction retry budget.
+Older servers publish share changes in actor-first order, so a mixed deployment can
+still encounter a deadlock across sessions. Upgraded workers replay their aborted
+transaction within the existing retry budget. If PostgreSQL aborts a v0.2.28 worker
+and Prisma returns an opaque model-query error, that request rolls back and the
+caller may need to retry it.
 Pending mutations use a nonblocking
 row lock before changing an existing Pending row. If an older server already holds
 that row and still needs the Session lock, the current transaction releases its locks
