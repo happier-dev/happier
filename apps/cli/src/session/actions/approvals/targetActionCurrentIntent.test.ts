@@ -3,6 +3,7 @@ import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
 import { ApprovalExecutionOriginV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createTargetActionCurrentIntentAdapter } from './targetActionCurrentIntent';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
@@ -22,6 +23,30 @@ function deliverApproved(artifactId: string, request: TargetActionApprovalReques
 }
 
 describe('target action current-intent adapter', () => {
+  it('passes through the Artifact encryption refusal when cancelling a live waiter', async () => {
+    const read = vi.fn(async () => null);
+    const update = vi.fn(async () => ({ ok: true as const }));
+    const adapter = createTargetActionCurrentIntentAdapter({
+      create: async (request, onReady) => {
+        onReady?.({ artifactId: 'live-recipient-refusal', request });
+        throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+      },
+      read, update,
+    });
+    await expect(adapter({
+      action: { qualifiedId: 'acme.alpha/actions/run', pluginId: 'acme.alpha', localId: 'run',
+        occurrenceId: '7', sourceCustody: developmentCustody, dangerLevel: 'writesRemote',
+        scopes: ['global'], surfaces: ['cli'], hostAccess: [], input: { value: 'write' },
+        policyFingerprint: 'b'.repeat(64), confirmation: { title: 'Apply change' } },
+      fingerprint: 'a'.repeat(64), surface: 'cli', approvalInputCustody: 'live_only',
+    })).resolves.toEqual({
+      status: 'unavailable', code: 'recipient_key_unavailable',
+      data: { details: { reason: 'encryption_inconsistent' } },
+    });
+    expect(read).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it('accepts a live decision racing Artifact creation without opening an observer before publication', async () => {
     const artifactId = 'live-create-race';
     const read = vi.fn(async () => null);

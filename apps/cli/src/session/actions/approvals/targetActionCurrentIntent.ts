@@ -11,6 +11,7 @@ import type { createCliApprovalsArtifactStore } from './artifactStore';
 import { persistTargetActionReceipt } from './targetActionSettlement';
 import { buildTargetActionApprovalDecisionResult, createTargetActionAutomaticContinuationV1 } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { traceExternalActionInnerStage } from '@/daemon/externalActions/externalActionPhase';
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 function createTargetActionApprovalRequestCandidate(
   currentIntent: TargetActionCurrentIntentRequest,
@@ -146,6 +147,9 @@ export function createTargetActionCurrentIntentAdapter(deps: Readonly<{
     catch (error) {
       await liveDecision.cancelCreation();
       currentIntent.reportUnavailable?.('approval_artifact_create_failed');
+      if (error instanceof AccountRecipientKeyUnavailableError) {
+        return { status: 'unavailable', code: error.code, data: { details: { reason: error.reason } } };
+      }
       throw error;
     }
     const artifactId = created.artifactId.trim();
