@@ -32,6 +32,7 @@ import {
     type ExternalActionTargetV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isDeploymentChildRootActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { isExactDeploymentBuildLogCarrierAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionResolvedTargetV1, signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1,
@@ -296,6 +297,9 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                 const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
                     v: 1, token: `test-external-action-authorization:${envelope.requestId}`,
                     ...(requesterOperationRead ? { requesterOperationReadInstallationPublicKey: encodeBase64(installation.publicKey, 'base64url') } : {}),
+                    ...(isExactDeploymentBuildLogCarrierAdmissionV1(deploymentReadAdmission, machine.id)
+                        && deploymentReadAdmission.installationId === machine.installationId
+                        ? { deploymentReadCarrierInstallationPublicKey: encodeBase64(installation.publicKey, 'base64url') } : {}),
                     binding: {
                         accountId: params.accountId, authentication: { kind: 'account', tokenEpoch: params.tokenEpoch },
                         serverIdentityId: params.serverIdentityId, machineId: machine.id,

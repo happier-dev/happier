@@ -364,7 +364,7 @@ it.each(['current', 'validation refused'] as const)('handles the r20 repository-
     const linked = { ok: true, environmentId: input.environmentId, revision: 2,
         targetLinkId: 'r20-link', targetLinkRevision: 1 };
     await answerLinkController(environment.controllerMachineId, body => {
-        expect(DeploymentActionInputSchemasV1['deployments.targets.link'].parse(body)).toMatchObject(input);
+        expect(DeploymentActionInputSchemasV1['deployments.targets.link'].parse(body)).toMatchObject({ ...input, serverId: writer.serverIdentityId });
         return outcome === 'current' ? linked : { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid',
             details: { diagnostic } };
     }, result => ActionExecuteFailureSchema.safeParse(result).data ?? null);
@@ -595,7 +595,7 @@ it('routes reviewed resource creation to the controller without authoring a gues
     const linked = { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1,
         targetLinkId: 'created-link', targetLinkRevision: 1 };
     await answerLinkController(detail.environment.controllerMachineId, body => {
-        expect(DeploymentTargetLinkCreateIntentInputV1Schema.parse(body)).toEqual(input);
+        expect(DeploymentTargetLinkCreateIntentInputV1Schema.parse(body)).toEqual({ ...input, serverId: writer.serverIdentityId });
         return linked;
     });
     const executor = createActionExecutor(createUiDeploymentActionDeps(writer) as ActionExecutorDeps);
@@ -629,7 +629,7 @@ it.each([false, true])('retains controller failure-observer enrollment after UI 
     // The daemon boundary returns the enrollment owner's result; raw storage cannot enroll.
     homes.answer(serverId, `POST /v1/deployments/environments/${detail.environment.id}/targets`, { body: linked });
     await answerLinkController(detail.environment.controllerMachineId, body => {
-        expect(body).toEqual(DeploymentActionInputSchemasV1['deployments.targets.link'].parse(input));
+        expect(body).toEqual(DeploymentActionInputSchemasV1['deployments.targets.link'].parse({ ...input, serverId: writer.serverIdentityId }));
         return enrolled;
     });
     const executor = createActionExecutor(createUiDeploymentActionDeps(writer) as ActionExecutorDeps);
@@ -675,7 +675,7 @@ it.each([
     homes.answer(serverId, '/v1/actions/deployments.templates.instantiate', { select: body => {
         const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
         expect(envelope.target).toEqual({ kind: 'machine', machineId: 'template-controller' });
-        expect(envelope.input).toEqual({ ...input, mode });
+        expect(envelope.input).toEqual({ ...input, mode, serverId: requireAccount().serverIdentityId });
         return { body: { v: 1, actionId: 'deployments.templates.instantiate', requestId: envelope.requestId, execution: { ok: true, result } } };
     } });
     const deps = createUiDeploymentActionDeps(requireAccount());
@@ -756,7 +756,7 @@ it.each(['add', 'remove', 'verify', 'invalid target'] as const)(
     // placements: only the receiving controller can admit and execute it.
     await answerControllerAction(actionId, detail.environment.controllerMachineId, (admitted, transport) => {
         expect(transport.target).toEqual({ kind: 'machine', machineId: detail.environment.controllerMachineId });
-        expect(admitted).toEqual(input);
+        expect(admitted).toEqual({ ...input, serverId: requireAccount().serverIdentityId });
         if (scenario === 'add') saved.push(domain);
         return scenario === 'invalid target' ? refusal : success;
     }, result => result === refusal ? refusal : null);
@@ -786,7 +786,7 @@ it.each([true, false])('routes current health through the selected native Machin
         : { ok: false, error: 'deployment_access_denied' } });
     await answerControllerAction('deployments.health.current', input.machineId, (admittedInput, transport) => {
         expect(transport.target).toEqual({ kind: 'machine', machineId: input.machineId });
-        expect(admittedInput).toEqual(input);
+        expect(admittedInput).toEqual({ ...input, serverId: requireAccount().serverIdentityId });
         return result;
     });
     expect(await createUiDeploymentActionDeps(requireAccount()).deploymentAction!('deployments.health.current', input,
@@ -810,7 +810,7 @@ describe('deployment record Actions retain receiving-daemon preparation', () => 
         } });
         await answerControllerAction('deployments.receipts.observe', detail.environment.controllerMachineId, (admitted, transport) => {
             expect(transport.target).toEqual({ kind: 'machine', machineId: detail.environment.controllerMachineId });
-            expect(admitted).toEqual(input);
+            expect(admitted).toEqual({ ...input, serverId: requireAccount().serverIdentityId });
             return result;
         });
         expect(await createUiDeploymentActionDeps(requireAccount()).deploymentAction!('deployments.receipts.observe', input,
@@ -890,7 +890,7 @@ describe('deployment record Actions retain receiving-daemon preparation', () => 
         expect(homes.requestsFor('/v1/artifacts')).toHaveLength(before);
         expect(homes.requestsFor(`/v1/deployments/environments/${detail.environment.id}/targets`)).toHaveLength(0);
         await answerLinkController(detail.environment.controllerMachineId, body => {
-            expect(body).toEqual(DeploymentActionInputSchemasV1['deployments.targets.link'].parse(input));
+            expect(body).toEqual(DeploymentActionInputSchemasV1['deployments.targets.link'].parse({ ...input, serverId: writer.serverIdentityId }));
             return linked;
         });
         if (prepared.kind !== 'ready') throw new Error('Expected a parent invocation ready for the UI confirmation');
@@ -953,7 +953,7 @@ describe('deployment record Actions retain receiving-daemon preparation', () => 
         // real Source/default/Artifact composition has CLI coverage in both modes.
         await answerControllerAction(actionId, 'runtime', (admitted, transport) => {
             expect(transport.target).toEqual({ kind: 'machine', machineId: 'runtime' });
-            expect(admitted).toEqual({ ...input, mode: 'preview' });
+            expect(admitted).toEqual({ ...input, mode: 'preview', serverId: requireAccount().serverIdentityId });
             return { kind: 'preview', input: prepared, review };
         });
         const deps = createUiDeploymentActionDeps(requireAccount());
@@ -982,7 +982,7 @@ describe('deployment record Actions retain receiving-daemon preparation', () => 
             creationDefaults: { values: { retainPreviousDeployments: 1 }, sources: { retainPreviousDeployments: 'builtin' } } });
         await answerControllerAction(actionId, input.machineId, (admitted, transport) => {
             expect(transport.target).toEqual({ kind: 'machine', machineId: input.machineId });
-            expect(admitted).toEqual(input);
+            expect(admitted).toEqual({ ...input, serverId: requireAccount().serverIdentityId });
             return result;
         });
         const mounted = requireAccount();
@@ -1006,7 +1006,7 @@ describe('deployment record Actions retain receiving-daemon preparation', () => 
         const result = { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1 };
         await answerControllerAction('deployments.bindings.set', 'bindings-controller', (admitted, transport) => {
             expect(transport.target).toEqual({ kind: 'machine', machineId: 'bindings-controller' });
-            expect(admitted).toEqual(input);
+            expect(admitted).toEqual({ ...input, serverId: requireAccount().serverIdentityId });
             return result;
         });
         const beforeArtifacts = homes.requestsFor('/v1/artifacts').length;
@@ -1061,7 +1061,7 @@ describe('deployment record Actions retain receiving-daemon preparation', () => 
         await answerControllerAction(actionId, machineId, (admittedInput, transport) => {
             expect(environmentReads).toBe(1);
             expect(transport.target).toEqual({ kind: 'machine', machineId });
-            expect(admittedInput).toEqual(input);
+            expect(admittedInput).toEqual({ ...input, serverId: requireAccount().serverIdentityId });
             return result;
         });
         const actual = await createUiDeploymentActionDeps(requireAccount()).deploymentAction!(actionId, input,
@@ -1114,18 +1114,29 @@ describe('deployment record Actions retain receiving-daemon preparation', () => 
         expect(homes.requests.filter(request => request.serverId === focusedHome)).toHaveLength(0);
     });
 
-    it('cancels an exact receipt through storage without controller discovery or private content', async () => {
-        const input = { serverId, environmentId: 'environment', deploymentId: 'receipt', expectedReceiptRevision: 3 };
+    it('records Stop for the exact receipt when the controller is absent before dispatch', async () => {
+        const detail = createDeploymentEnvironmentDetailV1();
+        const input = { serverId, environmentId: detail.environment.id, deploymentId: 'receipt', expectedReceiptRevision: 3 };
         const result = { ok: true as const, environmentId: input.environmentId, revision: 4,
             deploymentId: input.deploymentId, deploymentRevision: 4, state: 'outcome_unknown' as const };
+        homes.answer(serverId, `GET /v1/deployments/environments/${input.environmentId}`, { body: {
+            ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(item => item.targetLink),
+        } });
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, () => null).json(),
+        }) });
         const path = `/v1/deployments/environments/${input.environmentId}/deployments/${input.deploymentId}/transitions`;
-        homes.answer(serverId, `POST ${path}`, { select: body =>
-            DeploymentCancelTransitionInputV1Schema.safeParse(body).success
-                ? { body: result } : { status: 400, body: { ok: false, error: 'deployment_invalid' } } });
-        const before = homes.requests.length;
+        homes.answer(serverId, `POST ${path}`, { select: body => {
+            expect(DeploymentCancelTransitionInputV1Schema.parse(body)).toEqual({
+                ...input, serverId: requireAccount().serverIdentityId, kind: 'cancel',
+            });
+            return { body: result };
+        } });
         expect(await createUiDeploymentActionDeps(requireAccount()).deploymentAction!('deployments.cancel', input,
             { actionRequestId: 'cancel-original' })).toEqual(result);
-        expect(homes.requests.slice(before)).toHaveLength(1);
+        expect(homes.requestsFor('/v1/actions/deployments.cancel')).toHaveLength(0);
+        expect(homes.requestsFor('/v1/artifacts')).toHaveLength(0);
+        expect(homes.requestsFor('/v1/machines/read-batch')).toHaveLength(1);
         expect(homes.requestsFor(path)).toHaveLength(1);
     });
 
@@ -1219,7 +1230,7 @@ describe('deployment record Actions retain receiving-daemon preparation', () => 
         homes.answer(serverId, '/v1/actions/deployments.environments.update', { select: body => {
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
             expect(envelope.target).toEqual({ kind: 'machine', machineId: 'current-controller' });
-            expect(envelope.input).toEqual(input);
+            expect(envelope.input).toEqual({ ...input, serverId: requireAccount().serverIdentityId });
             return { body: { v: 1, actionId: 'deployments.environments.update', requestId: envelope.requestId,
                 execution: { ok: false, errorCode: 'needs_repository', error: 'needs_repository' } } };
         } });
@@ -1278,7 +1289,7 @@ describe('deployment record Actions retain receiving-daemon preparation', () => 
         homes.answer(serverId, `POST ${storagePath}`, { select: () => { storageWrites++; return { body: { ...receipt, state: 'queued' } }; } });
         await answerControllerAction(actionId, 'destination-controller', (admitted, transport) => {
             expect(transport.target).toEqual({ kind: 'machine', machineId: 'destination-controller' });
-            expect(admitted).toEqual(input);
+            expect(admitted).toEqual({ ...input, serverId: requireAccount().serverIdentityId });
             expect(transport.invocation).toMatchObject({ surface: 'ui', authority: 'present_user' });
             return receipt;
         }, undefined, { id: detail.environment.projectSourceId, revision: 1 });
@@ -1370,7 +1381,7 @@ it.each(['historical own UI', 'web terminal Session'] as const)('consumes one ap
             accountEncryptionMode: 'e2ee', credentials: { token: createAccountTokenForTests('owner', { currentAccount: true }),
                 secret: encodeBase64(secret, 'base64url') } });
         homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
-            body: createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+            body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId: 'srv_encrypted_create', accountId: 'owner' }),
         });
         account = await captureLazyActionAccountContext(serverId);
     }
@@ -1613,7 +1624,7 @@ it.each(['plain value', 'Saved Secret selection', 'Saved Secret selection with p
             accountEncryptionMode: 'e2ee', credentials: { token: createAccountTokenForTests('owner', { currentAccount: true }),
                 secret: encodeBase64(secret, 'base64url') } });
         homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
-            body: createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+            body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId: 'srv_encrypted_binding', accountId: 'owner' }),
         });
         account = await captureLazyActionAccountContext(serverId);
     }
@@ -1790,29 +1801,39 @@ it.each(['plain value', 'Saved Secret selection', 'Saved Secret selection with p
             ...(proposal.result && typeof proposal.result === 'object' ? proposal.result : {}) })
         : ActionApprovalRequestCreatedResultSchema.parse(proposal.result);
     expect(effects).toEqual([]);
+    const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
+    const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');
+    const openArtifact = await writer.readArtifact(artifactId, { fresh: true, ownerOnly: true });
+    if (typeof openArtifact?.body !== 'string') throw new Error('Expected readable open approval Artifact body');
+    const pending = ApprovalRequestV2Schema.parse(JSON.parse(openArtifact.body));
+    expect(pending).toMatchObject({ status: 'open', actionArgs: input });
     const executor = createDefaultActionExecutor();
     const decide = (choose = false) => executor.execute('approval.request.decide', { artifactId, decision: 'approve',
         ...(choose ? { narrowedInput: selectedInput } : {}) },
         webProposal ? { surface: 'ui', serverId }
             : { ...uiHost, serverId, expectedAccountId: writer.accountId, actionRequestId: 'person-approves-agent-bindings' });
     const decided = await decide(selectsSecret && !catalogProposal);
-    const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
     const persistedArtifact = await writer.readArtifact(artifactId, { fresh: true, ownerOnly: true });
     if (typeof persistedArtifact?.body !== 'string') throw new Error('Expected readable approval Artifact body');
     const persisted = ApprovalRequestV2Schema.parse(JSON.parse(persistedArtifact.body));
     expect(persisted, JSON.stringify({ status: persisted.status, execution: persisted.execution,
         decided, receiverResults, published: [...published],
         requests: homes.requests.map(({ method, path }) => ({ method, path })) })).toMatchObject({ status: 'executed', execution: { ok: true } });
-    expect(persisted.actionArgs).toEqual(input);
+    expect(persisted).toMatchObject({
+        actionArgs: null,
+        requestInputDigest: computeActionInputApprovalDigestV1(actionId, input),
+    });
     expect(persisted.executionOriginV1.externalActionExecutionAuthorization?.binding.actionId).toBe(
         unsignedCanonical ? undefined : proposalActionId);
+    expect(persisted.executionOriginV1.originalActionEnvelope).toBeUndefined();
+    expect(persisted.executionOriginV1.externalActionExecutionAuthorization?.invocationTransportKey).toBeUndefined();
     expect(persisted.executionOriginV1.serverId).toBe(serverId);
     if (unsignedCanonical) expect(persisted).toMatchObject({
         approval: { flow: 'deferred', result: 'required' },
         executionOriginV1: { callerPermissionMode: 'default', approvalProfileId: null,
             causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } },
     });
-    if (selectsSecret && !catalogProposal) expect(persisted).toMatchObject({ decision: { narrowedInput: selectedInput } });
+    if (selectsSecret && !catalogProposal) expect(persisted).toMatchObject({ decision: { narrowedInput: null } });
     expect(decided, JSON.stringify({ ok: decided.ok, receiverResults, approvalPlacement, published: [...published],
         persisted: { status: persisted.status, execution: persisted.execution && { ok: persisted.execution.ok,
             errorCode: persisted.execution.errorCode, error: persisted.execution.error } },

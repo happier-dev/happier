@@ -314,18 +314,15 @@ it('admits each native stage-log read with the installation key from its Home au
         },
     });
     const mintPath = '/v1/actions/deployments.logs.read/execution-authorization';
-    const rowKey = boundary.machine.installationPublicKey;
-    if (!rowKey) throw new Error('Expected installed Machine key');
-    const key = encodeBase64(decodeBase64(rowKey, 'base64'), 'base64url');
     let returnInstallationKey = true;
     let substituteInstallation = false;
     homes.answer(serverId, `POST ${mintPath}`, { select: async (_body, request) => {
         const response = await boundary.handle(new URL(request.url), request.init);
         if (!response) throw new Error('Expected stage-log mint response');
-        const minted = ExternalActionExecutionAuthorizationV1Schema.parse(await response.json());
+        const { deploymentReadCarrierInstallationPublicKey, ...minted } = ExternalActionExecutionAuthorizationV1Schema.parse(await response.json());
         return { status: response.status, body: { ...minted, ...(substituteInstallation
             ? { binding: { ...minted.binding, installationId: 'another-installation' } } : {}),
-            ...(returnInstallationKey ? { deploymentReadCarrierInstallationPublicKey: key } : {}) } };
+            ...(returnInstallationKey ? { deploymentReadCarrierInstallationPublicKey } : {}) } };
     } });
     const read = (requestId: string, reviewed = true) => executeOriginalAccountMachineAction({
         account: captured, requestId, actionId, machineId, input: { serverId: binding.serverIdentityId, ...place, tail: true },
