@@ -9469,11 +9469,14 @@ describe('native Agent session host adapter', () => {
             sessionId: session.sessionId, directory: '/tmp/acme-tools-memory-agent',
             signal: new AbortController().signal, isCurrent: () => true,
             session, publications: publications.services, readToolExecutionCapability: () => null,
-            toolsDelivery: 'shell_bridge', accountSettings: { actionsSettingsV1: { v: 1, actions: {
-                'memory.remember': { toolExposureModes: { agent: 'direct' } },
-                'memory.update': { toolExposureModes: { agent: 'direct' } },
-                'memory.forget': { toolExposureModes: { agent: 'direct' } },
-            } } },
+            toolsDelivery: 'shell_bridge', accountSettings: accountSettingsParse({
+                codingPromptBehaviorV1: { sessionTitleUpdates: 'ongoing' },
+                actionsSettingsV1: { v: 1, actions: {
+                    'memory.remember': { toolExposureModes: { agent: 'direct' } },
+                    'memory.update': { toolExposureModes: { agent: 'direct' } },
+                    'memory.forget': { toolExposureModes: { agent: 'direct' } },
+                } },
+            }),
         });
         const names = async () => (await services.happierTools?.resolveNativeBridge({ systemPrompt: '' }))?.tools.map(tool => tool.name) ?? [];
         try {
