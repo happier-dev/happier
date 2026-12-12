@@ -14,6 +14,7 @@ import { resolveProjectContextSourceV1 } from '@happier-dev/protocol/projects/pr
 import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { classifyHomeReadPreparationError } from '@/agent/prompts/library/homeReadPreparationError';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 
 export type { SessionProjectPromptStackInput } from '@/workspaces/resolveSessionProjectKey';
 
@@ -23,8 +24,11 @@ type SessionProjectPromptStackResult = Readonly<{
   designSystem?: NonNullable<ReturnType<typeof projectSourceContextV1>['designSystem']> & Readonly<{ projectSourceId: string }>;
   designBreakpoints?: ReturnType<typeof projectSourceContextV1>['designBreakpoints'];
 }>;
-const projectPending = (code: 'project_association_unavailable' | 'project_source_unavailable'): never => {
-  throw Object.assign(new Error(code), { code, status: 'preparation_pending', details: { v: 1, source: 'dependency_failure' } });
+const projectPending = (reason: 'project_association_unavailable' | 'project_source_unavailable', retryable = false): never => {
+  throw Object.assign(new Error(reason), {
+    code: retryable ? 'preparation_pending' : reason,
+    status: 'preparation_pending', reason, details: { v: 1, source: 'dependency_failure' },
+  });
 };
 
 export type SessionProjectPromptStackPreparation = Readonly<{
@@ -136,11 +140,17 @@ async function readResolvedSessionProjectPromptStack(input: SessionProjectPrompt
   if (workspaceRef.source) {
     const sourceOwner = createCliProjectSourceActionDeps({
       serverHttpBaseUrl,
+      preserveReadTransportErrors: true,
       admitAccount: async target => await isServerProfileHomeIdentity(serverId, target)
         ? null : { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' },
       resolveRequestHeaders: () => ({ Authorization: `Bearer ${input.credentials.token}` }),
     });
-    const source = ProjectSourcesReadOutputV1Schema.safeParse(await sourceOwner.projectSourcesRead!({ serverId, sourceId: workspaceRef.source.sourceId }, { signal: input.signal }));
+    const result = await sourceOwner.projectSourcesRead!({ serverId, sourceId: workspaceRef.source.sourceId }, { signal: input.signal })
+      .catch(error => {
+        input.signal?.throwIfAborted();
+        return projectPending('project_source_unavailable', classifyServerEndpointError(error).retryable);
+      });
+    const source = ProjectSourcesReadOutputV1Schema.safeParse(result);
     input.signal?.throwIfAborted();
     if (!source.success || !source.data.ok) return projectPending('project_source_unavailable');
     const context = projectSourceContextV1(source.data.source, serverId);

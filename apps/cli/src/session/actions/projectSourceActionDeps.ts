@@ -2,6 +2,7 @@ import axios from '@/api/client/credentialAxios';
 import { isAxiosError } from 'axios';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { projectUnsignedHomeAuthorizationHttpFailure, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
+import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { projectConfirmedActionHttpRefusal } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -26,6 +27,8 @@ const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, error
 /** CLI carrier of the Source contract; Account admission and request authority remain host-owned. */
 export function createCliProjectSourceActionDeps(params: Readonly<{
   serverHttpBaseUrl: string;
+  /** Session preparation consumes the read failure before projecting the public Action result. */
+  preserveReadTransportErrors?: true;
   admitAccount(serverId: string, context: ActionExecutorContext): ActionExecuteFailure | null | Promise<ActionExecuteFailure | null>;
   resolveRequestHeaders(context: ActionExecutorContext, actionId: SourceActionId,
     request: Readonly<{ method: string; path: string; body?: unknown }>): Readonly<Record<string, string>> | null
@@ -37,6 +40,7 @@ export function createCliProjectSourceActionDeps(params: Readonly<{
 }>): SourceActionDeps {
   async function request<T>(actionId: SourceActionId, serverId: string, path: string, method: string, body: unknown,
     schema: Schema<T>, context: ActionExecutorContext, prepare?: () => Promise<Readonly<{ ok: true }> | ProjectSourcesFailureV1 | ActionExecuteFailure>): Promise<T | ActionExecuteFailure | ProjectSourcesFailureV1> {
+    const preserveReadTransportErrors = params.preserveReadTransportErrors && actionId === 'projects.sources.read';
     let issued = false;
     try {
       const denied = await params.admitAccount(serverId, context);
@@ -74,6 +78,9 @@ export function createCliProjectSourceActionDeps(params: Readonly<{
       context.onTransportIssued?.();
       const response = await axios.request<unknown>({ url: `${params.serverHttpBaseUrl}${path}`, method, headers,
         ...(body === undefined ? {} : { data: body }), ...(context.signal ? { signal: context.signal } : {}), validateStatus: () => true });
+      if (preserveReadTransportErrors && response.status >= 400) {
+        throw createHttpStatusError(response.status, 'Project Source read failed');
+      }
       let output: T;
       try { output = schema.parse(response.data); }
       catch {
@@ -89,6 +96,7 @@ export function createCliProjectSourceActionDeps(params: Readonly<{
       return projectConfirmedActionHttpRefusal(output, response.status, response.data);
     } catch (error) {
       if (error instanceof SignedHomeAuthorizationHttpError) return error.failure;
+      if (preserveReadTransportErrors && issued) throw error;
       const outcome = classifyHomeDomainHttpMutationFailureV1({ error, issued, aborted: context.signal?.aborted === true });
       if (outcome === 'cancelled' || context.signal?.aborted) return { ...failure('cancelled'), failureCause: projectActionFailureCauseV1(error, actionId) };
       if (method !== 'GET' && outcome === 'outcome_unknown') return { ...failure('outcome_unknown'), failureCause: projectActionFailureCauseV1(error, actionId) };
