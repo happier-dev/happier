@@ -73,12 +73,13 @@ describe('execution-run hands-off permission ceiling', () => {
     const context = { causalPermissionAuthority: {
       kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'read-only' as const,
     } };
-    for (const [tool, input] of [
+    for (const [tool, input, refusal] of [
       ['mcp__happier__session_stop', { sessionId: 'other-session' }],
       ['mcp__happier__settings_invoke', { anchor: 'voicePrivacy.forgetVoiceAgentMemory' }],
-      ['mcp__happier__action_execute', { actionId: 'settings.set', input: { anchor: 'voiceConversations.minSpeechMs', value: 1100 } }],
+      ['mcp__happier__action_execute', { actionId: 'settings.set', input: { anchor: 'voiceConversations.minSpeechMs', value: 1100 } },
+        { reasonCode: 'permission_exceeds_ceiling' }],
     ] as const) {
-      expect.soft(handler.getImmediateDecision(tool, tool, input, context)).toEqual({ decision: 'denied' });
+      expect.soft(handler.getImmediateDecision(tool, tool, input, context)).toMatchObject({ decision: 'denied', ...refusal });
       // Normal approval remains owned by the Action executor, with no second native Ask.
       expect(handler.getImmediateDecision(tool, tool, input)).toEqual({ decision: 'approved' });
     }
