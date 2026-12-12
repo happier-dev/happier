@@ -119,30 +119,57 @@ export function resolveHappierCollectionTableColumns<Column extends HappierColle
     const last = input.columns.length - 1;
     return input.columns.map((column, index) => ({ ...column, flex: false, minWidth: column.minWidth + (index === last ? spare : 0) }));
   }
-  const visible = [...input.columns];
-  const width = (): number => visible.reduce((sum, column) => sum + column.minWidth, 0)
-    + input.gap * Math.max(0, visible.length - 1);
-  while (width() > input.availableWidth) {
-    let drop = -1;
-    visible.forEach((column, index) => {
-      if (column.flex === true) return;
-      if (drop < 0 || column.priority <= visible[drop]!.priority) drop = index;
-    });
-    if (drop < 0) break;
-    visible.splice(drop, 1);
+  const count = input.columns.length;
+  let minWidthSum = 0;
+  for (let i = 0; i < count; i += 1) minWidthSum += input.columns[i]!.minWidth;
+  let visibleCount = count;
+  let totalWidth = minWidthSum + input.gap * Math.max(0, visibleCount - 1);
+  let visible: readonly Column[] = input.columns;
+  if (totalWidth > input.availableWidth) {
+    const droppable: number[] = [];
+    for (let i = 0; i < count; i += 1) {
+      if (input.columns[i]!.flex !== true) droppable.push(i);
+    }
+    droppable.sort((left, right) => (
+      input.columns[left]!.priority - input.columns[right]!.priority || right - left
+    ));
+    const dropped = new Uint8Array(count);
+    for (let i = 0; i < droppable.length && totalWidth > input.availableWidth; i += 1) {
+      const idx = droppable[i]!;
+      dropped[idx] = 1;
+      minWidthSum -= input.columns[idx]!.minWidth;
+      visibleCount -= 1;
+      totalWidth = minWidthSum + input.gap * Math.max(0, visibleCount - 1);
+    }
+    if (visibleCount < count) {
+      const kept: Column[] = [];
+      for (let i = 0; i < count; i += 1) {
+        if (dropped[i] === 0) kept.push(input.columns[i]!);
+      }
+      visible = kept;
+    }
   }
   // Half of the room left beyond the minimum layout goes to the columns that asked to grow, each up to its cap;
   // the title (and the figures beside it) keep the other half.
-  const growable = visible.filter((column) => column.flex !== true && column.maxWidth !== undefined && column.maxWidth > column.minWidth);
-  const spare = (input.availableWidth - width()) / 2;
-  if (growable.length > 0 && spare > 0) {
-    const headroom = growable.reduce((sum, column) => sum + (column.maxWidth! - column.minWidth), 0);
-    const grant = Math.min(spare, headroom);
-    return visible.map((column) => (growable.includes(column)
-      ? { ...column, minWidth: column.minWidth + Math.floor(grant * ((column.maxWidth! - column.minWidth) / headroom)) }
-      : column));
+  const spare = (input.availableWidth - totalWidth) / 2;
+  if (spare > 0) {
+    let headroom = 0;
+    for (let i = 0; i < visible.length; i += 1) {
+      const column = visible[i]!;
+      if (column.flex !== true && column.maxWidth !== undefined && column.maxWidth > column.minWidth) {
+        headroom += column.maxWidth - column.minWidth;
+      }
+    }
+    if (headroom > 0) {
+      const grant = Math.min(spare, headroom);
+      return visible.map((column) => (
+        column.flex !== true && column.maxWidth !== undefined && column.maxWidth > column.minWidth
+          ? { ...column, minWidth: column.minWidth + Math.floor(grant * ((column.maxWidth - column.minWidth) / headroom)) }
+          : column
+      ));
+    }
   }
-  return visible.length === input.columns.length ? input.columns : visible;
+  return visible;
 }
 
 /**

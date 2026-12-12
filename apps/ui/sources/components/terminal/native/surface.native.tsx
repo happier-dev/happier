@@ -56,6 +56,8 @@ export type NativeTerminalSurfaceProps = TerminalNativeSurfaceProps & Readonly<{
 
 type PendingWrite = EmbeddedTerminalWriteCompleteEvent;
 
+const NATIVE_TERMINAL_SURFACE_STYLE: ViewStyle = Object.freeze({ flex: 1, minHeight: 0, minWidth: 0 });
+
 export const NativeTerminalSurface = React.forwardRef<EmbeddedTerminalRendererHandle, NativeTerminalSurfaceProps>(function NativeTerminalSurface(
     props,
     ref,
@@ -65,7 +67,10 @@ export const NativeTerminalSurface = React.forwardRef<EmbeddedTerminalRendererHa
         () => getOptionalHappierTerminalNativeViewManager<NativeTerminalView>(),
         [],
     );
-    const pendingWritesRef = React.useRef<PendingWrite[]>([]);
+    const pendingWritesRef = React.useRef<Set<PendingWrite> | null>(null);
+    if (pendingWritesRef.current === null) {
+        pendingWritesRef.current = new Set();
+    }
     const propsRef = React.useRef(props);
     propsRef.current = props;
 
@@ -107,7 +112,7 @@ export const NativeTerminalSurface = React.forwardRef<EmbeddedTerminalRendererHa
                     eventName,
                     payload,
                     surfaceId: propsRef.current.surfaceId,
-                    pendingWrites: pendingWritesRef.current,
+                    pendingWrites: pendingWritesRef.current!,
                     props: propsRef.current,
                 });
             })
@@ -122,7 +127,7 @@ export const NativeTerminalSurface = React.forwardRef<EmbeddedTerminalRendererHa
 
     React.useEffect(() => (
         () => {
-            rejectAllPendingWrites(pendingWritesRef.current, propsRef.current.onWriteComplete);
+            rejectAllPendingWrites(pendingWritesRef.current!, propsRef.current.onWriteComplete);
             void nativeModule?.disposeSurface?.(props.surfaceId);
         }
     ), [nativeModule, props.surfaceId]);
@@ -143,14 +148,14 @@ export const NativeTerminalSurface = React.forwardRef<EmbeddedTerminalRendererHa
                     ackedByteOffset: input.byteOffset + input.bytes.byteLength,
                     writeGeneration: input.writeGeneration,
                 };
-                pendingWritesRef.current.push(completion);
+                pendingWritesRef.current!.add(completion);
 
                 const dataBase64 = encodeBase64(input.bytes, 'base64');
                 let writeResult: Promise<unknown>;
                 try {
                     writeResult = Promise.resolve(nativeModule.writeBytes(props.surfaceId, dataBase64, input.byteOffset));
                 } catch {
-                    removePendingWrite(pendingWritesRef.current, completion);
+                    removePendingWrite(pendingWritesRef.current!, completion);
                     return false;
                 }
 
@@ -159,14 +164,14 @@ export const NativeTerminalSurface = React.forwardRef<EmbeddedTerminalRendererHa
 	                        const result = normalizeTerminalNativeWriteResult(value, completion.ackedByteOffset);
 	                        if (result.accepted) {
 	                            completePendingWrite({
-	                                pendingWrites: pendingWritesRef.current,
+	                                pendingWrites: pendingWritesRef.current!,
 	                                event: completion,
 	                                ackedByteOffset: result.byteOffset,
 	                                onWriteComplete: propsRef.current.onWriteComplete,
 	                            });
 	                        } else {
                             rejectPendingWrite({
-                                pendingWrites: pendingWritesRef.current,
+                                pendingWrites: pendingWritesRef.current!,
                                 event: completion,
                                 onWriteComplete: propsRef.current.onWriteComplete,
                             });
@@ -177,7 +182,7 @@ export const NativeTerminalSurface = React.forwardRef<EmbeddedTerminalRendererHa
                     })
                     .catch(() => {
                         rejectPendingWrite({
-                            pendingWrites: pendingWritesRef.current,
+                            pendingWrites: pendingWritesRef.current!,
                             event: completion,
                             onWriteComplete: propsRef.current.onWriteComplete,
                         });
@@ -229,7 +234,7 @@ export const NativeTerminalSurface = React.forwardRef<EmbeddedTerminalRendererHa
             accessibilitySummary={props.accessibilitySummary}
             accessibilityAccepted={props.accessibilityAccepted}
             {...nativeAccessibilityProps}
-            style={{ flex: 1, minHeight: 0, minWidth: 0 }}
+            style={NATIVE_TERMINAL_SURFACE_STYLE}
             testID={props.testID}
             onLayout={requestNativeSurface}
         />
@@ -240,7 +245,7 @@ function routeNativeEvent(input: Readonly<{
     eventName: TerminalNativeEventName;
     payload: unknown;
     surfaceId: string;
-    pendingWrites: PendingWrite[];
+    pendingWrites: Set<PendingWrite>;
     props: NativeTerminalSurfaceProps;
 }>) {
     const event = normalizeTerminalNativeEvent(input.eventName, input.payload);
@@ -291,17 +296,12 @@ function routeNativeEvent(input: Readonly<{
     }
 }
 
-function removePendingWrite(pendingWrites: PendingWrite[], event: PendingWrite): boolean {
-    const index = pendingWrites.indexOf(event);
-    if (index >= 0) {
-        pendingWrites.splice(index, 1);
-        return true;
-    }
-    return false;
+function removePendingWrite(pendingWrites: Set<PendingWrite>, event: PendingWrite): boolean {
+    return pendingWrites.delete(event);
 }
 
 function rejectPendingWrite(input: Readonly<{
-    pendingWrites: PendingWrite[];
+    pendingWrites: Set<PendingWrite>;
     event: PendingWrite;
     onWriteComplete?: (event: EmbeddedTerminalWriteCompleteEvent) => void;
 }>) {
@@ -315,20 +315,23 @@ function rejectPendingWrite(input: Readonly<{
 }
 
 function rejectAllPendingWrites(
-    pendingWrites: PendingWrite[],
+    pendingWrites: Set<PendingWrite>,
     onWriteComplete?: (event: EmbeddedTerminalWriteCompleteEvent) => void,
 ) {
-    const rejectedWrites = pendingWrites.splice(0);
-    rejectedWrites.forEach((event) => {
+    if (pendingWrites.size === 0) return;
+    const rejectedWrites = Array.from(pendingWrites);
+    pendingWrites.clear();
+    for (let i = 0; i < rejectedWrites.length; i += 1) {
+        const event = rejectedWrites[i]!;
         onWriteComplete?.({
             ...event,
             ackedByteOffset: event.byteOffset,
         });
-    });
+    }
 }
 
 function completePendingWrite(input: Readonly<{
-    pendingWrites: PendingWrite[];
+    pendingWrites: Set<PendingWrite>;
     event: PendingWrite;
     ackedByteOffset: number;
     onWriteComplete?: (event: EmbeddedTerminalWriteCompleteEvent) => void;

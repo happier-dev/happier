@@ -22,16 +22,30 @@ export type SelectedPaneSlotDescriptor = Readonly<{
     presentation?: PaneSlotPresentation;
 }>;
 
+const SELECTED_PANE_SLOT_TAB_KEYS: Readonly<Record<SelectedPaneSlot, string>> = Object.freeze({
+    right: '["paneSlot","right"]',
+    bottom: '["paneSlot","bottom"]',
+    detailsOverlay: '["paneSlot","detailsOverlay"]',
+});
+
+const RESOURCE_ID_CACHE = new WeakMap<SelectedPaneDestinationV1, string>();
+
 /** Slots keep their address when an existing window is retargeted to another selection. */
 export function selectedPaneDestinationTabKey(slot: SelectedPaneSlot): string {
-    return JSON.stringify(['paneSlot', slot]);
+    return SELECTED_PANE_SLOT_TAB_KEYS[slot] ?? JSON.stringify(['paneSlot', slot]);
 }
 
 export function readSelectedPaneDestinationSlot(tabKey: string): SelectedPaneSlot | null {
-    for (const slot of SELECTED_PANE_SLOTS) {
-        if (selectedPaneDestinationTabKey(slot) === tabKey) return slot;
+    switch (tabKey) {
+        case '["paneSlot","right"]':
+            return 'right';
+        case '["paneSlot","bottom"]':
+            return 'bottom';
+        case '["paneSlot","detailsOverlay"]':
+            return 'detailsOverlay';
+        default:
+            return null;
     }
-    return null;
 }
 
 export function isSelectedPaneDestinationTabKey(tabKey: string): boolean {
@@ -48,8 +62,14 @@ export function isSelectedPaneSlotVisible(
 }
 
 export function selectedPaneDestinationResourceId(destination: SelectedPaneDestinationV1): string {
-    return JSON.stringify(destination.kind === 'builtin' ? ['builtin', destination.id]
+    const cached = RESOURCE_ID_CACHE.get(destination);
+    if (cached !== undefined) return cached;
+    const id = JSON.stringify(destination.kind === 'builtin' ? ['builtin', destination.id]
         : ['plugin', destination.destination.pluginId, destination.destination.localId, destination.instanceKey ?? null]);
+    if (Object.isFrozen(destination) && (destination.kind === 'builtin' || Object.isFrozen(destination.destination))) {
+        RESOURCE_ID_CACHE.set(destination, id);
+    }
+    return id;
 }
 
 export function enumerateSelectedPaneSlots(scope: PaneScopeState): readonly SelectedPaneSlotDescriptor[] {
@@ -75,7 +95,36 @@ export function enumerateSelectedPaneSlots(scope: PaneScopeState): readonly Sele
 }
 
 export function findSelectedPaneSlot(scope: PaneScopeState, tabKey: string): SelectedPaneSlotDescriptor | null {
-    return enumerateSelectedPaneSlots(scope).find(slot => slot.tabKey === tabKey) ?? null;
+    const slot = readSelectedPaneDestinationSlot(tabKey);
+    if (!slot) return null;
+    if (slot === 'detailsOverlay') {
+        const overlay = scope.details.overlay;
+        if (!overlay) return null;
+        const destination: SelectedPaneDestinationV1 = {
+            kind: 'plugin',
+            destination: overlay.destination,
+            ...(overlay.instanceKey === undefined ? {} : { instanceKey: overlay.instanceKey }),
+        };
+        return {
+            slot: 'detailsOverlay',
+            tabKey: SELECTED_PANE_SLOT_TAB_KEYS.detailsOverlay,
+            resourceId: selectedPaneDestinationResourceId(destination),
+            paneType: 'detailsPane',
+            destination,
+            ...(overlay.presentation ? { presentation: overlay.presentation } : {}),
+        };
+    }
+    const state = scope[slot];
+    const destination = state.selectedDestination ?? (state.activeTabId ? createBuiltinPaneDestination(state.activeTabId) : null);
+    if (!destination || (!state.isOpen && !state.presentation)) return null;
+    return {
+        slot,
+        tabKey: SELECTED_PANE_SLOT_TAB_KEYS[slot],
+        resourceId: selectedPaneDestinationResourceId(destination),
+        paneType: slot === 'right' ? 'rightPane' : 'bottomPane',
+        destination,
+        ...(state.presentation ? { presentation: state.presentation } : {}),
+    };
 }
 
 /** A failed native retarget restores selection without undoing flushed drafts or sibling edits. */

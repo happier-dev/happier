@@ -2,25 +2,15 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { BotTemplateReleaseResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { PLUGIN_PUBLICATION_BOT_TEMPLATE_CHILD_ROLE, pluginPublicationReviewedChildren } from '@happier-dev/protocol/actions/specs/pluginPublication';
-import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type {
   PluginPublicationEffectResult, PluginPublicationMetadata, PluginPublicationPrepared,
   PluginPublishInspectActionInput, PluginPublishInspectResult, PluginPublishPrepareActionInput,
   PluginPublishPrepareResult, PluginPublishActionInput, PluginPublishResult,
   PluginPublishStatusActionInput, PluginPublishStatusResult,
 } from '@happier-dev/protocol/actions/specs/pluginPublication';
-import semver from 'semver';
 
-import { packLocalPlugin } from '../packaging/pack';
-import { createNpmRegistryHttpsClient } from '../distribution/npm/httpsClient';
-import { createNpmRegistryProfileService } from '../distribution/npm/profiles/service';
-import { checkNpmPublication, npmPackageUrl, publishNpmPackage, readNpmPackageVersionHistory } from '../distribution/npm/publish';
-import { evaluatePluginAuthorSource, resolvePluginAuthoringSource } from './sourceModule';
-import { createPluginGithubActionDependencies, inspectPluginPublicationGithub, publishPluginGithub } from './publishGithub';
-import { withPluginPublicationTempDirectory, withPublicationProject } from './publicationProject';
+import type { createNpmRegistryHttpsClient } from '../distribution/npm/httpsClient';
+import type { createNpmRegistryProfileService } from '../distribution/npm/profiles/service';
 
 export type PluginPublicationOptions = Readonly<{
   happyHomeDir?: string;
@@ -42,7 +32,8 @@ async function optionalText(path: string): Promise<string | undefined> {
 }
 
 type RegistryAccess = Parameters<Parameters<ReturnType<typeof createNpmRegistryProfileService>['withAuthorization']>[1]>[0];
-function registryClient(access: RegistryAccess, options: PluginPublicationOptions) {
+async function registryClient(access: RegistryAccess, options: PluginPublicationOptions) {
+  const { createNpmRegistryHttpsClient } = await import('../distribution/npm/httpsClient');
   return createNpmRegistryHttpsClient({ ...options.npmHttp, registryOrigin: access.profile.origin,
     allowPrivateNetwork: access.profile.allowPrivateNetwork, authorizationHeader: access.authorizationHeader, signal: options.signal });
 }
@@ -57,14 +48,16 @@ export async function inspectPluginPublication(input: PluginPublishInspectAction
   try {
     options.signal?.throwIfAborted();
     if (input.botTemplate) {
+      const { withPublicationProject } = await import('./publicationProject');
       const result = await withPublicationProject(input, projectRoot => inspectPluginPublication({ ...input, projectRoot, botTemplate: undefined, includeGithub: undefined }, options));
       if (result.status !== 'ready') return result;
       const { projectRoot: _generatedRoot, ...inspection } = result;
       const github = input.includeGithub && input.projectRoot
-        ? await inspectPluginPublicationGithub({ directory: input.projectRoot, signal: options.signal }) : undefined;
+        ? await (await import('./publishGithub')).inspectPluginPublicationGithub({ directory: input.projectRoot, signal: options.signal }) : undefined;
       return { ...inspection, ...(input.projectRoot ? { projectRoot: input.projectRoot } : {}), ...(github ? { github } : {}) };
     }
     if (!input.projectRoot) return failure('publication_source_required', 'Choose a plugin source.');
+    const { evaluatePluginAuthorSource, resolvePluginAuthoringSource } = await import('./sourceModule');
     const source = await resolvePluginAuthoringSource(input.projectRoot);
     if (!source.ok) return { status: 'failed', diagnostics: [...source.diagnostics] };
     const projectRoot = source.kind === 'manifest' ? source.source.pluginRootPath : source.entry.packageRoot;
@@ -77,6 +70,15 @@ export async function inspectPluginPublication(input: PluginPublishInspectAction
     const manifest = source.kind === 'manifest' ? source.source.manifest : (await evaluatePluginAuthorSource({ locator: input.projectRoot })).manifest;
     // This is a preview of the author input; the pack owner validates and produces the effective publication candidate.
     const packageJson = JSON.parse(packageText) as Record<string, unknown>;
+    const [
+      { createNpmRegistryProfileService },
+      { resolvePluginLocalizedStringV2Text },
+      { default: semver },
+    ] = await Promise.all([
+      import('../distribution/npm/profiles/service'),
+      import('@happier-dev/protocol/plugins/contributions/public-types'),
+      import('semver'),
+    ]);
     const [readme, changelog, snapshot] = await Promise.all([
       optionalText(join(projectRoot, 'README.md')), optionalText(join(projectRoot, 'CHANGELOG.md')),
       createNpmRegistryProfileService({ happyHomeDir: options.happyHomeDir }).snapshot(),
@@ -92,9 +94,10 @@ export async function inspectPluginPublication(input: PluginPublishInspectAction
     let releasedVersion = manifest.version;
     const packageName = input.packageName ?? publication.packageName;
     if (input.profileId && packageName) {
+      const { npmPackageUrl, readNpmPackageVersionHistory } = await import('../distribution/npm/publish');
       const result = await createNpmRegistryProfileService({ happyHomeDir: options.happyHomeDir }).withAuthorization(input.profileId,
         async access => readNpmPackageVersionHistory({ registryOrigin: access.profile.origin, packageName,
-          client: registryClient(access, options), signal: options.signal }));
+          client: await registryClient(access, options), signal: options.signal }));
       if (result.status === 'available') {
         history = { packageUrl: npmPackageUrl(result.registryOrigin, result.packageName),
           versions: result.versions.map(version => ({ version, versionUrl: npmPackageUrl(result.registryOrigin, result.packageName, version) })) };
@@ -108,7 +111,7 @@ export async function inspectPluginPublication(input: PluginPublishInspectAction
     const major = semver.inc(releasedVersion, 'major');
     const resources = (manifest.contributes?.resources ?? []).flatMap(resource => resource.source === 'dynamic' ? []
       : [{ id: resource.id, path: resource.path, contentType: resource.contentType, kind: resource.kind }]);
-    const github = input.includeGithub ? await inspectPluginPublicationGithub({ directory: projectRoot, signal: options.signal }) : undefined;
+    const github = input.includeGithub ? await (await import('./publishGithub')).inspectPluginPublicationGithub({ directory: projectRoot, signal: options.signal }) : undefined;
     return { status: 'ready', projectRoot, publication, profiles: [...snapshot.profiles],
       resources, ...(github ? { github } : {}),
       ...(patch && minor && major ? { nextVersions: { patch, minor, major } } : {}), ...(history ? { history } : {}) };
@@ -125,6 +128,15 @@ type PublicationCandidate = Readonly<{
 
 async function withCandidate<T>(input: PluginPublishPrepareActionInput, options: PluginPublicationOptions,
   use: (candidate: PublicationCandidate) => Promise<T>): Promise<T | Extract<PluginPublishPrepareResult, { status: 'failed' }>> {
+  const [
+    { withPluginPublicationTempDirectory, withPublicationProject },
+    { packLocalPlugin },
+    { resolvePluginLocalizedStringV2Text },
+  ] = await Promise.all([
+    import('./publicationProject'),
+    import('../packaging/pack'),
+    import('@happier-dev/protocol/plugins/contributions/public-types'),
+  ]);
   return withPluginPublicationTempDirectory('plugin-publication', async directory => {
     options.signal?.throwIfAborted();
     const packed = await withPublicationProject(input, projectRoot => packLocalPlugin({ locator: projectRoot,
@@ -178,6 +190,15 @@ export async function publishPluginPublication(input: PluginPublishActionInput, 
       options.signal?.throwIfAborted();
       if (input.botTemplate && !input.githubOnly) {
         if (!options.hostReviewedChild) return { status: 'failed' as const, code: 'template_admission_unavailable' };
+        const [
+          { PLUGIN_PUBLICATION_BOT_TEMPLATE_CHILD_ROLE, pluginPublicationReviewedChildren },
+          { BotTemplateReleaseResultV1Schema },
+          { sameStrictJsonValue },
+        ] = await Promise.all([
+          import('@happier-dev/protocol/actions/specs/pluginPublication'),
+          import('@happier-dev/protocol/bots/templates/botTemplateActionsV1'),
+          import('@happier-dev/protocol/json/strictJsonValue'),
+        ]);
         const releaseChild = pluginPublicationReviewedChildren(input).find(child => child.role === PLUGIN_PUBLICATION_BOT_TEMPLATE_CHILD_ROLE)!;
         const released = await options.hostReviewedChild.invoke({ action: 'template.release', role: releaseChild.role, input: releaseChild.input! });
         if (!released.ok) return { status: 'failed' as const, code: released.errorCode };
@@ -187,10 +208,17 @@ export async function publishPluginPublication(input: PluginPublishActionInput, 
         if (!sameStrictJsonValue(result.release, reviewedRelease)) return { status: 'failed' as const, code: 'version_mismatch' };
         options.signal?.throwIfAborted();
       }
+      const [
+        { createNpmRegistryProfileService },
+        { checkNpmPublication, publishNpmPackage },
+      ] = await Promise.all([
+        import('../distribution/npm/profiles/service'),
+        import('../distribution/npm/publish'),
+      ]);
       const result = await createNpmRegistryProfileService({ happyHomeDir: options.happyHomeDir }).withAuthorization(input.profileId, async access => {
         const coordinate = { registryOrigin: access.profile.origin, packageName: candidate.manifest.name, version: candidate.manifest.version,
           integrity: candidate.preparation.npmIntegrity };
-        const client = registryClient(access, options);
+        const client = await registryClient(access, options);
         if (input.githubOnly) return await checkNpmPublication({ ...coordinate, client, signal: options.signal });
         if (!access.authorizationHeader) return { status: 'authentication_required' as const, ...coordinate };
         return await publishNpmPackage({ registryOrigin: access.profile.origin, manifest: candidate.manifest,
@@ -200,6 +228,7 @@ export async function publishPluginPublication(input: PluginPublishActionInput, 
       if (!options.hostReviewedChild) return { ...result, github: { status: 'failed' as const, phase: 'repository' as const,
         pushed: false, errorCode: 'github_admission_unavailable' } };
       try {
+        const { createPluginGithubActionDependencies, publishPluginGithub } = await import('./publishGithub');
         const github = await publishPluginGithub({ directory: candidate.preparation.projectRoot, selection: input.github,
           signal: options.signal, ...createPluginGithubActionDependencies(options.hostReviewedChild) });
         return { ...result, github };
@@ -214,8 +243,15 @@ export async function publishPluginPublication(input: PluginPublishActionInput, 
 export async function checkPluginPublicationStatus(input: PluginPublishStatusActionInput, options: PluginPublicationOptions = {}): Promise<PluginPublishStatusResult> {
   try {
     options.signal?.throwIfAborted();
+    const [
+      { createNpmRegistryProfileService },
+      { checkNpmPublication },
+    ] = await Promise.all([
+      import('../distribution/npm/profiles/service'),
+      import('../distribution/npm/publish'),
+    ]);
     return await createNpmRegistryProfileService({ happyHomeDir: options.happyHomeDir }).withAuthorization(input.profileId,
       async access => checkNpmPublication({ registryOrigin: access.profile.origin, packageName: input.packageName,
-        version: input.version, integrity: input.integrity, client: registryClient(access, options), signal: options.signal }));
+        version: input.version, integrity: input.integrity, client: await registryClient(access, options), signal: options.signal }));
   } catch (error) { return privateFailure(error, options.signal); }
 }

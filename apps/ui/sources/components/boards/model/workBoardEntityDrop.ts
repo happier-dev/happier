@@ -30,13 +30,130 @@ export class WorkBoardUiAdmissionError extends Error {
     constructor(readonly code: string) { super(code); this.name = 'WorkBoardUiAdmissionError'; }
 }
 
+type CachedBoardStaticIndex = Readonly<{
+    picked: WorkBoardV1['source']['picked'];
+    pickedLength: number;
+    pickedKeys: ReadonlySet<string>;
+    widgets: WorkBoardV1['widgets'];
+    widgetsLength: number;
+    widgetKeys: readonly string[];
+    byMembership: WeakMap<BoardMembership, CachedBoardMembershipIndex>;
+}>;
+
+type CachedBoardMembershipIndex = Readonly<{
+    members: BoardMembership['members'];
+    membersLength: number;
+    memberKeys: ReadonlySet<string>;
+    canvasKeys: readonly string[];
+    canvasKeySet: ReadonlySet<string>;
+}>;
+
+const boardStaticIndexCache = new WeakMap<WorkBoardV1, CachedBoardStaticIndex>();
+
+function getBoardStaticIndex(board: WorkBoardV1): CachedBoardStaticIndex {
+    const picked = board.source.picked;
+    const widgets = board.widgets;
+    const widgetsLength = widgets?.length ?? 0;
+    const cached = boardStaticIndexCache.get(board);
+    if (
+        cached
+        && cached.picked === picked
+        && cached.pickedLength === picked.length
+        && cached.widgets === widgets
+        && cached.widgetsLength === widgetsLength
+    ) {
+        return cached;
+    }
+    const pickedKeys = new Set<string>();
+    for (let i = 0; i < picked.length; i += 1) {
+        pickedKeys.add(buildWorkBoardItemKeyV1(picked[i]!));
+    }
+    const widgetKeys: string[] = new Array(widgetsLength);
+    if (widgets) {
+        for (let i = 0; i < widgets.length; i += 1) {
+            widgetKeys[i] = buildWorkBoardWidgetKeyV1(widgets[i]!.ref);
+        }
+    }
+    const next: CachedBoardStaticIndex = {
+        picked,
+        pickedLength: picked.length,
+        pickedKeys,
+        widgets,
+        widgetsLength,
+        widgetKeys: Object.freeze(widgetKeys),
+        byMembership: new WeakMap(),
+    };
+    boardStaticIndexCache.set(board, next);
+    return next;
+}
+
+function getBoardMembershipIndex(context: WorkBoardEntityContext): Readonly<{
+    staticIndex: CachedBoardStaticIndex;
+    membershipIndex: CachedBoardMembershipIndex;
+}> {
+    const staticIndex = getBoardStaticIndex(context.board);
+    const members = context.membership.members;
+    const cached = staticIndex.byMembership.get(context.membership);
+    if (cached && cached.members === members && cached.membersLength === members.length) {
+        return { staticIndex, membershipIndex: cached };
+    }
+    const memberKeys = new Set<string>();
+    const widgetKeys = staticIndex.widgetKeys;
+    const canvasKeys: string[] = new Array(members.length + widgetKeys.length);
+    const canvasKeySet = new Set<string>();
+    for (let i = 0; i < members.length; i += 1) {
+        const key = members[i]!.key;
+        memberKeys.add(key);
+        canvasKeys[i] = key;
+        canvasKeySet.add(key);
+    }
+    for (let i = 0; i < widgetKeys.length; i += 1) {
+        const key = widgetKeys[i]!;
+        canvasKeys[members.length + i] = key;
+        canvasKeySet.add(key);
+    }
+    const membershipIndex: CachedBoardMembershipIndex = {
+        members,
+        membersLength: members.length,
+        memberKeys,
+        canvasKeys: Object.freeze(canvasKeys),
+        canvasKeySet,
+    };
+    staticIndex.byMembership.set(context.membership, membershipIndex);
+    return { staticIndex, membershipIndex };
+}
+
+/** Strict fast-path for `{ x: finite number, y: finite number }` matching `WorkBoardPositionV1Schema` (z.strictObject). */
+function readWorkBoardPosition(value: unknown): BoardCanvasPoint | null {
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+        const record = value as Record<string, unknown>;
+        if (
+            typeof record.x === 'number' && Number.isFinite(record.x)
+            && typeof record.y === 'number' && Number.isFinite(record.y)
+            && Object.prototype.hasOwnProperty.call(record, 'x')
+            && Object.prototype.hasOwnProperty.call(record, 'y')
+        ) {
+            let keyCount = 0;
+            for (const key in record) {
+                if (Object.prototype.hasOwnProperty.call(record, key)) {
+                    keyCount += 1;
+                    if (keyCount > 2) break;
+                }
+            }
+            if (keyCount === 2) return { x: record.x, y: record.y };
+        }
+    }
+    const parsed = WorkBoardPositionV1Schema.safeParse(value);
+    return parsed.success ? parsed.data : null;
+}
+
 /** Menu and external carries admit only the Board reference owner's actual kinds. */
 export function resolveWorkBoardAdd(ref: unknown, context: WorkBoardEntityContext): EntityDropAdmissionV1 {
     const parsed = BoardItemRefV1Schema.safeParse(ref);
     if (!parsed.success) return refused('board-kind-unsupported', t('entityDragDrop.reasons.generic'));
     const key = buildWorkBoardItemKeyV1(parsed.data);
-    if (context.board.source.picked.some(ref => buildWorkBoardItemKeyV1(ref) === key)
-        || context.membership.members.some(member => member.key === key)) {
+    const { staticIndex, membershipIndex } = getBoardMembershipIndex(context);
+    if (staticIndex.pickedKeys.has(key) || membershipIndex.memberKeys.has(key)) {
         return refused('board-already-here', t('boards.add.onBoard'));
     }
     return { status: 'allowed', effect: { actionId: 'boards.apply',
@@ -78,32 +195,39 @@ export function resolveWorkBoardEntityDrop(input: Readonly<{
     if (!input.canvasAvailable || context.board.mode !== 'canvas') return refused('board-canvas-unavailable', t('entityDragDrop.reasons.generic'));
     const key = workBoardCanvasKey(item, context.board);
     if (!key) return refused('board-item-gone', t('entityDragDrop.reasons.gone'));
-    const keys = readWorkBoardCanvasKeys(context);
-    if (!keys.includes(key)) return refused('board-item-gone', t('entityDragDrop.reasons.gone'));
-    const point = WorkBoardPositionV1Schema.safeParse(input.destination);
-    if (!point.success) return refused('board-position-unavailable', t('entityDragDrop.keyboard.choose'));
+    const { membershipIndex } = getBoardMembershipIndex(context);
+    if (!membershipIndex.canvasKeySet.has(key)) return refused('board-item-gone', t('entityDragDrop.reasons.gone'));
+    const keys = membershipIndex.canvasKeys;
+    const point = readWorkBoardPosition(input.destination);
+    if (!point) return refused('board-position-unavailable', t('entityDragDrop.keyboard.choose'));
     const measuredMember = context.measuredPositions?.get(key);
-    const occupied: Array<BoardCanvasRect & Readonly<{ key: string }>> = [];
+    const positionsByItemRef = context.board.positionsByItemRef;
     const measuredPositions = context.measuredPositions;
+    const occupied: Array<BoardCanvasRect & Readonly<{ key: string }>> = [];
+    const unplacedEntries: Array<readonly [string, BoardCanvasRect]> = [];
     if (measuredPositions) {
-        for (let i = 0; i < keys.length; i++) {
+        for (let i = 0; i < keys.length; i += 1) {
             const memberKey = keys[i]!;
             const measured = measuredPositions.get(memberKey);
             if (!measured) continue;
-            const saved = context.board.positionsByItemRef[memberKey];
-            occupied.push(saved ? { key: memberKey, ...measured, x: saved.x, y: saved.y } : { key: memberKey, ...measured });
+            const saved = positionsByItemRef[memberKey];
+            if (saved) {
+                occupied.push({ key: memberKey, x: saved.x, y: saved.y, width: measured.width, height: measured.height });
+            } else {
+                occupied.push({ key: memberKey, x: measured.x, y: measured.y, width: measured.width, height: measured.height });
+                unplacedEntries.push([memberKey, measured]);
+            }
         }
     }
-    const destination = resolveBoardCardDrop({ origin: point.data, translation: { x: 0, y: 0 }, snap: input.snap === true,
+    const destination = resolveBoardCardDrop({ origin: point, translation: { x: 0, y: 0 }, snap: input.snap === true,
         footprint: measuredMember ? { key, width: measuredMember.width, height: measuredMember.height } : undefined, occupied });
-    const current = context.board.positionsByItemRef[key] ?? context.measuredPositions?.get(key);
+    const current = positionsByItemRef[key] ?? measuredMember;
     if (current?.x === destination.x && current.y === destination.y) return refused('board-no-change', t('entityDragDrop.reasons.noChange'));
     const positions: Record<string, BoardCanvasPoint> = {};
     // Freeze only current unplaced cards, work and widget alike. Saved positions and unrelated concurrent edits stay with the owner.
-    for (const memberKey of keys) {
-        if (context.board.positionsByItemRef[memberKey]) continue;
-        const measured = context.measuredPositions?.get(memberKey);
-        if (measured) positions[memberKey] = { x: measured.x, y: measured.y };
+    for (let i = 0; i < unplacedEntries.length; i += 1) {
+        const [memberKey, measured] = unplacedEntries[i]!;
+        positions[memberKey] = { x: measured.x, y: measured.y };
     }
     positions[key] = destination;
     return { status: 'allowed', effect: { actionId: 'boards.apply',
@@ -114,7 +238,7 @@ export function resolveWorkBoardEntityDrop(input: Readonly<{
 
 /** Every card the Canvas lays out: live work members, then the Board's configured widgets. */
 export function readWorkBoardCanvasKeys(context: WorkBoardEntityContext): readonly string[] {
-    return [...context.membership.members.map(member => member.key), ...(context.board.widgets ?? []).map(item => buildWorkBoardWidgetKeyV1(item.ref))];
+    return getBoardMembershipIndex(context).membershipIndex.canvasKeys;
 }
 
 /** The Canvas key a same-Board carry moves: a work card's ref key, or a widget placement's qualified key. */

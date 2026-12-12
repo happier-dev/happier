@@ -37,6 +37,70 @@ export function projectMarketplaceArtifactAccess(
  * same decision before any registry access, so a listing that needs a registry
  * profile is asked for one at preparation rather than refused after review.
  */
+type NormalizedAccessProfileEntry = Readonly<{
+  profile: MarketplaceArtifactAccessProfile;
+  normalized: Parameters<typeof normalizeNpmArtifactRequest>[0]['profiles'] extends readonly (infer T)[] | undefined ? T : never;
+}>;
+
+type CachedMarketplaceProfileIndex = Readonly<{
+  length: number;
+  allProfilesValid: boolean;
+  byId: ReadonlyMap<string, NormalizedAccessProfileEntry>;
+}>;
+
+const marketplaceProfileIndexCache = new WeakMap<
+  readonly MarketplaceArtifactAccessProfile[],
+  CachedMarketplaceProfileIndex
+>();
+
+function getMarketplaceProfileIndex(
+  profiles: readonly MarketplaceArtifactAccessProfile[],
+): CachedMarketplaceProfileIndex {
+  const cached = marketplaceProfileIndexCache.get(profiles);
+  if (cached && cached.length === profiles.length) return cached;
+
+  const byId = new Map<string, NormalizedAccessProfileEntry>();
+  const normalizedList: Array<NormalizedAccessProfileEntry['normalized']> = new Array(profiles.length);
+  for (let i = 0; i < profiles.length; i += 1) {
+    const entry = profiles[i]!;
+    const normalized: NormalizedAccessProfileEntry['normalized'] = {
+      version: 1,
+      id: entry.profileId,
+      displayName: entry.displayName ?? entry.profileId,
+      origin: entry.origin,
+      scopes: entry.scopes ? [...entry.scopes] : [],
+      useAsDefault: entry.useAsDefault ?? false,
+      createdAtMs: entry.updatedAtMs ?? 0,
+      updatedAtMs: entry.updatedAtMs ?? 0,
+    };
+    normalizedList[i] = normalized;
+    if (!byId.has(entry.profileId)) {
+      byId.set(entry.profileId, { profile: entry, normalized });
+    }
+  }
+  // Validate the full profile set once through the canonical owner (duplicate ids, >64 cap,
+  // malformed sibling profiles) so per-item checks can validate against the single selected profile.
+  let allProfilesValid = true;
+  if (normalizedList.length > 0) {
+    try {
+      normalizeNpmArtifactRequest({
+        packageName: 'happier-profile-check',
+        curatedExactOrigin: PUBLIC_NPM_REGISTRY_ORIGIN_V1,
+        profiles: normalizedList,
+      });
+    } catch {
+      allProfilesValid = false;
+    }
+  }
+  const index: CachedMarketplaceProfileIndex = {
+    length: profiles.length,
+    allProfilesValid,
+    byId,
+  };
+  marketplaceProfileIndexCache.set(profiles, index);
+  return index;
+}
+
 export function resolveMarketplaceArtifactAccess(
   distribution: Pick<
     MarketplaceIndexQueryResultV1['items'][number]['distribution'],
@@ -56,23 +120,19 @@ export function resolveMarketplaceArtifactAccess(
   }
   // Catalog documents are remote input. Only the persisted host binding can
   // select a profile; the catalog-supplied id remains non-authoritative.
-  const profile = profiles.find((entry) => entry.profileId === profileId) ?? null;
-  if (!profile) return { state: 'source-removed', registryProfileId: profileId };
+  const index = getMarketplaceProfileIndex(profiles);
+  const matched = index.byId.get(profileId) ?? null;
+  if (!matched) return { state: 'source-removed', registryProfileId: profileId };
+  if (!index.allProfilesValid) {
+    return { state: 'unverified-profile', registryProfileId: profileId };
+  }
+  const { profile, normalized } = matched;
   try {
     normalizeNpmArtifactRequest({
       packageName: distribution.packageName,
       curatedExactOrigin: distribution.registryOrigin,
       explicitProfileId: profileId,
-      profiles: profiles.map((entry) => ({
-        version: 1,
-        id: entry.profileId,
-        displayName: entry.displayName ?? entry.profileId,
-        origin: entry.origin,
-        scopes: [...(entry.scopes ?? [])],
-        useAsDefault: entry.useAsDefault ?? false,
-        createdAtMs: entry.updatedAtMs ?? 0,
-        updatedAtMs: entry.updatedAtMs ?? 0,
-      })),
+      profiles: [normalized],
     });
   } catch {
     return { state: 'unverified-profile', registryProfileId: profileId };

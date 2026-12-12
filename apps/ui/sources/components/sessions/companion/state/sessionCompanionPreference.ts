@@ -85,16 +85,28 @@ const sessionCompanionAuthoredPreferenceV1Schema = z.omit(sessionCompanionPrefer
  * discard every other Session's preference, and a malformed root must not fail
  * the whole local-settings parse and reset unrelated settings.
  */
-export const SessionCompanionPreferencesV1Schema = z.catch((<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((value) => {
-        if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-        const admitted: Record<string, unknown> = {};
-        for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-            if (sessionCompanionAuthoredPreferenceV1Schema.safeParse(entry).success) {
-                admitted[key] = entry;
+type SessionCompanionAuthoredPreferenceV1 = z.infer<typeof sessionCompanionAuthoredPreferenceV1Schema>;
+
+export const SessionCompanionPreferencesV1Schema = z.catch(z.transform((value): Record<string, SessionCompanionAuthoredPreferenceV1> => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    const admitted: Record<string, SessionCompanionAuthoredPreferenceV1> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+        const parsed = sessionCompanionAuthoredPreferenceV1Schema.safeParse(entry);
+        if (parsed.success) {
+            if (key === '__proto__') {
+                Object.defineProperty(admitted, key, {
+                    value: parsed.data,
+                    enumerable: true,
+                    configurable: true,
+                    writable: true,
+                });
+            } else {
+                admitted[key] = parsed.data;
             }
         }
-        return admitted;
-    }), z.record(z.string(), sessionCompanionAuthoredPreferenceV1Schema)), {});
+    }
+    return admitted;
+}), {});
 
 export type SessionCompanionPreferencesV1 = z.infer<typeof SessionCompanionPreferencesV1Schema>;
 
@@ -114,22 +126,59 @@ export function areSessionCompanionItemsEqual(
     return sessionCompanionItemKey(first) === sessionCompanionItemKey(second);
 }
 
-function freezeItems(items: readonly SessionCompanionItemRefV1[], previousItems: readonly SessionCompanionItemRefV1[] = []): readonly SessionCompanionItemRefV1[] {
-    return Object.freeze(items.map((item) => previousItems.includes(item) && Object.isFrozen(item) ? item : Object.freeze(item.kind === 'instance'
-        ? { ...item, instance: freezeInstance(item.instance) }
-        : { ...item })));
+const normalizedPreferences = new WeakSet<SessionCompanionPreferenceV1>();
+const normalizedByFrozenInput = new WeakMap<object, SessionCompanionPreferenceV1>();
+normalizedPreferences.add(HIDDEN_SESSION_COMPANION_PREFERENCE_V1);
+
+function freezeDeep(value: unknown): void {
+    if (!value || typeof value !== 'object' || Object.isFrozen(value)) return;
+    if (Array.isArray(value)) {
+        for (let i = 0; i < value.length; i += 1) freezeDeep(value[i]);
+    } else {
+        for (const child of Object.values(value)) freezeDeep(child);
+    }
+    Object.freeze(value);
+}
+
+function isDeeplyFrozen(value: unknown): boolean {
+    if (!value || typeof value !== 'object') return true;
+    if (!Object.isFrozen(value)) return false;
+    if (Array.isArray(value)) {
+        for (let i = 0; i < value.length; i += 1) {
+            if (!isDeeplyFrozen(value[i])) return false;
+        }
+        return true;
+    }
+    for (const child of Object.values(value)) {
+        if (!isDeeplyFrozen(child)) return false;
+    }
+    return true;
+}
+
+function freezeItems(
+    items: readonly SessionCompanionItemRefV1[],
+    previousItems: readonly SessionCompanionItemRefV1[] = [],
+    alreadyValidated = false,
+): readonly SessionCompanionItemRefV1[] {
+    const reusable = previousItems.length > 0 ? new Set(previousItems) : null;
+    return Object.freeze(items.map((item) => {
+        if (reusable?.has(item) && Object.isFrozen(item)) return item;
+        if (item.kind === 'instance') {
+            if (alreadyValidated) {
+                freezeDeep(item.instance);
+                return Object.freeze({ ...item });
+            }
+            return Object.freeze({ ...item, instance: freezeInstance(item.instance) });
+        }
+        return Object.freeze({ ...item });
+    }));
 }
 
 function freezeInstance(instance: WidgetInstanceV1): WidgetInstanceV1 {
     // Parse creates an independent canonical JSON graph before freezing it.
     const parsed = SessionCompanionPresentationItemRefV1Schema.parse({ kind: 'instance', instance });
     if (parsed.kind !== 'instance') throw new Error('Expected a Companion widget instance');
-    const freeze = (value: unknown): void => {
-        if (!value || typeof value !== 'object') return;
-        for (const child of Object.values(value)) freeze(child);
-        Object.freeze(value);
-    };
-    freeze(parsed.instance);
+    freezeDeep(parsed.instance);
     return parsed.instance;
 }
 
@@ -147,6 +196,14 @@ export function areSessionCompanionItemContentsEqual(first: SessionCompanionItem
 export function normalizeSessionCompanionPreference(
     stored: unknown,
 ): SessionCompanionPreferenceV1 {
+    if (stored && typeof stored === 'object') {
+        if (normalizedPreferences.has(stored as SessionCompanionPreferenceV1)) {
+            return stored as SessionCompanionPreferenceV1;
+        }
+        const cached = normalizedByFrozenInput.get(stored);
+        if (cached) return cached;
+    }
+
     const parsed = sessionCompanionPreferenceV1Schema.safeParse(stored);
     if (!parsed.success) return HIDDEN_SESSION_COMPANION_PREFERENCE_V1;
 
@@ -159,19 +216,29 @@ export function normalizeSessionCompanionPreference(
         items.push(item);
     }
 
-    return Object.freeze({
+    const normalized: SessionCompanionPreferenceV1 = Object.freeze({
         v: 1,
         visible: parsed.data.visible,
         collapsed: parsed.data.collapsed,
         edge: parsed.data.edge,
         density: parsed.data.density,
-        items: freezeItems(items),
+        items: freezeItems(items, undefined, true),
     });
+    normalizedPreferences.add(normalized);
+    if (stored && typeof stored === 'object' && isDeeplyFrozen(stored)) {
+        normalizedByFrozenInput.set(stored, normalized);
+    }
+    return normalized;
 }
 
 /** True when this client cannot read a stored entry it must not overwrite on read. */
 export function isUnreadableSessionCompanionPreference(stored: unknown): boolean {
     if (stored === undefined) return false;
+    if (stored && typeof stored === 'object') {
+        if (normalizedPreferences.has(stored as SessionCompanionPreferenceV1) || normalizedByFrozenInput.has(stored)) {
+            return false;
+        }
+    }
     return !sessionCompanionPreferenceV1Schema.safeParse(stored).success;
 }
 

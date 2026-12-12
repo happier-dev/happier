@@ -73,84 +73,95 @@ function resolveSourceRowIdFromDragKey(
  * `itemIndex` so the frozen rows mirror the visible order.
  */
 function buildTopologyRows(rowMetadataById: ReadonlyMap<string, SessionListTreeRowMetadata>): SessionListDragTopologyRow[] {
-    return Array.from(rowMetadataById.values())
-        .sort((left, right) => left.itemIndex - right.itemIndex)
-        .map((metadata) => ({
+    const ordered: SessionListTreeRowMetadata[] = [];
+    let prevIndex = -Infinity;
+    let sorted = true;
+    for (const metadata of rowMetadataById.values()) {
+        if (metadata.itemIndex < prevIndex) sorted = false;
+        prevIndex = metadata.itemIndex;
+        ordered.push(metadata);
+    }
+    if (!sorted) {
+        ordered.sort((left, right) => left.itemIndex - right.itemIndex);
+    }
+    const rows: SessionListDragTopologyRow[] = new Array(ordered.length);
+    for (let i = 0; i < ordered.length; i += 1) {
+        const metadata = ordered[i]!;
+        rows[i] = {
             rowId: metadata.rowId,
             parentRowId: metadata.parentRowId,
             containerId: metadata.containerId,
             depth: metadata.folderDepth,
             kind: metadata.kind === 'session' ? 'leaf' : 'container',
-        }));
+        };
+    }
+    return rows;
 }
 
-/**
- * The visible child rows of a container, in render order.
- *
- * Mirrors the membership rule of the original `appendImplicitRootDropZones`
- * (`buildSessionListTreeRows`): a `workspace-order` container owns its
- * `workspace-root` rows; every other container owns its non-`workspace-root`
- * children. Sorted by `itemIndex` so `[0]` is the first row and `[len-1]` the
- * last.
- */
-function orderedContainerChildren(
-    container: SessionListTreeContainerMetadata,
-    rowMetadataById: ReadonlyMap<string, SessionListTreeRowMetadata>,
-): SessionListTreeRowMetadata[] {
-    return Array.from(rowMetadataById.values())
-        .filter((metadata) => metadata.containerId === container.containerId
-            && (container.kind === 'workspace-order'
-                ? metadata.kind === 'workspace-root'
-                : metadata.kind !== 'workspace-root'))
-        .sort((left, right) => left.itemIndex - right.itemIndex);
-}
+type OrderedChildrenBucket = {
+    rows: SessionListTreeRowMetadata[];
+    lastItemIndex: number;
+    sorted: boolean;
+};
 
 /**
  * Derives the structural container drop zones from the tree's container/row
- * metadata. Bounds are resolved live from registered row geometry in
- * `resolveSessionListDragPointer`; this only carries the structural facts the
- * resolver needs to derive those bounds and resolve the instruction.
- *
- * Each container with at least one measurable child row yields:
- * - a `root-before-first` zone anchored to the container's first child row;
- * - a `root-after-last` zone anchored to the container's last child row.
- *
- * Non-`workspace-order` containers additionally yield a `sibling-before` zone
- * for every adjacent child pair, anchored to the preceding sibling and
- * targeting the lower sibling — re-expressing the original
- * `appendImplicitRootDropZones` gap logic without baked-in pixel bounds.
+ * metadata in a single O(N + C) pass rather than scanning all rows per container.
  */
 function buildTopologyDropZones(
     containerMetadataById: ReadonlyMap<string, SessionListTreeContainerMetadata>,
     rowMetadataById: ReadonlyMap<string, SessionListTreeRowMetadata>,
 ): SessionListDragTopologyDropZone[] {
+    const workspaceRootByContainer = new Map<string, OrderedChildrenBucket>();
+    const nonWorkspaceRootByContainer = new Map<string, OrderedChildrenBucket>();
+    for (const metadata of rowMetadataById.values()) {
+        const map = metadata.kind === 'workspace-root' ? workspaceRootByContainer : nonWorkspaceRootByContainer;
+        let bucket = map.get(metadata.containerId);
+        if (!bucket) {
+            bucket = { rows: [metadata], lastItemIndex: metadata.itemIndex, sorted: true };
+            map.set(metadata.containerId, bucket);
+        } else {
+            if (metadata.itemIndex < bucket.lastItemIndex) bucket.sorted = false;
+            bucket.lastItemIndex = metadata.itemIndex;
+            bucket.rows.push(metadata);
+        }
+    }
+
     const dropZones: SessionListDragTopologyDropZone[] = [];
     for (const container of containerMetadataById.values()) {
-        const children = orderedContainerChildren(container, rowMetadataById);
-        const first = children[0] ?? null;
-        const last = children[children.length - 1] ?? null;
-        if (!first || !last) continue;
-
-        const rootRole: ReadonlyArray<readonly [TreeContainerDropZoneRole, SessionListTreeRowMetadata]> = [
-            ['root-before-first', first],
-            ['root-after-last', last],
-        ];
-        for (const [role, anchor] of rootRole) {
-            dropZones.push({
-                containerId: container.containerId,
-                rootId: container.rootId,
-                parentRowId: container.parentRowId,
-                depth: container.depth,
-                role,
-                anchorRowId: anchor.rowId,
-            });
+        const bucket = (container.kind === 'workspace-order' ? workspaceRootByContainer : nonWorkspaceRootByContainer)
+            .get(container.containerId);
+        if (!bucket || bucket.rows.length === 0) continue;
+        if (!bucket.sorted) {
+            bucket.rows.sort((left, right) => left.itemIndex - right.itemIndex);
+            bucket.sorted = true;
         }
+        const children = bucket.rows;
+        const first = children[0]!;
+        const last = children[children.length - 1]!;
+
+        dropZones.push({
+            containerId: container.containerId,
+            rootId: container.rootId,
+            parentRowId: container.parentRowId,
+            depth: container.depth,
+            role: 'root-before-first',
+            anchorRowId: first.rowId,
+        });
+        dropZones.push({
+            containerId: container.containerId,
+            rootId: container.rootId,
+            parentRowId: container.parentRowId,
+            depth: container.depth,
+            role: 'root-after-last',
+            anchorRowId: last.rowId,
+        });
 
         if (container.kind === 'workspace-order') continue;
 
         for (let index = 0; index < children.length - 1; index += 1) {
-            const preceding = children[index];
-            const next = children[index + 1];
+            const preceding = children[index]!;
+            const next = children[index + 1]!;
             dropZones.push({
                 containerId: container.containerId,
                 rootId: container.rootId,

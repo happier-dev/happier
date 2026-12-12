@@ -14,12 +14,44 @@ const savedStateSchema = z.object({
     dockWidth: z.number().positive().optional(),
 });
 
+type SideChatStorage = ReturnType<typeof getPersistenceStorage>;
+type CachedReadEntry = Readonly<{ raw: string; state: SideChatDeviceState }>;
+type CachedSaveEntry = Readonly<{ stateRef: SideChatDeviceState; serialized: string }>;
+
+const readCacheByStorage = new WeakMap<SideChatStorage, Map<string, CachedReadEntry>>();
+const saveCacheByStorage = new WeakMap<SideChatStorage, Map<string, CachedSaveEntry>>();
+
+function getReadCache(storage: SideChatStorage): Map<string, CachedReadEntry> {
+    let map = readCacheByStorage.get(storage);
+    if (!map) {
+        map = new Map();
+        readCacheByStorage.set(storage, map);
+    }
+    return map;
+}
+
+function getSaveCache(storage: SideChatStorage): Map<string, CachedSaveEntry> {
+    let map = saveCacheByStorage.get(storage);
+    if (!map) {
+        map = new Map();
+        saveCacheByStorage.set(storage, map);
+    }
+    return map;
+}
+
 export function readSideChatDeviceState(scope: ServerAccountScope): SideChatDeviceState {
     try {
-        const value = getPersistenceStorage().getString(localKey(scope));
+        const storage = getPersistenceStorage();
+        const key = localKey(scope);
+        const value = storage.getString(key);
         if (!value) return EMPTY_SIDE_CHAT_DEVICE;
+        const readCache = getReadCache(storage);
+        const cached = readCache.get(key);
+        if (cached && cached.raw === value) return cached.state;
         const parsed = savedStateSchema.safeParse(JSON.parse(value));
-        return parsed.success ? parsed.data : EMPTY_SIDE_CHAT_DEVICE;
+        if (!parsed.success) return EMPTY_SIDE_CHAT_DEVICE;
+        readCache.set(key, { raw: value, state: parsed.data });
+        return parsed.data;
     } catch {
         return EMPTY_SIDE_CHAT_DEVICE;
     }
@@ -29,7 +61,12 @@ export function saveSideChatDeviceState(scope: ServerAccountScope, state: SideCh
     try {
         const storage = getPersistenceStorage();
         const key = localKey(scope);
-        const serialized = JSON.stringify(state);
+        const saveCache = getSaveCache(storage);
+        const cached = saveCache.get(key);
+        const serialized = cached && cached.stateRef === state ? cached.serialized : JSON.stringify(state);
+        if (!cached || cached.stateRef !== state || cached.serialized !== serialized) {
+            saveCache.set(key, { stateRef: state, serialized });
+        }
         if (storage.getString(key) !== serialized) storage.set(key, serialized);
     } catch {
         // The current overlay retains its position and recents for the lifetime of the shell.
