@@ -1,5 +1,6 @@
 import {
   countClaudeCliOptionValues,
+  countClaudeTerminalOptionValues,
   isClaudeCliToolListOption,
   isClaudePrintFlag,
 } from './flagArity';
@@ -49,16 +50,15 @@ export function extractClaudeTerminalInitialPrompt(
     }
 
     if (arg.startsWith('-')) {
-      const nativeValueCount = countClaudeCliOptionValues(args, index);
-      // The terminal's positional prompt historically follows one separated option value.
-      const valueCount = initialPrompt === undefined ? Math.min(1, nativeValueCount) : nativeValueCount;
+      const countOptionValues = initialPrompt === undefined ? countClaudeTerminalOptionValues : countClaudeCliOptionValues;
+      const valueCount = countOptionValues(args, index);
       const end = index + 1 + valueCount;
-      if (arg === '--mcp-config' && valueCount > 1) {
-        // Repeated flags keep every config bound after the one-time prompt is consumed.
-        for (const value of args.slice(index + 1, end)) passthroughArgs.push(arg, value);
-      } else if (valueCount > 1 && isClaudeCliToolListOption(arg)) {
-        // Claude accepts a comma-separated list. Keep the tool operands bound on legacy retries.
+      if (valueCount > 1 && isClaudeCliToolListOption(arg)) {
+        // Claude accepts a comma-separated tool list.
         passthroughArgs.push(arg, args.slice(index + 1, end).join(','));
+      } else if (valueCount > 1) {
+        // Keep each operand attached during relaunches after the first prompt is consumed.
+        for (const value of args.slice(index + 1, end)) passthroughArgs.push(arg, value);
       } else {
         passthroughArgs.push(...args.slice(index, end));
       }

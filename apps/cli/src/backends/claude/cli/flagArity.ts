@@ -98,11 +98,9 @@ export function countClaudeCliOptionValues(argv: readonly string[], optionIndex:
     return (claudeCliFlagHasOptionalValue(option) || isClaudePrintFlag(option)) && !next.startsWith('-') ? 1 : 0;
 }
 
-/** Separated tool lists and MCP configs historically reserve one value before positional text. */
+/** Legacy positional prompts follow a single value even when Claude accepts a variadic option. */
 export function countClaudeTerminalOptionValues(argv: readonly string[], optionIndex: number): number {
-    return argv[optionIndex] === '--mcp-config' || isClaudeCliToolListOption(argv[optionIndex])
-        ? Math.min(1, countClaudeCliOptionValues(argv, optionIndex))
-        : countClaudeCliOptionValues(argv, optionIndex);
+    return Math.min(1, countClaudeCliOptionValues(argv, optionIndex));
 }
 
 /** Includes Happier's Claude wrapper options while parsing the original session invocation. */

@@ -57,7 +57,7 @@ describe('extractClaudeTerminalInitialPrompt', () => {
 
     expect(extractClaudeTerminalInitialPrompt(args, 'Explain the layout')).toEqual({
       prompt: 'Explain the layout',
-      claudeArgs: args,
+      claudeArgs: ['--debug', 'hooks,mcp', '--add-dir', 'src', '--add-dir', '-', '--add-dir', 'tests'],
     });
   });
 

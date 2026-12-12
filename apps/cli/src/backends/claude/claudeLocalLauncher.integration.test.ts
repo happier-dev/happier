@@ -454,7 +454,12 @@ describe('claudeLocalLauncher', () => {
     const { session, sendSessionEvent } = createLocalHarness();
     session.initialPrompt = 'Fix the tests';
     const inlineConfig = JSON.stringify({ mcpServers: { fixture: { command: 'fixture-provider' } } });
-    session.claudeArgs = ['--mcp-config', 'existing.json', inlineConfig, '--allowedTools', 'Read', 'Bash(git *)', '--', 'more details', '--literal tail'];
+    session.claudeArgs = [
+      '--mcp-config', 'existing.json', inlineConfig,
+      '--allowedTools', 'Read', 'Bash(git *)',
+      '--add-dir', 'src', 'tests',
+      '--', 'more details', '--literal tail',
+    ];
     const actualLocal = await vi.importActual<typeof import('./claudeLocal')>('./claudeLocal');
     mockClaudeLocal.mockImplementation(async options => { await actualLocal.claudeLocal(options); });
     const launches: string[][] = [];
@@ -506,6 +511,7 @@ describe('claudeLocalLauncher', () => {
         expect(toolOption).toBeGreaterThanOrEqual(0);
         const toolOptionEnd = toolOption + 1 + countClaudeCliOptionValues(argv, toolOption);
         expect(argv.slice(toolOption + 1, toolOptionEnd).flatMap(value => value.split(','))).toEqual(['Read', 'Bash(git *)']);
+        expect(argv.flatMap((arg, index) => arg === '--add-dir' ? [argv[index + 1]] : [])).toEqual(['src', 'tests']);
         expect(argv.some(arg => arg.endsWith('existing.json'))).toBe(true);
         expect(materializedConfigs[index]).toContain(inlineConfig);
         expect(argv.some(arg => arg.includes(inlineConfig))).toBe(false);
