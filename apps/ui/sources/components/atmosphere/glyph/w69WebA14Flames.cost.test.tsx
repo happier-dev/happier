@@ -9,6 +9,7 @@ import { buildNativeConsumableSignature, isKeybindingRuleAvailable } from '@/key
 
 describe('W69-WEB-A14-FLAMES UI cost contracts', () => {
     afterEach(() => {
+        vi.useRealTimers();
         vi.restoreAllMocks();
     });
 
@@ -51,6 +52,7 @@ describe('W69-WEB-A14-FLAMES UI cost contracts', () => {
     });
 
     it('T2: resolveWebTranscriptScrollMetrics skips checkVisibility forced style recalc when cachedElement has non-zero scroll box', () => {
+        vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
         const root = document.createElement('div');
         const scroller = document.createElement('div');
         root.appendChild(scroller);
@@ -98,6 +100,7 @@ describe('W69-WEB-A14-FLAMES UI cost contracts', () => {
             heightVal = 0;
             clientVal = 0;
             visible = false;
+            vi.advanceTimersToNextFrame();
             const hiddenMetrics = resolveWebTranscriptScrollMetrics({
                 root,
                 scrollElement: null,
@@ -107,6 +110,7 @@ describe('W69-WEB-A14-FLAMES UI cost contracts', () => {
             });
             expect(hiddenMetrics).toEqual({ element: scroller, scrollTop: 250, scrollHeight: 0, clientHeight: 0 });
             expect(checkVisibilityCalls).toBeGreaterThanOrEqual(1);
+            vi.advanceTimersToNextFrame();
         } finally {
             root.remove();
         }

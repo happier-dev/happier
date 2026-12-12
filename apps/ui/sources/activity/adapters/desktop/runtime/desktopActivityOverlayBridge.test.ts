@@ -64,14 +64,20 @@ describe('desktopActivityOverlayBridge', () => {
         const { listenDesktopActivityOverlayWindowState, DESKTOP_ACTIVITY_OVERLAY_EVENTS } = await import('./desktopActivityOverlayBridge');
         const handler = vi.fn();
 
-        await listenDesktopActivityOverlayWindowState(handler);
+        const unsubscribe = await listenDesktopActivityOverlayWindowState(handler);
 
-        const registration = listenDesktopHostEventMock.mock.calls.at(-1);
-        expect(registration?.[0]).toBe(DESKTOP_ACTIVITY_OVERLAY_EVENTS.state);
+        const stateRegistrations = listenDesktopHostEventMock.mock.calls.filter(
+            ([eventName]) => eventName === DESKTOP_ACTIVITY_OVERLAY_EVENTS.state,
+        );
+        expect(stateRegistrations).toHaveLength(1);
+        const registration = stateRegistrations[0];
         const onState = registration?.[1];
         expectTauriEventHandler(onState);
         onState({ visible: false });
-        expect(handler).toHaveBeenCalledWith({ visible: false });
+        expect(handler).toHaveBeenCalledExactlyOnceWith({ visible: false });
+        unsubscribe();
+        onState({ visible: true });
+        expect(handler).toHaveBeenCalledTimes(1);
     });
 
     it('reveals the main window through tauri invoke before route-driven overlay interactions', async () => {

@@ -48,6 +48,16 @@ async function persistDesktopOverlayHomeAccountSettings(): Promise<void> {
     }
 }
 
+async function permitDesktopOverlayContentOnPrimaryHome(): Promise<void> {
+    const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+    settingsState.value = {
+        ...settingsState.value,
+        attentionDeliveryPolicyV1: { v: 1, privacy: { surfaces: { desktop_overlay: 'include_preview' } } },
+    };
+    saveAccountSettings({ serverId: 'server-1', accountId: 'account-server-1' }, settingsParse(settingsState.value), 2);
+    localSettingsState.value = { ...localSettingsState.value, activitySurfacePrivacyMode: 'include_preview' };
+}
+
 const sessionsState = vi.hoisted(() => ({
     value: [
         {
@@ -526,6 +536,7 @@ describe('DesktopActivityOverlayRuntime', () => {
     });
 
     it('preserves explicitly opened private overlay conversation without exposing its Session header', async () => {
+        await permitDesktopOverlayContentOnPrimaryHome();
         storage.setState({ sessionMessages: { 'session-1': createSessionMessagesFixture({ isLoaded: true,
             messageIdsOldestFirst: ['reply'], messagesById: { reply: {
                 kind: 'agent-text', id: 'reply', localId: null, createdAt: 1, text: 'Explicit conversation body',
@@ -554,6 +565,7 @@ describe('DesktopActivityOverlayRuntime', () => {
     });
 
     it.each(['permission', 'unread'] as const)('N3 explicitly pins a Session with %s attention and releases it on target:null and disable', async attention => {
+        await permitDesktopOverlayContentOnPrimaryHome();
         const target = { serverId: 'server-1', sessionId: 'session-1' };
         if (attention === 'unread') {
             sessionsState.value = [{
@@ -612,6 +624,7 @@ describe('DesktopActivityOverlayRuntime', () => {
     });
 
     it('N3 retargets one consumer, keeps a demoted Bot pinned, and withdraws private reply and ask on policy changes', async () => {
+        await permitDesktopOverlayContentOnPrimaryHome();
         sessionsState.value = ['session-1', 'session-2'].map(id => ({ ...sessionsState.value[0]!, id,
             metadata: { ...(sessionsState.value[0]!.metadata as object), bot: { kind: 'bot' } },
         }));
@@ -1324,8 +1337,8 @@ describe('DesktopActivityOverlayRuntime', () => {
     });
 
     it('answers an MCP Always allow through the request owner and reports a failed answer without a catalog write', async () => {
+        await permitDesktopOverlayContentOnPrimaryHome();
         rejectSessionActionRpc = true;
-        localSettingsState.value.activitySurfacePrivacyMode = 'include_preview';
         const mcpTool = ResolvedMcpToolIdentityV1Schema.parse({ server: 'github', tool: 'edit_file',
             item: { serverId: 'github' }, serverTitle: 'GitHub',
             decision: { exposed: true, approval: 'ask', effectClass: 'unknown', source: 'server_default' } });

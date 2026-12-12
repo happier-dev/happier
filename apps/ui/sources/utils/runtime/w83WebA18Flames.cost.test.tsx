@@ -392,12 +392,15 @@ describe('W83-WEB-A18-FLAMES cost contracts', () => {
             await Promise.resolve();
 
             const descCalls = descSpy.mock.calls.length;
-            const stringifyCalls = stringifySpy.mock.calls.length;
+            // CSSOM may stringify its own values. Count serialization of the observer's rule keys.
+            const serializedRuleKeys = stringifySpy.mock.calls.filter(([value]) =>
+                Array.isArray(value) && value.some(part => typeof part === 'string' && part.startsWith('.unistyles_')),
+            ).length;
             descSpy.mockRestore();
             stringifySpy.mockRestore();
 
             expect(descCalls).toBeLessThanOrEqual(10);
-            expect(stringifyCalls).toBe(0);
+            expect(serializedRuleKeys).toBe(0);
             const overrideText = doc.getElementById(HAPPIER_UI_FONT_OVERRIDE_STYLE_ELEMENT_ID)?.textContent ?? '';
             expect(overrideText).toContain('.unistyles_font_hit');
             expect(overrideText).toContain('font-size: calc(18px * var(--happier-ui-font-scale))');

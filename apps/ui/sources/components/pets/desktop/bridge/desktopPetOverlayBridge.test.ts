@@ -22,7 +22,6 @@ describe('desktopPetOverlayBridge', () => {
         listenDesktopHostEventMock.mockResolvedValue(() => {});
         await (await import('@/utils/platform/desktopHost')).getDesktopHostAvailability();
         invokeDesktopHostMock.mockReset();
-        listenDesktopHostEventMock.mockClear();
     });
     afterEach(() => {
         vi.useRealTimers();
@@ -164,6 +163,7 @@ describe('desktopPetOverlayBridge', () => {
 
     it('refuses pet commands and every subscription in Electron without touching native APIs', async () => {
         vi.resetModules();
+        listenDesktopHostEventMock.mockClear();
         vi.stubGlobal('isTauri', false);
         vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 Electron/43.4.0' });
         const bridge = await import('./desktopPetOverlayBridge');
@@ -247,27 +247,28 @@ describe('desktopPetOverlayBridge', () => {
     it('models native layout as part of the window state payload', async () => {
         const { listenDesktopPetOverlayWindowState } = await import('./desktopPetOverlayBridge');
         const payloads: unknown[] = [];
-        listenDesktopHostEventMock.mockImplementation(async (_eventName, handler) => {
-            handler({
-                visible: true,
-                inputLocked: false,
-                monitorId: null,
-                logicalPosition: { x: 100, y: 200 },
-                logicalSize: { width: 312, height: 244 },
-                scaleFactor: 2,
-                lastPlacementRecoveryCode: null,
-                layout: {
-                    placement: 'topEnd',
-                    window: { width: 312, height: 244 },
-                    mascot: { left: 196, top: 120, width: 116, height: 124 },
-                    tray: { left: 0, top: 0, width: 276, height: 112 },
-                    controls: { left: 266, top: 108, width: 30, height: 30 },
-                },
-            });
-            return () => {};
+        const unsubscribe = await listenDesktopPetOverlayWindowState((payload) => payloads.push(payload));
+        const [registration] = listenDesktopHostEventMock.mock.calls.filter(
+            ([name]) => name === 'desktop_pet_overlay_window_state_changed',
+        );
+        expect(registration).toBeDefined();
+        registration?.[1]({
+            visible: true,
+            inputLocked: false,
+            monitorId: null,
+            logicalPosition: { x: 100, y: 200 },
+            logicalSize: { width: 312, height: 244 },
+            scaleFactor: 2,
+            lastPlacementRecoveryCode: null,
+            layout: {
+                placement: 'topEnd',
+                window: { width: 312, height: 244 },
+                mascot: { left: 196, top: 120, width: 116, height: 124 },
+                tray: { left: 0, top: 0, width: 276, height: 112 },
+                controls: { left: 266, top: 108, width: 30, height: 30 },
+            },
         });
-
-        await listenDesktopPetOverlayWindowState((payload) => payloads.push(payload));
+        unsubscribe();
 
         expect(payloads).toEqual([
             expect.objectContaining({
@@ -300,6 +301,7 @@ describe('desktopPetOverlayBridge', () => {
             nativeMouseChanged: 'desktop_pet_overlay_native_mouse_changed',
         });
         expect(listenDesktopHostEventMock.mock.calls.map(([eventName]) => eventName)).toEqual([
+            'activityOverlay://state', // Shared host availability also listens to the activity overlay.
             'desktop_pet_overlay_window_state_changed',
             'desktop_pet_overlay_interaction_result',
             'desktop_pet_overlay_show_main_window_requested',
