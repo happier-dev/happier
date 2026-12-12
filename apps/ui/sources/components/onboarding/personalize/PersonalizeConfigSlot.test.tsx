@@ -1,11 +1,11 @@
 import * as React from 'react';
-import { act, type ReactTestInstance } from 'react-test-renderer';
+import { type ReactTestInstance } from 'react-test-renderer';
 import { StyleSheet } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { Text } from '@/components/ui/text/Text';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
-import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { personalizeLayoutTokens } from './personalizeLayoutTokens';
 import type { OnboardingWizardController } from '../surfaces/useOnboardingWizardController';
 import type { PersonalizeConfigControllerSurface } from './PersonalizeConfigSlot';
@@ -37,11 +37,11 @@ function flattenStyle(style: unknown): Record<string, unknown> {
     return StyleSheet.flatten(style) as Record<string, unknown>;
 }
 
-/** The action chrome is the animated frame inside the pressable hit area. */
-function actionChromeStyle(node: { findAll: (predicate: (candidate: { type: unknown }) => boolean) => Array<{ props: { style?: unknown } }> }) {
-    const frames = node.findAll((candidate) => candidate.type === 'Animated.View');
-    expect(frames).toHaveLength(1);
-    return flattenStyle(frames[0]!.props.style);
+/** The action is the shared button: its look (the primary's gradient, a secondary's edge, a ghost's quiet text) is its `display`. */
+function actionDisplay(screen: Awaited<ReturnType<typeof renderScreen>>, testID: string) {
+    const buttons = screen.findAllByType(RoundButton).filter((node) => node.props.testID === testID);
+    expect(buttons, `the shared button ${testID}`).toHaveLength(1);
+    return buttons[0]!.props.display ?? 'default';
 }
 
 function actionGroup(node: ReactTestInstance) {
@@ -61,8 +61,6 @@ describe('PersonalizeConfigSlot', () => {
         const primary = screen.findHostByTestId('phone-config-primary')!;
         const body = screen.findHostByTestId('phone-config-body')!;
         expect(body.findAll(node => node === primary)).toHaveLength(0);
-        expect((flattenStyle(primary.props.style) ?? {}).flex).toBe(1);
-        expect(actionChromeStyle(primary).width).toBe('100%');
         await screen.pressByTestIdAsync('phone-config-primary');
         expect(onPrimary).toHaveBeenCalledTimes(1);
     });
@@ -76,18 +74,13 @@ describe('PersonalizeConfigSlot', () => {
         />);
         const skip = screen.findHostByTestId('phone-config-skip')!;
         const primary = screen.findHostByTestId('phone-config-primary')!;
-        const row = (node: ReactTestInstance) => { let parent = node.parent;
-            while (parent && (String(parent.type) !== 'View' || flattenStyle(parent.props.style)?.flexDirection !== 'row')) parent = parent.parent;
-            return parent; };
         expect(screen.findByTestId('phone-config-skip-row')).toBeNull();
-        // One row: Skip first as quiet text at its own width, the primary last (nearest the thumb) across the rest.
+        // One row: Skip first as quiet text, the primary last (nearest the thumb) across the rest.
         const rail = screen.findHostByTestId('phone-config-actions')!;
         expect(rail.findAll(node => node === skip)).toHaveLength(1);
         expect(rail.findAll(node => node === primary)).toHaveLength(1);
-        expect(row(skip)).not.toBeNull();
-        expect(flattenStyle(skip.props.style)?.flex).toBeUndefined();
-        expect(actionChromeStyle(skip)).toMatchObject({ backgroundColor: 'transparent', borderColor: 'transparent' });
-        expect(actionChromeStyle(primary).width).toBe('100%');
+        expect(actionDisplay(screen, 'phone-config-skip')).toBe('ghost');
+        expect(actionDisplay(screen, 'phone-config-primary')).toBe('default');
         await screen.pressByTestIdAsync('phone-config-skip');
         expect(onSkip).toHaveBeenCalledTimes(1);
     });
@@ -139,8 +132,10 @@ describe('PersonalizeConfigSlot', () => {
         expect(onSkip).toHaveBeenCalledTimes(1);
     });
 
-    it('uses the fixed action baseline visual treatment', async () => {
-        const scene = () => (
+    // Next is the app's primary button, so it keeps the gradient in both themes (owner ruling 12-06, RS-2); Back is its
+    // secondary and Skip the quiet one. The page draws none of them itself.
+    it('draws Next, Back and Skip with the shared button displays', async () => {
+        const screen = await renderScreen(
             <PersonalizeConfigSlot
                 controller={{
                     body: <Text>Configuration body</Text>,
@@ -153,32 +148,12 @@ describe('PersonalizeConfigSlot', () => {
                     showSkip: true,
                 }}
                 testID="personalize-config"
-            />
+            />,
         );
-        const screen = await renderScreen(scene());
-
-        const primary = screen.findByTestId('personalize-config-primary');
-        const back = screen.findByTestId('personalize-config-back');
-        expect(primary).not.toBeNull();
-        expect(back).not.toBeNull();
+        expect(actionDisplay(screen, 'personalize-config-primary')).toBe('default');
+        expect(actionDisplay(screen, 'personalize-config-back')).toBe('ghost');
+        expect(actionDisplay(screen, 'personalize-config-skip')).toBe('ghost');
         expect(screen.findByTestId('personalize-config-skip-row')).not.toBeNull();
-
-        expect(actionChromeStyle(primary!)).toMatchObject({
-            height: personalizeLayoutTokens.action.primaryHeight,
-            borderRadius: personalizeLayoutTokens.action.primaryRadius,
-            paddingHorizontal: personalizeLayoutTokens.action.primaryPaddingHorizontal,
-        });
-        expect(actionChromeStyle(back!)).toMatchObject({
-            backgroundColor: 'transparent',
-            borderColor: 'transparent',
-        });
-        await act(async () => {
-            primary!.props.onPressIn();
-        });
-        await screen.update(scene());
-        expect(actionChromeStyle(screen.findByTestId('personalize-config-primary')!)).toMatchObject({
-            transform: [{ scale: motionTokens.press.scale }],
-        });
         expect(flattenStyle(screen.findByTestId('personalize-config-skip-row')?.props.style)).toMatchObject({
             alignItems: 'center',
             alignSelf: 'flex-end',
@@ -225,7 +200,7 @@ describe('PersonalizeConfigSlot', () => {
         const back = screen.findByTestId('personalize-config-back')!;
         expect(actionGroup(back) === actionGroup(screen.findByTestId('personalize-config-primary')!)).toBe(true);
         expect(actionGroup(back) === actionGroup(screen.findByTestId('personalize-config-skip')!)).toBe(false);
-        expect(actionChromeStyle(back).borderColor).not.toBe('transparent');
+        expect(actionDisplay(screen, 'personalize-config-back')).toBe('secondary');
         screen.pressByTestId('personalize-config-skip');
         expect(onSkip).toHaveBeenCalledTimes(1);
     });
@@ -272,7 +247,5 @@ describe('PersonalizeConfigSlot', () => {
         expect(screen.findByTestId('personalize-config-primary')?.props.accessibilityState).toMatchObject({
             disabled: true,
         });
-        // Parent opacity must survive the press hook's idle opacity under reduced motion.
-        expect(flattenStyle(screen.findByTestId('personalize-config-primary')?.props.style)?.opacity).toBe(0.35);
     });
 });

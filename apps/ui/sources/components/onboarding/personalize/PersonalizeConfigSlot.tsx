@@ -1,12 +1,10 @@
 import * as React from 'react';
-import { Platform, Pressable, ScrollView, View } from 'react-native';
-import Animated from 'react-native-reanimated';
+import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierModalCardFooterActions } from '@happier-dev/plugin-ui/presentation';
 
-import { usePressFeedback } from '@/components/ui/interactions/usePressFeedback';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
 import { personalizeLayoutTokens } from './personalizeLayoutTokens';
@@ -97,45 +95,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexWrap: 'wrap',
         minWidth: 0,
     },
-    actionButton: {
-        alignItems: 'center',
-        borderRadius: personalizeLayoutTokens.action.primaryRadius,
-        borderCurve: 'continuous',
-        borderWidth: 1,
-        borderColor: theme.colors.border.default,
-        backgroundColor: theme.colors.surface.elevated,
-        height: personalizeLayoutTokens.action.primaryHeight,
-        justifyContent: 'center',
-        paddingHorizontal: personalizeLayoutTokens.action.primaryPaddingHorizontal,
-    },
-    actionButtonDisabled: {
-        opacity: 0.35,
-    },
-    primaryActionButton: {
-        borderColor: 'transparent',
-        backgroundColor: theme.colors.button.primary.background,
-    },
-    actionFill: {
-        flex: 1,
-        minWidth: 0,
-    },
-    actionFillChrome: {
-        width: '100%',
-    },
-    quietActionButton: {
-        backgroundColor: 'transparent',
-        borderColor: 'transparent',
-        paddingHorizontal: 0,
-    },
-    actionLabel: {
-        ...Typography.default('semiBold'),
-        color: theme.colors.text.primary,
-        fontSize: personalizeLayoutTokens.action.primaryFontSize,
-        lineHeight: 18,
-    },
-    primaryActionLabel: {
-        color: theme.colors.button.primary.tint,
-    },
     phoneRail: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -152,91 +111,31 @@ const stylesheet = StyleSheet.create((theme) => ({
         minHeight: 18,
         width: personalizeLayoutTokens.action.trailingRailWidth,
     },
-    skipLabel: {
-        color: theme.colors.text.tertiary,
-        fontSize: 13,
-        lineHeight: 18,
-    },
 }));
 
-function renderMaybeText(value: React.ReactNode): React.ReactNode {
-    if (typeof value === 'string' || typeof value === 'number') {
-        return <Text>{value}</Text>;
-    }
-    return value;
-}
-
-type WebKeyboardEvent = Readonly<{
-    key?: string;
-    nativeEvent?: Readonly<{
-        key?: string;
-    }>;
-    preventDefault?: () => void;
-    stopPropagation?: () => void;
-}>;
-
+/**
+ * Next is the app's primary button (its gradient, in both themes), Back its secondary, and the quiet actions (Skip, a
+ * scroll layout's Back) the ghost; the page draws none of them itself. A phone's rail takes the sheet's footer height.
+ */
 function ConfigActionButton(props: Readonly<{
     label: React.ReactNode;
     onPress: PersonalizeConfigAction;
     disabled?: boolean | null;
     primary?: boolean;
-    fill?: boolean;
+    /** On a phone sheet's rail: the sheet footer's one action height. */
+    sheet?: boolean;
     quiet?: boolean;
     testID: string;
 }>): React.ReactElement {
-    const styles = stylesheet;
-    const disabled = props.disabled === true;
-    const feedback = usePressFeedback();
-    const invokePress = (): void => {
-        void props.onPress();
-    };
-    const handleWebEnterKeyDown = (event: WebKeyboardEvent): void => {
-        if (disabled || (event.key ?? event.nativeEvent?.key) !== 'Enter') {
-            return;
-        }
-
-        // The controlled web runtime supplies the Enter key path without its
-        // usual native-button click. Keep activation owned by this common
-        // action boundary, and consume the key so a browser that does
-        // synthesize the click cannot advance twice.
-        event.preventDefault?.();
-        event.stopPropagation?.();
-        invokePress();
-    };
     return (
-        <Pressable
+        <RoundButton
             testID={props.testID}
-            accessibilityRole="button"
-            accessibilityState={{ disabled }}
-            disabled={disabled}
-            style={[props.fill ? styles.actionFill : null, disabled ? styles.actionButtonDisabled : null]}
-            onPress={invokePress}
-            // @ts-expect-error React Native's Pressable props omit RNW's keyboard hook.
-            onKeyDown={Platform.OS === 'web' ? handleWebEnterKeyDown : undefined}
-            onPressIn={feedback.onPressIn}
-            onPressOut={feedback.onPressOut}
-        >
-            <Animated.View
-                style={[
-                    styles.actionButton,
-                    props.primary ? styles.primaryActionButton : null,
-                    props.fill ? styles.actionFillChrome : null,
-                    props.quiet ? styles.quietActionButton : null,
-                    feedback.animatedStyle,
-                ]}
-            >
-                <Text
-                    numberOfLines={1}
-                    style={[
-                        styles.actionLabel,
-                        props.primary ? styles.primaryActionLabel : null,
-                        props.quiet ? styles.skipLabel : null,
-                    ]}
-                >
-                    {props.label}
-                </Text>
-            </Animated.View>
-        </Pressable>
+            size={props.sheet ? 'sheet' : 'normal'}
+            display={props.primary ? 'default' : props.quiet ? 'ghost' : 'secondary'}
+            title={props.label}
+            disabled={props.disabled === true}
+            onPress={() => { void props.onPress(); }}
+        />
     );
 }
 
@@ -306,7 +205,7 @@ export function PersonalizeConfigSlot(props: PersonalizeConfigSlotProps): React.
                             {showPrimary && controller.onPrimary ? (
                                 <ConfigActionButton
                                     testID={`${testID}-primary`}
-                                    label={renderMaybeText(controller.primaryLabel)}
+                                    label={controller.primaryLabel}
                                     disabled={controller.primaryDisabled}
                                     primary
                                     onPress={controller.onPrimary}
@@ -338,15 +237,15 @@ export function PersonalizeConfigSlot(props: PersonalizeConfigSlotProps): React.
                 <View testID={`${testID}-actions`} style={[styles.phoneRail, { gap: theme.space.s16 }]}>
                     {showSkip && controller.onSkip ? <ConfigActionButton testID={`${testID}-skip`}
                         label={controller.skipLabel ?? t('common.skip')} disabled={controller.skipDisabled}
-                        onPress={controller.onSkip} quiet /> : null}
+                        onPress={controller.onSkip} quiet sheet /> : null}
                     <View style={styles.phoneRailActions}>
                         <HappierModalCardFooterActions phoneSheet gap={theme.space.s10}>
                             {[
                                 showBack && controller.onBack ? <ConfigActionButton key="back" testID={`${testID}-back`}
-                                    label={controller.backLabel ?? t('common.back')} onPress={controller.onBack} fill /> : null,
+                                    label={controller.backLabel ?? t('common.back')} onPress={controller.onBack} sheet /> : null,
                                 showPrimary && controller.onPrimary ? <ConfigActionButton key="primary" testID={`${testID}-primary`}
-                                    label={renderMaybeText(controller.primaryLabel)} disabled={controller.primaryDisabled}
-                                    primary fill onPress={controller.onPrimary} /> : null,
+                                    label={controller.primaryLabel} disabled={controller.primaryDisabled}
+                                    primary sheet onPress={controller.onPrimary} /> : null,
                             ].filter(Boolean)}
                         </HappierModalCardFooterActions>
                     </View>
@@ -367,7 +266,7 @@ export function PersonalizeConfigSlot(props: PersonalizeConfigSlotProps): React.
                         {showPrimary && controller.onPrimary ? (
                             <ConfigActionButton
                                 testID={`${testID}-primary`}
-                                label={renderMaybeText(controller.primaryLabel)}
+                                label={controller.primaryLabel}
                                 disabled={controller.primaryDisabled}
                                 primary
                                 onPress={controller.onPrimary}

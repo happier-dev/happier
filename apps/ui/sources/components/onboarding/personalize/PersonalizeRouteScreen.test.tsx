@@ -231,7 +231,8 @@ describe('Personalize responsive route', () => {
         const body = modal.findHostByTestId('personalize-sheet-config-body')!;
         const primary = modal.findHostByTestId('personalize-sheet-config-primary')!;
         expect(body.findAll(node => node === primary)).toHaveLength(0);
-        expect(StyleSheet.flatten(primary.props.style).flexGrow ?? StyleSheet.flatten(primary.props.style).flex).toBe(1);
+        // The primary stands in the sheet's action rail, beside the scrolling body, never inside it.
+        expect(modal.findHostByTestId('personalize-sheet-config-actions')!.findAll(node => node === primary)).toHaveLength(1);
     });
 
     it('keeps an unsaved draft, page, starting style and summary return across both breakpoint directions', async () => {

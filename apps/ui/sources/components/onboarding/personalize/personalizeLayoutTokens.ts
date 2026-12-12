@@ -6,10 +6,6 @@ export const personalizeLayoutTokens = {
         maxWidth: 460,
     },
     action: {
-        primaryHeight: 44,
-        primaryRadius: 22,
-        primaryPaddingHorizontal: 20,
-        primaryFontSize: 15,
         trailingRailWidth: 136,
     },
 } as const;
