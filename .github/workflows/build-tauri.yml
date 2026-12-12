@@ -8,12 +8,11 @@ on:
   workflow_dispatch:
     inputs:
       environment:
-        description: "Environment — Controls config (preview|dev|alpha|production)"
+        description: "Environment — Controls config (dev|alpha|production)"
         required: true
         type: choice
-        default: preview
+        default: dev
         options:
-          - preview
           - dev
           - alpha
           - production
@@ -363,7 +362,7 @@ jobs:
               '
           fi
           case "${RELEASE_ENVIRONMENT}" in
-            preview|dev|alpha)
+            dev|alpha)
               if [[ ! "${RELEASE_RUN_NUMBER}" =~ ^[0-9]+$ ]]; then
                 echo "RELEASE_RUN_NUMBER must contain only decimal digits" >&2
                 exit 1
@@ -799,7 +798,6 @@ jobs:
           set -euo pipefail
           case "${RELEASE_ENVIRONMENT}" in
             dev) base="happier-ui-desktop-dev-linux-x86_64" ;;
-            preview) base="happier-ui-desktop-preview-linux-x86_64" ;;
             alpha) base="happier-ui-desktop-alpha-linux-x86_64" ;;
             production) base="happier-ui-desktop-linux-x86_64-v${UI_VERSION}" ;;
             *) echo "Unsupported environment: ${RELEASE_ENVIRONMENT}" >&2; exit 1 ;;
@@ -1058,13 +1056,13 @@ jobs:
           if-no-files-found: ignore
 
   publish_rolling:
-    if: ${{ !inputs.preparation_only && !cancelled() && needs.resolve_source.result == 'success' && needs.prepare_assets.result == 'success' && inputs.publish_release == true && (inputs.environment == 'preview' || inputs.environment == 'dev' || inputs.environment == 'alpha') }}
+    if: ${{ !inputs.preparation_only && !cancelled() && needs.resolve_source.result == 'success' && needs.prepare_assets.result == 'success' && inputs.publish_release == true && (inputs.environment == 'dev' || inputs.environment == 'alpha') }}
     needs: [prepare_assets, resolve_source]
     uses: ./.github/workflows/publish-ui-release.yml
     secrets: inherit
     with:
       tag: ui-desktop-${{ inputs.environment }}
-      title: Happier UI Desktop ${{ inputs.environment == 'preview' && 'Preview' || inputs.environment == 'dev' && 'Dev' || 'Alpha' }}
+      title: Happier UI Desktop ${{ inputs.environment == 'dev' && 'Dev' || 'Alpha' }}
       target_sha: ${{ needs.prepare_assets.outputs.target_sha }}
       prerelease: true
       rolling_tag: true

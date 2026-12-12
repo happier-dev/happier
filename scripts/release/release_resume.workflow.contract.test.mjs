@@ -205,7 +205,7 @@ test('shared dev resume pins the prior source, reuses candidates, and records fu
     assert.equal(channel.jobs[jobName].with.resume_version, `\${{ needs.plan.outputs.resume_${output} }}`);
     assert.equal(channel.jobs[jobName].with.authorized_sha, '${{ needs.plan.outputs.source_sha }}');
   }
-  assert.equal(channel.jobs.publish_ui_desktop.with.resume_run_id, '${{ inputs.resume_run_id }}');
+  assert.equal(channel.jobs.finalize_ui.with.resume_source_sha, '${{ needs.plan.outputs.resume_source_sha }}');
   const risk = planner.steps.find(step => step.id === 'rolling_risk');
   assert.equal(risk['working-directory'], 'release-source');
   assert.match(risk.run, /ui-web-\$\{RELEASE_CHANNEL\}\^\{commit\}[\s\S]*analyze-release-change\.mjs/);

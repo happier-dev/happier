@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { parse } from 'yaml';
 
@@ -79,26 +82,45 @@ test('terminal release gates wait for OTA and APK publication without waiting fo
   assert.notEqual(jobs.publish_ui_native.with.ios_best_effort, true);
 });
 
-test('independent TestFlight build keeps exact candidate admission and trusted recovery control', () => {
+test('dev iOS runs separately from the release and receives the exact verified candidate', () => {
   const ios = jobs.ios_testflight;
-  assert.ok(ios, 'best-effort iOS remains a visible independent caller job');
-  assert.equal(ios.uses, './.github/workflows/build-ui-mobile-local.yml');
-  assert.equal(ios.with.source_ref, jobs.publish_ui_mobile.with.source_ref);
-  assert.match(ios.with.source_ref, /source_sha/);
+  assert.equal(ios.uses, undefined, 'a nested build would hold the channel until iOS finishes');
   assert.equal(ios.if, jobs.publish_ui_mobile.if, 'same verified candidate and resume admission');
   assert.deepEqual(ios.needs, jobs.publish_ui_mobile.needs);
-  assert.equal(ios.with.platform, 'ios');
-  assert.equal(ios.with.action, 'build_and_submit');
-  assert.equal(ios.with.ios_best_effort, true);
-  assert.equal(ios.permissions.actions, 'write');
-  assert.equal(ios.secrets, 'inherit');
-  const owner = parse(readFileSync(new URL('../../.github/workflows/build-ui-mobile-local.yml', import.meta.url), 'utf8'));
-  const build = owner.jobs.build_ios;
-  assert.equal(build['continue-on-error'], '${{ inputs.ios_best_effort }}');
-  const control = build.steps.find(step => step.with?.path === '.testflight-control');
-  assert.equal(control.with.repository, '${{ job.workflow_repository }}');
-  assert.equal(control.with.ref, '${{ job.workflow_sha }}');
-  const submit = build.steps.find(step => step.run?.includes('--testflight-distribution-mode deferred'));
-  assert.match(submit.run, /node \.testflight-control\/scripts\/pipeline\/run\.mjs/);
-  assert.ok(build.steps.some(step => step.run?.includes('dispatch-testflight-reconciliation.mjs')));
+  assert.deepEqual(ios.permissions, { actions: 'write' });
+  const step = ios.steps.find(item => item.run?.includes('gh workflow run'));
+  assert.equal(step.env.SOURCE_SHA, jobs.publish_ui_mobile.with.source_ref);
+
+  // Run the real command against a recording gh and check it against the target workflow's own contract.
+  const scratch = mkdtempSync(join(tmpdir(), 'release-ios-dispatch-'));
+  try {
+    const log = join(scratch, 'args');
+    writeFileSync(join(scratch, 'gh'), '#!/usr/bin/env bash\nprintf \'%s\\0\' "$@" > "$GH_LOG"\n', { mode: 0o755 });
+    const message = 'Notes with `$(touch pwned)` and "quotes"\nsecond line';
+    const result = spawnSync('bash', ['-c', step.run], { cwd: scratch, encoding: 'utf8', env: { ...process.env,
+      PATH: `${scratch}:${process.env.PATH}`, GH_LOG: log, GITHUB_REPOSITORY: 'happier-dev/happier', GITHUB_REF_NAME: 'dev',
+      SOURCE_SHA: 'a'.repeat(40), RELEASE_MESSAGE: message, GITHUB_STEP_SUMMARY: join(scratch, 'summary') } });
+    assert.equal(result.status, 0, result.stderr);
+    const args = readFileSync(log, 'utf8').split('\0').slice(0, -1);
+    assert.deepEqual(args.slice(0, 7), ['workflow', 'run', 'build-ui-mobile-local.yml', '--repo', 'happier-dev/happier', '--ref', 'dev']);
+    const fields = Object.fromEntries(args.slice(7).filter(arg => arg !== '-f').map(arg => [arg.slice(0, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)]));
+    assert.equal(fields.source_ref, 'a'.repeat(40));
+    assert.equal(fields.platform, 'ios');
+    assert.equal(fields.environment, 'dev');
+    assert.equal(fields.action, 'build_and_submit');
+    assert.equal(fields.release_message, message);
+    const owner = parse(readFileSync(new URL('../../.github/workflows/build-ui-mobile-local.yml', import.meta.url), 'utf8'));
+    const declared = owner.on.workflow_dispatch.inputs;
+    for (const [name, value] of Object.entries(fields)) {
+      assert.ok(declared[name], `${name} is not a dispatch input`);
+      if (declared[name].options) assert.ok(declared[name].options.includes(value), `${name}=${value} is not an accepted choice`);
+    }
+    const build = owner.jobs.build_ios;
+    const control = build.steps.find(item => item.with?.path === '.testflight-control');
+    assert.equal(control.with.repository, '${{ job.workflow_repository }}');
+    assert.equal(control.with.ref, '${{ job.workflow_sha }}');
+    const submit = build.steps.find(item => item.run?.includes('--testflight-distribution-mode deferred'));
+    assert.match(submit.run, /node \.testflight-control\/scripts\/pipeline\/run\.mjs/);
+    assert.ok(build.steps.some(item => item.run?.includes('dispatch-testflight-reconciliation.mjs')));
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
 });

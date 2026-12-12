@@ -99,7 +99,7 @@ test('desktop rolling channels share one publisher while preserving exact public
     prepare_assets: { result: 'success', outputs: { target_sha: 'a'.repeat(40) } } };
   const render = (value, inputs) => typeof value === 'string'
     ? value.replace(/\$\{\{([\s\S]*?)\}\}/g, (_, expr) => evaluate(expr, inputs, needs)) : value;
-  for (const [environment, title] of [['preview', 'Preview'], ['dev', 'Dev'], ['alpha', 'Alpha']]) {
+  for (const [environment, title] of [['dev', 'Dev'], ['alpha', 'Alpha']]) {
     const inputs = { environment, publish_release: true, preparation_only: false };
     assert.equal(evaluate(publish.if, inputs, needs), true);
     assert.deepEqual(Object.fromEntries(Object.entries(publish.with).map(([key, value]) => [key, render(value, inputs)])), {
@@ -117,7 +117,7 @@ test('desktop rolling channels share one publisher while preserving exact public
       }
     }
   }
-  for (const environment of ['production', 'publicdev', '']) {
+  for (const environment of ['production', 'preview', 'publicdev', '']) {
     assert.equal(evaluate(publish.if, { environment, publish_release: true }, needs), false);
   }
   assert.deepEqual(publish.needs, ['prepare_assets', 'resolve_source']);
@@ -127,8 +127,9 @@ test('desktop rolling channels share one publisher while preserving exact public
 test('build-tauri keeps the public manual workflow surface on dev while retaining internal dev release tags', async () => {
   const raw = await loadWorkflow('build-tauri.yml');
 
-  assert.match(raw, /Environment — Controls config \(preview\|dev\|alpha\|production\)/);
-  assert.match(raw, /options:\s*\n(?:\s+- .*\n)*\s+- dev\b/);
+  const { on } = YAML.parse(raw);
+  assert.deepEqual(on.workflow_dispatch.inputs.environment.options, ['dev', 'alpha', 'production'], 'retired Preview has no desktop publication path');
+  assert.equal(on.workflow_dispatch.inputs.environment.default, 'dev');
   assert.doesNotMatch(raw, /Environment — Controls config \(preview\|publicdev\|alpha\|production\)/);
   assert.doesNotMatch(raw, /^\s+- publicdev$/m);
 

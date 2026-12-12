@@ -243,15 +243,12 @@ jobs:
       waive_ci: false
       include_validation_suites: ${{ inputs.include_validation_suites }}
       waive_validation_suites: ${{ inputs.waive_validation_suites }}
-      override_reason: ${{ inputs.override_reason }}
-      workflow_control_sha: ${{ inputs.workflow_control_sha }}
       resume_run_id: ${{ inputs.resume_run_id }}
       hmaint_operation_id: ${{ inputs.hmaint_operation_id }}
       hmaint_attempt_id: ${{ inputs.hmaint_attempt_id }}
       release_notes_id: ""
       shared_desktop_prepared: false
       approve_public_sdk_release: ${{ inputs.approve_public_sdk_release }}
-      public_sdk_release_approval: "{}"
       qualified_v4_activation_approval: false
       candidate_run_id: ${{ inputs.candidate_run_id }}
       candidate_version: ${{ inputs.candidate_version }}

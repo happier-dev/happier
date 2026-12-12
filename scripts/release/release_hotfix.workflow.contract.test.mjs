@@ -24,9 +24,12 @@ test('native store and APK publication start from their own candidate while web 
   assert.ok(jobs.release_preflight.outputs.deploy_targets);
   assert.ok(jobs.release_preflight.outputs.publish_ui_web);
   for (const job of Object.values(jobs).filter((job) => job.uses === './.github/workflows/release-channel.yml')) {
-    assert.match(job.with.deploy_targets, /needs.release_preflight.outputs.deploy_targets/);
     assert.match(job.with.ui_expo_action, /needs.release_preflight.outputs.ui_expo_action/);
-    assert.match(job.with.publish_ui_web, /needs.release_preflight.outputs.publish_ui_web/);
+    assert.match(job.with.deploy_targets, /needs.release_preflight.outputs.deploy_targets/);
+  }
+  // The planner receives the whole admitted scope; the channel then consumes only its plan.
+  for (const job of Object.values(jobs).filter((job) => job.uses === './.github/workflows/release-channel-plan.yml' && job.with.environment === 'production')) {
+    assert.equal(job.with.admission_json, '${{ toJSON(needs.release_preflight.outputs) }}');
   }
   const channel = await workflow('release-channel.yml');
   for (const job of Object.values(channel.jobs)) {

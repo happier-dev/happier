@@ -753,22 +753,16 @@ jobs:
     with:
       shared_plan_json: ${{ needs[format('plan_{0}', matrix.channel)].outputs.plan_json }}
       validation_profile: ${{ matrix.channel == 'dev' && 'integrated' || needs.release_preflight.outputs.validation_profile }}
-      hotfix_base_ref: ${{ needs.release_preflight.outputs.base_ref }}
-      planning_base_sha: ${{ needs.release_preflight.outputs.base_sha }}
       dry_run: ${{ !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && inputs.dry_run }}
       environment: ${{ matrix.channel }}
       deploy_targets: ${{ needs.release_preflight.outputs.deploy_targets }}
       force_deploy: ${{ !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && inputs.force_deploy }}
       ui_expo_action: ${{ matrix.channel == 'dev' && 'none' || needs.release_preflight.outputs.ui_expo_action }}
       desktop_mode: ${{ matrix.channel == 'dev' && 'none' || needs.release_preflight.outputs.desktop_mode }}
-      publish_ui_web: ${{ needs.release_preflight.outputs.publish_ui_web == 'true' }}
       waive_ci: ${{ !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && inputs.waive_ci }}
       include_validation_suites: ${{ inputs.include_validation_suites }}
       waive_validation_suites: ${{ inputs.waive_validation_suites }}
-      override_reason: ${{ inputs.override_reason }}
       authorized_promotion_source_sha: ${{ needs.prepare_release_candidate.outputs.source_sha || needs.release_preflight.outputs.source_sha }}
-      workflow_control_sha: ${{ inputs.workflow_control_sha }}
-      ci_run_id: ${{ needs.prepare_release_candidate.outputs.ci_run_id || inputs.ci_run_id }}
       resume_run_id: ${{ inputs.resume_run_id }}
       hmaint_operation_id: ${{ inputs.hmaint_operation_id }}
       hmaint_attempt_id: ${{ inputs.hmaint_attempt_id }}
@@ -786,7 +780,6 @@ jobs:
       shared_platform_result: ${{ needs.source_validation.outputs.platform_result }}
       shared_trust_roots_result: ${{ needs.source_validation.outputs.trust_roots_result }}
       approve_public_sdk_release: ${{ inputs.approve_public_sdk_release }}
-      public_sdk_release_approval: ${{ inputs.public_sdk_release_approval }}
       qualified_v4_activation_approval: ${{ inputs.qualified_v4_activation_approval }}
       candidate_run_id: ${{ inputs.candidate_run_id }}
       candidate_version: ${{ inputs.candidate_version }}

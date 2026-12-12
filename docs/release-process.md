@@ -1104,8 +1104,10 @@ cannot be skipped through generic npm completion.
 
 ### Release scheduling and dependency caches
 
-On the next dispatch, desktop finalization and setup validation may overlap
-candidate verification; desktop publication and rolling promotion wait for both.
+Standard and dev desktop finalization may overlap candidate verification;
+desktop publication and rolling promotion wait for both. The dev iOS build runs
+as its own `BUILD — UI Mobile` run, started once the candidates verify. It
+reports its own result and does not hold the dev release or delay the next one.
 Unsigned candidate preparation may overlap source validation; signing,
 candidate verification and publication retain their source-validation gates.
 Docker publication consumes verified immutable candidates independently of their
