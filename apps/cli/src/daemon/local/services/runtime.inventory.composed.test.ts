@@ -232,6 +232,7 @@ describe('Services inventory admission', () => {
         const terminalRegistry = createTerminalProcessRegistry();
         const stoppedPids: number[] = [];
         let workerRunning = false;
+        let workerStartedAt = 1_000;
 
         const runtime = createLocalServicesDaemonRuntime({
             machineId,
@@ -257,7 +258,7 @@ describe('Services inventory admission', () => {
                 listeners: [],
                 processes: new Map<number, LocalServiceProcessFact>([
                     [1001, { pid: 1001, ppid: 1, command: 'bash', cwd, processOwnership: 'self' }],
-                    ...(workerRunning ? [[1002, { pid: 1002, ppid: 1001, processStartTimeMs: 1_000, command: 'node scripts/worker.js', cwd, processOwnership: 'self' }]] as const : []),
+                    ...(workerRunning ? [[1002, { pid: 1002, ppid: 1001, processStartTimeMs: workerStartedAt, command: 'node scripts/worker.js', cwd, processOwnership: 'self' }]] as const : []),
                     [9001, { pid: 9001, ppid: 1, command: 'node unrelated.js', cwd: '/other' }],
                 ]),
                 workspaces: [{ id: 'ws-bg', path: cwd }],
@@ -323,7 +324,20 @@ describe('Services inventory admission', () => {
                 ...stopRequest, target: { ...stopRequest.target, sessionId: 'other-session' },
             })).resolves.toMatchObject({ status: 'denied', reasonCode: 'unknown_inventory_entry' });
             expect(stoppedPids).toEqual([]);
-            await expect(runtime.actionRoutes.execute(stopRequest)).resolves.toMatchObject({ status: 'succeeded' });
+            // The PID was reused within the same live terminal. The old action target cannot
+            // authorize the replacement even when the daemon has already observed it.
+            workerStartedAt = 2_000;
+            const replacement = (await runtime.refreshInventoryNow()).backgroundPrograms?.[0];
+            expect(replacement?.startedAt).toBe(workerStartedAt);
+            await expect(runtime.actionRoutes.execute(stopRequest)).resolves.toMatchObject({
+                status: 'denied', reasonCode: 'unknown_inventory_entry',
+            });
+            expect(stoppedPids).toEqual([]);
+
+            await expect(runtime.actionRoutes.execute({
+                ...stopRequest, requestId: 'req-stop-replacement',
+                target: { ...stopRequest.target, inventoryEntryId: replacement!.id },
+            })).resolves.toMatchObject({ status: 'succeeded' });
             expect(stoppedPids).toEqual([1002]);
         } finally {
             await runtime.stop();

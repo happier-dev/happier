@@ -501,7 +501,7 @@ export function projectSessionBackgroundPrograms(
         const uptimeMs = startedAt !== undefined ? Math.max(0, now - startedAt) : undefined;
 
         programs.push({
-            id: `bg:${record.sessionId}:${record.terminalId}:${proc.pid}`,
+            id: `bg:${record.sessionId}:${record.terminalId}:${proc.pid}:start-${startedAt ?? 'unknown'}`,
             sessionId: record.sessionId,
             terminalId: record.terminalId,
             ...(record.restartTerminalKey ? { restartTerminalKey: record.restartTerminalKey } : {}),
