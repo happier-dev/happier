@@ -6,7 +6,11 @@ import { createHostActionOperationRuntime } from '@/daemon/actionOperations/crea
 // Empty operation custody represents a receiving daemon after reload. The
 // production cancellation handler and fresh requester are real; only Home HTTP
 // is substituted. The server's pending-storage integration suite owns its CAS.
-it.each(['plain', 'e2ee'] as const)('cancels cold pending through the reviewed Address (%s)', async mode => {
+it.each([
+    { mode: 'plain', outcome: 'requested' },
+    { mode: 'e2ee', outcome: 'requested' },
+    { mode: 'e2ee', outcome: 'database_transaction_conflict_exhausted' },
+] as const)('settles cold pending cancellation through the reviewed Address ($mode, $outcome)', async ({ mode, outcome }) => {
     const serverId = 'srv_cold_cancel';
     const machineId = 'machine';
     const accountId = 'requester';
@@ -24,13 +28,17 @@ it.each(['plain', 'e2ee'] as const)('cancels cold pending through the reviewed A
             expect(new URL(request.url).pathname).toBe('/v1/deployments/pending/cancel');
             expect(request.options?.headers).toMatchObject({ [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: fixture.root.token });
             requests.push(request.body);
+            if (outcome !== 'requested') return { status: 503, data: { error: outcome, statusCode: 503 } };
             pending = false;
             return { status: 200, data: { kind: 'requested' } };
         } });
     installationId = fixture.installation.installationId;
     expect(operations.store.get({ accountId, machineId }, operationId)).toBeNull();
-    expect(await fixture.cancel(operationId), JSON.stringify(fixture.diagnostics)).toEqual({ kind: 'requested' });
+    const result = await fixture.cancel(operationId);
+    if (outcome === 'requested') expect(result, JSON.stringify(fixture.diagnostics)).toEqual({ kind: 'requested' });
+    else expect(result, JSON.stringify(fixture.diagnostics)).toMatchObject({ errorCode: outcome, effectAttempted: false,
+        failureCause: { phase: 'home.database.transaction', errorCode: outcome, httpStatus: 503 } });
     expect(requests).toEqual([{ serverId, machineId, operationId }]);
-    expect(pending).toBe(false);
+    expect(pending).toBe(outcome !== 'requested');
     expect(operations.store.list({ accountId, machineId }).items).toEqual([]);
 });

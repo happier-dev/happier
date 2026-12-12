@@ -328,9 +328,9 @@ describe('deployment exception projection', () => {
         expect(JSON.stringify(result)).not.toContain('private-native');
     });
 
-    it('keeps a typed throw code and a cancellation without the unknown-failure diagnostic', () => {
+    it('keeps an authored backup refusal and a cancellation without the unknown-failure diagnostic', () => {
         const warning = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
-        expect(projectDeploymentException(Object.assign(new Error('private-native-message'), { code: 'backup_failed' })))
+        expect(projectDeploymentException(createActionExecuteFailureError({ ok: false, errorCode: 'backup_failed', error: 'backup_failed' })))
             .toMatchObject({ ok: false, errorCode: 'backup_failed', failureCause: { errorCode: 'backup_failed' } });
         const aborted = new AbortController();
         aborted.abort();

@@ -1,5 +1,5 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
+import { readHomeStorageRefusal, refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import {
     HAPPIER_AUTOMATION_EVENT_SOURCES_INVALIDATED_HOST_EVENT_ID_V1,
@@ -307,6 +307,12 @@ export async function cancelPendingDeploymentForHost(request: Readonly<{
     if (!headers) return denied();
     const response = await axios.request<unknown>({ method: 'POST', url: `${http.serverHttpBaseUrl}${path}`,
         headers, data: body, signal: context.signal, validateStatus: () => true });
+    const storageRefusal = readHomeStorageRefusal(response);
+    if (storageRefusal) {
+        throw Object.assign(new RpcError(storageRefusal.error, storageRefusal.errorCode, storageRefusal.failureCause), {
+            effectAttempted: storageRefusal.effectAttempted,
+        });
+    }
     const failure = DeploymentActionFailureV1Schema.safeParse(response.data);
     if (failure.success) throw new RpcError(failure.data.error, failure.data.error);
     if (response.status < 200 || response.status >= 300) throw Object.assign(new RpcError('invalid_action_output', 'invalid_action_output'), { cause: deploymentOutputValidationFailure('deployments.pending.cancel', undefined) });
