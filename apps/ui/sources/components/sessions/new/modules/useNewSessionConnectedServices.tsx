@@ -175,7 +175,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
 }>): NewSessionConnectedServicesResult {
   const { agentCore, connectedAccounts, agentOptionState, settings, targetServerId, router, setAgentOptionStateForCurrentAgent } = params;
   const activeScope = useActiveServerAccountScope();
-  const { binding } = useServerCredentialAccountScopeBinding(connectedAccounts.length > 0 ? targetServerId : null);
+  const { binding, resolution } = useServerCredentialAccountScopeBinding(connectedAccounts.length > 0 ? targetServerId : null);
   const focusedPurposeScope = selectActiveServerAccountScopeForServer(activeScope, targetServerId);
   const purposeScope = binding?.isCurrent()
     && (!focusedPurposeScope || areServerAccountScopesEqual(focusedPurposeScope, binding.scope))
@@ -236,11 +236,13 @@ export function useNewSessionConnectedServices(params: Readonly<{
     { sourceMachineId: params.sourceMachineId, enabled: needsPurposeCatalog });
   const connectedAccountDefaultsStatus: NewSessionConnectedServicesResult['connectedAccountDefaultsStatus'] = !inheritsPurposeDefaults
     ? 'ready'
-    : !purposeScope || !defaultAuthAgentId || !defaultAuthConsumer
+    : !defaultAuthAgentId || !defaultAuthConsumer
       ? 'unavailable'
-      : purposeCatalog.status === 'ready' && !purposeCatalog.stale && purposeCatalog.value
-        ? 'ready'
-        : purposeCatalog.status === 'loading' ? 'loading' : 'unavailable';
+      : !purposeScope
+        ? resolution.kind === 'resolving' ? 'loading' : 'unavailable'
+        : purposeCatalog.status === 'ready' && !purposeCatalog.stale && purposeCatalog.value
+          ? 'ready'
+          : purposeCatalog.status === 'loading' ? 'loading' : 'unavailable';
   const connectedAccountDefaultsBlockLine = React.useMemo<AgentSessionStartBlockLine | null>(() => {
     if (connectedAccountDefaultsStatus !== 'unavailable') return null;
     const canRetry = Boolean(purposeScope && defaultAuthAgentId && defaultAuthConsumer

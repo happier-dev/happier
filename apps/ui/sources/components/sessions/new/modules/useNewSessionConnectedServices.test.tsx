@@ -511,6 +511,38 @@ describe('New Session purpose catalog authority', () => {
         installConnectedAccountDescriptorProjection(newSessionConnectedAccountProjection);
     });
 
+    it('keeps unresolved Home credentials pending, then presents a settled refusal', async () => {
+        const { useNewSessionConnectedServices } = await import('./useNewSessionConnectedServices');
+        const { ServerCredentialAccountScopeBindingProvider } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+        const { upsertServerProfileOnly } = await import('@/sync/domains/server/serverRuntime');
+        const home = await upsertServerProfileOnly({ serverUrl: 'https://pending-sign-in.test', name: 'Pending' });
+        type Resolution = { kind: 'resolving' } | { kind: 'signed_out' };
+        let resolution: Resolution = { kind: 'resolving' };
+        const wrapper = ({ children }: React.PropsWithChildren) => (
+            <ServerCredentialAccountScopeBindingProvider serverId={home.id} state={{ binding: null, resolution }}>
+                {children}
+            </ServerCredentialAccountScopeBindingProvider>
+        );
+        const hook = await renderHook(() => useNewSessionConnectedServices({
+            agentCore: null, defaultAuthAgentId: 'claude',
+            defaultAuthConsumer: { pluginId: 'happier.agent.claude', localId: 'claude' },
+            connectedAccounts: CLAUDE_CONNECTED_ACCOUNTS, agentOptionState: null,
+            settings: { connectedServicesDefaultProfileByServiceId: {} }, targetServerId: home.id,
+            router: { push() {} }, setAgentOptionStateForCurrentAgent() {},
+        }), { wrapper });
+        try {
+            expect(hook.getCurrent().connectedAccountDefaultsStatus).toBe('loading');
+            expect(hook.getCurrent().connectedAccountDefaultsBlockLine).toBeNull();
+            expect(requireCollapsedContentPopover(hook.getCurrent().connectedServicesAuthChip).label).toBe('common.loading');
+            expect(() => hook.getCurrent().requireConnectedAccountDefaultsReady()).toThrow();
+            resolution = { kind: 'signed_out' };
+            await hook.rerender();
+            expect(hook.getCurrent().connectedAccountDefaultsStatus).toBe('unavailable');
+            expect(hook.getCurrent().connectedAccountDefaultsBlockLine).not.toBeNull();
+            expect(requireCollapsedContentPopover(hook.getCurrent().connectedServicesAuthChip).label).toBe('common.unavailable');
+        } finally { await hook.unmount(); }
+    });
+
     it.each([
         { native: 'signedOut' as const, connected: true, selected: 'native', ready: false },
         { native: 'signedOut' as const, connected: true, selected: 'native', ready: false, poolRecovery: true },
