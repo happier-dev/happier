@@ -819,7 +819,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         retainLeaf(sidecar);
         continue;
       }
-      if (!replay && leaf.kind === 'step' && leaf.retry && leaf.retry.maxAttempts > 1 && !leaf.retry.allowSideEffects) {
+      if (!replay && (leaf.kind === 'step' || leaf.kind === 'code') && leaf.retry && leaf.retry.maxAttempts > 1 && !leaf.retry.allowSideEffects) {
         return invalidInput(leaf.id);
       }
       const agentOverride = replay?.agentOverride?.sourceKey === sourceKey && replay.agentOverride.blockId === leaf.id

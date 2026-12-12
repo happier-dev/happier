@@ -956,6 +956,15 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
     ] }, effects })).resolves.toMatchObject({ ok: true });
   });
 
+  it('requires an explicit side-effect opt-in to admit a Code retry', async () => {
+    const block = { kind: 'code', id: 'check', code: 'return true;', output: { kind: 'json', schema: { type: 'boolean' } } };
+    await expect(materialize({ definition: { version: 1, blocks: [{ ...block, retry: { maxAttempts: 2 } }] } }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'check' } });
+    await expect(materialize({ definition: { version: 1, blocks: [
+      { ...block, retry: { maxAttempts: 2, allowSideEffects: true } },
+    ] } })).resolves.toMatchObject({ ok: true });
+  });
+
   it('refuses a native-invalid goal against its published Action contract', async () => {
     const spec = getActionSpec('session.goal.set');
     const published = actionSpecToActionDefinitionV1(spec);
