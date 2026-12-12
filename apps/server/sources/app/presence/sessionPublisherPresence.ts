@@ -27,7 +27,7 @@ import { inSessionWriteTx } from "@/app/session/inSessionWriteTx";
 import { blockInheritedProviderDeliveryClaims } from "@/app/session/pending/providerDeliveryClaimStaleness";
 import { applyLatestSessionTurnEndInTx, selectSessionActivityBadgeInputs } from "@/app/session/sessionWriteService";
 import { didSessionActivityBadgeContributionChange } from "@/app/activity/accountActivityBadge";
-import { isCurrentPublisherGeneration } from "./isCurrentPublisherGeneration";
+import { readCurrentPublisherGeneration } from "./readCurrentPublisherGeneration";
 import { AsyncLock } from "@/utils/runtime/lock";
 import type { Tx } from "@/storage/inTx";
 
@@ -272,7 +272,7 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
             (
                 params.authority.kind !== "legacy-heartbeat"
                 && session.publisherGenerationLastActiveAt !== null
-                && session.publisherGenerationLastActiveAt.getTime() !== session.lastActiveAt.getTime()
+                && readCurrentPublisherGeneration(session) === null
             )
             || (
                 params.authority.kind !== "generation"
@@ -377,11 +377,11 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
         }
         if (session.archivedAt !== null) return { status: "rejected", reason: "archived" };
         if (!session.active) return { status: "already_inactive" };
-        const authority = session.publisherGeneration > 0n
-            && session.publisherGenerationLastActiveAt?.getTime() === session.lastActiveAt.getTime()
+        const publisherGeneration = readCurrentPublisherGeneration(session);
+        const authority = publisherGeneration !== null && publisherGeneration > 0n
             ? {
                 kind: "generation" as const,
-                publisherGeneration: session.publisherGeneration,
+                publisherGeneration,
             }
             : {
                 kind: "legacy-heartbeat" as const,
@@ -512,9 +512,8 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
                 }
                 if (session.archivedAt !== null) return { status: "rejected", reason: "archived" };
                 if (
-                    session.publisherGeneration !== registration.publisherGeneration
+                    readCurrentPublisherGeneration(session) !== registration.publisherGeneration
                     || session.lastActiveAt.getTime() !== registration.committedFence.getTime()
-                    || session.publisherGenerationLastActiveAt?.getTime() !== registration.committedFence.getTime()
                 ) {
                     return { status: "superseded" };
                 }
@@ -594,7 +593,7 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
             if (session.archivedAt !== null) return { status: "rejected", reason: "archived" };
             if (
                 !session.active
-                || !isCurrentPublisherGeneration(session, registration.publisherGeneration)
+                || readCurrentPublisherGeneration(session) !== registration.publisherGeneration
                 || session.lastActiveAt.getTime() !== registration.committedFence.getTime()
             ) {
                 return { status: "superseded" };
@@ -744,9 +743,8 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
                     }
                     if (session.archivedAt !== null) return { status: "rejected", reason: "archived" } as const;
                     if (
-                        session.publisherGeneration !== registration.publisherGeneration
+                        readCurrentPublisherGeneration(session) !== registration.publisherGeneration
                         || session.lastActiveAt.getTime() !== registration.committedFence.getTime()
-                        || session.publisherGenerationLastActiveAt?.getTime() !== registration.committedFence.getTime()
                     ) {
                         return { status: "rejected", reason: "superseded" } as const;
                     }

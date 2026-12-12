@@ -54,7 +54,7 @@ import {
     parseStoredSessionTurns,
     type SessionTurnStoredRow,
 } from "./turns/parseSessionTurnState";
-import { isCurrentPublisherGeneration } from "@/app/presence/isCurrentPublisherGeneration";
+import { readCurrentPublisherGeneration } from "@/app/presence/readCurrentPublisherGeneration";
 import { hasCurrentSessionScopedMachineAccessInTx } from "@/app/api/socket/sessionScopedBinding";
 import { loadSessionRollbackEligibleTurnStartsInTx } from "./turns/sessionRollbackEligibilityProjection";
 
@@ -973,7 +973,7 @@ async function canWriteFromTranscriptPublisher(
     return session !== null
         && session.active
         && session.archivedAt === null
-        && isCurrentPublisherGeneration(session, publisher.publisherGeneration);
+        && readCurrentPublisherGeneration(session) === publisher.publisherGeneration;
 }
 
 export async function createSessionMessage(
