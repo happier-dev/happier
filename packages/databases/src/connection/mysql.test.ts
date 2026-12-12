@@ -29,7 +29,7 @@ function nativeConnection(database: string | null = 'native_fixture', version = 
         if (sql === 'SELECT id FROM items WHERE id>?') return nativeFrame(['id'], Array.from({ length: 100 }, (_, index) => [String(index + 1)]));
         throw new Error('Unexpected native SQL');
     };
-    const execute = vi.fn(async (sql: string) => respond(sql));
+    const execute = vi.fn(async (sql: string): Promise<unknown> => respond(sql));
     const query = vi.fn(async (sql: string) => /^(SET SESSION |START TRANSACTION|COMMIT|ROLLBACK)/u.test(sql) ? [[], []] : respond(sql));
     const stream = vi.fn((sql: string, _values: unknown[]) => {
         const command = new EventEmitter();
@@ -120,6 +120,40 @@ it('uses one native prepared stream for a demanded SQL page and retains a rerun'
         expect(native.stream).toHaveBeenCalledExactlyOnceWith(sql, ['0']);
         expect(native.execute).not.toHaveBeenCalled();
     } finally { await connection.close(); }
+});
+
+it.each([false, true])('preserves MySQL cancellation settlement when cleanup fails (COMMIT sent: %s)', async (commitSent) => {
+    const native = nativeConnection();
+    const originalQuery = native.query.getMockImplementation()!;
+    const cleanupError = Object.assign(new Error('Cancellation connection could not open'), { code: 'ECONNREFUSED' });
+    const cancellationError = Object.assign(new Error('Native operation cancelled'), { code: 'ABORT_ERR' });
+    driver.createConnection.mockReturnValueOnce(native.core).mockImplementationOnce(() => { throw cleanupError; });
+    const pending = Promise.withResolvers<void>();
+    const active = Promise.withResolvers<never>();
+    native.query.mockImplementation(async (sql: string) => {
+        if (sql !== 'COMMIT' || !commitSent) return originalQuery(sql);
+        pending.resolve();
+        return active.promise;
+    });
+    native.execute.mockImplementation(async () => {
+        if (commitSent) return [{ affectedRows: 1 }, []];
+        pending.resolve();
+        return active.promise;
+    });
+    const connection = await openMysqlConnection('mysql://happier_ro:private@unreachable.invalid/native_fixture');
+    const controller = new AbortController();
+    try {
+        const result = connection.execute({ operation: 'statement.run', target, mode: 'write',
+            statements: [{ sql: 'UPDATE items SET value = 1', parameters: [] }] }, controller.signal);
+        await pending.promise;
+        controller.abort(cancellationError);
+        await expect(result).resolves.toMatchObject(commitSent
+            ? { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown', cause: { code: 'ABORT_ERR' } }
+            : { ok: false, status: 'cancelled', code: 'database_cancelled' });
+    } finally {
+        active.reject(cancellationError);
+        await expect(connection.close()).rejects.toBe(cleanupError);
+    }
 });
 
 it('keeps absent selected-database facts unavailable', async () => {

@@ -253,12 +253,8 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
             return result;
         } catch (error) {
             if (cancellation.aborted) {
-                try { await close(); }
-                catch (cleanupError) {
-                    const cause = mysqlFailureCause(cleanupError);
-                    if (committing) return { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown', cause };
-                    return { ok: false, status: 'failed', code: cause.source === 'engine' ? 'database_engine_error' : 'database_transport_error', cause };
-                }
+                // The connection owner reports any cleanup failure through the existing close promise.
+                await close().catch(() => {});
                 return committing ? { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown', cause: mysqlFailureCause(error) }
                     : { ok: false, status: 'cancelled', code: 'database_cancelled' };
             }
