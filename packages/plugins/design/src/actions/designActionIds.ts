@@ -22,6 +22,7 @@ export const DESIGN_ACTION_IDS = {
     proposalsCreate: 'proposals/create', proposalsDecide: 'proposals/decide',
     previewPublish: 'preview/publish', previewList: 'preview/list',
     assetsImport: 'assets/import', assetsAdd: 'assets/add', assetsRemoveBackground: 'assets/remove-background', fontsAdd: 'fonts/add',
+    assetsImportRepoFolder: 'assets/import-repo-folder',
     exportCode: 'export/code', exportTokens: 'export/tokens', importFigma: 'import/figma',
     extract: 'sources/extract', systemList: 'system/list', blend: 'system/blend', attach: 'system/attach',
     blockList: DESIGN_BLOCK_ACTION_IDS.list, blockPut: DESIGN_BLOCK_ACTION_IDS.put, blockDelete: DESIGN_BLOCK_ACTION_IDS.delete,

@@ -82,6 +82,7 @@ import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import { resolveDesignRenderScene, resolveDesignSceneTokens } from '../../render/resolveDesignRenderScene.js';
 import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistory.js';
 import { errorMessage } from '../designMessages.js';
+import { DesignForm } from '../DesignForm.js';
 import { DesignMenu } from './DesignMenu.js';
 import { DESIGN_LIBRARY_CSS, DesignInsertFromLibrary, DesignLibraryBlockSection, DesignLibraryUpdates, DesignSaveToLibrary, type DesignLibraryControls } from './DesignLibrary.js';
 import { DesignColorWell, DesignTokenPicker, swatchOf, tokenOf } from './designColorControls.js';
@@ -282,6 +283,7 @@ export type DesignCanvasEditorProps = Readonly<{
     options?: Readonly<{ svgMode?: DesignSvgImportMode }>,
   ) => Promise<readonly string[] | undefined>;
   onPickMediaSource?: () => Promise<DesignMediaSourceIntakeItem | undefined>;
+  onImportRepoFolder?: (path: string) => Promise<boolean>;
   onInsertMediaSource?: (
     item: DesignMediaSourceIntakeItem,
     target?: DesignLayerInsertTarget,
@@ -359,7 +361,7 @@ const INSERT_SHAPES: ReadonlyArray<readonly [DesignShapeKind, DesignIconName, st
 ];
 const INSERT_IMAGE_TYPES = DESIGN_IMAGE_MIME_TYPES.join(',');
 /** What the tool pill's Insert offers; absent when the viewer cannot edit. */
-type CanvasInsert = Readonly<{ shape: (kind: DesignShapeKind) => void; image?: () => void; mediaSource?: () => void; library?: () => void }>;
+type CanvasInsert = Readonly<{ shape: (kind: DesignShapeKind) => void; image?: () => void; mediaSource?: () => void; library?: () => void; importAssets?: () => void }>;
 /** A selection command from the keyboard or the align bar; each writes one `layers/edit` batch. */
 type DesignLayerCommand = Readonly<
   | { kind: 'arrange'; arrange: DesignArrange }
@@ -931,9 +933,11 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     if (currentInsertionTarget()) void onInsertImage(file);
     else seedFrame(undefined, (frameId) => void onInsertImage(file, { frameId, parentId: null }));
   };
+  const [importAssetsOpen, setImportAssetsOpen] = useState(false);
   const canvasInsert: CanvasInsert | undefined = editable ? {
     shape: insertShape,
     ...(props.onInsertImage ? { image: () => imageInput.current?.click() } : {}),
+    ...(props.onImportRepoFolder ? { importAssets: () => setImportAssetsOpen(true) } : {}),
     ...(props.onPickMediaSource && props.onInsertMediaSource ? { mediaSource: () => {
       const target = currentInsertionTarget();
       void props.onPickMediaSource?.().then(item => {
@@ -1444,7 +1448,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     event.currentTarget.value = '';
     if (file) props.onImportFigma?.(file);
   }} /> : null;
-  const librarySheet = (label: string, close: () => void, body: ReactNode) => chrome === 'touch'
+  const editorSheet = (label: string, close: () => void, body: ReactNode) => chrome === 'touch'
     ? <DesignSheet label={label} detent="large" onClose={close}>{body}</DesignSheet>
     : <div className="dce-libmodal" role="dialog" aria-modal="true" aria-label={label}
         onKeyDown={event => { if (event.key === 'Escape') close(); }}
@@ -1455,16 +1459,21 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const closeLibraryInsert = () => setLibraryTarget(undefined);
   const librarySave = librarySource && props.library?.save ? (
     <DesignSaveToLibrary save={props.library.save} work={work} source={librarySource} onClose={closeLibrarySave}
-      sheet={body => librarySheet('Save to library', closeLibrarySave, body)} />
+      sheet={body => editorSheet('Save to library', closeLibrarySave, body)} />
   ) : null;
   const libraryPicker = props.library?.insert;
   const libraryInsert = libraryTarget !== undefined && libraryPicker
-    ? librarySheet('Library', closeLibraryInsert,
+    ? editorSheet('Library', closeLibraryInsert,
         <DesignInsertFromLibrary insert={libraryPicker} close={closeLibraryInsert} onInsert={async block => {
           const frameId = libraryTarget?.frameId ?? await props.onCreateFrame?.(framePage);
           if (!frameId) throw new Error('Create a frame to place a library block.');
           await libraryPicker.onInsert(libraryTarget ?? { frameId, parentId: null }, block);
         }} />)
+    : null;
+  const closeAssetImport = () => setImportAssetsOpen(false);
+  const assetImport = importAssetsOpen && props.onImportRepoFolder && canvasInsert
+    ? editorSheet('Import assets', closeAssetImport, <DesignAssetImportForm
+      onImport={props.onImportRepoFolder} onClose={closeAssetImport} onChooseImage={canvasInsert.image} />)
     : null;
   const libraryBehind = props.library?.behind.length ? props.library.behind : undefined;
 
@@ -1563,6 +1572,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {checkoutRefreshButton(() => setSheet(null))}
           {shareNow ? <button type="button" className="dce-btn ghost" onClick={() => { if (share?.length === 1) setSheet(null); shareNow(); }}>Share</button> : null}
           {figmaInput ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); importInput.current?.click(); }}>Import Figma</button> : null}
+          {canvasInsert?.importAssets ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); canvasInsert.importAssets?.(); }}>Import assets…</button> : null}
           {props.history ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('history')}>History</button> : null}
           {props.onRegenerate ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onRegenerate?.(); }}>Regenerate</button> : null}
           {libraryBehind && props.library ? (
@@ -1582,6 +1592,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         {sheet === 'inspector' ? <DesignSheet label="Inspector" detent="large" onClose={() => setSheet(null)}>{inspectorBody}</DesignSheet> : null}
         {librarySave}
         {libraryInsert}
+        {assetImport}
       </div>
     );
   }
@@ -1973,6 +1984,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       {chrome === 'details' ? detailsFoot : null}
       {librarySave}
         {libraryInsert}
+      {assetImport}
     </div>
   );
 }
@@ -2213,6 +2225,11 @@ function DesignInsertMenu({ insert, onOpen }: { insert: CanvasInsert; onOpen: ()
               <DesignIcon name="image" /><span className="t">Media sources…</span>
             </button>
           ) : null}
+          {insert.importAssets ? (
+            <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); insert.importAssets?.(); }}>
+              <DesignIcon name="image" /><span className="t">Import assets…</span>
+            </button>
+          ) : null}
           {insert.image ? (
             <>
               <i className="dce-hr" />
@@ -2227,6 +2244,43 @@ function DesignInsertMenu({ insert, onOpen }: { insert: CanvasInsert; onOpen: ()
       )}
     </DesignMenu>
   );
+}
+
+function DesignAssetImportForm({ onImport, onClose, onChooseImage }: Readonly<{
+  onImport(path: string): Promise<boolean>;
+  onClose(): void;
+  onChooseImage?(): void;
+}>) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  return <DesignForm aria-label="Import assets" className="dce-libsave" onSubmit={form => {
+    const path = String(new FormData(form).get('folder') ?? '').trim();
+    if (!path || busy) return;
+    setBusy(true);
+    setError(undefined);
+    void onImport(path).then(imported => {
+      if (imported) onClose();
+    }, reason => setError(errorMessage(reason, 'The repo folder could not be imported.'))).finally(() => setBusy(false));
+  }}>
+    <div className="dce-libsave-head">
+      <h2>Import assets</h2>
+      <button type="button" className="dce-ib" aria-label="Close" onClick={onClose}><DesignIcon name="x" /></button>
+    </div>
+    <div className="dce-libsave-body">
+      {onChooseImage ? <button type="button" className="dce-btn secondary" disabled={busy} onClick={() => {
+        onChooseImage();
+        onClose();
+      }}>Choose an image file</button> : null}
+      <label className="dce-fld">
+        <span className="dce-lbl">Repo folder</span>
+        <input name="folder" className="dce-fbox" type="text" placeholder="Path relative to the checkout" required autoFocus disabled={busy} />
+      </label>
+      {error ? <p role="alert">{error}</p> : null}
+    </div>
+    <div className="dce-libsave-foot">
+      <button type="submit" className="dce-btn primary" disabled={busy} aria-busy={busy}>{busy ? 'Importing…' : 'Import'}</button>
+    </div>
+  </DesignForm>;
 }
 
 function ModeSwitch({

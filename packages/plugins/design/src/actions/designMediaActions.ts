@@ -13,7 +13,7 @@ import {
 } from '../artifacts/designMediaImport.js';
 import { designId } from '../artifacts/designMarkup.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
-import { DESIGN_ACTION_IDS } from './designActionIds.js';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
 import {
     conflict, defineDesignAccountAction, designActionJsonSchema, designArtifactRef, designArtifactRevision, openDesignWorkContent,
     openWork, readMutation, save, saveDesignPackageContent,
@@ -48,9 +48,12 @@ const importFile = {
     checkout: z.strictObject({ projectKey: designId, workspace: WorkspaceAddressV1Schema }).optional(),
 };
 const importFolder = { source: DesignRepoCheckoutAddressSchema.extend({ kind: z.literal('repo-folder'), path: z.string().min(1) }) };
+const artifactFolder = artifactDestination.extend(importFolder);
+const repoFolder = repoDestination.extend(importFolder);
+const importRepoFolder = z.union([artifactFolder, repoFolder]);
 const importImage = z.union([
-    artifactDestination.extend(importFile), artifactDestination.extend(importFolder),
-    repoDestination.extend(importFile), repoDestination.extend(importFolder),
+    artifactDestination.extend(importFile), artifactFolder,
+    repoDestination.extend(importFile), repoFolder,
 ]);
 const family = { family: z.string().min(1) };
 const addFont = z.union([artifactDestination.extend(family), repoDestination.extend(family)]);
@@ -121,6 +124,13 @@ export const designMediaActions = {
             }
             return addArtifactMedia(context, await openWork(context, input.ref), input.expectedRevision, async () => ({ assets: [asset], faces: [] }));
         }),
+    // The Studio's selected checkout can differ from the Machine hosting the mounted page.
+    [DESIGN_ACTION_IDS.assetsImportRepoFolder]: defineDesignAccountAction(
+        DESIGN_ACTION_IDS.assetsImportRepoFolder, 'Import a repository folder into Design', importRepoFolder, true,
+        async (input, context) => await context.services.actions.execute({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.assetsImport }, input, {
+            signal: context.signal, machineId: 'ref' in input ? input.ref.machineId : input.source.machineId, machineAvailability: 'current',
+        }) ?? null, { surfaces: ['ui'] },
+    ),
     [DESIGN_ACTION_IDS.assetsImport]: {
         ...mutation, title: 'Import Design image', cli: { path: ['design', 'assets', 'import'] },
         confirmation: { title: 'Import image?', body: 'Save the selected image in this Design Work.', confirmLabel: 'Import' },

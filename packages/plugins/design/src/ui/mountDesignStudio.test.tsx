@@ -3,7 +3,7 @@
  * The hosted Studio page (`design-studio`) as the native Home and Project tab open it: one route per view, read
  * through the shared route owner, and the design-system views that end in the Soul preview.
  */
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { act } from 'react';
@@ -654,6 +654,38 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
     await expect(result).resolves.toMatchObject({ title: 'Checkout Work' });
   });
   expect(repoHeadline(studio.root).textContent).toBe('External edit');
+
+  const image = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
+  await mkdir(join(directory, 'icons'));
+  await writeFile(join(directory, 'icons/mark.png'), image);
+  await act(async () => button(studio.root, 'Insert').click());
+  await act(async () => button(studio.root, 'Import assets…').click());
+  const form = studio.root.querySelector<HTMLFormElement>('form[aria-label="Import assets"]')!;
+  expect(form).not.toBeNull();
+  const folder = form.querySelector<HTMLInputElement>('input')!;
+  folder.value = '../outside';
+  await act(async () => {
+    button(form, 'Import').click();
+    await Promise.resolve();
+    await expect(pending).rejects.toMatchObject({ code: 'access_denied' });
+  });
+  expect(form.querySelector('[role="alert"]')).not.toBeNull();
+  expect(await readFile(manifestPath)).toEqual(manifestBytes);
+  folder.value = 'icons';
+  await act(async () => {
+    button(form, 'Import').click();
+    await Promise.resolve();
+    await expect(pending).resolves.toMatchObject({ assetIds: [expect.any(String)] });
+  });
+  const imported = decodeDesignRepoManifest(await readFile(manifestPath)).value;
+  const [asset] = Object.values(imported.assets);
+  expect(asset?.mime).toBe('image/png');
+  await writeFile(join(directory, 'icons/mark.png'), Uint8Array.of(...image, 1));
+  expect(new Uint8Array(await readFile(join(dirname(manifestPath), asset!.file)))).toEqual(image);
+  expect(await readFile(framePath, 'utf8')).toBe(external);
+  await setRepoHeadline(studio.root, 'Edit after import');
+  await act(async () => { await expect(pending).resolves.toMatchObject({ frameRevision: expect.any(Number) }); });
+  expect(await readFile(framePath, 'utf8')).toContain('Edit after import');
 });
 
 it('edits a clean repo frame and confirms just one affected file in the stripped preview', async () => {

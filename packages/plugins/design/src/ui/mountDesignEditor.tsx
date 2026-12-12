@@ -236,6 +236,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     pendingEdits: new Set<DesignLayerHistoryEntry>(),
     refreshing: false,
   } : undefined;
+  const mediaCheckout = repo?.ref ?? input.copyToRepo?.checkout;
   function artifactBasis() {
     if (!artifact) throw new Error('This Design action needs a Work in Happier Home.');
     return artifact;
@@ -1560,6 +1561,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               onRedo: () => replay('redo'),
               ...(canWrite() ? {
                 onInsertImage: insertImage,
+                ...(mediaCheckout ? { onImportRepoFolder: importRepoFolder } : {}),
                 ...(input.hostApi?.version?.().methods.includes('openMediaSourcePicker') && input.hostApi.openMediaSourcePicker
                   ? { onPickMediaSource: pickMediaSource, onInsertMediaSource: insertMediaSourceItem } : {}),
                 ...(artifact ? {
@@ -1733,6 +1735,39 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       await reopen();
       if (root && !input.signal.aborted) input.onStatus(`${family} added to this Work.`);
     });
+  }
+
+  async function importRepoFolder(path: string) {
+    if (!mediaCheckout || !editable() || !canWrite()) return false;
+    const source = { kind: 'repo-folder', workspaceId: mediaCheckout.workspaceId, machineId: mediaCheckout.machineId, path };
+    let imported = false;
+    let failure: { cause: unknown } | undefined;
+    await enqueue(async snapshot => {
+      const request: JsonValue = repo ? { ref: repo.ref, repoSaveBasis: repo.basis, source }
+        : { artifactId: artifactBasis().ref.artifactId, expectedRevision: artifactBasis().revision, source };
+      let result: unknown;
+      try {
+        result = await input.executeAction(DESIGN_ACTION_IDS.assetsImportRepoFolder, request, options);
+      } catch (cause) {
+        if (isPluginError(cause) && cause.code === 'version_mismatch') throw cause;
+        failure = { cause };
+        return;
+      }
+      if (!root || input.signal.aborted || awaitingApproval(result, 'folder assets')) return;
+      if (!isRecord(result) || !Array.isArray(result.assetIds) || !result.assetIds.every(id => typeof id === 'string')) {
+        throw new Error('The imported assets could not be read.');
+      }
+      if (repo) {
+        repo.basis = DesignRepoSaveBasisSchema.parse(result.repoSaveBasis);
+        committed = includeDesignWorkAssetIds(snapshot, result.assetIds);
+      } else await reopen();
+      if (!root || input.signal.aborted) return;
+      const count = result.assetIds.length;
+      input.onStatus(`Imported ${count} ${count === 1 ? 'asset' : 'assets'} into this Work.`);
+      imported = true;
+    });
+    if (failure) throw failure.cause;
+    return imported;
   }
 
   async function listPanelEngines(signal: AbortSignal) {
