@@ -551,7 +551,11 @@ export async function executePluginDevLoopAction(
         : { kind: 'installArchive', locator,
           expectedIntegrity: await resolveArchiveExpectedIntegrity({ locator, explicitIntegrity: readString(input, 'integrity') || null }) };
       if (readBoolean(input, 'dryRun')) return { ok: true, kind: 'plugins_install', dryRun: true, request };
-      const change = await (services.requestUserPluginChange ?? requestUserPluginChange)({ request, approval: 'none' });
+      const change = await (services.requestUserPluginChange ?? requestUserPluginChange)({
+        request,
+        approval: 'none',
+        ...(params.context?.signal ? { signal: params.context.signal } : {}),
+      });
       if (isPluginPendingReview(change)) return await settleApprovedInstallReview(change, params, services);
       return change.kind === 'committed'
         ? { ok: true, kind: 'plugins_install', outcome: 'applied', change }
@@ -580,6 +584,7 @@ export async function executePluginDevLoopAction(
             : {}),
         },
         approval: 'none',
+        ...(params.context?.signal ? { signal: params.context.signal } : {}),
       });
       if (isPluginPendingReview(change)) return await settleApprovedInstallReview(change, params, services);
       return change.kind === 'committed'

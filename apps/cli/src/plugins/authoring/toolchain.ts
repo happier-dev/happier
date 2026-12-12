@@ -23,6 +23,7 @@ import {
 } from '@/packagedRuntime/authoritativeRuntimeRoot';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import { resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
+import { attachPluginAuthorChildAbort, throwIfPluginAuthorAborted } from './abortProcess';
 import {
   findRepoRoot,
   type materializePrepublicationWorkspacePackageRoots,
@@ -129,6 +130,7 @@ export type PluginAuthorToolchainDeps = Readonly<{
   resolvePluginUiBuildBin?: (projectRoot: string) => string | null;
   materializeBundledPrepublicationPackages?: (
     packageNames: readonly string[],
+    options?: Readonly<{ signal?: AbortSignal }>,
   ) => Promise<PluginAuthorBundledPrepublicationMaterialization>;
   generatePluginActionContracts?: (params: Readonly<{ projectRoot: string }>) => Promise<void>;
   bundlePluginDaemonRuntime?: (projectRoot: string) => Promise<void>;
@@ -221,34 +223,52 @@ export async function materializePrepublicationAuthorWorkspacePackages(params: R
   bundles: ReadonlyArray<PrepublicationWorkspaceBundle>;
   packageNames: readonly string[];
   sourceRuntimeRoot?: string;
+  signal?: AbortSignal;
 }>): Promise<PluginAuthorBundledPrepublicationMaterialization> {
+  const signal = params.signal;
+  throwIfPluginAuthorAborted(signal);
   const materializationRoot = createHappierTempDir({ purpose: 'plugin-author-packages' });
   let installRoot: string | undefined;
   try {
     const bundles = remapWorkspaceBundleDestinations({ materializationRoot, bundles: params.bundles });
     const { materializeAuthorPackagesInChild } = await import('./materializationProcess');
+    throwIfPluginAuthorAborted(signal);
     const materializedPackageNames = await materializeAuthorPackagesInChild({
       bundles,
       rootPackageNames: params.packageNames,
-    });
+    }, signal ? { signal } : undefined);
+    throwIfPluginAuthorAborted(signal);
     if (params.sourceRuntimeRoot) {
-      const runtimeCommand = await defaultEnsureManagedJavaScriptRuntimeCommand(process.env);
+      const runtimeCommand = signal
+        ? await defaultEnsureManagedJavaScriptRuntimeCommand(process.env, {}, { signal })
+        : await defaultEnsureManagedJavaScriptRuntimeCommand(process.env);
+      throwIfPluginAuthorAborted(signal);
       if (!runtimeCommand) throw new Error('The Happier-managed JavaScript runtime is unavailable');
       const compilerPath = resolveNativeTypeScriptBin(params.sourceRuntimeRoot);
       const { emitSourceAuthorDeclarations } = await import('./sourceDeclarations');
-      await emitSourceAuthorDeclarations(materializedPackageNames.map(packageName =>
-        join(materializationRoot, 'node_modules', ...packageName.split('/'))), async (projectPath, workingDirectory) => {
-        const result = await spawn({ command: runtimeCommand,
-          args: [compilerPath, '-p', projectPath],
-          cwd: workingDirectory, env: process.env });
-        if (result.exitCode !== 0 || result.signal !== null) {
-          throw Object.assign(new Error('Source Plugin SDK declaration compilation failed'), {
-            code: result.signal ?? result.exitCode,
-            stderr: result.stderr,
-            stdout: result.stdout,
+      await emitSourceAuthorDeclarations(
+        materializedPackageNames.map(packageName =>
+          join(materializationRoot, 'node_modules', ...packageName.split('/'))),
+        async (projectPath, workingDirectory, compileOptions) => {
+          const effectiveSignal = compileOptions?.signal ?? signal;
+          const result = await spawn({
+            command: runtimeCommand,
+            args: [compilerPath, '-p', projectPath],
+            cwd: workingDirectory,
+            env: process.env,
+            ...(effectiveSignal ? { signal: effectiveSignal } : {}),
           });
-        }
-      });
+          if (result.exitCode !== 0 || result.signal !== null) {
+            throw Object.assign(new Error('Source Plugin SDK declaration compilation failed'), {
+              code: result.signal ?? result.exitCode,
+              stderr: result.stderr,
+              stdout: result.stdout,
+            });
+          }
+        },
+        signal ? { signal } : undefined,
+      );
+      throwIfPluginAuthorAborted(signal);
     }
     // pnpm includes the file override's pathname in its virtual-store identity.
     // Hash the complete physical closure (including package identity/version),
@@ -257,7 +277,9 @@ export async function materializePrepublicationAuthorWorkspacePackages(params: R
       | Readonly<{ kind: 'file'; path: string; relativePath: string }>
       | Readonly<{ kind: 'link'; path: string; relativePath: string }>;
     const collectOrderedEntries = async (path: string, relativePath: string): Promise<CollectedClosureEntry[]> => {
+      throwIfPluginAuthorAborted(signal);
       const entries = await readdir(path, { withFileTypes: true });
+      throwIfPluginAuthorAborted(signal);
       entries.sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
       // Traverse sibling subdirectories in parallel while reassembling in exact sorted DFS order.
       const nestedByIndex = new Map<number, Promise<CollectedClosureEntry[]>>();
@@ -288,6 +310,7 @@ export async function materializePrepublicationAuthorWorkspacePackages(params: R
     const hash = createHash('sha256');
     const HASH_READ_CONCURRENCY = 32;
     for (let i = 0; i < orderedEntries.length; i += HASH_READ_CONCURRENCY) {
+      throwIfPluginAuthorAborted(signal);
       const batch = orderedEntries.slice(i, i + HASH_READ_CONCURRENCY);
       const payloads = await Promise.all(batch.map((item) => (
         item.kind === 'file' ? readFile(item.path) : readlink(item.path)
@@ -304,6 +327,7 @@ export async function materializePrepublicationAuthorWorkspacePackages(params: R
         }
       }
     }
+    throwIfPluginAuthorAborted(signal);
     const cacheParentSegments = ['node_modules', '.cache', 'happier', 'plugin-author-packages'];
     const cacheLeaf = hash.digest('hex');
     let cacheParentPath = params.projectRoot;
@@ -346,6 +370,7 @@ export async function materializePrepublicationAuthorWorkspacePackages(params: R
       await cp(materializationRoot, installRoot, { recursive: true });
       await rm(materializationRoot, { recursive: true, force: true });
     }
+    throwIfPluginAuthorAborted(signal);
     return Object.freeze({
       packageRootsByName: resolveMaterializedPrepublicationAuthorPackageRoots(
         installRoot,
@@ -361,9 +386,9 @@ export async function materializePrepublicationAuthorWorkspacePackages(params: R
     });
   } catch (error) {
     try {
-      if (installRoot) await rm(installRoot, { recursive: true, force: true });
+      if (installRoot) await rm(installRoot, { recursive: true, force: true }).catch(() => {});
     } finally {
-      await removeHappierTempDirAsync(materializationRoot);
+      await removeHappierTempDirAsync(materializationRoot).catch(() => {});
     }
     throw error;
   }
@@ -380,6 +405,7 @@ export async function materializeSourceCliBundledPrepublicationPackages(
   projectRoot: string,
   { waitForAdmission, signal }: SourceAuthorWorkspaceBuildOptions = {},
 ): Promise<PluginAuthorBundledPrepublicationMaterialization> {
+  throwIfPluginAuthorAborted(signal);
   const repoRoot = findRepoRoot(runtimeRoot);
   // The repository publisher is loaded only by the source workspace host.
   const publisher: unknown = await import(pathToFileURL(join(runtimeRoot, 'scripts', 'buildSharedDeps.mjs')).href);
@@ -394,6 +420,7 @@ export async function materializeSourceCliBundledPrepublicationPackages(
       hostPackageDir: runtimeRoot,
     }),
     packageNames,
+    ...(signal ? { signal } : {}),
   });
 }
 
@@ -418,12 +445,14 @@ async function materializePackagedCliBundledPrepublicationPackages(params: Reado
   packageNames: readonly string[];
   projectRoot: string;
   sourceRuntime: boolean;
+  signal?: AbortSignal;
 }>): Promise<PluginAuthorBundledPrepublicationMaterialization> {
   return await materializePrepublicationAuthorWorkspacePackages({
     projectRoot: params.projectRoot,
     bundles: resolvePackagedCliBundledWorkspaceBundles(params),
     packageNames: params.packageNames,
     ...(params.sourceRuntime ? { sourceRuntimeRoot: params.runtimeRoot } : {}),
+    ...(params.signal ? { signal: params.signal } : {}),
   });
 }
 
@@ -432,6 +461,7 @@ async function materializeBundledPrepublicationPackages(
   projectRoot: string,
   workspaceBuild: SourceAuthorWorkspaceBuildOptions,
 ): Promise<PluginAuthorBundledPrepublicationMaterialization> {
+  throwIfPluginAuthorAborted(workspaceBuild.signal);
   const runtimeAuthority = resolveAuthoritativePackagedRuntimeProjectRoot();
   if (!runtimeAuthority) {
     throw new Error('The running Happier CLI runtime root is unavailable for Plugin SDK resolution');
@@ -448,6 +478,7 @@ async function materializeBundledPrepublicationPackages(
     packageNames,
     projectRoot,
     sourceRuntime: runtimeAuthority.provenance === 'source-module' || runtimeAuthority.provenance === 'source-snapshot',
+    ...(workspaceBuild.signal ? { signal: workspaceBuild.signal } : {}),
   });
 }
 
@@ -542,7 +573,10 @@ async function prepareBundledPrepublicationResolution(params: Readonly<{
   registryOrigin: string | null;
   args: readonly string[];
   signal?: AbortSignal;
-  materialize: (packageNames: readonly string[]) => Promise<PluginAuthorBundledPrepublicationMaterialization>;
+  materialize: (
+    packageNames: readonly string[],
+    options?: Readonly<{ signal?: AbortSignal }>,
+  ) => Promise<PluginAuthorBundledPrepublicationMaterialization>;
 }>): Promise<Readonly<{
   args: readonly string[];
   cleanup: () => Promise<void>;
@@ -553,9 +587,11 @@ async function prepareBundledPrepublicationResolution(params: Readonly<{
   // been cancelled must reach the managed process with its signal instead of
   // first paying for a transient physical SDK materialization.
   if (params.signal?.aborted) return null;
-  const materialization = await params.materialize(requestedPackageNames);
+  const materialization = params.signal
+    ? await params.materialize(requestedPackageNames, { signal: params.signal })
+    : await params.materialize(requestedPackageNames);
   if (params.signal?.aborted) {
-    await materialization.cleanup();
+    await materialization.cleanup().catch(() => {});
     return null;
   }
   try {
@@ -579,7 +615,7 @@ async function prepareBundledPrepublicationResolution(params: Readonly<{
       },
     });
   } catch (error) {
-    await materialization.cleanup();
+    await materialization.cleanup().catch(() => {});
     throw error;
   }
 }
@@ -603,6 +639,8 @@ export function resolvePluginAuthorToolchainSpawnInvocation(
 }
 
 async function spawn(input: PluginAuthorToolchainSpawnInput): Promise<PluginAuthorToolchainSpawnResult> {
+  const signal = input.signal;
+  throwIfPluginAuthorAborted(signal);
   const invocation = resolvePluginAuthorToolchainSpawnInvocation(input);
   return await new Promise((resolveSpawn, rejectSpawn) => {
     const child = spawnChild(invocation.command, [...invocation.args], {
@@ -611,19 +649,28 @@ async function spawn(input: PluginAuthorToolchainSpawnInput): Promise<PluginAuth
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-      ...(invocation.signal ? { signal: invocation.signal } : {}),
     });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     child.stdout.on('data', (chunk: Buffer) => stdout.push(Buffer.from(chunk)));
     child.stderr.on('data', (chunk: Buffer) => stderr.push(Buffer.from(chunk)));
-    child.once('error', rejectSpawn);
-    child.once('close', (exitCode, signal) => resolveSpawn({
-      exitCode,
-      signal,
-      stdout: Buffer.concat(stdout).toString('utf8'),
-      stderr: Buffer.concat(stderr).toString('utf8'),
-    }));
+
+    const abortControl = attachPluginAuthorChildAbort(child, signal);
+
+    child.once('error', (error) => {
+      abortControl.onError(error, rejectSpawn);
+    });
+
+    child.once('close', (exitCode, exitSignal) => {
+      abortControl.onClose(() => {
+        resolveSpawn({
+          exitCode,
+          signal: exitSignal,
+          stdout: Buffer.concat(stdout).toString('utf8'),
+          stderr: Buffer.concat(stderr).toString('utf8'),
+        });
+      }, rejectSpawn);
+    });
   });
 }
 
@@ -776,7 +823,9 @@ export async function runManagedPluginPnpm(
   if (!params.signal?.aborted && params.args[0] === 'install' && prepareSourceWorkspacePluginDependencies(projectRoot)) {
     return { ok: true, result: { exitCode: 0, signal: null, stdout: '', stderr: '' } };
   }
-  const pnpmCommand = await deps.ensureManagedPnpmCommand(deps.processEnv);
+  const pnpmCommand = params.signal
+    ? await deps.ensureManagedPnpmCommand(deps.processEnv, {}, { signal: params.signal })
+    : await deps.ensureManagedPnpmCommand(deps.processEnv);
   if (!pnpmCommand) {
     return { ok: false, message: 'The Happier-managed package materializer is unavailable' };
   }
@@ -792,11 +841,15 @@ export async function runManagedPluginPnpm(
     args: params.args,
     ...(params.signal ? { signal: params.signal } : {}),
     materialize: deps.materializeBundledPrepublicationPackages
-      ?? ((packageNames) => materializeBundledPrepublicationPackages(packageNames, projectRoot, {
-        waitForAdmission: params.waitForWorkspaceBuildAdmission,
-        ...(params.signal ? { signal: params.signal } : {}),
-      })),
+      ?? ((packageNames, options) => {
+        const effectiveSignal = options?.signal ?? params.signal;
+        return materializeBundledPrepublicationPackages(packageNames, projectRoot, {
+          waitForAdmission: params.waitForWorkspaceBuildAdmission,
+          ...(effectiveSignal ? { signal: effectiveSignal } : {}),
+        });
+      }),
   });
+  let failed = false;
   try {
     return {
       ok: true,
@@ -811,8 +864,15 @@ export async function runManagedPluginPnpm(
         ...(params.signal ? { signal: params.signal } : {}),
       }),
     };
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    await prepublicationResolution?.cleanup();
+    try {
+      await prepublicationResolution?.cleanup();
+    } catch (cleanupError) {
+      if (!failed) throw cleanupError;
+    }
   }
 }
 

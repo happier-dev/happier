@@ -88,6 +88,7 @@ type RunPluginUiArtifactBuildBoundary = (
 async function buildOwnedPluginDevelopmentUiArtifacts(params: Readonly<{
   projectRoot: string;
   manifest?: Parameters<typeof runPluginUiArtifactBuild>[0]['manifest'];
+  signal?: AbortSignal;
   runPluginUiArtifactBuild?: RunPluginUiArtifactBuildBoundary;
 }>): Promise<Parameters<typeof projectPluginInstallationReview>[0]['uiArtifacts']> {
   const runUiArtifactBuild = params.runPluginUiArtifactBuild
@@ -96,6 +97,7 @@ async function buildOwnedPluginDevelopmentUiArtifacts(params: Readonly<{
     projectRoot: params.projectRoot,
     development: true,
     ...(params.manifest ? { manifest: params.manifest } : {}),
+    ...(params.signal ? { signal: params.signal } : {}),
   });
   if (build.ok) {
     if (!build.built) return { verification: 'unavailable', contributionIds: [] };
@@ -306,6 +308,7 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
           uiArtifacts = await buildOwnedPluginDevelopmentUiArtifacts({
             projectRoot: preparedRoot.rootPath,
             ...(developmentAuthoringSource.kind === 'code' ? { manifest: projected.manifest } : {}),
+            ...(signal ? { signal } : {}),
             ...(params.runPluginUiArtifactBuild
               ? { runPluginUiArtifactBuild: params.runPluginUiArtifactBuild }
               : {}),

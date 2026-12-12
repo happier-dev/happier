@@ -1,4 +1,5 @@
 import type { materializePrepublicationWorkspacePackageRoots } from '@happier-dev/cli-common/workspaces';
+import { attachPluginAuthorChildAbort, throwIfPluginAuthorAborted } from './abortProcess';
 
 type MaterializationInput = Parameters<typeof materializePrepublicationWorkspacePackageRoots>[0];
 type MaterializationResponse =
@@ -8,8 +9,12 @@ type MaterializationResponse =
 /** The synchronous package publisher stays in one owner, outside the daemon's heartbeat loop. */
 export async function materializeAuthorPackagesInChild(
   input: MaterializationInput,
+  options: Readonly<{ signal?: AbortSignal }> = {},
 ): Promise<readonly string[]> {
+  const signal = options.signal;
+  throwIfPluginAuthorAborted(signal);
   const { spawnHappyCLI } = await import('@/utils/spawnHappyCLI');
+  throwIfPluginAuthorAborted(signal);
   const child = spawnHappyCLI(['daemon', 'plugin-author-materialize-worker'], {
     stdio: ['pipe', 'pipe', 'pipe'],
   });
@@ -18,30 +23,43 @@ export async function materializeAuthorPackagesInChild(
     const errors: Buffer[] = [];
     child.stdout!.on('data', (chunk: Buffer) => output.push(chunk));
     child.stderr!.on('data', (chunk: Buffer) => errors.push(chunk));
-    child.once('error', reject);
     // An exited child may close stdin before end() drains. Its close result
     // below owns settlement, including its native exit or signal.
     child.stdin!.on('error', () => {});
-    child.once('close', (exitCode, signal) => {
-      if (exitCode !== 0 || signal !== null) {
-        reject(Object.assign(new Error(Buffer.concat(errors).toString('utf8').trim()
-          || 'Plugin SDK materialization child exited before returning its result'), {
-          code: signal ?? exitCode,
-        }));
-        return;
-      }
-      try {
-        // Private output from our own child; both ends use this module's type.
-        const response = JSON.parse(Buffer.concat(output).toString('utf8')) as MaterializationResponse;
-        if (response.ok) resolve(response.packageNames);
-        else reject(Object.assign(new Error(response.error.message), {
-          ...(response.error.code === undefined ? {} : { code: response.error.code }),
-        }));
-      } catch (error) {
-        reject(error);
-      }
+
+    const abortControl = attachPluginAuthorChildAbort(child, signal, {
+      onAbortBeforeKill: () => { child.stdin?.destroy(); },
     });
-    child.stdin!.end(JSON.stringify(input));
+
+    child.once('error', (error) => {
+      abortControl.onError(error, reject);
+    });
+
+    child.once('close', (exitCode, exitSignal) => {
+      abortControl.onClose(() => {
+        if (exitCode !== 0 || exitSignal !== null) {
+          reject(Object.assign(new Error(Buffer.concat(errors).toString('utf8').trim()
+            || 'Plugin SDK materialization child exited before returning its result'), {
+            code: exitSignal ?? exitCode,
+          }));
+          return;
+        }
+        try {
+          // Private output from our own child; both ends use this module's type.
+          const response = JSON.parse(Buffer.concat(output).toString('utf8')) as MaterializationResponse;
+          if (response.ok) resolve(response.packageNames);
+          else reject(Object.assign(new Error(response.error.message), {
+            ...(response.error.code === undefined ? {} : { code: response.error.code }),
+          }));
+        } catch (error) {
+          reject(error);
+        }
+      }, reject);
+    });
+
+    if (!abortControl.aborted) {
+      child.stdin!.end(JSON.stringify(input));
+    }
   });
 }
 
