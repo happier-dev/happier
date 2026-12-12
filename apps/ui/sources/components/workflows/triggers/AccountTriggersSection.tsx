@@ -498,7 +498,7 @@ function ExistingAccountEventSourceIntake(props: Omit<NewAccountTriggerPopoverPr
             const candidates = inventorySets.current.flatMap(set => set.triggers.flatMap(trigger =>
                 trigger.kind === 'pluginEvent' && trigger.eventRef.pluginId === pluginId && trigger.eventRef.localId === localId
                     ? [{ set, automationId: set.automationId, triggerId: trigger.id }] : []));
-            const seeds = await sync.getAutomationPluginEventEditSeeds(candidates, controller.signal);
+            const seeds = await sync.getAutomationPluginEventEditSeeds(candidates, controller.signal, { accountLifetime: lifetime });
             if (!seeds) throw new Error('Saved Event source is unavailable');
             if (controller.signal.aborted || !lifetime.isCurrent()) return;
             const matches = seeds.flatMap((seed, index) => seed.source.sourceInstanceId === props.sourceInstanceId

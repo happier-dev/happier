@@ -8,7 +8,8 @@ import { PluginEventAutomationEditor, type PluginEventEditorPresentation } from 
 import { Item } from '@/components/ui/lists/Item';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { arePluginContributionIdentitiesEqual } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
 import type { WorkflowRetainedEventDraftRef } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
@@ -42,6 +43,7 @@ export function TriggerPluginEventRows(props: Readonly<{
     onChange: (next: TriggerWhenValue) => void;
     machineId: string | null;
     serverId: string | null;
+    accountLifetime?: ServerAccountScopeLifetime | null;
     eventTitle?: string;
     eventEdit?: Readonly<{ automationId: string; triggerId: string }>;
     activityEvent?: AutomationRunPluginEventTriggerEvidenceV1;
@@ -67,7 +69,7 @@ export function TriggerPluginEventRows(props: Readonly<{
         props.onEditingChange?.(next);
     };
     const [seedRead, setSeedRead] = React.useState<Readonly<{ status: 'loading' | 'unavailable' | 'ready'; seed: PluginEventAutomationEditSeed | null;
-        automationId?: string; triggerId?: string; lifetime?: ActiveServerAccountScopeLifetime }>>({ status: 'loading', seed: null });
+        automationId?: string; triggerId?: string; lifetime?: ServerAccountScopeLifetime }>>({ status: 'loading', seed: null });
     const [retry, setRetry] = React.useState(0);
     const automationId = props.eventEdit?.automationId;
     const triggerId = props.eventEdit?.triggerId;
@@ -75,19 +77,20 @@ export function TriggerPluginEventRows(props: Readonly<{
         && (props.initialEventEditSeed !== undefined || (automationId !== undefined && triggerId !== undefined));
     React.useEffect(() => {
         if (!needsSeed || props.initialEventEditSeed || !automationId || !triggerId) return;
-        const lifetime = captureActiveServerAccountScopeLifetime();
-        if (!lifetime) return;
+        const lifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
+        if (!lifetime?.isCurrent()) return;
         let alive = true;
         setSeedRead({ status: 'loading', seed: null, automationId, triggerId });
-        void sync.getAutomationPluginEventEditSeed(automationId, triggerId).then((seed) => {
+        void sync.getAutomationPluginEventEditSeed(automationId, triggerId, { accountLifetime: lifetime }).then((seed) => {
             if (alive && lifetime.isCurrent()) setSeedRead({ status: seed ? 'ready' : 'unavailable', seed, automationId, triggerId, lifetime });
         }).catch(() => {
             if (alive && lifetime.isCurrent()) setSeedRead({ status: 'unavailable', seed: null, automationId, triggerId, lifetime });
         });
         return () => { alive = false; };
-    }, [automationId, triggerId, needsSeed, props.initialEventEditSeed, retry]);
+    }, [automationId, triggerId, needsSeed, props.accountLifetime, props.initialEventEditSeed, retry]);
     const configured = props.when.value !== null || props.eventEdit !== undefined;
     const matchingSeedRead = seedRead.automationId === automationId && seedRead.triggerId === triggerId
+        && (props.accountLifetime === undefined || seedRead.lifetime === props.accountLifetime)
         && seedRead.lifetime?.isCurrent() === true ? seedRead : null;
     const sourceLabel = props.when.value?.displayLabel
         ?? (props.initialEventEditSeed ?? matchingSeedRead?.seed)?.source.displayLabel;

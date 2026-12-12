@@ -272,6 +272,7 @@ export function WorkflowTriggerBlock(
       onChange={props.onChangeWhen}
       machineId={props.machineId}
       serverId={props.serverId}
+      accountLifetime={props.accountLifetime}
       eventEdit={props.eventEdit}
       retainedEvent={props.retainedEvent}
       initialEventSeed={props.initialEventSeed}

@@ -628,7 +628,7 @@ import {
     type AutomationRefreshOptions,
 } from './engine/automations/syncAutomations';
 import { createPendingQueueRequest } from './engine/pending/createPendingQueueRequest';
-import { markAutomationDefinitionContentUnavailable } from './domains/automations/automationDefinitionProjection';
+import { createAutomationDefinitionFromDetail, markAutomationDefinitionContentUnavailable } from './domains/automations/automationDefinitionProjection';
 import {
     createAutomationRunDetailPrivateContentCurrentnessUnavailable,
     inspectAutomationRunDetailPrivateContent,
@@ -10519,8 +10519,12 @@ class Sync {
         }
     }
 
-    public async getAutomationPluginEventEditSeed(automationId: string, triggerId: string): Promise<PluginEventAutomationEditSeed | null> {
-        return (await this.getAutomationPluginEventEditSeeds([{ automationId, triggerId }]))?.[0] ?? null;
+    public async getAutomationPluginEventEditSeed(
+        automationId: string,
+        triggerId: string,
+        options: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null }> = {},
+    ): Promise<PluginEventAutomationEditSeed | null> {
+        return (await this.getAutomationPluginEventEditSeeds([{ automationId, triggerId }], undefined, options))?.[0] ?? null;
     }
 
     public async getHealthCheckMonitorPlacementEditSeed(
@@ -10538,8 +10542,10 @@ class Sync {
     public async getAutomationPluginEventEditSeeds(
         candidates: readonly Readonly<{ automationId: string; triggerId: string }>[],
         signal?: AbortSignal,
+        options: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null }> = {},
     ): Promise<readonly PluginEventAutomationEditSeed[] | null> {
-        return this.readAutomationPluginEventSeeds(candidates, (definition, id, _account, reader) => reader.readEditSeed(definition, id), signal);
+        return this.readAutomationPluginEventSeeds(candidates, (definition, id, _account, reader) => reader.readEditSeed(definition, id),
+            signal, options);
     }
 
     private async readAutomationPluginEventSeeds<T>(
@@ -10547,59 +10553,79 @@ class Sync {
         readSeed: (definition: AutomationDefinition, triggerId: string, access: PluginEventAutomationStoredContentAccess,
             reader: ReturnType<typeof createPluginEventAutomationPrivateDetailReader>) => T | null | Promise<T | null>,
         signal?: AbortSignal,
+        options: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null }> = {},
     ): Promise<readonly T[] | null> {
         if (candidates.length === 0) return [];
-        const credentials = this.credentials;
-        if (!credentials) throw new Error('Not authenticated');
-        const { requestContext: appliedContext, shouldContinue } = this.prepareAppliedAutomationExecution();
-        const serverUrl = this.getAppliedTransportTarget()?.serverUrl;
+        throwIfAborted(signal);
+        const lifetime = options.accountLifetime;
+        const execution = await this.prepareAutomationRouteExecution(
+            lifetime && lifetime === captureActiveServerAccountScopeLifetime() ? {} : options,
+        );
+        const { credentials, shouldContinue, account: addressedAccount } = execution;
+        const appliedContext: AutomationRequestContext = execution.requestContext;
+        const serverUrl = addressedAccount?.endpointUrl ?? this.getAppliedTransportTarget()?.serverUrl;
         const assertCanDisclose = () => {
             throwIfAborted(signal);
-            if (!shouldContinue()) throw new Error('Automation server-account scope changed');
+            if (!shouldContinue() || (lifetime && !lifetime.isCurrent())) throw new Error('Automation server-account scope changed');
         };
-        const requestContext: AutomationRequestContext = signal ? {
-            ...appliedContext,
-            request: (path, init, options) => appliedContext.request(path, { ...init, signal }, options),
-        } : appliedContext;
-        const reads: Array<{ definition: AutomationDefinition; triggerId: string }> = [];
-        for (const { automationId, triggerId } of candidates) {
-            assertCanDisclose();
-            const current = storage.getState().automations[automationId];
-            const definition = current?.detail.kind === 'available' ? current
-                : await this.readAndUpsertAutomationDefinition(automationId, requestContext, shouldContinue);
-            reads.push({ definition, triggerId });
-        }
-        assertCanDisclose();
-        let accountCurrentness: Awaited<ReturnType<typeof fetchAccountEncryptionCurrentness>>;
+        const requestContext: AutomationRequestContext = { ...appliedContext, accountLifetime: lifetime ?? appliedContext.accountLifetime,
+            invocationSignal: signal };
         try {
-            accountCurrentness = await fetchBorrowedAccountEncryptionCurrentness(credentials, {
-                request: appliedContext.request,
-                readTransport: appliedContext.readTransport,
-                signal,
-            });
-        } catch {
-            assertCanDisclose();
-            return null;
-        }
-        assertCanDisclose();
-        const opening = accountCurrentness.mode === 'e2ee' ? await resolveAccountScopedStorageContext(credentials, {
-            usage: 'identity', readIdentity: async () => projectAccountEncryptionIdentity(accountCurrentness),
-            serverId: requestContext.serverId, serverUrl, signal,
-        }).catch(() => null) : null;
-        assertCanDisclose();
-        const account: PluginEventAutomationStoredContentAccess = opening ?? { mode: accountCurrentness.mode };
-        const reader = createPluginEventAutomationPrivateDetailReader(account);
-        try {
-            const seeds: T[] = [];
-            for (const { definition, triggerId } of reads) {
-                const seed = await readSeed(definition, triggerId, account, reader);
+            const reads: Array<{ definition: AutomationDefinition; triggerId: string }> = [];
+            const addressedDefinitions = new Map<string, AutomationDefinition>();
+            for (const { automationId, triggerId } of candidates) {
                 assertCanDisclose();
-                if (!seed) return null;
-                seeds.push(seed);
+                if (addressedAccount) {
+                    let definition = addressedDefinitions.get(automationId);
+                    if (!definition) {
+                        const detail = await getAutomationDefinition(credentials, automationId, requestContext);
+                        definition = createAutomationDefinitionFromDetail(detail);
+                        addressedDefinitions.set(automationId, definition);
+                    }
+                    reads.push({ definition, triggerId });
+                } else {
+                    const current = storage.getState().automations[automationId];
+                    const definition = current?.detail.kind === 'available' ? current
+                        : await this.readAndUpsertAutomationDefinition(automationId, requestContext, shouldContinue);
+                    reads.push({ definition, triggerId });
+                }
             }
-            return seeds;
+            assertCanDisclose();
+            let accountCurrentness: Awaited<ReturnType<typeof fetchAccountEncryptionCurrentness>>;
+            try {
+                accountCurrentness = addressedAccount
+                    ? await addressedAccount.readBorrowedAccountEncryptionCurrentness(signal)
+                    : await fetchBorrowedAccountEncryptionCurrentness(credentials, {
+                        request: appliedContext.request,
+                        readTransport: appliedContext.readTransport,
+                        signal,
+                    });
+            } catch {
+                assertCanDisclose();
+                return null;
+            }
+            assertCanDisclose();
+            const opening = accountCurrentness.mode === 'e2ee' ? await resolveAccountScopedStorageContext(credentials, {
+                usage: 'identity', readIdentity: async () => projectAccountEncryptionIdentity(accountCurrentness),
+                serverId: requestContext.serverId, serverUrl, signal,
+            }).catch(() => null) : null;
+            assertCanDisclose();
+            const account: PluginEventAutomationStoredContentAccess = opening ?? { mode: accountCurrentness.mode };
+            const reader = createPluginEventAutomationPrivateDetailReader(account);
+            try {
+                const seeds: T[] = [];
+                for (const { definition, triggerId } of reads) {
+                    const seed = await readSeed(definition, triggerId, account, reader);
+                    assertCanDisclose();
+                    if (!seed) return null;
+                    seeds.push(seed);
+                }
+                return seeds;
+            } finally {
+                reader.dispose();
+            }
         } finally {
-            reader.dispose();
+            execution.dispose();
         }
     }
 
@@ -10640,8 +10666,8 @@ class Sync {
         storage.getState().removeAutomation(automationId, deleted.removedRevision);
     }
 
-    /** Route-owned occurrence work may target a saved Home without changing active Sync custody. */
-    private async prepareAutomationRunExecution(
+    /** Route-owned Automation reads may target a saved Home without changing active Sync custody. */
+    private async prepareAutomationRouteExecution(
         options: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null }>,
     ) {
         const lifetime = options.accountLifetime;
@@ -10692,7 +10718,7 @@ class Sync {
         runId: string,
         options: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null; eventOnly?: boolean }> = {},
     ): Promise<AutomationRunDetailRouteInspection> {
-        const execution = await this.prepareAutomationRunExecution(options);
+        const execution = await this.prepareAutomationRouteExecution(options);
         const { credentials, requestContext, shouldContinue } = execution;
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const account = execution.account ?? await captureLazyActionAccountContext(requestContext.serverId).catch(() => null);

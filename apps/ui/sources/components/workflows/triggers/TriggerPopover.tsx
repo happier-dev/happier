@@ -630,6 +630,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
             )}>{eventEditing && when.kind === 'pluginEvent' ? (
                 <TriggerPluginEventRows testID={props.testID} when={when} onChange={setWhen}
                     machineId={props.machineId ?? null} serverId={props.serverId ?? null} initialEventSeed={props.initialEventSeed}
+                    accountLifetime={props.accountLifetime}
                     initialEventEditSeed={props.initialEventEditSeed}
                     onEditSeedApplied={props.onEditSeedApplied}
                     eventEdit={props.eventEdit} activityEvent={props.activityEvent}
@@ -738,6 +739,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                             {!props.manual && when.kind === 'pluginEvent' ? <TriggerPluginEventRows
                                 testID={props.testID} when={when} onChange={setWhen} machineId={props.machineId ?? null}
                                 serverId={props.serverId ?? null} eventEdit={props.eventEdit} activityEvent={props.activityEvent} initialEventSeed={props.initialEventSeed}
+                                accountLifetime={props.accountLifetime}
                                 initialEventEditSeed={props.initialEventEditSeed}
                                 onEditSeedApplied={props.onEditSeedApplied}
                                 onEditingChange={setEventEditing} /> : null}

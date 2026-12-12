@@ -849,6 +849,33 @@ describe('Sync Server/Account lifetime reset boundary', () => {
             .resolves.toMatchObject({ detail: { revision: eventRunDetail.revision } });
     });
 
+    it('opens the saved Event source of the addressed Home even when the focused Home holds the same IDs', async () => {
+        const { createWorkflowAutomationTriggerDetailFixture } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        const account = await captureOtherHomeAccount();
+        const detail = eventDetail(4);
+        const triggerId = detail.triggers[0]!.id;
+        const eventRef = { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' };
+        const definition = (directoryPath: string) => ({ ...detail, triggers: [createWorkflowAutomationTriggerDetailFixture(detail.id, {
+            triggerId,
+            trigger: { kind: 'pluginEvent', enabled: false, eventRef, sourceInstanceId: 'inbox', sourceContractVersion: 1,
+                sourceConfig: { directoryPath }, displayLabel: directoryPath, maximumObservationAgeMs: null, filter: null,
+                observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+                    pluginId: eventRef.pluginId, machineId: 'machine-1', materializationId: 'folder-watcher',
+                } } },
+        })] });
+        const address = `/v3/automations/${detail.id}`;
+        const active = createAutomationDefinitionFromDetail(definition('/home-a/inbox'));
+        storage.getState().upsertAutomation(active);
+        answer(address, definition('/home-b/inbox'), 'GET', otherHomeUrl);
+
+        await expect(sync.getAutomationPluginEventEditSeed(detail.id, triggerId, { accountLifetime: account.accountLifetime }))
+            .resolves.toMatchObject({ source: { sourceConfig: { directoryPath: '/home-b/inbox' } } });
+        expect(requests.filter(request => request.path === address)).toEqual([
+            expect.objectContaining({ origin: otherHomeUrl, authorization: `Bearer ${account.credentials.token}` }),
+        ]);
+        expect(storage.getState().automations[detail.id]).toBe(active);
+    });
+
     it('reads addressed occurrence detail only on its exact or coarse Home wakes', async () => {
         const { useWorkflowOccurrenceRunDetail } = await import('@/components/workflows/run/useWorkflowOccurrenceRunDetail');
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
