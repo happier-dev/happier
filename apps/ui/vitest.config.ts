@@ -89,6 +89,11 @@ const workspacePackages = readHostWorkspacePackageSpecs(repoRoot, packageRoot, [
         packageName: '@happier-dev/sdk',
         packageSourceRoot: resolve('../../packages/sdk/src'),
     },
+    // Composed tests also run real Server owners, which import this unbuilt workspace.
+    {
+        packageName: 'privacy-kit',
+        packageSourceRoot: resolve('../../packages/privacy-kit/src'),
+    },
 ]);
 
 const workspaceSourcesPlugin = createWorkspacePackageSourcesPlugin(

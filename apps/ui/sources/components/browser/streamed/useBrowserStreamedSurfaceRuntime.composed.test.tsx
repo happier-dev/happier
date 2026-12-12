@@ -64,6 +64,7 @@ import { resolveBrowserRecordingStartContext } from '../../../../../cli/src/daem
 import { resolveBrowserRecordingControl } from '../recording/browserRecordingControl';
 import { createBrowserRecordingState } from '@/sync/domains/browser/recording';
 import { selectBrowserContextComposerAttachments } from '@/sync/domains/browser/context/selectors';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 // Static cross-app imports also load Socket.IO; keep that external boundary installed from collection.
@@ -786,6 +787,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: directory }) });
         const cdpListeners = new Set<BrowserSidecarCdpEventSubscriber>();
         let captureStarted = false;
+        let launchedChromium: EventEmitter | undefined;
         const factory = createProductBrowserSidecarControlAdapterFactory({ platform: 'linux', profileStore: profiles,
             readSessionAccountId: (sessionId: string) => sessionId === view.browserSessionId
                 ? browserOwner === 'self' ? home.accountId : browserOwner === 'foreign' ? 'machine-owner' : 'other-guest'
@@ -796,16 +798,20 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             createLaunchOwnerFactory: input => createBrowserSidecarLaunchOwnerControlAdapterFactory({ ...input,
                 // Only the Chromium process and its CDP connection are system boundaries.
                 spawnProcess: () => {
-                    const child = new EventEmitter();
+                    const child = launchedChromium = new EventEmitter();
                     const stderr = new EventEmitter();
                     queueMicrotask(() => stderr.emit('data', 'DevTools listening on ws://127.0.0.1:9444/devtools/browser/test\n'));
                     return Object.assign(child, { pid: 123, stderr, stdio: [null, null, null, new PassThrough(), new PassThrough()],
                         kill: () => { child.emit('exit', 0, 'SIGTERM'); return true; } });
                 },
-                connectTransport: async () => ({ transport: { openPage: async () => ({ targetId: 'page', sessionId: 'cdp' }),
-                    dispatchPageCommand: async ({ method }) => { if (method === 'Page.startScreencast') captureStarted = true; return {}; },
-                    dispatchBrowserCommand: async () => ({ success: true }),
-                    subscribeCdpEvents: listener => { cdpListeners.add(listener); return () => { cdpListeners.delete(listener); }; } } }),
+                connectTransport: async () => {
+                    const chromium = launchedChromium;
+                    return { transport: { openPage: async () => ({ targetId: 'page', sessionId: 'cdp' }),
+                        dispatchPageCommand: async ({ method }) => { if (method === 'Page.startScreencast') captureStarted = true; return {}; },
+                        // Chromium ends its own process once it accepts Browser.close; disposal waits for that exit.
+                        dispatchBrowserCommand: async ({ method }) => { if (method === 'Browser.close') chromium?.emit('exit', 0, null); return { success: true }; },
+                        subscribeCdpEvents: listener => { cdpListeners.add(listener); return () => { cdpListeners.delete(listener); }; } } };
+                },
             }) });
         const runtime = await factory({ machineId: 'machine_1', readMachineMemory: () => ({ reported: true,
             totalBytes: 8 * 1024 ** 3, availableBytes: 8 * 1024 ** 3, usedBytes: 0,
@@ -2117,7 +2123,10 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                 subscribeBrowserEvents={listener => adapter.subscribeBrowserEvents(listener)}
                 policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: true, contextEnabled: true }} />;
         }
-        const renderHost = (visible: boolean) => <SessionHost visible={visible} />;
+        // The page route around every Browser pane names it the current context; its own commands need that.
+        const renderHost = (visible: boolean) => <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+            <SessionHost visible={visible} />
+        </PluginSurfaceFocusEligibilityProvider>;
         const screen = await renderScreen(renderHost(true));
         try {
             await flushHookEffects({ cycles: 6, turns: 6 });
