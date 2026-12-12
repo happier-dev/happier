@@ -45,7 +45,7 @@ export function useNewSessionPromptAutomationState(params: Readonly<{
      * Absent while Automations are unavailable, in which case a legacy draft
      * is kept as-is until it can move.
      */
-    handOffLegacyAutomation?: ((automation: NewSessionAutomationDraft) => void) | null;
+    handOffLegacyAutomation?: ((automation: NewSessionAutomationDraft) => boolean | void) | null;
 }>): Readonly<{
     promptStore: NewSessionPromptStore;
     setSessionPrompt: React.Dispatch<React.SetStateAction<string>>;
@@ -171,7 +171,7 @@ export function useNewSessionPromptAutomationState(params: Readonly<{
     React.useEffect(() => {
         if (!legacyAutomationEntry || legacyAutomationHandedOffRef.current) return;
         legacyAutomationHandedOffRef.current = true;
-        handOffLegacyAutomationRef.current?.({ ...automationDraft, enabled: true });
+        if (handOffLegacyAutomationRef.current?.({ ...automationDraft, enabled: true }) === false) return;
         setAutomationDraft((current) => ({ ...current, enabled: false }));
     }, [automationDraft, legacyAutomationEntry, setAutomationDraft]);
 

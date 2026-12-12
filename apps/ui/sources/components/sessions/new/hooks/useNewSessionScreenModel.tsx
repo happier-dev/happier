@@ -2471,9 +2471,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
     ), []);
     // The shared Automation editor handoff is built further down, from the live
     // composer and authoring draft; the draft owner reaches it after render.
-    const openAutomationEditorRef = React.useRef<((automation: NewSessionAutomationDraft) => void) | null>(null);
+    const openAutomationEditorRef = React.useRef<((automation: NewSessionAutomationDraft) => boolean) | null>(null);
     const handOffLegacyAutomation = React.useCallback((automation: NewSessionAutomationDraft) => {
-        openAutomationEditorRef.current?.(automation);
+        return openAutomationEditorRef.current?.(automation) ?? false;
     }, []);
     const {
         promptStore,
@@ -3695,7 +3695,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // workflow editor instead of embedding a second settings surface.
     // The source draft is not cleared: Back or cancel returns to it intact.
     const openAutomationEditor = React.useCallback((automation: NewSessionAutomationDraft) => {
-        if (!automationFeatureEnabled) return;
+        if (!automationFeatureEnabled) return false;
         // Read the live composer and rebuild the draft here, not from the last
         // render: the model does not rerender per keystroke, so a chip press
         // straight after typing would otherwise transfer older text and the
@@ -3703,18 +3703,21 @@ export function useNewSessionScreenModel(input?: Readonly<{
         // over whole — ranges, staged bytes, caret — for the destination's
         // composer custody; the handoff derives the portable draft from it.
         const composerSnapshot = newSessionComposerDocument.readCurrentDocumentSnapshot();
-        const seedId = storeNewSessionAutomationHandoffSeed(buildNewSessionAutomationHandoffSeed({
+        const seed = buildNewSessionAutomationHandoffSeed({
             draftId: `workflow-new-session-${randomUUID()}`,
             authoring: buildCurrentAuthoringDraft(automation),
             automation,
             ...(composerSnapshot === null ? {} : { composer: composerSnapshot }),
-        }));
+        });
+        if (seed.kind === 'incomplete') return false;
+        const seedId = storeNewSessionAutomationHandoffSeed(seed);
         // "Make this prompt a workflow…" (04 §5.5): the neutral editor reviews the composed prompt;
         // its triggers are added in Runs automatically and written through `workflow.trigger.*`.
         navigateWithBlurOnWeb(() => router.push({
             pathname: '/workflows/new',
             params: { newSessionDraftSeedId: seedId },
         } as never));
+        return true;
     }, [automationFeatureEnabled, buildCurrentAuthoringDraft, newSessionComposerDocument, router]);
     openAutomationEditorRef.current = openAutomationEditor;
     const openAutomationEditorWithComposedDraft = React.useCallback(() => {

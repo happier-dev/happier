@@ -9,13 +9,14 @@ import {
     projectPortableAuthoringDocument,
     type AuthoringComposerSeed,
 } from '@/components/sessions/authoring/authoringComposerCustody';
-import { buildSessionServerStartSpawnDraftV1FromAuthoringDraft, resolveSessionAuthoringDirectoryIntent } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
+import { buildSessionServerStartSpawnDraftV1FromAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import type { SessionAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraft';
 import type { NewSessionAutomationDraft } from '@/sync/domains/automations/automationDraft';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readWorkflowEditorDraftSeed, storeWorkflowEditorDraftSeed } from './workflowEditorDraftSeed';
 
 import { projectLegacyAutomationRecipeToEditorDraft } from './automationRecipeWorkflowDraft';
-import { createWorkflowEditorDraft, type WorkflowEditorDraft } from './workflowEditorDraft';
+import { type WorkflowEditorDraft } from './workflowEditorDraft';
 import { updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
 /**
@@ -62,15 +63,10 @@ export type NewSessionAutomationHandoffSeed = Readonly<{
     composer?: AuthoringComposerSeed;
 }>;
 
-/**
- * Projects the live New Session draft into the shared editor's vocabulary.
- *
- * A composed draft that can produce a canonical spawn carries its complete
- * selection through the same seam a saved one-shot Automation uses. When it
- * cannot — an unresolved machine, or a target that has no spawn — the authored
- * prompt still transfers and the destination shows the placement as
- * unresolved rather than inventing one.
- */
+export type NewSessionAutomationHandoffResult =
+    | (NewSessionAutomationHandoffSeed & Readonly<{ kind: 'ready' }>)
+    | Readonly<{ kind: 'incomplete'; reason: 'agent_required' | 'placement_required' | 'selection_unrepresentable' }>;
+
 /**
  * Replaces the projected one-step prompt with exactly what the composer holds.
  *
@@ -116,7 +112,7 @@ export function buildNewSessionAutomationHandoffSeed(params: Readonly<{
     automation: NewSessionAutomationDraft;
     /** Read from the live composer at the action boundary, when one is mounted. */
     composer?: NewSessionAutomationComposerCapture;
-}>): NewSessionAutomationHandoffSeed {
+}>): NewSessionAutomationHandoffResult {
     const prompt = params.composer?.text ?? params.authoring.prompt;
     const name = params.automation.name.trim();
     const base = {
@@ -126,7 +122,10 @@ export function buildNewSessionAutomationHandoffSeed(params: Readonly<{
         triggers: params.automation.triggers,
     };
 
-    let target: AutomationRunExecutionTargetV1 | null = null;
+    if (!params.authoring.agentTarget) return { kind: 'incomplete', reason: 'agent_required' };
+    if (params.authoring.executionTarget?.kind !== 'machine') return { kind: 'incomplete', reason: 'placement_required' };
+
+    let target: Extract<AutomationRunExecutionTargetV1, { kind: 'newSession' }>;
     try {
         target = {
             kind: 'newSession',
@@ -137,63 +136,36 @@ export function buildNewSessionAutomationHandoffSeed(params: Readonly<{
             }),
         };
     } catch {
-        target = null;
+        return { kind: 'incomplete', reason: 'selection_unrepresentable' };
     }
 
-    if (target !== null) {
-        const projection = projectLegacyAutomationRecipeToEditorDraft({
-            draftId: params.draftId,
-            name,
-            // The captured references are applied below through the one
-            // document adapter, so the projector is not given a second, lossy
-            // mention source to disagree with.
-            program: { v: 1, prompt },
-            target,
-            machineId: null,
-        });
-        return {
-            ...base,
-            ...withCapturedDocument(projection.draft, params.composer),
-            project: projection.project,
-        };
-    }
-
-    const machineId = params.authoring.executionTarget?.kind === 'machine'
-        ? params.authoring.executionTarget.target.machineId
-        : null;
-    const directoryIntent = resolveSessionAuthoringDirectoryIntent(params.authoring);
+    const projection = projectLegacyAutomationRecipeToEditorDraft({
+        draftId: params.draftId,
+        name,
+        // The exact composer document supplies the first step and its custody.
+        program: { v: 1, prompt },
+        target,
+        machineId: null,
+    });
     return {
+        kind: 'ready',
         ...base,
-        ...withCapturedDocument(createWorkflowEditorDraft({
-            draftId: params.draftId,
-            name,
-            blocks: [{
-                kind: 'step',
-                id: 'step-1',
-                document: { text: prompt, references: [], attachments: [] },
-                input: [],
-                result: { kind: 'text' },
-            }],
-        }), params.composer),
-        project: machineId === null
-            ? null
-            : directoryIntent.kind === 'managed'
-                ? { machineId, directory: directoryIntent }
-                : { machineId, directory: params.authoring.directory },
+        ...withCapturedDocument(projection.draft, params.composer),
+        project: projection.project,
     };
 }
 
 const NEW_SESSION_AUTOMATION_HANDOFF_KIND = 'happier.new-session-automation-handoff.v1' as const;
 
 /** Returns the opaque route parameter carrying the composed draft. */
-export function storeNewSessionAutomationHandoffSeed(seed: NewSessionAutomationHandoffSeed): string {
-    return storeWorkflowEditorDraftSeed(NEW_SESSION_AUTOMATION_HANDOFF_KIND, seed);
+export function storeNewSessionAutomationHandoffSeed(seed: NewSessionAutomationHandoffSeed, accountLifetime?: ServerAccountScopeLifetime): string {
+    return storeWorkflowEditorDraftSeed(NEW_SESSION_AUTOMATION_HANDOFF_KIND, seed, accountLifetime);
 }
 
 /**
  * Render retries may read the handoff until the destination commits intake.
  * The editor then consumes it, so history cannot reseed stale composed work.
  */
-export function readNewSessionAutomationHandoffSeed(dataId: string): NewSessionAutomationHandoffSeed | null {
-    return readWorkflowEditorDraftSeed(NEW_SESSION_AUTOMATION_HANDOFF_KIND, dataId);
+export function readNewSessionAutomationHandoffSeed(dataId: string, scope?: ServerAccountScope | null): NewSessionAutomationHandoffSeed | null {
+    return readWorkflowEditorDraftSeed(NEW_SESSION_AUTOMATION_HANDOFF_KIND, dataId, scope);
 }

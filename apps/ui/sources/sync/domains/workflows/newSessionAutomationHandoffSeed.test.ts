@@ -57,6 +57,12 @@ function authoringDraft(overrides?: Partial<SessionAuthoringDraft>): SessionAuth
     } as SessionAuthoringDraft;
 }
 
+function readySeed(input: Parameters<typeof buildNewSessionAutomationHandoffSeed>[0]) {
+    const seed = buildNewSessionAutomationHandoffSeed(input);
+    if (seed.kind === 'incomplete') throw new Error(seed.reason);
+    return seed;
+}
+
 const automationDraft = {
     enabled: true,
     name: 'Nightly notes',
@@ -77,7 +83,7 @@ afterEach(() => {
 
 describe('New Session → Automation handoff', () => {
     it('transfers the composed prompt, selections and exact placement', () => {
-        const seed = buildNewSessionAutomationHandoffSeed({
+        const seed = readySeed({
             draftId: 'handoff-1',
             authoring: authoringDraft(),
             automation: automationDraft,
@@ -147,7 +153,7 @@ describe('New Session → Automation handoff', () => {
             selection: { start: 4, end: 9 },
         };
 
-        const seed = buildNewSessionAutomationHandoffSeed({
+        const seed = readySeed({
             draftId: 'handoff-live',
             authoring: authoringDraft(),
             automation: automationDraft,
@@ -182,7 +188,7 @@ describe('New Session → Automation handoff', () => {
     });
 
     it('hands an empty live composer to the editor as an incomplete draft', () => {
-        const seed = buildNewSessionAutomationHandoffSeed({
+        const seed = readySeed({
             draftId: 'handoff-empty',
             authoring: authoringDraft({ prompt: 'stale rendered prompt', displayText: 'stale rendered prompt' }),
             automation: automationDraft,
@@ -236,7 +242,7 @@ describe('New Session → Automation handoff', () => {
         const snapshot = hook.getCurrent().readCurrentDocumentSnapshot();
         expect(snapshot?.selection).toEqual({ start: 8, end: 14 });
 
-        const seed = buildNewSessionAutomationHandoffSeed({
+        const seed = readySeed({
             draftId: 'handoff-corridor',
             authoring: authoringDraft({ prompt: 'stale render', displayText: 'stale render' }),
             automation: automationDraft,
@@ -288,7 +294,7 @@ describe('New Session → Automation handoff', () => {
         getStorage().setState({ profileScope: { serverId: 'server-a', accountId: 'account-a' } });
         publishAppliedActiveServerSnapshot({ ...snapshot, serverId: 'server-a' });
         try {
-            const seedId = storeNewSessionAutomationHandoffSeed(buildNewSessionAutomationHandoffSeed({
+            const seedId = storeNewSessionAutomationHandoffSeed(readySeed({
                 draftId: 'handoff-once',
                 authoring: authoringDraft(),
                 automation: automationDraft,
@@ -304,17 +310,19 @@ describe('New Session → Automation handoff', () => {
         }
     });
 
-    it('still transfers the authored prompt when no placement is resolved yet', () => {
-        const seed = buildNewSessionAutomationHandoffSeed({
-            draftId: 'handoff-2',
-            authoring: authoringDraft({ executionTarget: null, agentTarget: null }),
-            automation: { ...automationDraft, triggers: [] },
-        });
+    it('refuses an unprojectable agent without returning a savable seed', () => {
+        expect(buildNewSessionAutomationHandoffSeed({
+            draftId: 'handoff-incomplete',
+            authoring: authoringDraft({ agentTarget: null }),
+            automation: automationDraft,
+        })).toEqual({ kind: 'incomplete', reason: 'agent_required' });
+    });
 
-        const block = seed.draft.blocks[0]!;
-        expect(block.kind === 'step' ? block.document.text : null).toBe('Summarize the release notes');
-        // No machine was chosen, so the destination shows placement as
-        // unresolved rather than inventing one.
-        expect(seed.project).toBeNull();
+    it('refuses unresolved placement instead of returning a prompt-only seed', () => {
+        expect(buildNewSessionAutomationHandoffSeed({
+            draftId: 'handoff-no-machine',
+            authoring: authoringDraft({ executionTarget: null }),
+            automation: automationDraft,
+        })).toEqual({ kind: 'incomplete', reason: 'placement_required' });
     });
 });
