@@ -42,7 +42,7 @@ export default function PurchasesDevScreen() {
                 return;
             }
             const result = await openPlanCheckout({ plan, interval: price.interval, accountId: scope.accountId });
-            if (result === 'opened') {
+            if (typeof result === 'object' && 'storePurchaseCompleted' in result) {
                 Modal.alert('Success', 'Purchase completed successfully');
                 setProductId('');
             } else {

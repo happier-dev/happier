@@ -1,4 +1,5 @@
-import { readPlanStoreProductId, type NativeReferralOfferV1, type PlanDefinitionV1, type PlanPriceV1, type SupporterOfferV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { readPlanStoreProductId, type BillingCheckoutReceiptV1, type NativeReferralOfferV1,
+    type PlanDefinitionV1, type PlanPriceV1, type SupporterOfferV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SupporterCodeV1Schema } from '@happier-dev/protocol/plans/supporterV1';
 import { HAPPIER_CLOUD_ORIGIN, isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { Platform } from 'react-native';
@@ -39,6 +40,7 @@ import * as z from 'zod/mini';
  */
 
 export type CheckoutOpenResult = 'opened' | 'unavailable' | 'failed' | 'store_subscription_active' | 'polar_subscription_active' | 'plan_capacity_reached';
+type PurchaseOpenResult = CheckoutOpenResult | Readonly<{ checkoutId: string }> | Readonly<{ storePurchaseCompleted: true }>;
 export type SupporterCodeApplyResult = 'applied' | 'invalid' | 'not_found' | 'conflict' | 'failed';
 
 type PurchaseTransport = Readonly<{ request: ServerFetch; signal?: AbortSignal }>;
@@ -101,13 +103,13 @@ async function resolveSupporterStoreScope(accountId: string) {
 
 type StoreScope = NonNullable<Awaited<ReturnType<typeof resolveSupporterStoreScope>>>;
 
-async function openStoreCheckout(params: Parameters<typeof purchaseProduct>[0] & StoreScope): Promise<CheckoutOpenResult> {
+async function openStoreCheckout(params: Parameters<typeof purchaseProduct>[0] & StoreScope): Promise<PurchaseOpenResult> {
     const result = await purchaseProduct(params);
     if (!result.success) return 'failed';
     if (params.shouldContinue?.() !== false) {
         fireAndForget(settlePurchaseReference(params), { tag: 'refreshStorePurchase' });
     }
-    return 'opened';
+    return { storePurchaseCompleted: true };
 }
 
 export function usesAccountBilling(): boolean {
@@ -164,9 +166,10 @@ async function openCheckout(params: Readonly<{
     accountId: string;
     product: string;
     returnUrl?: string;
+    requiresReceipt?: true;
     /** Pay-what-you-like amount for the Supporter pack; omitted for a fixed-price plan. */
     amountMinor?: number;
-}>, transport?: PurchaseTransport): Promise<CheckoutOpenResult> {
+}>, transport?: PurchaseTransport): Promise<PurchaseOpenResult> {
     // The checkout belongs to the Account the person pressed it under; if they switch while the
     // server answers, nothing opens for the Account they left.
     const currentness = captureActiveServerAccountScopeCurrentness();
@@ -178,7 +181,11 @@ async function openCheckout(params: Readonly<{
         }, transport?.request, transport?.signal).catch(() => null);
         if (transport?.signal?.aborted || !currentness.isCurrent()) return 'unavailable';
         if (made && 'error' in made) return made.error;
-        if (made) return (await openExternalUrl(made.url).catch(() => false)) ? 'opened' : 'failed';
+        if (made) {
+            if (params.requiresReceipt && !made.checkoutId) return 'unavailable';
+            if (!await openExternalUrl(made.url).catch(() => false)) return 'failed';
+            return made.checkoutId ? { checkoutId: made.checkoutId } : 'opened';
+        }
     }
     if (!params.checkoutUrl) return 'unavailable';
     try {
@@ -206,7 +213,7 @@ export async function openPlanCheckout(params: Readonly<{
     plan: PlanDefinitionV1;
     interval: PlanPriceV1['interval'];
     accountId: string;
-}>, transport?: PurchaseTransport): Promise<CheckoutOpenResult> {
+}>, transport?: PurchaseTransport): Promise<PurchaseOpenResult> {
     const price = params.plan.prices.find((candidate) => candidate.interval === params.interval);
     if (!canPurchasePlanHere(params.plan, params.interval)) return 'unavailable';
     if (supportsHostedCheckout()) {
@@ -260,7 +267,7 @@ export async function openSupporterCheckout(params: Readonly<{
     accountId: string;
     amountMinor?: number;
     storeProductId?: string;
-}>, transport?: PurchaseTransport): Promise<CheckoutOpenResult> {
+}>, transport?: PurchaseTransport): Promise<PurchaseOpenResult> {
     if (!supportsHostedCheckout()) {
         const { storeOfferingId } = params.offer;
         if (!storeOfferingId || !params.storeProductId || params.interval !== 'once'
@@ -289,12 +296,13 @@ export function supportsHappierVoicePackCheckout(): boolean {
 export function openHappierVoicePackCheckout(params: Readonly<{
     offerId: string;
     accountId: string;
-}>, transport: PurchaseTransport): Promise<CheckoutOpenResult> {
+}>, transport: PurchaseTransport): Promise<PurchaseOpenResult> {
     if (!supportsHappierVoicePackCheckout() || !usesAccountBilling()) return Promise.resolve('unavailable');
     return openCheckout({
         checkoutUrl: null,
         accountId: params.accountId,
         product: params.offerId,
+        requiresReceipt: true,
         returnUrl: resolveHostedPlanReturnUrl(),
     }, transport);
 }
@@ -304,7 +312,7 @@ function resolveHostedPlanReturnUrl(): string {
     return url.startsWith('http') ? url : `${HAPPIER_APP_LINK_ORIGIN}${SETTINGS_ROUTES.plan}`;
 }
 
-export function openBackupVaultCheckout(params: Readonly<{ offerId: string; accountId: string }>, transport?: PurchaseTransport): Promise<CheckoutOpenResult> {
+export function openBackupVaultCheckout(params: Readonly<{ offerId: string; accountId: string }>, transport?: PurchaseTransport): Promise<PurchaseOpenResult> {
     if (!supportsHostedCheckout() || !usesAccountBilling()) return Promise.resolve('unavailable');
     return openCheckout({
         checkoutUrl: null,
@@ -387,22 +395,22 @@ async function settleSupporterCodeFromCloud(shouldContinue: () => boolean, code:
  * server; elsewhere no server talks to Cloud, so the app asks Cloud about its code and stores the
  * answer on its own server. Either way the page then re-reads the plan once.
  */
-export async function checkPurchaseAgain(shouldContinue = captureActiveServerAccountScopeCurrentness().isCurrent, transport?: PurchaseTransport): Promise<void> {
-    await settlePurchaseReference({
+export async function checkPurchaseAgain(shouldContinue = captureActiveServerAccountScopeCurrentness().isCurrent, transport?: PurchaseTransport, checkoutId?: string) {
+    return settlePurchaseReference({
         billingReference: usesAccountBilling() ? 'account' : 'supporter_code',
         shouldContinue,
-    }, transport);
+    }, transport, checkoutId);
 }
 
 async function settlePurchaseReference({ billingReference, appUserId, shouldContinue }: Readonly<{
     billingReference: 'account' | 'supporter_code';
     appUserId?: string;
     shouldContinue: () => boolean;
-}>, transport?: PurchaseTransport): Promise<void> {
+}>, transport?: PurchaseTransport, checkoutId?: string): Promise<BillingCheckoutReceiptV1 | undefined> {
     if (!shouldContinue()) return;
     try {
         if (billingReference === 'account') {
-            await postBillingRefresh(transport?.request, transport?.signal);
+            return await postBillingRefresh(transport?.request, transport?.signal, checkoutId);
         } else {
             const code = appUserId ?? (await fetchAccountSupporter(transport?.signal, transport?.request)).record?.code;
             if (code) await settleSupporterCodeFromCloud(shouldContinue, code, transport);

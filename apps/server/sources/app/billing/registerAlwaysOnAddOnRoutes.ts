@@ -70,7 +70,7 @@ export function registerAlwaysOnAddOnRoutes(app: Fastify, input: Readonly<{
                     case 'unavailable': return reply.code(409).send(unavailable);
                     case 'refused': return reply.code(409).send(decision.failure);
                     case 'checkout': {
-                        const url = await polar.createCheckout({
+                        const { url } = await polar.createCheckout({
                             accountId, productId: decision.productId, units, successUrl: DEFAULT_PLAN_RETURN_URL,
                         });
                         return reply.send({ ok: true, kind: 'checkout', url } as const);

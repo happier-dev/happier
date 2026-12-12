@@ -98,7 +98,7 @@ describe('OfferSheet', () => {
         const checkouts: unknown[] = [];
         homes.answer(serverId, 'POST /v1/billing/checkout', { select: input => {
             checkouts.push(input);
-            return { body: { url: 'https://buy.example.test/account-checkout' } };
+            return { body: { url: 'https://buy.example.test/account-checkout', checkoutId: '9e6d11a5-a9e1-4f2c-8d55-300a20f21746' } };
         } });
         await refreshAccountPlan();
         return { checkouts, serverId, supporterOffer };
@@ -121,7 +121,7 @@ describe('OfferSheet', () => {
         expect(onClose).not.toHaveBeenCalled();
         expect(homes.requestsFor('/v1/account/supporter/ring')).toHaveLength(0);
 
-        // The Supporter fact the purchase produces lands (the push, or Check again).
+        // A Supporter fact arrives while this checkout is still open.
         homes.answer(serverId, '/v1/account/plan', { body: {
             plan: null,
             limits: { sessionRetentionDays: 60, subagentRetentionDays: 7, toolOutputRetentionDays: null, pinnedSessions: 10, artifactStorageBytes: null },
@@ -131,14 +131,27 @@ describe('OfferSheet', () => {
             offers: { baseLimits: null, graceDays: 0, plans: [], teams: null, supporter: offer, portalUrl: null, billingReference: 'account' },
         } });
         await act(async () => refreshAccountPlan());
-        // The thank-you is the sheet's last step: the sheet stays open and turns the pass over in place.
-        if (thanks) {
-            await vi.waitFor(() => expect(screen.root.findAllByProps({ testID: 'supporter-thanks' }).length).toBeGreaterThan(0));
-            await vi.waitFor(() => expect(homes.requestsFor('/v1/account/supporter/ring')).toHaveLength(1));
-        } else {
-            expect(screen.root.findAllByProps({ testID: 'supporter-thanks' })).toHaveLength(0);
-        }
+        expect(screen.root.findAllByProps({ testID: 'supporter-thanks' })).toHaveLength(0);
         expect(onClose).not.toHaveBeenCalled();
+        expect(homes.requestsFor('/v1/account/supporter/ring')).toHaveLength(0);
+        homes.answer(serverId, 'POST /v1/billing/refresh', { select: input => ({
+            body: {
+                ok: true,
+                checkoutReceipt: input && typeof input === 'object' && 'checkoutId' in input
+                    && input.checkoutId === '9e6d11a5-a9e1-4f2c-8d55-300a20f21746'
+                    ? { status: 'settled' } : { status: 'pending' },
+            },
+        }) });
+        const checkAgain = screen.root.find((node) => node.props.testID === 'supporter-check-again' && typeof node.props.action === 'function');
+        await act(async () => checkAgain.props.action());
+        const showsPassHere = () => screen.root.findAllByProps({ testID: 'supporter-thanks' }).length > 0;
+        if (thanks) {
+            await vi.waitFor(() => expect(showsPassHere() || onClose.mock.calls.length === 1).toBe(true));
+            if (showsPassHere()) await vi.waitFor(() => expect(homes.requestsFor('/v1/account/supporter/ring')).toHaveLength(1));
+        } else {
+            expect(showsPassHere()).toBe(false);
+            expect(onClose).not.toHaveBeenCalled();
+        }
         await screen.unmount();
     });
 

@@ -138,6 +138,81 @@ describe("Polar billing end to end on a real database", () => {
         return app;
     }
 
+    it("reports only the Voice Pack settled for the checkout being checked", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const other = await db.account.create({ data: { encryptionMode: "plain" } });
+        const fake = createFakePolar();
+        fake.state.subscriptions.push(subscription(account.id, PLUS.id));
+        const checkoutId = randomUUID();
+        const unrelatedCheckoutId = randomUUID();
+        const productId = randomUUID();
+        const env = {
+            ...CLOUD_ENV,
+            HAPPIER_FEATURE_VOICE__ENABLED: "true",
+            VOICE_BRIDGE_WS_URL: "wss://voice.example.test/v1/realtime",
+            VOICE_BRIDGE_SIGNING_SECRET: "test-signing-secret",
+            VOICE_BRIDGE_INTERNAL_SECRET: "test-internal-secret",
+            HAPPIER_VOICE_PACKS__CONFIG: JSON.stringify({ v: 1, packs: [
+                { minutes: 200, polarProductId: productId, amountMinor: 1200, currency: "usd" },
+            ] }),
+        };
+        let status = "open";
+        const reportedPaidOrders = new Set<string>();
+        const app = await buildApp(env, async (input, init) => {
+            const { pathname } = new URL(String(input));
+            if (pathname === "/v1/checkouts/" && init?.method === "POST") {
+                return Response.json({ id: checkoutId, url: "https://buy.polar.sh/session" });
+            }
+            if (pathname === `/v1/checkouts/${checkoutId}`) {
+                return Response.json({ status, product_id: productId, external_customer_id: account.id });
+            }
+            if (pathname === "/v1/disputes/" || pathname === "/v1/events/") {
+                const items = pathname === "/v1/events/" ? fake.state.orders.filter(item => reportedPaidOrders.has(String(item.id))).map(item => ({
+                    name: "order.paid", source: "system", timestamp: item.created_at, metadata: { order_id: item.id },
+                })) : [];
+                return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
+            }
+            return fake.fetchImpl(input, init);
+        });
+        const check = (accountId = account.id) => app.inject({ method: "POST", url: "/v1/billing/refresh",
+            headers: { "x-test-user-id": accountId }, payload: { checkoutId } });
+        const paid = (checkout_id: string) => ({
+            ...order(account.id, "voice_pack", "paid"), paid: true, product_id: productId, checkout_id,
+            customer: { external_id: account.id },
+        });
+        try {
+            await app.inject({ method: "POST", url: "/v1/billing/refresh", headers: { "x-test-user-id": account.id } });
+            const opened = await app.inject({ method: "POST", url: "/v1/billing/checkout",
+                headers: { "x-test-user-id": account.id },
+                payload: { product: "voice_pack:200", returnUrl: "https://app.happier.dev/settings/plan" } });
+            expect(opened.statusCode, opened.body).toBe(200);
+            const unrelated = paid(unrelatedCheckoutId);
+            fake.state.orders.push(unrelated);
+            reportedPaidOrders.add(String(unrelated.id));
+            const pending = await check();
+            expect(pending.statusCode, pending.body).toBe(200);
+            expect(pending.json()).toEqual({ ok: true, checkoutReceipt: { status: "pending" } });
+            expect(opened.json()).toEqual({ url: "https://buy.polar.sh/session", checkoutId });
+            expect(await db.voicePackCreditEntry.count({ where: { accountId: account.id } })).toBe(1);
+
+            status = "succeeded";
+            expect((await check()).json()).toEqual({ ok: true, checkoutReceipt: { status: "pending" } });
+            const ownOrder = paid(checkoutId);
+            fake.state.orders.push(ownOrder);
+            expect((await check()).json()).toEqual({ ok: true, checkoutReceipt: { status: "pending" } });
+            reportedPaidOrders.add(String(ownOrder.id));
+            const settled = { ok: true, checkoutReceipt: { status: "settled", purchasedMinutes: 200 } };
+            expect((await check()).json()).toEqual(settled);
+            expect((await check()).json()).toEqual(settled);
+            expect(await db.voicePackCreditEntry.count({ where: { accountId: account.id, polarOrderId: String(ownOrder.id) } })).toBe(1);
+            expect((await check(other.id)).json()).toEqual({ ok: true, checkoutReceipt: { status: "refused", reason: "checkout_unavailable" } });
+            status = "expired";
+            expect((await check()).json()).toEqual({ ok: true, checkoutReceipt: { status: "refused", reason: "checkout_failed" } });
+        } finally {
+            await app.close();
+        }
+    });
+
     it("only sends eligible Voice Pack checkouts to Polar", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const fake = createFakePolar();
@@ -148,7 +223,7 @@ describe("Polar billing end to end on a real database", () => {
             { minutes: 200, polarProductId: productId, amountMinor: 1200, currency: "usd" },
         ] }) };
         const checkout = vi.fn<(body: RequestInit["body"]) => Response>()
-            .mockImplementation(() => Response.json({ url: "https://buy.polar.sh/session" }));
+            .mockImplementation(() => Response.json({ url: "https://buy.polar.sh/session", id: "9e6d11a5-a9e1-4f2c-8d55-300a20f21746" }));
         const app = await buildApp(env, (input, init) => new URL(String(input)).pathname === "/v1/checkouts/"
             ? Promise.resolve(checkout(init?.body)) : fake.fetchImpl(input, init));
         const polar = createPolarClient({ accessToken: "fixture", webhookSecret: null, baseUrl: "https://api.polar.sh" }, fake.fetchImpl);
@@ -170,7 +245,7 @@ describe("Polar billing end to end on a real database", () => {
             });
             const allowed = await openPackCheckout();
             expect(allowed.statusCode, allowed.body).toBe(200);
-            expect(allowed.json()).toEqual({ url: "https://buy.polar.sh/session" });
+            expect(allowed.json()).toEqual({ url: "https://buy.polar.sh/session", checkoutId: "9e6d11a5-a9e1-4f2c-8d55-300a20f21746" });
             expect(JSON.parse(String(checkout.mock.calls[0]?.[0]))).toEqual({
                 products: [productId], external_customer_id: account.id, metadata: { reference_id: account.id }, success_url: returnUrl,
             });

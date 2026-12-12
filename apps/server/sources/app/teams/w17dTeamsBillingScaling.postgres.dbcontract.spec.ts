@@ -522,7 +522,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
                         current_period_end: new Date(Date.now() + 86_400_000).toISOString(),
                         metadata: { reference_id: owner.id },
                     }]),
-                    createCheckout: vi.fn(async () => 'https://polar.sh/checkout/addon-pg'),
+                    createCheckout: vi.fn(async () => ({ url: 'https://polar.sh/checkout/addon-pg' })),
                     revokeSubscription: vi.fn(async () => undefined),
                     changeSubscriptionUnits: vi.fn(async () => ({ units: 1 })),
                 } as unknown as Parameters<typeof registerAlwaysOnAddOnRoutes>[1]['polar'],

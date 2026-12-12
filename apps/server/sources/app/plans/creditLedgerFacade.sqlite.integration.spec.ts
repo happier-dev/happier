@@ -93,6 +93,6 @@ it.each([false, true])('restores a Voice purchase first seen fully refunded (leg
     expect(await balance()).toBe(0);
     await reconcile(null);
     expect(await balance()).toBe(60);
-    expect(await reconcile(null)).toBe(false);
+    expect(await reconcile(null)).toEqual({ changed: false });
     expect(await balance()).toBe(60);
 });

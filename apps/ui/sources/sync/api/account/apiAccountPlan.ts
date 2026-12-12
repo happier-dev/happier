@@ -4,6 +4,8 @@ import {
     AccountPlanSwitchEstimateV1Schema,
     BACKUP_VAULT_CHECKOUT_EMAIL_PATH,
     BILLING_PLAN_CHANGE_PATH_V1,
+    BillingCheckoutSessionV1Schema,
+    BillingRefreshResultV1Schema,
     BillingPlanChangeResultV1Schema,
     type BillingPlanChangeInputV1,
     NATIVE_REFERRAL_OFFER_PATH,
@@ -103,7 +105,7 @@ export async function fetchBackupVaultCheckoutEmail(checkoutId: string, signal: 
  * subscription refusals so callers can show the appropriate billing guidance.
  */
 export async function postBillingCheckout(input: Readonly<{ product: string; amountCents?: number; returnUrl: string }>, request: ServerFetch = serverFetch, signal?: AbortSignal): Promise<
-    Readonly<{ url: string }> | Readonly<{ error: 'store_subscription_active' | 'polar_subscription_active' | 'plan_capacity_reached' }> | null
+    Readonly<{ url: string; checkoutId?: string }> | Readonly<{ error: 'store_subscription_active' | 'polar_subscription_active' | 'plan_capacity_reached' }> | null
 > {
     const response = await request('/v1/billing/checkout', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal,
@@ -113,7 +115,7 @@ export async function postBillingCheckout(input: Readonly<{ product: string; amo
         if (error === 'store_subscription_active' || error === 'polar_subscription_active' || error === 'plan_capacity_reached') return { error };
     }
     if (!response.ok) return null;
-    const body = z.object({ url: z.url({ protocol: /^https$/ }) }).safeParse(await response.json());
+    const body = BillingCheckoutSessionV1Schema.safeParse(await response.json());
     return body.success ? body.data : null;
 }
 
@@ -141,10 +143,14 @@ export async function postBillingPortal(): Promise<string | null> {
 }
 
 /** Behind Check again on Cloud: re-reads the provider and writes only a real change. */
-export async function postBillingRefresh(request: ServerFetch = serverFetch, signal?: AbortSignal): Promise<void> {
+export async function postBillingRefresh(request: ServerFetch = serverFetch, signal?: AbortSignal, checkoutId?: string) {
     const path = '/v1/billing/refresh';
-    const response = await request(path, { method: 'POST', signal });
+    const response = await request(path, {
+        method: 'POST', signal,
+        ...(checkoutId === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ checkoutId }) }),
+    });
     if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
+    if (checkoutId !== undefined) return BillingRefreshResultV1Schema.parse(await response.json()).checkoutReceipt;
 }
 
 async function postTeamBillingLink(pathTemplate: string, teamId: string, signal: AbortSignal | undefined, request: ServerFetch) {

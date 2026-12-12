@@ -449,7 +449,7 @@ describe("W59-B Server Scale-to-500k SQL N+1, Duplicate TX Reads & SQLite P2029 
             grantSeconds: 300,
             refund: null,
         }));
-        const wrote = await inTx((tx) => reconcileVoicePackOrdersInTx(tx, account.id, packOrders));
+        const { changed: wrote } = await inTx((tx) => reconcileVoicePackOrdersInTx(tx, account.id, packOrders));
         expect(wrote).toBe(true);
         expect(await db.voicePackCreditEntry.count({ where: { accountId: account.id } })).toBe(1_050);
 

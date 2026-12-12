@@ -121,6 +121,7 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
                     }
                 }
                 if (result === 'opened') return opened;
+                if (typeof result === 'object') return { ...opened, ...result };
                 if (result === 'store_subscription_active' || result === 'polar_subscription_active' || result === 'plan_capacity_reached') return refusal(result);
                 return refusal(result === 'unavailable' ? 'checkout_unavailable' : 'checkout_open_failed');
             }),
@@ -151,8 +152,9 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
         [BILLING_REFRESH_ACTION_ID_V1]: ({ input, context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
             const active = captureFocusedAccount();
             if (!active || (!usesAccountBilling() && !await readFocusedPlan(active))) return refusal('plans_unavailable');
+            let checkoutReceipt;
             try {
-                await refreshBilling(active.isCurrent, { request: account.request, signal });
+                checkoutReceipt = await refreshBilling(active.isCurrent, { request: account.request, signal }, input.checkoutId);
             } catch (error) {
                 if (error instanceof PlanSurfaceRequestError && error.code) return refusal(error.code);
                 throw error;
@@ -161,11 +163,12 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
                 ? await readRefreshedHostedVoiceBalance(active) : undefined;
             account.assertCurrent();
             if (!active.isCurrent()) return refusal('action_account_scope_changed');
+            const result = { ok: true as const, ...(checkoutReceipt ? { checkoutReceipt } : {}) };
             if (voice) {
-                if (voice.status === 'ready' && voice.data) return { ok: true, voiceBalance: voice.data };
-                return refusal(voice.status === 'unavailable' ? 'voice_unavailable' : 'voice_balance_read_failed');
+                if (voice.status === 'ready' && voice.data) return { ...result, voiceBalance: voice.data };
+                if (!checkoutReceipt) return refusal(voice.status === 'unavailable' ? 'voice_unavailable' : 'voice_balance_read_failed');
             }
-            return { ok: true };
+            return result;
         }),
         [SUPPORTER_CODE_APPLY_ACTION_ID_V1]: async ({ input }) => {
             if (!supportsHostedCheckout()) return refusal('supporter_code_invalid');

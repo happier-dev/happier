@@ -11,6 +11,7 @@ import {
     BACKUP_VAULT_CHECKOUT_RETURN_PARAM,
     BackupVaultCheckoutEmailV1Schema,
     BackupVaultCheckoutIdV1Schema,
+    BillingCheckoutSessionV1Schema,
     PlanCapacityReachedV1Schema,
 } from "@happier-dev/protocol/plans/accountPlanV1";
 import { HOSTED_VOICE_PACK_OFFER_PREFIX_V1, hostedVoicePackOfferIdV1 } from "@happier-dev/protocol/voice/hostedVoice";
@@ -30,6 +31,7 @@ import { readVoicePacksConfig } from "@/app/voice/voicePacksConfig";
 import { isServerFeatureEnabledForRequest, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 
 import { type createPolarClient, PolarRequestError, readPolarConfig } from "./polarClient";
+import { readAccountPolarCheckout } from "./polarCheckoutReceipt";
 import { changePolarAccountPlanSubscription, estimatePolarAccountPlanSwitch, readPolarAccountPlanSubscription } from "./accountPlanSubscription";
 import { readProviderPlanCandidatesInTx } from "./providerPlanCandidates";
 import { isIdentifiedLiveBackupVaultSubscription, isPossibleActiveBackupVaultSubscription, readLiveBackupVaultTier } from "./polarProductFacts";
@@ -168,14 +170,12 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
         if (!vault.ok) return reply.code(503).send({ error: "provider_unavailable" });
         if (!vault.config) return unavailable();
         try {
-            const receipt = await polar.getCheckoutReceipt(request.params.checkoutId);
-            if (receipt.status !== "succeeded" || receipt.external_customer_id !== request.userId
-                || !resolveBackupVaultTierByProductId(vault.config, receipt.product_id ?? undefined)) return unavailable();
-            const email = normalizeVerifiedEmail(receipt.customer_email ?? "");
+            const receipt = await readAccountPolarCheckout(polar, request.userId, request.params.checkoutId);
+            if (receipt.status !== "paid" || !resolveBackupVaultTierByProductId(vault.config, receipt.productId)) return unavailable();
+            const email = normalizeVerifiedEmail(receipt.email ?? "");
             return email ? reply.send({ email: email.address }) : unavailable();
         } catch (error) {
             if (!(error instanceof PolarRequestError)) throw error;
-            if (error.status === 404) return unavailable();
             log({ module: "billing", level: "warn" }, "Polar checkout receipt unavailable");
             return reply.code(503).send({ error: "provider_unavailable" });
         }
@@ -276,6 +276,7 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
         preHandler: app.authenticate,
         schema: { body: checkoutRequest, response: {
             ...billingSessionResponse,
+            200: BillingCheckoutSessionV1Schema,
             400: z.object({
                 error: z.string(),
                 code: z.optional(z.string()),
@@ -380,9 +381,10 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
                 // Polar substitutes the literal placeholder after a new checkout succeeds.
                 destination.search += `${destination.search ? "&" : "?"}${BACKUP_VAULT_CHECKOUT_RETURN_PARAM}={CHECKOUT_ID}`;
             }
-            const url = await polar.createCheckout({ accountId: request.userId, productId,
+            const { url, id: checkoutId } = await polar.createCheckout({ accountId: request.userId, productId,
                 successUrl: vaultOffer ? destination.href : successUrl, amountCents, affonsoReferral: affonsoReferral ?? undefined, discountId });
-            return reply.header("cache-control", "no-store").send({ url });
+            if (isVoicePack && !checkoutId) return reply.code(503).send({ error: "provider_unavailable" });
+            return reply.header("cache-control", "no-store").send({ url, ...(checkoutId ? { checkoutId } : {}) });
         } catch (error) {
             if (!(error instanceof PolarRequestError)) throw error;
             log({ module: "billing", level: "warn" }, `Polar checkout session failed: ${error.message}`);

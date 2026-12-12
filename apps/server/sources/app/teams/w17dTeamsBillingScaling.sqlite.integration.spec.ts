@@ -638,7 +638,7 @@ describe('W17-D server teams, credentials, and billing scaling contracts (SQLite
                     current_period_end: new Date(Date.now() + 86_400_000).toISOString(),
                     metadata: { reference_id: owner.id },
                 }]),
-                createCheckout: vi.fn(async () => 'https://polar.sh/checkout/addon'),
+                createCheckout: vi.fn(async () => ({ url: 'https://polar.sh/checkout/addon' })),
                 revokeSubscription: vi.fn(async () => undefined),
                 changeSubscriptionUnits: vi.fn(async () => ({ units: 1 })),
             } as unknown as Parameters<typeof registerAlwaysOnAddOnRoutes>[1]['polar'],

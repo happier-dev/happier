@@ -87,7 +87,7 @@ const PolarUnitSubscriptionSchema = z.object({
     units: z.nullish(z.int().check(z.minimum(1))),
 });
 export type PolarUnitSubscription = z.infer<typeof PolarUnitSubscriptionSchema>;
-const PolarCheckoutSchema = z.object({ url: z.url({ protocol: /^https$/ }) });
+const PolarCheckoutSchema = z.object({ url: z.url({ protocol: /^https$/ }), id: z.optional(z.uuid()) });
 const PolarCheckoutReceiptSchema = z.object({
     status: z.string(),
     product_id: z.nullish(z.string()),
@@ -119,6 +119,7 @@ const PolarOrderSchema = z.object({
     currency: z.optional(z.string()),
     customer: z.optional(z.object({ external_id: z.nullish(z.string()) })),
     created_at: z.string(),
+    checkout_id: z.nullish(z.string()),
     subscription_id: z.nullish(z.string()),
     billing_reason: z.nullish(z.string()),
     discount_id: z.nullish(z.string()),
@@ -207,7 +208,7 @@ type PolarAccountSessionClient = Readonly<{
     createCheckout(input: Readonly<{
         accountId: string; productId: string; successUrl: string; amountCents?: number; units?: number;
         affonsoReferral?: string; discountId?: string;
-    }>): Promise<string>;
+    }>): Promise<z.infer<typeof PolarCheckoutSchema>>;
     createCustomerSession(accountId: string): Promise<string>;
     changeSubscriptionProduct(subscriptionId: string, productId: string, effectiveAt?: 'now' | 'renewal'): Promise<void>;
     changeSubscriptionUnits(subscriptionId: string, units: number, proration?: PolarUnitProration): Promise<{ units: number }>;
@@ -380,7 +381,7 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
                     ...(discountId || affonsoReferral ? { allow_discount_codes: false } : {}) },
             }));
             if (!parsed.success) throw new PolarRequestError("Invalid Polar checkout response", null);
-            return parsed.data.url;
+            return parsed.data;
         },
         createCustomerSession,
         createTeamCustomerSession: teamId => createCustomerSession(teamCustomerId(teamId)),

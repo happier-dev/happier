@@ -2,7 +2,8 @@ import { SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1 } from '../actionIds.js'
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { AccountPlanResponseV1Schema, BillingPlanChangeInputV1Schema, BillingPlanChangeResultV1Schema, AlwaysOnAddOnSetInputV1Schema, AlwaysOnAddOnSetResultV1Schema,
+import { AccountPlanResponseV1Schema, BillingCheckoutIdV1Schema, BillingRefreshInputV1Schema, BillingRefreshResultV1Schema,
+  BillingPlanChangeInputV1Schema, BillingPlanChangeResultV1Schema, AlwaysOnAddOnSetInputV1Schema, AlwaysOnAddOnSetResultV1Schema,
   AlwaysOnServerEnrollmentSetInputV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema,
   PlanResetRedeemByGrantInputV1Schema, PlanResetRedeemResultV1Schema, CUSTOMER_REFERRAL_LINK_PATH,
   CUSTOMER_REFERRAL_CLAIM_PATH, CustomerReferralLinkV1Schema, CustomerReferralClaimInputV1Schema,
@@ -355,7 +356,11 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     surfaces: { ui: true, agent: true, mcp: true, cli: true, voice: false, rpc: false, api: false },
     bindings: { mcpToolName: 'billing_checkout_open' },
     cli: { acceptsServerId: true, commands: [{ path: ['billing', 'checkout', 'open'], visibility: 'canonical' }] },
-    outputSchema: OpenedSchema,
+    outputSchema: z.strictObject({
+      opened: z.literal(true),
+      checkoutId: z.optional(BillingCheckoutIdV1Schema),
+      storePurchaseCompleted: z.optional(z.literal(true)),
+    }),
     inputSchema: BillingCheckoutOpenInputSchema,
     inputHints: {
       title: 'Open checkout',
@@ -446,9 +451,10 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     surfaces: { ...UI_SURFACES, agent: true, mcp: true, cli: true },
     bindings: { mcpToolName: 'billing_refresh' },
     cli: { acceptsServerId: true, commands: [{ path: ['billing', 'refresh'], visibility: 'canonical' }] },
-    outputSchema: z.strictObject({ ok: z.literal(true), voiceBalance: z.optional(hostedVoiceBalanceSchema) }),
-    inputSchema: z.strictObject({ includeVoiceBalance: z.optional(z.boolean()) }),
+    outputSchema: z.strictObject({ ...BillingRefreshResultV1Schema.shape, voiceBalance: z.optional(hostedVoiceBalanceSchema) }),
+    inputSchema: z.strictObject({ ...BillingRefreshInputV1Schema.shape, includeVoiceBalance: z.optional(z.boolean()) }),
     inputHints: { title: 'Refresh billing', fields: [
+      { path: 'checkoutId', title: 'Checkout ID', widget: 'text' },
       { path: 'includeVoiceBalance', title: 'Include Happier Voice balance', widget: 'boolean' },
     ] },
   },

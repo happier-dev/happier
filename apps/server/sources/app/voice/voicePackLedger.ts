@@ -44,8 +44,10 @@ function readRevokedSeconds(grant: number, refund: NonNullable<PolarVoicePackOrd
 }
 
 /** Keep the original lot and reconcile signed deltas to the provider's current refunded principal. */
-export async function reconcileVoicePackOrdersInTx(tx: Tx, accountId: string, orders: readonly PolarVoicePackOrder[]): Promise<boolean> {
-    if (orders.length === 0) return false;
+export async function reconcileVoicePackOrdersInTx(
+    tx: Tx, accountId: string, orders: readonly PolarVoicePackOrder[], checkoutOrderId?: string,
+): Promise<Readonly<{ changed: boolean; checkoutCredit?: { purchasedSeconds: number; fullyReversed: boolean } }>> {
+    if (orders.length === 0) return { changed: false };
     const orderIds = [...new Set(orders.map(order => order.id))];
     const existing: Array<{ key: string; polarOrderId: string | null; seconds: number; createdAt: Date }> = [];
     for (const chunk of portableQueryChunks({ values: orderIds, bindingsPerValue: 1, fixedBindings: 1 })) {
@@ -62,6 +64,7 @@ export async function reconcileVoicePackOrdersInTx(tx: Tx, accountId: string, or
         recorded.set(entry.polarOrderId, entries);
     }
     const entriesToWrite = [];
+    let checkoutCredit: { purchasedSeconds: number; fullyReversed: boolean } | undefined;
     for (const order of orders) {
         const entries = recorded.get(order.id) ?? [];
         const key = `polar:voice-pack:${order.id}`;
@@ -69,6 +72,8 @@ export async function reconcileVoicePackOrdersInTx(tx: Tx, accountId: string, or
         const grant = priorGrant?.seconds || order.grantSeconds;
         if (!grant) continue;
 
+        const revoked = order.refund === null ? 0 : readRevokedSeconds(grant, order.refund);
+        if (order.id === checkoutOrderId) checkoutCredit = { purchasedSeconds: grant, fullyReversed: revoked === grant };
         const purchaseDate = priorGrant?.createdAt ?? order.purchasedAt ?? new Date();
         if (!priorGrant) {
             entriesToWrite.push({ key, accountId, polarOrderId: order.id, seconds: grant, createdAt: purchaseDate });
@@ -81,16 +86,14 @@ export async function reconcileVoicePackOrdersInTx(tx: Tx, accountId: string, or
                 seconds: -grant, createdAt: purchaseDate });
         }
         const recordedSeconds = priorGrant ? entries.reduce((sum, entry) => sum + entry.seconds, 0) : grant;
-        const revoked = order.refund === null ? 0 : readRevokedSeconds(grant, order.refund);
         const delta = grant - revoked - recordedSeconds;
         if (delta !== 0) {
             entriesToWrite.push({ key: `${key}:correction:${entries.length}`, accountId, polarOrderId: order.id,
                 seconds: delta, createdAt: !priorGrant && order.refund === "full" ? purchaseDate : new Date() });
         }
     }
-    if (entriesToWrite.length === 0) return false;
     for (const chunk of portableQueryChunks({ values: entriesToWrite, bindingsPerValue: 5 })) {
         await tx.voicePackCreditEntry.createMany({ data: [...chunk] });
     }
-    return true;
+    return { changed: entriesToWrite.length > 0, ...(checkoutCredit ? { checkoutCredit } : {}) };
 }

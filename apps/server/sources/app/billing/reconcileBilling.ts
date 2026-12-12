@@ -1,5 +1,5 @@
+import type { AlwaysOnAddOnV1, BillingCheckoutReceiptV1, PlansConfigV1 } from "@happier-dev/protocol/plans/accountPlanV1";
 import type { SupporterKindV1 } from "@happier-dev/protocol";
-import type { AlwaysOnAddOnV1, PlansConfigV1 } from "@happier-dev/protocol/plans/accountPlanV1";
 
 import { resolveLimitTable } from "@/app/plans/accountLimits";
 import { readAccountPlanEntitlementInTx } from "@/app/plans/accountPlanEntitlement";
@@ -22,6 +22,7 @@ import { readKnownVoicePackOrderIds, reconcileVoicePackOrdersInTx } from "@/app/
 import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { finishAddOnChangesSeenInBillingSnapshotInTx, type ObservedAlwaysOnAddOnChanges } from "./polarAddOnSnapshot";
 import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
+import { findAccountPolarCheckoutOrder, type PaidPolarCheckout } from "./polarCheckoutReceipt";
 import { isMonthlySubscription, isPossibleActiveBackupVaultSubscription, readLiveBackupVaultTier, resolvePolarBillingProductKind } from './polarProductFacts';
 import { applySupporterPurchaseFactsInTx, isSupporterCode, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
 import type { RevenueCatClient, RevenueCatSubscriber } from "./revenueCatClient";
@@ -109,6 +110,7 @@ type ReconcileBillingDeps = Readonly<{
     revenueCat?: RevenueCatClient | null;
     env: NodeJS.ProcessEnv;
     now?: () => Date;
+    paidCheckout?: PaidPolarCheckout;
     /** Grant writes and start/expiry sweeps use verified persisted facts, without provider HTTP. */
     localOnly?: boolean;
     recoverAlwaysOnAddOns?: (snapshot: ObservedAlwaysOnAddOnChanges) => Promise<void>;
@@ -291,7 +293,9 @@ function nextPlanColumns(current: Readonly<{ plan: string | null; planSource: st
  * facts (plan 03 M3). Reads each configured provider before applying the derived state.
  * A transfer settles both sides in the same transaction.
  */
-export async function reconcileBillingForRef(ref: string, deps: ReconcileBillingDeps, transferFrom: readonly string[] = []): Promise<Readonly<{ changed: boolean; providerRecoveryNeeded?: boolean }>> {
+export async function reconcileBillingForRef(ref: string, deps: ReconcileBillingDeps, transferFrom: readonly string[] = []): Promise<Readonly<{
+    changed: boolean; providerRecoveryNeeded?: boolean; checkoutReceipt?: BillingCheckoutReceiptV1;
+}>> {
     if (!isBillingRef(ref)) return { changed: false };
     if (deps.localOnly && !isAccountIdForStorageKey(ref)) return { changed: false };
     const refs: [string, ...string[]] = [ref, ...new Set(transferFrom.filter((id) => id !== ref && isBillingRef(id)))];
@@ -388,8 +392,9 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         const plans = table.config?.plans ?? [];
         const polar = deriveBillingFacts({ subscriptions, orders, plans });
         const revenueCat = deriveRevenueCatFacts(subscriber, plans, now);
+        const checkoutOrder = deps.paidCheckout && id === refs[0] ? findAccountPolarCheckoutOrder(deps.paidCheckout, id, orders) : undefined;
         const voicePackOrders = isAccountIdForStorageKey(id) && deps.polar
-            ? await readPolarVoicePackOrders(deps.polar, orders, deps.env, knownPackOrders.get(id) ?? [], id) : [];
+            ? await readPolarVoicePackOrders(deps.polar, orders, deps.env, knownPackOrders.get(id) ?? [], id, checkoutOrder?.id) : [];
         const addOns = addOnConfig && deps.polar ? {
             managedServers: readPolarAddOnSubscription(subscriptions, addOnConfig.managedServers.polarProductId),
             serverMonitors: readPolarAddOnSubscription(subscriptions, addOnConfig.serverMonitors.polarProductId),
@@ -401,7 +406,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             polarVerifiedAt: polarRead?.verifiedAt ?? null, revenueCatVerifiedAt: storeRead?.verifiedAt ?? null });
         const subscriberTerms = [...polar.subscriberTerms, ...revenueCat.subscriberTerms];
         return { id, revenueCat, subscriberTerms, facts: combineBillingFacts([polar, revenueCat], table.planOrder), providerPlans, queue,
-            addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber };
+            addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber, checkoutOrder };
     };
     const [first, ...rest] = refs;
     const capacityOwners = table.config?.alwaysOn && deps.polar ? refs.filter(isAccountIdForStorageKey) : [];
@@ -465,8 +470,9 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 }
             }
             let changed = movedFrom !== null;
+            let checkoutReceipt: BillingCheckoutReceiptV1 | undefined;
             const alwaysOnPlanId = table.config?.alwaysOn?.planId ?? null;
-            for (const { id, facts, providerPlans, subscriberTerms, queue, addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber } of freshEntries) {
+            for (const { id, facts, providerPlans, subscriberTerms, queue, addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber, checkoutOrder } of freshEntries) {
                 const account = isAccountIdForStorageKey(id)
                     ? await tx.account.findUnique({ where: { id }, select: { id: true, plan: true, planSource: true, planEndsAt: true } })
                     : null;
@@ -493,7 +499,16 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     if (subscriptions.length) referralCreditReferrers.set(account.id, subscriptions);
                     if (facts.plan?.source === 'play' && subscriber) playCreditReferrers.set(account.id, subscriber);
                 }
-                const voicePacksChanged = await reconcileVoicePackOrdersInTx(tx, account.id, voicePackOrders);
+                const { changed: voicePacksChanged, checkoutCredit } = await reconcileVoicePackOrdersInTx(tx, account.id, voicePackOrders, checkoutOrder?.id);
+                if (checkoutOrder) {
+                    if (checkoutOrder.status === "refunded" || checkoutCredit?.fullyReversed) {
+                        checkoutReceipt = { status: "refused", reason: "checkout_failed" };
+                    } else if (checkoutCredit) {
+                        checkoutReceipt = { status: "settled", purchasedMinutes: checkoutCredit.purchasedSeconds / 60 };
+                    } else if (!voicePackOrders.some(order => order.id === checkoutOrder.id)) {
+                        checkoutReceipt = { status: "settled" };
+                    }
+                }
                 const previousVault = backupVault === null && backupVaultConfig
                     ? await readAccountBackupVaultInTx(tx, account.id, backupVaultConfig) : null;
                 const verifiedVaultStillLive = previousVault && backupVaultConfig && subscriptions.some(subscription =>
@@ -550,7 +565,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 }
                 changed ||= plan.changed || addOnsChanged || backupVaultChanged || voicePacksChanged;
             }
-            return { changed, recovery };
+            return { changed, recovery, checkoutReceipt };
         }, { isolationLevel: "Serializable" });
         const polar = deps.polar;
         const config = table.config;
@@ -588,5 +603,5 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
     if (deps.recoverAlwaysOnAddOns) {
         for (const snapshot of result.recovery) await deps.recoverAlwaysOnAddOns(snapshot);
     }
-    return { changed: result.changed };
+    return { changed: result.changed, ...(result.checkoutReceipt ? { checkoutReceipt: result.checkoutReceipt } : {}) };
 }

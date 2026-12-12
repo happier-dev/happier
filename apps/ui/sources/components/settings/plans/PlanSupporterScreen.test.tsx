@@ -230,7 +230,7 @@ describe('PlanSupporterScreen', () => {
         } });
         homes.answer(serverId, 'POST /v1/billing/checkout', { select: input => {
             checkoutProducts.push(input);
-            return { body: { url: 'https://buy.example.test/vault' } };
+            return { body: { url: 'https://buy.example.test/vault', checkoutId: '9e6d11a5-a9e1-4f2c-8d55-300a20f21746' } };
         } });
         try {
             const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
@@ -245,7 +245,9 @@ describe('PlanSupporterScreen', () => {
             const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
             const actions = createDefaultActionExecutor();
             expect(await actions.execute(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId: 'voice_pack:75', interval: 'once' },
-                { surface: 'ui', serverId, expectedAccountId: accountId })).toMatchObject({ ok: true });
+                { surface: 'ui', serverId, expectedAccountId: accountId })).toMatchObject({
+                ok: true, result: { checkoutId: '9e6d11a5-a9e1-4f2c-8d55-300a20f21746' },
+            });
             expect(checkoutProducts).toEqual([
                 expect.objectContaining({ product: 'backup_vault:vault_500gb' }),
                 expect.objectContaining({ product: 'voice_pack:75' }),
@@ -553,7 +555,10 @@ describe('PlanSupporterScreen', () => {
         ]);
     });
 
-    async function bindPlanCheckout(read: () => AccountPlanResponseV1, changeRequests: unknown[] = []) {
+    async function bindPlanCheckout(read: () => AccountPlanResponseV1, changeRequests: unknown[] = [], receipt?: {
+        checkoutId: string;
+        refresh: (input: unknown) => object;
+    }) {
         const accountId = 'plan-catalog-account';
         const homes = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(homes);
@@ -569,12 +574,16 @@ describe('PlanSupporterScreen', () => {
             const data = read();
             return { body: { ...data, offers: { ...data.offers, billingReference: 'account' } } };
         } });
-        homes.answer(serverId, 'POST /v1/billing/checkout', { body: { url: 'https://buy.example.test/lite' } });
+        homes.answer(serverId, 'POST /v1/billing/checkout', { body: {
+            url: 'https://buy.example.test/lite', ...(receipt && { checkoutId: receipt.checkoutId }),
+        } });
         homes.answer(serverId, 'POST /v1/billing/plan-switch', { select: input => {
             changeRequests.push(input);
             return { body: { status: 'changed' } };
         } });
-        homes.answer(serverId, 'POST /v1/billing/refresh', { body: { changed: true } });
+        homes.answer(serverId, 'POST /v1/billing/refresh', {
+            select: input => ({ body: receipt?.refresh(input) ?? { ok: true } }),
+        });
         return async () => {
             binding.dispose();
             await homes.reset();
@@ -635,10 +644,18 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
-    it('celebrates a Lite or Plus purchase made here with that edition on the pass', async () => {
+    it('celebrates the settled checkout with its edition even if another plan arrives first', async () => {
         const lite = { id: 'lite', name: 'Lite', limits: limits(90, 14, 100), prices: [price(299)] };
         let current = freeOnCloud([lite]);
-        const cleanup = await bindPlanCheckout(() => current);
+        const checkoutId = '095cccb6-cd9e-4e56-92b5-31a8832ef7b7';
+        let status: 'pending' | 'settled' = 'pending';
+        const cleanup = await bindPlanCheckout(() => current, [], {
+            checkoutId,
+            refresh: input => {
+                expect(input).toEqual({ checkoutId });
+                return { ok: true, checkoutReceipt: { status } };
+            },
+        });
         try {
             const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
             await vi.waitFor(() => expect(screen.findByTestId('plan-ladder-cta-lite')).toBeTruthy());
@@ -653,12 +670,17 @@ describe('PlanSupporterScreen', () => {
             expect(result).toBe('opened');
             current = {
                 ...freeOnCloud([lite]),
-                plan: { id: 'lite', name: 'Lite', via: 'account', source: null, endsAt: null, renews: true, graceEndsAt: null, overdue: false },
+                plan: { id: 'plus', name: 'Plus', via: 'account', source: 'grant', endsAt: null, renews: false, graceEndsAt: null, overdue: false },
                 supporter: { active: true, since: Date.UTC(2026, 10, 3), number: 7, recurringSince: null },
             };
             await screen.pressByTestIdAsync('plan-check-again');
             await flush();
+            expect(shows.slice(before).map(([config]) => config.props).filter((props) => typeof props?.onConfirm !== 'function')).toEqual([]);
+            expect(screen.findByTestId('plan-check-again')).toBeTruthy();
 
+            status = 'settled';
+            await screen.pressByTestIdAsync('plan-check-again');
+            await flush();
             const opened = shows.slice(before).map(([config]) => config.props).filter((props) => typeof props?.onConfirm !== 'function');
             expect(opened).toEqual([expect.objectContaining({ editionLabel: 'Lite' })]);
             await screen.unmount();

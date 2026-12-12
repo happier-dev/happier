@@ -62,6 +62,7 @@ export async function readPolarVoicePackOrders(
     env: NodeJS.ProcessEnv,
     knownOrderIds: readonly string[],
     accountId: string,
+    checkoutOrderId?: string,
 ): Promise<readonly PolarVoicePackOrder[]> {
     const config = readVoicePacksConfig(env);
     // A typo disables new grants while old credits still receive refunds and chargebacks.
@@ -96,6 +97,7 @@ export async function readPolarVoicePackOrders(
         const grantSeconds = pack && isPaidPackOrder(order) ? pack.minutes * 60 : null;
         const purchasedAt = grantSeconds !== null && !known.has(order.id) ? paidAtByOrder.get(order.id) : undefined;
         if (grantSeconds !== null && !known.has(order.id) && !purchasedAt) {
+            if (order.id === checkoutOrderId) return { id: order.id, grantSeconds: null, refund: null };
             throw new PolarRequestError('Polar paid-order event is unavailable', null);
         }
         let refund: PolarVoicePackOrder["refund"] = null;

@@ -192,6 +192,15 @@ clients also use any public checkout links supplied by the Home, including
 those used for a Supporter Code purchase. The authenticated checkout endpoint
 continues to resolve the requested interval against the Home's billing setup.
 
+Signed-in Polar checkout responses can carry a `checkoutId`. Passing it to
+`POST /v1/billing/refresh` or the `billing.refresh` Action returns that Account's
+checkout receipt. Pending and refused are explicit outcomes. A settled Voice
+Pack receipt reports the minutes from its reconciled order. Omitting the ID
+keeps the ordinary account refresh. Backup Vault's checkout email read uses the
+same provider session ownership check and keeps its existing email response.
+The checkout and refresh Action schemas and their 0.3 SDK readers ship
+together.
+
 The optional Team Seats `billingActions` projection is the source of truth for
 owner controls. A client connected to an older server hides those controls
 when the projection is absent. Older 0.3 development clients use a strict

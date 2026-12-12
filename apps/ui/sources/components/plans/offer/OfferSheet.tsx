@@ -117,22 +117,20 @@ export function OfferSheet(props: OfferSheetProps) {
     // The preview pass carries the number this purchase would give, when the server can say.
     const nextNumber = useAccountPlanValue(selectNextSupporterNumber);
     const joined = supporter?.active === true && supporter.number !== null;
-    // Set only by this sheet's own purchase (a checkout it opened or a code it applied), to whether the
-    // person was already a Supporter when that purchase began.
-    const [purchaseStartedJoined, setPurchaseStartedJoined] = React.useState<boolean | null>(null);
+    const [confirmedFirstSupport, setConfirmedFirstSupport] = React.useState(false);
+    const pendingCheckout = React.useRef<{
+        checkoutId?: string;
+        joinedAtStart: boolean;
+        scope: NonNullable<ReturnType<typeof captureActiveServerAccountScopeLifetime>>;
+    } | null>(null);
 
-    // The thank-you follows the supporter fact arriving after this flow's own purchase (the push
-    // after a checkout, Check again, or an applied code). A plan read that merely lands while the
-    // sheet is open — an existing supporter, or a gift — never reaches it, and never writes the ring.
-    // An existing Supporter opening another checkout already holds the fact, so that alone is not a
-    // purchase: their checkout can still be cancelled, and their ring stays as they set it.
-    // The thank-you is a full-screen moment with its own stage, so the sheet hands over to it.
+    // The purchase receipt confirms this flow. The Account fact supplies the pass number.
     const { onClose, profileName } = props;
     React.useEffect(() => {
-        if (purchaseStartedJoined !== false || !joined) return;
+        if (!confirmedFirstSupport || !joined) return;
         onClose();
         showSupporterThanks({ editionLabel: t('planSurface.passSupporterEdition'), profileName: profileName ?? null });
-    }, [joined, onClose, profileName, purchaseStartedJoined]);
+    }, [confirmedFirstSupport, joined, onClose, profileName]);
 
     const amountMinor = resolveAmountMinor(choice);
     const belowMinimum = amountMinor !== null && amountMinor < offer.minimumMinor;
@@ -145,7 +143,8 @@ export function OfferSheet(props: OfferSheetProps) {
 
     const pay = React.useCallback(async (storeProductId?: string) => {
         if (hosted && (amountMinor === null || belowMinimum || !checkoutAvailable)) return;
-        if (captureActiveServerAccountScopeLifetime()?.scope.accountId !== props.accountId) {
+        const scope = captureActiveServerAccountScopeLifetime();
+        if (!scope?.isCurrent() || scope.scope.accountId !== props.accountId) {
             setError(t('planSurface.checkoutUnavailable'));
             return;
         }
@@ -158,12 +157,14 @@ export function OfferSheet(props: OfferSheetProps) {
                 interval: hosted && interval === 'monthly' ? 'month' : 'once',
                 ...(hosted && amountMinor !== null ? { amountMinor } : {}),
                 ...(storeProductId === undefined ? {} : { storeProductId }),
-            }, { surface: 'ui' });
+            }, { surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId });
+            if (!scope.isCurrent()) return;
             if (!result.ok) {
                 setError(formatPlanCheckoutActionError(result.errorCode));
                 return;
             }
-            setPurchaseStartedJoined(joinedAtStart);
+            if (result.result.storePurchaseCompleted) setConfirmedFirstSupport(!joinedAtStart);
+            else pendingCheckout.current = { checkoutId: result.result.checkoutId, joinedAtStart, scope };
             setStep('pending');
         } catch {
             setError(t('planSurface.checkoutOpenFailed'));
@@ -174,11 +175,29 @@ export function OfferSheet(props: OfferSheetProps) {
 
     const checkAgain = React.useCallback(async () => {
         if (step !== 'pending' || busy) return;
+        const checkout = pendingCheckout.current;
+        if (checkout && !checkout.scope.isCurrent()) return;
         setBusy(true);
         setError(null);
         try {
-            const result = await actions.execute(BILLING_REFRESH_ACTION_ID_V1, {}, { surface: 'ui' });
-            if (!result.ok) setError(t('planSurface.checkFailed'));
+            const result = await actions.execute(BILLING_REFRESH_ACTION_ID_V1, checkout?.checkoutId ? { checkoutId: checkout.checkoutId } : {}, {
+                surface: 'ui', serverId: checkout?.scope.scope.serverId, expectedAccountId: checkout?.scope.scope.accountId,
+            });
+            if (checkout && (checkout !== pendingCheckout.current || !checkout.scope.isCurrent())) return;
+            if (!result.ok) {
+                setError(t('planSurface.checkFailed'));
+                return;
+            }
+            const receipt = result.result.checkoutReceipt;
+            if (checkout && receipt?.status === 'settled') {
+                pendingCheckout.current = null;
+                if (checkout.joinedAtStart) setStep('choose');
+                else setConfirmedFirstSupport(true);
+            } else if (receipt?.status === 'refused') {
+                pendingCheckout.current = null;
+                setStep('choose');
+                setError(formatPlanCheckoutActionError(receipt.reason));
+            }
         } catch {
             setError(t('planSurface.checkFailed'));
         } finally {
@@ -192,7 +211,7 @@ export function OfferSheet(props: OfferSheetProps) {
         const joinedAtStart = joined;
         try {
             const result = await actions.execute(SUPPORTER_CODE_APPLY_ACTION_ID_V1, { code: code.trim().toLowerCase() }, { surface: 'ui' });
-            if (result.ok) setPurchaseStartedJoined(joinedAtStart);
+            if (result.ok) setConfirmedFirstSupport(!joinedAtStart);
             else setError(supporterCodeApplyError(result.errorCode));
         } finally {
             setBusy(false);
@@ -234,7 +253,11 @@ export function OfferSheet(props: OfferSheetProps) {
                         {...(phoneSheet ? {} : { lead: purchaseNote(billingNote) })}
                     >
                         {step === 'pending' ? (
-                            <RoundButton title={t('planSurface.cancel')} size="small" display="inverted" onPress={() => setStep('choose')} />
+                            <RoundButton title={t('planSurface.cancel')} size="small" display="inverted" onPress={() => {
+                                pendingCheckout.current = null;
+                                setConfirmedFirstSupport(false);
+                                setStep('choose');
+                            }} />
                         ) : null}
                         {step === 'pending' ? (
                             <RoundButton title={t('planSurface.checkAgain')} size="small" loading={busy} action={checkAgain} testID="supporter-check-again" />

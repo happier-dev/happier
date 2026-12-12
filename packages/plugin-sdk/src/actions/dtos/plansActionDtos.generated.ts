@@ -145,6 +145,7 @@ export type PlansActionInputById = {
     readonly "billing.restore": ActionDtoShape_68e32215229391a8;
     readonly "billing.refresh": {
         includeVoiceBalance?: boolean | undefined;
+        checkoutId?: string | undefined;
     } & {
         clientId?: string | undefined;
     };
@@ -346,6 +347,8 @@ export type PlansActionResultById = {
     };
     readonly "billing.checkout.open": {
         opened: true;
+        checkoutId?: string | undefined;
+        storePurchaseCompleted?: true | undefined;
     };
     readonly "billing.plan.change": {
         status: 'changed' | 'unchanged';
@@ -373,6 +376,15 @@ export type PlansActionResultById = {
                 amountMinor: number;
                 currency: string;
             }[];
+        };
+        checkoutReceipt?: undefined | {
+            status: 'pending';
+        } | {
+            status: 'refused';
+            reason: 'checkout_failed' | 'checkout_unavailable';
+        } | {
+            status: 'settled';
+            purchasedMinutes?: number | undefined;
         };
     };
     readonly "supporter.profile.get": ActionDtoShape_2125ac3f6493ddd6;

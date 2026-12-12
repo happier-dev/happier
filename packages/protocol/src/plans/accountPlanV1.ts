@@ -68,8 +68,28 @@ export const CustomerReferralFailureV1Schema = lazyZodSchema(() => z.union([
 
 export const BACKUP_VAULT_CHECKOUT_EMAIL_PATH = '/v1/billing/backup-vault/checkout/:checkoutId';
 export const BACKUP_VAULT_CHECKOUT_RETURN_PARAM = 'vaultCheckoutId';
-export const BackupVaultCheckoutIdV1Schema = lazyZodSchema(() => z.uuid());
+export const BillingCheckoutIdV1Schema = lazyZodSchema(() => z.uuid());
+export const BackupVaultCheckoutIdV1Schema = BillingCheckoutIdV1Schema;
 export const BackupVaultCheckoutEmailV1Schema = lazyZodSchema(() => z.object({ email: z.string() }));
+
+export const BillingCheckoutSessionV1Schema = lazyZodSchema(() => z.object({
+  url: z.url({ protocol: /^https$/ }),
+  checkoutId: z.optional(BillingCheckoutIdV1Schema),
+}));
+export const BillingCheckoutReceiptV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('pending') }),
+  z.strictObject({ status: z.literal('refused'), reason: z.enum(['checkout_unavailable', 'checkout_failed']) }),
+  z.strictObject({ status: z.literal('settled'), purchasedMinutes: z.optional(z.int().check(z.positive())) }),
+]));
+export type BillingCheckoutReceiptV1 = z.infer<typeof BillingCheckoutReceiptV1Schema>;
+
+export const BillingRefreshInputV1Schema = lazyZodSchema(() => z.strictObject({
+  checkoutId: z.optional(BillingCheckoutIdV1Schema),
+}));
+export const BillingRefreshResultV1Schema = lazyZodSchema(() => z.object({
+  ok: z.literal(true),
+  checkoutReceipt: z.optional(BillingCheckoutReceiptV1Schema),
+}));
 
 /**
  * Per-Account limits. `null` means no limit (or keep forever).

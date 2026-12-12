@@ -7,6 +7,7 @@ import {
     CUSTOMER_REFERRAL_CLAIM_PATH, CUSTOMER_REFERRAL_LINK_PARAM, CUSTOMER_REFERRAL_LINK_PATH,
     CustomerReferralClaimInputV1Schema, CustomerReferralClaimResultV1Schema, CustomerReferralLinkV1Schema,
     CustomerReferralAlreadyAttributedV1Schema, CustomerReferralProviderUnavailableV1Schema, CustomerReferralUnavailableV1Schema,
+    BillingRefreshInputV1Schema, BillingRefreshResultV1Schema,
 } from '@happier-dev/protocol/plans/accountPlanV1';
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
@@ -21,6 +22,7 @@ import { createPolarClient, PolarDisputeWebhookSchema, PolarRefundSchema, PolarR
 import { verifyPolarWebhookSignature } from "./polarWebhookSignature";
 import { readBillingConfig } from "./readBillingConfig";
 import { isBillingRef, reconcileBillingForRef } from "./reconcileBilling";
+import { readAccountPolarCheckout } from "./polarCheckoutReceipt";
 import { reconcileTeamBilling } from "./reconcileTeamBilling";
 import { createRevenueCatClient, RevenueCatRequestError, RevenueCatWebhookEventSchema } from "./revenueCatClient";
 import { registerSupporterRoutes } from "./registerSupporterRoutes";
@@ -172,24 +174,34 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
         registerRevenueCatWebhookRoute(app, config.revenueCat.webhookAuth, reconcile, deps.env);
     }
 
-    // Check again on Cloud: the read-your-own-write after a purchase, and the only repair control.
+    // Check again on Cloud, with an optional receipt for the caller's exact hosted checkout.
     app.post("/v1/billing/refresh", {
         preHandler: app.authenticate,
         config: { rateLimit: resolveApiHotEndpointRateLimit(env, "billing.refresh") },
         schema: {
+            body: z.nullish(BillingRefreshInputV1Schema),
             response: {
-                200: z.object({ ok: z.literal(true) }),
+                200: BillingRefreshResultV1Schema,
                 502: z.object({ error: z.literal("provider_unavailable") }),
             },
         },
     }, async (request, reply) => {
         try {
-            await reconcile(request.userId, request);
+            const checkoutId = request.body?.checkoutId;
+            const checkout = checkoutId ? await readAccountPolarCheckout(polar, request.userId, checkoutId) : undefined;
+            if (checkout?.status === "refused") return reply.send({ ok: true, checkoutReceipt: checkout });
+            const result = await reconcileBillingForRef(request.userId, {
+                polar, revenueCat, env: deps.env ?? await readRequestHomeEnv(request),
+                paidCheckout: checkout?.status === "paid" ? checkout : undefined,
+            });
+            return reply.send({
+                ok: true,
+                ...(checkout ? { checkoutReceipt: result.checkoutReceipt ?? { status: "pending" } } : {}),
+            });
         } catch (error) {
             if (isProviderError(error)) return reply.code(502).send({ error: "provider_unavailable" });
             throw error;
         }
-        return reply.send({ ok: true });
     });
 }
 

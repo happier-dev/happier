@@ -131,7 +131,13 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const accountBilling = usesAccountBilling();
     const [width, setWidth] = React.useState(0);
     const compact = width > 0 && width < COMPACT_BELOW_PX;
-    const [pendingPlanId, setPendingPlanId] = React.useState<string | null>(null);
+    const [pendingCheckout, setPendingCheckout] = React.useState<{
+        checkoutId?: string;
+        editionLabel: string;
+        scope: NonNullable<ReturnType<typeof captureActiveServerAccountScopeLifetime>>;
+    } | null>(null);
+    const currentCheckout = React.useRef(pendingCheckout);
+    currentCheckout.current = pendingCheckout;
     const [busyPlanId, setBusyPlanId] = React.useState<string | null>(null);
     const [inlineError, setInlineError] = React.useState<string | null>(null);
     const [checking, setChecking] = React.useState(false);
@@ -142,20 +148,10 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         Boolean(data) && !isOfficialCloud && !(data?.supporter.active && data.supporter.number !== null) && data?.nextSupporterNumber == null,
     );
     const planId = data?.plan?.id ?? null;
-    const planName = data?.plan?.name ?? null;
-    // Set only by this page's own plan checkout, so a plan that merely arrives (a renewal read, a
-    // team grant) never celebrates.
-    const checkoutStartedRef = React.useRef(false);
-    const latest = React.useRef({ planName, firstName });
-    latest.current = { planName, firstName };
-    // The push that follows a finished checkout flips the page; the pending line ends with it, and
-    // the purchase made here gets the thank-you with its own edition on the pass.
-    React.useEffect(() => {
-        setPendingPlanId(null);
-        if (!checkoutStartedRef.current || planId === null) return;
-        checkoutStartedRef.current = false;
-        showSupporterThanks({ editionLabel: latest.current.planName ?? planId, profileName: latest.current.firstName ?? null });
-    }, [planId]);
+    const clearPendingCheckout = React.useCallback(() => {
+        currentCheckout.current = null;
+        setPendingCheckout(null);
+    }, []);
 
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
         setWidth(event.nativeEvent.layout.width);
@@ -190,19 +186,33 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         setInlineError(null);
         try {
             const context = { surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId } as const;
-            const result = changeSubscription
-                ? await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, { offerId: chosenId }, context)
-                : await actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId: chosenId, interval: 'month' }, context);
+            const editionLabel = data?.offers?.plans.find(plan => plan.id === chosenId)?.name ?? chosenId;
+            if (changeSubscription) {
+                const result = await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, { offerId: chosenId }, context);
+                if (!scope.isCurrent()) return 'unavailable';
+                if (!result.ok) return planCheckoutActionFailure(result.errorCode);
+                if (result.result.status === 'changed') showSupporterThanks({ editionLabel, profileName: firstName ?? null });
+                return 'changed';
+            }
+            const result = await actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId: chosenId, interval: 'month' }, context);
+            if (!scope.isCurrent()) return 'unavailable';
             if (!result.ok) return planCheckoutActionFailure(result.errorCode);
-            checkoutStartedRef.current = true;
-            setPendingPlanId(chosenId);
-            return changeSubscription ? 'changed' : 'opened';
+            if (result.result.storePurchaseCompleted) {
+                showSupporterThanks({ editionLabel, profileName: firstName ?? null });
+            } else {
+                setPendingCheckout({ checkoutId: result.result.checkoutId, editionLabel, scope });
+            }
+            return 'opened';
         } finally {
             setBusyPlanId(null);
         }
-    }, [actions]);
+    }, [actions, data?.offers?.plans, firstName]);
 
     const checkAgain = React.useCallback(async () => {
+        if (pendingCheckout && !pendingCheckout.scope.isCurrent()) {
+            clearPendingCheckout();
+            return;
+        }
         setChecking(true);
         setInlineError(null);
         try {
@@ -232,7 +242,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         } finally {
             setChecking(false);
         }
-    }, [actions]);
+    }, [actions, clearPendingCheckout, firstName, pendingCheckout]);
 
     // A GitHub claim opened from this page finishes in the browser; the page waits for its pass like a checkout.
     const [githubClaimPending, setGithubClaimPending] = React.useState(false);
@@ -244,7 +254,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     }, [contributorNumber, supporterNumber]);
 
     // Coming back to the tab or window while a checkout or claim is pending is when it most likely finished.
-    const awaitingBrowser = pendingPlanId !== null || githubClaimPending;
+    const awaitingBrowser = pendingCheckout !== null || githubClaimPending;
     const leftForBrowser = React.useRef(false);
     useHostActivelyFocusedEffect((focused) => {
         if (!focused) {
@@ -457,11 +467,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                             <PurchaseLegalFinePrint lead={planLadderFootnote({ purchasable })} />
                         </PlanFootnote>
                     </PlanFootnotes>
-                    {pendingPlanId ? (
-                        <PendingCheckoutLine checking={checking} onCheckAgain={checkAgain} onCancel={() => {
-                            checkoutStartedRef.current = false;
-                            setPendingPlanId(null);
-                        }} />
+                    {pendingCheckout?.scope.isCurrent() ? (
+                        <PendingCheckoutLine checking={checking} onCheckAgain={checkAgain} onCancel={clearPendingCheckout} />
                     ) : null}
                 </ItemGroup>
             ) : null}

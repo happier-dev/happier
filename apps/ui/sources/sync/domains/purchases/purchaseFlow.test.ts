@@ -182,7 +182,7 @@ describe('purchaseFlow', () => {
             await refreshAccountPlan();
             const configuredPlan = getAccountPlanEntry().data?.offers?.plans[0];
             if (!configuredPlan) throw new Error('Missing account plan offers');
-            await expect(openPlanCheckout({ plan: configuredPlan, interval: 'month', accountId: 'acct-1' })).resolves.toBe('opened');
+            await expect(openPlanCheckout({ plan: configuredPlan, interval: 'month', accountId: 'acct-1' })).resolves.toEqual({ storePurchaseCompleted: true });
             expect(storeSdk.purchaseSubscriptionOption).toHaveBeenCalledExactlyOnceWith(option);
             const previousReferralRequests = calls.filter(call => call.url.endsWith('/v1/billing/referral-offer')).length;
             plans = [{ ...plan, full: true }];
