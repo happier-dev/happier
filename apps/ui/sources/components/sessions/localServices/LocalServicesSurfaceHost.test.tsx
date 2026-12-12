@@ -52,6 +52,7 @@ const { applyLocalServiceLauncherSnapshot, createLocalServiceLauncherState } =
   await import('@/sync/domains/local/services/launch');
 const { ItemRowActions } = await import('@/components/ui/lists/ItemRowActions');
 const { LocalServicesSurfaceHost } = await import('./LocalServicesSurfaceHost');
+const { Modal } = await import('@/modal');
 
 /** The Home Project and daemon runtime transports share this fixture; admission stays real. */
 function createRuntimeBoundary(transport: RuntimeActionExecute, options: Readonly<{
@@ -1001,6 +1002,16 @@ describe('LocalServicesSurfaceHost', () => {
         .findAllByTestId('service-stop-approval-row:project-service:jobs-item')
         .some((node) => node.props.loading === true);
     expect(isPending()).toBe(true);
+    const reviewDialog = vi.mocked(Modal.show).mock.calls.find(([config]) =>
+      config.props && 'artifactId' in config.props && config.props.artifactId === artifactId,
+    )?.[0];
+    expect(reviewDialog, 'The Services control must present its pending approval in place').toBeDefined();
+    await act(async () => { reviewDialog?.onRequestClose?.(); });
+    expect(screen.findByTestId('service-stop-approval-approval-pending')).not.toBeNull();
+    await screen.pressByTestIdAsync('service-stop-approval-approval-pending.open');
+    expect(vi.mocked(Modal.show).mock.calls.filter(([config]) =>
+      config.props && 'artifactId' in config.props && config.props.artifactId === artifactId,
+    )).toHaveLength(2);
     const body = home.artifacts(serverId).readPlainBody(artifactId!);
     expect(body && JSON.parse(body)).toMatchObject({
       status: 'open',

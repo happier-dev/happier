@@ -3,9 +3,12 @@ import * as React from 'react';
 import type { FrontDoorRuntimeActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
+import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
+import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { createFrontDoorRuntimeActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { t } from '@/text';
 
 import { useLocalServiceLauncherStartAction } from './launcherStartAction';
 import {
@@ -121,6 +124,11 @@ export function useLocalServiceEntryActions(
     serverId: serverId ?? '',
     onExecuted: refreshAfterApproval,
   });
+  const approvalReview = useInPlaceApprovalReview({
+    approvalId: approval.approvalId,
+    approvalPending: approval.approvalPending,
+    serverId,
+  });
   const isActionScopeCurrent = React.useCallback(
     () =>
       Boolean(credentialBinding?.isCurrent()) && !cancellation.signal.aborted,
@@ -226,6 +234,15 @@ export function useLocalServiceEntryActions(
 
   const review = (
     <>
+      {approvalReview.waiting ? (
+        <ActionApprovalPendingNotice
+          message={t('approvals.waitingForYou')}
+          summary={approval.approvalSummary}
+          onOpenApproval={approvalReview.reopen}
+          presentation="line"
+          testID={`${input.testID}-approval-pending`}
+        />
+      ) : null}
       {setupReview.pending && credentialBinding ? (
         <LocalServiceSetupConsentContinuation
           key={JSON.stringify([
