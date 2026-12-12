@@ -57,16 +57,20 @@ vi.mock('node:readline', () => ({
 }));
 
 const mockClaudeLocal = vi.fn<(opts: LocalLaunchOptions) => Promise<void>>();
-vi.mock('./claudeLocal', () => ({
-  claudeLocal: mockClaudeLocal,
-  ExitCodeError: class ExitCodeError extends Error {
-    exitCode: number;
-    constructor(exitCode: number) {
-      super(`ExitCodeError(${exitCode})`);
-      this.exitCode = exitCode;
-    }
-  },
-}));
+function mockClaudeLocalModule() {
+  return {
+    claudeLocal: mockClaudeLocal,
+    ExitCodeError: class ExitCodeError extends Error {
+      exitCode: number;
+      constructor(exitCode: number) {
+        super(`ExitCodeError(${exitCode})`);
+        this.exitCode = exitCode;
+      }
+    },
+  };
+}
+
+vi.mock('./claudeLocal', () => mockClaudeLocalModule());
 
 const mockCreateSessionScanner = vi.fn<(opts: SessionScannerOptions) => Promise<SessionScannerResult>>();
 vi.mock('./utils/sessionScanner', () => ({
@@ -1957,59 +1961,50 @@ describe('claudeLocalLauncher', () => {
     await expect(launcherPromise).resolves.toEqual({ type: 'switch' });
   });
 
-  it('fails local startup without replay or handoff if a stopped Claude never started the first turn', async () => {
+  it.each([
+    { code: null, signal: 'SIGKILL', expectedCode: 1 },
+    { code: 2, signal: null, expectedCode: 2 },
+  ] as const)('reports an unconfirmed first prompt without retry or handoff (code=$code signal=$signal)', async ({ code, signal, expectedCode }) => {
+    const env = createEnvKeyScope(['HAPPIER_CLAUDE_PATH']);
+    env.patch({ HAPPIER_CLAUDE_PATH: process.execPath });
+    const stdinWasPaused = process.stdin.isPaused();
     const { session, switchHandlerReady, sendSessionEvent } = createLocalHarness();
-    session.initialPrompt = 'Private first prompt';
-    const started = createDeferred<void>();
-    const failAttempt = createDeferred<void>();
-    mockClaudeLocal
-      .mockImplementationOnce(async opts => {
-        opts.onProviderStarted?.();
-        started.resolve(undefined);
-        await failAttempt.promise;
-        opts.onProcessExit?.({ providerStopped: true });
-        throw new Error('Process terminated with signal: SIGKILL');
-      })
-      .mockResolvedValueOnce(undefined);
-
-    const { claudeLocalLauncher } = await import('./claudeLocalLauncher');
-    const launch = claudeLocalLauncher(session);
-    await started.promise;
-    const switchHandler = await switchHandlerReady;
-    const handoff = switchHandler({ to: 'remote' });
-    failAttempt.resolve(undefined);
-
-    await expect(handoff).resolves.toBe(false);
-    await expect(launch).resolves.toEqual({ type: 'exit', code: 1 });
-    expect(mockClaudeLocal).toHaveBeenCalledOnce();
-    expect(session.initialPrompt).toBeUndefined();
-    expect(sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
-      type: 'message',
-      message: expect.stringContaining('Could not confirm Claude started the first prompt'),
-    }));
-    expect(JSON.stringify(sendSessionEvent.mock.calls)).not.toContain('Private first prompt');
-  });
-
-  it('reports an unconfirmed first prompt on a terminal Claude exit without retrying', async () => {
-    const { session, sendSessionEvent } = createLocalHarness();
-    const prompt = 'PRIVATE_FIRST_PROMPT_MARKER';
+    const prompt = 'Private first prompt';
     session.initialPrompt = prompt;
-    const { ExitCodeError } = await import('./claudeLocal');
-    mockClaudeLocal.mockImplementationOnce(async opts => {
-      opts.onProviderStarted?.();
-      opts.onProcessExit?.({ providerStopped: true });
-      throw new ExitCodeError(2);
+    vi.doUnmock('./claudeLocal');
+    vi.resetModules();
+    const child = new ChildProcess();
+    const spawning = createDeferred<void>();
+    const spawn = vi.mocked(childProcess.spawn).mockImplementationOnce(() => {
+      spawning.resolve(undefined);
+      return child;
     });
 
-    const { claudeLocalLauncher } = await import('./claudeLocalLauncher');
-    await expect(claudeLocalLauncher(session)).resolves.toEqual({ type: 'exit', code: 2 });
-    expect(mockClaudeLocal).toHaveBeenCalledOnce();
-    expect(session.initialPrompt).toBeUndefined();
-    expect(sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
-      type: 'message',
-      message: expect.stringContaining('Could not confirm Claude started the first prompt'),
-    }));
-    expect(JSON.stringify(sendSessionEvent.mock.calls)).not.toContain(prompt);
+    try {
+      const { claudeLocalLauncher } = await import('./claudeLocalLauncher');
+      const launch = claudeLocalLauncher(session);
+      const switchHandler = await switchHandlerReady;
+      await spawning.promise;
+      child.emit('spawn');
+      expect(spawn.mock.calls[0]?.[1]).toContain(prompt);
+      const handoff = switchHandler({ to: 'remote' });
+      child.emit('exit', code, signal);
+
+      await expect(handoff).resolves.toBe(false);
+      await expect(launch).resolves.toEqual({ type: 'exit', code: expectedCode });
+      expect(spawn).toHaveBeenCalledOnce();
+      expect(sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'message',
+        message: expect.stringContaining('Could not confirm Claude started the first prompt'),
+      }));
+      expect(JSON.stringify(sendSessionEvent.mock.calls)).not.toContain(prompt);
+    } finally {
+      child.emit('exit', 0, null);
+      env.restore();
+      vi.doMock('./claudeLocal', mockClaudeLocalModule);
+      vi.resetModules();
+      if (stdinWasPaused) process.stdin.pause();
+    }
   });
 
   it('does not enter legacy remote mode when remote switching is disabled', async () => {
