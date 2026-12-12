@@ -110,7 +110,8 @@ export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDi
       const hostArgs = args.filter(arg => arg !== '--restart' && arg !== '--reuse-source-runtime');
       if (!plan.services.server) hostArgs.push('--no-server', '--no-ui');
       if (!plan.services.daemon) hostArgs.push('--no-daemon');
-      const toolingRepoDir = await controlPreparation?.toolingRoot(plan.target);
+      const stackControl = await controlPreparation?.forTarget(plan.target);
+      const toolingRepoDir = stackControl?.root;
       let upload;
       if (sourceRevisionDescriptorPath) {
         // Mirrors carry no Git metadata: ship the controller's revision description.
@@ -139,7 +140,8 @@ export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDi
         toolingRepoDir,
         commandArgs: ['node', '--conditions=happier-source', '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs',
           './apps/stack/scripts/runtime/launch/prepareSourceRuntimeReload.mjs', '--worker',
-          JSON.stringify({ stackName, stackBaseDir: paths.stackBaseDir, repoDir: plan.target.repoDir, args: hostArgs, sourceStartRequestId, uiExportAdmission })],
+          JSON.stringify({ stackName, stackBaseDir: paths.stackBaseDir, repoDir: plan.target.repoDir, args: hostArgs,
+            sourceStartRequestId, uiExportAdmission, stackControl })],
         environment: { ...serverConfig.environment, HAPPIER_DB_PROVIDER: serverConfig.dbProvider,
           ...(plan.services.server ? sourceWebExportDiagnosticEnv(env) : {}),
           ...projectRemoteGuestCliPayloadEnvironment(env),
@@ -953,7 +955,8 @@ export async function startStackDevTargets(
           await flushSync({ target, env: mutagenEnv }, { runProcess });
           beginPhase('bootstrap');
           if (services.server) {
-            const readiness = await ensureRemoteServerDataReady({ target, stackName, stackBaseDir, syncStackBaseDir, env: infraEnv }, { runCommand });
+            const readiness = await ensureRemoteServerDataReady({ target, stackName, stackBaseDir, syncStackBaseDir, env: infraEnv },
+              { runCommand, ...(sourceSnapshot ? { runSourceControl: runProcess, sshArgs: openSsh.sshArgs } : {}) });
             retainedRemoteData = readiness?.retainedRemoteData === true;
             if (retainedRemoteData) await pinServerDataAuthority({ dataObserved: true });
           }

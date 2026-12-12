@@ -1,11 +1,11 @@
 /** Render the live-observation branch of the canonical runtime identity probe. */
-export function buildRuntimeSnapshotObservationExpression({ target, paths, services, databaseOnly = false }) {
+export function buildRuntimeSnapshotObservationExpression({ target, paths, services, databaseOnly = false, controlImports }) {
   const components = ['server', 'daemon'].filter(component => services[component] === true);
   return [
     '(async () => {',
     `process.env.HAPPIER_STACK_STORAGE_DIR = ${JSON.stringify(paths.stackStorageDir)};`,
-    "const { pathToFileURL } = require('node:url');",
-    `const { readStackInfoSnapshot } = await import(pathToFileURL(${JSON.stringify(target.repoDir + '/apps/stack/scripts/stack/stack_info_snapshot.mjs')}).href);`,
+    ...controlImports,
+    "const { readStackInfoSnapshot } = await importStackControl('apps/stack/scripts/stack/stack_info_snapshot.mjs');",
     `const info = await readStackInfoSnapshot({ rootDir: ${JSON.stringify(target.repoDir)}, stackName: ${JSON.stringify(paths.stackName)}, observeRemoteSourceRuntime: false, synchronizeDaemonState: false });`,
     'const sourceRuntimeIdentities = {}, serviceStatus = {};',
     `for (const component of ${JSON.stringify(components)}) {`,

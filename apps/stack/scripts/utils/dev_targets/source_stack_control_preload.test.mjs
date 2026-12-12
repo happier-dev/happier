@@ -1,7 +1,8 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { copyFile, cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
+import { copyFile, cp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -100,20 +101,117 @@ test('placed tooling refuses an absent exact publication, then holds the shared 
   const identity = (await inspectDependencyInputs({ installDir: repoDir })).installIdentity;
   const refused = start();
   try {
-    await assert.rejects(refused.toolingRoot(target), { code: REVISION_DEPENDENCIES_MISMATCH_CODE,
+    await assert.rejects(refused.forTarget(target), { code: REVISION_DEPENDENCIES_MISMATCH_CODE,
       dependencyIdentity: identity, reason: 'tooling_dependencies_unavailable' });
   } finally { await refused.close(); }
 
   await publishDependencyRefreshMarker({ installDir: repoDir, identity });
   const preparation = start();
+  const { resolveRemoteStackStatePaths } = await import('./remote_commands.mjs');
+  const { retainPlacedStackControl, activatePreparedSourceRuntimeSelection, reclaimSourceBundles } = await import('../../build/build_source_runtime.mjs');
+  const { beginPendingSourceStart, releasePendingSourceSelection } = await import('../../runtime/shared/pending_source_start.mjs');
+  const { readPlacedStackControl, recordSourceSelectionRollback, restoreSourceSelectionRollback,
+    settleSourceSelectionRollback } = await import('../../runtime/shared/source_selection_rollback.mjs');
+  const { stackBaseDir } = resolveRemoteStackStatePaths(target, { stackName: 'disposable', runtimeMode: 'source-snapshot' });
+  const pending = await beginPendingSourceStart({ stackBaseDir });
+  let retained;
   try {
-    const [root, second] = await Promise.all([preparation.toolingRoot(target), preparation.toolingRoot(target)]);
-    assert.equal(root, second);
+    const [control, second] = await Promise.all([preparation.forTarget(target), preparation.forTarget(target)]);
+    assert.equal(control, second);
+    const { root } = control;
     assert.match(await readFile(join(root, dependencies), 'utf8'), /installed/);
     const installDir = fixture.path('state/stack-state/source-revision-trees/installs', identity);
+    assert.equal(control.dependencyRootDir, installDir);
     assert.ok((await readdir(`${installDir}.refs`)).length > 0);
     assert.match(await readFile(join(root, 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts'), 'utf8'),
       /EMBEDDED_FEATURE_BUILD_POLICY_RAW/);
-  } finally { await preparation.close(); }
+    retained = await retainPlacedStackControl({ stackBaseDir, stackControl: control, pending });
+    const generated = 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts';
+    assert.equal((await stat(join(retained.root, generated))).ino, (await stat(join(root, generated))).ino);
+    const productRoot = fixture.path('runtime-product');
+    const runtimeDir = join(productRoot, 'apps', 'cli');
+    const entrypoint = join(runtimeDir, 'index.mjs');
+    const productIdentity = 'fixture-daemon-runtime';
+    await mkdir(runtimeDir, { recursive: true });
+    await writeFile(entrypoint, '');
+    await writeFile(join(productRoot, 'source-bundle.json'), JSON.stringify({ identity: productIdentity, entrypoint }));
+    await activatePreparedSourceRuntimeSelection({ stackBaseDir, pending, components: { daemon: { identity: productIdentity, entrypoint, runtimeDir } },
+      stackControl: retained });
+    const selection = JSON.parse(await readFile(join(stackBaseDir, 'source-runtime', 'selected-daemon.json'), 'utf8'));
+    assert.deepEqual(selection.stackControl, retained);
+  } finally {
+    await pending.dispose();
+    await preparation.close();
+  }
   assert.equal((await readdir(fixture.path('state/stack-state'))).some(path => path.startsWith('source-tooling-')), false);
+  assert.match(await readFile(join(retained.root, dependencies), 'utf8'), /installed/);
+  if (process.platform === 'linux') {
+    const reclaim = dryRun => reclaimSourceBundles({ stacksRoot: dirname(stackBaseDir), repoDir, dryRun });
+    assert.ok(!(await reclaim(true)).sharedRoots.includes(retained.root));
+    await recordSourceSelectionRollback({ stackBaseDir });
+    await rm(join(stackBaseDir, 'source-runtime', 'selected-daemon.json'));
+    assert.ok(!(await reclaim(true)).sharedRoots.includes(retained.root));
+    await restoreSourceSelectionRollback({ stackBaseDir });
+    await settleSourceSelectionRollback({ stackBaseDir, reclaim: false });
+    await releasePendingSourceSelection({ stackBaseDir, reclaim: false });
+    assert.ok((await reclaim(false)).sharedRoots.includes(retained.root));
+    await assert.rejects(stat(retained.root), { code: 'ENOENT' });
+    assert.equal(readPlacedStackControl({ stackBaseDir, component: 'daemon' }, { readFileSync, existsSync, join }), null);
+  }
+});
+
+test('placed activation, rollback and named daemon commands use the runtime’s committed control entry', { skip: process.platform === 'win32' }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-source-control-lifecycle-' });
+  const target = { name: 'loopback', platform: 'linux', ssh: 'loopback', repoDir: fixture.path('mirror'), cliHomeDir: fixture.path('home') };
+  const options = { stackName: 'disposable', runtimeMode: 'source-snapshot', services: { server: false, expo: false, daemon: true },
+    serverUrl: 'http://127.0.0.1:12345', remoteServerPort: 12345, reuseSourceRuntime: true, preparedSourceReload: true, env: {} };
+  const { buildRemoteStackCommand, buildRemoteStackDatabaseIdentityCommand, buildRemoteStackOperationCommand,
+    resolveRemoteStackStatePaths } = await import('./remote_commands.mjs');
+  const { recordSourceSelectionRollback, restoreSourceSelectionRollback } = await import('../../runtime/shared/source_selection_rollback.mjs');
+  const { stackBaseDir, stackEnvPath } = resolveRemoteStackStatePaths(target, options);
+  const sourceRoot = join(stackBaseDir, 'source-runtime');
+  await mkdir(sourceRoot, { recursive: true });
+  await writeFile(stackEnvPath, `HAPPIER_STACK_REPO_DIR=${target.repoDir}\n`);
+  async function control(root, witness) {
+    const launcher = join(root, 'apps/stack/bin/hstack.mjs');
+    const observer = join(root, 'apps/stack/scripts/utils/dev_targets/runtime_observer.mjs');
+    const sourceBootstrap = join(root, 'packages/cli-common/registerSourceRuntime.mjs');
+    const database = join(root, 'apps/stack/scripts/stack/stack_database_identity.mjs');
+    const dotenv = join(root, 'apps/stack/scripts/utils/env/dotenv.mjs');
+    await mkdir(dirname(launcher), { recursive: true });
+    await mkdir(dirname(observer), { recursive: true });
+    await writeFile(launcher, witness === 'moving' ? 'const = malformedStack;\n' :
+      `if (['start','daemon'].includes(process.argv[3])) console.log(${JSON.stringify(witness)} + ' ' + process.argv.slice(3).join(' '));\n`);
+    await writeFile(observer, '');
+    await mkdir(dirname(sourceBootstrap), { recursive: true });
+    await mkdir(dirname(database), { recursive: true });
+    await mkdir(dirname(dotenv), { recursive: true });
+    await writeFile(sourceBootstrap, 'globalThis.fixtureControlSourceLoaded = true;');
+    await writeFile(dotenv, 'export const parseEnvToObject = () => ({});');
+    await writeFile(database, `
+      if (!globalThis.fixtureControlSourceLoaded) throw new Error('source registration missing');
+      export const readLocalStackDatabaseIdentity = () => ({ witness: ${JSON.stringify(witness)} });
+    `);
+  }
+  await control(target.repoDir, 'moving');
+  const selectionFile = join(sourceRoot, 'selected-daemon.json');
+  async function select(witness) {
+    const root = join(sourceRoot, `tooling-${witness}`);
+    await control(root, witness);
+    const entrypoint = join(sourceRoot, `daemon-${witness}.js`);
+    await writeFile(entrypoint, '');
+    await writeFile(selectionFile, JSON.stringify({ entrypoint, stackControl: { root, dependencyRootDir: fixture.path('install'), revision: witness } }));
+  }
+  await select('incumbent');
+  await recordSourceSelectionRollback({ stackBaseDir });
+  await select('replacement');
+  const run = script => execFileAsync('bash', ['-c', script], { env: { ...process.env,
+    NODE_OPTIONS: `--import=${join(target.repoDir, 'apps/stack/bin/hstack.mjs')}` } });
+  assert.match((await run(buildRemoteStackCommand(target, options))).stdout, /replacement start disposable/);
+  assert.match((await run(buildRemoteStackCommand(target, { ...options, sourceSelectionRollback: true }))).stdout, /incumbent start disposable/);
+  await restoreSourceSelectionRollback({ stackBaseDir });
+  assert.match((await run(buildRemoteStackOperationCommand(target, { ...options, operation: 'daemon',
+    passthrough: ['start', '--identity=participant'] }))).stdout, /incumbent daemon disposable start --identity=participant/);
+  assert.deepEqual(JSON.parse((await run(buildRemoteStackDatabaseIdentityCommand(target, options))).stdout),
+    { witness: 'incumbent' });
 });

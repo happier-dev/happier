@@ -15,8 +15,32 @@ function selectionPath(stackBaseDir, component) {
 }
 
 export function sourceRecordReferencePaths(selection) {
-  return [selection?.entrypoint, selection?.uiDir, selection?.exportDir, selection?.runtimeDir]
+  return [selection?.entrypoint, selection?.uiDir, selection?.exportDir, selection?.runtimeDir,
+    selection?.stackControl?.root]
     .filter(path => typeof path === 'string');
+}
+
+/** Runs inside native dispatch before any checkout code can be imported. */
+export function readPlacedStackControl({ stackBaseDir, component, rollback }, { readFileSync, existsSync, join }) {
+  const sourceRoot = join(stackBaseDir, 'source-runtime');
+  function read(name) {
+    try { return JSON.parse(readFileSync(join(sourceRoot, name), 'utf8')); }
+    catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  }
+  const components = component === 'daemon' ? ['daemon', 'server'] : ['server', 'daemon'];
+  if (rollback) {
+    const incumbent = read('rollback.json')?.selections;
+    for (const role of components) if (incumbent?.[role]?.stackControl) return incumbent[role].stackControl;
+    // The first committed-control replacement can roll back a preexisting
+    // runtime. Its admitted tooling drives that legacy selection too.
+  }
+  for (const role of components) {
+    const selected = read(`selected-${role}.json`)?.stackControl;
+    // A terminal stop releases the shared bundle through existing retention.
+    // The following start can still encounter its old selection record.
+    if (selected && existsSync(selected.root)) return selected;
+  }
+  return null;
 }
 
 function readSourceReferenceRecord(path) {

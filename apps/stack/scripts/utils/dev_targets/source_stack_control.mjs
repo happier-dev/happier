@@ -44,7 +44,7 @@ async function prepareControlArchive({ archivePath, toolingRoot, mirrorRoot, sta
     const { writeEmbeddedFeaturePolicies } = await fromTooling('packages/protocol/scripts/generate-embedded-feature-policies.mjs');
     await writeEmbeddedFeaturePolicies({ repoRoot: toolingRoot,
       env: { ...process.env, HAPPIER_REQUIRE_FEATURE_POLICY: '1' } });
-    process.stdout.write('HSTACK_STACK_CONTROL_READY\n');
+    process.stdout.write(`HSTACK_STACK_CONTROL_READY=${JSON.stringify(install.dir)}\n`);
     await released;
   } finally {
     await releaseRevisionInstallPins?.(pins);
@@ -75,9 +75,14 @@ async function startControlArchiveWorker({ input, target, env, signal, spawnProc
   const completion = runDevTargetSshProcess(input, ({ command, args }) => {
     child = spawnProcess({ label: `source-tooling:${target.name}`, ...buildDevTargetControlLaunch({ command, args }),
       env, lifetimeStdin: true, silent: true, onLine: ({ stream, line }) => {
-        if (stream === 'stdout' && line === 'HSTACK_STACK_CONTROL_READY') {
-          published = true;
-          ready.resolve();
+        if (stream === 'stdout' && line.startsWith('HSTACK_STACK_CONTROL_READY=')) {
+          try {
+            const dependencyRootDir = JSON.parse(line.slice('HSTACK_STACK_CONTROL_READY='.length));
+            published = true;
+            ready.resolve(dependencyRootDir);
+          } catch (error) {
+            ready.reject(error);
+          }
         }
         if (stream === 'stderr') {
           refusal ??= parseSourceReloadRefusalLine(line, env);
@@ -97,11 +102,11 @@ async function startControlArchiveWorker({ input, target, env, signal, spawnProc
     } catch (error) { console.error(`[source-tooling] ${target.name} control teardown failed: ${error.message}`); }
   };
   try {
-    await Promise.race([ready.promise, completion.then(result => {
+    const dependencyRootDir = await Promise.race([ready.promise, completion.then(result => {
       throw Object.assign(new Error(`[source-tooling] ${target.name} committed Stack tooling failed (${result.code ?? result.signal}): ${refusal?.dependencyIdentity ?? diagnostic}`), refusal);
     })]);
     signal?.removeEventListener('abort', abandon);
-    return close;
+    return { dependencyRootDir, cleanup: close };
   } catch (error) {
     await close();
     throw error;
@@ -130,12 +135,12 @@ async function prepareRemoteStackControl({ target, archive, stackBaseDir, paths,
     const { extractRevision } = await import('../../build/source_revision_install.mjs');
     const request = { archivePath, toolingRoot, mirrorRoot: target.repoDir, stackBaseDir: paths.stackBaseDir,
       revision, refusalPrefix: sourceReloadRefusalPrefix,
-      nextAction: `From a clean checkout of ${revision}, publish the matching dependency installation with hstack dev-targets exec ${target.name} -- node ./apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --execution-placement=remote` };
-    const cleanup = await startControlArchiveWorker({
+      nextAction: `On ${target.name}, synchronize the service mirror ${target.repoDir} to ${revision} and run from that directory: node ./apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --execution-placement=remote` };
+    const worker = await startControlArchiveWorker({
       input: input(`await (${prepareControlArchive.toString()})(${JSON.stringify(request)}, (${extractRevision.toString()}));`),
       target, env, signal, spawnProcess,
     });
-    return { toolingRoot, cleanup };
+    return { stackControl: { root: toolingRoot, revision, dependencyRootDir: worker.dependencyRootDir }, cleanup: worker.cleanup };
   } catch (error) {
     try {
       const result = await runProcess(input(`import { rm } from 'node:fs/promises';
@@ -156,13 +161,13 @@ export function createRemoteStackControlPreparation({ repoDir, stackBaseDir, sta
   let capturedArchive;
   const archive = () => capturedArchive ??= createSourceRevisionArchive({ repoDir, revision });
   return {
-    async toolingRoot(target) {
+    async forTarget(target) {
       if (!pending.has(target.name)) {
         const paths = resolveRemoteStackStatePaths(target, { stackName, runtimeMode: 'source-snapshot' });
         pending.set(target.name, prepareRemoteStackControl({ target, archive, stackBaseDir, paths,
           revision, env, signal, runProcess, spawnProcess, transferFile }));
       }
-      return (await pending.get(target.name)).toolingRoot;
+      return (await pending.get(target.name)).stackControl;
     },
     async close() {
       const results = await Promise.allSettled(pending.values());

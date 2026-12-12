@@ -34,7 +34,7 @@ export async function reuseSourceWebPublicationFromTarget({ sourceTarget, destin
     let out = '';
     let err = '';
     const result = await runDevTargetCommand({ target, stackBaseDir: producerStackBaseDir, sourceDir: repoDir,
-      toolingRepoDir: await controlPreparation?.toolingRoot(target),
+      toolingRepoDir: (await controlPreparation?.forTarget(target))?.root,
       commandArgs: ['node', '--conditions=happier-source', '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs',
         './apps/stack/scripts/build/source_web_transfer.mjs', operation, JSON.stringify(input)],
       dependencyAdmission: 'skip', workspacePreparation: 'skip', provenance: 'skip',

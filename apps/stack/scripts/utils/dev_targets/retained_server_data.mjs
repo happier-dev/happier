@@ -10,7 +10,7 @@ import { getServerLightDataDirFromEnvOrDefault } from '../stack/dirs.mjs';
 import { hasTrustedStackRuntimeLifecycle, withStackRuntimeStartClaim } from '../stack/runtime_state.mjs';
 import { runDevTargetCommand } from './executor.mjs';
 import { loadDevTargetsConfig } from './config.mjs';
-import { resolveRemoteStackStatePaths, resolveRemoteServerRuntimeConfig } from './remote_commands.mjs';
+import { buildRemoteStackOperationCommand, buildSshWorkerArgs, resolveRemoteStackStatePaths, resolveRemoteServerRuntimeConfig } from './remote_commands.mjs';
 import { runRuntimeArchiveCommand, transferRuntimeFile } from './runtime_artifact_transfer.mjs';
 
 const WORKER_SCRIPT = './apps/stack/scripts/utils/dev_targets/retained_server_data.mjs';
@@ -136,7 +136,7 @@ async function remoteDataCommand({ target, stackBaseDir, commandArgs, env }, run
   return { ...result, out: typeof result.out === 'string' ? result.out : out };
 }
 
-export async function ensureRemoteServerDataReady({ target, stackName, stackBaseDir, syncStackBaseDir = stackBaseDir, config, env = process.env }, { runCommand = runDevTargetCommand } = {}) {
+export async function ensureRemoteServerDataReady({ target, stackName, stackBaseDir, syncStackBaseDir = stackBaseDir, config, env = process.env }, { runCommand = runDevTargetCommand, runSourceControl, sshArgs = [] } = {}) {
   if (env.HAPPIER_STACK_SHARED_DB_SOURCE_STACK) {
     const placement = (config ?? (await loadDevTargetsConfig({ stackName, env })).config).runtimePlacement?.server;
     if (placement?.mode !== 'prefer-target' || placement.target !== target.name || !env.HAPPIER_STACK_SHARED_DB_SOURCE_ENV_FILE) {
@@ -153,13 +153,18 @@ export async function ensureRemoteServerDataReady({ target, stackName, stackBase
     throw new Error(`[dev-targets] retained data is still local; run hstack dev-targets move-server ${target.name} --stack=${stackName} before remote startup`);
   }
   const paths = resolveRemoteStackStatePaths(target, { stackName, runtimeMode: 'controlled' });
-  const result = await remoteDataCommand({ target, stackBaseDir: syncStackBaseDir, env, commandArgs: [
+  const commandArgs = [
     '--check-placement', `--data-dir=${paths.serverLightDataDir}`,
     // A creation-time pin (`awaitingData`) names the host before any data exists;
     // the first dispatch persists the pin without it and makes the target the authority.
     `--require-existing=${retainedSource || (placement?.mode === 'prefer-target' && placement.target === target.name && placement.awaitingData !== true)}`,
     `--controller-stack=${stackName}`, `--target=${target.name}`,
-  ] }, runCommand);
+  ];
+  const result = runSourceControl ? await runSourceControl({ label: `remote:${target.name}`, command: 'ssh', env,
+    args: buildSshWorkerArgs(target, { sshArgs, remoteCommand: buildRemoteStackOperationCommand(target,
+      { stackName, runtimeMode: 'source-snapshot', operation: 'server-data-check', passthrough: commandArgs }) }) })
+    : await remoteDataCommand({ target, stackBaseDir: syncStackBaseDir, env, commandArgs }, runCommand);
+  if (result?.code !== 0) throw new Error(`[dev-targets] retained server data operation failed on ${target.name} (exit ${result?.code ?? 'unknown'})`);
   const observed = JSON.parse(result.out);
   if (typeof observed?.retainedRemoteData !== 'boolean') throw new Error('[dev-targets] invalid remote retained data readiness result');
   return { retainedRemoteData: observed.retainedRemoteData };

@@ -44,7 +44,7 @@ import { assertSourceReloadBundledPluginFailures } from '../runtime/launch/sourc
 import { rememberSourceCaptureFailure, withSourceCaptureRetry } from './source_capture_retry.mjs';
 import { readSourceSelectionPaths, readSourceSelectionRollbackPaths, sourceRecordReferencePaths } from '../runtime/shared/source_selection_rollback.mjs';
 import { readRetainedNamedQaCuts } from '../stack/qa_green.mjs';
-import { REVISION_DEPENDENCIES_MISMATCH_CODE, readRevisionServerClientRoots, resolveRevisionDependencyRoot, sourceRevisionTreesRoot, releaseRevisionInstallPins } from './source_revision_install.mjs';
+import { REVISION_DEPENDENCIES_MISMATCH_CODE, cloneTree, readRevisionServerClientRoots, resolveRevisionDependencyRoot, sourceRevisionTreesRoot, releaseRevisionInstallPins } from './source_revision_install.mjs';
 // Link before the finite worker's top-level await: the tree owner imports this
 // module too, so importing it during retirement would await our own completion.
 import { sweepSourceRevisionBases } from './source_revision_tree.mjs';
@@ -688,7 +688,9 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
     // Interrupted retirement remains ordinary cleanup input, never a reusable
     // product or a replacement for the newest completed fallback.
     // Overlay builds are retained by their declaring Stack's selection.
-    if (!entry.name.startsWith('.retired-') && !record.sourceCapture?.overlayDigest) {
+    // The control archive follows selection and rollback references; only
+    // products qualify for fallback when no Stack references them.
+    if (component !== 'stack-control' && !entry.name.startsWith('.retired-') && !record.sourceCapture?.overlayDigest) {
       const key = JSON.stringify([component, record.serverComponent, record.dbProvider]);
       const products = completedByService.get(key) ?? [];
       products.push({ directory, createdMs,
@@ -1566,11 +1568,36 @@ async function prepareSharedSourceRuntimeBundle({ repoDir, stackBaseDir, compone
   }
 }
 
+/** Publish this prepared archive through the existing bundle owner. Its exact
+ * revision can be reused by other selections, and its normal dependency root
+ * record keeps the shared install until the last such bundle is retired. */
+export async function retainPlacedStackControl({ stackBaseDir, stackControl, pending }) {
+  const { root: preparedRoot, revision, dependencyRootDir } = stackControl;
+  const bundleRoot = join(dirname(stackBaseDir), 'source-bundles');
+  const root = join(bundleRoot, `runtime-tooling-${revision}-${basename(dependencyRootDir)}`);
+  const marker = join(root, 'source-bundle.json');
+  await pending.retainPreparation(root);
+  return await withSourceBundlePublicationCustody({ bundleRoot, signal: pending.signal, operation: 'tooling' }, async () => {
+    if (!await readOptionalJson(marker)) {
+      await rm(root, { recursive: true, force: true });
+      try {
+        await cloneTree(preparedRoot, root);
+        await writeJsonAtomic(marker, { component: 'stack-control', revision, dependencyRootDir });
+      } catch (error) {
+        await rm(root, { recursive: true, force: true }).catch(cleanupError =>
+          console.error(`[source-tooling] runtime bundle cleanup failed (${cleanupError.code ?? cleanupError.name})`));
+        throw error;
+      }
+    }
+    return { root };
+  });
+}
+
 /** The source selection owner admits a complete replacement, without claiming
  * that its processes have loaded it. Preparation never writes these pointers.
  * A null UI selection clears the previous export on activation. Omit it to keep that selection.
  */
-export async function admitSourceRuntimeReload({ stackBaseDir, components, ui, pending, env = process.env, logger = console }) {
+export async function admitSourceRuntimeReload({ stackBaseDir, components, ui, pending, stackControl, env = process.env, logger = console }) {
   pending.signal.throwIfAborted();
   if (components.daemon) {
     const started = performance.now();
@@ -1612,10 +1639,10 @@ export async function admitSourceRuntimeReload({ stackBaseDir, components, ui, p
       logSourceRuntimePhase('server', 'replacement-smoke', started, undefined, logger);
     }
   }
-  return { activate: () => activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending }) };
+  return { activate: () => activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending, stackControl }) };
 }
 
-export async function activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending }) {
+export async function activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending, stackControl }) {
   const sourceRoot = join(stackBaseDir, 'source-runtime');
   return await pending.publishSelection(() => withSourceBundlePublicationCustody({
     bundleRoot: join(dirname(stackBaseDir), 'source-bundles'), signal: pending.signal, operation: 'activation',
@@ -1629,7 +1656,8 @@ export async function activatePreparedSourceRuntimeSelection({ stackBaseDir, com
             { code: 'source_bundle_unavailable', component, entryGraph: component, phase: 'activation', retryable: false });
         }
       }
-      const selections = { ...Object.fromEntries(Object.entries(components).map(([component, built]) => [component, { entrypoint: built.entrypoint }])),
+      const selections = { ...Object.fromEntries(Object.entries(components).map(([component, built]) => [component,
+        { entrypoint: built.entrypoint, ...(stackControl ? { stackControl } : {}) }])),
         ...(ui === undefined ? {} : { ui }) };
       for (const [component, selection] of Object.entries(selections)) {
         const path = join(sourceRoot, `selected-${component}.json`);

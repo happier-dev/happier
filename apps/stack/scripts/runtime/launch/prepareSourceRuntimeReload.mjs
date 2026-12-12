@@ -10,7 +10,7 @@ import { format } from 'node:util';
 import { probeRuntimeImport } from '../../utils/proc/runtimeImportProbe.mjs';
 import { sourceBuildNodeArgs } from '../../utils/proc/runSourceBuildCommand.mjs';
 
-import { prepareSourceRuntimeProducer, admitSourceRuntimeReload, normalizeSourceCapturedAfter, readLatestBuiltSourceRevision } from '../../build/build_source_runtime.mjs';
+import { prepareSourceRuntimeProducer, admitSourceRuntimeReload, normalizeSourceCapturedAfter, readLatestBuiltSourceRevision, retainPlacedStackControl } from '../../build/build_source_runtime.mjs';
 import { canResolveSourceRevisions, parseSourceOverlayPaths, readSourceRevisionDescriptor, resolveSourceRevisionIdentity, sourceRevisionIdentity, writeSourceRevisionDescriptor } from '../../build/source_revision.mjs';
 import { prepareSourceQaWebUi } from '../../build/build_source_web_ui.mjs';
 import { prepareSourceTreeRuntimeComponents, recordSourceTreeBases, resolveSourceTreeRevision, selectsSourceTreeReload, sourceRevisionTreesRoot } from '../../build/source_revision_tree.mjs';
@@ -103,7 +103,7 @@ async function readReloadGreen({ request, repoDir, env }) {
 /** Called by the existing restart owner before any incumbent retirement. */
 export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repoDir, args, env,
   activation = Promise.resolve(true), onPrepared = async () => {}, onHost = false, onPhase, sourceStartRequestId,
-  requestBaseArchive, retainedHostStack = true, uiExportAdmission }) {
+  requestBaseArchive, retainedHostStack = true, uiExportAdmission, stackControl }) {
   const started = performance.now();
   if (!onHost) await publishCommittedMigrationSelection({ repoDir, env });
   const request = resolveSourceRuntimeReloadArguments({ args });
@@ -318,7 +318,9 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
       await pending.setPhase({ phase: 'checking' });
       // An automatic miss must replace the old UI selection as part of the server swap.
       const uiSelection = ui ?? (components.server && uiMode === 'auto' ? null : undefined);
-      const check = () => admitSourceRuntimeReload({ stackBaseDir, components, ui: uiSelection, pending,
+      const retainedControl = stackControl && Object.keys(components).length
+        ? await retainPlacedStackControl({ stackBaseDir, stackControl, pending }) : undefined;
+      const check = () => admitSourceRuntimeReload({ stackBaseDir, components, ui: uiSelection, pending, stackControl: retainedControl,
         env: { ...serverEnv, HAPPIER_STACK_REPO_DIR: repoDir }, logger });
       let admitted;
       try {

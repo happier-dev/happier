@@ -502,6 +502,10 @@ revision. The `--rev` value selects the product source separately. Each executio
 host reuses the exact published dependency installation for the tooling revision.
 If it is missing, preparation reports the dependency identity and its publication
 command before cutover.
+The runtime selection retains that committed tooling with the server or daemon
+it started. A placed rollback uses the incumbent selection's tooling, and a
+named daemon start uses the selected daemon's tooling. Existing active and
+rollback selections keep their tooling available through dependency refreshes.
 
 The incumbent serves through dependency refresh and the sync flush of each
 placed target. The cutover then retires the incumbent, starts the prepared

@@ -43,7 +43,7 @@ export async function prepareSourceRuntimeProducerOnTarget({ target, repoDir, sy
   let child;
   let upload;
   try {
-    const toolingRepoDir = await controlPreparation?.toolingRoot(target);
+    const toolingRepoDir = (await controlPreparation?.forTarget(target))?.root;
     if (sourceRevisionDescriptorPath) {
       // The mirror has no Git metadata; the worker deletes this description after use.
       const descriptorPath = `${dirname(paths.stackBaseDir)}/source-revision-${randomUUID()}.json.gz`;

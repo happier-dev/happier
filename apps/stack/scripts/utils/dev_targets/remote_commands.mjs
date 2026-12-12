@@ -1,3 +1,4 @@
+import { readPlacedStackControl } from '../../runtime/shared/source_selection_rollback.mjs';
 import { RETAINED_QA_CUTS_ENV } from '../../stack/qa_green.mjs';
 import { projectRemoteGuestCliPayloadEnvironment } from '../../runtime/shared/source_bundle_record.mjs';
 export { projectRemoteGuestCliPayloadEnvironment };
@@ -2422,8 +2423,8 @@ export function buildRemoteStackRetirementProbeCommand(target, { stackName, runt
     "const fs = require('node:fs'), path = require('node:path');",
     '(async () => {',
     `if (fs.existsSync(${JSON.stringify(runtimeStatePath)})) {`,
-    `  const ownerUrl = require('node:url').pathToFileURL(path.join(${JSON.stringify(target.repoDir)}, 'apps/stack/scripts/utils/stack/runtime_state.mjs')).href;`,
-    '  const { readStackRuntimeStateFile, hasTrustedStackRuntimeLifecycle } = await import(ownerUrl);',
+    ...remoteStackControlImports(target, { stackBaseDir, runtimeMode }),
+    "  const { readStackRuntimeStateFile, hasTrustedStackRuntimeLifecycle } = await importStackControl('apps/stack/scripts/utils/stack/runtime_state.mjs');",
     `  const state = await readStackRuntimeStateFile(${JSON.stringify(runtimeStatePath)});`,
     '  if (!state) {',
     // A reboot retires the prior process lifetime even when its last state
@@ -2448,23 +2449,7 @@ export function buildRemoteStackRetirementProbeCommand(target, { stackName, runt
     '}',
     '})().catch(error => { console.error(error); process.exit(1); });',
   ].join('\n');
-  if (target.platform === 'windows') {
-    return wrapRemoteScript(
-      target,
-      [
-        '$ErrorActionPreference = "Stop"',
-        `node -e ${powershellQuote(expression)}`,
-        'exit $LASTEXITCODE',
-      ].join('; '),
-    );
-  }
-  return wrapRemoteScript(
-    target,
-    [
-      'set -euo pipefail',
-      `exec node -e ${posixQuote(expression)}`,
-    ].join('; '),
-  );
+  return buildRemoteStackInlineCommand(target, runtimeMode, expression);
 }
 
 export function buildRemoteRuntimeSnapshotImportCommand(target, { stackName, archivePath, snapshotId, requiredComponents }) {
@@ -2478,23 +2463,24 @@ export function buildRemoteRuntimeSnapshotImportCommand(target, { stackName, arc
 }
 
 export function buildRemoteStackDatabaseIdentityCommand(target, { stackName, configuredOnly = true }) {
-  const paths = resolveRemoteStackStatePaths(target, { stackName, runtimeMode: 'source-snapshot' });
+  const runtimeMode = 'source-snapshot';
+  const paths = resolveRemoteStackStatePaths(target, { stackName, runtimeMode });
+  const controlImports = remoteStackControlImports(target, { ...paths, runtimeMode, controlComponent: 'server' });
   const expression = configuredOnly ? [
     '(async () => {',
-    "const { readFile } = require('node:fs/promises'); const { pathToFileURL } = require('node:url');",
-    `const { parseEnvToObject } = await import(pathToFileURL(${JSON.stringify(target.repoDir + '/apps/stack/scripts/utils/env/dotenv.mjs')}).href);`,
-    `const { readLocalStackDatabaseIdentity } = await import(pathToFileURL(${JSON.stringify(target.repoDir + '/apps/stack/scripts/stack/stack_database_identity.mjs')}).href);`,
+    "const { readFile } = require('node:fs/promises');",
+    ...controlImports,
+    "const { parseEnvToObject } = await importStackControl('apps/stack/scripts/utils/env/dotenv.mjs');",
+    "const { readLocalStackDatabaseIdentity } = await importStackControl('apps/stack/scripts/stack/stack_database_identity.mjs');",
     `const env = parseEnvToObject(await readFile(${JSON.stringify(paths.stackEnvPath)}, 'utf8'));`,
     `const identity = await readLocalStackDatabaseIdentity({ env, stackBaseDir: ${JSON.stringify(paths.stackBaseDir)} });`,
     'process.stdout.write(JSON.stringify(identity));',
     '})().catch(() => { process.exitCode = 1; });',
   ].join('\n') : [
     'function fail() { process.exitCode = 1; }',
-    buildRuntimeSnapshotObservationExpression({ target, paths, services: { server: true }, databaseOnly: true }),
+    buildRuntimeSnapshotObservationExpression({ target, paths, services: { server: true }, databaseOnly: true, controlImports }),
   ].join('\n');
-  const quote = target.platform === 'windows' ? powershellQuote : posixQuote;
-  return wrapRemoteScript(target, target.platform === 'windows'
-    ? `node -e ${quote(expression)}; exit $LASTEXITCODE` : `exec node -e ${quote(expression)}`);
+  return buildRemoteStackInlineCommand(target, runtimeMode, expression);
 }
 
 export function buildRemoteRuntimeSnapshotProbeCommand(target, { stackName, snapshotId, runtimeMode = 'controlled', services = {}, sourceUi = 'export', includeDaemonServerUrl = false, observeLive = false }) {
@@ -2538,14 +2524,15 @@ export function buildRemoteRuntimeSnapshotProbeCommand(target, { stackName, snap
     "let s; try { s=JSON.parse(raw); } catch { fail('runtime_state_invalid'); }",
     "if (!s || typeof s !== 'object' || Array.isArray(s)) fail('runtime_state_invalid');",
     observeLive && runtimeMode === 'source-snapshot'
-      ? buildRuntimeSnapshotObservationExpression({ target, paths, services })
+      ? buildRuntimeSnapshotObservationExpression({ target, paths, services,
+        controlImports: remoteStackControlImports(target, { ...paths, runtimeMode,
+          controlComponent: services.server ? 'server' : 'daemon' }) })
       : runtimeMode === 'source-snapshot'
       ? sourceProbe
       : includeDaemonServerUrl ? ['const observed = {};', ...daemonEndpointProbe, 'process.stdout.write(JSON.stringify(observed));'].join('\n')
         : `if (s.runtimeSnapshotId!==${JSON.stringify(snapshotId)}) fail('runtime_snapshot_mismatch');`,
   ].join('');
-  const quote = target.platform === 'windows' ? powershellQuote : posixQuote;
-  return wrapRemoteScript(target, target.platform === 'windows' ? `node -e ${quote(expression)}; exit $LASTEXITCODE` : `exec node -e ${quote(expression)}`);
+  return buildRemoteStackInlineCommand(target, runtimeMode, expression);
 }
 
 // These belong to the target's Stack wrapper/initializer even when the current
@@ -2821,6 +2808,8 @@ function resolveRemoteStackStartInvocation(target, {
     attended: attended === true,
     runtimeMode,
     runtimeSnapshotId,
+    controlComponent: normalizedServices.server ? 'server' : 'daemon',
+    sourceSelectionRollback,
     cliHomeDir,
     workspaceDir,
     devArgs,
@@ -2836,6 +2825,47 @@ function resolveRemoteStackStartInvocation(target, {
   };
 }
 
+function remoteStackControlDirectory(target, { stackBaseDir, runtimeMode, controlComponent, sourceSelectionRollback }) {
+  const mirror = JSON.stringify(target.repoDir);
+  if (runtimeMode !== 'source-snapshot') return mirror;
+  return `((${readPlacedStackControl.toString()})(${JSON.stringify({ stackBaseDir, component: controlComponent,
+    rollback: sourceSelectionRollback })}, { readFileSync: require('node:fs').readFileSync,
+    existsSync: require('node:fs').existsSync, join: require('node:path').join })?.root ?? ${mirror})`;
+}
+
+export function remoteStackControlImports(target, invocation) {
+  return [
+    `const root = ${remoteStackControlDirectory(target, invocation)};`,
+    "const controlUrl = relative => require('node:url').pathToFileURL(require('node:path').join(root, relative)).href;",
+    "const importStackControl = relative => import(controlUrl(relative));",
+    ...(invocation.runtimeMode === 'source-snapshot' ? [
+      `if (root !== ${JSON.stringify(target.repoDir)}) await importStackControl('packages/cli-common/registerSourceRuntime.mjs');`,
+    ] : []),
+  ];
+}
+
+export function buildRemoteStackInlineCommand(target, runtimeMode, expression) {
+  const windows = target.platform === 'windows';
+  const source = runtimeMode === 'source-snapshot';
+  const quote = windows ? (source ? powershellNativeArgument : powershellQuote) : posixQuote;
+  return wrapRemoteScript(target, windows
+    ? `${source ? "$env:NODE_OPTIONS = ''; node --conditions=happier-source" : 'node'} -e ${quote(expression)}; exit $LASTEXITCODE`
+    : `${source ? 'exec env -u NODE_OPTIONS node --conditions=happier-source' : 'exec node'} -e ${quote(expression)}`);
+}
+
+function remoteStackWorkingDirectory(target, invocation) {
+  const windows = target.platform === 'windows';
+  const quote = windows ? powershellQuote : posixQuote;
+  if (invocation.runtimeMode !== 'source-snapshot') return [windows
+    ? `Set-Location -LiteralPath ${quote(target.repoDir)}` : `cd -- ${quote(target.repoDir)}`];
+  const source = `process.stdout.write(${remoteStackControlDirectory(target, invocation)});`;
+  // Resolve control custody using native Node without the source replica's
+  // inherited preload. The Stack still reads product inputs from its env file.
+  return windows ? ["$env:NODE_OPTIONS = ''", `$stackControlRoot = node -e ${powershellNativeArgument(source)}`,
+    'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }', 'Set-Location -LiteralPath $stackControlRoot']
+    : ['unset NODE_OPTIONS', `stackControlRoot=$(node -e ${quote(source)})`, 'cd -- "$stackControlRoot"'];
+}
+
 function buildWindowsRemoteStackPrelude(target, invocation) {
   return [
     '$ErrorActionPreference = "Stop"',
@@ -2849,7 +2879,7 @@ function buildWindowsRemoteStackPrelude(target, invocation) {
     `$env:HAPPIER_ACTIVE_SERVER_ID = ${powershellQuote(invocation.activeServerId)}`,
     `$env:HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID = ${powershellQuote(invocation.activeServerId)}`,
     ...(invocation.attended ? ["$env:HAPPIER_STACK_TUI = '1'"] : []),
-    `Set-Location -LiteralPath ${powershellQuote(target.repoDir)}`,
+    ...remoteStackWorkingDirectory(target, invocation),
     ...(usesRetainedRemoteStackState(invocation.runtimeMode) ? [
       `New-Item -ItemType Directory -Force -Path ${powershellQuote(invocation.cliHomeDir)},${powershellQuote(invocation.workspaceDir)} | Out-Null`,
       "$env:HAPPIER_STACK_SYNC_BUNDLED_WORKSPACES = '0'",
@@ -2871,7 +2901,7 @@ function buildPosixRemoteStackPrelude(target, invocation) {
     `export HAPPIER_ACTIVE_SERVER_ID=${posixQuote(invocation.activeServerId)}`,
     `export HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID=${posixQuote(invocation.activeServerId)}`,
     ...(invocation.attended ? ['export HAPPIER_STACK_TUI=1'] : []),
-    `cd -- ${posixQuote(target.repoDir)}`,
+    ...remoteStackWorkingDirectory(target, invocation),
     ...(usesRetainedRemoteStackState(invocation.runtimeMode) ? [
       `mkdir -p -- ${posixQuote(invocation.cliHomeDir)} ${posixQuote(invocation.workspaceDir)}`,
       'export HAPPIER_STACK_SYNC_BUNDLED_WORKSPACES=0',
@@ -3009,12 +3039,15 @@ export function buildRemoteStackHappierCommand(target, { stackName, runtimeMode 
 }
 
 export function buildRemoteStackOperationCommand(target, { stackName, runtimeMode = 'source', passthrough = [], operation, quiet = false }) {
-  if (!['happier', 'daemon', 'build', 'auth', 'server-readiness'].includes(operation)) throw new Error('[dev-targets] unsupported remote Stack operation');
-  const invocation = { ...resolveRemoteStackStatePaths(target, { stackName, runtimeMode }), runtimeMode };
+  if (!['happier', 'daemon', 'build', 'auth', 'server-readiness', 'server-data-check'].includes(operation)) throw new Error('[dev-targets] unsupported remote Stack operation');
+  const invocation = { ...resolveRemoteStackStatePaths(target, { stackName, runtimeMode }), runtimeMode,
+    controlComponent: ['happier', 'daemon', 'auth'].includes(operation) ? 'daemon' : 'server' };
   const quote = target.platform === 'windows' ? powershellQuote : posixQuote;
   const command = operation === 'server-readiness'
     ? 'node ./apps/stack/scripts/utils/server/readiness_probe.mjs'
-    : `${remoteStackLauncher(invocation, quiet)} stack ${operation} ${quote(invocation.stackName)}`;
+    : operation === 'server-data-check'
+      ? 'node --conditions=happier-source --import ./apps/stack/bin/localSourceRuntimeBootstrap.mjs ./apps/stack/scripts/utils/dev_targets/retained_server_data.mjs'
+      : `${remoteStackLauncher(invocation, quiet)} stack ${operation} ${quote(invocation.stackName)}`;
   if (target.platform === 'windows') {
     return wrapRemoteScript(target, [
       ...buildWindowsRemoteStackPrelude(target, invocation),
@@ -3066,10 +3099,10 @@ export function buildRemoteDaemonReadinessProbeCommand(target, { stackName, runt
   const pathApi = target.platform === 'windows' ? win32 : posix;
   const expression = [
     '(async () => {',
-    "const { pathToFileURL } = require('node:url');",
-    `const { readDaemonReadiness } = await import(pathToFileURL(${JSON.stringify(pathApi.join(target.repoDir, 'apps/stack/scripts/utils/dev_targets/daemon_readiness.mjs'))}).href);`,
+    ...remoteStackControlImports(target, { stackBaseDir, runtimeMode, controlComponent: 'daemon' }),
+    "const { readDaemonReadiness } = await importStackControl('apps/stack/scripts/utils/dev_targets/daemon_readiness.mjs');",
     ...(runtimeMode === 'source-snapshot' ? [
-      `const { readStackRuntimeStateFile } = await import(pathToFileURL(${JSON.stringify(pathApi.join(target.repoDir, 'apps/stack/scripts/utils/stack/runtime_state.mjs'))}).href);`,
+      "const { readStackRuntimeStateFile } = await importStackControl('apps/stack/scripts/utils/stack/runtime_state.mjs');",
       `const runtime = await readStackRuntimeStateFile(${JSON.stringify(pathApi.join(stackBaseDir, 'stack.runtime.json'))});`,
     ] : []),
     `const readiness = await readDaemonReadiness({ cliHomeDir: ${JSON.stringify(cliHomeDir)}, activeServerId: ${JSON.stringify(activeServerId)}${runtimeMode === 'source-snapshot' ? ', sourceRuntimeIdentity: runtime?.sourceRuntimeIdentities?.daemon ?? {}' : ''} });`,
@@ -3077,9 +3110,7 @@ export function buildRemoteDaemonReadinessProbeCommand(target, { stackName, runt
     "process.exit(readiness.state === 'running' ? 0 : readiness.state === 'sign-in-required' ? 2 : 1);",
     '})().catch(() => process.exit(1));',
   ].join('\n');
-  return wrapRemoteScript(target, target.platform === 'windows'
-    ? `node -e ${powershellQuote(expression)}; exit $LASTEXITCODE`
-    : `exec node -e ${posixQuote(expression)}`);
+  return buildRemoteStackInlineCommand(target, runtimeMode, expression);
 }
 
 // Persistent listeners follow their owner's lifetime. A controller/network
