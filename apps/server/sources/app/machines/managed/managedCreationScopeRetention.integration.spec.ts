@@ -20,10 +20,8 @@ import {
     defineMachineProvisionerSchemas,
 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import {
-    MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD,
-    type ManagedCommittedIdleEvidenceV1,
-} from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import type { ManagedCommittedIdleEvidenceV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { admitManagedPolicy, prepareManagedPolicy, reportManagedIntent } from './managedMutations';
 import { classifyLayout1SessionCreateThrow } from '@/app/session/create/createFreshBoundLayout1Session';
 

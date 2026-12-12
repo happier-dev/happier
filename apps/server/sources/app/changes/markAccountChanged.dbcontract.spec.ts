@@ -5,7 +5,7 @@ import { buildConnectedServicesAccountChangeV1, readSessionFollowSourceChangedV1
 
 import { db, initDbMysql, initDbPostgres } from "@/storage/db";
 import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
-import { inTx, transactionResult } from "@/storage/inTx";
+import { inTx, transactionResult, type Tx } from "@/storage/inTx";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { markAccountChanged, markAccountsChanged, markSessionAccountsChanged, markAccountProjectionChanges } from "./markAccountChanged";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";

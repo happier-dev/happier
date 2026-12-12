@@ -18,7 +18,7 @@ it('reports an unconfirmed MCP cleanup when the endpoint lookup fails', async ()
             id: 'trigger',
             automationId: 'automation',
             revision: 1,
-            kind: 'event',
+            kind: 'pluginEvent',
             eventPluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
             eventLocalId: null,
             sourceSelectorId: null,

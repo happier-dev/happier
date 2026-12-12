@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
-import type { BinaryBlobReferenceV1 } from '@happier-dev/protocol/storage/binaryBlobV1';
+import type { BinaryBlobReferenceV1, BinaryBlobStoredContentV1 } from '@happier-dev/protocol/storage/binaryBlobV1';
 import type { DiscussionAttachmentReadRequestV1, DiscussionAttachmentReadInputV1, DiscussionAttachmentReadResponseV1,
     DiscussionAttachmentRemovedV1 } from '@happier-dev/protocol/discussions/attachments';
 import type { DiscussionPostRequestV1 } from '@happier-dev/protocol/discussions/api';
