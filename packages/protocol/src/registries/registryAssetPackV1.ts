@@ -22,6 +22,9 @@ export const RegistryAssetPackPayloadV1Schema = lazyZodSchema(() => z.strictObje
   kind: z.literal('asset'),
   version: z.string().check(z.minLength(1)),
   itemType: RegistryAssetItemTypeV1Schema,
+  /** The licence and author the pack states; a placed member keeps both. */
+  rights: z.optional(z.strictObject({ label: z.string().check(z.minLength(1)), termsUrl: z.optional(z.url({ protocol: /^https$/u })) })),
+  credit: z.optional(z.strictObject({ text: z.string().check(z.minLength(1)), url: z.optional(z.url({ protocol: /^https$/u })) })),
   items: z.array(z.strictObject({
     id: RegistryAssetPackMemberIdV1Schema,
     label: z.string().check(z.minLength(1)),

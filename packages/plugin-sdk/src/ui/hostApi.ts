@@ -633,6 +633,14 @@ export interface PluginUiHostApi {
         request: import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiOpenMediaSourcePickerRequestV1,
         options?: PluginCancellationOptions,
     ): Promise<import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiMediaSourcePickWithLinkedImagesV1>;
+    /**
+     * Browse the mounted Account's admitted media sources inside this page: list them, search one, and acquire an item.
+     * Installed asset packs are listed beside contributed sources.
+     */
+    browseMedia?<TRequest extends import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiBrowseMediaRequestV1>(
+        request: TRequest,
+        options?: PluginCancellationOptions,
+    ): Promise<import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiBrowseMediaResultV1<TRequest['op']>>;
     /** Open Event authoring with omitted account/Machine left unselected; never configure or enroll on open. */
     openAutomationEvent(request: OpenAutomationEventRequest, options?: PluginCancellationOptions): Promise<void>;
     /** Settle this exact ephemeral mount once with strict input or cancellation. */

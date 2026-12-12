@@ -148,6 +148,7 @@ export type PlansActionInputById = {
     };
     readonly "billing.plan.change": {
         offerId: string;
+        interval?: 'month' | 'year' | undefined;
     } & {
         clientId?: string | undefined;
     };
@@ -293,6 +294,8 @@ export type PlansActionResultById = {
             renews: boolean;
             graceEndsAt: null | number;
             overdue: boolean;
+            interval?: 'month' | 'year' | undefined;
+            nextInterval?: 'month' | 'year' | undefined;
         };
         limits: ActionDtoShape_754ef75b0bf8096f;
         usage: {

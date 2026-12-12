@@ -89,6 +89,8 @@ describe('plugin UI host API wire envelope', () => {
     expect(resolvePluginUiHostApiVersionV1('^1.9.0')).toBe('1.9.0');
     expect(isPluginUiHostMethodSupportedInVersionV1('openMediaSourcePickerWithLinkedImages', '1.9.0')).toBe(true);
     expect(isPluginUiHostMethodSupportedInVersionV1('openMediaSourcePicker', '1.9.0')).toBe(true);
+    expect(isPluginUiHostMethodSupportedInVersionV1('browseMedia', '1.8.0')).toBe(false);
+    expect(isPluginUiHostMethodSupportedInVersionV1('browseMedia', '1.9.0')).toBe(true);
   });
   it('rejects another physical instance and a retired nonce of the same instance', () => {
     expect(pluginUiHostApiWireIdentitiesEqual(identity, { ...identity })).toBe(true);

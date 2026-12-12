@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import {
+    PluginUiBrowseMediaRequestV1Schema,
     PluginUiOpenMediaSourcePickerRequestV1Schema,
     UNSPLASH_MEDIA_SOURCE_ID_V1,
     type PluginUiMediaSourcePickWithLinkedImagesV1,
@@ -19,6 +20,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Text, TextInput } from '@/components/ui/text/Text';
+import { browseMediaSources } from '@/components/plugins/mediaSources/browseMediaSources';
 import { readHomeBuiltInMediaServicesEnabled, resolveLinkedGif, resolvePluginMediaSources, type PluginMediaSource, type PluginMediaSourceHostContext } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
 import { encodeBase64 } from '@/encryption/base64';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
@@ -228,6 +230,13 @@ export function createHostedExpressionHandlers(input: Readonly<{
             });
         });
     };
+    const browseMedia: PluginSurfaceHostApiHandlers['browseMedia'] = async (request, options) => {
+        const parsed = PluginUiBrowseMediaRequestV1Schema.safeParse(request.payload);
+        if (!parsed.success) return createPluginSurfaceHostApiError('invalid_payload');
+        if (!canRespond()) return createPluginSurfaceHostApiError('inactive_surface');
+        const result = await browseMediaSources(parsed.data, { accountLifetime, readMediaContext }, options?.signal);
+        return canRespond() ? result : createPluginSurfaceHostApiError('inactive_surface');
+    };
     const resolveExpression: PluginSurfaceHostApiHandlers['resolveExpression'] = async (request, options) => {
         if (!canRespond() || options?.signal?.aborted) return { kind: 'unavailable' };
         const parsed = PluginUiResolveExpressionRequestV1Schema.safeParse(request.payload);
@@ -266,6 +275,6 @@ export function createHostedExpressionHandlers(input: Readonly<{
     };
     return { handlers: {
         openExpressionPicker, openMediaSourcePicker: createMediaSourcePickerHandler(false),
-        openMediaSourcePickerWithLinkedImages: createMediaSourcePickerHandler(true), resolveExpression, mutateDiscussionReaction,
+        openMediaSourcePickerWithLinkedImages: createMediaSourcePickerHandler(true), browseMedia, resolveExpression, mutateDiscussionReaction,
     }, dispose: () => closePicker?.() };
 }

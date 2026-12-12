@@ -6,6 +6,7 @@ import {
   defineProtocolArray,
   defineProtocolJsonValue,
   defineProtocolLiteral,
+  defineProtocolNumber,
   defineProtocolObject,
   defineProtocolString,
   defineProtocolUnion,
@@ -117,6 +118,8 @@ export function pluginMediaSourcePresentationId(pluginId: string, localId: strin
 
 const NonemptyString = defineProtocolString({ minLength: 1 });
 const ExternalUrl = defineProtocolString({ pattern: '^https://[^\\s]+$(?![\\s\\S])' });
+/** A hosted page shows a remote preview only from origins its host admits; an inline image always shows. */
+const PreviewUrl = defineProtocolString({ pattern: '^(?:https://|data:image/)[^\\s]+$(?![\\s\\S])' });
 const Refusal = defineProtocolObject({
   kind: defineProtocolLiteral('refused'),
   code: NonemptyString,
@@ -127,9 +130,18 @@ export const PluginMediaSourceSearchInputV1Schema = defineProtocolObject({
   query: defineProtocolString(),
   // Filter key names and values belong to the selected provider.
   filters: defineProtocolObject({}, { policy: 'additive-open/preserve', additionalProperties: defineProtocolJsonValue() }).optional(),
+  /** One of the collections this source returned (an icon set, an asset pack). */
+  collection: NonemptyString.optional(),
   cursor: NonemptyString.optional(),
 }, { policy: 'closed' });
 export type PluginMediaSourceSearchInputV1 = ProtocolSchemaOutput<typeof PluginMediaSourceSearchInputV1Schema>;
+
+const Rights = defineProtocolObject({
+  label: NonemptyString,
+  termsUrl: ExternalUrl.optional(),
+}, { policy: 'closed' });
+const CreditLine = defineProtocolObject({ text: NonemptyString, url: ExternalUrl.optional() }, { policy: 'closed' });
+const Credit = defineProtocolUnion([CreditLine, defineProtocolLiteral(null)]);
 
 export const PluginMediaSourceSearchResultV1Schema = defineProtocolUnion([
   defineProtocolObject({
@@ -137,8 +149,20 @@ export const PluginMediaSourceSearchResultV1Schema = defineProtocolUnion([
     items: defineProtocolArray(defineProtocolObject({
       itemRef: NonemptyString,
       label: NonemptyString,
-      previewUrl: ExternalUrl.optional(),
+      previewUrl: PreviewUrl.optional(),
+      credit: CreditLine.optional(),
+      /** The `collections` entry this item belongs to. */
+      collection: NonemptyString.optional(),
     }, { policy: 'closed' })),
+    /** Every collection a person can narrow this source to, in display order. */
+    collections: defineProtocolArray(defineProtocolObject({
+      id: NonemptyString,
+      title: NonemptyString,
+      rights: Rights.optional(),
+      itemCount: defineProtocolNumber({ integer: true, minimum: 0 }).optional(),
+      /** The person's own collection (a saved import), not one installed from the Store. */
+      own: defineProtocolLiteral(true).optional(),
+    }, { policy: 'closed' })).optional(),
     nextCursor: NonemptyString.optional(),
   }, { policy: 'closed' }),
   Refusal,
@@ -149,15 +173,6 @@ export const PluginMediaSourceAcquireInputV1Schema = defineProtocolObject({
   itemRef: NonemptyString,
 }, { policy: 'closed' });
 export type PluginMediaSourceAcquireInputV1 = ProtocolSchemaOutput<typeof PluginMediaSourceAcquireInputV1Schema>;
-
-const Rights = defineProtocolObject({
-  label: NonemptyString,
-  termsUrl: ExternalUrl.optional(),
-}, { policy: 'closed' });
-const Credit = defineProtocolUnion([
-  defineProtocolObject({ text: NonemptyString, url: ExternalUrl.optional() }, { policy: 'closed' }),
-  defineProtocolLiteral(null),
-]);
 
 export const PluginMediaSourceAcquireResultV1Schema = defineProtocolUnion([
   defineProtocolObject({
@@ -211,6 +226,50 @@ export const PluginUiMediaSourcePickWithLinkedImagesV1Schema = lazyZodSchema(() 
   PluginUiUnsplashMediaSourcePickV1Schema,
 ]));
 export type PluginUiMediaSourcePickWithLinkedImagesV1 = z.infer<typeof PluginUiMediaSourcePickWithLinkedImagesV1Schema>;
+
+/** One admitted source a mounted page can browse for one kind of media. */
+export const PluginUiMediaSourceV1Schema = lazyZodSchema(() => z.strictObject({
+  sourceId: z.string().check(z.minLength(1)),
+  kind: asProtocolZod(MediaKind),
+  name: z.string().check(z.minLength(1)),
+  /** `linked` media stays at its provider and is credited; `copied` media is stored with the document. */
+  delivery: z.enum(['linked', 'copied']),
+  /** The installed packs and the built-in starter answer without a network. */
+  offline: z.optional(z.literal(true)),
+}));
+export type PluginUiMediaSourceV1 = z.infer<typeof PluginUiMediaSourceV1Schema>;
+
+const mediaSourceSelection = { sourceId: z.string().check(z.minLength(1)), kind: asProtocolZod(MediaKind) };
+/**
+ * A mounted page browses the Account's admitted media sources in its own layout: it lists them, searches one, and
+ * acquires the chosen item. The host owns admission, dispatch and provider credentials.
+ */
+export const PluginUiBrowseMediaRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('op', [
+  z.strictObject({ op: z.literal('sources'), kinds: z.array(asProtocolZod(MediaKind)).check(z.minLength(1)) }),
+  z.strictObject({
+    op: z.literal('search'), ...mediaSourceSelection, query: z.string(),
+    collection: z.optional(z.string().check(z.minLength(1))), cursor: z.optional(z.string().check(z.minLength(1))),
+  }),
+  z.strictObject({ op: z.literal('acquire'), ...mediaSourceSelection, itemRef: z.string().check(z.minLength(1)) }),
+]));
+export type PluginUiBrowseMediaRequestV1 = z.infer<typeof PluginUiBrowseMediaRequestV1Schema>;
+
+const PluginUiMediaRefusalV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('refused'), code: z.string().check(z.minLength(1)), message: z.optional(z.string()),
+}));
+/** A linked photo arrives with an offline copy, so the page can store both. */
+const PluginUiLinkedImageV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('linked_image'), image: UnsplashPhotoAcquireResponseV1Schema,
+}));
+export const PLUGIN_UI_BROWSE_MEDIA_RESULT_SCHEMAS_V1 = {
+  sources: lazyZodSchema(() => z.strictObject({ kind: z.literal('sources'), sources: z.array(PluginUiMediaSourceV1Schema) })),
+  search: lazyZodSchema(() => z.union([PluginUiMediaRefusalV1Schema, asProtocolZod(PluginMediaSourceSearchResultV1Schema)])),
+  acquire: lazyZodSchema(() => z.union([
+    PluginUiMediaRefusalV1Schema, PluginUiLinkedImageV1Schema, asProtocolZod(PluginMediaSourceAcquireResultV1Schema),
+  ])),
+} as const;
+export type PluginUiBrowseMediaResultV1<TOp extends PluginUiBrowseMediaRequestV1['op'] = PluginUiBrowseMediaRequestV1['op']> =
+  z.infer<(typeof PLUGIN_UI_BROWSE_MEDIA_RESULT_SCHEMAS_V1)[TOp]>;
 
 type DeclaredAction = Readonly<{
   id: string;

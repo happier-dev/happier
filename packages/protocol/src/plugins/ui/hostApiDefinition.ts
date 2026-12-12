@@ -65,6 +65,7 @@ const HOST_METHOD_INTRODUCTION_VERSION = Object.freeze({
   resolveExpression: '1.6.0',
   openMediaSourcePicker: '1.7.0',
   openMediaSourcePickerWithLinkedImages: '1.9.0',
+  browseMedia: '1.9.0',
   mutateDiscussionReaction: '1.8.0',
   openAutomationEvent: '1.0.0',
   settleEphemeralInput: '1.0.0',

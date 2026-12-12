@@ -1,6 +1,6 @@
 /** @moduleRealm daemon */
 import { DiscussionReactionMutationInputV1Schema, type DiscussionReactionMutationInputV1 } from '@happier-dev/protocol/discussions/actions';
-import { PluginUiOpenMediaSourcePickerRequestV1Schema } from '@happier-dev/protocol/plugins/contributions/media-source';
+import { PluginUiBrowseMediaRequestV1Schema, PluginUiOpenMediaSourcePickerRequestV1Schema } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { describePluginUiSelectActionInputRefusalV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiPresentActionFailureRequestV1Schema, PluginUiActionFailurePresentationV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { z } from 'zod/mini';
@@ -603,6 +603,10 @@ export type PluginUiTestkitHostHandlers = Readonly<{
         request: import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiOpenMediaSourcePickerRequestV1;
         signal: AbortSignal;
     }>) => ReturnType<NonNullable<import('../ui/hostApi.js').PluginUiHostApi['openMediaSourcePickerWithLinkedImages']>>;
+    browseMedia?: (input: Readonly<{
+        request: import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiBrowseMediaRequestV1;
+        signal: AbortSignal;
+    }>) => Promise<import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiBrowseMediaResultV1>;
     openExpressionPicker?: (input: Readonly<{ signal: AbortSignal; mode?: 'react' }>) =>
         ReturnType<NonNullable<import('../ui/hostApi.js').PluginUiHostApi['openExpressionPicker']>>;
     mutateDiscussionReaction?: (input: Readonly<{ request: DiscussionReactionMutationInputV1; signal: AbortSignal }>) =>
@@ -760,6 +764,7 @@ const hostMethodPolicies = {
     openNewSession: 'openNewSession',
     openMediaSourcePicker: 'openMediaSourcePicker',
     openMediaSourcePickerWithLinkedImages: 'openMediaSourcePickerWithLinkedImages',
+    browseMedia: 'browseMedia',
     openExpressionPicker: 'openExpressionPicker',
     mutateDiscussionReaction: 'mutateDiscussionReaction',
     resolveExpression: 'resolveExpression',
@@ -1499,6 +1504,12 @@ async function createPluginUiTestkitInternal<TSurface>(
                 const payload = PluginUiOpenMediaSourcePickerRequestV1Schema.safeParse(message.payload);
                 if (!payload.success) throw fixtureError('invalid_payload', 'Media source picker request is invalid.');
                 return pick({ request: payload.data, signal });
+            }
+            case 'browseMedia': {
+                if (!handlers.browseMedia) throw fixtureError('unsupported_method', 'browseMedia is not installed.');
+                const payload = PluginUiBrowseMediaRequestV1Schema.safeParse(message.payload);
+                if (!payload.success) throw fixtureError('invalid_payload', 'Media request is invalid.');
+                return handlers.browseMedia({ request: payload.data, signal });
             }
             case 'openExpressionPicker': {
                 if (!handlers.openExpressionPicker) throw fixtureError('unsupported_method', 'openExpressionPicker is not installed.');

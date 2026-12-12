@@ -9562,6 +9562,7 @@ describe('PluginSurfacePlacementHost', () => {
                     && method !== 'resolveExpression'
                     && method !== 'openMediaSourcePicker'
                     && method !== 'openMediaSourcePickerWithLinkedImages'
+                    && method !== 'browseMedia'
                     && method !== 'mutateDiscussionReaction'
                 ),
             ),

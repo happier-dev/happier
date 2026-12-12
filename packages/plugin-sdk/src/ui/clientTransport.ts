@@ -26,7 +26,8 @@ import { PluginUiHostApiClientError } from './clientError.js';
 export { PluginUiHostApiClientError };
 import { projectNativeJsonValueForTransport } from '../protocol/strictJsonValue.js';
 import { resolvePluginUiHostApiVersionV1, isPluginUiHostMethodSupportedInVersionV1, PluginUiHostApiWireIdentityV1Schema } from '@happier-dev/protocol/plugins/ui/client';
-import { PluginUiMediaSourcePickV1Schema, PluginUiMediaSourcePickWithLinkedImagesV1Schema, PluginUiOpenMediaSourcePickerRequestV1Schema } from '@happier-dev/protocol/plugins/contributions/media-source';
+import { PluginUiMediaSourcePickV1Schema, PluginUiMediaSourcePickWithLinkedImagesV1Schema, PluginUiOpenMediaSourcePickerRequestV1Schema,
+    PLUGIN_UI_BROWSE_MEDIA_RESULT_SCHEMAS_V1, PluginUiBrowseMediaRequestV1Schema, type PluginUiBrowseMediaRequestV1, type PluginUiBrowseMediaResultV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { PluginUiOpenSideChatRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenAutomationEventRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenManagedMachineConfigurationRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
@@ -1046,6 +1047,15 @@ export async function createPluginUiHostApiClientFromTransport(
             const parsed = PluginUiMediaSourcePickWithLinkedImagesV1Schema.safeParse(result);
             if (!parsed.success) throw new PluginUiHostApiClientError('malformed_response', 'Media source choice is invalid.');
             return parsed.data;
+        },
+        browseMedia: async <TRequest extends PluginUiBrowseMediaRequestV1>(input: TRequest, options?: PluginCancellationOptions) => {
+            const payload = PluginUiBrowseMediaRequestV1Schema.safeParse(input);
+            if (!payload.success) throw new PluginUiHostApiClientError('invalid_payload', 'Media request is invalid.');
+            const result = await request('browseMedia', payload.data, options?.signal);
+            const parsed = PLUGIN_UI_BROWSE_MEDIA_RESULT_SCHEMAS_V1[input.op].safeParse(result);
+            if (!parsed.success) throw new PluginUiHostApiClientError('malformed_response', 'Media result is invalid.');
+            // The result schema is selected by the request's own operation.
+            return parsed.data as PluginUiBrowseMediaResultV1<TRequest['op']>;
         },
         openExpressionPicker: async options => {
             if (options?.mode === 'react' && !supportsDiscussionReactionExtensions()) {

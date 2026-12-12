@@ -1,0 +1,123 @@
+import { expect, it, vi } from 'vitest';
+import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import {
+    PLUGIN_UI_BROWSE_MEDIA_RESULT_SCHEMAS_V1,
+    UNSPLASH_MEDIA_SOURCE_ID_V1,
+    UNSPLASH_MEDIA_SOURCE_PATHS_V1,
+    UnsplashPhotoAcquireResponseV1Schema,
+    type PluginUiBrowseMediaRequestV1,
+} from '@happier-dev/protocol/plugins/contributions/media-source';
+import { createGifMediaSourceFixture } from '@/dev/testkit/fixtures/gifMediaSourceFixture';
+import { createArtifactInventoryDemandHarness, initializeArtifactInventoryDemandHarness } from '@/dev/testkit/harness/artifactInventoryDemandHarness';
+import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { PluginMediaSourceHostContext } from './resolvePluginMediaSources';
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+
+await initializeArtifactInventoryDemandHarness();
+const { createPluginSurfaceHostApi } = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
+const { createHostedExpressionHandlers } = await import('@/components/plugins/surfaces/hostedExpressionHandlers');
+const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { deleteServerFeaturesSnapshot, primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+
+const surface = { pluginId: 'happier.design', contributionId: 'design-studio', surfaceId: 'studio',
+    placement: 'appSurface' as const, platform: 'web' as const, channel: 'internal' as const, resourceScope: [], diagnostics: [] };
+
+/** The mounted page's only entry: one host request, parsed the way its client parses it. */
+function mountPage(accountLifetime: ServerAccountScopeLifetime, media: PluginMediaSourceHostContext) {
+    const { handlers } = createHostedExpressionHandlers({ accountLifetime, isCurrent: () => true, readMediaContext: () => media });
+    const api = createPluginSurfaceHostApi({ surfaceContext: surface, handlers, accountLifetime });
+    return async (payload: PluginUiBrowseMediaRequestV1) => PLUGIN_UI_BROWSE_MEDIA_RESULT_SCHEMAS_V1[payload.op].parse(await api.handleRequest(
+        { version: 1, method: 'browseMedia', requestId: JSON.stringify(payload), surface, payload }, { activeHostedWebUi: true }));
+}
+
+it('lists, searches and acquires installed packs and Home photos for the mounted page', async () => {
+    const photo = UnsplashPhotoAcquireResponseV1Schema.parse({ photoId: 'blue-print', imageUrl: 'https://images.unsplash.com/photo-blue?ixid=exact',
+        credit: { text: 'Robin Example', url: 'https://unsplash.com/@robin?utm_source=happier&utm_medium=referral',
+            providerUrl: 'https://unsplash.com/?utm_source=happier&utm_medium=referral' },
+        mimeType: 'image/gif', bytesBase64: 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' });
+    const previewUrl = 'https://images.unsplash.com/photo-blue?ixid=preview';
+    const queries: (string | null)[] = [];
+    const fixture = await createArtifactInventoryDemandHarness({ handleRequest: async url => {
+        if (url.pathname === UNSPLASH_MEDIA_SOURCE_PATHS_V1.search) {
+            queries.push(url.searchParams.get('query'));
+            return Response.json({ items: [{ photoId: photo.photoId, label: 'A blue print', previewUrl, credit: photo.credit }] });
+        }
+        return url.pathname === UNSPLASH_MEDIA_SOURCE_PATHS_V1.acquire ? Response.json(photo) : null;
+    } });
+    const pack = (id: string, title: string, body: object, header: object = {}) => createPlainArtifactHttpFixture({
+        id, isDecrypted: true, title, rawHeader: { kind: ASSET_PACK_ARTIFACT_KIND_V1, title, ...header },
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        body: JSON.stringify({ kind: 'asset', version: '2', ...body }),
+    }, fixture.accountId);
+    const members = (prefix: string, count: number) => Array.from({ length: count }, (_, index) => ({
+        id: `${prefix}-${index}`, label: `${prefix} ${index}`, mediaType: 'image/png', contentBase64: 'Z2lm' }));
+    const ships = pack('11111111-1111-4111-8111-000000010001', 'Ships', { itemType: 'sticker', items: members('ship', 60),
+        rights: { label: 'CC BY 4.0', termsUrl: 'https://creativecommons.org/licenses/by/4.0/' }, credit: { text: 'Ada Example' } }, { storeCopy: { lineage: {
+        source: { sourceId: 'community', itemId: 'ships', version: '2' }, baseContentHash: 'a'.repeat(64) } } });
+    const faces = pack('11111111-1111-4111-8111-000000010002', 'Faces', { itemType: 'sticker', items: members('face', 1) });
+    fixture.inventory.push(ships, faces);
+    let serverId: string | undefined;
+    try {
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the Studio Account lifetime');
+        ({ serverId } = accountLifetime.scope);
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {
+            happierCloud: { builtInContentServices: { enabled: true } } } }) } });
+        const browse = mountPage(accountLifetime, { accountLifetime, readProjection: () => null });
+
+        const listed = await browse({ op: 'sources', kinds: ['photo', 'sticker', 'icon'] });
+        expect(listed).toMatchObject({ sources: [
+            { sourceId: UNSPLASH_MEDIA_SOURCE_ID_V1, kind: 'photo', name: 'Unsplash', delivery: 'linked' },
+            { kind: 'sticker', delivery: 'copied', offline: true },
+        ] });
+        if (listed.kind !== 'sources') throw new Error('Expected the source list');
+        const packs = { sourceId: listed.sources[1]!.sourceId, kind: 'sticker' as const };
+
+        const first = await browse({ op: 'search', ...packs, query: 'ship' });
+        if (first.kind !== 'results') throw new Error('Expected installed stickers');
+        expect([...first.collections ?? []].sort((a, b) => a.id.localeCompare(b.id))).toMatchObject([
+            { id: ships.id, title: 'Ships', itemCount: 60, rights: { label: 'CC BY 4.0' } }, { id: faces.id, title: 'Faces', itemCount: 1, own: true }]);
+        expect(first.collections?.find(entry => entry.id === ships.id)).not.toHaveProperty('own');
+        expect(first.items[0]).toMatchObject({ label: 'ship 0', collection: ships.id, previewUrl: 'data:image/png;base64,Z2lm', credit: { text: 'Ada Example' } });
+        const rest = await browse({ op: 'search', ...packs, query: 'ship', cursor: first.nextCursor });
+        if (rest.kind !== 'results') throw new Error('Expected the next sticker page');
+        expect(new Set([...first.items, ...rest.items].map(item => item.label)).size).toBe(60);
+        expect(rest.nextCursor).toBeUndefined();
+        expect(await browse({ op: 'search', ...packs, query: '', collection: faces.id })).toMatchObject({ items: [{ label: 'face 0' }] });
+        expect(await browse({ op: 'acquire', ...packs, itemRef: first.items[0]!.itemRef })).toEqual({ kind: 'bytes', mediaType: 'image/png',
+            contentBase64: 'Z2lm', rights: { label: 'CC BY 4.0', termsUrl: 'https://creativecommons.org/licenses/by/4.0/' }, credit: { text: 'Ada Example' } });
+
+        const unsplash = { sourceId: UNSPLASH_MEDIA_SOURCE_ID_V1, kind: 'photo' as const };
+        expect(await browse({ op: 'search', ...unsplash, query: 'print' })).toEqual({ kind: 'results', items: [{ itemRef: photo.photoId,
+            label: 'A blue print', previewUrl, credit: { text: photo.credit.text, url: photo.credit.url } }] });
+        expect(await browse({ op: 'acquire', ...unsplash, itemRef: photo.photoId })).toEqual({ kind: 'linked_image', image: photo });
+        expect(queries).toEqual(['print']);
+    } finally {
+        if (serverId) deleteServerFeaturesSnapshot({ serverId });
+        await fixture.dispose();
+    }
+}, 120_000);
+
+it('reaches contributed sources only for the mounted Account and passes their refusal through', async () => {
+    const media = createGifMediaSourceFixture();
+    try {
+        const lifetime: ServerAccountScopeLifetime = { scope: { serverId: media.serverId, accountId: 'studio-viewer' },
+            isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const other = { ...lifetime, scope: { ...lifetime.scope, accountId: 'someone-else' } };
+        const sources = { op: 'sources', kinds: ['gif'] } as const;
+        expect(await mountPage(lifetime, { ...media.context, accountLifetime: other })(sources)).toEqual({ kind: 'sources', sources: [] });
+
+        const browse = mountPage(lifetime, { ...media.context, accountLifetime: lifetime });
+        expect(await browse(sources)).toEqual({ kind: 'sources', sources: [{ sourceId: media.sourceId, kind: 'gif', name: 'Gifly', delivery: 'copied' }] });
+        const selected = { sourceId: media.sourceId, kind: 'gif' as const };
+        expect(await browse({ op: 'search', ...selected, query: 'parrot' })).toMatchObject({ kind: 'results', items: [{ itemRef: 'party-parrot' }, { itemRef: 'ship-it' }] });
+        media.execute.mockResolvedValueOnce({ supported: true, result: { ok: true, result: { kind: 'refused', code: 'rate_limited' } } });
+        expect(await browse({ op: 'search', ...selected, query: 'parrot' })).toEqual({ kind: 'refused', code: 'rate_limited' });
+        media.publishBuiltInContentServices(false);
+        expect(await browse({ op: 'acquire', ...selected, itemRef: 'ship-it' })).toEqual({ kind: 'refused', code: 'media_source_unavailable' });
+    } finally { media.cleanup(); }
+});
