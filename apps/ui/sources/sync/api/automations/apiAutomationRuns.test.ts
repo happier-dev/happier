@@ -113,18 +113,34 @@ describe('apiAutomationRuns', () => {
         } finally { held.resolve(); await Promise.allSettled([left, right]); }
     });
 
-    it('reads Account attention in one paged summary request with cancellation', async () => {
+    it('reads Account attention in one paged summary request', async () => {
         const request = vi.fn(async () => new Response(JSON.stringify({
             runs: [{ ...eventRun, state: 'failed', errorCode: 'machine_unavailable' }], nextCursor: 'next',
         }), { status: 200 }));
-        const controller = new AbortController();
         const result = await listAutomationDefinitionRuns({
-            credentials, attention: 'required', limit: 25, cursor: 'cursor', signal: controller.signal,
+            credentials, attention: 'required', limit: 25, cursor: 'cursor',
             requestContext: { serverId: 'test', request },
         });
         expect(result.runs[0]).toMatchObject({ state: 'failed', producedSessionId: null });
         expect(request).toHaveBeenCalledExactlyOnceWith('/v3/automations/runs?limit=25&cursor=cursor&attention=required',
-            expect.objectContaining({ signal: controller.signal }), { includeAuth: false, recoveryRead: 'unbounded' });
+            expect.objectContaining({ signal: expect.any(AbortSignal) }), { includeAuth: false, recoveryRead: 'unbounded' });
+    });
+
+    it('cancels the attention request once its only reader stops', async () => {
+        const sent = createDeferred<AbortSignal>();
+        const request = vi.fn((_path: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+            const signal = init!.signal!;
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            sent.resolve(signal);
+        }));
+        const controller = new AbortController();
+        const read = listAutomationDefinitionRuns({
+            credentials, attention: 'required', signal: controller.signal, requestContext: { serverId: 'test', request },
+        }).then(() => 'read', () => 'stopped');
+        const signal = await sent.promise;
+        controller.abort();
+        expect(await read).toBe('stopped');
+        expect(signal.aborted).toBe(true);
     });
 
     it('reads Event run summaries only through the current owner', async () => {

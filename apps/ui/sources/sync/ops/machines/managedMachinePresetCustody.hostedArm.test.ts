@@ -87,6 +87,7 @@ describe('Hosted Workflow arming through managed preset custody', () => {
             hostedProviderSecretRef: { resourceId, resourceRevision } };
         const sealed = await sealManagedMachinePresetContentV1({
             homeId, presetId, mode: 'e2ee', content, copyDataKey: sourceKey, randomBytes: getRandomBytes,
+            actor: { accountId, readXWingPublicKey: async () => requesterXWingPublicKey },
             recipientCensus: [{
                 account: { kind: 'account', accountId, firstName: 'Owner', lastName: null, username: accountId, avatarUrl: null },
                 readiness: {
