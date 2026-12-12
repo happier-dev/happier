@@ -55,6 +55,21 @@ describe('keyholding Artifact public-link Actions', () => {
       .rejects.toMatchObject({ code: 'cloud_link_destination_unavailable' });
   });
 
+  it('refuses Cloud publication inputs that address a signed-in link', () => {
+    const target = { artifactId: 'artifact-1',
+      cloudDestination: { endpoint: 'https://cloud.example.test', serverIdentityId: 'srv_cloud', accountId: 'cloud-account' } };
+    const inputs = [
+      ['artifact.public_link.create', target],
+      ['artifact.public_link.list', target],
+      ['artifact.public_link.revoke', { ...target, shareId: 'share-1' }],
+    ] as const;
+    for (const [actionId, input] of inputs) {
+      const schema = getActionSpec(actionId).inputSchema;
+      expect(schema.safeParse(input).success).toBe(true);
+      expect(schema.safeParse({ ...input, audience: 'signed_in' }).success).toBe(false);
+    }
+  });
+
   it('passes anonymous review settings on create and updates the retained link without minting a new URL', async () => {
     const requests: Array<{ method: string; path: string; body?: unknown }> = [];
     const issued: ArtifactPublicLinkIssuedV1[] = [];

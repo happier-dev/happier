@@ -41,17 +41,20 @@ export const ArtifactHeaderMetadataV1Schema = lazyZodSchema(() => z.record(z.str
 const subject = z.strictObject({ artifactId: z.string().check(z.minLength(1)) });
 const linkAudience = { audience: z.optional(z.enum(['anonymous', 'signed_in'])) };
 const cloudSelection = { cloudDestination: z.optional(z.lazy(() => CloudDesignPreviewDestinationV1Schema)) };
-export const ArtifactPublicLinkListInputV1Schema = z.strictObject({ ...subject.shape, ...linkAudience, ...cloudSelection });
+const publicLinkScope = z.strictObject({ ...subject.shape, ...linkAudience, ...cloudSelection });
+const anonymousCloudLink = z.refine((value: z.infer<typeof publicLinkScope>) =>
+  value.audience !== 'signed_in' || value.cloudDestination === undefined, { message: 'Cloud publication requires an anonymous link' });
+export const ArtifactPublicLinkListInputV1Schema = publicLinkScope.check(anonymousCloudLink);
 const acknowledgement = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { revision: ArtifactRevisionV1Schema }));
 export const ArtifactPublicLinkCreateInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { ...z.pick(StoredContentPublicShareCreateRequestV1Schema, {
   expiresAt: true, maxUses: true, isConsentRequired: true,
 }).shape, ...PublicShareCommentSettingsV1Schema.shape, networkOff: z.optional(z.boolean()), preserveExisting: z.optional(z.literal(true)), ...linkAudience, ...cloudSelection })).check(
-  z.refine(value => value.preserveExisting === undefined || value.audience === 'signed_in',
+  anonymousCloudLink, z.refine(value => value.preserveExisting === undefined || value.audience === 'signed_in',
     { message: 'Only signed-in links support preserving an existing publication' }), z.refine(value => value.audience !== 'signed_in'
   || value.expiresAt === undefined && value.maxUses === undefined && value.isConsentRequired === undefined && value.networkOff === undefined
-    && value.commentMode === undefined && value.commentVisibility === undefined && value.cloudDestination === undefined,
+    && value.commentMode === undefined && value.commentVisibility === undefined,
   { message: 'Signed-in links do not accept anonymous publication settings' })));
-export const ArtifactPublicLinkRevokeInputV1Schema = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { shareId: z.string().check(z.minLength(1)), ...linkAudience, ...cloudSelection }));
+export const ArtifactPublicLinkRevokeInputV1Schema = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(publicLinkScope, { shareId: z.string().check(z.minLength(1)) })).check(anonymousCloudLink);
 export const ArtifactSignedInLinkCreateRequestV1Schema = lazyZodSchema(() => z.strictObject({
   artifactId: z.string().check(z.minLength(1)), lookupId: z.string().check(z.minLength(1)),
   encryptedDataKey: z.optional(z.string().check(z.minLength(1))), preserveExisting: z.optional(z.literal(true)),
