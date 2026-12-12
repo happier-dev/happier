@@ -1,6 +1,6 @@
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from "@happier-dev/protocol/connect/qualifiedConnectedAccountsV4";
 import Fastify, { type FastifyInstance } from "fastify";
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { brotliCompressSync, brotliDecompressSync, constants as zlibConstants, gunzipSync, gzipSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
@@ -154,15 +154,11 @@ describe("W54-B network wire & compression wins", () => {
         it("delivers a compressed day-summary frame before the remaining batch work settles", async () => {
             const first = '{"index":0,"kind":"source","value":null}\n';
             const last = '{"index":1,"kind":"read_failed"}\n';
-            const remainingQuery = Promise.withResolvers<void>();
             await withCompressedApp(async app => {
+                const frames = new PassThrough();
                 app.post(PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, (_req, reply) => {
-                    const frames = async function* () {
-                        yield first;
-                        await remainingQuery.promise;
-                        yield last;
-                    };
-                    return reply.type("application/x-ndjson").send(Readable.from(frames()));
+                    frames.write(first);
+                    return reply.type("application/x-ndjson").send(frames);
                 });
                 const origin = await app.listen({ host: "127.0.0.1", port: 0 });
                 try {
@@ -180,11 +176,11 @@ describe("W54-B network wire & compression wins", () => {
                         body += chunk.value;
                     }
                     expect(body).toBe(first);
-                    remainingQuery.resolve();
+                    frames.end(last);
                     for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) body += chunk.value;
                     expect(body).toBe(first + last);
                 } finally {
-                    remainingQuery.resolve();
+                    frames.destroy();
                 }
             });
         });
