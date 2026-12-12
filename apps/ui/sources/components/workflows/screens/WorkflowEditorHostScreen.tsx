@@ -918,12 +918,19 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             triggers.restoreSnapshot(definitionDraftSeed.triggers);
             return;
         }
+        if (newSessionSeed !== null && newSessionSeed.triggers.length > 0) {
+            triggers.setDraft({
+                ...EMPTY_WORKFLOW_TRIGGER_DRAFT,
+                adds: newSessionSeed.triggers.map(({ clientId, definition }) => ({ clientId, trigger: definition })),
+            });
+            return;
+        }
         const trigger = definitionDraftSeed?.trigger ?? catalogExample?.trigger;
         if (trigger === undefined) return;
         triggers.setDraft(editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT, { kind: 'add', clientId: randomUUID(), trigger,
             ...(definitionDraftSeed?.payloadSchema === undefined ? {} : { payloadSchema: definitionDraftSeed.payloadSchema }) }));
     }, [initializationKey, definitionDraftSeed?.trigger, definitionDraftSeed?.payloadSchema, definitionDraftSeed?.triggers,
-        catalogExample?.trigger, privateSeedWithdrawn, saved?.definitionId, triggers.setDraft, triggers.restoreSnapshot]);
+        catalogExample?.trigger, newSessionSeed, privateSeedWithdrawn, saved?.definitionId, triggers.setDraft, triggers.restoreSnapshot]);
     {
         const current = draftStore.get();
         snapshotRef.current = current === null ? null : { draft: current, description, projectTarget, executionTarget,

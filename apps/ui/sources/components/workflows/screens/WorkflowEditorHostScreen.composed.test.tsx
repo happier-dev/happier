@@ -37,6 +37,8 @@ import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessio
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { buildWorkflowReviewedRunSeed, storeWorkflowReviewedRunSeed } from '@/sync/domains/workflows/workflowReviewedRunSeed';
 import { readWorkflowAgentRevision, storeWorkflowAgentRevision } from '@/sync/domains/workflows/workflowAgentRevision';
+import { storeNewSessionAutomationHandoffSeed } from '@/sync/domains/workflows/newSessionAutomationHandoffSeed';
+import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import { storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { captureWorkflowDiscussionV1 } from '@happier-dev/protocol/workflows';
 import { DiscussionOpenedMessageV1Schema } from '@happier-dev/protocol/discussions/actions';
@@ -889,6 +891,27 @@ it('types in a step and in the name without re-rendering the page header, Add me
     expect({ valueLine: name.valueLine, addMenus: name.addMenus, otherSteps: name.otherSteps })
         .toEqual({ valueLine: 0, addMenus: 0, otherSteps: 0 });
     await screen.unmount();
+});
+
+it('restores the prompt, selected agent and schedule from New Session', async () => {
+    const prompt = 'Summarize outstanding review requests';
+    const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const definition = createWorkflowDefinitionFixture({ defaults: { agentTarget } });
+    const first = definition.blocks[0]!;
+    if (first.kind !== 'step') throw new Error('Expected a step');
+    const trigger = { kind: 'schedule' as const, enabled: true,
+        schedule: { kind: 'cron' as const, scheduleExpr: '0 9 * * 1-5', everyMs: null, timezone: 'UTC' } };
+    const seedId = storeNewSessionAutomationHandoffSeed({
+        name: 'Weekday reviews', description: null, enabled: true,
+        draft: buildWorkflowEditorDraftFromDefinition({ draftId: 'new-session-weekdays', name: 'Weekday reviews',
+            definition: { ...definition, blocks: [{ ...first, document: { ...first.document, text: prompt } }] } }),
+        project: { machineId: 'machine-a', directory: '/repo' },
+        triggers: [{ clientId: 'weekday-reviews', definition: trigger }],
+    });
+    await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new', newSessionDraftSeedId: seedId }} />);
+    const body = readBodyProps()!;
+    expect(body.draftStore.get()).toMatchObject({ defaults: { agentTarget }, blocks: [{ document: { text: prompt } }] });
+    expect(body.hasTriggerRow!('weekday-reviews')).toBe(true);
 });
 
 it('opens an editor-local workflow seed without waiting for the Session draft collection', async () => {
