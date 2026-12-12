@@ -2012,13 +2012,14 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 const cleanupFailed = settled.receipt.content.machineResults.some(row => row.steps.some(step =>
                     step.id === OWN_SERVER_CANDIDATE_CLEANUP_STEP_ID && (step.state === 'failed' || step.state === 'outcome_unknown')));
                 const errorCode = knownFailure.code;
+                const cleanupFailure = result.cleanupFailure ?? (!result.ok && cleanupFailed ? { code: result.errorCode, phase: 'cleanup' as const,
+                    ...(result.failureCause ? { failureCause: result.failureCause } : {}) } : undefined);
                 const details = DeploymentExecutionFailureDetailsV1Schema.parse({ serverId: host.serverId,
                     environmentId: settled.receipt.deployment.environmentId, targetLinkId: settled.receipt.deployment.targetLinkId,
                     deploymentId: settled.receipt.deployment.id, failure: knownFailure,
                     logsAvailable: projectDeploymentReceiptFactsV1(settled.receipt).logs.length > 0,
                     ...(nativeCleanupWarnings.length ? { nativeCleanupWarnings } : {}),
-                    ...(!result.ok && cleanupFailed ? { cleanupFailure: { code: result.errorCode, phase: 'cleanup',
-                        ...(result.failureCause ? { failureCause: result.failureCause } : {}) } } : {}),
+                    ...(cleanupFailure ? { cleanupFailure } : {}),
                 });
                 return { ok: false, errorCode,
                     error: `${errorCode} (${knownFailure.phase})${cleanupFailed ? '; candidate cleanup failed' : ''}`,

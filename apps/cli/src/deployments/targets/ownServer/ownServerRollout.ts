@@ -4,7 +4,7 @@ import { usesCapturedPromotionSource } from '../../storedPromotionCandidate';
 import { resolveOwnServerDeploymentIdentityForHost } from './paths';
 import { createOwnServerExpectedDownPublisher } from './expectedDown';
 import { projectDeploymentFailure, projectDeploymentReceiptFailure } from '../../deploymentFailure';
-import { DeploymentExecutionFailureDetailsV1Schema, DeploymentReceiptFailureV1Schema, type DeploymentReceiptFailureV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
+import { DeploymentExecutionFailureDetailsV1Schema, DeploymentReceiptFailureV1Schema, type DeploymentExecutionFailureDetailsV1, type DeploymentReceiptFailureV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { isDeploymentSettledV1, type DeploymentEnvironmentDetailV1, type DeploymentMachineResultV1, type DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import { projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
@@ -34,12 +34,16 @@ export function projectOwnServerCandidateCleanupFailure(result: ActionExecuteFai
     return { ...result, error: message };
 }
 
+export type OwnServerRolloutResult = OwnServerDeploymentResult & Readonly<{
+    cleanupFailure?: NonNullable<DeploymentExecutionFailureDetailsV1['cleanupFailure']>;
+}>;
+
 /** Ordered reference dispatch only. Each receiving daemon owns its native
  * settlement and signed row; this owner alone settles the Environment receipt. */
 export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHostInput, request: OwnServerDeploymentRequest,
     initial: Readonly<{ environment: DeploymentEnvironmentDetailV1; link: DeploymentTargetLinkHeaderV1;
         receipt: OwnServerDeploymentReceipt; servingReceipt: OwnServerDeploymentReceipt | null;
-        retainedSourceIntent: OwnServerDeploymentReceipt['content']['sourceIntent'] | null; signal: AbortSignal }>): Promise<OwnServerDeploymentResult> {
+        retainedSourceIntent: OwnServerDeploymentReceipt['content']['sourceIntent'] | null; signal: AbortSignal }>): Promise<OwnServerRolloutResult> {
     let receipt = initial.receipt;
     const backupRecovery = request.actionId === 'deployments.rollback' && 'restoreBackupId' in request.input
         && request.input.restoreBackupId !== undefined;
@@ -409,13 +413,19 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
                     }
                 }
                 const settled = await write('failed');
+                let reportedCleanupFailure: NonNullable<DeploymentExecutionFailureDetailsV1['cleanupFailure']> | undefined;
                 if (settled.ok && cleanupFailure) {
+                    reportedCleanupFailure = {
+                        code: cleanupFailure.errorCode, phase: 'cleanup',
+                        ...(cleanupFailure.failureCause ? { failureCause: cleanupFailure.failureCause } : {}),
+                    };
                     await settleDeploymentCleanup('rollout_candidate_cleanup', () => {
                         throw createActionExecuteFailureError(cleanupFailure);
                     }, 'deployment.rollout.cleanup');
                 }
-                return settled.ok && !executed.ok && (backupRecovery || executed.errorCode === 'plan_changed'
+                const outcome = settled.ok && !executed.ok && (backupRecovery || executed.errorCode === 'plan_changed'
                     || executed.errorCode === 'effect_in_progress') ? executed : settled;
+                return reportedCleanupFailure ? { ...outcome, cleanupFailure: reportedCleanupFailure } : outcome;
             }
         }
         if (enrollAfterActivate) {
