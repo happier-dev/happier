@@ -14,6 +14,7 @@ import { projectProviderAccountUsageSnapshotToAuthGroupRuntimeState } from '../q
 import type { ConnectedServiceAuthGroupMemberRuntimeState } from '../selection/selectConnectedServiceAuthGroupCandidate';
 import type { ConnectedServiceAuthGroupSwitchState } from './ConnectedServiceAuthGroupSwitchCoordinator';
 import {
+    applyConnectedServiceAuthGroupUserSelectedActiveMember,
     mergePersistedMemberRuntimeState,
 } from './buildConnectedServiceAuthGroupSwitchState';
 
@@ -157,7 +158,7 @@ export function buildConnectedServiceAuthGroupSwitchStateFromAccountUsage(input:
     }
 
     return {
-        state: {
+        state: applyConnectedServiceAuthGroupUserSelectedActiveMember({
             serviceId: input.group.serviceId,
             groupId: input.group.groupId,
             activeProfileId: input.group.activeProfileId,
@@ -172,7 +173,7 @@ export function buildConnectedServiceAuthGroupSwitchStateFromAccountUsage(input:
                 createdAtMs: member.createdAt,
             })),
             memberStatesByProfileId,
-        },
+        }),
         sourceRefsByProfileId,
     };
 }

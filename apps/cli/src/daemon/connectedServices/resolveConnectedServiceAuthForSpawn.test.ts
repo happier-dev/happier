@@ -483,6 +483,9 @@ async function createSpawnPreTurnSwitchScenario(input: Readonly<{
   activateQualifiedPurposeBindings?: NonNullable<
     Parameters<typeof resolveConnectedServiceAuthForSpawnImpl>[0]['activateQualifiedPurposeBindings']
   >;
+  /** Persisted runtime state of the active (primary) member, e.g. a remembered limiter cooldown. */
+  activeMemberState?: Readonly<Record<string, unknown>>;
+  groupState?: Readonly<Record<string, unknown>>;
 }>) {
   const baseDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-single-spawn-switch-test-'));
   const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-single-spawn-switch-server-test-'));
@@ -637,7 +640,7 @@ async function createSpawnPreTurnSwitchScenario(input: Readonly<{
     activeConnectedAccountId: 'primary',
     generation: group.generation,
     runtimeStateRevision: group.runtimeStateRevision,
-    state: {},
+    state: input.groupState ?? {},
     createdAt: group.createdAt,
     updatedAt: group.updatedAt,
     members: group.members.map((member) => ({
@@ -645,7 +648,7 @@ async function createSpawnPreTurnSwitchScenario(input: Readonly<{
       connectedAccountId: member.profileId,
       priority: member.priority,
       enabled: member.enabled,
-      state: {},
+      state: member.profileId === 'primary' ? input.activeMemberState ?? {} : {},
       createdAt: member.createdAt,
       updatedAt: member.updatedAt,
     })),
@@ -2558,6 +2561,28 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
         await materialized?.cleanupOnExit?.();
       }
     }
+  });
+
+  it('launches on the manually chosen member without re-probing its older limiter', async () => {
+    const scenario = await createSpawnPreTurnSwitchScenario({
+      switchResult: { status: 'quota_proof_unavailable', activeProfileId: 'primary', generation: 5 },
+      activeRemainingPercent: 60,
+      activeMemberState: {
+        quotaExhaustedUntilMs: 500_000,
+        providerResetsAtMs: 500_000,
+        lastFailureKind: 'usage_limit',
+        lastObservedAtMs: 500,
+      },
+      groupState: { lastSwitchReason: 'manual', lastSwitchAt: 800 },
+    });
+    const materialized = await scenario.run();
+    onTestFinished(async () => {
+      await materialized?.materializationPurposeLease?.dispose();
+      await materialized?.cleanupOnExit?.();
+    });
+    expect(readConnectedServiceChildSelectionsFromEnv(materialized!.env)?.get('happier.agent.codex/openai-codex'))
+      .toMatchObject({ kind: 'group', activeProfileId: 'primary' });
+    expect(scenario.switchBeforeTurn).not.toHaveBeenCalled();
   });
 
   it('PORT-PS-AB waits at spawn when a soft-threshold quota probe is genuinely incomplete', async () => {
