@@ -43,7 +43,7 @@ import { createPersistentUiState, usePersistentUiStateValue } from '@/sync/domai
 import { useArtifactInventoryRead } from './useArtifactInventoryRead';
 import { usePromptLibraryCatalogValue } from '@/sync/store/usePromptLibraryCatalog';
 import { t } from '@/text';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatHappierDataBytes, HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -812,8 +812,10 @@ function useBrowserAnatomy(presentation: 'grid' | 'list', sort: ArtifactBrowserS
     // the other joins line 2 after the kind (UI refinements ruling 11-20).
     const bySize = sort === 'size_desc';
     const phoneList = phone && presentation === 'list';
+    // The table leads with the column's own glyph; a card and a phone row have room for the standard one.
+    const glyphPx = presentation === 'list' && !phone ? HAPPIER_COLLECTION_LIST_METRICS.rowGlyph : ICON_SIZE.md;
     return React.useMemo((): CollectionAnatomy<ArtifactBrowserRow> => ({
-        glyph: (row) => <Icon name={row.artifact.isDecrypted === false ? 'lock' : rowKindFact(row).icon} size={20} color={theme.colors.text.secondary} />,
+        glyph: (row) => <Icon name={row.artifact.isDecrypted === false ? 'lock' : rowKindFact(row).icon} size={glyphPx} color={theme.colors.text.secondary} />,
         title: (row) => (row.artifact.isDecrypted === false ? t('settingsAccount.restoreRequiredTitle') : rowTitle(row)),
         // A phone's one list line says what the row is: its kind, then where it came from (owner 11-11).
         where: phoneList ? (row) => <ArtifactListFacts row={row}
@@ -836,7 +838,7 @@ function useBrowserAnatomy(presentation: 'grid' | 'list', sort: ArtifactBrowserS
         ...(presentation === 'grid' ? {} : phoneList ? (bySize ? {
             titleMeta: (row: ArtifactBrowserRow) => <ArtifactStoredSize row={row} bar={false} largest={largest} />,
         } : {}) : {
-            fields: [{ key: 'size', title: t('artifacts.browser.storage.column'), minWidth: 170, priority: 7, align: 'end' as const,
+            fields: [{ key: 'size', title: t('artifacts.browser.storage.column'), minWidth: 180, priority: 7, align: 'end' as const,
                 render: (row: ArtifactBrowserRow) => <ArtifactStoredSize row={row} bar largest={largest} /> }],
         }),
         // The "Edited" column is a narrow tabular one: the bare age ("45m") fits where "45m ago" was cut off (lab A2).
@@ -855,7 +857,7 @@ function useBrowserAnatomy(presentation: 'grid' | 'list', sort: ArtifactBrowserS
             age: t('artifacts.browser.folders.columnEdited'),
             titleMeta: t('artifacts.browser.storage.column'),
         },
-    }), [bySize, largest, phone, phoneList, presentation, theme.colors.text.secondary]);
+    }), [bySize, glyphPx, largest, phone, phoneList, presentation, theme.colors.text.secondary]);
 }
 
 const stylesheet = StyleSheet.create((theme) => ({
