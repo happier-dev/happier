@@ -59,7 +59,7 @@
     "@happier-dev/plugins-channel-telegram": "0.0.0",
     "@happier-dev/plugins-scm-github": "0.0.0",
     "@types/react": "~19.3.0",
-    "esbuild": "0.27.2",
+    "esbuild": "^0.28.2",
     "mailparser": "3.15.2",
     "react": "19.2.0",
     "react-native": "0.83.5",

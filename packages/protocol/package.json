@@ -650,7 +650,7 @@
   },
   "dependencies": {
     "diff": "^8.0.2",
-    "@zip.js/zip.js": "^2.7.73",
+    "@zip.js/zip.js": "^2.25.1",
     "es-module-lexer": "^1.7.0",
     "parse5": "^7.2.1",
     "smol-toml": "^1.9.0",
@@ -671,7 +671,7 @@
   },
   "devDependencies": {
     "@types/tr46": "^5.0.1",
-    "esbuild": "0.27.2",
+    "esbuild": "^0.28.2",
     "typescript": "^5.9.2"
   }
 }

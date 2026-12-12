@@ -131,7 +131,7 @@
   "devDependencies": {
     "typescript": "^5.9.2",
     "vitest": "^5.1.2",
-    "esbuild": "^0.25.0"
+    "esbuild": "^0.28.2"
   },
   "dependencies": {
     "zod": "4.6.7",

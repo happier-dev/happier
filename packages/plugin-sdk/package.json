@@ -625,7 +625,7 @@
     "@happier-dev/release-runtime": "0.0.0",
     "@noble/hashes": "2.5.0",
     "@types/node": ">=20",
-    "esbuild": "0.27.2",
+    "esbuild": "^0.28.2",
     "zod": "4.6.7"
   }
 }
