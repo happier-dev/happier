@@ -34,16 +34,20 @@ const publicationResponses = { 200: CloudDesignPreviewPublicationV1Schema, 413: 
 
 type RequestSignIn = Pick<FastifyRequest, 'userId' | 'authTokenKind' | 'authAuthority' | 'authSignInId'>;
 
-async function withDirectoryPublication(request: RequestSignIn, reply: FastifyReply, run: () => Promise<unknown>) {
+async function withDirectoryPublication(request: RequestSignIn, reply: FastifyReply, run: (reply: FastifyReply) => Promise<unknown>): Promise<void> {
     reply.header('Cache-Control', 'no-store');
     if (request.authTokenKind !== 'account_directory' || request.authAuthority !== 'present_user' || !request.authSignInId) {
-        return reply.code(403).send({ error: 'directory_sign_in_required' });
+        await reply.code(403).send({ error: 'directory_sign_in_required' });
+        return;
     }
     try {
-        return await run();
+        await run(reply);
     } catch (error) {
         const storageRefusal = readArtifactPrivateStorageHttpRefusal(error);
-        if (storageRefusal) return reply.code(storageRefusal.statusCode).send(storageRefusal.body);
+        if (storageRefusal) {
+            await reply.code(storageRefusal.statusCode).send(storageRefusal.body);
+            return;
+        }
         throw error;
     }
 }
@@ -71,7 +75,7 @@ function sendPublicationResult(reply: FastifyReply, result: PublicationResult) {
 async function changeReview<T>(request: RequestSignIn & { params: { artifactId: string }; query: { shareId: string } }, reply: FastifyReply,
     change: (tx: Tx, publication: NonNullable<Awaited<ReturnType<typeof readCloudDesignPublicationInTx>>>)
         => Promise<ReviewResult<T>>) {
-    return await withDirectoryPublication(request, reply, async () => {
+    return await withDirectoryPublication(request, reply, async reply => {
         const result = await inTx(async tx => {
             const publication = await readCloudDesignPublicationInTx(tx, { userId: request.userId, ...request.params, shareId: request.query.shareId });
             return publication ? await change(tx, publication) : discussionFailure('discussion_not_found');
@@ -93,7 +97,7 @@ export function registerCloudDesignPreviewPublicationRoutes(app: Fastify): void 
         config: writeConfig,
         preHandler: [createServerFeatureGatePreHandler('happierCloud.hostLinks'), app.authenticate],
         schema: { body: CloudDesignPreviewPublicationCreateV1Schema, response: publicationResponses },
-    }, async (request, reply) => withDirectoryPublication(request, reply, async () =>
+    }, async (request, reply) => withDirectoryPublication(request, reply, async reply =>
         sendPublicationResult(reply, await publishCloudDesignPreview({
             artifactId: request.body.artifactId, userId: request.userId,
             authentication: readSessionAccessAuthenticationFromRequest(request), configEnv: await readRequestHomeEnv(request),
@@ -103,7 +107,7 @@ export function registerCloudDesignPreviewPublicationRoutes(app: Fastify): void 
         config: readConfig,
         preHandler: [app.authenticate],
         schema: { params: publicationParams, response: { 200: CloudDesignPreviewPublicationV1Schema } },
-    }, async (request, reply) => withDirectoryPublication(request, reply, async () =>
+    }, async (request, reply) => withDirectoryPublication(request, reply, async reply =>
         sendPublicationResult(reply, await getCloudDesignPublication({
             ...request.params, userId: request.userId, configEnv: await readRequestHomeEnv(request),
         }))));
@@ -112,7 +116,7 @@ export function registerCloudDesignPreviewPublicationRoutes(app: Fastify): void 
         config: writeConfig,
         preHandler: [app.authenticate],
         schema: { params: publicationParams, body: CloudDesignPreviewPublicationUpdateV1Schema, response: publicationResponses },
-    }, async (request, reply) => withDirectoryPublication(request, reply, async () =>
+    }, async (request, reply) => withDirectoryPublication(request, reply, async reply =>
         sendPublicationResult(reply, await updateCloudDesignPublication({
             ...request.params, userId: request.userId,
             authentication: readSessionAccessAuthenticationFromRequest(request), configEnv: await readRequestHomeEnv(request),
@@ -122,7 +126,7 @@ export function registerCloudDesignPreviewPublicationRoutes(app: Fastify): void 
         config: writeConfig,
         preHandler: [app.authenticate],
         schema: { params: publicationParams, response: { 200: PublicShareReviewMutationResultV1Schema } },
-    }, async (request, reply) => withDirectoryPublication(request, reply, async () => {
+    }, async (request, reply) => withDirectoryPublication(request, reply, async reply => {
         const result = await revokeCloudDesignPublication({ userId: request.userId, ...request.params });
         if (result.ok) return reply.send({ success: true });
         if (result.error === 'not-found') return reply.code(404).send({ error: 'public_share_unavailable' });
@@ -134,7 +138,7 @@ export function registerCloudDesignPreviewPublicationRoutes(app: Fastify): void 
         config: readConfig,
         preHandler: [app.authenticate],
         schema: { params: publicationParams, querystring: reviewQuery, response: { 200: PublicShareReviewOwnerCommentsV1Schema } },
-    }, async (request, reply) => withDirectoryPublication(request, reply, async () => {
+    }, async (request, reply) => withDirectoryPublication(request, reply, async reply => {
         const comments = await inReadSnapshot(async tx => {
             const publication = await readCloudDesignPublicationInTx(tx, { userId: request.userId, ...request.params, shareId: request.query.shareId });
             return publication ? await readOwnerReviewCommentsInTx(tx, publication, request.query) : null;
