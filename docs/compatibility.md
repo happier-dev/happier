@@ -535,6 +535,9 @@ existing `internal_error` response and adds the detail. Persisted Direct takeove
 reports the same reason in the existing Action Operation failure before importing
 history. Explicit recovery retries on the same machine and uses the existing
 `replace_with_runtime_identity` attach policy to publish the chosen workspace.
+The daemon checks the chosen folder before stopping another writer or importing
+history. If launch later fails, the Direct link stays in place. A retry reuses
+the import's message IDs.
 
 Released `cli-v0.2.27` and `ui-web-v0.2.28` at
 `8b2df2ce7f9ba571dea6c2797a99d7530f258490` use passthrough Direct response schemas

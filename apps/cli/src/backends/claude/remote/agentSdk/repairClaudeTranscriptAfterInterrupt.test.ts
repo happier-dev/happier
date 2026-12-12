@@ -1,3 +1,4 @@
+import { appendFileSync } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -224,73 +225,41 @@ describe('repairClaudeTranscriptAfterInterrupt', () => {
             await mkdir(projectDir, { recursive: true });
             const transcriptPath = join(projectDir, 'sess_1.jsonl');
 
-            await writeFile(
-                transcriptPath,
-                `${JSON.stringify({
-                    type: 'assistant',
-                    uuid: 'asst_1',
-                    isSidechain: false,
-                    message: {
-                        role: 'assistant',
-                        content: [
-                            {
-                                type: 'tool_use',
-                                id: 'toolu_1',
-                                name: 'Bash',
-                                input: { command: 'sleep 1000' },
-                            },
-                        ],
-                    },
-                })}\n`,
-                'utf8',
-            );
-
-            void (async () => {
-                await new Promise((resolve) => setTimeout(resolve, 25));
-                await appendFile(
-                    transcriptPath,
-                    `${JSON.stringify({
-                        type: 'user',
-                        uuid: 'user_1',
-                        isSidechain: false,
-                        message: {
-                            role: 'user',
-                            content: [
-                                {
-                                    type: 'tool_result',
-                                    tool_use_id: 'toolu_1',
-                                    content: 'Real tool result',
-                                    is_error: false,
-                                },
-                            ],
-                        },
-                    })}\n`,
-                    'utf8',
-                );
-            })();
+            const toolUse = `${JSON.stringify({
+                type: 'assistant',
+                uuid: 'asst_1',
+                isSidechain: false,
+                sessionId: 'sess_1',
+                message: {
+                    role: 'assistant',
+                    content: [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'sleep 1000' } }],
+                },
+            })}\n`;
+            const toolResult = `${JSON.stringify({
+                parentUuid: 'asst_1',
+                type: 'user',
+                uuid: 'user_1',
+                isSidechain: false,
+                sessionId: 'sess_1',
+                message: {
+                    role: 'user',
+                    content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'Real tool result', is_error: false }],
+                },
+            })}\n`;
+            await writeFile(transcriptPath, toolUse, 'utf8');
 
             const { repairClaudeTranscriptAfterInterrupt } = await import('./repairClaudeTranscriptAfterInterrupt');
-            await repairClaudeTranscriptAfterInterrupt({
-                sessionId: 'sess_1',
-                transcriptPath,
-                workDir,
-                claudeConfigDir,
-            });
+            const providerWrite = (async () => {
+                await new Promise((resolve) => setTimeout(resolve, 75));
+                await appendFile(transcriptPath, toolResult, 'utf8');
+            })();
+            try {
+                await repairClaudeTranscriptAfterInterrupt({ sessionId: 'sess_1', transcriptPath, workDir, claudeConfigDir });
+            } finally {
+                await providerWrite;
+            }
 
-            const updated = await readFile(transcriptPath, 'utf8');
-            const entries = updated
-                .split('\n')
-                .map((line) => line.trim())
-                .filter(Boolean)
-                .map((line) => JSON.parse(line) as any);
-
-            const toolResultsForTool = entries.filter((entry) => {
-                const blocks = entry?.message?.content;
-                if (!Array.isArray(blocks)) return false;
-                return blocks.some((b: any) => b?.type === 'tool_result' && b?.tool_use_id === 'toolu_1');
-            });
-            expect(toolResultsForTool).toHaveLength(1);
-            expect(updated).not.toContain('Interrupted');
+            expect(await readFile(transcriptPath, 'utf8')).toBe(toolUse + toolResult);
         } finally {
             if (previousTimeout === undefined) {
                 delete process.env.HAPPIER_CLAUDE_TRANSCRIPT_REPAIR_WAIT_TOOL_USE_IDS_TIMEOUT_MS;
@@ -321,57 +290,36 @@ describe('repairClaudeTranscriptAfterInterrupt', () => {
             await mkdir(projectDir, { recursive: true });
             const transcriptPath = join(projectDir, 'sess_1.jsonl');
 
-            await writeFile(
-                transcriptPath,
-                `${JSON.stringify({
-                    type: 'assistant',
-                    uuid: 'asst_1',
-                    isSidechain: false,
-                    message: {
-                        role: 'assistant',
-                        content: [{ type: 'text', text: 'hi' }],
-                    },
-                })}\n`,
-                'utf8',
-            );
-
-            const fullSecondLine = JSON.stringify({
+            const firstLine = `${JSON.stringify({
+                type: 'assistant',
+                uuid: 'asst_1',
+                isSidechain: false,
+                sessionId: 'sess_1',
+                message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }] },
+            })}\n`;
+            const fullSecondLine = `${JSON.stringify({
+                parentUuid: 'asst_1',
                 type: 'user',
                 uuid: 'late1',
                 isSidechain: false,
-                message: {
-                    role: 'user',
-                    content: [{ type: 'text', text: 'PARTIAL' }],
-                },
-            });
+                sessionId: 'sess_1',
+                message: { role: 'user', content: [{ type: 'text', text: 'PARTIAL' }] },
+            })}\n`;
             const splitIndex = fullSecondLine.indexOf('PARTIAL') + 'PART'.length;
-            const prefix = fullSecondLine.slice(0, splitIndex);
-            const suffix = fullSecondLine.slice(splitIndex);
-
-            await appendFile(transcriptPath, prefix, 'utf8');
-            void (async () => {
-                await new Promise((resolve) => setTimeout(resolve, 25));
-                await appendFile(transcriptPath, `${suffix}\n`, 'utf8');
-            })();
+            await writeFile(transcriptPath, firstLine + fullSecondLine.slice(0, splitIndex), 'utf8');
 
             const { repairClaudeTranscriptAfterInterrupt } = await import('./repairClaudeTranscriptAfterInterrupt');
-            await repairClaudeTranscriptAfterInterrupt({
-                sessionId: 'sess_1',
-                transcriptPath,
-                workDir,
-                claudeConfigDir,
-            });
+            const providerWrite = (async () => {
+                await new Promise((resolve) => setTimeout(resolve, 75));
+                await appendFile(transcriptPath, fullSecondLine.slice(splitIndex), 'utf8');
+            })();
+            try {
+                await repairClaudeTranscriptAfterInterrupt({ sessionId: 'sess_1', transcriptPath, workDir, claudeConfigDir });
+            } finally {
+                await providerWrite;
+            }
 
-            const updated = await readFile(transcriptPath, 'utf8');
-            expect(updated).toContain('\"uuid\":\"late1\"');
-            expect(updated).toContain('PARTIAL');
-
-            const lines = updated
-                .split('\n')
-                .map((line) => line.trim())
-                .filter(Boolean);
-            expect(lines).toHaveLength(2);
-            expect(() => JSON.parse(lines[1] as string)).not.toThrow();
+            expect(await readFile(transcriptPath, 'utf8')).toBe(firstLine + fullSecondLine);
         } finally {
             if (previousTimeout === undefined) {
                 delete process.env.HAPPIER_CLAUDE_TRANSCRIPT_REPAIR_WAIT_TOOL_USE_IDS_TIMEOUT_MS;
@@ -505,6 +453,7 @@ describe('repairClaudeTranscriptAfterInterrupt', () => {
                     type: 'assistant',
                     uuid: 'asst_1',
                     isSidechain: false,
+                    sessionId: 'sess_1',
                     message: {
                         role: 'assistant',
                         content: [
@@ -520,36 +469,28 @@ describe('repairClaudeTranscriptAfterInterrupt', () => {
                 'utf8',
             );
 
+            vi.resetModules();
+            const { repairClaudeTranscriptAfterInterrupt } = await import('./repairClaudeTranscriptAfterInterrupt');
             let tick = 0;
             const interval = setInterval(() => {
                 tick += 1;
-                void appendFile(
-                    transcriptPath,
-                    `${JSON.stringify({
-                        type: 'system',
-                        uuid: `tick_${tick}`,
-                        isSidechain: false,
-                        message: { role: 'system', content: [{ type: 'text', text: 'busy' }] },
-                    })}\n`,
-                    'utf8',
-                ).catch(() => {});
+                appendFileSync(transcriptPath, `${JSON.stringify({
+                    type: 'system',
+                    uuid: `tick_${tick}`,
+                    isSidechain: false,
+                    sessionId: 'sess_1',
+                    message: { role: 'system', content: [{ type: 'text', text: 'busy' }] },
+                })}\n`, 'utf8');
             }, 5);
-
-            vi.resetModules();
-            const { repairClaudeTranscriptAfterInterrupt } = await import('./repairClaudeTranscriptAfterInterrupt');
-            await repairClaudeTranscriptAfterInterrupt({
-                sessionId: 'sess_1',
-                transcriptPath,
-                workDir,
-                claudeConfigDir,
-            });
-
-            clearInterval(interval);
-            await new Promise((resolve) => setTimeout(resolve, 175));
+            try {
+                await repairClaudeTranscriptAfterInterrupt({ sessionId: 'sess_1', transcriptPath, workDir, claudeConfigDir });
+            } finally {
+                clearInterval(interval);
+            }
 
             const updated = await readFile(transcriptPath, 'utf8');
-            expect(updated).not.toContain('\"type\":\"tool_result\"');
-            expect(updated).not.toContain('Interrupted');
+            expect(updated).toContain('"uuid":"tick_1"');
+            expect(updated).not.toContain('"type":"tool_result"');
         } finally {
             if (previousTimeout === undefined) {
                 delete process.env.HAPPIER_CLAUDE_TRANSCRIPT_REPAIR_WAIT_TOOL_USE_IDS_TIMEOUT_MS;
