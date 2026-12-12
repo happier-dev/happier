@@ -1,7 +1,7 @@
 import { authoringMemoryDefaults, projectAuthoringMemory } from '@/sync/store/domains/authoringMemory';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { FlushHookEffectsOptions } from '@/dev/testkit/hooks/flushHookEffects';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -24,6 +24,7 @@ import { ProviderConnectionIdSchema} from '@happier-dev/protocol/providers/ids';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 import { DaemonProviderModelProjectionResponseV1Schema, RPC_METHODS, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import type { PluginUiSessionPlacementCandidateV1 } from '@happier-dev/protocol/plugins/ui';
 import type { SessionModelProjectionGroup } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
 import { ModalPortalTargetProvider } from '@/modal/portal/ModalPortalTarget';
@@ -185,6 +186,8 @@ const platformOsState = vi.hoisted(() => ({
 const modalShowMock = vi.hoisted(() => vi.fn());
 const modalAlertMock = vi.hoisted(() => vi.fn());
 const modalConfirmMock = vi.hoisted(() => vi.fn(async () => false));
+// What the Machine's native Agent probe reports; the daemon answers it whenever the composer reads the inventory.
+const agentSignInState = vi.hoisted(() => ({ status: 'signedIn' as 'signedIn' | 'signedOut' }));
 const openExternalSessionsResumeIdPickerModalMock = vi.hoisted(() => vi.fn<(args: unknown) => Promise<string | null>>(async () => 'session-picked'));
 const fireAndForgetState = vi.hoisted(() => ({
     promises: [] as Promise<unknown>[],
@@ -945,7 +948,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
                     return [[capability.id, { ok: true, checkedAt: Date.now(), data: {
                         installed: true, version: '1', latestVersion: '1',
                         update: { supported: false, command: null },
-                        signIn: { status: 'signedIn', loginSupport: 'status_only' },
+                        signIn: { status: agentSignInState.status, loginSupport: 'status_only' },
                         platform: { supported: true },
                         install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null },
                         dependencies: [],
@@ -982,6 +985,10 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
                     v: 1, definitions: settingsState.acpCatalogSettingsV1.backends,
                 }) },
             });
+            // An Account that has configured no Provider connection answers its catalog row as present and empty.
+            if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) return Response.json({ status: 'present', revision: 1,
+                content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 },
+            });
             const profileResponse = createProfileCatalogHttpResponse(path, settingsState);
             if (profileResponse) return profileResponse;
             return null;
@@ -1007,6 +1014,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         routerSetParamsMock.mockClear();
         featureFlags.automationsEnabled = false;
         featureFlags.externalSessionsEnabled = false;
+        agentSignInState.status = 'signedIn';
         featureFlags.providersEnabled = false;
         agentResumeSupportState.supportsVendorResume = false;
         externalSessionBrowseSupportState.supported = false;
@@ -1307,7 +1315,6 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
         const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
         const { useMachineAgent } = await import('@/agents/machineAgents/useMachineAgents');
-        const { machineCollectionHref } = await import('@/components/settings/machines/collection/machineCollectionModel');
         const profile = { id: getActiveServerSnapshot().serverId };
         const accountId = 'new-session-blocker-account';
         const machineId = 'machine-2';
@@ -1317,6 +1324,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         activeStorageScope = await activateStorageAccountScope({ serverId: profile.id, accountId });
         let hook: Awaited<ReturnType<typeof renderNewSessionScreenModel>> | null = null;
         let unmountAgent: (() => Promise<void>) | null = null;
+        agentSignInState.status = 'signedOut';
         try {
             activeServerAccountScopeState.value = { serverId: profile.id, accountId };
             // Retain the exact authored machine while the Home resolver is pending.
@@ -1370,7 +1378,11 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             const resolvedModel = hook.getCurrent();
             if (resolvedModel.variant !== 'simple') throw new Error('Expected the simple composer');
             await act(async () => { resolvedModel.simpleProps.connectionStatus?.action?.onPress(); });
-            expect(routerPushMock).toHaveBeenLastCalledWith(machineCollectionHref({ machineId, serverId: profile.id }));
+            // Sign-in opens the Agent setup sheet for the exact Machine the draft authored.
+            expect(modalShowMock).toHaveBeenLastCalledWith(expect.objectContaining({ props: { target: expect.objectContaining({
+                serverId: profile.id, machineId, agent: expect.objectContaining({ agentId: 'claude' }),
+            }) } }));
+            expect(routerPushMock).not.toHaveBeenCalled();
         } finally {
             await unmountAgent?.();
             await hook?.unmount();
@@ -1562,10 +1574,14 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             expect((model?.simpleProps?.agentPickerOptions ?? []).map((o: any) => o?.label)).toContain('Codex (Projected A)');
         });
 
+        // Machine ids are Home-scoped: the draft reopened on Server B authors Server B's Machine, not Server A's.
+        await hook.unmount();
         targetServerState.targetServerId = 'server-b';
         targetServerState.targetServerName = 'Server B';
-
-        await hook.rerender();
+        persistedDraft.targetServerId = 'server-b' as any;
+        await renderNewSessionScreenModel((nextModel) => {
+            model = nextModel;
+        });
         await settleNewSessionScreenModel();
 
         await waitForModelAssertion(() => {
@@ -1899,11 +1915,9 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
     it('shares the pending experimental-model transaction with compact agent-picker details', async () => {
         settingsState.useEnhancedSessionWizard = true;
         featureFlags.providersEnabled = true;
-        const modalResult = createDeferred<boolean>();
-        modalConfirmMock.mockReturnValueOnce(modalResult.promise);
 
         let model: any = null;
-        await renderNewSessionScreenModel((nextModel) => {
+        const hook = await renderNewSessionScreenModel((nextModel) => {
             model = nextModel;
         });
         await settleNewSessionScreenModel();
@@ -1947,10 +1961,9 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         }
         expect(detail.props.experimentalConfirmation).toBe(pendingConfirmation);
 
-        await act(async () => {
-            modalResult.resolve(false);
-            await confirmationResult;
-        });
+        // The transaction waits for the person's approval; leaving the screen withdraws it.
+        await hook.unmount();
+        await expect(confirmationResult).resolves.toBe(false);
     });
 
     it.each(['native', 'account_provider_connection'] as const)('retains the %s V2 carrier through the wizard model Action', async (source) => {
@@ -2385,6 +2398,12 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         await renderNewSessionScreenModel(() => {
             renderCount += 1;
         });
+        // Preflight and inventory reads start after the first composer paint and commit on their own; the
+        // equivalent-draft reload is measured from the screen they leave behind.
+        await flushInteractionQueue();
+        // The first focus pass refreshes the repository snapshot, which publishes once; the draft reload is
+        // measured on the second pass, from the screen the first one leaves behind.
+        await runFocusEffectsAndSettle();
 
         const renderedCount = renderCount;
 
@@ -3082,7 +3101,10 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         if (!rendered) {
             throw new Error('expected resume popover content');
         }
-        expect(rendered.props.resumeBrowse).toEqual(expect.objectContaining({ enabled: true }));
+        // The popover content is the Cloud/Machine location tabs followed by the selection content.
+        const selectionContent = React.Children.toArray(rendered.props.children)
+            .find((child): child is React.ReactElement<{ resumeBrowse?: unknown }> => React.isValidElement(child) && 'resumeBrowse' in (child.props as object));
+        expect(selectionContent?.props.resumeBrowse).toEqual(expect.objectContaining({ enabled: true }));
 
         const popoverScreen = await renderScreen(rendered);
         await popoverScreen.pressByTestIdAsync('resume-id-browse-trigger');
@@ -3404,6 +3426,10 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
     });
 
     it('keeps an explicit Default Environment selection when last-used profile state changes', async () => {
+        // A saved draft carries its own profile choice (null is "Default Environment"), so the last-used
+        // profile seeds only a composer that has no saved draft yet.
+        loadNewSessionDraftMock.mockImplementation(() => null);
+        onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
         settingsState.useProfiles = true;
         settingsState.useEnhancedSessionWizard = true;
         authoringMemoryState.lastUsedProfile = 'profile_previous';
@@ -3584,14 +3610,15 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         await hook.rerender();
 
         expect(model?.simpleProps?.machineName).toBe('Machine One');
-        expect(model?.simpleProps?.selectedPath).toBe('/home/one');
+        // A Machine without a recent folder opens at its home intent; its native owner expands the `~`.
+        expect(model?.simpleProps?.selectedPath).toBe('~');
         expect(model?.simpleProps?.selectedWorkspaceId).toBeUndefined();
         expect(model?.simpleProps?.selectedWorkspaceLocationId).toBeUndefined();
         expect(model?.simpleProps?.selectedWorkspaceCheckoutId).toBeUndefined();
         expect(model?.simpleProps?.checkoutCreationDraft).toBeNull();
         expect(useCreateNewSessionArgsRef.current).toEqual(expect.objectContaining({
             authoringDraft: expect.objectContaining({
-                directory: '/home/one',
+                directory: '~',
                 checkoutCreationDraft: null,
             }),
         }));
