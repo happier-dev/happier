@@ -66,6 +66,7 @@ export const en = {
     agentSignInTitle: 'How agents sign in',
     subscriptionTitle: 'Subscription',
     subscriptionNone: 'No subscription',
+    subscriptionActive: 'Active',
     subscriptionRenewsIn: ({ days }: { days: number }) => days === 0 ? 'Renews today' : days === 1 ? 'Renews tomorrow' : `Renews in ${days} days`,
     subscriptionEndsIn: ({ days }: { days: number }) => days === 0 ? 'Not renewing · ends today' : `Not renewing · ends in ${days} days`,
     subscriptionPeriodEndsIn: ({ days }: { days: number }) => days === 0 ? 'Period ends today' : `Period ends in ${days} days`,

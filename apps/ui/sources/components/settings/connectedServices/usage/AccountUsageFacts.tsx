@@ -37,6 +37,8 @@ export const AccountSubscriptionLine = React.memo(function AccountSubscriptionLi
     const warning = presented.state === 'ends';
     const text = presented.state === 'none'
         ? t('connectedServicesCollection.subscriptionNone')
+        : presented.state === 'active'
+            ? t('connectedServicesCollection.subscriptionActive')
         : presented.state === 'renews'
             ? t('connectedServicesCollection.subscriptionRenewsIn', { days: presented.days ?? 0 })
             : presented.state === 'ends'
@@ -48,7 +50,7 @@ export const AccountSubscriptionLine = React.memo(function AccountSubscriptionLi
                 <View style={[styles.dot, {
                     backgroundColor: warning
                         ? theme.colors.state.warning.foreground
-                        : presented.state === 'renews' ? theme.colors.status.connected : theme.colors.text.tertiary,
+                        : presented.state === 'renews' || presented.state === 'active' ? theme.colors.status.connected : theme.colors.text.tertiary,
                 }]} />
                 <Text style={[styles.text, warning ? styles.warning : null]} numberOfLines={1}>{text}</Text>
             </View>

@@ -35,9 +35,11 @@ describe('presentAccountSubscription (lab csvc C1/D1: renews, not renewing, chec
         });
     });
 
-    it('claims nothing it was not told: unavailable, or a subscription without a period end', () => {
+    it('claims nothing it was not told: unavailable is hidden, and a subscription without a period end is only active', () => {
         expect(presentAccountSubscription(subscription({ status: 'unavailable' }), NOW)).toBeNull();
-        expect(presentAccountSubscription(subscription({ currentPeriodEndAtMs: undefined }), NOW)).toBeNull();
+        expect(presentAccountSubscription(subscription({ renewal: 'unknown', currentPeriodEndAtMs: undefined }), NOW)).toMatchObject({
+            state: 'active', days: null, endsAtMs: null,
+        });
         expect(presentAccountSubscription(null, NOW)).toBeNull();
         expect(presentAccountSubscription(subscription({ status: 'none' }), NOW)).toMatchObject({ state: 'none' });
     });
