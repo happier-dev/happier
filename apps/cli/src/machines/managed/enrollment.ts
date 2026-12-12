@@ -81,7 +81,8 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
     await approveTerminalAuthRequest({ publicKey, pairing, supportsTokenOnly, target: input.target,
       accountCredentials: input.accountCredentials, invocationAuthority, signal,
       ...(approveManagedPairing
-        ? { submitApproval: payload => approveManagedPairing({ ...payload, machineId, installationId }) } : {}),
+        ? { submitApproval: payload => approveManagedPairing({ ...payload,
+          ...(machineId ? { machineId } : {}), ...(installationId ? { installationId } : {}) }) } : {}),
       ...(invocationAuthority === 'present_user' && !configuration.isDaemonProcess && !('source' in input)
         ? { presentPhoneApproval: presentPhoneApprovalInTerminal } : {}),
     });

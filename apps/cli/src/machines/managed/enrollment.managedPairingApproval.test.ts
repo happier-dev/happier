@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
-import { openTerminalProvisioningV3Response } from '@happier-dev/protocol';
+import { createCanonicalJsonSigningInput, openTerminalProvisioningV3Response } from '@happier-dev/protocol';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { PresentUserApprovalRequiredError } from '@happier-dev/cli-common/homeEnrollment';
 import { DoctorSnapshotDaemonStatusSchema } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
@@ -32,6 +32,7 @@ type HarnessOptions = Readonly<{
     requesterAccountId?: string;
     enrollmentAccountId?: string;
     sessionCaller?: Readonly<{ sessionId: string }>;
+    omitPairingIdentity?: boolean;
 }>;
 
 async function createReconcileAuthorityHarness(options: HarnessOptions = {}) {
@@ -58,7 +59,7 @@ async function createReconcileAuthorityHarness(options: HarnessOptions = {}) {
         kind: 'remote_home_enrollment_pairing_request',
         protocolVersion: 1,
         publicKey,
-        machineId: 'guest-machine-exact', installationId: 'guest-installation-exact',
+        ...(options.omitPairingIdentity ? {} : { machineId: 'guest-machine-exact', installationId: 'guest-installation-exact' }),
         homeServerIdentityId: homeId,
         pairing: {
             secretB64Url: Buffer.alloc(32, 9).toString('base64url'),
@@ -427,6 +428,24 @@ describe('managed pairing approval admission', () => {
                 accountCredentials: { token: h.requesterToken, encryption: null }, invocationAuthority: 'present_user' });
             expect(h.authPosts).toHaveLength(1);
             expect(h.pairingApprovals).toEqual([]);
+        } finally { await h.dispose(); }
+    });
+    it('omits undefined machineId and installationId so canonical JSON signing succeeds for fresh guests', async () => {
+        const h = await createReconcileAuthorityHarness({ omitPairingIdentity: true });
+        try {
+            await expect(reconcileManagedMachine({ input: h.createInput(), options: {
+                requestId: 'acquire-request-fresh-1', context: { surface: 'agent', authority: 'account_automation',
+                    externalActionExecutionAuthorization: h.authorization,
+                    operationAcceptance: { operationId: 'op-managed-pairing-fresh', actionId: MANAGED_ACQUIRE_ACTION_ID_V1, accept() {} },
+                    operationOwnerUpdate: autoApprovePromptUpdate(),
+                } }, client: h.createClient(), machine: h.baseMachine, action: MANAGED_ACQUIRE_ACTION_ID_V1,
+            })).resolves.toBeNull();
+            expect(h.pairingApprovals).toHaveLength(1);
+            const posted = h.pairingApprovals[0];
+            expect(() => createCanonicalJsonSigningInput(posted)).not.toThrow();
+            if (!isRecord(posted) || !isRecord(posted.pairingApproval)) throw new Error('Missing pairingApproval');
+            expect('machineId' in posted.pairingApproval).toBe(false);
+            expect('installationId' in posted.pairingApproval).toBe(false);
         } finally { await h.dispose(); }
     });
 });
