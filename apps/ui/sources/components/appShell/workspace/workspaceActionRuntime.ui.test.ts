@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Href } from 'expo-router';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { standardCleanup } from '@/dev/testkit';
 import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
@@ -90,19 +89,19 @@ describe('workspace UI Action approval presentation', () => {
         },
     );
 
-    it('opens the authenticated approval on its Home while retaining the tabs the pending close has not removed', async () => {
-        const { serverId, scope } = await activateApprovalHome('workspace-approval', 'alice');
+    it('confirms a person\'s own close-all in place, retaining every tab until the answer, and creates no Inbox approval', async () => {
+        const { serverId } = await activateApprovalHome('workspace-approval', 'alice');
         const workspace = mountWorkspace(serverId);
-        const result = await executeWorkspaceUiAction({ actionId: 'workspace.tabs.close_all', input: { groupId: 'group:1' } }, workspace.openApproval);
-        expect(result).toMatchObject({ ok: true });
-        if (!result.ok) throw new Error(result.error);
-        const pending = ActionApprovalRequestCreatedResultSchema.parse(result.result);
-        expect(homes.artifacts(serverId).readPlainBody(pending.artifactId)).not.toBeNull();
-        expect(workspace.state().tabs.close).toBeDefined();
+        const confirmation = holdNativeConfirmation();
+        const closing = executeWorkspaceUiAction({ actionId: 'workspace.tabs.close_all', input: { groupId: 'group:1' } }, workspace.openApproval);
+        await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
         expect(workspace.state().tabs.keep).toBeDefined();
-        const opened = new URL(workspace.hrefs.at(-1) ?? '', 'https://workspace.test');
-        expect(opened.pathname).toBe(`/inbox/approvals/${pending.artifactId}`);
-        expect(opened.searchParams.get('serverId')).toBe(scope.serverId);
+        expect(workspace.state().tabs.close).toBeDefined();
+        confirmation.settle(true);
+        expect(await closing).toMatchObject({ ok: true });
+        expect(workspace.state().tabs.close).toBeUndefined();
+        expect(workspace.state().tabs.keep).toBeDefined();
+        expect(homes.artifacts(serverId).list()).toHaveLength(0);
     });
 
     it.each(['disabled', 'require', 'waive'] as const)('admits an explicit pinned close through the %s UI policy', async policy => {
@@ -144,22 +143,17 @@ describe('workspace UI Action approval presentation', () => {
         }
     });
 
-    it('keeps an acknowledged approval after Account retirement without opening it in the new Account workspace', async () => {
+    it('finishes a confirmed own close-all when the active Account changes while the confirmation is open', async () => {
         const { serverId } = await activateApprovalHome('workspace-original', 'alice');
         const workspace = mountWorkspace(serverId);
-        let release!: () => void;
-        const acknowledgment = new Promise<void>(resolve => { release = resolve; });
-        homes.artifacts(serverId).afterNextCreate(() => acknowledgment);
-        const pendingResult = executeWorkspaceUiAction({ actionId: 'workspace.tabs.close_all', input: { groupId: 'group:1' } }, workspace.openApproval);
-        try {
-            await waitForHomeGovernance(() => expect(homes.artifacts(serverId).list()).toHaveLength(1));
-            await activateApprovalHome('workspace-current', 'bob');
-        } finally { release(); }
-        const result = await pendingResult;
-        expect(result).toMatchObject({ ok: true });
-        if (!result.ok) throw new Error(result.error);
-        expect(ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success).toBe(true);
-        expect(workspace.hrefs).toEqual([]);
-        expect(workspace.state().groups['group:1'].tabIds).toEqual(['keep', 'close']);
+        const confirmation = holdNativeConfirmation();
+        const closing = executeWorkspaceUiAction({ actionId: 'workspace.tabs.close_all', input: { groupId: 'group:1' } }, workspace.openApproval);
+        await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
+        await activateApprovalHome('workspace-current', 'bob');
+        confirmation.settle(true);
+        // The person confirmed their own close of their own workspace: the answer is not an Account-bound approval.
+        expect(await closing).toMatchObject({ ok: true });
+        expect(workspace.state().tabs.close).toBeUndefined();
+        expect(homes.artifacts(serverId).list()).toHaveLength(0);
     });
 });

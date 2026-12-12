@@ -21,17 +21,20 @@ const entries = Array.from({ length: totalFiles }, (_, index) => ({ ...entry, pa
 type StatusPayload = Readonly<{ detail?: string; entriesPage?: Readonly<{ limit: number; cursor?: number; path?: string }> }>;
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
 let statusReads: StatusPayload[];
+const scmPagingMachine = { operationProtocolCapabilitiesRevision: 1,
+    operationProtocolCapabilities: { scmStatusSnapshotPaging: { protocolVersions: [1] } } } satisfies Parameters<typeof createMachineFixture>[0];
 
 beforeEach(async () => {
     standardCleanup();
     statusReads = [];
     const read = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-file-views.test',
         serverIdentityId: 'srv_scm_row', accountId: 'alice', machineId: 'm1', tokenEpoch: 0,
+        // The Machine row the Home serves on refresh carries the daemon's paging capability, as the stored fixture does.
+        machine: scmPagingMachine,
         actionId: 'daemon.filesystem.readFile',
         execute: async () => ({ success: true, content: Buffer.from('export const x = 1;\n').toString('base64') }) });
     fixture = await createSessionFilesViewFixture({ serverIdentityId: 'srv_scm_row',
-        machine: createMachineFixture({ id: 'm1', operationProtocolCapabilitiesRevision: 1,
-            operationProtocolCapabilities: { scmStatusSnapshotPaging: { protocolVersions: [1] } } }),
+        machine: createMachineFixture({ id: 'm1', ...scmPagingMachine }),
         credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) },
         request: async (url, init) => {
             const parsed = new URL(String(url));

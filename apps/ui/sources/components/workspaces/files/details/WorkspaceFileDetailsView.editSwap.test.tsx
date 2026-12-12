@@ -364,7 +364,9 @@ describe('File page View → Edit swap', () => {
             await act(async () => { screen.findByType(FilePageHeader).props.edit.onPress(); });
             await vi.waitFor(() => expect(screen.findAllByType(FileEditorPanel)).toHaveLength(1));
             const draft = svg.replace('attempts = 3', 'attempts = 19');
-            await act(async () => { screen.findByType(FileEditorPanel).props.onChange(draft); });
+            // Type through the engine's own surface (its document), as a person does; the state's draft follows it.
+            const { MonacoFallbackSurface } = await import('@/components/ui/code/editor/surfaces/MonacoFallbackSurface.web');
+            await act(async () => { screen.findByType(MonacoFallbackSurface).props.onChangeText(draft); });
             for (const mode of ['diff', 'file'] as const) {
                 await act(async () => { await screen.findByType(FilePageHeader).props.onDisplayMode(mode); });
                 await flushHookEffects();

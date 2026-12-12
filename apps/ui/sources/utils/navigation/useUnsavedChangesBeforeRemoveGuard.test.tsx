@@ -70,8 +70,9 @@ describe('useUnsavedChangesBeforeRemoveGuard', () => {
             });
             return null;
         }
+        // Hosted destinations that carry no Session scope: the guard registry is what is under test.
         function Hosts(props: Readonly<{ focused: 'a' | 'b' }>) {
-            return <>{(['a', 'b'] as const).map((which) => <DestinationInstanceHost key={which} tabId={which} ref={{ kind: 'session', params: { id: which, serverId: `home-${which}` } }} pathname={`/session/${which}`} focused={props.focused === which} visible><Probe which={which} /></DestinationInstanceHost>)}</>;
+            return <>{(['a', 'b'] as const).map((which) => <DestinationInstanceHost key={which} tabId={which} ref={{ kind: 'inbox', params: {} }} pathname="/inbox" focused={props.focused === which} visible><Probe which={which} /></DestinationInstanceHost>)}</>;
         }
         const screen = await renderScreen(<Hosts focused="a" />);
         const navigate = vi.fn();

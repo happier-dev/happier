@@ -19,6 +19,11 @@ import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepa
 
 installSessionFilesViewBoundaries({ platformOS: 'web' });
 await prepareSessionFilesViewTestkit();
+// The finding body and its follow-up composer are lazy chunks: load them once so a settled page shows, or withholds, the composer.
+await Promise.all([
+  import('@/components/reviews/finding/ReviewFindingBody'),
+  import('@/components/sessions/reviews/findings/ReviewFollowUpComposer'),
+]);
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefined;
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); fixture = undefined; });
 
@@ -94,11 +99,14 @@ it('retains partial results and question states through an unavailable refresh, 
       expect(screen.findByTestId(`review-question-answer:${runId}-answered`)).toBeNull();
       expect(screen.findByTestId(`review-question:${runId}-superseded`)).toBeNull();
     }
-    const composer = screen.findByTestId(`review-finding-ask-field:${root.id}`);
-    expect(composer, 'A current retained appearance must expose the existing clarification composer').not.toBeNull();
-    const input = composer!.findAll(node => node.props.testID === 'new-session-composer-input' && typeof node.props.onChangeText === 'function')[0]!;
+    const composer = await vi.waitFor(() => {
+      const found = screen.findByTestId(`review-finding-ask-field:${root.id}`);
+      expect(found, 'A current retained appearance must expose the existing clarification composer').not.toBeNull();
+      return found!;
+    });
+    const input = composer.findAll(node => node.props.testID === 'new-session-composer-input' && typeof node.props.onChangeText === 'function')[0]!;
     await act(async () => changeTextTestInstance(input, 'Why is this still a defect?'));
-    const send = composer!.findAll(node => node.props.testID === 'new-session-composer-send' && typeof node.props.onPress === 'function')[0]!;
+    const send = composer.findAll(node => node.props.testID === 'new-session-composer-send' && typeof node.props.onPress === 'function')[0]!;
     expect(send.props.accessibilityLabel).toBe(t('common.send'));
     await act(async () => { await send.props.onPress(); });
     await vi.waitFor(() => expect(fixture!.requests.filter(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ACTION)

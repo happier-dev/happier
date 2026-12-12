@@ -119,6 +119,12 @@ function emitActiveServerSnapshot(snapshot: ActiveServerSnapshot) {
     }
 }
 
+// The Agent screen shows Session defaults (and the Connected Account chooser) only for an Agent that declares Sessions.
+const DECLARED_SESSION_CAPABILITIES = {
+    surfaces: ['terminal'],
+    sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true },
+} as const;
+
 function buildExternalSessionsAgentProjection() {
     return {
         ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE,
@@ -770,6 +776,10 @@ vi.mock('@/agents/catalog/catalog', async (importOriginal) => {
     };
 });
 
+// An Agent screen offers its Session defaults only for an Agent that declares Sessions; a mocked entry declares them unless it says otherwise.
+const withDeclaredSessions = vi.hoisted(() => <T extends { capabilities?: unknown }>(entry: T | null) => entry === null ? null : {
+    capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } }, ...entry,
+});
 vi.mock('@/agents/backendCatalog/agentCatalogProjection', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/agents/backendCatalog/agentCatalogProjection')>();
     return {
@@ -782,14 +792,14 @@ vi.mock('@/agents/backendCatalog/agentCatalogProjection', async (importOriginal)
             if (!currentAgentId) {
                 return entries;
             }
-            const mockedProjection = mockAgentCatalogProjection(currentAgentId, params);
+            const mockedProjection = withDeclaredSessions(mockAgentCatalogProjection(currentAgentId, params));
             if (!mockedProjection || entries.some((entry) => entry.agentId === mockedProjection.agentId)) {
                 return entries;
             }
             return [...entries, mockedProjection];
         },
         resolveAgentCatalogProjection: (agentId: string, params?: Record<string, unknown>) =>
-            mockAgentCatalogProjection(agentId, params) ?? actual.resolveAgentCatalogProjection(agentId, params as Parameters<typeof actual.resolveAgentCatalogProjection>[1]),
+            withDeclaredSessions(mockAgentCatalogProjection(agentId, params)) ?? actual.resolveAgentCatalogProjection(agentId, params as Parameters<typeof actual.resolveAgentCatalogProjection>[1]),
     };
 });
 
@@ -1636,15 +1646,15 @@ describe('PluginAgentSettingsScreen', () => {
             await Promise.resolve();
         });
 
-        expect(mutateAccountSettingsOnceMock).toHaveBeenCalledTimes(1);
-        const mutate = mutateAccountSettingsOnceMock.mock.calls[0]![0].mutate;
-        const next = mutate({
-            externalSessionsSettingsV1: settingsState.externalSessionsSettingsV1,
-        });
-        expect(next.settings.externalSessionsSettingsV1.autoLinkSourcePolicies).toEqual([
-            expect.objectContaining({ sourcePolicyId: `es-source-policy:v1:${'b'.repeat(64)}` }),
-            expect.objectContaining({ sourcePolicyId: `es-source-policy:v1:${'c'.repeat(64)}` }),
-        ]);
+        // The toggle writes through the Account setting Action, so the removal lands as one Account Settings write.
+        await vi.waitFor(() => expect(settingsWriteSpy, JSON.stringify(observedActionResults)).toHaveBeenCalledWith(expect.objectContaining({
+            externalSessionsSettingsV1: expect.objectContaining({
+                autoLinkSourcePolicies: [
+                    expect.objectContaining({ sourcePolicyId: `es-source-policy:v1:${'b'.repeat(64)}` }),
+                    expect.objectContaining({ sourcePolicyId: `es-source-policy:v1:${'c'.repeat(64)}` }),
+                ],
+            }),
+        })));
     });
 
     it('renders the selected qualified Agent hook status through the shared machine controller', async () => {
@@ -1679,6 +1689,8 @@ describe('PluginAgentSettingsScreen', () => {
             machineId: 'm1',
             serverId: 'server1',
             signal: expect.any(AbortSignal),
+            // The passive inventory read shares one in-flight answer through the machine RPC read admission.
+            readAdmission: { run: expect.any(Function) },
             method: 'daemon.plugins.sessionHooks.status.get',
             payload: {
                 machineId: 'm1',
@@ -1753,6 +1765,8 @@ describe('PluginAgentSettingsScreen', () => {
             machineId: 'm1',
             serverId: 'server1',
             signal: expect.any(AbortSignal),
+            // The passive inventory read shares one in-flight answer through the machine RPC read admission.
+            readAdmission: { run: expect.any(Function) },
             method: 'daemon.plugins.sessionHooks.status.get',
             payload: {
                 machineId: 'm1',
@@ -2099,6 +2113,8 @@ describe('PluginAgentSettingsScreen', () => {
             machineId: 'm1',
             serverId: 'server1',
             signal: expect.any(AbortSignal),
+            // The passive inventory read shares one in-flight answer through the machine RPC read admission.
+            readAdmission: { run: expect.any(Function) },
             method: 'daemon.plugins.sessionHooks.status.get',
             payload: {
                 machineId: 'm1',
@@ -2588,6 +2604,7 @@ describe('PluginAgentSettingsScreen', () => {
                     ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE.agentsById,
                     'acme.review.provider': {
                         ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE.agentsById['acme.review.provider'],
+                        capabilities: DECLARED_SESSION_CAPABILITIES,
                         connectedAccounts: [{
                             purpose: 'primary',
                             service: { pluginId: 'acme.review', localId: 'account' },
@@ -2604,9 +2621,12 @@ describe('PluginAgentSettingsScreen', () => {
         const chooser = screen.findByType('ConnectedAccountPurposeTargetChooser' as any);
         expect(chooser.props.value).toBeNull();
         chooser.props.onChange(null);
-        await vi.waitFor(() => expect(settingsWriteSpy, JSON.stringify(observedActionResults)).toHaveBeenCalledWith(expect.objectContaining({
-            connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} },
-        })));
+        // The existing purpose row, empty or not, is the sole default authority: the legacy key is a one-time
+        // activation source that is never rewritten, so clearing applies to the catalog and writes no Settings.
+        await vi.waitFor(() => expect(observedActionResults).toEqual([expect.objectContaining({ ok: true })]));
+        expect(purposes.value).toMatchObject({ v: 1, bindings: [] });
+        expect(settingsWriteSpy).not.toHaveBeenCalled();
+        expect(screen.findByType('ConnectedAccountPurposeTargetChooser' as any).props.value).toBeNull();
     });
 
     it('keeps the last-known purpose selection available during refetch and withdraws it when authority is lost', async () => {
@@ -2650,6 +2670,7 @@ describe('PluginAgentSettingsScreen', () => {
                     ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE.agentsById,
                     'acme.review.provider': {
                         ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE.agentsById['acme.review.provider'],
+                        capabilities: DECLARED_SESSION_CAPABILITIES,
                         connectedAccounts: [{
                             purpose: 'primary',
                             service: { pluginId: 'acme.review', localId: 'account' },
@@ -2702,6 +2723,7 @@ describe('PluginAgentSettingsScreen', () => {
                     ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE.agentsById,
                     'acme.review.provider': {
                         ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE.agentsById['acme.review.provider'],
+                        capabilities: DECLARED_SESSION_CAPABILITIES,
                         connectedAccounts: [{
                             purpose: 'primary',
                             service: { pluginId: 'acme.review', localId: 'account' },

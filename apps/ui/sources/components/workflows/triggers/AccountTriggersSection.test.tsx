@@ -451,7 +451,8 @@ describe('Account Workflow Library and settings', () => {
         await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-trigger-popover-toggle'),
             JSON.stringify({ writes: writes().length, text: screen.getTextContent() })).not.toBeNull());
         expect(screen.findByType(AccountTriggerEditorPopover).props.open.set).toMatchObject({ automationId: set.automationId, revision: 7 });
-        expect(exactReads()).toHaveLength(scope === 'account' ? 1 : 0);
+        // A Session's held set needs no read; a set it has not yet held is read once through its Session admission, as one exact Automation read (44572dc9773).
+        expect(exactReads()).toHaveLength(scope === 'session' ? 0 : 1);
         expect(Object.hasOwn(storage.getState().workflowTriggerSetIdsByQuery, '')).toBe(false);
         await act(async () => screen.findByType(TriggerPopover).props.onHistory?.());
         expect(screen.findByType(TriggerPopover).props.pushedPage?.content.props.nextRunAt).toBe(123);
