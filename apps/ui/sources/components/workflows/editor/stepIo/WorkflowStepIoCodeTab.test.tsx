@@ -18,7 +18,7 @@ const definition = (code: string, timeoutMs?: number): WorkflowDefinitionV1 => (
     version: 1,
     defaults: {},
     inputs: [],
-    blocks: [{ kind: 'code', id: 'fetch', name: 'Fetch', code, ...(timeoutMs === undefined ? {} : { timeoutMs }) }],
+    blocks: [{ kind: 'code', id: 'fetch', name: 'Fetch', code, input: [], ...(timeoutMs === undefined ? {} : { timeoutMs }) }],
 });
 
 async function renderTab(code: string, options: Readonly<{ timeoutMs?: number; placement?: 'machine' | 'sandbox'; machineLabel?: string }> = {}) {

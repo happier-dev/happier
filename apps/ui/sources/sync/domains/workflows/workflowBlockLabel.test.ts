@@ -56,5 +56,10 @@ describe('workflowBlockLabel', () => {
 
         expect(workflowDefinitionPromptTitle(definition)).toBe('Review the release changes');
         expect(workflowStepPromptLabel(step)).toBe('Review the release changes');
+        // Code and Finish hold no steps: the title reads past them to the first prompt, or has none.
+        const code = { kind: 'code' as const, id: 'read', code: 'return 1;', input: [] };
+        const finish = { kind: 'finish' as const, id: 'done', outcome: 'no_work' as const };
+        expect(workflowDefinitionPromptTitle({ ...definition, blocks: [code, step] })).toBe('Review the release changes');
+        expect(workflowDefinitionPromptTitle({ ...definition, blocks: [code, finish] })).toBeNull();
     });
 });

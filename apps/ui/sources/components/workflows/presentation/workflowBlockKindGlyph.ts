@@ -18,5 +18,5 @@ export const WORKFLOW_BLOCK_KIND_GLYPH = {
     parallel: 'git-branch',
     loop: 'repeat',
     if: 'diamond',
-    group: 'layers',
+    group: 'stack-simple',
 } as const satisfies Readonly<Record<WorkflowBlock['kind'], IconName>>;

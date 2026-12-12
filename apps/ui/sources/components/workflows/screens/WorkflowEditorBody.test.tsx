@@ -2838,7 +2838,7 @@ describe('workflow editor body', () => {
             const pair = options!.findAllByType(WorkflowFieldPair).find((node) => node.props.trackKey === trackKey);
             expect(pair).toBeDefined();
             // The pair draws one wrapper around its two columns.
-            let row = pair!;
+            let row: ReactTestInstance = pair!;
             while (row.children.length === 1) row = row.children[0] as ReactTestInstance;
             const [label, control] = row.children as [ReactTestInstance, ReactTestInstance];
             return { label, control };

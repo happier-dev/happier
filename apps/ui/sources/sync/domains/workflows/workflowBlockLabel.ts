@@ -103,8 +103,9 @@ function firstWorkflowStep(blocks: readonly WorkflowBlock[]): WorkflowStep | nul
       if (step !== null) return step;
       continue;
     }
-    // An Action call, a nested workflow and a Wait for you carry no agent prompt.
-    if (block.kind === 'action' || block.kind === 'workflow' || block.kind === 'wait') continue;
+    // An Action call, a nested workflow, a Wait for you, Code and Finish carry no agent prompt.
+    if (block.kind === 'action' || block.kind === 'workflow' || block.kind === 'wait'
+      || block.kind === 'code' || block.kind === 'finish') continue;
     const bodyStep = firstWorkflowStep(block.kind === 'group' ? workflowGroupInvocationBlocksV1(block) : block.body);
     if (bodyStep !== null) return bodyStep;
     if (block.kind === 'loop' && block.repetition.kind === 'evaluate' && block.repetition.evaluator.kind === 'step') {
