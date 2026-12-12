@@ -22,9 +22,11 @@ const install = `
         activated boolean NOT NULL DEFAULT false,
         withdrawn boolean NOT NULL DEFAULT false,
         cleanup_result jsonb,
-        cleanup_check_id uuid,
-        updated_at timestamptz NOT NULL DEFAULT now()
+        cleanup_check_id uuid
     );
+    /* A withdrawal does not create a new occurrence namespace. */
+    CREATE UNIQUE INDEX IF NOT EXISTS broker_repair_scope_binding
+        ON broker_repair_binding (broker_id, home_id, account_id, machine_id);
     CREATE TABLE IF NOT EXISTS broker_repair_operation (
         binding_id uuid NOT NULL REFERENCES broker_repair_binding(binding_id),
         occurrence_start_date text NOT NULL,
@@ -33,24 +35,6 @@ const install = `
         result jsonb,
         PRIMARY KEY (binding_id, occurrence_start_date)
     );`;
-
-/* Older experiment rows lack independently pinned material and remain ineligible. */
-const compatibility = `
-    ALTER TABLE broker_repair_binding ADD COLUMN IF NOT EXISTS account_signing_public_key text;
-    ALTER TABLE broker_repair_binding ADD COLUMN IF NOT EXISTS installation_public_key text;
-    ALTER TABLE broker_repair_binding ADD COLUMN IF NOT EXISTS repair_private_key text;
-    ALTER TABLE broker_repair_binding ADD COLUMN IF NOT EXISTS public_enrollment jsonb;
-    ALTER TABLE broker_repair_binding ADD COLUMN IF NOT EXISTS activated boolean NOT NULL DEFAULT false;
-    ALTER TABLE broker_repair_binding ADD COLUMN IF NOT EXISTS cleanup_check_id uuid;
-    ALTER TABLE broker_repair_binding ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();`;
-
-const indexes = `
-    CREATE UNIQUE INDEX IF NOT EXISTS broker_repair_active_target
-        ON broker_repair_binding (broker_id, home_id, account_id, machine_id)
-        WHERE NOT withdrawn;
-    /* A withdrawal does not create a new occurrence namespace. */
-    CREATE UNIQUE INDEX IF NOT EXISTS broker_repair_scope_binding
-        ON broker_repair_binding (broker_id, home_id, account_id, machine_id);`;
 
 export type PrivateRepairBrokerTarget = MachineRepairBrokerRepairTargetV1;
 
@@ -161,8 +145,6 @@ export type PrivateRepairBrokerConsumeResult =
  */
 export async function connectPrivateRepairBrokerStore(pool: Pool) {
     await pool.query(install);
-    await pool.query(compatibility);
-    await pool.query(indexes);
 
     async function read(bindingId: string): Promise<PrivateRepairBrokerStoredBinding | undefined> {
         const { rows } = await pool.query<BindingRow>(`SELECT ${bindingColumns}
@@ -198,7 +180,7 @@ export async function connectPrivateRepairBrokerStore(pool: Pool) {
         const changed = await pool.query(`UPDATE broker_repair_binding
             SET credential_revision = $7, account_signing_public_key = $8, installation_public_key = $9,
                 repair_private_key = $10, public_enrollment = $11, target = $12, activated = false,
-                withdrawn = false, cleanup_result = NULL, cleanup_check_id = NULL, updated_at = now()
+                withdrawn = false, cleanup_result = NULL, cleanup_check_id = NULL
             WHERE binding_id = $1 AND broker_id = $2 AND home_id = $3 AND account_id = $4 AND machine_id = $5
                 AND installation_id = $6 AND credential_revision = $13 AND withdrawn
                 AND cleanup_result ->> 'kind' = 'removed'`, [
@@ -221,17 +203,14 @@ export async function connectPrivateRepairBrokerStore(pool: Pool) {
         read,
         async readForMachine(input: Readonly<{ brokerId: string; homeId: string; accountId: string; machineId: string }>) {
             const { rows } = await pool.query<BindingRow>(`SELECT ${bindingColumns}
-                FROM broker_repair_binding WHERE broker_id = $1 AND home_id = $2 AND account_id = $3 AND machine_id = $4
-                ORDER BY withdrawn ASC, updated_at DESC LIMIT 1`, [
+                FROM broker_repair_binding WHERE broker_id = $1 AND home_id = $2 AND account_id = $3 AND machine_id = $4`, [
                 input.brokerId, input.homeId, input.accountId, input.machineId,
             ]);
             return rows[0] ? fromBindingRow(rows[0]) : undefined;
         },
         async activate(input: Readonly<{ bindingId: string; credentialRevision: number }>): Promise<boolean> {
-            const activated = await pool.query(`UPDATE broker_repair_binding SET activated = true, updated_at = now()
-                WHERE binding_id = $1 AND credential_revision = $2 AND NOT withdrawn
-                    AND account_signing_public_key IS NOT NULL AND installation_public_key IS NOT NULL
-                    AND repair_private_key IS NOT NULL AND public_enrollment IS NOT NULL`,
+            const activated = await pool.query(`UPDATE broker_repair_binding SET activated = true
+                WHERE binding_id = $1 AND credential_revision = $2 AND NOT withdrawn`,
             [input.bindingId, input.credentialRevision]);
             return activated.rowCount === 1;
         },
@@ -240,14 +219,14 @@ export async function connectPrivateRepairBrokerStore(pool: Pool) {
             began: boolean;
         }> | undefined> {
             const { rows } = await pool.query<BindingRow>(`UPDATE broker_repair_binding
-                SET withdrawn = true, cleanup_result = '{"kind":"pending"}'::jsonb, cleanup_check_id = $2, updated_at = now()
+                SET withdrawn = true, cleanup_result = '{"kind":"pending"}'::jsonb, cleanup_check_id = $2
                 WHERE binding_id = $1 AND NOT withdrawn
                 RETURNING ${bindingColumns}`, [input.bindingId, input.keyRemovalCheckId]);
             if (rows[0]) return { binding: fromBindingRow(rows[0]), began: true };
             // A fresh owner-signed retry replaces only a still-pending check. A
             // delayed receipt for the prior check then cannot settle this binding.
             const retried = await pool.query<BindingRow>(`UPDATE broker_repair_binding
-                SET cleanup_check_id = $2, updated_at = now()
+                SET cleanup_check_id = $2
                 WHERE binding_id = $1 AND withdrawn AND cleanup_result ->> 'kind' = 'pending'
                     AND cleanup_check_id IS DISTINCT FROM $2
                 RETURNING ${bindingColumns}`, [input.bindingId, input.keyRemovalCheckId]);
@@ -261,7 +240,7 @@ export async function connectPrivateRepairBrokerStore(pool: Pool) {
             result: object;
         }>): Promise<PrivateRepairBrokerStoredBinding | undefined> {
             const { rows } = await pool.query<BindingRow>(`UPDATE broker_repair_binding
-                SET cleanup_result = $3, updated_at = now()
+                SET cleanup_result = $3
                 WHERE binding_id = $1 AND withdrawn AND cleanup_check_id = $2
                     AND cleanup_result ->> 'kind' = 'pending'
                 RETURNING ${bindingColumns}`, [input.bindingId, input.keyRemovalCheckId, input.result]);
@@ -276,8 +255,6 @@ export async function connectPrivateRepairBrokerStore(pool: Pool) {
                     INSERT INTO broker_repair_operation (binding_id, occurrence_start_date, operation_id, digest)
                     SELECT binding_id, $3, $4, $5 FROM broker_repair_binding
                     WHERE binding_id = $1 AND credential_revision = $2 AND activated AND NOT withdrawn
-                        AND account_signing_public_key IS NOT NULL AND installation_public_key IS NOT NULL
-                        AND repair_private_key IS NOT NULL AND public_enrollment IS NOT NULL
                     ON CONFLICT (binding_id, occurrence_start_date) DO NOTHING
                     RETURNING binding_id
                 )
