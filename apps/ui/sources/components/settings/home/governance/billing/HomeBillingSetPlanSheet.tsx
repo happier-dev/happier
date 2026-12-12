@@ -23,13 +23,13 @@ import { getPreferredLanguage, t } from '@/text';
 import {
   formatHomeBillingDay,
   homeBillingSourceLabel,
+  isStoreBillingSource,
 } from '../../billing/homeBillingPresentation';
 import {
   homeBillingCancelTargets,
   homeBillingNoCharge,
   homeBillingPlanChoices,
   homeBillingPlanRank,
-  isStoreBillingSource,
 } from './homeBillingPresentation';
 import {
   HomeBillingNoteField,

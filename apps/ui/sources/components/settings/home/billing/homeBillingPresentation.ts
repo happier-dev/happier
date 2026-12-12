@@ -2,14 +2,17 @@ import type {
   HomeBillingPeopleListResultV1,
   HomeBillingQueueListResultV1,
 } from '@happier-dev/protocol/home/governance';
+import { normalizePlanBillingSource } from '@happier-dev/protocol/plans/accountPlanV1';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 
 import { planShortName } from '@/components/plans/planSurfaceCopy';
+import type { IconName } from '@/components/ui/icons/Icon';
 import type { HomePlans } from '@/sync/api/home/apiHomePlans';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 export { homeBillingIssueResyncs } from '@happier-dev/protocol/home/governance';
+export { PLAN_BILLING_SOURCES as HOME_BILLING_SOURCES } from '@happier-dev/protocol/plans/accountPlanV1';
 
 export type HomeBillingPerson = HomeBillingPeopleListResultV1['items'][number];
 export type HomeBillingQueueRow = HomeBillingQueueListResultV1['items'][number];
@@ -47,19 +50,6 @@ export function homeBillingPlanIds(plans: HomePlans | null): readonly string[] {
   return ids.includes(freeId) ? ids : [freeId, ...ids];
 }
 
-/**
- * The billing sources the plan owner writes (`polar`, `app_store`, `play`, `manual` for a Home grant, `team` for a
- * Team seat). The protocol carries `source` as a string and exports no list, so this is the UI's one copy of it,
- * beside `billedByLabel`, which reads the same values for the person's own Plan page.
- */
-export const HOME_BILLING_SOURCES = [
-  'polar',
-  'app_store',
-  'play',
-  'manual',
-  'team',
-] as const;
-
 export function homeBillingCatalogPlanId(planId: string | null): string | null {
   return planId === HAPPIER_CLOUD_PLANS_CATALOG_V1.free.id ? null : planId;
 }
@@ -94,19 +84,40 @@ export function homeBillingPlanName(
 
 /** Who bills a plan, in the console's words ("Polar", "App Store", "Granted", "Team seat"); none for no plan. */
 export function homeBillingSourceLabel(source: string | null): string | null {
-  switch (source) {
+  switch (normalizePlanBillingSource(source)) {
     case 'polar':
       return t('homeGovernance.billing.person.sourcePolar');
     case 'app_store':
-    case 'app_store_sandbox':
       return t('homeGovernance.billing.person.sourceAppStore');
     case 'play':
-    case 'play_sandbox':
       return t('homeGovernance.billing.person.sourcePlay');
     case 'manual':
       return t('homeGovernance.billing.person.sourceGranted');
     case 'team':
       return t('homeGovernance.billing.person.sourceTeam');
+    default:
+      return null;
+  }
+}
+
+/** App Store and Google Play bill through the store. Only the person can cancel there. */
+export function isStoreBillingSource(source: string | null): boolean {
+  const normalized = normalizePlanBillingSource(source);
+  return normalized === 'app_store' || normalized === 'play';
+}
+
+/** The mark beside the billing source label. */
+export function homeBillingSourceIcon(source: string | null): IconName | null {
+  switch (normalizePlanBillingSource(source)) {
+    case 'polar':
+      return 'credit-card';
+    case 'app_store':
+    case 'play':
+      return 'device-mobile';
+    case 'manual':
+      return 'gift';
+    case 'team':
+      return 'users';
     default:
       return null;
   }

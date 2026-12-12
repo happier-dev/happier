@@ -1,7 +1,6 @@
 import type { HomeBillingPersonGetResultV1 } from '@happier-dev/protocol/home/governance';
 import type { AccountLimitsV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
-import type { IconName } from '@/components/ui/icons/Icon';
 import {
   formatMinorAmount,
   monthlyPrice,
@@ -23,6 +22,7 @@ import {
   homeBillingPlanName,
   homeBillingPlanTitle,
   homeBillingSourceLabel,
+  isStoreBillingSource,
 } from '../../billing/homeBillingPresentation';
 
 /**
@@ -103,33 +103,6 @@ export function homeBillingNoCharge(
     : null;
 }
 
-/** App Store and Google Play bill through the store: only the person can cancel there. */
-export function isStoreBillingSource(source: string | null): boolean {
-  return (
-    source === 'app_store' ||
-    source === 'app_store_sandbox' ||
-    source === 'play' ||
-    source === 'play_sandbox'
-  );
-}
-
-/** The source's mark beside its label; no billing has none and reads quiet. */
-export function homeBillingSourceIcon(source: string | null): IconName | null {
-  switch (source) {
-    case 'polar':
-      return 'credit-card';
-    case 'app_store':
-    case 'play':
-      return 'device-mobile';
-    case 'manual':
-      return 'gift';
-    case 'team':
-      return 'users';
-    default:
-      return null;
-  }
-}
-
 type ProviderPlan = HomeBillingPersonGetResultV1['providerPlans'][number];
 
 /** The payer that renews (the one that keeps billing), else the first verified one. */
@@ -165,11 +138,16 @@ export function homeBillingFacts(
   const payerPlan = payer && plans && showsHostedPrices()
     ? plans.plans.find((plan) => plan.id === payer.planId)
     : null;
-  const payerPrice = payerPlan ? monthlyPrice(payerPlan) : null;
+  const payerInterval = payer?.interval ?? 'month';
+  const payerPrice = payerPlan?.prices.find((price) => price.interval === payerInterval);
   const price = payerPrice
     ? formatMinorAmount(payerPrice.amountMinor, payerPrice.currency, locale)
     : null;
-  if (price) facts.push(t('homeGovernance.billing.sheets.perMonth', { price }));
+  if (price) {
+    facts.push(payerInterval === 'year'
+      ? `${price}${t('planInterval.perYear')}`
+      : t('homeGovernance.billing.sheets.perMonth', { price }));
+  }
   if (effective.endsAt !== null) {
     facts.push(
       t('homeGovernance.billing.person.ends', {

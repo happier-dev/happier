@@ -259,6 +259,29 @@ describe('a person’s Plan & usage', () => {
     expect(hasTestId(screen, 'home-billing-person-limits')).toBe(true);
   });
 
+  it('shows the verified yearly payer’s amount without quoting a monthly charge', async () => {
+    const catalog = homePlansFixture({ planIds: ['plus'] });
+    const plus = catalog.plans.find((plan) => plan.id === 'plus')!;
+    const home = await addHome({
+      person: {
+        ...polarPerson(),
+        effective: { planId: 'plus', source: 'polar', endsAt: null },
+        providerPlans: [
+          { planId: 'plus', source: 'polar', endsAt: RENEWS_AT, renews: true, interval: 'year' },
+        ],
+      },
+      plans: { body: { ...catalog, plans: [{ ...plus, prices: [
+        ...plus.prices, { interval: 'year', amountMinor: 6_900, currency: 'usd' },
+      ] }] } },
+    });
+    const screen = await renderWithBilling(home);
+    await waitForHomeGovernance(() => {
+      const { subtitle } = screen.tree.root.findByProps({ testID: 'home-billing-person-plan' }).props;
+      expect(subtitle).toContain(`69${t('planInterval.perYear')}`);
+      expect(subtitle).not.toContain('6.99');
+    });
+  });
+
   it('fires no billing request for an admin who isn’t an owner', async () => {
     const home = await addHome({
       projection: {

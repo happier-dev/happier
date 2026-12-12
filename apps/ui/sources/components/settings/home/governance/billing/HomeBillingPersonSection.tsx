@@ -55,12 +55,12 @@ import { showHomeBillingCancelSheet } from './HomeBillingCancelSheet';
 import { showHomeBillingCreditsSheet } from './HomeBillingCreditsSheet';
 import {
   homeBillingPlanTitle,
+  homeBillingSourceIcon,
   homeBillingSourceLabel,
 } from '../../billing/homeBillingPresentation';
 import {
   homeBillingCancelTargets,
   homeBillingFacts,
-  homeBillingSourceIcon,
   homeBillingStorePayer,
 } from './homeBillingPresentation';
 import { showHomeBillingResetSheet } from './HomeBillingResetSheet';

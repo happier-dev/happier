@@ -1,5 +1,6 @@
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import type { AccountLimitsV1, AccountPlanResponseV1, PlanDefinitionV1, PlanPriceV1 } from '@happier-dev/protocol';
+import { normalizePlanBillingSource } from '@happier-dev/protocol/plans/accountPlanV1';
 import { PLAN_FACT_LIMIT_KEY, planCompareFactIds, planPrintFactIds, planFactAllowance, type PlanFactId } from '@happier-dev/protocol/plans/planFactIds';
 import { countSupporterMonths } from '@happier-dev/protocol/plans/supporterV1';
 
@@ -446,7 +447,7 @@ export const HOSTED_CHECKOUT_SELLER = 'Polar';
 
 /** Who bills a plan, from the plan's `source` (plan 03 writes polar, app_store, play, manual, team). */
 export function billedByLabel(source: string | null): string | null {
-    switch (source) {
+    switch (normalizePlanBillingSource(source)) {
         case 'polar': return t('planSurface.billedByWeb');
         case 'app_store': return t('planSurface.billedByAppStore');
         case 'play': return t('planSurface.billedByPlay');
