@@ -800,7 +800,7 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         flexWrap: 'wrap',
         gap: theme.space.s8,
-        justifyContent: 'space-between',
+        justifyContent: 'flex-end',
         paddingLeft: HAPPIER_PAGE_METRICS.cardPaddingPx,
         paddingRight: theme.space.s8,
         // The foot's words sit as far from the bottom border as from the side (lab S6, DESIGN-7 N30).
@@ -810,6 +810,11 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
         ...Typography.variant('meta'),
         color: theme.colors.text.tertiary,
         flexShrink: 1,
+    },
+    /** In the foot the note takes the line the control leaves and wraps in place, so a long one never pushes "…" below it. */
+    kindCardFootNote: {
+        flexGrow: 1,
+        flexBasis: '50%',
     },
     /** A label column beside its binding; the binding moves beneath the label when the card is narrow. */
     /**

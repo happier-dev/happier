@@ -53,7 +53,10 @@ export function WorkflowCodeFinishBlockEditor(props: Readonly<{
     const displayName = workflowBlockReferenceLabel(block);
     const rowPrefix = `${testIDPrefix}-${block.kind}-${block.id}`;
     const source = block.kind !== 'code' ? null : (
-        <Text testID={`${rowPrefix}-source`} style={styles.source} numberOfLines={CODE_PREVIEW_LINES}>{block.code.trim()}</Text>
+        // The inset is the frame's: padding on clamped text lets the next line show through it.
+        <View style={styles.sourceFrame}>
+            <Text testID={`${rowPrefix}-source`} style={styles.source} numberOfLines={CODE_PREVIEW_LINES}>{block.code.trim()}</Text>
+        </View>
     );
     return (
         <View testID={rowPrefix} style={workflowEditorStyles.blockBody}>
@@ -79,7 +82,7 @@ export function WorkflowCodeFinishBlockEditor(props: Readonly<{
                 mark={<Icon name={WORKFLOW_BLOCK_KIND_GLYPH[block.kind]} size={ICON_SIZE.sm} />}
                 title={workflowBlockKindLabel(block.kind)}
                 header={resolveWorkflowUnnamedHeading(block) !== 'card'}
-                note={t(block.kind === 'code' ? 'workflows.page.blocks.codeSub' : 'workflows.page.blocks.finishSub')}
+                {...(block.kind === 'finish' ? { note: t('workflows.page.blocks.finishSub') } : {})}
                 footAccessory={onOpenOptions === undefined || !editable ? undefined
                     : <WorkflowStepOptionsMore onOpen={onOpenOptions} blockLabel={displayName} testID={`${rowPrefix}-options`} />}
             >
@@ -107,11 +110,11 @@ export function WorkflowCodeFinishBlockEditor(props: Readonly<{
 }
 
 const styles = StyleSheet.create((theme) => ({
+    sourceFrame: { paddingVertical: theme.space.s8 },
     sourcePress: { borderRadius: theme.borderRadius.sm },
     source: {
         ...Typography.variant('meta'),
         ...Typography.mono(),
         color: theme.colors.text.primary,
-        paddingVertical: theme.space.s8,
     },
 }));

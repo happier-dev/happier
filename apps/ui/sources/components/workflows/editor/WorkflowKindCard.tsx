@@ -150,7 +150,7 @@ export function WorkflowKindCard(props: Readonly<{
             {hasBody ? <View testID={`${props.testID}-body`} style={workflowEditorStyles.kindCardBody}>{props.children}</View> : null}
             {hasFoot ? (
                 <View style={workflowEditorStyles.kindCardFoot}>
-                    {props.note === undefined ? null : <Text style={workflowEditorStyles.kindCardNote}>{props.note}</Text>}
+                    {props.note === undefined ? null : <Text style={[workflowEditorStyles.kindCardNote, workflowEditorStyles.kindCardFootNote]}>{props.note}</Text>}
                     {props.footAccessory ?? null}
                 </View>
             ) : null}

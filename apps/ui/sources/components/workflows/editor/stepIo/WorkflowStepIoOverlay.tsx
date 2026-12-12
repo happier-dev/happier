@@ -27,6 +27,7 @@ import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { FloatingScrim } from '@/components/ui/overlays/FloatingScrim';
 import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import { ResizableDockedPane } from '@/components/ui/panels/ResizableDockedPane';
+import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import { InlineTextField } from '@/components/ui/text/InlineTextField';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -404,6 +405,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
 }>): React.ReactElement {
   const { testID: id, label, inputPane, outputPane } = props;
   const remembered = useWorkflowStepIoPaneWidths();
+  // A phone's floating tab bar covers the surface's foot: the open tab ends above it.
+  const chromeClearance = useFloatingChromeClearance();
   const [overlayWidth, setOverlayWidth] = React.useState<number | null>(null);
   const [expanded, setExpanded] = React.useState(false);
   const renderStepTab = props.renderStepTab ?? null;
@@ -502,7 +505,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
   ) : null;
 
   const body = tabs ? (
-    <View style={styles.fill}>
+    <View style={[styles.fill, chromeClearance > 0 ? { paddingBottom: chromeClearance } : null]}>
       <View style={styles.centreTabs}>
         <SegmentedTabBar<WorkflowStepIoTab>
           tabs={[
