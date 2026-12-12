@@ -115,7 +115,8 @@ export function readWorkflowResultTechnicalLines(input: JsonValue): readonly Tec
 /** A value as one line of words: names for keys, "Yes"/"No", items joined; never a serialization. */
 export function readWorkflowValueText(input: JsonValue): string {
   const value = readListPage(input);
-  if (typeof value === 'string') return value;
+  // A field that came back blank says so, like an empty list, instead of a label over nothing.
+  if (typeof value === 'string') return value.trim().length === 0 ? t('workflows.page.inspector.none') : value;
   if (typeof value === 'number') return String(value);
   if (typeof value === 'boolean') return t(value ? 'common.yes' : 'common.no');
   if (value === null) return t('workflows.page.inspector.none');

@@ -61,6 +61,11 @@ describe('authored Workflow result JSON', () => {
         expect(nested?.[0]?.text).toContain('x');
     });
 
+    it('says a blank field is empty instead of drawing its label over nothing', () => {
+        expect(readWorkflowResultRows({ flakes: '', summary: 'Two fixed' })?.map(row => row.text))
+            .toEqual([t('workflows.page.inspector.none'), 'Two fixed']);
+    });
+
     it('reads an empty list one way whether it arrives bare or as a page, and never shows the page cursor', () => {
         // FIN-DESIGN-ACCEPT-3 R3: `[]` in one place, "Items None / Cursor None" in another.
         const none = t('workflows.page.inspector.none');
