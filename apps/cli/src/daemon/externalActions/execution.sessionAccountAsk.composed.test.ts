@@ -6,6 +6,7 @@ import {
   ExternalActionExecutionAuthorizationV1Schema,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
@@ -15,6 +16,7 @@ import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/insta
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 
 const boundary = vi.hoisted(() => ({
   control: null as Parameters<typeof startDaemonControlServer>[0] | null,
@@ -33,18 +35,24 @@ vi.mock('@/daemon/controlServer', async (importOriginal) => ({
 
 const homeId = 'srv_session_account_ask';
 const homeUrl = 'https://session-home.test';
+const grantUsageReset = 'home.billing.reset.grant';
 
 /**
- * An Agent's native `session.list` with no Session row, under an Account rule that asks
- * (#137 C21.07): the runner forwards it to the daemon's Account-Action executor, which
- * prepares the Home root and builds the signed approval origin.
+ * The native Agent forwards an Account Action to the daemon, which prepares
+ * the Home root and builds the signed approval origin.
  */
-async function forwardSessionList(
+async function forwardAccountAction(
   options: Readonly<{
     permissionMode: 'default' | 'read-only';
     mintedInstallationId?: string;
+    action?: typeof grantUsageReset;
   }>,
 ) {
+  const actionId = options.action ?? 'session.list';
+  const input = options.action ? {
+    accountId: 'requester', meter: 'hosted_ingress_events', amount: 1,
+  } : {};
+  const effectRoute = options.action ? getActionSpec(actionId).serverTransport?.path : '/v2/sessions/query';
   onTestFinished(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -122,7 +130,7 @@ async function forwardSessionList(
     return await homeFetch(...args);
   });
   let artifact: Record<string, unknown> | undefined;
-  const sessionListReads: unknown[] = [];
+  const effects: unknown[] = [];
   vi.mocked(axios.get).mockImplementation(async (...args) => {
     const path = new URL(String(args[0])).pathname;
     if (path.startsWith('/v1/artifacts/'))
@@ -148,9 +156,10 @@ async function forwardSessionList(
   });
   vi.mocked(axios.post).mockImplementation(async (...args) => {
     const path = new URL(String(args[0])).pathname;
-    if (path === '/v2/sessions/query') {
-      sessionListReads.push(args[1]);
-      return {
+    if (path === '/v1/artifacts/read') return artifactReadResponse(args[1], id => artifact?.id === id ? artifact : null);
+    if (path === effectRoute) {
+      effects.push(args[1]);
+      return options.action ? { status: 200, data: { grantId: 'grant', expiresAt: 1 } } : {
         status: 200,
         data: { sessions: [], nextCursor: null, hasNext: false },
       };
@@ -186,7 +195,7 @@ async function forwardSessionList(
     }
     if (path.endsWith('/execution-authorization/verify'))
       return { status: 200, data: { ok: true } };
-    if (path !== '/v1/actions/session.list/execution-authorization')
+    if (path !== `/v1/actions/${actionId}/execution-authorization`)
       return await homeWrite(...args);
     // Home mints the root for the signed request it receives; this boundary echoes it.
     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(
@@ -207,7 +216,7 @@ async function forwardSessionList(
           installationId:
             options.mintedInstallationId ?? h.f.installation.installationId,
           admittedMachineRole: 'manage',
-          actionId: 'session.list',
+          actionId,
           requestId: request.envelope.requestId,
           target: request.envelope.target,
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(
@@ -226,10 +235,10 @@ async function forwardSessionList(
   const outcome = await h.dispatch({
     kind: 'action.execute',
     surface: 'agent',
-    actionId: 'session.list',
+    actionId,
     requestId: h.operationBase().requestId,
-    input: {},
-    toolCallId: 'tool-session-list',
+    input,
+    toolCallId: options.action ? 'tool-grant-usage-reset' : 'tool-session-list',
     witness: {
       turnId: 'turn',
       inputId: 'input',
@@ -251,7 +260,8 @@ async function forwardSessionList(
   });
   return {
     outcome,
-    sessionListReads,
+    effects,
+    sessionId: h.sessionId,
     readRequest: async () =>
       artifact
         ? ApprovalRequestV2Schema.parse(
@@ -264,7 +274,7 @@ async function forwardSessionList(
 it.each(['default', 'read-only'] as const)(
   'asks for an Account "Ask first" Action an Agent forwards from a %s Session',
   async (permissionMode) => {
-    const run = await forwardSessionList({ permissionMode });
+    const run = await forwardAccountAction({ permissionMode });
     expect(run.outcome, JSON.stringify(run.outcome)).toMatchObject({
       ok: true,
       result: {
@@ -272,7 +282,7 @@ it.each(['default', 'read-only'] as const)(
         outcome: { ok: true, result: { kind: 'approval_request_created' } },
       },
     });
-    expect(run.sessionListReads).toHaveLength(0);
+    expect(run.effects).toHaveLength(0);
     // The signed origin records the Agent's admitted corpus, so replay lists the same Sessions.
     expect(await run.readRequest()).toMatchObject({
       status: 'open',
@@ -288,11 +298,29 @@ it.each(['default', 'read-only'] as const)(
 );
 
 it('does not sign an approval origin for an authorization minted for another installation', async () => {
-  const run = await forwardSessionList({
+  const run = await forwardAccountAction({
     permissionMode: 'default',
     mintedInstallationId: 'another-installation',
   });
   expect(run.outcome).not.toMatchObject({ result: { outcome: { ok: true } } });
   expect(await run.readRequest()).toBeNull();
-  expect(run.sessionListReads).toHaveLength(0);
+  expect(run.effects).toHaveLength(0);
+});
+
+it('parks an Agent Billing Reset as a signed approval before calling the grant route', async () => {
+  const run = await forwardAccountAction({ permissionMode: 'default', action: grantUsageReset });
+  expect(run.outcome, JSON.stringify(run.outcome)).toMatchObject({
+    ok: true, result: { outcome: { ok: true, result: { kind: 'approval_request_created' } } },
+  });
+  expect(await run.readRequest()).toMatchObject({
+    status: 'open',
+    actionId: grantUsageReset,
+    createdBy: { sessionId: run.sessionId },
+    executionOriginV1: {
+      surface: 'agent',
+      caller: { kind: 'session', sessionId: run.sessionId },
+      externalActionInputSignature: expect.any(String),
+    },
+  });
+  expect(run.effects).toEqual([]);
 });
