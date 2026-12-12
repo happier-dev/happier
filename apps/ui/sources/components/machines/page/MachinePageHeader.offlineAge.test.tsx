@@ -42,9 +42,10 @@ const calm = {
   attention: { level: 'calm', reasons: [] },
 };
 
-async function withMachineHeader({ online, ageMs, readAttention }: {
+async function withMachineHeader({ online, ageMs, bootAgeMs, readAttention }: {
   online: boolean;
   ageMs: number;
+  bootAgeMs?: number;
   readAttention?: () => MachineResourceAttentionV1;
 },
   verify: (screen: Awaited<ReturnType<typeof renderScreen>>) => Promise<void>,
@@ -74,7 +75,8 @@ async function withMachineHeader({ online, ageMs, readAttention }: {
         ...createMachineFixture({ id: 'stopped' }).metadata!,
         homeDir: '/home/qa',
       },
-      daemonState: { resources: { ...calm, attention: readAttention?.() ?? calm.attention } },
+      daemonState: { resources: { ...calm, host: { ...calm.host, bootedAt: bootAgeMs === undefined ? calm.host.bootedAt : Date.now() - bootAgeMs },
+        attention: readAttention?.() ?? calm.attention } },
     },
   });
   store.getState().applyMachines([machine], true);
@@ -149,6 +151,16 @@ it("ages an offline machine's last seen without new machine data", async () => {
     expect(screen.getTextContent()).toContain(
       t('time.minutesAgo', { count: 3 }),
     );
+  });
+});
+
+it('updates the visible uptime at its next minute without a Machine publication', async () => {
+  await withMachineHeader({ online: true, ageMs: 5_000, bootAgeMs: 12 * 60_000 + 55_000 }, async screen => {
+    expect(screen.getTextContent()).toContain(t('machineVitals.header.upMinutes', { minutes: 12 }));
+    await act(async () => { vi.advanceTimersByTime(4_999); });
+    expect(screen.getTextContent()).toContain(t('machineVitals.header.upMinutes', { minutes: 12 }));
+    await act(async () => { vi.advanceTimersByTime(1); });
+    expect(screen.getTextContent()).toContain(t('machineVitals.header.upMinutes', { minutes: 13 }));
   });
 });
 

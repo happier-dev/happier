@@ -66,7 +66,7 @@ import { Typography } from '@/constants/Typography';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 
-import { describeMachineUptime } from '@/components/machines/vitals/vitalsFormat';
+import { describeMachineUptime, readMachineUptimeRefreshAtMs } from '@/components/machines/vitals/vitalsFormat';
 import { formatMachineBytes, resolveMachineCoreCount } from '@/components/machines/vitals/machineVitalsPresentation';
 import type { MachineVitalsHostFactsV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 import { machineHeaderOriginKey, takeMachineHeaderOrigin } from './machineHeaderOrigin';
@@ -322,24 +322,29 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     // A created machine says its power word once, first in its facts (lab m-detail "Asleep · disk kept"), not as a
     // sentence under its name.
     const managedPowerWord = props.managedIdentity?.presence && runtimePresence?.showStatus ? runtimePresence.label || null : null;
-    // The relative last-seen label lives in the header facts.
+    // The visible elapsed-time fact reuses the shared clock, with no Machine read.
     const lastSeenAt = runtimePresence?.lastSeenAt ?? null;
+    const factsOnline = online && !runtimePresence?.showStatus;
+    const bootedAt = factsOnline ? published?.host?.bootedAt ?? null : null;
     const hostViewed = useHostActivelyViewed();
-    const readLastSeenDeadline = React.useCallback((nowMs: number) => (
-        lastSeenAt === null ? null : readLastSeenRefreshAtMs(lastSeenAt, nowMs)
-    ), [lastSeenAt]);
-    const lastSeenNowMs = useSessionListRuntimeDeadlineNowMs(readLastSeenDeadline, presented && hostViewed && lastSeenAt !== null);
-    const offlineNowMs = lastSeenAt === null ? undefined : lastSeenNowMs;
+    const readFactsDeadline = React.useCallback((nowMs: number) => {
+        if (bootedAt !== null) return readMachineUptimeRefreshAtMs(bootedAt, nowMs);
+        return lastSeenAt === null ? null : readLastSeenRefreshAtMs(lastSeenAt, nowMs);
+    }, [bootedAt, lastSeenAt]);
+    const hasElapsedFact = !namePending && (bootedAt !== null || lastSeenAt !== null);
+    const elapsedNowMs = useSessionListRuntimeDeadlineNowMs(readFactsDeadline, presented && hostViewed && hasElapsedFact);
+    const factsNowMs = hasElapsedFact ? elapsedNowMs : undefined;
+    const offlineNowMs = lastSeenAt === null ? undefined : elapsedNowMs;
     // While the name is opening the facts' line holds its place from the first frame: one pending fact, its bar as wide
     // as the presence word the line most often starts with, in the real meta text's own line box.
     const meta = React.useMemo((): PageHeaderMetaFact[] => namePending
         ? [{ key: 'presence', text: t('machineDetailPage.online'), pending: true }] : machine ? composeMachinePageHeaderFacts({
         machine,
-        presenceMark: <StatusDot color={online && !runtimePresence?.showStatus
+        presenceMark: <StatusDot color={factsOnline
             ? theme.colors.state.success.foreground : theme.colors.text.tertiary} />,
-        online: online && !runtimePresence?.showStatus,
+        online: factsOnline,
         offlineLastSeenAt: lastSeenAt,
-        nowMs: offlineNowMs,
+        nowMs: factsNowMs,
         managedPowerWord,
         managedMeta: props.managedIdentity?.meta,
         replacedByMachineLabel,
@@ -347,7 +352,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
         daemonStateOpening: machine.metadata !== null && !hasCurrentMachineContent(machine),
         roleEnvironments,
         onOpenEnvironment: openRoleEnvironment,
-    }) : [], [language, machine, namePending, theme.colors.state.success.foreground, theme.colors.text.tertiary, lastSeenAt, offlineNowMs, managedPowerWord, props.managedIdentity?.meta, published?.host, replacedByMachineLabel, online, runtimePresence?.showStatus, roleEnvironments, openRoleEnvironment]);
+    }) : [], [language, machine, namePending, theme.colors.state.success.foreground, theme.colors.text.tertiary, lastSeenAt, factsNowMs, managedPowerWord, props.managedIdentity?.meta, published?.host, replacedByMachineLabel, factsOnline, roleEnvironments, openRoleEnvironment]);
 
     // Entity-header anatomy: presence in the meta, every machine action in one `⋯`.
     const { onRename, renaming } = props;

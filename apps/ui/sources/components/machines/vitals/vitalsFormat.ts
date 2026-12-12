@@ -6,6 +6,11 @@ import type { MachineVitalsRange } from '@/sync/domains/machines/resources/machi
 
 import { resolveMachineUptimeParts, type MachineVitalsTimeline } from './machineVitalsPresentation';
 
+const UPTIME_DAYS_ONLY_AFTER = 7;
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
 let cachedNumberFormatCtor: typeof Intl.NumberFormat | undefined;
 let cachedWholeNumberFormat: Intl.NumberFormat | undefined;
 let cachedOneDecimalNumberFormat: Intl.NumberFormat | undefined;
@@ -129,7 +134,7 @@ export function resolveVitalsAxis(
 export function describeMachineUptimeSpan(startedAt: number, nowMs: number): string {
   const { days, hours, minutes } = resolveMachineUptimeParts(startedAt, nowMs);
   const daysText = t('machineVitals.alerts.durations.days', { days });
-  if (days >= 7 || (days > 0 && hours === 0)) return daysText;
+  if (days >= UPTIME_DAYS_ONLY_AFTER || (days > 0 && hours === 0)) return daysText;
   if (days > 0) return `${daysText} ${t('machineVitals.alerts.durations.hours', { hours })}`;
   if (hours > 0) return minutes === 0 ? t('machineVitals.alerts.durations.hours', { hours }) : t('machineVitals.alerts.durations.hoursMinutes', { hours, minutes });
   return t('machineVitals.alerts.durations.minutes', { minutes });
@@ -137,8 +142,15 @@ export function describeMachineUptimeSpan(startedAt: number, nowMs: number): str
 
 export function describeMachineUptime(bootedAt: number, nowMs: number): string {
   const { days, hours, minutes } = resolveMachineUptimeParts(bootedAt, nowMs);
-  if (days >= 7 || (days > 0 && hours === 0)) return t('machineVitals.header.upDays', { days });
+  if (days >= UPTIME_DAYS_ONLY_AFTER || (days > 0 && hours === 0)) return t('machineVitals.header.upDays', { days });
   if (days > 0) return t('machineVitals.header.upDaysHours', { days, hours });
   if (hours > 0) return minutes === 0 ? t('machineVitals.header.upHours', { hours }) : t('machineVitals.header.upHoursMinutes', { hours, minutes });
   return t('machineVitals.header.upMinutes', { minutes });
+}
+
+/** The next change in the displayed uptime, aligned to boot time. */
+export function readMachineUptimeRefreshAtMs(bootedAt: number, nowMs: number): number {
+  const { days } = resolveMachineUptimeParts(bootedAt, nowMs);
+  const step = days >= UPTIME_DAYS_ONLY_AFTER ? DAY_MS : days > 0 ? HOUR_MS : MINUTE_MS;
+  return bootedAt + (Math.floor(Math.max(0, nowMs - bootedAt) / step) + 1) * step;
 }
