@@ -8381,6 +8381,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     scmMessageOutcomeUnknown: 'Happier n’a pas pu confirmer que ton message a été envoyé. Ton brouillon est conservé. Vérifie la conversation avant de l’envoyer à nouveau.',
     scmPullRequestNotFound: 'Aucune pull request avec ce numéro dans ce dépôt. Vérifie le numéro et relis-la.',
     workspaceFolderMissing: 'Ce dossier n’existe plus sur la machine. Choisis un autre dossier.',
+    machineIsolationWorkspaceRecovery: "Rétablissez l’accès à ce dossier, puis réessayez. Si cet espace de travail ne vous est plus utile, oubliez sa référence. Les fichiers, sessions et sources sont conservés.",
     failedToSendRequest: "Impossible d’envoyer la demande d’ami",
     failedToResumeSession: "Impossible de reprendre la session",
     failedToSendMessage: "Impossible d’envoyer le message",
@@ -16982,6 +16983,7 @@ settingsSession: {
   },
 
   navigation: {
+    pageNotFound: 'Page introuvable',
     // Navigation titles and screen headers
     connectTerminal: "Connecter le terminal",
     linkNewDevice: "Lier un nouvel appareil",

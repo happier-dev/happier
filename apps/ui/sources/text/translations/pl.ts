@@ -8412,6 +8412,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     scmMessageOutcomeUnknown: 'Happier nie mógł potwierdzić wysłania wiadomości. Szkic został zachowany. Sprawdź rozmowę, zanim wyślesz ją ponownie.',
     scmPullRequestNotFound: 'W tym repozytorium nie ma pull requesta o tym numerze. Sprawdź numer i odczytaj go ponownie.',
     workspaceFolderMissing: 'Ten folder już nie istnieje na maszynie. Wybierz inny folder.',
+    machineIsolationWorkspaceRecovery: "Przywróć dostęp do folderu i spróbuj ponownie. Jeśli nie potrzebujesz już tego obszaru roboczego, zapomnij jego odwołanie. Pliki, sesje i źródła zostaną zachowane.",
     failedToSendRequest: "Nie udało się wysłać zaproszenia do znajomych",
     failedToResumeSession: "Nie udało się wznowić sesji",
     failedToSendMessage: "Nie udało się wysłać wiadomości",
@@ -16940,6 +16941,7 @@ settingsSession: {
   },
 
     navigation: {
+      pageNotFound: 'Nie znaleziono strony',
       // Navigation titles and screen headers
       connectTerminal: "Połącz terminal",
       linkNewDevice: "Połącz nowe urządzenie",

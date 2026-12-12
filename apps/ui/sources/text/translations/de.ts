@@ -8538,6 +8538,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         scmMessageOutcomeUnknown: 'Happier konnte nicht bestätigen, dass deine Nachricht gesendet wurde. Dein Entwurf bleibt erhalten. Prüfe die Unterhaltung, bevor du sie erneut sendest.',
         scmPullRequestNotFound: 'In diesem Repository gibt es keinen Pull Request mit dieser Nummer. Prüfe die Nummer und lies ihn erneut.',
         workspaceFolderMissing: 'Dieser Ordner existiert auf dem Rechner nicht mehr. Wähle einen anderen Ordner.',
+        machineIsolationWorkspaceRecovery: "Stelle den Zugriff auf diesen Ordner wieder her und versuche es erneut. Wenn du diesen Workspace nicht mehr benötigst, vergiss seine Referenz. Dateien, Sessions und Quellen bleiben erhalten.",
         failedToSendRequest: 'Die Freundschaftsanfrage ließ sich nicht senden',
         failedToResumeSession: 'Die Session ließ sich nicht fortsetzen',
         failedToSendMessage: 'Die Nachricht ließ sich nicht senden',
@@ -17182,6 +17183,7 @@ settingsSession: {
     },
 
     navigation: {
+        pageNotFound: 'Seite nicht gefunden',
         // Navigation titles and screen headers
         connectTerminal: 'Terminal verbinden',
         linkNewDevice: 'Neues Gerät verknüpfen',

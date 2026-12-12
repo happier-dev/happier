@@ -8670,6 +8670,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     scmMessageOutcomeUnknown: 'O Happier não pôde confirmar que sua mensagem foi enviada. Seu rascunho foi mantido. Confira a conversa antes de enviá-la novamente.',
     scmPullRequestNotFound: 'Não há pull request com esse número neste repositório. Confira o número e leia novamente.',
     workspaceFolderMissing: 'Esta pasta não existe mais na máquina. Escolha outra pasta.',
+    machineIsolationWorkspaceRecovery: "Restaura o acesso a esta pasta e tenta novamente. Se já não precisas deste espaço de trabalho, esquece a sua referência. Os ficheiros, sessões e fontes são mantidos.",
     failedToSendRequest: "Falha ao enviar solicitação de amizade",
     failedToResumeSession: "Falha ao retomar a sessão",
     failedToSendMessage: "Falha ao enviar a mensagem",
@@ -17218,6 +17219,7 @@ settingsSession: {
   },
 
   navigation: {
+    pageNotFound: 'Página não encontrada',
     // Navigation titles and screen headers
     connectTerminal: "Conectar terminal",
     linkNewDevice: "Vincular novo dispositivo",

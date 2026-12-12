@@ -61,6 +61,7 @@ export const surfaceFamilyLabels = {
 // Friends already owns a localized title; the family-title key owner reuses it.
 export const english = {
     actionFamilies: {
+        plans: 'Plans and Supporter',
         themes: 'Themes',
         bot_templates: 'Bot templates',
         client_files: 'Client files',
@@ -82,6 +83,7 @@ export const english = {
         diagnostics: "Diagnostics",
         usage_sources: "Usage sources",
         mcp_servers: "MCP servers",
+        mcp_apps: "MCP apps",
         organization_policy: "Organization policy",
         providers: "Model providers",
         model_preferences: "Model preferences",

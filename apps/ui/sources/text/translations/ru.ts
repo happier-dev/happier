@@ -8313,6 +8313,7 @@ export const ru: TranslationStructure = {
     scmMessageOutcomeUnknown: 'Happier не смог подтвердить, что сообщение отправлено. Черновик сохранён. Проверьте разговор, прежде чем отправлять сообщение снова.',
     scmPullRequestNotFound: 'В этом репозитории нет pull request с таким номером. Проверьте номер и прочитайте снова.',
     workspaceFolderMissing: 'Этой папки больше нет на машине. Выберите другую папку.',
+    machineIsolationWorkspaceRecovery: "Восстановите доступ к папке и повторите попытку. Если рабочее пространство больше не нужно, забудьте ссылку на него. Файлы, сессии и источники сохранятся.",
     failedToSendRequest: "Не удалось отправить запрос в друзья",
     failedToResumeSession: "Не удалось возобновить сессию",
     failedToSendMessage: "Не удалось отправить сообщение",
@@ -16935,6 +16936,7 @@ settingsSession: {
   },
 
     navigation: {
+    pageNotFound: 'Страница не найдена',
       // Navigation titles and screen headers
       connectTerminal: "Подключить терминал",
       linkNewDevice: "Связать новое устройство",

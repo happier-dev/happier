@@ -8026,6 +8026,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         scmMessageOutcomeUnknown: 'Happier no ha pogut confirmar que s’hagi enviat el teu missatge. L’esborrany es conserva. Comprova la conversa abans de tornar-lo a enviar.',
         scmPullRequestNotFound: 'No hi ha cap pull request amb aquest número en aquest repositori. Comprova el número i torna’l a llegir.',
         workspaceFolderMissing: 'Aquesta carpeta ja no existeix a la màquina. Tria una altra carpeta.',
+        machineIsolationWorkspaceRecovery: "Restaura l’accés a aquesta carpeta i torna-ho a provar. Si ja no necessites aquest espai de treball, oblida’n la referència. Es conserven els fitxers, les sessions i les fonts.",
         failedToSendRequest: 'No s\'ha pogut enviar la sol·licitud d\'amistat',
         failedToResumeSession: 'No s’ha pogut reprendre la sessió',
         failedToSendMessage: 'No s’ha pogut enviar el missatge',
@@ -16154,6 +16155,7 @@ settingsSession: {
     },
 
     navigation: {
+        pageNotFound: 'No s’ha trobat la pàgina',
         // Navigation titles and screen headers
         connectTerminal: 'Connecta el terminal',
         linkNewDevice: 'Enllaça un nou dispositiu',

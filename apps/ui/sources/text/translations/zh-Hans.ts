@@ -8280,6 +8280,7 @@ export const zhHans: TranslationStructure = {
     scmMessageOutcomeUnknown: 'Happier 无法确认你的消息是否已发送。草稿已保留。请先检查对话，再决定是否重新发送。',
     scmPullRequestNotFound: '此仓库中没有该编号的拉取请求。请检查编号后重新读取。',
     workspaceFolderMissing: '此文件夹已不在机器上。请选择其他文件夹。',
+    machineIsolationWorkspaceRecovery: "恢复对此文件夹的访问后重试。如果不再需要此工作区，可以忘记其引用。文件、会话和源将予以保留。",
     failedToSendRequest: "发送好友请求失败",
     failedToResumeSession: "恢复会话失败",
     failedToSendMessage: "发送消息失败",
@@ -16610,6 +16611,7 @@ settingsSession: {
   },
 
   navigation: {
+    pageNotFound: '找不到页面',
     // Navigation titles and screen headers
     connectTerminal: "连接终端",
     linkNewDevice: "链接新设备",

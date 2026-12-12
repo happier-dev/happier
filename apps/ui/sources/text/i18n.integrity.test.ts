@@ -593,6 +593,8 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
     // German noun is spelled. A key here is a decision, not a gap — translating one would make
     // the UI read worse, not better.
     de: new Set([
+        // "Filter" is the ordinary German word for a filter clause (event Automation composer).
+        'settingsPlugins.eventAutomationComposer.addFilterClause',
         // Project readiness and deployment data: Backups and Controller are the German nouns used across deployments.
         'projects.readiness.backups', 'projects.readiness.controller', 'projects.deployments.dataBackups',
         // These publisher labels are German cognates and developer terms.
@@ -1185,8 +1187,6 @@ const EXTERNAL_SESSION_FUNCTION_TRANSLATIONS: Readonly<Record<string, readonly u
     'externalSessions.settingsAgentBrowseTitle': [{ agent: 'AGENT_MARKER' }],
     'externalSessions.browseSearchIncomplete': [{ count: 12 }],
     'externalSessions.browseSourceCodexConnectedServices': [{ service: 'SERVICE_MARKER' }],
-    'externalSessions.browseIndexingProgress': [{ scanned: 12, total: 20 }],
-    'externalSessions.browseIndexingScanned': [{ scanned: 12 }],
 };
 
 const EXTERNAL_SESSION_NEIGHBORING_STRING_KEYS = [
@@ -1221,6 +1221,8 @@ const EXTERNAL_SESSION_SAME_VALUE_BY_LOCALE: Readonly<Record<string, ReadonlySet
     'externalSessions.settingsPrivacyGroupTitle': new Set(['it']),
     'externalSessions.settingsMachineOnline': new Set(['it', 'pt']),
     'externalSessions.settingsMachineOffline': new Set(['it', 'pt', 'pl']),
+    // A product name: every locale keeps it untranslated.
+    'externalSessions.browseSourceCursorCli': new Set(['ru', 'pl', 'es', 'fr', 'it', 'pt', 'ca', 'de', 'zh-Hans', 'zh-Hant', 'ja']),
 };
 
 function readTranslationLeaf(root: unknown, key: string): unknown {

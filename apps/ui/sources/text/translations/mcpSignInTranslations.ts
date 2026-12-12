@@ -8,6 +8,8 @@ export type McpSignInTranslation = Readonly<{
   notConnectedTitle: (params: Named) => string;
   notConnectedBody: (params: Named) => string;
   signIn: string;
+  chooseScopes: string;
+  chooseScopesBody: string;
   signingTitle: string;
   signingBody: (params: Named) => string;
   waiting: (params: Named) => string;
@@ -91,6 +93,8 @@ const en: McpSignInTranslation = {
   notConnectedBody: ({ name }) =>
     `${name} asks you to approve access once. It then works on every machine and in every session.`,
   signIn: 'Sign in',
+  chooseScopes: "Choose OAuth scopes",
+  chooseScopesBody: "Separate scope names with spaces. Leave blank to use the service defaults.",
   signingTitle: 'Continue in your browser',
   signingBody: ({ name }) =>
     `Approve Happier in ${name}. This page updates by itself.`,
@@ -182,6 +186,8 @@ const ca: McpSignInTranslation = {
   notConnectedBody: ({ name }) =>
     `${name} et demana que aprovis l’accés una sola vegada. Després funciona a totes les màquines i a totes les sessions.`,
   signIn: 'Inicia la sessió',
+  chooseScopes: "Tria els àmbits OAuth",
+  chooseScopesBody: "Separa els noms dels àmbits amb espais. Deixa el camp buit per usar els valors predeterminats del servei.",
   signingTitle: 'Continua al navegador',
   signingBody: ({ name }) =>
     `Aprova Happier a ${name}. Aquesta pàgina s’actualitza sola.`,
@@ -278,6 +284,8 @@ const de: McpSignInTranslation = {
   notConnectedBody: ({ name }) =>
     `${name} bittet dich, den Zugriff einmalig zu genehmigen. Danach funktioniert er auf jeder Maschine und in jeder Sitzung.`,
   signIn: 'Anmelden',
+  chooseScopes: "OAuth-Berechtigungen auswählen",
+  chooseScopesBody: "Trenne die Berechtigungen durch Leerzeichen. Lass das Feld leer, um die Vorgaben des Dienstes zu verwenden.",
   signingTitle: 'Weiter in deinem Browser',
   signingBody: ({ name }) =>
     `Genehmige Happier in ${name}. Diese Seite aktualisiert sich von selbst.`,
@@ -377,6 +385,8 @@ const es: McpSignInTranslation = {
   notConnectedBody: ({ name }) =>
     `${name} te pide aprobar el acceso una sola vez. Después funciona en todas las máquinas y en todas las sesiones.`,
   signIn: 'Iniciar sesión',
+  chooseScopes: "Elegir ámbitos de OAuth",
+  chooseScopesBody: "Separa los nombres de los ámbitos con espacios. Deja el campo en blanco para usar los valores predeterminados del servicio.",
   signingTitle: 'Continúa en tu navegador',
   signingBody: ({ name }) =>
     `Aprueba Happier en ${name}. Esta página se actualiza sola.`,
@@ -473,6 +483,8 @@ const fr: McpSignInTranslation = {
   notConnectedBody: ({ name }) =>
     `${name} vous demande d’approuver l’accès une seule fois. Il fonctionne ensuite sur toutes les machines et dans toutes les sessions.`,
   signIn: 'Se connecter',
+  chooseScopes: "Choisir les autorisations OAuth",
+  chooseScopesBody: "Séparez les noms des autorisations par des espaces. Laissez le champ vide pour utiliser les valeurs par défaut du service.",
   signingTitle: 'Continuez dans votre navigateur',
   signingBody: ({ name }) =>
     `Approuvez Happier dans ${name}. Cette page se met à jour toute seule.`,
@@ -570,6 +582,8 @@ const it: McpSignInTranslation = {
   notConnectedBody: ({ name }) =>
     `${name} ti chiede di approvare l’accesso una sola volta. Poi funziona su ogni macchina e in ogni sessione.`,
   signIn: 'Accedi',
+  chooseScopes: "Scegli gli ambiti OAuth",
+  chooseScopesBody: "Separa i nomi degli ambiti con spazi. Lascia il campo vuoto per usare i valori predefiniti del servizio.",
   signingTitle: 'Continua nel browser',
   signingBody: ({ name }) =>
     `Approva Happier in ${name}. Questa pagina si aggiorna da sola.`,
@@ -666,6 +680,8 @@ const ja: McpSignInTranslation = {
   notConnectedBody: ({ name }) =>
     `${name} へのアクセスを一度承認してください。以降はすべてのマシンとすべてのセッションで使えます。`,
   signIn: 'サインイン',
+  chooseScopes: "OAuth スコープを選択",
+  chooseScopesBody: "スコープ名をスペースで区切ってください。空欄にするとサービスの既定値を使用します。",
   signingTitle: 'ブラウザで続行してください',
   signingBody: ({ name }) =>
     `${name} で Happier を承認してください。このページは自動で更新されます。`,
@@ -760,6 +776,8 @@ const pl: McpSignInTranslation = {
   notConnectedBody: ({ name }) =>
     `${name} prosi o jednorazowe zatwierdzenie dostępu. Potem działa na każdej maszynie i w każdej sesji.`,
   signIn: 'Zaloguj się',
+  chooseScopes: "Wybierz zakresy OAuth",
+  chooseScopesBody: "Oddziel nazwy zakresów spacjami. Pozostaw puste pole, aby użyć domyślnych ustawień usługi.",
   signingTitle: 'Kontynuuj w przeglądarce',
   signingBody: ({ name }) =>
     `Zatwierdź Happier w ${name}. Ta strona odświeży się sama.`,
@@ -855,6 +873,8 @@ const pt: McpSignInTranslation = {
   notConnectedBody: ({ name }) =>
     `${name} pede que você aprove o acesso uma única vez. Depois ele funciona em todas as máquinas e em todas as sessões.`,
   signIn: 'Entrar',
+  chooseScopes: "Escolher escopos OAuth",
+  chooseScopesBody: "Separe os nomes dos escopos com espaços. Deixe em branco para usar os padrões do serviço.",
   signingTitle: 'Continue no navegador',
   signingBody: ({ name }) =>
     `Aprove o Happier em ${name}. Esta página se atualiza sozinha.`,
@@ -951,6 +971,8 @@ const ru: McpSignInTranslation = {
   notConnectedBody: ({ name }) =>
     `${name} просит один раз подтвердить доступ. Потом он работает на всех машинах и во всех сессиях.`,
   signIn: 'Войти',
+  chooseScopes: "Выбрать области доступа OAuth",
+  chooseScopesBody: "Разделяйте названия областей пробелами. Оставьте поле пустым, чтобы использовать настройки сервиса по умолчанию.",
   signingTitle: 'Продолжите в браузере',
   signingBody: ({ name }) =>
     `Подтвердите Happier в ${name}. Эта страница обновится сама.`,
@@ -1045,6 +1067,8 @@ const zhHans: McpSignInTranslation = {
   notConnectedBody: ({ name }) =>
     `${name} 需要你批准一次访问。之后在每台机器和每个会话中都可使用。`,
   signIn: '登录',
+  chooseScopes: "选择 OAuth 权限范围",
+  chooseScopesBody: "使用空格分隔权限范围名称。留空可使用服务的默认设置。",
   signingTitle: '请在浏览器中继续',
   signingBody: ({ name }) => `在 ${name} 中批准 Happier。此页面会自动更新。`,
   waiting: ({ name }) => `正在等待 ${name}…`,
@@ -1130,6 +1154,8 @@ const zhHant: McpSignInTranslation = {
   notConnectedBody: ({ name }) =>
     `${name} 需要你核准一次存取。之後在每台機器和每個工作階段中都能使用。`,
   signIn: '登入',
+  chooseScopes: "選擇 OAuth 權限範圍",
+  chooseScopesBody: "使用空格分隔權限範圍名稱。留空可使用服務的預設值。",
   signingTitle: '請在瀏覽器中繼續',
   signingBody: ({ name }) => `在 ${name} 中核准 Happier。此頁面會自動更新。`,
   waiting: ({ name }) => `正在等待 ${name}…`,

@@ -8560,6 +8560,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     scmMessageOutcomeUnknown: 'Happier no pudo confirmar que se enviara tu mensaje. El borrador se conserva. Comprueba la conversación antes de volver a enviarlo.',
     scmPullRequestNotFound: 'No hay ningún pull request con ese número en este repositorio. Comprueba el número y vuelve a leerlo.',
     workspaceFolderMissing: 'Esta carpeta ya no existe en la máquina. Elige otra carpeta.',
+    machineIsolationWorkspaceRecovery: "Restaura el acceso a esta carpeta y vuelve a intentarlo. Si ya no necesitas este espacio de trabajo, olvida su referencia. Se conservan los archivos, las sesiones y las fuentes.",
     failedToSendRequest: "No se pudo enviar la solicitud de amistad",
     failedToResumeSession: "No se pudo reanudar la sesión",
     failedToSendMessage: "No se pudo enviar el mensaje",
@@ -17107,6 +17108,7 @@ settingsSession: {
   },
 
   navigation: {
+    pageNotFound: 'Página no encontrada',
     // Navigation titles and screen headers
     connectTerminal: "Conectar terminal",
     linkNewDevice: "Vincular nuevo dispositivo",

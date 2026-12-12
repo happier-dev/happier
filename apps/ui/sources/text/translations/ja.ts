@@ -8873,6 +8873,7 @@ localTailscale: {
     scmMessageOutcomeUnknown: 'Happier はメッセージが送信されたことを確認できませんでした。下書きは保存されています。再送する前に会話を確認してください。',
     scmPullRequestNotFound: 'このリポジトリにその番号のプルリクエストはありません。番号を確認して、もう一度読み取ってください。',
     workspaceFolderMissing: 'このフォルダはマシン上に存在しません。別のフォルダを選択してください。',
+    machineIsolationWorkspaceRecovery: "フォルダーへのアクセスを復元してから再試行してください。このワークスペースが不要になった場合は、参照を削除できます。ファイル、セッション、ソースは保持されます。",
     failedToSendRequest: "友達リクエストの送信に失敗しました",
     failedToResumeSession: "セッションの再開に失敗しました",
     failedToSendMessage: "メッセージの送信に失敗しました",
@@ -17389,6 +17390,7 @@ settingsSession: {
   },
 
   navigation: {
+    pageNotFound: 'ページが見つかりません',
     // Navigation titles and screen headers
     connectTerminal: "ターミナルを接続",
     linkNewDevice: "新しいデバイスをリンク",

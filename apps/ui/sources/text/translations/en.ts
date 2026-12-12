@@ -9117,6 +9117,7 @@ const enErrors = {
   scmMessageOutcomeUnknown: 'Happier couldn’t confirm your message was sent. Your draft is kept. Check the conversation before sending it again.',
   scmPullRequestNotFound: 'No pull request with that number in this repository. Check the number and read it again.',
   workspaceFolderMissing: 'This folder no longer exists on the machine. Choose another folder.',
+  machineIsolationWorkspaceRecovery: "Restore access to this folder, then retry. If you no longer need this workspace, forget its reference. Files, Sessions and Sources are kept.",
   failedToSendRequest: 'Failed to send friend request',
   failedToResumeSession: 'Failed to resume session',
   failedToSendMessage: 'Failed to send message',
@@ -19639,6 +19640,7 @@ const enModals = {
 };
 
 const enNavigation = {
+  pageNotFound: 'Page not found',
   // Navigation titles and screen headers
   connectTerminal: 'Connect Terminal',
   linkNewDevice: 'Link New Device',

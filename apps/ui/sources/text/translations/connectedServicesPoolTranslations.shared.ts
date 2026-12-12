@@ -77,6 +77,7 @@ export const en = {
     fallbackDescription: 'Switch to another member when the active account needs recovery.',
     switchEarlyTitle: 'Switch early',
     switchEarlyDescription: 'Percent left below which the pool moves to a member with fresher usable quota. 0 turns it off.',
+    switchEarlyTurnEndNote: ({ agents }: { agents: string }) => `${agents}: can't change accounts mid-turn, so the switch waits for the current turn to end.`,
     nativeUsageLimitContinuationTitle: "Let Claude wait for usage limits",
     nativeUsageLimitContinuationSubtitle: "For new sessions, let Claude wait and continue automatically when a limit resets. Turn off to let Happier manage recovery.",
     autoResetsTitle: 'Automatically use quota resets',

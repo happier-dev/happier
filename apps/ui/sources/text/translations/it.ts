@@ -8789,6 +8789,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     scmMessageOutcomeUnknown: 'Happier non ha potuto confermare che il messaggio sia stato inviato. La bozza è conservata. Controlla la conversazione prima di inviarlo di nuovo.',
     scmPullRequestNotFound: 'Nessuna pull request con questo numero in questo repository. Controlla il numero e rileggila.',
     workspaceFolderMissing: 'Questa cartella non esiste più sulla macchina. Scegli un’altra cartella.',
+    machineIsolationWorkspaceRecovery: "Ripristina l’accesso alla cartella e riprova. Se non ti serve più questo spazio di lavoro, dimentica il suo riferimento. File, sessioni e sorgenti vengono conservati.",
     failedToSendRequest: "Impossibile inviare la richiesta di amicizia",
     failedToResumeSession: "Impossibile riprendere la sessione",
     failedToSendMessage: "Impossibile inviare il messaggio",
@@ -17326,6 +17327,7 @@ settingsSession: {
   },
 
     navigation: {
+    pageNotFound: 'Pagina non trovata',
       // Navigation titles and screen headers
       connectTerminal: "Connetti terminale",
       linkNewDevice: "Collega nuovo dispositivo",
