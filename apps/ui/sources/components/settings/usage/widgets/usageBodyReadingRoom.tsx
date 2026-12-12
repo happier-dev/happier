@@ -73,6 +73,8 @@ export function UsageBodyReadingRoom(props: Readonly<{
     | Readonly<{ kind: 'recap'; flowPlotPx: number }>
     /** Rhythm's original form: the calendar its query's period decides beside the weekday × hour grid, at their drawn sizes. */
     | Readonly<{ kind: 'rhythm'; query: UsageQuery | null }>
+    /** A body whose settled height was measured on the served page (How you work's cards): that room, with two quiet lines. */
+    | Readonly<{ kind: 'measured'; px: number }>
     /** A sized chart: its plot at the settled height, then the axis, legend and note room around it. */
     /** `peak`: the settled chart draws its peak figure above the plot, so the held room includes it. */
     | Readonly<{ kind: 'chart'; plotPx: number; peak?: boolean }>;
@@ -134,6 +136,13 @@ export function UsageBodyReadingRoom(props: Readonly<{
     return (
       <View testID={props.testID} {...busy} style={readingStyles.stateLine}>
         <HappierSkeletonBlock color={color} width="44%" height={10} radius={4} reducedMotion={reducedMotion} />
+      </View>
+    );
+  if (shape?.kind === 'measured')
+    return (
+      <View testID={props.testID} {...busy} style={[readingStyles.body, { height: shape.px }]}>
+        <HappierSkeletonBlock color={color} width="44%" height={10} radius={4} reducedMotion={reducedMotion} />
+        <HappierSkeletonBlock color={color} width="28%" height={10} radius={4} reducedMotion={reducedMotion} />
       </View>
     );
   if (shape?.kind === 'summary')

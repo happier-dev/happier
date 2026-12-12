@@ -84,14 +84,30 @@ it('holds the by-hour bars, pending, on a body too narrow for the weekday × hou
   expect(phone.findAllByType(StackedSeriesChart).map((chart) => chart.props.pending)).toEqual([true]);
 });
 
-it('leaves a Rhythm Style that draws its own body to that body', async () => {
+// How you work's own cards held the generic three-row list room on a first visit and then moved by −42 to +126 px at 390
+// (served 329, USAGE-FIDELITY item 6): each now holds the room its settled body was measured at.
+it.each([
+  ['usage_rhythm', { style: 'sky' }],
+  ['usage_rhythm', { style: 'weekTide' }],
+  ['usage_rhythm', { style: 'daylight' }],
+  ['usage_parallel', { style: 'lanes' }],
+  ['usage_run_length', {}],
+  ['usage_recap', { style: 'personalRecords' }],
+] as const)('holds %s %o in its own measured room, not the generic list', async (id, input) => {
+  const { ItemLoadStateRows } = await import('@/components/ui/lists/ItemLoadStateRows');
+  const screen = await renderScreen(presentAt(483, <UsageWidgetFirstRead id={id} input={input} query={periodOf(30)} testID="card.how.loading" />));
+  const rooms = screen.findAllByType(UsageBodyReadingRoom);
+  expect(rooms.map((room) => room.props.shape?.kind)).toEqual(['measured']);
+  expect(screen.findAllByType(ItemLoadStateRows)).toEqual([]);
+});
+
+it('names a Rhythm Style that draws its own body while it holds that body\'s room', async () => {
   let identity: WidgetFrameBodyIdentity | null = null;
-  const screen = await renderScreen(presentAt(483,
+  await renderScreen(presentAt(483,
     <WidgetFrameBodyIdentityContext.Provider value={value => { identity = value; }}>
       <UsageWidgetFirstRead id="usage_rhythm" input={{ style: 'sky' }} query={periodOf(90)} testID="card.rhythm.loading" />
     </WidgetFrameBodyIdentityContext.Provider>,
   ));
-  expect(screen.findAllByType(UsageBodyReadingRoom)).toEqual([]);
   expect(identity).toEqual({ title: t('usage.board.charts.inputSky') });
 });
 

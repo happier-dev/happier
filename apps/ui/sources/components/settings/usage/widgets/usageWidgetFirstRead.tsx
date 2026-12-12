@@ -102,12 +102,16 @@ export function UsageWidgetFirstRead(
 ) {
   const daily = useUsageDailyChartShape();
   const flowPx = useUsageFlowPlotPx();
+  const phone = useDeviceType() === 'phone';
   if (props.id === 'usage_cost_facts')
     return <UsageCostFactsReading testID={props.testID} />;
   const style =
     typeof props.input.style === 'string' ? props.input.style : undefined;
+  const measured = HOW_YOU_WORK_ROOM_PX[`${props.id}:${style ?? ''}`];
   const shape: UsageBodyReadingShape | undefined =
-    props.id === 'usage_daily'
+    measured ? { kind: 'measured', px: phone ? measured.phone : measured.wide }
+    : props.id === 'usage_human_loop' && phone ? { kind: 'measured', px: HUMAN_LOOP_PHONE_PX }
+    : props.id === 'usage_daily'
       ? daily
       : props.id === 'usage_flow' && style !== 'agentRiver'
         ? { kind: 'chart', plotPx: flowPx }
@@ -150,6 +154,19 @@ export function UsageWidgetFirstRead(
 }
 
 const LOADING = Object.freeze({ kind: 'loading' as const });
+// How you work's cards draw their own bodies, with no smaller settled shape to hold. These are their settled body
+// heights measured on the served page (cut 329, fixture of 62 days) at 390 and at 1440; on a first visit they held the
+// generic list room and then moved by −42 to +126 px (USAGE-FIDELITY item 6). Later visits hold the remembered height.
+const HOW_YOU_WORK_ROOM_PX: Readonly<Record<string, Readonly<{ phone: number; wide: number }>>> = {
+  'usage_rhythm:sky': { phone: 218, wide: 256 },
+  'usage_rhythm:weekTide': { phone: 198, wide: 198 },
+  'usage_rhythm:daylight': { phone: 132, wide: 162 },
+  'usage_parallel:lanes': { phone: 300, wide: 214 },
+  'usage_run_length:': { phone: 172, wide: 172 },
+  'usage_recap:personalRecords': { phone: 264, wide: 264 },
+};
+// Human loop's empty line wraps to two lines on a phone.
+const HUMAN_LOOP_PHONE_PX = 48;
 // Limits and Projections can settle with just a plan status. Coach and Human loop also start from one state line.
 // Plan fit uses its one dependency line when no plan price is available.
 const STATE_LINE = Object.freeze({ kind: 'stateLine' as const });
