@@ -3,6 +3,7 @@ import { appendFile, mkdir, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -467,6 +468,7 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
         sessionId,
         directory,
         approvedNewDirectoryCreation: false,
+        attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
         backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
         terminal: { mode: 'plain' },
       }, 60_000);
@@ -541,6 +543,20 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
           directory: missingDirectory,
         });
         await expect(stat(missingDirectory)).rejects.toMatchObject({ code: 'ENOENT' });
+
+        const otherWorkspace = join(workspaceDir, 'another-workspace');
+        await mkdir(otherWorkspace);
+        const conflicting = await resumeIn(otherWorkspace);
+        expect(unwrapRpcResult(conflicting, 'replace the workspace of a running session')).toMatchObject({
+          type: 'error',
+          errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+        });
+        const matching = await resumeIn(workspaceDir);
+        expect(unwrapRpcResult(matching, 'resume in the running session workspace')).toMatchObject({
+          type: 'success',
+          sessionId,
+          runnerAcceptance: 'preexisting_or_adopted',
+        });
       }
     } finally {
       ui.close();

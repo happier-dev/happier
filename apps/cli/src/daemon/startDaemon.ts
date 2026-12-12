@@ -1331,6 +1331,23 @@ function resolveCliSubcommandFromBackendTarget(target: BackendTargetRefV1 | unde
   return resolveAgentCliSubcommand(readBuiltInCatalogAgentIdFromBackendTarget(target));
 }
 
+async function validateExistingRunnerWorkspace(
+  options: SpawnSessionOptions,
+  runningDirectory: string | undefined,
+): Promise<Extract<SpawnSessionResult, { type: 'error' | 'requestToApproveDirectoryCreation' }> | null> {
+  if (options.approvedNewDirectoryCreation !== false) return null;
+  const checkedDirectory = await ensureSessionDirectory({ directory: options.directory, approvedNewDirectoryCreation: false });
+  if (!checkedDirectory.ok) return checkedDirectory.response;
+  if (options.attachMetadataIdentityPolicy === 'replace_with_runtime_identity' && runningDirectory !== options.directory) {
+    return {
+      type: 'error',
+      errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+      errorMessage: 'This session is already running. Stop it and retry Resume to use the selected workspace.',
+    };
+  }
+  return null;
+}
+
 async function refreshTrackedSessionsRuntimeSnapshot(params: Readonly<{
   sessionId: string;
   incomingOptions: SpawnSessionOptions;
@@ -2111,8 +2128,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
 
         const resolveAcceptedExistingSessionStartup = async (
           sessionId: string,
-          requestedSpawnNonce: string | undefined,
-          backendTarget: BackendTargetRefV1,
+          options: SpawnSessionOptions,
         ): Promise<SpawnSessionResult | null> => {
           const isPendingDaemonChild = (tracked: TrackedSession): boolean =>
             tracked.startedBy === 'daemon'
@@ -2127,13 +2143,15 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               if (!isPendingDaemonChild(tracked) || !matchesSession(tracked) || tracked.stopRequestedAtMs !== undefined) continue;
               const presence = await classifyTrackedSessionRunnerPresence({ tracked });
               // OS reads can overlap webhook completion, retirement or wrapper promotion.
-              if (presence !== 'present' || !isPendingDaemonChild(tracked) || !matchesSession(tracked)
-                || tracked.stopRequestedAtMs !== undefined) continue;
+              if (presence !== 'present') continue;
+              const refusal = await validateExistingRunnerWorkspace(options, tracked.spawnOptions?.directory);
+              if (!isPendingDaemonChild(tracked) || !matchesSession(tracked) || tracked.stopRequestedAtMs !== undefined) continue;
+              if (refusal) return refusal;
               return {
                 type: 'success',
                 sessionId,
                 runnerAcceptance: resolveExistingRunnerAcceptance({
-                  requestedSpawnNonce,
+                  requestedSpawnNonce: options.spawnNonce,
                   trackedSpawnNonces: [tracked.spawnOptions?.spawnNonce],
                 }),
               };
@@ -2157,7 +2175,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             token: credentials.token,
             credentials,
             sessionId,
-            backendTarget,
+            backendTarget: options.backendTarget ?? { kind: 'builtInAgent', agentId: resolveCatalogAgentId(null) },
           });
           if (!attachContext.ok) {
             logger.warn('[DAEMON RUN] Unable to verify a pending fresh session owner', { sessionId, reason: attachContext.reason });
@@ -3199,13 +3217,14 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               }
               const acceptedExistingSessionStartup = await resolveAcceptedExistingSessionStartup(
                 normalizedExistingSessionId,
-                normalizedOptions.spawnNonce,
-                normalizedOptions.backendTarget ?? { kind: 'builtInAgent', agentId: resolveCatalogAgentId(null) },
+                normalizedOptions,
               );
               if (acceptedExistingSessionStartup) {
-                logger.debug('[DAEMON RUN] Rejoining accepted existing-session launch while its exact child awaits the session webhook', {
-                  sessionId: normalizedExistingSessionId,
-                });
+                if (acceptedExistingSessionStartup.type === 'success') {
+                  logger.debug('[DAEMON RUN] Rejoining accepted existing-session launch while its exact child awaits the session webhook', {
+                    sessionId: normalizedExistingSessionId,
+                  });
+                }
                 return acceptedExistingSessionStartup;
               }
               // Idempotency: a resume/attach request must never spawn a duplicate process.
@@ -3264,24 +3283,20 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   };
                 }
                 if (resumeDecisionAfterWait.action === 'adopt') {
-                  if (normalizedOptions.approvedNewDirectoryCreation === false) {
-                    const selectedDirectory = await ensureSessionDirectory({
-                      directory: normalizedOptions.directory,
-                      approvedNewDirectoryCreation: false,
-                    });
-                    if (!selectedDirectory.ok) return selectedDirectory.response;
-                  }
+                  const trackedSessions = Array.from(pidToTrackedSession.values())
+                    .filter((tracked) => tracked.happySessionId === normalizedExistingSessionId);
+                  const runningDirectory = trackedSessions.length === 1 ? trackedSessions[0]?.spawnOptions?.directory : undefined;
+                  const refusal = await validateExistingRunnerWorkspace(normalizedOptions, runningDirectory);
+                  if (refusal) return refusal;
                   const runnerAcceptance = resolveExistingRunnerAcceptance({
                     requestedSpawnNonce: normalizedOptions.spawnNonce,
-                    trackedSpawnNonces: Array.from(pidToTrackedSession.values())
-                      .filter((tracked) => tracked.happySessionId === normalizedExistingSessionId)
-                      .map((tracked) => tracked.spawnOptions?.spawnNonce),
+                    trackedSpawnNonces: trackedSessions.map((tracked) => tracked.spawnOptions?.spawnNonce),
                   });
                   logger.debug(`[DAEMON RUN] Resume requested for ${normalizedExistingSessionId}, but session is already running`);
                   await refreshTrackedSessionsRuntimeSnapshot({
                     sessionId: normalizedExistingSessionId,
                     incomingOptions: normalizedOptions,
-                    trackedSessions: Array.from(pidToTrackedSession.values()),
+                    trackedSessions,
                     credentials,
                   });
                   await sessionMachineControlRecovery.reconcileSession(normalizedExistingSessionId);
