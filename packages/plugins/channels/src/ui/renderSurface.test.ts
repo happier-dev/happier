@@ -8973,6 +8973,13 @@ describe('Channels connection lifecycle actions', () => {
       expect(document.querySelectorAll('[data-testid="channels-history-gap-disclosure"]')).toHaveLength(1);
       expect(document.querySelector('[data-testid="channels-history-gap-disclosure"]')?.textContent)
         .toContain('Older messages may not have been imported');
+      // One primary per card: Save keeps the primary face and the notice dismissal is secondary.
+      const saveFace = document.querySelector<HTMLElement>('[data-testid="channels-connection-save"]')?.style.backgroundColor;
+      if (surface === 'connection') {
+        expect(saveFace).toBeTruthy();
+        expect(document.querySelector<HTMLElement>('[data-testid="channels-history-gap-notice-dismiss"]')?.style.backgroundColor)
+          .not.toBe(saveFace);
+      }
       await pressByTestId('channels-history-gap-notice-dismiss');
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledTimes(1);

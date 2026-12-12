@@ -10711,6 +10711,7 @@ function ConnectionHistoryGapNoticeControls(props: Readonly<{
     <Stack testID="channels-history-gap-notice-controls" gap="small">
       <Button
         testID="channels-history-gap-notice-dismiss"
+        variant="secondary"
         title={busy
           ? props.t('plugins.channels.surface.historyGapBaselineAccepting', 'Dismissing notice…')
           : props.t('plugins.channels.surface.historyGapBaselineAccept', 'Dismiss notice')}
