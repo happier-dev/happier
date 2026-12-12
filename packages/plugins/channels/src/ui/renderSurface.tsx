@@ -14,7 +14,10 @@ import {
   type ProviderSelectionRefusal,
 } from './hostRefusal.js';
 import { pluginUiTargetedContributionOperationKey, readSessionRecipeModelId } from '@happier-dev/plugin-sdk/ui';
-import type { AgentPermissionIntentV1 } from '@happier-dev/plugin-sdk/sessions';
+import {
+  resolveDefaultSessionApprovalProfileIdForSource,
+  type AgentPermissionIntentV1,
+} from '@happier-dev/plugin-sdk/sessions';
 import type {
   PluginActionInputById,
   PluginActionResultById,
@@ -469,6 +472,7 @@ type BindingPolicyInput = Readonly<{
   target?: ConversationBindingTargetV1;
   /** Senders withdrawn from the retained audience; admitting one stays online-only. */
   revokedPrincipalIds?: readonly string[];
+  defaultApprovalProfileId?: string | null;
   allowBotSenders: boolean;
   inputMode: BindingInputMode;
   inboundDebounceMs: number;
@@ -3832,6 +3836,7 @@ type BindingEditorDraft = Readonly<{
   audienceSelection?: BindingEditorAudienceSelection;
   endpointLabel: string;
   allowedPrincipalIds: readonly string[];
+  defaultApprovalProfileId?: string | null;
   allowBotSenders: boolean;
   inputMode: BindingInputMode;
   inboundDebounceMs: string;
@@ -4788,6 +4793,7 @@ function bindingEditorDraftFromBinding(binding: ConversationBindingV1): BindingE
     ...(retainedApprovalPrincipalIds === undefined ? {} : { retainedApprovalPrincipalIds }),
     endpointLabel: binding.endpoint.label ?? binding.endpoint.id,
     allowedPrincipalIds: binding.allowedPrincipalIds,
+    ...(binding.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: binding.defaultApprovalProfileId }),
     allowBotSenders: binding.allowBotSenders,
     inputMode: binding.inputMode,
     inboundDebounceMs: String(binding.inboundDebounceMs),
@@ -5829,6 +5835,7 @@ function BindingCreateJourney(props: Readonly<{
   const [allowBotSenders, setAllowBotSenders] = React.useState(false);
   const [inputModeOverride, setInputModeOverride] = React.useState<BindingInputMode | undefined>();
   const [deliveryModeOverride, setDeliveryModeOverride] = React.useState<BindingSessionDeliveryMode | undefined>();
+  const [defaultApprovalProfileId, setDefaultApprovalProfileId] = React.useState<string | null>();
   const [automationResultDelivery, setAutomationResultDelivery] = React.useState<'finalResult' | 'none'>('none');
   const [permissionCeiling, setPermissionCeiling] = React.useState<AgentPermissionIntentV1>('read-only');
   const [approvals, setApprovals] = React.useState<BindingEditorSessionTarget['policy']['approvals']>({ kind: 'off' });
@@ -6342,6 +6349,7 @@ function BindingCreateJourney(props: Readonly<{
       endpointSelection,
       principalSelection,
       target: createTarget,
+      ...(defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId }),
       allowBotSenders,
       ...(inputModeOverride === undefined ? {} : { inputMode: inputModeOverride }),
       linkPreviewPolicy,
@@ -6380,6 +6388,7 @@ function BindingCreateJourney(props: Readonly<{
     createAction,
     createTarget,
     currentConnection,
+    defaultApprovalProfileId,
     endpointSelection,
     inputModeOverride,
     linkPreviewPolicy,
@@ -7008,6 +7017,15 @@ function BindingCreateJourney(props: Readonly<{
                 disabled={actionLocked}
                 onChange={setAllowBotSenders}
               />
+              {target.kind === 'session' || target.kind === 'threadRouter' ? (
+                <BindingApprovalProfileField
+                  profileId={defaultApprovalProfileId}
+                  onChange={setDefaultApprovalProfileId}
+                  signal={props.signal}
+                  disabled={actionLocked}
+                  t={props.t}
+                />
+              ) : null}
               <Form.Select
                 testID="channels-binding-create-link-preview"
                 label={props.t('plugins.channels.surface.bindingCreateLinkPreview', 'Link previews')}
@@ -7416,6 +7434,7 @@ function BindingCreateJourney(props: Readonly<{
  * daemon-backed editor and the cold-offline editor present one control set.
  */
 type BindingPolicyFields = Readonly<{
+  defaultApprovalProfileId?: string | null;
   allowBotSenders: boolean;
   inputMode: BindingInputMode;
   inboundDebounceMs: string;
@@ -7479,6 +7498,72 @@ function BindingInputModeCapabilityNotice(props: Readonly<{
   );
 }
 
+function BindingApprovalProfileField(props: Readonly<{
+  profileId: string | null | undefined;
+  onChange: (profileId: string | null) => void;
+  disabled: boolean;
+  signal: AbortSignal;
+  t: Translate;
+}>): React.ReactElement {
+  const host = usePluginHostApi();
+  const [picked, setPicked] = React.useState<Readonly<{ profileId: string | null; label: string }>>();
+  const [pending, setPending] = React.useState(false);
+  const [refusal, setRefusal] = React.useState<ProviderSelectionRefusal>();
+  const selecting = React.useRef(false);
+  const choose = async () => {
+    if (selecting.current || props.signal.aborted) return;
+    selecting.current = true;
+    setPending(true);
+    setRefusal(undefined);
+    try {
+      const result = await host.selectActionInput({
+        hostAction: { action: 'session.approval_profile.set', projection: 'approvalProfile' },
+        approvalProfileId: resolveDefaultSessionApprovalProfileIdForSource({
+          sourceKind: 'external_channel',
+          defaultApprovalProfileId: props.profileId,
+        }) ?? null,
+      }, { signal: props.signal });
+      if (props.signal.aborted || result.kind !== 'approvalProfile') return;
+      setPicked(result);
+      props.onChange(result.profileId);
+    } catch (error) {
+      if (!props.signal.aborted) setRefusal(providerSelectionRefusal(error));
+    } finally {
+      selecting.current = false;
+      if (!props.signal.aborted) setPending(false);
+    }
+  };
+  const title = props.t('plugins.channels.surface.bindingApprovalProfile', 'Approval profile');
+  const subtitle = picked !== undefined && picked.profileId === props.profileId ? picked.label
+    : props.profileId === undefined
+      ? props.t('plugins.channels.surface.bindingApprovalProfileExternal', 'External / Restricted')
+      : props.profileId === null
+        ? props.t('plugins.channels.surface.bindingApprovalProfileAccount', 'Account settings')
+        : props.t('plugins.channels.surface.bindingApprovalProfileSaved', 'Saved profile');
+  return (
+    <Item
+      title={title}
+      subtitle={subtitle}
+      {...(refusal === undefined ? {} : {
+        detail: hostRefusalDescription(refusal.error, props.t(
+          'plugins.channels.surface.bindingApprovalProfileUnavailable', 'Approval profiles are unavailable.',
+        )),
+        detailTone: 'danger' as const,
+      })}
+      accessoryOutsidePressable
+      accessory={(
+        <Button
+          title={props.t('plugins.channels.surface.bindingApprovalProfileChoose', 'Choose approval profile')}
+          variant="secondary"
+          busy={pending}
+          disabled={props.disabled || !host.version().methods.includes('selectActionInput')}
+          onPress={choose}
+        />
+      )}
+    />
+  );
+}
+
 /**
  * How a conversation takes messages in, as one page section: one row per
  * decision, the control beside its name (a switch, a two-way segmented choice)
@@ -7486,6 +7571,8 @@ function BindingInputModeCapabilityNotice(props: Readonly<{
  */
 function BindingPolicyControls(props: Readonly<{
   fields: BindingPolicyFields;
+  signal: AbortSignal;
+  showApprovalProfile: boolean;
   disabled: boolean;
   botSendersLocked: boolean;
   debounceValid: boolean;
@@ -7556,6 +7643,15 @@ function BindingPolicyControls(props: Readonly<{
           />
         )}
       />
+      {props.showApprovalProfile ? (
+        <BindingApprovalProfileField
+          profileId={fields.defaultApprovalProfileId}
+          onChange={(defaultApprovalProfileId) => onChange((current) => ({ ...current, defaultApprovalProfileId }))}
+          signal={props.signal}
+          disabled={props.disabled}
+          t={props.t}
+        />
+      ) : null}
       {/* Seven durations: a field that opens the shared menu. */}
       <Item
         title={debounceLabel}
@@ -8047,6 +8143,7 @@ function BindingEditJourney(props: Readonly<{
       expectedRevision: detail.revision,
       ...(draft.targetChanged ? { target: draft.target } : {}),
       ...(draft.audienceSelection === undefined ? {} : { audienceSelection: draft.audienceSelection }),
+      ...(draft.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: draft.defaultApprovalProfileId }),
       allowBotSenders: draft.allowBotSenders,
       inputMode: draft.inputMode,
       inboundDebounceMs: debounceMs,
@@ -8390,6 +8487,8 @@ function BindingEditJourney(props: Readonly<{
           </ItemGroup>
           <BindingPolicyControls
             fields={draft}
+            signal={props.signal}
+            showApprovalProfile={draft.target.kind === 'session' || draft.target.kind === 'threadRouter'}
             disabled={actionLocked || finalizingDelete}
             botSendersLocked={selectedAudienceIncludesBot}
             debounceValid={debounceMs !== undefined}
@@ -9414,6 +9513,7 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
       expectedRevision: detail.revision,
       ...(target === undefined ? {} : { target }),
       ...(revokedPrincipalIds.length === 0 ? {} : { revokedPrincipalIds }),
+      ...(draft.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: draft.defaultApprovalProfileId }),
       allowBotSenders: draft.allowBotSenders,
       inputMode: draft.inputMode,
       inboundDebounceMs: debounceMs,
@@ -9614,6 +9714,8 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
       </Stack>
       <BindingPolicyControls
         fields={draft}
+        signal={props.signal}
+        showApprovalProfile={draft.target.kind === 'session' || draft.target.kind === 'threadRouter'}
         disabled={actionLocked || finalizingDelete}
         botSendersLocked={false}
         debounceValid={debounceMs !== undefined}

@@ -203,6 +203,28 @@ export function createPluginActionInputSelector(input: PluginActionInputSelectio
                         return selected.kind === 'unavailable'
                             ? errorPayload('unavailable', selected.reason) : readBoundedSelectionResult(selected);
                     }
+                    if ('approvalProfileId' in parsed.data) {
+                        const lifetime = input.host.accountLifetime;
+                        const serverId = resolveServerProfileScopeIdForIdentifier(input.host.serverId);
+                        if (!lifetime || !serverId
+                            || serverId !== resolveServerProfileScopeIdForIdentifier(lifetime.scope.serverId)) {
+                            return errorPayload('unavailable', 'host_unavailable');
+                        }
+                        if (!lifetime.isCurrent() || !input.isCurrent()) return errorPayload('stale_surface', 'host_retired');
+                        const { presentApprovalProfileSelection } = await import('@/components/approvals/presentApprovalProfileSelection');
+                        if (signal?.aborted) return { kind: 'cancelled' };
+                        if (!lifetime.isCurrent() || !input.isCurrent()) return errorPayload('stale_surface', 'host_retired');
+                        const presentation = presentApprovalProfileSelection(lifetime.scope, parsed.data.approvalProfileId, input.anchor);
+                        const cancel = () => presentation.close();
+                        signal?.addEventListener('abort', cancel, { once: true });
+                        if (signal?.aborted) cancel();
+                        try {
+                            const choice = await presentation.result;
+                            return choice === null ? { kind: 'cancelled' } : readBoundedSelectionResult(choice);
+                        } finally {
+                            signal?.removeEventListener('abort', cancel);
+                        }
+                    }
                     if ('projectQuery' in parsed.data) {
                         const lifetime = input.host.accountLifetime;
                         if (!lifetime) return errorPayload('unavailable', 'host_unavailable');

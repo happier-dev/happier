@@ -14,6 +14,8 @@ import { SESSION_WORK_STATUS_BUCKETS_V1, SESSION_WORK_STATUS_TONES_V1 } from '..
 import { SessionForkPointSchema } from '../../sessions/forkPoint.js';
 import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connectedServiceBindings.js';
 import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
+import { SESSION_APPROVAL_PROFILE_SET_ACTION_ID } from '../../actions/actionPolicyActionIds.js';
+import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
 import { BrowserBridgeTabReferenceV1Schema } from '../../actions/browserBridgeActions.js';
 import { BrowserCaptureComposerContextV1Schema } from '../../browser/context/composerAttachment.js';
 import { PluginDiagnosticRemediationV1Schema } from '../../daemon/pluginContributionIntrospection.js';
@@ -1007,6 +1009,10 @@ export type PluginUiPreparedReviewWorkspaceResultV1 = z.infer<
 
 export const PluginUiSelectActionInputHostRequestV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
+    hostAction: z.strictObject({ action: z.literal(SESSION_APPROVAL_PROFILE_SET_ACTION_ID), projection: z.literal('approvalProfile') }),
+    approvalProfileId: z.nullable(ApprovalProfileIdV1Schema),
+  }),
+  z.strictObject({
     hostAction: z.strictObject({ action: z.literal(NOTIFICATION_NOTIFY_ME_ACTION_ID), projection: z.literal('notificationDestination') }),
     channelId: z.optional(HealthCheckAlertChannelV1Schema.shape.channelId),
     target: z.optional(MachineTargetV1Schema),
@@ -1103,6 +1109,11 @@ const PluginUiSelectActionInputExecutionRunLaunchV1Schema = lazyZodSchema(() => 
 
 /** Exact no-invoke settlements, targeted submission, or cancellation. */
 export const PluginUiSelectActionInputResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('approvalProfile'),
+    profileId: z.nullable(ApprovalProfileIdV1Schema),
+    label: z.string().check(z.trim(), z.minLength(1)),
+  }),
   z.strictObject({ kind: z.literal('notificationDestination'), channel: HealthCheckAlertChannelV1Schema }),
   z.strictObject({ kind: z.literal('sessionPlacement'), candidate: PluginUiSessionPlacementCandidateV1Schema }),
   z.strictObject({ kind: z.literal('sessionAddress'), session: ActionSessionAddressV1Schema }),

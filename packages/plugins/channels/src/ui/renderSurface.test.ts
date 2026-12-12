@@ -5632,6 +5632,52 @@ describe('Channels mounted binding creation', () => {
 });
 
 describe('Channels mounted binding editor', () => {
+  it('opens the Home Approval Profile chooser for the existing binding and saves its choice', async () => {
+    const retained = offlineBindingRow();
+    const binding = ConversationBindingReadResultV1Schema.parse({ kind: 'ready', revision: 1, binding: {
+      ...retained.value.payload, v: 1, id: 'binding-1', connectionId: 'connection-1',
+      createdAt: retained.value['created-at'], updatedAt: retained.value['updated-at'],
+    } });
+    if (binding.kind !== 'ready') throw new Error('Expected editable binding');
+    const updateInputs: unknown[] = [];
+    let savedProfileId: string | null | undefined;
+    const executeAction = vi.fn(async ({ action, input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead) {
+        return savedProfileId === undefined ? binding : {
+          kind: 'ready', revision: 2, binding: { ...binding.binding, defaultApprovalProfileId: savedProfileId },
+        };
+      }
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate) {
+        updateInputs.push(input);
+        savedProfileId = 'approval-profile-channel';
+        return { kind: 'updated', bindingId: 'binding-1', revision: 2, authorityEpoch: 1 };
+      }
+      throw new Error(`Unexpected Action ${String(action)}`);
+    });
+    const selectActionInput = vi.fn(async (_input: PluginUiTestkitSelectActionInputInput): Promise<SelectActionInputResult> => ({
+      kind: 'approvalProfile' as const, profileId: 'approval-profile-channel', label: 'Channel profile',
+    })).mockImplementationOnce(async () => ({ kind: 'cancelled' }));
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'binding-profile', mountNonce: 'binding-profile' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' }, surface: renderSurface,
+      surfaceContext: createChannelsPageSurfaceContext(), subPath: 'binding-1/edit',
+      adapter: createChannelsSemanticAdapter(),
+      handlers: { executeAction, readResource: bindingResourceReader(), selectActionInput },
+    });
+    try {
+      await fixture.press(await fixture.findByRole('button', { name: 'Choose approval profile' }));
+      await vi.waitFor(() => expect(selectActionInput).toHaveBeenCalledOnce());
+      expect(updateInputs).toEqual([]);
+      await fixture.press(await fixture.findByRole('button', { name: 'Choose approval profile' }));
+      await vi.waitFor(async () => { await expect(fixture.getByText('Channel profile')).resolves.toBeDefined(); });
+      await fixture.press(await fixture.findByRole('button', { name: 'Review changes' }));
+      await fixture.press(await fixture.findByRole('button', { name: 'Save binding' }));
+      await vi.waitFor(() => expect(updateInputs).toEqual([
+        expect.objectContaining({ bindingId: 'binding-1', expectedRevision: 1, defaultApprovalProfileId: 'approval-profile-channel' }),
+      ]));
+    } finally { await fixture.dispose(); }
+  });
+
   it.each(['create', 'retarget'] as const)('selects a paged Discussion and confirms its exact replies-only target (%s)', async flow => {
     const discussion = {
       id: 'discussion-selected', ownerAccountId: 'account-owner', encryptionMode: 'plain',
