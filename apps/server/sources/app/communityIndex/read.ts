@@ -2,6 +2,8 @@ import type { Prisma } from '@prisma/client';
 import {
     HAPPIER_COMMUNITY_SOURCE_ID,
     readRegistryAssetMemberBytesV1,
+    STORE_WORKFLOW_PUBLICATION_FORMAT_V1,
+    StoreWorkflowAutomationsV1ReadSchema,
     type HappierCatalogV1,
     type RegistryAssetMemberBytesV1,
     type RegistryAssetPackListingV1,
@@ -157,7 +159,12 @@ export async function readCommunityIndexListing(slug: string, ifNoneMatch: IfNon
 
 function decodeVersionPayload(payloadBytes: Uint8Array): RegistryItemPayloadV1 {
     // Publication validates the full payload before inserting the immutable version.
-    return JSON.parse(Buffer.from(payloadBytes).toString('utf8')) as RegistryItemPayloadV1;
+    const payload = JSON.parse(Buffer.from(payloadBytes).toString('utf8')) as RegistryItemPayloadV1;
+    if (payload.kind === 'workflow' && 'format' in payload && payload.format === STORE_WORKFLOW_PUBLICATION_FORMAT_V1) {
+        // Older rows admitted live schedule fields alongside the portable recipe.
+        return { ...payload, automations: StoreWorkflowAutomationsV1ReadSchema.parse(payload.automations) };
+    }
+    return payload;
 }
 
 export async function readCommunityIndexVersion(slug: string, version: string | undefined, ifNoneMatch: IfNoneMatch): Promise<Conditional<RegistryItemV1>> {
@@ -179,7 +186,9 @@ export async function readCommunityIndexVersion(slug: string, version: string | 
         // MySQL installations may use a case-insensitive index collation.
         if (!exact || (version !== undefined && exact.version !== version)) return notFound;
         const summary = summaryForVersion(listing, exact);
-        const etag = makeHttpEntityTag(JSON.stringify([summary, exact.id, exact.createdAt]));
+        // Refresh cached Workflow responses admitted before schedule controls were stripped.
+        const projection = listing.kind === 'workflow' ? ['portable-schedules'] : [];
+        const etag = makeHttpEntityTag(JSON.stringify([summary, exact.id, exact.createdAt, ...projection]));
         if (matchesHttpIfNoneMatch(ifNoneMatch, etag)) return { status: 'not_modified', etag };
         const payloadBytes = 'payloadBytes' in exact
             ? exact.payloadBytes

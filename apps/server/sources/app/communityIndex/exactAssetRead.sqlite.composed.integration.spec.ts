@@ -6,7 +6,8 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { COMMUNITY_INDEX_HTTP_PATH_V1, type CommunityIndexPublishInputV1 } from '@happier-dev/protocol/registries';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
 
-import { registerApiRoutes } from '@/app/api/api';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { registerCommunityIndexRoutes } from '@/app/api/routes/communityIndex/registerCommunityIndexRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { resolveApiRateLimitPluginOptions } from '@/app/api/utils/apiRateLimitPolicy';
 import { auth } from '@/app/auth/auth';
@@ -15,9 +16,10 @@ import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 
-const registerRoutes: typeof registerApiRoutes = app => {
+const registerRoutes: Parameters<typeof withAuthenticatedTestApp>[0] = app => {
     app.register(import('@fastify/rate-limit'), resolveApiRateLimitPluginOptions(process.env));
-    registerApiRoutes(app);
+    artifactsRoutes(app);
+    registerCommunityIndexRoutes(app);
 };
 
 const listings = `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings`;

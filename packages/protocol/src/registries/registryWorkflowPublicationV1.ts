@@ -2,6 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { AutomationPluginEventDefinitionTriggerSchema, AutomationScheduleTriggerSchema,
   type AutomationTriggerDefinition } from '../automations/automationTriggerDefinition.js';
+import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { scanInlineReferenceTokensV1 } from '../runtime/input/inlineReferenceTokenV1.js';
 import { readWorkflowStepInputIndexV1 } from '../workflows/workflowComposerDocumentV1.js';
@@ -12,7 +13,10 @@ import { RegistryCopyMemberKeyV1Schema } from './registryCopyLineageV1.js';
 
 const name = z.string().check(z.trim(), z.minLength(1));
 const StoreWorkflowTriggerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  AutomationScheduleTriggerSchema,
+  z.strictObject({
+    kind: AutomationScheduleTriggerSchema.shape.kind,
+    schedule: AutomationScheduleTriggerSchema.shape.schedule,
+  }),
   z.strictObject({
     kind: z.literal('pluginEvent'),
     eventRef: AutomationPluginEventDefinitionTriggerSchema.shape.eventRef,
@@ -28,6 +32,8 @@ const StoreWorkflowAutomationV1Schema = lazyZodSchema(() => z.strictObject({
   memberKey: z.optional(RegistryCopyMemberKeyV1Schema),
 }));
 export type StoreWorkflowAutomationV1 = z.infer<typeof StoreWorkflowAutomationV1Schema>;
+const StoreWorkflowAutomationsV1Schema = z.array(StoreWorkflowAutomationV1Schema);
+export const StoreWorkflowAutomationsV1ReadSchema = createStoredReadSchema(StoreWorkflowAutomationsV1Schema);
 
 /** Project declarative choices. The recipient supplies all local launch bindings. */
 function portableSelection(selection: WorkflowStepSelectionV1, inlineRoles: ReadonlySet<string>): WorkflowStepSelectionV1 {
@@ -110,14 +116,16 @@ const StoreWorkflowMemberV1Schema = lazyZodSchema(() => z.strictObject({
   definition: WorkflowDefinitionV1Schema,
 }));
 
+export const STORE_WORKFLOW_PUBLICATION_FORMAT_V1 = 'store-workflow.v1';
+
 /** Legacy generic catalogs continue to read their normal executable documents. */
 export const RegistryWorkflowPublicationV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('workflow'),
   version: name,
-  format: z.literal('store-workflow.v1'),
+  format: z.literal(STORE_WORKFLOW_PUBLICATION_FORMAT_V1),
   definition: WorkflowDefinitionV1Schema,
   members: z.optional(z.array(StoreWorkflowMemberV1Schema)),
-  automations: z.array(StoreWorkflowAutomationV1Schema),
+  automations: StoreWorkflowAutomationsV1Schema,
 }).check(z.superRefine((payload, context) => {
   const members = payload.members ?? [];
   const keys = new Set(members.map(member => member.key));
@@ -139,7 +147,7 @@ export const RegistryWorkflowFreezeInputV1Schema = lazyZodSchema(() => z.strictO
     ...StoreWorkflowMemberV1Schema.shape,
     sourceRef: WorkflowDefinitionRefV1StringSchema,
   }))),
-  automations: z.optional(z.array(StoreWorkflowAutomationV1Schema)),
+  automations: z.optional(StoreWorkflowAutomationsV1Schema),
 }));
 
 export function freezeStoreWorkflowAutomationV1(input: Readonly<{

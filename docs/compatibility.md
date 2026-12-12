@@ -18101,6 +18101,11 @@ listing’s title, summary, licence and stored byline for version publication.
 The read is uncached. Creation and metadata updates still validate the
 byline at the Index when they write.
 
+Store Workflow schedule recipes carry the schedule alone. The Index rejects
+new publications with publisher-local scheduling controls. Existing versions
+remain readable with those fields omitted, and the next conditional read
+refreshes any previously cached Workflow version response.
+
 ## Store Bot template lineage (unreleased 0.3)
 
 Store-imported Bot Artifact copies retain their existing `storeCopy.lineage`

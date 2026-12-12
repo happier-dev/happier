@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
+import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { RegistryItemPayloadV1Schema } from './registryItemsV1.js';
-import { freezeRegistryWorkflowV1, materializeRegistryWorkflowV1, RegistryWorkflowFreezeInputV1Schema } from './registryWorkflowPublicationV1.js';
+import { freezeRegistryWorkflowV1, materializeRegistryWorkflowV1, RegistryWorkflowFreezeInputV1Schema,
+  StoreWorkflowAutomationRecipeV1Schema } from './registryWorkflowPublicationV1.js';
 
 const portable = {
   kind: 'workflow',
@@ -56,5 +58,22 @@ describe('portable Store Workflow payloads', () => {
     expect(RegistryItemPayloadV1Schema.safeParse({
       ...portable, automations: [{ ...automation, triggers: [{ ...automation.triggers[0], enabled: true }] }],
     }).success).toBe(false);
+  });
+
+  it('refuses an Account approval profile in an otherwise portable schedule', () => {
+    const automation = portable.automations[0]!;
+    expect(RegistryItemPayloadV1Schema.safeParse({
+      ...portable, automations: [{ ...automation, triggers: [{
+        ...automation.triggers[0], defaultApprovalProfileId: 'publisher-private-profile',
+      }] }],
+    }).success).toBe(false);
+  });
+
+  it('keeps already-stored schedule recipes readable while dropping old launch controls', () => {
+    const automation = portable.automations[0]!;
+    const stored = { ...automation, triggers: [{
+      ...automation.triggers[0], defaultApprovalProfileId: 'publisher-private-profile', overlapPolicy: 'queue_all',
+    }] };
+    expect(createStoredReadSchema(StoreWorkflowAutomationRecipeV1Schema).parse(stored)).toEqual(automation);
   });
 });
