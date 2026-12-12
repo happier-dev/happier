@@ -1,7 +1,7 @@
 import React from 'react';
 import { Pressable, View } from 'react-native';
 
-import { parseDoctorSnapshotSafe, resolveBugReportLogSelection, type BugReportLogSelection } from '@happier-dev/protocol';
+import { parseDoctorSnapshotSafe, type BugReportLogSelection } from '@happier-dev/protocol';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { t, type TranslationKey } from '@/text';
@@ -29,7 +29,6 @@ export function BugReportDiagnosticsSection(props: Readonly<{
     previewDisabled: boolean;
     disabled?: boolean;
 }>): React.JSX.Element {
-    const technicalOnly = !Object.values(props.logSelection).some(Boolean);
     return <View style={bugReportComposerStyles.section}>
         <View style={bugReportComposerStyles.toggleRow}>
             <View style={{ flex: 1, gap: 4 }}>
@@ -40,17 +39,6 @@ export function BugReportDiagnosticsSection(props: Readonly<{
         </View>
         {props.includeDiagnostics ? <>
             {props.collectionStatuses?.scope ? <Text style={bugReportComposerStyles.helperText}>{t('bugReports.composer.scopeChanged')}</Text> : null}
-            <View style={bugReportComposerStyles.toggleRow}>
-                <View style={{ flex: 1, gap: 4 }}>
-                    <Text style={bugReportComposerStyles.label}>{t('bugReports.composer.logOptions.technicalOnly')}</Text>
-                    <Text style={bugReportComposerStyles.helperText}>{t('bugReports.composer.logOptions.technicalOnlyDetail')}</Text>
-                </View>
-                <Switch accessibilityLabel={t('bugReports.composer.logOptions.technicalOnly')}
-                    accessibilityHint={t('bugReports.composer.logOptions.technicalOnlyDetail')} testID="bug-report-technical-only"  value={technicalOnly} disabled={props.disabled}
-                    onValueChange={(value) => props.onLogSelectionChange(value
-                        ? { daemon: false, session: false, provider: false }
-                        : resolveBugReportLogSelection())} />
-            </View>
             {LOG_OPTIONS.map((option) => {
                 const status = props.collectionStatuses?.[option.kind]?.status;
                 return <View key={option.kind} style={bugReportComposerStyles.toggleRow}>

@@ -17,7 +17,7 @@ export const BUG_REPORT_LOG_SOURCE_KINDS = {
 } as const;
 
 export function resolveBugReportLogSelection(input?: Partial<BugReportLogSelection>): BugReportLogSelection {
-  return { daemon: input?.daemon !== false, session: input?.session !== false, provider: input?.provider === true };
+  return { daemon: input?.daemon === true, session: input?.session === true, provider: input?.provider === true };
 }
 
 export const BugReportSessionDiagnosticsSchema = lazySchema(() => z.object({

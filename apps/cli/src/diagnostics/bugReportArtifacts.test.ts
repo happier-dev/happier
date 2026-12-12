@@ -161,7 +161,7 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
     expect(cliContext.invocationSummary?.flags ?? []).toContain('--api-key');
   });
 
-  it('omits raw server and stack collection when all log switches are false', async () => {
+  it('omits raw server and stack collection by default', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     const result = await collectBugReportDiagnosticsArtifacts({
       includeDiagnostics: true,
@@ -170,7 +170,6 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
       serverUrl: 'https://api.happier.dev',
       activeServerId: 'main',
       rawArgs: ['--title', 'bug'],
-      logSelection: { daemon: false, session: false, provider: false },
     });
     expect(result.artifacts.map((entry) => entry.filename).sort()).toEqual(['cli-context.json', 'daemon-summary.json']);
     const context = JSON.parse(result.artifacts.find((entry) => entry.filename === 'cli-context.json')!.content);
@@ -236,6 +235,7 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
     try {
       await collectBugReportDiagnosticsArtifacts({
         includeDiagnostics: true,
+        logSelection: { daemon: true },
         acceptedKinds: ['server'],
         maxArtifactBytes: 256_000,
         contextWindowMs: 45_000,
@@ -264,6 +264,7 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
       const result = await Promise.race([
         collectBugReportDiagnosticsArtifacts({
           includeDiagnostics: true,
+          logSelection: { daemon: true },
           acceptedKinds: ['server', 'cli'],
           maxArtifactBytes: 256_000,
           serverUrl: `http://127.0.0.1:${address.port}`,
@@ -294,6 +295,7 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
     try {
       const result = await collectBugReportDiagnosticsArtifacts({
         includeDiagnostics: true,
+        logSelection: { daemon: true },
         acceptedKinds: ['server', 'cli'],
         maxArtifactBytes: 256_000,
         contextWindowMs: 45_000,

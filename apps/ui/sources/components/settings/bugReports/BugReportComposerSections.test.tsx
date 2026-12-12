@@ -23,22 +23,6 @@ describe('bug report composer sections', () => {
         // when this server does not accept the machine's daemon artifact.
         expect(screen.findByTestId('bug-report-log-daemon')?.props.disabled).toBe(false);
         expect(screen.findByTestId('bug-report-log-session')?.props.accessibilityLabel).toBeTruthy();
-        expect(screen.findByTestId('bug-report-technical-only')?.props.accessibilityLabel).toBeTruthy();
-    });
-
-    it('can exclude every raw log while keeping structured diagnostics enabled', async () => {
-        const { BugReportDiagnosticsSection } = await import('./BugReportComposerSections');
-        const change = vi.fn();
-        const screen = await renderScreen(<BugReportDiagnosticsSection
-            includeDiagnostics onIncludeDiagnosticsChange={() => {}}
-            onPreviewDiagnostics={() => {}} previewDisabled={false}
-            logSelection={{ daemon: true, session: true, provider: false }}
-            onLogSelectionChange={change}
-        />);
-        const toggle = screen.findByTestId('bug-report-technical-only');
-        expect(toggle).not.toBeNull();
-        await act(async () => toggle!.props.onValueChange(true));
-        expect(change).toHaveBeenCalledWith({ daemon: false, session: false, provider: false });
     });
 
     it('starts with two description fields and reveals optional details without losing edits', async () => {
