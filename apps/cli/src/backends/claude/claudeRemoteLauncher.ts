@@ -7,7 +7,7 @@ import {
     claudeRemoteDispatch,
     type ClaudeRemoteRunnerKind,
 } from "./remote/claudeRemoteDispatch";
-import { ClaudeResumeSessionUnavailableError } from './utils/claudeCheckSession';
+import { ClaudeResumeSessionUnavailableError, resolveClaudeSessionTranscriptPath } from './utils/claudeCheckSession';
 import {
     prepareClaudeUnifiedStartupLifecycle,
     type ClaudeUnifiedStartupLifecycleIntent,
@@ -96,7 +96,7 @@ import {
     startRemoteModeStaticControl,
     type RemoteModeStaticControl,
 } from '@/ui/remoteControl/remoteModeControl';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import { configuration } from '@/configuration';
 import {
     createLocalAgentNativeResumeRecordStore,
@@ -838,12 +838,8 @@ export async function claudeRemoteLauncher(
         if (seededTranscriptHistorySessionIds.has(sid)) return;
 
         const resolvedTranscriptPath = (() => {
-            const direct = typeof transcriptPath === 'string' ? transcriptPath.trim() : '';
-            if (direct.length > 0) return direct;
-            // Best-effort fallback: try the heuristic project dir path (matches session scanner behavior).
             try {
-                const projectDir = resolveClaudeProjectDir(session);
-                return join(projectDir, `${sid}.jsonl`);
+                return resolveClaudeSessionTranscriptPath(sid, session.path, transcriptPath, resolveClaudeConfigDirOverride(process.env));
             } catch {
                 return '';
             }

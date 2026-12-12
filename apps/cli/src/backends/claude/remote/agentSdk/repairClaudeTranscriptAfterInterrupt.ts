@@ -1,9 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { appendFile, open } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { resolve } from 'node:path';
 
-import { getProjectPath } from '@/backends/claude/utils/path';
+import { resolveClaudeSessionTranscriptPath } from '@/backends/claude/utils/claudeCheckSession';
+import { hasClaudeTranscriptSessionProof, resolveClaudeNativeTranscriptFile } from '@/backends/claude/utils/resolveClaudeNativeSessionLogPath';
+import { resolveConfiguredClaudeConfigDir } from '@/backends/claude/utils/resolveConfiguredClaudeConfigDir';
+import { readClaudeTranscriptRecordSessionId } from '@/backends/claude/utils/readClaudeTranscriptRecordSessionId';
 import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
 import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers';
 
 type TranscriptEntry = Readonly<{
@@ -69,39 +73,6 @@ function extractToolResultIds(entry: TranscriptEntry): string[] {
         if (id) out.push(id);
     }
     return out;
-}
-
-function resolveTranscriptPath(params: Readonly<{
-    sessionId: string | null;
-    transcriptPath: string | null;
-    workDir: string;
-    claudeConfigDir: string | null;
-}>): string {
-    const projectPath = getProjectPath(params.workDir, params.claudeConfigDir);
-    const projectRoot = resolve(projectPath);
-
-    const isWithinProjectDir = (candidatePath: string): boolean => {
-        const resolved = resolve(candidatePath);
-        const rel = relative(projectRoot, resolved);
-        if (!rel) return true;
-        if (isAbsolute(rel)) return false;
-        return !rel.startsWith('..');
-    };
-
-    const explicit = String(params.transcriptPath ?? '').trim();
-    if (explicit) {
-        const resolved = resolve(explicit);
-        if (!isWithinProjectDir(resolved)) return '';
-        return resolved;
-    }
-
-    const sessionId = String(params.sessionId ?? '').trim();
-    if (!sessionId) return '';
-    if (!/^[a-zA-Z0-9_-]+$/.test(sessionId) || sessionId.length > 200) return '';
-
-    const derived = join(projectPath, `${sessionId}.jsonl`);
-    if (!isWithinProjectDir(derived)) return '';
-    return resolve(derived);
 }
 
 async function waitForTranscriptToSettle(params: Readonly<{ transcriptPath: string }>): Promise<boolean> {
@@ -199,7 +170,15 @@ async function readTailUtf8(path: string, maxBytes: number): Promise<{ text: str
     }
 }
 
-async function repairJsonlTail(params: Readonly<{ transcriptPath: string }>): Promise<void> {
+async function canRepairTranscript(path: string, sessionId: string): Promise<boolean> {
+    if (await hasClaudeTranscriptSessionProof({ path, sessionId, allowIncompleteTail: true })) return true;
+    logger.infoFile('[Claude transcript repair] Skipped write because the transcript identity was unproven', {
+        providerSessionId: sessionId,
+    });
+    return false;
+}
+
+async function repairJsonlTail(params: Readonly<{ transcriptPath: string; sessionId: string }>): Promise<void> {
     const maxBytes = configuration.filesReadMaxBytes;
     const effectiveMaxBytes = Number.isFinite(maxBytes) ? Math.max(1, Math.trunc(maxBytes)) : 1;
 
@@ -231,23 +210,24 @@ async function repairJsonlTail(params: Readonly<{ transcriptPath: string }>): Pr
             if (lastNewlineIndex === -1) return;
 
             const tailLine = buf.slice(lastNewlineIndex + 1).toString('utf8').trim();
-            if (tailLine.length === 0) {
-                await appendFile(params.transcriptPath, '\n');
-                return;
+            let hasCompleteTail = tailLine.length === 0;
+            if (!hasCompleteTail) {
+                try {
+                    JSON.parse(tailLine);
+                    hasCompleteTail = true;
+                } catch {
+                    // Give an incomplete line time to settle before dropping it.
+                }
             }
-
-            try {
-                JSON.parse(tailLine);
-                await appendFile(params.transcriptPath, '\n');
-                return;
-            } catch {
-                // Fall through: invalid last line. Prefer waiting briefly for an in-flight write to settle
-                // rather than truncating immediately and potentially losing data.
-            }
-
-            if (settleEnabled && Date.now() < deadline) {
+            if (!hasCompleteTail && settleEnabled && Date.now() < deadline) {
                 await new Promise((resolve) => setTimeout(resolve, effectivePollIntervalMs));
                 continue;
+            }
+
+            if (!await canRepairTranscript(params.transcriptPath, params.sessionId)) return;
+            if (hasCompleteTail) {
+                await appendFile(params.transcriptPath, '\n');
+                return;
             }
 
             const truncateTo = start + lastNewlineIndex + 1;
@@ -269,13 +249,20 @@ export async function repairClaudeTranscriptAfterInterrupt(params: Readonly<{
     workDir: string;
     claudeConfigDir: string | null;
 }>): Promise<void> {
-    const path = resolveTranscriptPath(params);
+    const sessionId = params.sessionId?.trim();
+    if (!sessionId || !/^[a-zA-Z0-9_-]+$/.test(sessionId) || sessionId.length > 200) return;
+    const configDir = resolve(params.claudeConfigDir ?? resolveConfiguredClaudeConfigDir({ env: process.env }));
+    const path = await resolveClaudeNativeTranscriptFile({
+        sessionId,
+        candidate: resolveClaudeSessionTranscriptPath(sessionId, params.workDir, params.transcriptPath, configDir),
+        configDir,
+    });
     if (!path) return;
 
     const settled = await waitForTranscriptToSettle({ transcriptPath: path }).catch(() => false);
     if (!settled) return;
 
-    await repairJsonlTail({ transcriptPath: path });
+    await repairJsonlTail({ transcriptPath: path, sessionId });
 
     const computeMissingToolResults = async (): Promise<{ missing: string[]; text: string; toolUseEntry: TranscriptEntry | null }> => {
         const { text, truncatedPrefix } = await readTailUtf8(path, configuration.filesReadMaxBytes).catch(() => ({
@@ -326,7 +313,9 @@ export async function repairClaudeTranscriptAfterInterrupt(params: Readonly<{
 
     // Claude Code rejects the whole transcript on resume ("No conversation found") unless the entry is
     // chained to the tool_use entry and carries the session identity of a real conversation entry.
-    const sessionId = toolUseEntry.sessionId ?? params.sessionId;
+    const recordedSessionId = readClaudeTranscriptRecordSessionId(toolUseEntry);
+    if (recordedSessionId && recordedSessionId !== sessionId) return;
+    if (!await canRepairTranscript(path, sessionId)) return;
     const appended = JSON.stringify({
         parentUuid: toolUseEntry.uuid,
         isSidechain: toolUseEntry.isSidechain ?? false,

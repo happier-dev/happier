@@ -23,6 +23,34 @@ afterEach(async () => {
 });
 
 describe('ensureSessionDirectory', () => {
+  it.skipIf(process.platform === 'win32').each(['drive', 'UNC'])('requires a workspace selection for a Windows %s path on POSIX', async (kind) => {
+    const root = await createTempRoot();
+    const suffix = root.replace(/[^a-zA-Z0-9]/g, '-');
+    const windowsPath = kind === 'drive' ? `C:\\${suffix}` : `\\\\server\\${suffix}`;
+    const literalDirectory = join(process.cwd(), windowsPath);
+    tempRoots.push(literalDirectory);
+
+    const result = await ensureSessionDirectory({ directory: windowsPath, approvedNewDirectoryCreation: true });
+
+    expect(await fs.stat(literalDirectory).catch(() => null)).toBeNull();
+    expect(result).toMatchObject({
+      ok: false,
+      response: { type: 'error', errorDetail: { kind: 'workspace_path_platform_mismatch' } },
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')('preserves a POSIX relative folder name that starts with a single backslash', async () => {
+    const root = await createTempRoot();
+    const directory = `\\${root.replace(/[^a-zA-Z0-9]/g, '-')}`;
+    tempRoots.push(join(process.cwd(), directory));
+
+    await expect(ensureSessionDirectory({ directory, approvedNewDirectoryCreation: true })).resolves.toEqual({
+      ok: true,
+      directoryCreated: true,
+    });
+    expect((await fs.stat(directory)).isDirectory()).toBe(true);
+  });
+
   it('returns existing directory without creating it again', async () => {
     const root = await createTempRoot();
     const directory = join(root, 'existing');
@@ -51,6 +79,17 @@ describe('ensureSessionDirectory', () => {
         type: 'requestToApproveDirectoryCreation',
         directory,
       },
+    });
+  });
+
+  it('rejects an existing file in place of a directory', async () => {
+    const root = await createTempRoot();
+    const directory = join(root, 'file');
+    await fs.writeFile(directory, 'content');
+
+    await expect(ensureSessionDirectory({ directory, approvedNewDirectoryCreation: false })).resolves.toMatchObject({
+      ok: false,
+      response: { type: 'error', errorCode: 'DIRECTORY_CREATE_FAILED' },
     });
   });
 

@@ -4,6 +4,7 @@ import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Credentials } from '@/persistence';
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
+import type { SpawnSessionOptions, SpawnSessionResult, SpawnSessionRunnerAcceptanceHooks } from '@/rpc/handlers/registerSessionHandlers';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -30,7 +31,15 @@ describe('direct-session import operation', () => {
   let root = '';
   let session: RawSessionRecord;
   let handlers: Map<string, (input: unknown) => Promise<unknown>>;
-  const spawnSession = vi.fn(async () => ({ type: 'success' as const, sessionId: 's1' }));
+  const launchRunner = vi.fn(async (): Promise<SpawnSessionResult> => ({ type: 'success', sessionId: 's1' }));
+  const spawnSession = async (_options: SpawnSessionOptions, hooks?: SpawnSessionRunnerAcceptanceHooks): Promise<SpawnSessionResult> => {
+    try {
+      await hooks?.onBeforeRunnerLaunchAccepted();
+    } catch {
+      return { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'Runner admission stopped' };
+    }
+    return await launchRunner();
+  };
   const input = { machineId: 'm1', sessionId: 's1' };
 
   beforeEach(async () => {
@@ -67,8 +76,8 @@ describe('direct-session import operation', () => {
     handlers = new Map();
     const rpcHandlerManager: RpcHandlerRegistrar = { registerHandler: (method, handler) => { // RPC registration erases the per-method input type at the transport boundary.
       handlers.set(method, handler as (input: unknown) => Promise<unknown>); } };
-    spawnSession.mockReset();
-    spawnSession.mockResolvedValue({ type: 'success', sessionId: 's1' });
+    launchRunner.mockReset();
+    launchRunner.mockResolvedValue({ type: 'success', sessionId: 's1' });
     const store = createActionOperationStore();
     const runner = createActionOperationRunner({ store });
     const getScope = async () => ({ accountId: 'a1', machineId: 'm1' });
@@ -97,6 +106,51 @@ describe('direct-session import operation', () => {
     }
   });
 
+  it.skipIf(process.platform === 'win32')('reports a workspace mismatch before writing imported history', async () => {
+    session.metadata = JSON.stringify({ ...JSON.parse(session.metadata), path: 'C:\\Users\\me\\work' });
+    const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: {} });
+
+    await start();
+    await waitFor(async () => expect(await get()).toMatchObject({
+      kind: 'found',
+      operation: { state: 'failed', error: { errorCode: 'workspace_path_platform_mismatch' } },
+    }));
+
+    expect(post).not.toHaveBeenCalled();
+    expect(launchRunner).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(process.platform === 'win32')('does not import history when the selected workspace is gone', async () => {
+    session.metadata = JSON.stringify({ ...JSON.parse(session.metadata), path: 'C:\\Users\\me\\work' });
+    const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: {} });
+
+    const result = await handlers.get(RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_PERSIST)!({
+      ...input,
+      workspaceDirectory: join(root, 'missing'),
+    });
+
+    expect(post).not.toHaveBeenCalled();
+    expect(launchRunner).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: false, errorCode: 'invalid_request' });
+    expect(JSON.parse(session.metadata)).toHaveProperty('directSessionV1');
+  });
+
+  it.skipIf(process.platform === 'win32')('persists the selected workspace during conversion even when startup leaves the old path', async () => {
+    const workspaceDirectory = join(root, 'selected ');
+    await mkdir(workspaceDirectory);
+    session.metadata = JSON.stringify({ ...JSON.parse(session.metadata), path: 'C:\\Users\\me\\work' });
+    vi.spyOn(axios, 'post').mockResolvedValue({
+      status: 200,
+      data: { didWrite: true, message: { id: 'm1', seq: 1, createdAt: 1, localId: 'l1' } },
+    });
+
+    const result = await handlers.get(RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_PERSIST)!({ ...input, workspaceDirectory });
+
+    expect(result).toEqual({ ok: true, converted: true });
+    expect(JSON.parse(session.metadata)).toMatchObject({ path: workspaceDirectory });
+    expect(JSON.parse(session.metadata)).not.toHaveProperty('directSessionV1');
+  });
+
   it('retries a cancelled import with stable message IDs, completes conversion, and disables stop once starting', async () => {
     const localIds: string[] = [];
     let releaseFirst!: () => void;
@@ -115,9 +169,9 @@ describe('direct-session import operation', () => {
       .toMatchObject({ kind: 'found', operation: { state: 'cancelled' } }));
     let releaseSpawn!: () => void;
     const spawnPending = new Promise<void>(resolve => { releaseSpawn = resolve; });
-    spawnSession.mockImplementationOnce(async () => { await spawnPending; return { type: 'success', sessionId: 's1' }; });
+    launchRunner.mockImplementationOnce(async () => { await spawnPending; return { type: 'success', sessionId: 's1' }; });
     await start();
-    await waitFor(() => expect(spawnSession).toHaveBeenCalled());
+    await waitFor(() => expect(launchRunner).toHaveBeenCalled());
     expect(await cancel())
       .toMatchObject({ kind: 'unsupported' });
     releaseSpawn();
@@ -142,7 +196,7 @@ describe('direct-session import operation', () => {
     try {
       const result = await handlers.get(RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER)!(input);
       expect(result).toMatchObject({ ok: false, error: 'direct_session_import_in_progress' });
-      expect(spawnSession).not.toHaveBeenCalled();
+      expect(launchRunner).not.toHaveBeenCalled();
     } finally {
       await cancel();
       releaseWrite();
@@ -169,7 +223,7 @@ describe('direct-session import operation', () => {
     await waitFor(async () => expect(await get())
       .toMatchObject({ kind: 'found', operation: { state: 'cancelled' } }));
     expect(post).toHaveBeenCalledTimes(1);
-    expect(spawnSession).not.toHaveBeenCalled();
+    expect(launchRunner).not.toHaveBeenCalled();
     expect(await handlers.get(ACTION_OPERATION_RPC_METHODS_V1.list)!({ sessionId: 's1' })).toMatchObject({ items: [{ operationId: operation.operationId, state: 'cancelled' }] });
     expect(JSON.parse(session.metadata)).toHaveProperty('directSessionV1');
   });
@@ -190,21 +244,21 @@ describe('direct-session import operation', () => {
     expect(await historical).toEqual({ ok: true, converted: true });
     expect(await get()).toMatchObject({ kind: 'found', operation: { state: 'succeeded', result: { ok: true, converted: true } } });
     expect(writes).toHaveBeenCalledTimes(2);
-    expect(spawnSession).toHaveBeenCalledTimes(1);
+    expect(launchRunner).toHaveBeenCalledTimes(1);
   });
 
   it('excludes persisted import while direct takeover owns runner startup', async () => {
     let releaseSpawn!: () => void;
     const pending = new Promise<void>(resolve => { releaseSpawn = resolve; });
-    spawnSession.mockImplementationOnce(async () => { await pending; return { type: 'success', sessionId: 's1' }; });
+    launchRunner.mockImplementationOnce(async () => { await pending; return { type: 'success', sessionId: 's1' }; });
     const direct = handlers.get(RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER)!(input);
-    await waitFor(() => expect(spawnSession).toHaveBeenCalled());
+    await waitFor(() => expect(launchRunner).toHaveBeenCalled());
     const joined = handlers.get(RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER)!(input);
     expect(await handlers.get(RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_PERSIST_START)!(input)).toMatchObject({ ok: false, error: 'direct_session_takeover_in_progress' });
     releaseSpawn();
     expect(await direct).toEqual({ ok: true });
     expect(await joined).toEqual({ ok: true });
-    expect(spawnSession).toHaveBeenCalledTimes(1);
+    expect(launchRunner).toHaveBeenCalledTimes(1);
   });
 
 });

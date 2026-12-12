@@ -178,9 +178,9 @@ export async function listMachineFileBrowserRoots(input: {
                 && root.path.trim().length > 0;
         })
         .map((root) => ({
-            id: root.id.trim(),
-            label: root.label.trim(),
-            path: root.path.trim(),
+            id: root.id,
+            label: root.label,
+            path: root.path,
         }));
 
     setCachedMachineFileBrowserRoots({ machineId: input.machineId, serverId: input.serverId, roots });
@@ -216,13 +216,11 @@ export async function listMachineFileBrowserDirectoryEntries(input: {
 
     const entries = sortDirectoryEntries(response.entries.flatMap((entry) => {
         if (!entry || typeof entry.name !== 'string' || typeof entry.path !== 'string') return [];
-        const rawName = entry.name.trim();
-        const rawPath = entry.path.trim();
-        if (!rawName || !rawPath) return [];
+        if (!entry.name || !entry.path.trim()) return [];
         if (entry.type !== 'file' && entry.type !== 'directory') return [];
         return [{
-            name: rawName,
-            path: rawPath,
+            name: entry.name,
+            path: entry.path,
             type: entry.type,
             sizeBytes: typeof entry.size === 'number' && Number.isFinite(entry.size) && entry.size >= 0 ? Math.floor(entry.size) : undefined,
             modifiedMs: typeof entry.modified === 'number' && Number.isFinite(entry.modified) && entry.modified >= 0 ? Math.floor(entry.modified) : undefined,

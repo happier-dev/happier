@@ -1,4 +1,5 @@
 import type { SessionMachineControlTarget } from '@/sync/ops/sessionMachineTarget';
+import { readNonBlankPath } from '@/utils/path/pathUtils';
 
 export type SessionResumeMachineTarget = Readonly<{
     machineId: string;
@@ -15,7 +16,7 @@ export function resolveSessionResumeMachineTarget(
     controlTarget: SessionMachineControlTarget | null | undefined,
 ): SessionResumeMachineTarget | null {
     const machineId = normalizeNonEmptyString(controlTarget?.machineId);
-    const directory = normalizeNonEmptyString(controlTarget?.basePath);
+    const directory = readNonBlankPath(controlTarget?.basePath);
     if (!machineId || !directory) return null;
     return { machineId, directory };
 }

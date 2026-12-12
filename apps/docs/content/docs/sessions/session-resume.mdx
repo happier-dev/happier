@@ -60,6 +60,8 @@ Typical behavior:
 
 The session continues to show **offline** while its machine is unavailable. A banner above the composer explains whether a queued message is waiting for automatic resume, has been left queued by your preference, or needs an explicit retry after a start failure.
 
+In development builds with an updated CLI, selecting **Resume** on a Linux or macOS machine prompts you to choose a working directory if the saved workspace uses a Windows drive path or a backslash UNC path such as `\\server\share`. A path written as `//server/share` follows the usual Linux or macOS rules for absolute paths. Choose an existing folder on the connected machine. On WSL, this might be the matching project under `/mnt/c`. Happier retries the same session in the selected folder and keeps any queued messages. The same picker can appear when you take over a linked Direct session.
+
 Under **Settings → Session → Message sending**, **Automatic resume after sending** controls future sends to inactive sessions. The default, **Only if machine is online**, makes one immediate attempt when the machine is reachable but never parks authorization for a later restart. You can instead choose **Now or when machine returns** or **Never automatically**. Changing the setting does not cancel a resume already requested by an earlier send.
 
 ## CLI behavior

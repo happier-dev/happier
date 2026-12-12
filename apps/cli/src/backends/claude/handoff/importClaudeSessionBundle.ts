@@ -8,6 +8,7 @@ import { copySessionHandoffFileSlice } from '../../../session/handoff/sessionHan
 import { getProjectPath, resolveClaudeProjectId } from '../utils/path';
 import { resolveConfiguredClaudeConfigDir } from '../utils/resolveConfiguredClaudeConfigDir';
 import { resolveClaudeConfigDirEnvOverlay } from '../utils/resolveClaudeConfigDirEnvOverlay';
+import { CLAUDE_HANDOFF_IMPORTED_PROJECT_ID_ENV } from '../utils/resolveClaudeNativeSessionLogPath';
 
 function resolveClaudeTranscriptPath(projectDir: string, remoteSessionId: string): string {
   if (!remoteSessionId || remoteSessionId.includes('/') || remoteSessionId.includes('\\')) {
@@ -50,7 +51,10 @@ export async function importClaudeSessionBundle(params: Readonly<{
       directory: params.targetPath,
       agent: 'claude',
       resume: params.bundle.remoteSessionId,
-      environmentVariables: resolveClaudeConfigDirEnvOverlay(params.env),
+      environmentVariables: {
+        ...resolveClaudeConfigDirEnvOverlay(params.env),
+        [CLAUDE_HANDOFF_IMPORTED_PROJECT_ID_ENV]: projectId,
+      },
       transcriptStorage: params.sessionStorageMode === 'persisted' ? 'persisted' : 'direct',
       approvedNewDirectoryCreation: true,
     },

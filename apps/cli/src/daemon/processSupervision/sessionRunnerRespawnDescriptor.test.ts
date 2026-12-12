@@ -82,7 +82,7 @@ describe('sessionRunnerRespawnDescriptor', () => {
 
   it('round-trips existingSessionId through the respawn descriptor', () => {
     const spawnOptions = {
-      directory: '/tmp/repo',
+      directory: '/tmp/repo ',
       backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
       existingSessionId: 'sess-existing-1',
     } satisfies SpawnSessionOptions;
@@ -91,14 +91,14 @@ describe('sessionRunnerRespawnDescriptor', () => {
 
     expect(descriptor).toMatchObject({
       version: 1,
-      directory: '/tmp/repo',
+      directory: '/tmp/repo ',
       backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
       existingSessionId: 'sess-existing-1',
     });
 
     const restored = buildSpawnSessionOptionsFromRespawnDescriptorV1(descriptor!);
     expect(restored).toMatchObject({
-      directory: '/tmp/repo',
+      directory: '/tmp/repo ',
       backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
       existingSessionId: 'sess-existing-1',
       approvedNewDirectoryCreation: true,

@@ -1,4 +1,5 @@
 import type { SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
+import { readNonBlankDirectory } from '@/agent/runtime/resolveRequestedSessionDirectory';
 import { readSessionNativeEnvironment } from '@/agent/runtime/sessionNativeEnvironment';
 import { resolveCanonicalCodexBackendMode } from '@/rpc/handlers/codexBackendMode';
 import { TERMINAL_MODES, type TerminalSpawnOptions } from '@/terminal/runtime/terminalConfig';
@@ -219,7 +220,7 @@ export function buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
     vendorResumeId?: string;
   }>,
 ): SessionRunnerRespawnDescriptorV1 | null {
-  const directory = normalizeOptionalString(spawnOptions.directory);
+  const directory = readNonBlankDirectory(spawnOptions.directory);
   if (!directory) return null;
   const resume = normalizeOptionalString(spawnOptions.resume);
   const vendorResumeId = normalizeOptionalString(options?.vendorResumeId);

@@ -1,4 +1,6 @@
 import { resolveSessionMachineId } from '@/sync/domains/session/directSessions/resolveSessionMachineId';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import { readNonBlankPath } from '@/utils/path/pathUtils';
 
 /**
  * The project key's machine-scope derivation — a pure function of session metadata.
@@ -34,4 +36,10 @@ export function resolveProjectMachineScopeId(metadata: {
     const machineId = resolveSessionMachineId(metadata) ?? '';
     if (machineId) return machineId;
     return UNKNOWN_PROJECT_MACHINE_SCOPE_ID;
+}
+
+export function resolveSessionProjectKey(metadata: Session['metadata']): { machineId: string; path: string } | null {
+    if (!metadata) return null;
+    const path = readNonBlankPath(metadata.path);
+    return path ? { machineId: resolveProjectMachineScopeId(metadata), path } : null;
 }
