@@ -755,6 +755,8 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     <ApprovalDecisionBar testID="approvals.actions" busy={(checking ? checks.isCancellingChecks : isDeciding) && !homeUnavailable}
       destructive={targetPresentation.decision?.destructive === true && !consent && !checking}
       irreversible={(review?.irreversible === true || targetPresentation.irreversible) && !confidentialAction && !consent && !checking}
+      note={!consent && !checking && approveDisabled ? approveWithheldReason : null}
+      noteTestID="approvals.approve-disabled-note"
       layout={handoffTargetPresentation ? 'stacked' : 'inline'}
       approve={invocationUnavailable || checking ? undefined : consent ? (canAllow ? {
         testID: 'approvals.approve', label: t('workflows.triggers.checks.allow'),

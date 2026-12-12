@@ -21,6 +21,9 @@ export type ApprovalDecisionBarProps = Omit<HappierDecisionBarProps, 'Button' | 
   irreversible?: boolean;
   /** Apply the destructive button tone independently of the consequence note. */
   destructive?: boolean;
+  /** Optional note rendered in the existing slot above the decision buttons (e.g. why Approve is disabled). */
+  note?: string | null;
+  noteTestID?: string;
   /** Where the surface has no room under the buttons (an Inbox row), it carries the sentence itself. */
   hideIrreversibleNote?: boolean;
   /** A bar inside a pressable row keeps its buttons' hit areas to the row's gaps; the row owns the rest. */
@@ -66,7 +69,7 @@ function QuietIrreversibleApprovalDecisionButton(props: HappierDecisionButtonPro
 }
 
 /** Localized host defaults; request-specific consequence labels remain with their existing owners. */
-export function ApprovalDecisionBar({ approve, reject, dismiss, irreversible, destructive, hideIrreversibleNote, hitReach, quiet, ...props }: ApprovalDecisionBarProps) {
+export function ApprovalDecisionBar({ approve, reject, dismiss, irreversible, destructive, note, noteTestID, hideIrreversibleNote, hitReach, quiet, ...props }: ApprovalDecisionBarProps) {
   const decisionBar = <HappierDecisionBar {...props} Button={quiet
       ? (destructive || irreversible ? QuietIrreversibleApprovalDecisionButton : QuietApprovalDecisionButton)
       : (destructive || irreversible ? IrreversibleApprovalDecisionButton : ApprovalDecisionButton)}
@@ -74,9 +77,11 @@ export function ApprovalDecisionBar({ approve, reject, dismiss, irreversible, de
     reject={reject ? { ...reject, label: reject.label ?? t('approvals.reject') } : undefined}
     dismiss={dismiss ? { ...dismiss, label: dismiss.label ?? t('approvals.dismiss') } : undefined} />;
   const bar = hitReach === undefined ? decisionBar : <RoundButtonSizeScope size={props.size ?? 'normal'} hitReach={hitReach}>{decisionBar}</RoundButtonSizeScope>;
-  if (!irreversible || !approve || hideIrreversibleNote) return bar;
+  const resolvedNote = note ?? (irreversible && approve && !hideIrreversibleNote ? t('approvals.irreversibleNote') : null);
+  const resolvedNoteTestID = note ? (noteTestID ?? 'approvals.decision-note') : 'approvals.irreversible-note';
+  if (!resolvedNote) return bar;
   return <View style={styles.withNote}>
-    <Text variant="meta" style={styles.note} testID="approvals.irreversible-note">{t('approvals.irreversibleNote')}</Text>
+    <Text variant="meta" style={styles.note} testID={resolvedNoteTestID}>{resolvedNote}</Text>
     {bar}
   </View>;
 }
