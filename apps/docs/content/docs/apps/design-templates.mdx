@@ -1,0 +1,27 @@
+---
+title: Fill a Design template
+description: Preview a set of formats from one set of values, or create a series of slides from CSV or JSON.
+---
+
+Use **Fill** in Design Studio to reuse a template across formats. For a series of slides, use **Bulk** to fill the same format from each row.
+
+This guide applies to 0.3 development builds with Design enabled. Start with a Design Work that has parameters. The **Fill** switch appears on Works with parameters.
+
+## Fill one design
+
+1. Open the Work in Studio and switch from **Design** to **Fill**.
+2. Enter the values the template exposes. Each format previews the same values. On your phone, swipe across the formats above the form.
+3. Choose **Create design**. Studio creates a new Work from a template stored in Happier. For a Work backed by a repository, the same command updates the Work in the checkout.
+
+## Create slides in bulk
+
+1. In **Fill**, choose **Bulk**. Open a CSV or JSON file, or choose **Paste rows**. Include a header row for CSV. For JSON, use an array of objects with one object per slide.
+2. Studio matches source columns to parameter keys. On desktop, you can review or change the mapping and set extra columns to **Not used**.
+3. On desktop, choose the format for the slides if the Work has multiple formats. On your phone, Bulk uses the first format. Review the previews and select a row to see its slide.
+4. Fix any flagged values before choosing **Create slides**. On desktop you can press a cell to edit it. Studio points to the row and parameter when a value is missing or invalid.
+
+Changing values and looking through previews leaves the original Work unchanged.
+
+## Related
+
+- [Projects and worktrees](/organize/projects-and-worktrees)
