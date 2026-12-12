@@ -340,9 +340,11 @@ only `supportedModifiers`. Modifiers reset when `enabled` turns false.
 
 ## Coach evaluator values (0.3 development)
 
-An evaluator declares an ordinary dynamic Resource and Action, then registers
-them in `activate(api)` through `api.resources.registerDynamicResource` and
-`api.actions.register`. The maintained
+Declare an ordinary dynamic Resource and Action with `definePlugin`. Set the
+Resource's `valueContract` to `usage.coach.finding.v1` and use
+`UsageCoachFindingProtocolSchema` from `@happier-dev/plugin-sdk/actions` as the
+Action's `resultSchema`. The host checks both values against the same finding
+contract before delivery. The maintained
 [public-authoring example](https://github.com/happier-dev/happier/blob/v0.3/packages/plugin-sdk/examples/public-authoring/usageCoach.ts)
 returns `UsageCoachFinding` from `@happier-dev/plugin-sdk/actions`. There is no
 separate public detector registration family; these registrations do not add a
@@ -357,8 +359,8 @@ its Action must occur together and identify the same current evidence. Leave
 both null for an informational observation, and do not label repeated reads as
 measured savings. Reads and handlers honor cancellation; changing Resource
 producers invalidate through `observe` and dispose subscriptions on retirement.
-This is a development-source contract; check the installed SDK's capability
-matrix before targeting a published host.
+The opt-in requires matching unreleased 0.3 SDK and host builds. Check the
+installed SDK's capability matrix before targeting a published host.
 
 ## Row status line (0.3 development)
 

@@ -13,6 +13,7 @@ export const UsageModelPriceReadResultSchema: ProtocolComposableSchema<
 > = projectZodProtocolSchema(canonicalUsageModelPriceReadResultSchema);
 
 export { SessionContextUsageSnapshotV1Schema } from '@happier-dev/protocol/usage/contextUsage';
+export { UsageCoachFindingProtocolSchema } from '@happier-dev/protocol/usage/coach/coachFinding';
 export type { UsagePromptCache } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 export { UsageObservationContextSchema, UsageObservationCostSchema, UsageObservationScopeSchema, UsageObservationTokensSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 /** Pure reducers shared by private/public and external chart producers; no Session access. */

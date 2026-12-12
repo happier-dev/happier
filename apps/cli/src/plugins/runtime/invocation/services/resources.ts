@@ -8,11 +8,12 @@ import { isPluginError, PluginError, type Disposable } from '@happier-dev/plugin
 import { type PluginDynamicResourceInvocationOptionsV1, type PluginDynamicResourceRuntime, type ResourceDescriptor as PluginResourceDescriptor, type PluginResourceKind, type ResourcesService as PluginResourcesService } from '@happier-dev/plugin-sdk/resources';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
-import { isDynamicPluginResourceContributionV2, PluginDynamicResourceScopeV1Schema, PluginResourceKindV2Schema, PluginResourceContextV1Schema, PluginResourceSourceV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
+import { isDynamicPluginResourceContributionV2, PluginDynamicResourceContributionV2Schema, PluginDynamicResourceScopeV1Schema, PluginResourceKindV2Schema, PluginResourceContextV1Schema, PluginResourceSourceV2Schema, type PluginDynamicResourceContributionV2 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { PluginUiRuntimeOccurrenceIdV1Schema } from '@happier-dev/protocol/plugins/ui/targetedContributions';
 import type { PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
+import { UsageCoachFindingSchema } from '@happier-dev/protocol/usage/coach/coachFinding';
 import type { PluginProjectionBrandAssetV2, PluginDynamicResourceScopeV1, JsonValue, PluginResourceContextV1, PluginUiResourceBindingCapabilityV1, PluginResourceContributionV2, PluginResourceSourceV2, SessionAccessWitnessV1 } from '@happier-dev/protocol';
 
 import type { ResolvedContributionRegistry, ResolvedResourceContribution } from '@/plugins/projection/registry/types';
@@ -181,6 +182,7 @@ type AdmittedDynamicResource = {
     readonly kind: PluginResourceKind;
     readonly contentType: string;
     readonly maxBytes: number;
+    readonly valueContract: PluginDynamicResourceContributionV2['valueContract'];
     readonly scope: PluginDynamicResourceScopeV1;
     readonly occurrenceId: string;
     readonly hostAccessRequests: readonly PluginResourceHostAccessRequest[];
@@ -455,6 +457,7 @@ type NormalizedResourceContribution = Readonly<{
     contentType: string;
     digest: string | null;
     maxBytes: number | null;
+    valueContract: PluginDynamicResourceContributionV2['valueContract'];
 }>;
 
 function resourceSource(value: unknown): PluginResourceSourceV2 {
@@ -484,6 +487,16 @@ function dynamicReadLimit(value: unknown): number | null {
         return fail('plugin_resource_declaration_invalid', 'Resource declaration is invalid');
     }
     return value;
+}
+
+function dynamicValueContract(definition: unknown): PluginDynamicResourceContributionV2['valueContract'] {
+    const descriptor = Object.getOwnPropertyDescriptor(definition, 'valueContract');
+    if (!descriptor) return undefined;
+    const parsed = PluginDynamicResourceContributionV2Schema.shape.valueContract.safeParse(ownData(definition, 'valueContract'));
+    if (!parsed.success) {
+        return fail('plugin_resource_declaration_invalid', 'Resource declaration is invalid');
+    }
+    return parsed.data;
 }
 
 function dynamicHostAccess(value: unknown): readonly string[] {
@@ -556,6 +569,7 @@ function normalizeContribution(
             maxBytes: declaredSource === 'dynamic'
                 ? dynamicReadLimit(Object.getOwnPropertyDescriptor(definition, 'maxBytes')?.value)
                 : null,
+            valueContract: declaredSource === 'dynamic' ? dynamicValueContract(definition) : undefined,
         });
     } catch (error) {
         if (isPluginError(error)) throw error;
@@ -622,6 +636,7 @@ function normalizeImmutableContribution(params: Readonly<{
                     )?.value,
                 )
                 : null,
+            valueContract: declaredSource === 'dynamic' ? dynamicValueContract(params.declaration) : undefined,
         });
     } catch (error) {
         if (isPluginError(error)) throw error;
@@ -922,6 +937,17 @@ async function readDynamicBytes(
     const bytes = normalizeProducedBytes(produced);
     if (bytes.byteLength > limit) {
         return fail('plugin_resource_too_large', 'Resource read exceeds its byte limit');
+    }
+    if (resource.valueContract !== undefined) {
+        let value: unknown;
+        try {
+            value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+        } catch {
+            return fail('plugin_resource_producer_invalid', 'Coach finding Resource must produce UTF-8 JSON');
+        }
+        if (!UsageCoachFindingSchema.safeParse(value).success) {
+            return fail('plugin_resource_producer_invalid', 'Resource must produce a valid Coach finding');
+        }
     }
     return Object.freeze({ bytes, digest: computePluginResourceDigest(bytes) });
 }
@@ -1300,6 +1326,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
                 kind: contribution.kind,
                 contentType: contribution.contentType,
                 maxBytes: contribution.maxBytes ?? MAX_PLUGIN_RESOURCE_BYTES,
+                valueContract: contribution.valueContract,
                 scope: contribution.scope ?? fail('plugin_resource_declaration_invalid', 'Resource declaration is invalid'),
                 occurrenceId: dynamicOccurrenceIdsByPluginId.get(contribution.pluginId)
                     ?? fail('plugin_resource_generation_invalid', 'Resource occurrenceId is unavailable'),

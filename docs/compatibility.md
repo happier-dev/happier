@@ -12326,6 +12326,11 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a plugin may declare `valueContract: 'usage.coach.finding.v1'`
+on a dynamic Resource. Use a matching SDK and host. Earlier strict manifest readers
+reject the new property. Omission retains the ordinary Resource byte contract.
+Actions use the existing `resultSchema` field with the SDK's finding schema.
+
 In unreleased 0.3, the SDK derives the optional `capabilities.cloudModels`
 flag from an Agent's `preflightSessionControls.cloudModels` reader. The
 new-session picker offers the hosted catalog only when the Agent catalog

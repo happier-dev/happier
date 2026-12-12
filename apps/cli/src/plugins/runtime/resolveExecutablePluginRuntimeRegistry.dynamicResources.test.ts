@@ -149,7 +149,7 @@ async function seedFixture(options: Readonly<{
     registerDynamicProducer?: boolean;
     sessionScoped?: boolean;
     inputType?: boolean;
-    usageCoach?: boolean;
+    usageCoach?: 'valid' | 'invalid';
     admissionFailure?: string;
     activationFailure?: boolean;
     dormantAction?: boolean;
@@ -212,8 +212,11 @@ async function seedFixture(options: Readonly<{
     }), 'utf8');
     // The producer publishes through a process-global control so the test can
     // change the bytes the way the real world does — from outside the host.
-    const daemonSource = options.usageCoach
-        ? (await transform(await readFile(new URL('../../../../../packages/plugin-sdk/examples/public-authoring/usageCoach.ts', import.meta.url), 'utf8'), {
+    const coachSource = options.usageCoach
+        ? await readFile(new URL('../../../../../packages/plugin-sdk/examples/public-authoring/usageCoach.ts', import.meta.url), 'utf8')
+        : null;
+    const daemonSource = coachSource
+        ? (await transform(options.usageCoach === 'invalid' ? coachSource.replace('asOfMs: 3', 'asOfMs: null') : coachSource, {
             loader: 'ts',
             format: 'esm',
         })).code
@@ -663,7 +666,7 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
         }
     }, 60_000);
     it('admits a public-author Coach finding Resource and Action and retires their occurrence', async () => {
-        const { happyHomeDir, pluginRoot } = await seedFixture({ usageCoach: true });
+        const { happyHomeDir, pluginRoot } = await seedFixture({ usageCoach: 'valid' });
         let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         try {
             runtime = await resolveExecutablePluginRuntimeRegistry({
@@ -697,6 +700,29 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
             await rm(pluginRoot, { recursive: true, force: true });
         }
     }, 60_000);
+
+    it('refuses a current Coach finding without an observation time on both public carriers', async () => {
+        const { happyHomeDir, pluginRoot } = await seedFixture({ usageCoach: 'invalid' });
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
+        try {
+            runtime = await resolveExecutablePluginRuntimeRegistry({
+                happyHomeDir,
+                contributes: await resolveScopedDynamicResourceFixtureContributes(happyHomeDir),
+            });
+            const expectedCallerOccurrenceId = requirePluginOccurrenceId(runtime, PLUGIN_ID);
+            const [resource, action] = await Promise.allSettled([
+                runtime.readUiResource?.({ expectedCallerOccurrenceId, callerPluginId: PLUGIN_ID, resourceId: 'findings' }),
+                runtime.targetActionInvocations!.invoke({ ...inspectAction, surface: 'cli', input: {} }),
+            ]);
+            expect(resource).toMatchObject({ status: 'rejected', reason: { code: 'plugin_resource_producer_invalid' } });
+            expect(action).toMatchObject({ status: 'fulfilled', value: { status: 'invalid', code: 'plugin_action_result_schema_invalid' } });
+        } finally {
+            await runtime?.dispose();
+            await rm(happyHomeDir, { recursive: true, force: true });
+            await rm(pluginRoot, { recursive: true, force: true });
+        }
+    }, 60_000);
+
     it('reads an input type through its declared real Resource and refuses malformed or substituted reads', async () => {
         const { happyHomeDir, pluginRoot } = await seedFixture({ inputType: true });
         const controller = createPluginReloadController({ resolveRuntimeRegistry: async () =>

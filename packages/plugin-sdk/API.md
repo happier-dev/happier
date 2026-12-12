@@ -925,6 +925,7 @@
 | `./actions` | `UsageActionResultById` | type | any |
 | `./actions` | `UsageCoachEvaluation` | type | any |
 | `./actions` | `UsageCoachFinding` | type | any |
+| `./actions` | `UsageCoachFindingProtocolSchema` | value | any |
 | `./actions` | `UsageSourcesActionInputById` | type | any |
 | `./actions` | `UsageSourcesActionResultById` | type | any |
 | `./actions` | `VoiceControlsActionInputById` | type | any |

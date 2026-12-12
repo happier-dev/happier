@@ -1,6 +1,6 @@
-import type { PluginApi, PluginContributionRef } from '@happier-dev/plugin-sdk';
-import type { UsageCoachFinding } from '@happier-dev/plugin-sdk/actions';
-import type { PluginManifest } from '@happier-dev/plugin-sdk/manifest';
+import { definePlugin, type PluginContributionRef } from '@happier-dev/plugin-sdk';
+import { UsageCoachFindingProtocolSchema, type UsageCoachFinding } from '@happier-dev/plugin-sdk/actions';
+import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { PUBLIC_TOOLCHAIN_SCAFFOLD_BINDINGS_V1 } from '@happier-dev/plugin-sdk/ui/build';
 
 /**
@@ -36,39 +36,41 @@ export const finding = {
     state: { dismissed: false, snoozedUntilMs: null, applied: null },
 } satisfies UsageCoachFinding;
 
-export const manifest = {
-    schemaVersion: 2,
+export const { manifest, activate } = definePlugin({
     id: 'acme.live-resources',
     version: '1.0.0',
     displayName: 'Coach finding example',
     runtime: { apiVersion: Number(PUBLIC_TOOLCHAIN_SCAFFOLD_BINDINGS_V1.toolchain.runtime) as 1 },
     entrypoints: { daemon: './daemon.mjs' },
     activation: { events: [{ kind: 'startup' }] },
-    contributes: {
-        resources: [{ id: 'findings', source: 'dynamic', kind: 'config', contentType: 'application/json' }],
-        actions: [{
-            id: 'inspect-finding', title: 'Inspect finding', scopes: ['global'], surfaces: ['cli'],
-            execution: { target: 'daemon' }, placementBindings: ['commandPalette'], dangerLevel: 'safe',
-            inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-        }],
+    resources: {
+        findings: {
+            source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'global',
+            valueContract: 'usage.coach.finding.v1',
+            runtime: {
+                read({ signal }) {
+                    signal.throwIfAborted();
+                    return JSON.stringify(finding);
+                },
+                // This example is immutable. A changing producer subscribes to
+                // its observations here and disposes that subscription.
+                observe() { return { dispose() {} }; },
+            },
+        },
     },
-} satisfies PluginManifest;
+    actions: {
+        'inspect-finding': {
+            title: 'Inspect finding', scopes: ['global'], surfaces: ['cli'],
+            execution: { target: 'daemon' }, placementBindings: ['commandPalette'], dangerLevel: 'safe',
+            inputSchema: defineProtocolObject({}, { policy: 'closed' }),
+            resultSchema: UsageCoachFindingProtocolSchema,
+            async run(_input, context) {
+                context.signal.throwIfAborted();
+                return finding;
+            },
+        },
+    },
+});
 
 /** The ordinary qualified Action reference; it grants no execution authority. */
 export const inspectAction = { pluginId: manifest.id, localId: 'inspect-finding' } satisfies PluginContributionRef;
-
-export function activate(api: PluginApi): void {
-    api.resources.registerDynamicResource('findings', {
-        read({ signal }) {
-            signal.throwIfAborted();
-            return JSON.stringify(finding);
-        },
-        // This illustrative observation is immutable; integrations with changing
-        // facts subscribe to their producer here and dispose that subscription.
-        observe() { return { dispose() {} }; },
-    });
-    api.actions.register(inspectAction.localId, async (_input, context) => {
-        context.signal.throwIfAborted();
-        return finding;
-    });
-}

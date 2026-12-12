@@ -361,6 +361,7 @@ function toResourceDefinition(definition: PluginResourceContributionV2): Resolve
       source: 'dynamic',
       contentType: dynamic.contentType,
       scope: dynamic.scope,
+      ...(dynamic.valueContract === undefined ? {} : { valueContract: dynamic.valueContract }),
       ...(dynamic.execution === undefined ? {} : { execution: dynamic.execution }),
       ...(dynamic.sessionInbox === undefined ? {} : { sessionInbox: dynamic.sessionInbox }),
       ...(dynamic.hostAccess === undefined ? {} : { hostAccess: Object.freeze([...dynamic.hostAccess]) }),

@@ -70,6 +70,7 @@ export type { BoardItemRefV1 } from './dtos/pluginActionDtoSupport.generated.js'
 export type { FollowPolicyV1, FollowEventMapV1, FollowEventDeliveryV1 } from './dtos/pluginActionDtoSupport.generated.js';
 export type { ExecutionRunChildChoiceV1, ExecutionRunStartFailureDetailsV1 } from './dtos/pluginActionDtoSupport.generated.js';
 export type { UsageCoachFinding, UsageCoachEvaluation } from './dtos/pluginActionDtoSupport.generated.js';
+export { UsageCoachFindingProtocolSchema } from '../usage.js';
 export type { InputTypePickerLaunchInputV1 } from './inputHints.js';
 export { readInputTypePickerLaunchInput } from './inputHints.js';
 export type { SessionTerminalLayoutV1, QualifiedAudienceSelection, SessionAudienceSelectionV1 } from './dtos/pluginActionDtoSupport.generated.js';

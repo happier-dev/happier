@@ -37,7 +37,7 @@ import type {
     ComposerAttachmentRuntime,
     ComposerReferenceRuntime,
 } from './activation.js';
-import type { PluginDynamicResourceRuntime } from './services/resources.js';
+import type { PluginDynamicResourceContributionV2, PluginDynamicResourceRuntime } from './services/resources.js';
 import type { PluginUiSchema } from './ui/publicContract.js';
 import type { ProtocolComposerRefV1 } from './protocol/composerRef.js';
 import type {
@@ -153,6 +153,7 @@ export type PluginResourceDefinition =
         kind: 'prompt' | 'skill' | 'template' | 'asset' | 'config';
         contentType: string;
         scope: 'global' | 'session' | 'surface';
+        valueContract?: PluginDynamicResourceContributionV2['valueContract'];
         execution?: Exclude<PluginActionExecutionV2, { target: 'client' }>;
         optionsAction?: string;
         sessionInbox?: import('./resources/sessionInbox.js').PluginSessionInboxResourceBindingV1;

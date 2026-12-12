@@ -277,6 +277,8 @@ export const PluginDynamicResourceContributionV2Schema = lazyZodSchema(() => z.s
   source: z.literal('dynamic'),
   kind: PluginResourceKindV2Schema,
   contentType: z.string().check(z.trim(), z.minLength(1)),
+  /** Opt in to the canonical Coach finding contract before bytes are delivered. */
+  valueContract: z.optional(z.literal('usage.coach.finding.v1')),
   /** Omitted legacy dynamic declarations retain their existing global bytes. */
   scope: z._default(PluginDynamicResourceScopeV1Schema, 'global'),
   /** Scope selects context; only this explicit declaration selects the host. */

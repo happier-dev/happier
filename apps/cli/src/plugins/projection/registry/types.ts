@@ -1,6 +1,6 @@
 import type { PluginWorkItemsContributionV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
 import type { PluginSubjectKindContributionV1 } from '@happier-dev/protocol/plugins/contributions/subjectKinds';
-import type { PluginSoundContributionV1 } from '@happier-dev/protocol/plugins/contributions/v2';
+import type { PluginDynamicResourceContributionV2, PluginSoundContributionV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import type { ParsedPluginEventContributionV1 } from '@happier-dev/protocol/plugins/contributions/events';
 import type { PluginWebhookEndpointAuthoringSetupV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import type { PluginBotTemplateContributionV1 } from '@happier-dev/protocol/plugins/contributions/botTemplates';
@@ -489,6 +489,7 @@ export type ResolvedResourceDefinition = Readonly<{
     source?: string | null;
     /** Dynamic arm only: immutable producer scope, defaulted by Protocol. */
     scope?: string | null;
+    valueContract?: PluginDynamicResourceContributionV2['valueContract'];
     execution?: import('@happier-dev/protocol/plugins/contributions/v2').PluginDynamicResourceExecutionV1;
     sessionInbox?: import('@happier-dev/protocol/plugins/contributions/ui/sessionInbox').PluginSessionInboxResourceBindingV1;
     /** Dynamic arm only: exact manifest HostAccess request ids. */

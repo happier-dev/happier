@@ -1,6 +1,7 @@
 import { USAGE_COACH_APPLY_ACTION_ID } from '../usageActionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
+import { projectZodProtocolSchema } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import type { UsageAnalyticsQueryResponse } from '../usageAnalyticsContracts.js';
 import type { UsageModelPriceOverridesV1 } from '../usageModelPriceCatalog.js';
 import { UsageRequestAttributionSchema } from '../usageAnalyticsContracts.js';
@@ -147,6 +148,7 @@ export const UsageCoachFindingSchema = lazyZodSchema(() => z.strictObject({
     }
 })));
 export type UsageCoachFinding = z.infer<typeof UsageCoachFindingSchema>;
+export const UsageCoachFindingProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(UsageCoachFindingSchema));
 export const UsageCoachConceptEvaluationSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
     z.strictObject({ detectorId: UsageCoachDetectorIdSchema, requiredEvidence: z.array(UsageCoachCapabilitySchema),
         status: z.literal('finding'), finding: UsageCoachFindingSchema }),
