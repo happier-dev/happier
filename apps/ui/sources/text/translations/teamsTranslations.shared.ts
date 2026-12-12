@@ -8,6 +8,8 @@ export const english = {
     teams: {
         seats: {
             checkout: 'Add paid seats',
+            moveToTeam: 'Move to Team',
+            checkoutHelp: ({ price }: { price: string }) => `You choose the seats there. ${price} each, billed monthly.`,
             checkoutFailed: 'Couldn’t open Team checkout. Try again.',
             memberLimit: 'This Team has reached the Home’s member limit.',
             freeLimit: 'This Team needs paid seats to add more people.',
@@ -130,6 +132,7 @@ export const english = {
             pooledDescriptionPending: 'Shared by everyone with a seat.',
             byMemberTitle: 'By member',
             byMemberDescription: 'Counts only. Nobody sees what anyone wrote.',
+            byMemberEmpty: 'Nobody on the Team has used the plan this month.',
             member: 'Member',
             kind: 'Kind',
             seat: 'Seat',

@@ -3,7 +3,10 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   HappierField,
+  HappierFieldBoxChevron,
+  HappierFieldBoxTrigger,
   HappierFieldRow,
+  HappierPressable,
   HappierTextField,
 } from '@happier-dev/plugin-ui/presentation';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -14,10 +17,12 @@ import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemePro
 import type { HomeAdministrationContext } from '@/components/settings/home/governance/homeAdministrationContext';
 import { homeGovernanceFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
+import { Text } from '@/components/ui/text/Text';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
-import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
@@ -45,11 +50,14 @@ type FixedCostEntry = Extract<
 export function HomeEconomicsFixedCosts({
   context,
   month,
+  revision,
   onChanged,
 }: Readonly<{
   context: HomeAdministrationContext;
   month: HomeEconomicsMonth;
-  /** The month's statement reads again: its operating profit counts these costs. */
+  /** Bumped by the page when a fixed cost changed: the month's entries read again. */
+  revision: number;
+  /** A fixed cost was saved or removed: the page reads the entries and the statement that counts them again. */
   onChanged: () => void;
 }>) {
   const [read, setRead] = React.useState<Readonly<{
@@ -72,21 +80,17 @@ export function HomeEconomicsFixedCosts({
           setRead({ monthKey: month.key, result });
       });
     return () => controller.abort();
-  }, [scope, month.key, attempt]);
+  }, [scope, month.key, attempt, revision]);
   const reread = React.useCallback(
     () => setAttempt((previous) => previous + 1),
     [],
   );
-  const changed = React.useCallback(() => {
-    reread();
-    onChanged();
-  }, [onChanged, reread]);
 
   // A month read before keeps its rows while it reads again; another month waits for its own answer.
   const current = read?.monthKey === month.key ? read.result : null;
   const canEdit = context.mutationsAvailable && !context.approvalPending;
-  const open = (entry: FixedCostEntry | null) =>
-    showFixedCostSheet({ context, month, entry, onChanged: changed });
+  const open = (entry: FixedCostEntry) =>
+    showFixedCostSheet({ context, month, entry, onChanged });
   const header = {
     title: t('homeGovernance.economics.fixedCosts'),
     description: t('homeGovernance.economics.fixedCostsMonthBody', {
@@ -121,48 +125,53 @@ export function HomeEconomicsFixedCosts({
     );
   }
   const { entries } = current.value;
+  if (entries.length === 0) {
+    // Adding one is the page's action (lab `aeCosts-F`); the empty sheet says what belongs here.
+    return (
+      <ItemGroup testID="home-economics-fixed-costs">
+        <SurfaceStateCard kind="empty"
+          testID="home-economics-fixed-costs-none"
+          iconName="currency-dollar"
+          title={t('homeGovernance.economics.fixedCostsNone', { month: month.label })}
+          reason={header.description}
+        />
+      </ItemGroup>
+    );
+  }
+  const total = entries.every((entry) => entry.currency === entries[0]!.currency)
+    ? formatMinorAmount(entries.reduce((sum, entry) => sum + entry.amountCents, 0), entries[0]!.currency, undefined, { exact: true })
+    : null;
   return (
     <ItemGroup
       testID="home-economics-fixed-costs"
       {...header}
-      actionLayout="trailing"
-      action={
-        <SectionActionButton
-          testID="home-economics-fixed-cost-add"
-          icon="plus"
-          title={t('homeGovernance.economics.fixedCostAdd')}
-          disabled={!canEdit}
-          onPress={() => open(null)}
-        />
-      }
     >
-      {entries.length === 0 ? (
+      {entries.map((entry) => (
         <Item
-          testID="home-economics-fixed-costs-none"
+          key={entry.id}
+          testID={`home-economics-fixed-cost:${entry.id}`}
+          title={entry.category}
+          subtitle={entry.currency.toUpperCase()}
+          detail={formatMinorAmount(
+            entry.amountCents,
+            entry.currency,
+            undefined,
+            { exact: true },
+          )}
+          {...(canEdit
+            ? { onPress: () => open(entry) }
+            : { mode: 'info' as const, showChevron: false })}
+        />
+      ))}
+      {total ? (
+        <Item
+          testID="home-economics-fixed-costs-total"
+          title={t('homeGovernance.economics.fixedCostsTotal', { month: month.label })}
+          detail={total}
           mode="info"
           showChevron={false}
-          title={t('homeGovernance.economics.fixedCostsNone', {
-            month: month.label,
-          })}
         />
-      ) : (
-        entries.map((entry) => (
-          <Item
-            key={entry.id}
-            testID={`home-economics-fixed-cost:${entry.id}`}
-            title={entry.category}
-            detail={formatMinorAmount(
-              entry.amountCents,
-              entry.currency,
-              undefined,
-              { exact: true },
-            )}
-            {...(canEdit
-              ? { onPress: () => open(entry) }
-              : { mode: 'info' as const, showChevron: false })}
-          />
-        ))
-      )}
+      ) : null}
     </ItemGroup>
   );
 }
@@ -175,7 +184,7 @@ type FixedCostSheetProps = Readonly<{
   onChanged: () => void;
 }>;
 
-function showFixedCostSheet(props: FixedCostSheetProps): void {
+export function showFixedCostSheet(props: FixedCostSheetProps): void {
   Modal.show({
     component: FixedCostSheet,
     webPlacement: 'top',
@@ -357,24 +366,64 @@ function FixedCostSheet(props: FixedCostSheetProps & CustomModalInjectedProps) {
             onChangeText={setAmount}
           />
         </HappierField>
-        <HappierField
-          label={t('homeGovernance.economics.fixedCostCurrency')}
-          theme={pluginTheme}
-        >
-          <HappierTextField
-            label={t('homeGovernance.economics.fixedCostCurrency')}
-            value={currency}
-            theme={pluginTheme}
-            autoCapitalize="none"
-            autoCorrect={false}
-            disabled={busy !== null}
-            testID="home-economics-fixed-cost-currency"
-            onChangeText={setCurrency}
-          />
-        </HappierField>
+        <FixedCostCurrencyField
+          value={currency}
+          disabled={busy !== null}
+          onChange={setCurrency}
+        />
       </HappierFieldRow>
       {message ? <SurfaceStateCard kind="error" size="line" testID="home-economics-fixed-cost-refusal" title={message} /> : null}
     </View>
+  );
+}
+
+/**
+ * The currencies a fixed cost is usually billed in, by their code; a cost saved in another one keeps it. The Home
+ * accepts any three-letter code, so the list is a picker over that contract, not a second rule.
+ */
+const FIXED_COST_CURRENCIES = ['usd', 'eur', 'chf', 'gbp'] as const;
+
+function FixedCostCurrencyField(props: Readonly<{ value: string; disabled: boolean; onChange: (code: string) => void }>) {
+  const { theme } = useUnistyles();
+  const pluginTheme = usePluginUiTheme(theme);
+  const [open, setOpen] = React.useState(false);
+  const label = t('homeGovernance.economics.fixedCostCurrency');
+  const codes = (FIXED_COST_CURRENCIES as readonly string[]).includes(props.value)
+    ? FIXED_COST_CURRENCIES : [props.value, ...FIXED_COST_CURRENCIES];
+  const items: DropdownMenuItem[] = codes.map((code) => ({ id: code, title: code.toUpperCase(), checked: code === props.value }));
+  const colors = resolveFieldBoxColors(theme, open ? 'focused' : 'idle');
+  return (
+    <HappierField label={label} theme={pluginTheme} testID="home-economics-fixed-cost-currency">
+      <DropdownMenu
+        testID="home-economics-fixed-cost-currency.menu"
+        open={open}
+        onOpenChange={setOpen}
+        items={items}
+        selectedId={props.value}
+        onSelect={(id) => {
+          setOpen(false);
+          props.onChange(id);
+        }}
+        matchTriggerWidth
+        trigger={({ toggle }) => (
+          <HappierPressable
+            testID="home-economics-fixed-cost-currency.trigger"
+            accessibilityRole="button"
+            accessibilityLabel={label}
+            expanded={open}
+            disabled={props.disabled}
+            onPress={toggle}
+          >
+            <HappierFieldBoxTrigger colors={colors} span="row"
+              trailing={<HappierFieldBoxChevron open={open} color={theme.colors.text.secondary} />}>
+              <Text variant="body" numberOfLines={1} style={{ flex: 1, minWidth: 0, color: theme.colors.text.primary }}>
+                {props.value.toUpperCase()}
+              </Text>
+            </HappierFieldBoxTrigger>
+          </HappierPressable>
+        )}
+      />
+    </HappierField>
   );
 }
 

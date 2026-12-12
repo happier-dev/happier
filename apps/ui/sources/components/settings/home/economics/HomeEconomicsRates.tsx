@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { StyleSheet } from 'react-native-unistyles';
 import {
     HomeEconomicsRateCardV1Schema,
     type HomeEconomicsRateCardV1,
@@ -12,21 +13,23 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
-import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
+import { StatusPill } from '@/components/ui/status/StatusPill';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Text } from '@/components/ui/text/Text';
 import { applyHomeEconomicsRates, readHomeEconomicsRates } from '@/sync/ops/home/homeEconomicsOperations';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 const voiceFields = [
-    { key: 'inputPerMillionTokens', label: 'rateInput' },
-    { key: 'cachedInputPerMillionTokens', label: 'rateCachedInput' },
-    { key: 'outputPerMillionTokens', label: 'rateOutput' },
-    { key: 'sttPerMinute', label: 'rateStt' },
-    { key: 'ttsPerMillionCharacters', label: 'rateTts' },
-] as const satisfies readonly { key: keyof HomeEconomicsRateCardV1['voice']; label: string }[];
+    { key: 'inputPerMillionTokens', label: 'rateInput', unit: 'rateUnitMillionTokens' },
+    { key: 'cachedInputPerMillionTokens', label: 'rateCachedInput', unit: 'rateUnitMillionTokens' },
+    { key: 'outputPerMillionTokens', label: 'rateOutput', unit: 'rateUnitMillionTokens' },
+    { key: 'sttPerMinute', label: 'rateStt', unit: 'rateUnitMinute' },
+    { key: 'ttsPerMillionCharacters', label: 'rateTts', unit: 'rateUnitMillionCharacters' },
+] as const satisfies readonly { key: keyof HomeEconomicsRateCardV1['voice']; label: string; unit: string }[];
 
-const fields = [...voiceFields, { key: 'storageUsdPerGiBMonth', label: 'rateStorage' }] as const;
+const storageField = { key: 'storageUsdPerGiBMonth', label: 'rateStorage', unit: 'rateUnitGiBMonth' } as const;
+const fields = [...voiceFields, storageField] as const;
 type RateField = (typeof fields)[number]['key'];
 type Version = HomeEconomicsRatesV1['versions'][number];
 
@@ -119,40 +122,89 @@ function RateEditor({ context, history, onReload, onSave }: Readonly<{
         }
     }
 
+    const changedCount = fields.filter(({ key }) => isFieldChanged(key)).length;
+    function isFieldChanged(field: RateField): boolean {
+        return !selected && draft[field] !== undefined && draft[field] !== rateFieldValue(current, field);
+    }
+    const nextVersion = (current?.version ?? 0) + 1;
+    const dateOf = (version: Version) => formatWithCachedDateTimeFormatter(Date.parse(version.effectiveAt), undefined, { dateStyle: 'medium' });
+    const rateRow = ({ key, label, unit }: (typeof fields)[number]) => {
+        const title = t(`homeGovernance.economics.${label}`);
+        const changedField = isFieldChanged(key);
+        const invalid = changedField && !Number.isFinite(parseRate(fieldValue(key)));
+        return <Item key={key} title={title}
+            titleAccessory={changedField ? <StatusPill variant="attention" chrome="plain"
+                label={t('homeGovernance.economics.costRatesChangedMark')} /> : undefined}
+            subtitle={changedField && current
+                ? t('homeGovernance.economics.costRatesWas', { value: rateFieldValue(current, key) }) : undefined}
+            rightElement={
+                <FieldTextInput value={fieldValue(key)} accessibilityLabel={title}
+                    editable={enabled} inputMode="decimal" textAlign="right" selectTextOnFocus
+                    testID={`home-economics-rate:${key}`} staged={changedField && !invalid}
+                    error={invalid ? t('homeGovernance.economics.costRatesInvalid') : null}
+                    trailing={<Text variant="body" style={styles.unit}>{t(`homeGovernance.economics.${unit}`)}</Text>}
+                    onChangeText={value => setDraft(previous => ({ ...previous, [key]: value }))} />
+            } />;
+    };
+
     return (
         <>
-            <ItemGroup title={t('homeGovernance.economics.ratesTab')}>
-                {fields.map(({ key, label }) => {
-                    const title = t(`homeGovernance.economics.${label}`);
-                    return <Item key={key} title={title} rightElement={
-                        <FieldTextInput value={fieldValue(key)} accessibilityLabel={title}
-                            editable={enabled} inputMode="decimal" testID={`home-economics-rate:${key}`}
-                            error={!selected && draft[key] !== undefined && !Number.isFinite(parseRate(fieldValue(key)))
-                                ? t('homeGovernance.economics.costRatesInvalid') : null}
-                            onChangeText={value => setDraft(previous => ({ ...previous, [key]: value }))} />
-                    } />;
-                })}
+            {changedCount > 0 || state.failure ? (
+                <ItemGroup>
+                    <SurfaceStateCard kind={state.failure ? 'error' : 'warning'} size="line"
+                        testID="home-economics-rates-draft"
+                        title={state.failure ?? t('homeGovernance.economics.costRatesDraftTitle', { count: changedCount, version: nextVersion })}
+                        reason={state.failure ? undefined : t('homeGovernance.economics.costRatesDraftBody')}
+                        action={state.conflict
+                            ? { label: t('homeGovernance.retry'), onPress: onReload, testID: 'home-economics-rates-reload' }
+                            : { label: t('homeGovernance.economics.costRatesSaveVersion', { version: nextVersion }),
+                                testID: 'home-economics-rates-save', busy: state.busy === true,
+                                disabled: !enabled || !changed || !parsed.success, invitation: true, onPress: () => save() }}
+                        secondaryAction={changedCount > 0 && !state.busy ? {
+                            label: t('homeGovernance.economics.costRatesDiscard'), testID: 'home-economics-rates-discard',
+                            onPress: () => { setDraft({}); setState({}); },
+                        } : undefined} />
+                </ItemGroup>
+            ) : null}
+            <ItemGroup title={t('homeGovernance.economics.costRatesVersionTitle')}
+                description={t('homeGovernance.economics.costRatesVersionBody')}>
+                {selected ? (
+                    <Item title={t('homeGovernance.economics.costRatesShowing', { version: selected.version })}
+                        subtitle={dateOf(selected)} testID="home-economics-rates-showing"
+                        rightElement={<RoundButton size="small" display="secondary"
+                            title={t('homeGovernance.economics.costRatesBackToCurrent')}
+                            onPress={() => setSelectedVersion(null)} />} />
+                ) : (
+                    <Item title={t('homeGovernance.economics.costRatesCurrent')}
+                        subtitle={current
+                            ? t('homeGovernance.economics.costRatesEffective', { version: current.version, date: dateOf(current) })
+                            : t('homeGovernance.economics.costRatesNeverSet')} />
+                )}
             </ItemGroup>
-            {!selected ? <SectionButtonRow footnote={state.failure} footnoteTone="danger">
-                <RoundButton size="small" title={t('homeGovernance.economics.costRatesSave')}
-                    testID="home-economics-rates-save" disabled={!enabled || !changed || !parsed.success}
-                    loading={state.busy} onPress={() => void save()} />
-                {state.conflict ? <RoundButton size="small" title={t('homeGovernance.retry')} onPress={onReload} /> : null}
-            </SectionButtonRow> : null}
-            <ItemGroup title={t('homeGovernance.economics.costRatesHistory')}>
-                {history.versions.length === 0 ? <Item title={t('homeGovernance.economics.costRatesNeverSet')} /> : null}
-                {[...history.versions].reverse().map(version => {
-                    const isLatest = version.version === current?.version;
-                    return <Item key={version.version} testID={`home-economics-rate-version:${version.version}`}
-                        title={t('homeGovernance.economics.costRatesEffective', {
-                            version: version.version, date: formatWithCachedDateTimeFormatter(Date.parse(version.effectiveAt), undefined, {
-                                dateStyle: 'medium', timeStyle: 'short',
-                            }),
-                        })}
-                        selected={isLatest ? !selected : selectedVersion === version.version}
-                        onPress={() => setSelectedVersion(isLatest ? null : version.version)} />;
-                })}
+            <ItemGroup title={t('homeGovernance.economics.costVoice')}
+                description={t('homeGovernance.economics.costRatesVoiceBody')}>
+                {voiceFields.map(rateRow)}
             </ItemGroup>
+            <ItemGroup title={t('homeGovernance.economics.costStorage')}
+                description={t('homeGovernance.economics.costRatesStorageBody')}>
+                {rateRow(storageField)}
+            </ItemGroup>
+            {history.versions.length > 0 ? (
+                <ItemGroup title={t('homeGovernance.economics.costRatesHistory')}>
+                    {[...history.versions].reverse().map(version => {
+                        const isLatest = version.version === current?.version;
+                        return <Item key={version.version} testID={`home-economics-rate-version:${version.version}`}
+                            title={t('homeGovernance.economics.costRatesVersionN', { version: version.version })}
+                            subtitle={isLatest ? t('homeGovernance.economics.costRatesInUse', { date: dateOf(version) }) : dateOf(version)}
+                            selected={isLatest ? !selected : selectedVersion === version.version}
+                            onPress={() => setSelectedVersion(isLatest ? null : version.version)} />;
+                    })}
+                </ItemGroup>
+            ) : null}
         </>
     );
 }
+
+const styles = StyleSheet.create(theme => ({
+    unit: { color: theme.colors.text.secondary },
+}));

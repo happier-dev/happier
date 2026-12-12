@@ -95,7 +95,7 @@ describe('the Home console viewer', () => {
     ).toEqual(['overview', 'activity']);
   });
 
-  it.each(['billing', 'economics'] as const)('offers %s only to an owner of a Home that sells a plan or Team seats', (page) => {
+  it.each(['billing', 'plans', 'economics'] as const)('offers %s only to an owner of a Home that sells a plan or Team seats', (page) => {
     const answered = { answered: true, setupRequired: false } as const;
     const homeOwner = { ...owner, capabilities: { ...owner.capabilities, manageHomeSettings: true } };
     const admin = { ...owner, viewer: { ...owner.viewer, homeRole: 'admin' as const } };

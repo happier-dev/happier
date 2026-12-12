@@ -41,15 +41,18 @@ import { HomeDeploymentFixedNote } from './HomeDeploymentFixedNote';
 import { homeInvitePeopleAction } from './HomeInvitePeopleDialog';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
 import {
+    homeAdministrationEconomicsPath,
     homeAdministrationEmailPath,
     homeAdministrationHomesPath,
     homeAdministrationPeoplePath,
+    homeAdministrationPlansPath,
     homeAdministrationPoliciesPath,
     homeAdministrationReachPath,
     homeAdministrationRuntimePath,
     homeAdministrationServerSettingsPath,
 } from './homeAdministrationRoutes';
 import { resolveHomeConsoleDestinations } from './homeConsoleDestinations';
+import { HomeEconomicsGlance } from '../economics/HomeEconomicsGlance';
 import { homeRoleLabel } from './homeGovernanceLabels';
 import { HomePagedReadFailure } from './HomePagedReadFailure';
 import { homeAdmitsStrangers, publicAddressCaption, reachAddressHost } from './homeReachPresentation';
@@ -232,13 +235,24 @@ const HomeOverview = React.memo(function HomeOverview(props: Readonly<{ context:
         await settings.reload(reason);
     }, [refreshMail, refreshReach, settings.reload]);
     const reads = React.useMemo(() => ({ ...settings, mail, reach, reload }), [settings, mail, reach, reload]);
+    const router = useRouter();
+    // The console's destination owner decides whether this Home sells plans and this person may see its money.
+    const features = useHomeConsoleFeatures(context.scope.serverId);
+    const sells = React.useMemo(() => {
+        const ids = new Set(resolveHomeConsoleDestinations(context.projection, features).flat().map((destination) => destination.id));
+        return { economics: ids.has('economics'), plans: ids.has('plans') };
+    }, [context.projection, features]);
     return (
         <>
             <HomeOverviewAttention context={context} reads={reads} />
+            {sells.economics ? (
+                <HomeEconomicsGlance context={context}
+                    onOpen={() => router.push(homeAdministrationEconomicsPath(context.scope.serverId) as never)} />
+            ) : null}
             {/* On a phone the console has no sidebar or menu: Overview lists its pages (lab `hcOverview-P`). */}
             {navigation === 'index' ? <HomeConsoleIndex serverId={context.scope.serverId} projection={context.projection} /> : null}
             <HomeOverviewOwnership context={context} />
-            <HomeOverviewFacts context={context} reads={reads} />
+            <HomeOverviewFacts context={context} reads={reads} sellsPlans={sells.plans} />
         </>
     );
 });
@@ -517,9 +531,8 @@ const HomeOverviewNameRow = React.memo(function HomeOverviewNameRow(props: Reado
                 title={homeServerSettingTitle(HOME_NAME_SETTING_KEY)}
                 subtitle={entry.fixed ? undefined : t('homeGovernance.overviewPage.nameDescription')}
                 subtitleAccessory={entry.fixed ? <HomeDeploymentFixedNote keys={[entry.key]} testID="home-overview-name" /> : undefined}
-                // The page header is the Home's name; the row says where it shows and offers Rename.
-                // A name the Home cannot rename keeps its value here, beside the deployment note.
-                detail={draft === null && !canRename ? current : undefined}
+                // The row shows the name beside Rename (lab `aeConsole-O`), or beside the deployment note when it is fixed.
+                detail={draft === null ? current : undefined}
                 accessoryLayout={draft === null ? undefined : 'adaptive'}
                 mode="info"
                 showChevron={false}
@@ -558,6 +571,7 @@ const HomeOverviewNameRow = React.memo(function HomeOverviewNameRow(props: Reado
 const HomeOverviewFacts = React.memo(function HomeOverviewFacts(props: Readonly<{
     context: HomeAdministrationContext;
     reads: OverviewReads;
+    sellsPlans: boolean;
 }>) {
     const { context, reads } = props;
     const router = useRouter();
@@ -574,6 +588,14 @@ const HomeOverviewFacts = React.memo(function HomeOverviewFacts(props: Readonly<
     return (
         <ItemGroup title={t('homeGovernance.overviewPage.thisHome')}>
             <HomeOverviewNameRow context={context} reads={reads} />
+            {props.sellsPlans ? (
+                <Item
+                    testID="home-overview-plans"
+                    title={t('homeGovernance.overviewPage.plans')}
+                    subtitle={t('homeGovernance.overviewPage.plansBody')}
+                    onPress={() => router.push(homeAdministrationPlansPath(serverId) as never)}
+                />
+            ) : null}
             <Item
                 testID="home-overview-version"
                 title={t('homeGovernance.overviewPage.version')}

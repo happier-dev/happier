@@ -44,6 +44,7 @@ const { resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSn
 const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
 const { resetTeamActionClientForTests } = await import('@/sync/ops/teams/teamActionClient');
 const { TeamOverviewScreen } = await import('./TeamOverviewScreen');
+const { TeamUsageScreen } = await import('./plan/TeamUsageScreen');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 
 const SEATS_PATH = '/v1/teams/billing/seats';
@@ -75,12 +76,13 @@ function seats(overrides: Record<string, unknown> = {}) {
 async function home(
   capabilities: Parameters<typeof teamCapabilitiesFixture>[0],
   paidPlansEnabled = true,
+  counts: Parameters<typeof teamSummaryFixture>[0] extends infer O ? O extends { counts?: infer C } ? C : never : never = null,
 ) {
   const serverId = await harness.addHome({
     name: 'Happier Cloud', serverUrl: 'https://cloud.example', accountId: 'account-nora', teamsEnabled: true, plansEnabled: true, paidPlansEnabled,
   });
   await harness.selectHomes([serverId]);
-  harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture(capabilities) }) });
+  harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture(capabilities), counts }) });
   harness.answer(serverId, ROSTER_PATH, { body: { items: [owner, guest], nextCursor: null } });
   return serverId;
 }
@@ -118,6 +120,23 @@ describe('Team overview on a Home that sells plans', () => {
     expect(text).toContain('teams.billing.overviewSeats(count=6,total=$144)');
     expect(text).toContain('teams.usage.overviewNear');
     expect(ids(screen)).not.toContain('team-overview-usage-notice');
+    await screen.unmount();
+  });
+
+  it('keeps Seats and Usage on a Team that is still being set up (lab ts2Overview-A)', async () => {
+    const serverId = await home(
+      { viewRoster: true, manageMembers: true, manageOwners: true, manageInvitations: true },
+      true,
+      { members: 1, suspendedMembers: 0, groups: 0, waitingInvitations: 0 },
+    );
+    harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 0, pendingRequests: [] }) });
+    harness.answer(serverId, USAGE_PATH, { body: {
+      quota: { period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [] }, members: [],
+    } });
+    const screen = await renderScreen(<AppPaneProvider><TeamOverviewScreen serverId={serverId} teamId="team-1" /></AppPaneProvider>);
+
+    await vi.waitFor(() => expect(harness.requestsFor(USAGE_PATH)).toHaveLength(1));
+    expect(ids(screen)).toEqual(expect.arrayContaining(['team-overview-plan-seats', 'team-overview-usage']));
     await screen.unmount();
   });
 

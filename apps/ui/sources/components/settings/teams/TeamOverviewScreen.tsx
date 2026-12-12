@@ -458,11 +458,14 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
 
   const usageSummary = usage.value ? teamUsageOverviewSummary(usage.value.quota, locale) : null;
 
-  // A just-created Team's page is its setup: only the destinations the steps lead to stay.
+  // A just-created Team's page is its setup: only the destinations the steps lead to stay, and its plan (Seats,
+  // Usage), which is the Team's from the start (lab `ts2Overview-A`).
   const shown = (id: (typeof destinations)[number]) =>
     destinations.includes(id) &&
     (setupSteps === null ||
       id === 'members' ||
+      id === 'seats' ||
+      id === 'usage' ||
       id === 'authentication' ||
       id === 'settings');
 

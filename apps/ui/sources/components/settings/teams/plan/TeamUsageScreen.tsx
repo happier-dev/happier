@@ -220,6 +220,17 @@ function MemberUsageTable(
     }
     return { columns, ids, rows, leads };
   }, [locale, metrics, roster, usage, viewerAccountId]);
+  // Read, and nobody to show: a sentence rather than a table that is only its header.
+  if (usage && model.rows.length === 0) {
+    return (
+      <SurfaceStateCard
+        testID="team-usage-members-empty"
+        kind="empty"
+        size="line"
+        title={t('teams.usage.byMemberEmpty')}
+      />
+    );
+  }
   return (
     <View testID="team-usage-table">
       <HappierDataTable

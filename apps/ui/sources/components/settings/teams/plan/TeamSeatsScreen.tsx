@@ -123,7 +123,6 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
       {/* A refresh that fails after the first answer keeps the bill on screen under the page's one stale notice. */}
       {props.renderHeader(seats.failure ? [{ failure: seats.failure, retry: seats.reload }] : undefined)}
       <SeatsSummary seats={value} context={context} />
-      {value.checkoutAvailable ? <TeamSeatsCheckout context={context} /> : null}
       {value.billingActions ? (
         <TeamBillingControls
           context={context}
@@ -335,6 +334,7 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
           )}
         </ItemGroup>
       )}
+      {value.checkoutAvailable ? <TeamSeatsCheckout context={context} teamFree={teamFree} price={seatPrice} /> : null}
     </>
   );
 }
