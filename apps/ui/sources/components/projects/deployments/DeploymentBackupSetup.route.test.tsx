@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -91,7 +92,8 @@ it('shows a failed schedule read with its code, request id and Retry, not a bare
   try {
     const card = () => screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'backups.schedule.failed');
     await vi.waitFor(() => expect(card()).toBeDefined());
-    expect(card()!.props.title).toBe(t('automations.session.failedToLoad'));
+    expect(screen.findAllByProps({ testID: 'backups.schedule' })[0]?.props.subtitle).toBeUndefined();
+    expect(card()!.props.title).toBe(t('projects.deployments.settingsSections.scheduleReadFailed'));
     expect(card()!.props.diagnosticCode).toBe('internal_error');
     expect(card()!.props.diagnosticDetail).toContain('5b2057fb-request');
     await act(async () => { card()!.props.action.onPress(); });
@@ -213,10 +215,10 @@ it('shows unknown local capacity before effects and keeps zero capacity eligible
     review={{ pendingId: null, request() {}, open() {} }} onChanged={() => {}} onClose={() => {}} />);
   try {
     // No directory yet: nothing is said about free space (R16-D7: "Free space unavailable" before any path).
-    expect(screen.findAllByType(Item).find(row => row.props.testID === 'local-setup.capacityReview')).toBeUndefined();
+    expect(screen.findAllByType(SurfaceStateCard).find(row => row.props.testID === 'local-setup.capacityReview')).toBeUndefined();
     expect(configure).not.toHaveBeenCalled();
     await act(async () => screen.findAllByType(HappierInputField).find(field => field.props.field.path === 'path')!.props.onChange('/backups'));
-    expect(screen.findAllByType(Item).find(row => row.props.testID === 'local-setup.capacityReview')?.props.title)
+    expect(screen.findAllByType(SurfaceStateCard).find(row => row.props.testID === 'local-setup.capacityReview')?.props.title)
       .toBe(t('projects.deployments.settingsSections.setupCapacityUnknown'));
     await screen.pressByTestIdAsync('local-setup.test');
     expect(configure).toHaveBeenCalledWith(expect.objectContaining({ intent: 'test' }));
@@ -396,7 +398,7 @@ it('sets up another Machine through its receiver recipe and retains settled cred
     const select = screen.findAllByType(ValueFieldSelect).find(entry => entry.props.testID === 'receiver-setup.destination');
     expect(select).toBeDefined();
     expect(select!.props.items.some((entry: { id: string }) => entry.id === 'anotherMachine')).toBe(true);
-    const expectUnknown = () => expect(screen.findAllByType(Item)
+    const expectUnknown = () => expect(screen.findAllByType(SurfaceStateCard)
       .find(row => row.props.testID === 'receiver-setup.capacityReview')?.props.title)
       .toBe(t('projects.deployments.settingsSections.setupCapacityUnknown'));
     expectUnknown(); // An external SFTP destination has no known host filesystem.
@@ -428,8 +430,8 @@ it('sets up another Machine through its receiver recipe and retains settled cred
     const readsBeforeReopen = capacityReads.length;
     await act(async () => screen.update(<DeploymentBackupDestinationRow detail={detail} configuration={saved}
       lifetime={account.accountLifetime} actions={null} testID="receiver-saved" />));
-    expect(screen.findAllByType(Item).find(row => row.props.testID === 'receiver-saved.destination.capacityReview')?.props.title)
-      .toBe(t('projects.deployments.settingsSections.setupCapacityUnknown'));
+    // The reopened row has no destination it can name here, so it says nothing about free space (one message per state).
+    expect(screen.findAllByType(SurfaceStateCard).find(row => row.props.testID === 'receiver-saved.destination.capacityReview')).toBeUndefined();
     expect(capacityReads).toHaveLength(readsBeforeReopen);
   } finally { await screen.unmount(); storage.setState({ endpointStatus }); account.dispose(); }
 });
@@ -532,5 +534,28 @@ it('keeps the descriptor name and same-disk warning visible for a configured loc
       configuration={{ ...configuration, retention: { kind: 'keep', last: 3 } }} />));
     expect(warning()).toBeDefined();
     expect(warning()?.props.subtitle).toBeUndefined();
+  } finally { await screen.unmount(); account.dispose(); }
+});
+
+it('says a destination it cannot read once: no free-space line under a destination that is itself unavailable', async () => {
+  await homes.reset();
+  const serverId = await homes.addHome({ name: 'Unread backup', serverUrl: 'https://unread-backup.test',
+    serverIdentityId: `srv_${'9'.repeat(32)}`, accountId: 'alice', currentAccount: true });
+  const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+  const account = await captureLazyActionAccountContext(serverId);
+  const initial = createDeploymentEnvironmentDetailV1();
+  const detail = { ...initial, environment: { ...initial.environment, serverId }, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
+  // The Machine's plugin projection can't be read: the destination row has nothing but its own name to say.
+  transport.read.mockImplementation(() => { throw new Error('projection unavailable'); });
+  const configuration = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1,
+    destinationRef: SFTP_BACKUP_DESTINATION_REF_V1, occurrenceId: 'sftp', config: { path: '/backups' }, credentialBindings: [],
+    sources: [{ kind: 'volume', sourceId: 'content', service: 'web', volume: 'content', consistency: 'stopDuringCopy' }],
+    ownership: { environmentId: detail.environment.id, prefix: '' }, retention: { kind: 'keepEverything' } });
+  const screen = await renderScreen(<DeploymentBackupDestinationRow detail={detail} configuration={configuration}
+    lifetime={account.accountLifetime} actions={null} testID="unread" />);
+  try {
+    await vi.waitFor(() => expect(screen.findAllByType(Item).find(row => row.props.testID === 'unread.destination')?.props.subtitle)
+      .toBe(t('common.unavailable')));
+    expect(screen.getTextContent()).not.toContain(t('projects.deployments.settingsSections.setupCapacityUnknown'));
   } finally { await screen.unmount(); account.dispose(); }
 });

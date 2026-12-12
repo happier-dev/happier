@@ -788,6 +788,10 @@ const deploymentDefaultsTranslations = {
         triggersTitle: "触发器", triggersDescription: "每个环境运行自己的触发器。打开一个环境即可查看或添加。",
     askedAtSetup: "在设置每个环境时选择",
     },
+    linkConnectedAccounts: '已连接的账户',
+    linkSavedSecrets: '已保存的密钥',
+    linkCatalogSources: '应用目录',
+    linkBackupStorage: '备份存储',
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "zh-Hans">;
 
 return { deploymentDefaultsTranslations };
@@ -978,6 +982,7 @@ const deploymentSettingsTranslations = {
     setupOpenStore: '打开商店',
     setupRoleRequired: "必需的已保存密钥",
     setupRoleOptional: '可选 · 仅当你的存储需要时',
+    scheduleReadFailed: '无法读取备份计划',
     setupNeedsSource: "请先选择要备份的内容。",
     setupNeedsDestination: "请先填写备份位置。",
     setupNeedsCredential: ({ credential }) => `${credential}：请先选择已保存的密钥。`,
@@ -12997,7 +13002,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
             title: "更新",
             description: "此 Home 中每台机器上等待安装的操作系统软件包。Happier 自身的应用、CLI 和守护进程更新仍在 设置 → 更新 中。",
             reviewRollout: "检查推送…",
-            statusWith: ({ count, total }: { count: number; total: number }) => `${total} 台机器中有 ${count} 台有更新`,
+            statusWith: ({ count, total }: { count: number; total: number }) => count === total ? total === 1 ? '这台机器有更新' : `全部 ${total} 台机器都有更新` : `${total} 台机器中有 ${count} 台有更新`,
         statusPartial: ({ count, checked, total }: { count: number; checked: number; total: number }) => `${count} 台有更新 · 已检查 ${total} 台中的 ${checked} 台`,
             security: ({ count }: { count: number }) => `安全 ${count}`,
             all: ({ count }: { count: number }) => `共 ${count}`,

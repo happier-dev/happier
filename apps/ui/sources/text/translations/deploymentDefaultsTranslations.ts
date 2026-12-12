@@ -3,7 +3,8 @@ import type { SupportedLanguage } from '../_all';
 export type Copy = Readonly<{ accountDescription: string; projectDescription: string; useAccount: string; useBuiltin: string;
     sectionDeploys: string; resetBuiltin: string; resetAccount: string;
     retention: string; clearToInherit: string; projectTitle: string; alertChannels: string; accountLink: string;
-    triggersTitle: string; triggersDescription: string; askedAtSetup: string }>;
+    triggersTitle: string; triggersDescription: string; askedAtSetup: string;
+    linkConnectedAccounts: string; linkSavedSecrets: string; linkCatalogSources: string; linkBackupStorage: string }>;
 export const deploymentDefaultsTranslations = {
     en: {
         accountDescription: 'Defaults for new environments in your Account-owned projects. Team projects use their shared project defaults.',
@@ -12,5 +13,9 @@ export const deploymentDefaultsTranslations = {
         clearToInherit: 'Clear to use the inherited default', projectTitle: 'Deployment settings', alertChannels: 'Notification channels', accountLink: 'Your deployment defaults',
         triggersTitle: "Triggers", triggersDescription: "Each environment runs its own triggers. Open one to see or add them.",
         askedAtSetup: 'Chosen when you set up each environment',
+        linkConnectedAccounts: 'Connected Accounts',
+        linkSavedSecrets: 'Saved Secrets',
+        linkCatalogSources: 'App catalogs',
+        linkBackupStorage: 'Backup storage',
     },
 } satisfies Pick<Record<SupportedLanguage, Copy>, 'en'>;

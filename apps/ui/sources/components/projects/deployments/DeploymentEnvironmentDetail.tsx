@@ -78,6 +78,7 @@ import type { DeploymentCiInput } from './DeploymentCiToken';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
 import { Text } from '@/components/ui/text/Text';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Typography } from '@/constants/Typography';
 import type { DeploymentContentV1, DeploymentReceiptFailureV1, DeploymentSourceMethodV1, DeploymentStepV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
@@ -519,6 +520,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         selectEnvironmentNavigationItem(executeNavigation, navigation.model, next, section);
     };
     // The draft lives with the page, so a tab switch keeps unsaved Variables edits.
+    const addCheck = detail?.environment.capabilities.manage ? () => openTab('settings', 'checks-alerts') : null;
     const bindings = useEnvironmentSecretBindingsDraft({
       environmentId: props.environmentId,
       lifetime: props.lifetime ?? null,
@@ -1595,8 +1597,8 @@ export const DeploymentEnvironmentDetail = React.memo(
                         layout="columns" narrow={props.phone}
                         facts={activeReceipt || failedFirstContent
                           ? overviewFacts(detail, services.length, activeReceipt ? activeReceipt.facts.retainedPreviousCount ?? null : 0, latest?.state,
-                            deploymentNoHealthCheckDetail(runtime))
-                          : overviewPendingFacts(detail, latest?.state, deploymentNoHealthCheckDetail(runtime))}
+                            deploymentNoHealthCheckDetail(runtime), addCheck)
+                          : overviewPendingFacts(detail, latest?.state, deploymentNoHealthCheckDetail(runtime), addCheck)}
                       /></View>
                     </ItemGroup>
                   ) : null}
@@ -2279,8 +2281,8 @@ function deploymentServices(content: DeploymentContentV1): readonly DeploymentSe
  * receipt fills (its services, what is kept), so a phone's two-per-row strip keeps its rows when the receipt answers.
  */
 function overviewPendingFacts(detail: DeploymentEnvironmentDetailV1, latestState: DeploymentReceiptHeaderV1['state'] | undefined,
-  noCheckDetail: string | null): FactStripFact[] {
-  const facts = overviewFacts(detail, 0, null, latestState, noCheckDetail);
+  noCheckDetail: string | null, onAddCheck: (() => void) | null): FactStripFact[] {
+  const facts = overviewFacts(detail, 0, null, latestState, noCheckDetail, onAddCheck);
   const pending = (key: string, label: string): FactStripFact => ({ key, label, value: '—' });
   return [facts[0]!, pending('services', t('projects.deployments.servicesTitle')), ...facts.slice(1),
     ...((detail.content?.retainPreviousDeployments ?? 0) > 0 ? [pending('kept', t('projects.deployments.keptForRollback'))] : [])];
@@ -2288,7 +2290,8 @@ function overviewPendingFacts(detail: DeploymentEnvironmentDetailV1, latestState
 
 /** The four headline facts under the serving version (lab `fc-facts`): health, services, rollout, rollback. */
 function overviewFacts(detail: DeploymentEnvironmentDetailV1, serviceCount: number, kept: number | null,
-  latestState: DeploymentReceiptHeaderV1['state'] | undefined, noCheckDetail: string | null): FactStripFact[] {
+  latestState: DeploymentReceiptHeaderV1['state'] | undefined, noCheckDetail: string | null,
+  onAddCheck: (() => void) | null): FactStripFact[] {
   const health = detail.healthAggregate;
   // A missing check says where one is added, while it is missing, deploying or not, so the strip keeps its height.
   const unchecked = noCheckDetail !== null && deploymentEnvironmentHealthKind(health) === 'unchecked';
@@ -2296,14 +2299,20 @@ function overviewFacts(detail: DeploymentEnvironmentDetailV1, serviceCount: numb
     key: 'health',
     testID: 'project-deployments.environment.facts.health',
     label: t('projects.deployments.healthTitle'),
-    ...deploymentHealthFact(health, latestState),
-    ...(unchecked ? { detail: noCheckDetail } : {}),
+    ...(nothingWatches ? { value: t('projects.deployments.monitoring.notChecked') } : deploymentHealthFact(health, latestState)),
+    ...(unchecked ? { detail: noCheckDetail }
+      : nothingWatches && onAddCheck ? { detail: <TextLinkButton testID="project-deployments.environment.facts.addCheck"
+        tone="quiet" size="meta" label={t('projects.deployments.monitoring.addACheck')} onPress={onAddCheck} /> } : {}),
   }];
   if (serviceCount > 0) {
     facts.push({ key: 'services', label: t('projects.deployments.servicesTitle'),
       value: String(serviceCount) });
   }
   if (detail.content?.ownServer) {
+  // Nothing watches this Environment: no Machine reports its services and no saved check reads it. The strip says so and
+  // offers the check (monitoring-1115 a2: "Not checked · Add a check", never an empty value). Still deploying keeps "—".
+  const nothingWatches = health?.status === 'unknown' && health.n === 0 && !health.primarySavedCheck
+    && latestState !== 'queued' && latestState !== 'running';
     facts.push({ key: 'rollout', label: t('projects.deployments.sectionRollout'),
       value: detail.content.ownServer.rollout === 'startFirst'
         ? t('projects.deployments.rolloutFactStartFirst')

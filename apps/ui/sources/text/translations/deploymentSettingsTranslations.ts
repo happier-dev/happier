@@ -313,6 +313,7 @@ export type DeploymentSettingsTranslations = Readonly<{
   setupDestinationsUnavailable: string;
   setupOpenStore: string;
   setupRoleRequired: string;
+  scheduleReadFailed: string;
   setupRoleOptional: string;
   setupNeedsSource: string;
   setupNeedsDestination: string;
@@ -474,6 +475,7 @@ export const deploymentSettingsTranslations = {
     setupNeedsSource: "Choose what to back up first.",
     setupNeedsDestination: "Fill in where backups go first.",
     setupNeedsCredential: ({ credential }: { credential: string }) => `${credential}: choose a saved secret first.`,
+    scheduleReadFailed: 'Couldn’t read the backup schedule',
     setupInitializeAndSave: "Create repository and save",
     setupCreatingRepository: "Creating the repository…",
     setupAnotherMachine: "Another Machine",

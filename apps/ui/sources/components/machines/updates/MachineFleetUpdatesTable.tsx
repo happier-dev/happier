@@ -39,10 +39,13 @@ function known(row: FleetUpdatesRow): boolean {
   return row.online === true && (row.security !== null || row.all !== null);
 }
 
-/** The phone's byline: the Machine's system, then the same facts as the table's columns, in one line. */
-function describeFacts(row: FleetUpdatesRow): string {
+/**
+ * The phone's byline: the Machine's system, then the same facts as the table's columns, in one line. While no Machine
+ * of the fleet has answered, the page's count line says "Not checked yet" once and the rows don't repeat it.
+ */
+function describeFacts(row: FleetUpdatesRow, fleetChecked: boolean): string | null {
   if (row.online === false) return t(`${s}.offline`);
-  if (!known(row)) return t(`${s}.notChecked`);
+  if (!known(row)) return fleetChecked ? t(`${s}.notChecked`) : null;
   return [
     row.security === null ? null : t(`${s}.security`, { count: row.security }),
     row.all === null ? null : t(`${s}.all`, { count: row.all }),
@@ -67,6 +70,7 @@ export function MachineFleetUpdatesTable(
   }>,
 ) {
   const phone = useDeviceType() === 'phone';
+  const fleetChecked = props.rows.some(known);
   const language = usePreferredLanguage();
   const { theme } = useUnistyles();
   const onOpenChange = props.onOpen;
@@ -145,18 +149,18 @@ export function MachineFleetUpdatesTable(
       title: (row) => row.name,
       // The Machines list's row: the name alone, then what the Machine runs beneath it. Where the columns don't fit (a
       // phone, lab fUpd · 390) that line also says their facts, and the check time stands at the row's end.
-      byline: (row, layout) => [formatOSPlatform(row.platform), layout?.fieldColumns ? describeHolds(row) : describeFacts(row)]
+      byline: (row, layout) => [formatOSPlatform(row.platform), layout?.fieldColumns ? describeHolds(row) : describeFacts(row, fleetChecked)]
         .filter(Boolean).join(' · ') || null,
       ...(phone ? { titleMeta: (row: FleetUpdatesRow) => row.checkedAt === null ? null : <CheckedCell row={row} /> } : {}),
       fields,
       accessibilityLabel: (row) =>
-        [row.name, formatOSPlatform(row.platform), describeFacts(row)]
+        [row.name, formatOSPlatform(row.platform), describeFacts(row, true)]
           .filter(Boolean)
           .join(', '),
       testID: (row) => `machines.updates.row.${row.machineId}`,
       columnTitles: { title: t('allMachines.columnMachine') },
     };
-  }, [language, phone, theme.colors.text.secondary]);
+  }, [language, phone, fleetChecked, theme.colors.text.secondary]);
   return (
       <Collection<FleetUpdatesRow>
         testID={props.testID}

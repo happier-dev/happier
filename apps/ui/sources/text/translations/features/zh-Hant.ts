@@ -809,6 +809,10 @@ const deploymentDefaultsTranslations = {
         triggersTitle: "觸發器", triggersDescription: "每個環境執行自己的觸發器。開啟一個環境即可查看或新增。",
     askedAtSetup: "在設定每個環境時選擇",
     },
+    linkConnectedAccounts: '已連結的帳戶',
+    linkSavedSecrets: '已儲存的密鑰',
+    linkCatalogSources: '應用程式目錄',
+    linkBackupStorage: '備份儲存空間',
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "zh-Hant">;
 
 return { deploymentDefaultsTranslations };
@@ -999,6 +1003,7 @@ const deploymentSettingsTranslations = {
     setupOpenStore: '開啟商店',
     setupRoleRequired: "必要的已儲存密鑰",
     setupRoleOptional: '選用 · 僅當你的儲存需要時',
+    scheduleReadFailed: '無法讀取備份排程',
     setupNeedsSource: "請先選擇要備份的內容。",
     setupNeedsDestination: "請先填寫備份位置。",
     setupNeedsCredential: ({ credential }) => `${credential}：請先選擇已儲存的密鑰。`,
@@ -13017,7 +13022,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             title: "更新",
             description: "此 Home 中每台機器上等待安裝的作業系統套件。Happier 本身的 App、CLI 與常駐程式更新仍在 設定 → 更新 中。",
             reviewRollout: "檢查推送…",
-            statusWith: ({ count, total }: { count: number; total: number }) => `${total} 台機器中有 ${count} 台有更新`,
+            statusWith: ({ count, total }: { count: number; total: number }) => count === total ? total === 1 ? '這台機器有更新' : `全部 ${total} 台機器都有更新` : `${total} 台機器中有 ${count} 台有更新`,
         statusPartial: ({ count, checked, total }: { count: number; checked: number; total: number }) => `${count} 台有更新 · 已檢查 ${total} 台中的 ${checked} 台`,
             security: ({ count }: { count: number }) => `安全性 ${count}`,
             all: ({ count }: { count: number }) => `共 ${count}`,

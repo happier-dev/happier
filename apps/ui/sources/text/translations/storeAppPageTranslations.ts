@@ -68,6 +68,8 @@ export type StoreAppPageTranslation = Readonly<{
   domainInvalid: string;
   chooseProject: string;
   projectPlaceholder: string;
+  /** The Project field's label in a deploy form: where the new environment is listed. */
+  projectSaveTo: string;
   review: string;
   back: string;
   preparedTitle: string;
@@ -150,6 +152,7 @@ const en: StoreAppPageTranslation = {
   domainInvalid: "Enter a valid hostname, such as app.example.com.",
   chooseProject: 'Choose a project first',
   projectPlaceholder: 'Choose a project',
+  projectSaveTo: 'Save to',
   review: 'Review',
   back: 'Back',
   preparedTitle: 'Ready to install',
@@ -234,6 +237,7 @@ const ca: StoreAppPageTranslation = {
   domainInvalid: "Introdueix un nom d’amfitrió vàlid, com ara app.example.com.",
   chooseProject: 'Primer tria un projecte',
   projectPlaceholder: 'Tria un projecte',
+  projectSaveTo: 'Desa a',
   review: 'Revisa',
   back: 'Enrere',
   preparedTitle: 'A punt per instal·lar',
@@ -318,6 +322,7 @@ const de: StoreAppPageTranslation = {
   domainInvalid: "Gib einen gültigen Hostnamen ein, etwa app.example.com.",
   chooseProject: 'Wähle zuerst ein Projekt',
   projectPlaceholder: 'Projekt wählen',
+  projectSaveTo: 'Speichern in',
   review: 'Prüfen',
   back: 'Zurück',
   preparedTitle: 'Bereit zur Installation',
@@ -403,6 +408,7 @@ const es: StoreAppPageTranslation = {
   domainInvalid: "Introduce un nombre de host válido, como app.example.com.",
   chooseProject: 'Elige primero un proyecto',
   projectPlaceholder: 'Elige un proyecto',
+  projectSaveTo: 'Guardar en',
   review: 'Revisar',
   back: 'Atrás',
   preparedTitle: 'Lista para instalar',
@@ -487,6 +493,7 @@ const fr: StoreAppPageTranslation = {
   domainInvalid: "Saisissez un nom d’hôte valide, par exemple app.example.com.",
   chooseProject: 'Choisis d’abord un projet',
   projectPlaceholder: 'Choisis un projet',
+  projectSaveTo: 'Enregistrer dans',
   review: 'Vérifier',
   back: 'Retour',
   preparedTitle: 'Prête à installer',
@@ -571,6 +578,7 @@ const it: StoreAppPageTranslation = {
   domainInvalid: "Inserisci un nome host valido, ad esempio app.example.com.",
   chooseProject: 'Scegli prima un progetto',
   projectPlaceholder: 'Scegli un progetto',
+  projectSaveTo: 'Salva in',
   review: 'Verifica',
   back: 'Indietro',
   preparedTitle: 'Pronta da installare',
@@ -650,6 +658,7 @@ const ja: StoreAppPageTranslation = {
   domainInvalid: "app.example.com のような有効なホスト名を入力してください。",
   chooseProject: '先にプロジェクトを選んでください',
   projectPlaceholder: 'プロジェクトを選択',
+  projectSaveTo: '保存先',
   review: '確認',
   back: '戻る',
   preparedTitle: 'インストールの準備ができました',
@@ -734,6 +743,7 @@ const pl: StoreAppPageTranslation = {
   domainInvalid: "Wpisz prawidłową nazwę hosta, na przykład app.example.com.",
   chooseProject: 'Najpierw wybierz projekt',
   projectPlaceholder: 'Wybierz projekt',
+  projectSaveTo: 'Zapisz w',
   review: 'Przejrzyj',
   back: 'Wstecz',
   preparedTitle: 'Gotowa do instalacji',
@@ -817,6 +827,7 @@ const pt: StoreAppPageTranslation = {
   domainInvalid: "Introduza um nome de host válido, como app.example.com.",
   chooseProject: 'Escolhe primeiro um projeto',
   projectPlaceholder: 'Escolhe um projeto',
+  projectSaveTo: 'Guardar em',
   review: 'Rever',
   back: 'Voltar',
   preparedTitle: 'Pronta para instalar',
@@ -897,6 +908,7 @@ const ru: StoreAppPageTranslation = {
   domainInvalid: "Введите допустимое имя хоста, например app.example.com.",
   chooseProject: 'Сначала выберите проект',
   projectPlaceholder: 'Выберите проект',
+  projectSaveTo: 'Сохранить в',
   review: 'Проверить',
   back: 'Назад',
   preparedTitle: 'Готово к установке',
@@ -972,6 +984,7 @@ const zhHans: StoreAppPageTranslation = {
   domainInvalid: "请输入有效的主机名，例如 app.example.com。",
   chooseProject: '请先选择项目',
   projectPlaceholder: '选择项目',
+  projectSaveTo: '保存到',
   review: '审核',
   back: '返回',
   preparedTitle: '已准备好安装',
@@ -1047,6 +1060,7 @@ const zhHant: StoreAppPageTranslation = {
   domainInvalid: "請輸入有效的主機名稱，例如 app.example.com。",
   chooseProject: '請先選擇專案',
   projectPlaceholder: '選擇專案',
+  projectSaveTo: '儲存到',
   review: '審核',
   back: '返回',
   preparedTitle: '已準備好安裝',

@@ -4,7 +4,7 @@ import { DeploymentExecutionFailureDetailsV1Schema } from '@happier-dev/protocol
 import { DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION } from '@happier-dev/protocol/deployments/resolvePublishTargetRecommendation';
 import { OWN_SERVER_DEPLOYMENT_TARGET_V1, readCreatedPlatformResourceName, resolvePublishTargetRecommendation, type PublishTargetRecommendationInput } from '@happier-dev/deployments';
 import { isMachineRoleActiveV1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
-import { deploymentRecommendationDescription } from './deploymentRecommendationDescription';
+import { deploymentRecommendationDescription, deploymentRecommendationReason } from './deploymentRecommendationDescription';
 import { projectDeploymentConfigurePreflightV1 } from './deploymentPreflightWarnings';
 import * as React from 'react';
 import { MachineCreationContinuation, type MachineCreationContinuationDraft } from '@/components/machines/add/MachineCreationContinuation';
@@ -1159,15 +1159,16 @@ export const DeploymentEnvironmentDraft = React.memo(
 
     const targetTiles: Array<SelectionTile<string>> = [
       { id: OWN_SERVER_TARGET, icon: 'hard-drives', title: t('projects.deployments.platformLink.onMachine'),
-        subtitle: t(catalogProvidesCompose ? 'newApp.deploy.whereCatalogCompose'
-          : generatesComposeFromImage ? 'newApp.deploy.whereImageCompose'
-          : railpack ? 'projects.deployments.preparation.railpack.chooseRailpack'
-          : ownServerWhere && rootCompose === 'absent' ? 'newApp.deploy.whereNoRootCompose'
-          : 'projects.deployments.whereDescription') },
-      ...offeredPlatformTargets.map((target): SelectionTile<string> => ({
-        id: target.key, title: target.title, mark: <PluginMark title={target.title} pluginId={target.pluginId} />,
-        ...(target.description ? { subtitle: target.description } : {}),
-      })),
+        subtitle: catalogProvidesCompose ? t('newApp.deploy.whereCatalogCompose')
+          : generatesComposeFromImage ? t('newApp.deploy.whereImageCompose')
+          : railpack ? t('projects.deployments.preparation.railpack.chooseRailpack')
+          : ownServerWhere && rootCompose === 'absent' ? t('newApp.deploy.whereNoRootCompose')
+          : reasonFor(OWN_SERVER_TARGET) ?? t('projects.deployments.whereDescription') },
+      ...offeredPlatformTargets.map((target): SelectionTile<string> => {
+        const subtitle = reasonFor(target.key) ?? target.description;
+        return { id: target.key, title: target.title, mark: <PluginMark title={target.title} pluginId={target.pluginId} />,
+          ...(subtitle ? { subtitle } : {}) };
+      }),
       ...(selectedPlatformUnavailable && targetKey !== null ? [{ id: targetKey,
         title: t('common.unavailable'), subtitle: recommendation.target?.id ?? targetKey, disabled: true } satisfies SelectionTile<string>] : []),
       // The tiles keep their place while the read answers; each other state says itself once, with its next step.
@@ -1192,6 +1193,11 @@ export const DeploymentEnvironmentDraft = React.memo(
       : deploymentActionRefusalRemedy(DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION, definition, repositoryOnlyPlatforms.length);
     const chooseTarget = (next: string | null) => {
       if (next === null || next === LOADING_TILE) return;
+    // The recommender's own reason (P60 R3) stands on the place it recommends, in place of that place's generic line;
+    // a more specific fact about this draft (a catalog's or image's Compose, Railpack, no root Compose) still leads.
+    // Unstepped, the Where section's description already says it.
+    const recommendedReason = stepped ? deploymentRecommendationReason(recommendation) : null;
+    const reasonFor = (id: string) => recommendedReason !== null && recommendation.target?.id === id ? recommendedReason : null;
       if (next === RETRY_TILE) { platforms.retry(); return; }
       setTargetKey(next);
     };

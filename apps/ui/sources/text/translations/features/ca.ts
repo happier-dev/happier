@@ -796,6 +796,10 @@ const deploymentDefaultsTranslations = {
         triggersTitle: "Activadors", triggersDescription: "Cada entorn executa els seus propis activadors. Obre’n un per veure’ls o afegir-ne.",
     askedAtSetup: "Es tria en configurar cada entorn",
     },
+    linkConnectedAccounts: 'Comptes connectats',
+    linkSavedSecrets: 'Secrets desats',
+    linkCatalogSources: 'Catàlegs d’apps',
+    linkBackupStorage: 'Emmagatzematge de còpies',
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "ca">;
 
 return { deploymentDefaultsTranslations };
@@ -992,6 +996,7 @@ const deploymentSettingsTranslations = {
     setupOpenStore: 'Obre la Botiga',
     setupRoleRequired: "Secret desat obligatori",
     setupRoleOptional: 'Opcional · només si el teu emmagatzematge el fa servir',
+    scheduleReadFailed: 'No s’ha pogut llegir la programació de còpies',
     setupNeedsSource: "Primer tria què vols copiar.",
     setupNeedsDestination: "Primer indica on van les còpies.",
     setupNeedsCredential: ({ credential }) => `${credential}: primer tria un secret desat.`,
@@ -13103,7 +13108,7 @@ const machineDetailPageTranslations = { ca: translated({
             title: "Actualitzacions",
             description: "Paquets del sistema operatiu pendents a cada màquina d’aquest Home. Les actualitzacions de l’app, la CLI i el daemon de Happier continuen a Configuració → Actualitzacions.",
             reviewRollout: "Revisa el desplegament…",
-            statusWith: ({ count, total }: { count: number; total: number }) => `${count} de ${total} màquines tenen actualitzacions`,
+            statusWith: ({ count, total }: { count: number; total: number }) => count === total ? total === 1 ? 'Aquesta màquina té actualitzacions' : `Les ${total} màquines tenen actualitzacions` : `${count} de ${total} màquines ${count === 1 ? 'té' : 'tenen'} actualitzacions`,
         statusPartial: ({ count, checked, total }: { count: number; checked: number; total: number }) => `${count} ${count === 1 ? 'té' : 'tenen'} actualitzacions · ${checked} de ${total} comprovades`,
             security: ({ count }: { count: number }) => `${count} de seguretat`,
             all: ({ count }: { count: number }) => `${count} en total`,

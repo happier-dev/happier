@@ -795,6 +795,10 @@ const deploymentDefaultsTranslations = {
         triggersTitle: "Disparadores", triggersDescription: "Cada entorno ejecuta sus propios disparadores. Abre uno para verlos o añadirlos.",
     askedAtSetup: "Se elige al configurar cada entorno",
     },
+    linkConnectedAccounts: 'Cuentas conectadas',
+    linkSavedSecrets: 'Secretos guardados',
+    linkCatalogSources: 'Catálogos de apps',
+    linkBackupStorage: 'Almacenamiento de copias',
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "es">;
 
 return { deploymentDefaultsTranslations };
@@ -990,6 +994,7 @@ const deploymentSettingsTranslations = {
     setupOpenStore: 'Abrir Tienda',
     setupRoleRequired: "Secreto guardado obligatorio",
     setupRoleOptional: 'Opcional · solo si tu almacenamiento lo usa',
+    scheduleReadFailed: 'No se pudo leer la programación de copias',
     setupNeedsSource: "Primero elige qué respaldar.",
     setupNeedsDestination: "Primero indica adónde van las copias.",
     setupNeedsCredential: ({ credential }) => `${credential}: primero elige un secreto guardado.`,
@@ -12998,7 +13003,7 @@ const machineDetailPageTranslations = { es: translated({
             title: "Actualizaciones",
             description: "Paquetes del sistema operativo pendientes en cada máquina de este Home. Las actualizaciones de la app, la CLI y el daemon de Happier siguen en Ajustes → Actualizaciones.",
             reviewRollout: "Revisar despliegue…",
-            statusWith: ({ count, total }: { count: number; total: number }) => `${count} de ${total} máquinas tienen actualizaciones`,
+            statusWith: ({ count, total }: { count: number; total: number }) => count === total ? total === 1 ? 'Esta máquina tiene actualizaciones' : `Las ${total} máquinas tienen actualizaciones` : `${count} de ${total} máquinas ${count === 1 ? 'tiene' : 'tienen'} actualizaciones`,
         statusPartial: ({ count, checked, total }: { count: number; checked: number; total: number }) => `${count} ${count === 1 ? 'tiene' : 'tienen'} actualizaciones · ${checked} de ${total} comprobadas`,
             security: ({ count }: { count: number }) => `${count} de seguridad`,
             all: ({ count }: { count: number }) => `${count} en total`,

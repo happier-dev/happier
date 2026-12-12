@@ -329,6 +329,8 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
               title={t('projects.deployments.runsOn')}
               subtitle={platformName}
               mode="info"
+              // Unlink and Link are wider than a short value: on a phone they move beneath the label.
+              accessoryLayout="adaptive"
               rightElement={onUnlink ? (
                 <SectionActionButton
                   testID={`${section('servers-build')}.unlink`}
@@ -344,6 +346,8 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
               title={t('projects.deployments.runsOn')}
               subtitle={runtimeMachines.map(machineName).join(', ')}
               mode="info"
+              // Unlink and Link are wider than a short value: on a phone they move beneath the label.
+              accessoryLayout="adaptive"
               rightElement={onUnlink && runtimeLinkId ? (
                 <SectionActionButton
                   testID={`${section('servers-build')}.unlink`}
@@ -360,6 +364,8 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
               title={t('projects.deployments.runsOn')}
               subtitle={t('projects.deployments.runsOnNone')}
               mode="info"
+              // Unlink and Link are wider than a short value: on a phone they move beneath the label.
+              accessoryLayout="adaptive"
               rightElement={onLink ? (
                 <SectionActionButton
                   testID={`${section('servers-build')}.link`}

@@ -140,14 +140,14 @@ export function MachineSecurityGradeSummary(
             ) } : {})}
           >
             {state === 'unread' && adminCheck?.question ? adminCheck.question : null}
-            {/* A refused check says so inside its section, on the section's column, with Retry beside it. */}
+            {/* A refused check says so inside its section, on the section's column; the section's own Check as
+                administrator runs it again, so the line carries no second Retry. */}
             {state === 'unread' && adminCheck?.failure ? (
               <SurfaceStateCard
                 testID="machine-security-grade-check-administrator-failed"
                 kind="error"
                 size="line"
                 title={adminCheck.failure}
-                action={{ label: t('common.retry'), onPress: adminCheck.onCheck }}
               />
             ) : null}
             {rows.map((row, index) => (

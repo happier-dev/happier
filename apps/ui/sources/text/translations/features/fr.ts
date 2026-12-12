@@ -815,6 +815,10 @@ const deploymentDefaultsTranslations = {
         triggersTitle: "Déclencheurs", triggersDescription: "Chaque environnement a ses propres déclencheurs. Ouvrez-en un pour les voir ou en ajouter.",
     askedAtSetup: "Choisi lors de la configuration de chaque environnement",
     },
+    linkConnectedAccounts: 'Comptes connectés',
+    linkSavedSecrets: 'Secrets enregistrés',
+    linkCatalogSources: 'Catalogues d’apps',
+    linkBackupStorage: 'Stockage des sauvegardes',
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "fr">;
 
 return { deploymentDefaultsTranslations };
@@ -1012,6 +1016,7 @@ const deploymentSettingsTranslations = {
     setupOpenStore: 'Ouvrir la Boutique',
     setupRoleRequired: "Secret enregistré requis",
     setupRoleOptional: 'Facultatif · seulement si votre stockage l’utilise',
+    scheduleReadFailed: 'Impossible de lire la planification des sauvegardes',
     setupNeedsSource: "Choisissez d’abord quoi sauvegarder.",
     setupNeedsDestination: "Indiquez d’abord où vont les sauvegardes.",
     setupNeedsCredential: ({ credential }) => `${credential} : choisissez d’abord un secret enregistré.`,
@@ -13138,7 +13143,7 @@ const machineDetailPageTranslations = { fr: translated({
             title: "Mises à jour",
             description: "Paquets du système d’exploitation en attente sur chaque machine de ce Home. Les mises à jour de l’app, du CLI et du daemon Happier restent dans Réglages → Mises à jour.",
             reviewRollout: "Examiner le déploiement…",
-            statusWith: ({ count, total }: { count: number; total: number }) => `${count} machines sur ${total} ont des mises à jour`,
+            statusWith: ({ count, total }: { count: number; total: number }) => count === total ? total === 1 ? 'Cette machine a des mises à jour' : `Les ${total} machines ont des mises à jour` : `${count} machine${count === 1 ? '' : 's'} sur ${total} ${count === 1 ? 'a' : 'ont'} des mises à jour`,
         statusPartial: ({ count, checked, total }: { count: number; checked: number; total: number }) => `${count} ${count === 1 ? 'a' : 'ont'} des mises à jour · ${checked} sur ${total} vérifiées`,
             security: ({ count }: { count: number }) => `${count} de sécurité`,
             all: ({ count }: { count: number }) => `${count} au total`,

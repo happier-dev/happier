@@ -639,6 +639,30 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });
 
+  it('stepped Where says why it recommends a place, on that place: a stored Compose file runs on your Machine as written (P60 R3)', async () => {
+    const serverId = await homes.addHome({ name: 'Deploy why', serverUrl: 'https://draft-steps-why.test', accountId: 'alice',
+      serverIdentityId: `srv_${'8'.repeat(32)}`, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
+      await publishMachineInventoryForTest(account.accountLifetime.scope, [
+        createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() }),
+      ]);
+      const steps = { onFrame: () => {}, onExit: () => {} };
+      const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId={null}
+        definitionKind="compose" phone={false} actions={createDeploymentActions(account.accountLifetime)} steps={steps}
+        onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />);
+      const { HappierRadioChoiceList } = await import('@happier-dev/plugin-ui/presentation');
+      const { t } = await import('@/text');
+      const choices = () => screen.findAllByType(HappierRadioChoiceList).find(node => node.props.testIDPrefix === 'project-deployments.draft.target');
+      await waitForHomeGovernance(async () => { await act(async () => {}); expect(choices()).toBeDefined(); });
+      const ownServer = choices()!.props.options.find((option: { id: string }) => option.id === 'own-server');
+      expect(ownServer?.description).toContain(t('projects.deployments.recommendation.stored'));
+      await screen.unmount();
+    } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
+  });
+
   it('offers Your own server (connect-server) in stepped Where, opens presentMachineAddSheet (purpose machine, no Create one), and advances to Setup on arrival', async () => {
     const serverId = await homes.addHome({ name: 'Deploy connect step', serverUrl: 'https://draft-steps-connect-server.test', accountId: 'alice',
       serverIdentityId: `srv_${'f'.repeat(32)}`, currentAccount: true });

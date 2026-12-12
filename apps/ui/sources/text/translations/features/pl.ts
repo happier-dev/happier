@@ -793,6 +793,10 @@ const deploymentDefaultsTranslations = {
         triggersTitle: "Wyzwalacze", triggersDescription: "Każde środowisko ma własne wyzwalacze. Otwórz je, aby je zobaczyć lub dodać.",
     askedAtSetup: "Wybierane przy konfigurowaniu każdego środowiska",
     },
+    linkConnectedAccounts: 'Połączone konta',
+    linkSavedSecrets: 'Zapisane sekrety',
+    linkCatalogSources: 'Katalogi aplikacji',
+    linkBackupStorage: 'Miejsce na kopie',
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "pl">;
 
 return { deploymentDefaultsTranslations };
@@ -985,6 +989,7 @@ const deploymentSettingsTranslations = {
     setupOpenStore: 'Otwórz Sklep',
     setupRoleRequired: "Wymagany zapisany sekret",
     setupRoleOptional: 'Opcjonalne · tylko jeśli magazyn go używa',
+    scheduleReadFailed: 'Nie udało się odczytać harmonogramu kopii',
     setupNeedsSource: "Najpierw wybierz, co kopiować.",
     setupNeedsDestination: "Najpierw podaj, gdzie trafiają kopie.",
     setupNeedsCredential: ({ credential }) => `${credential}: najpierw wybierz zapisany sekret.`,
@@ -13137,7 +13142,7 @@ const machineDetailPageTranslations = { pl: translated({
             title: "Aktualizacje",
             description: "Pakiety systemu operacyjnego czekające na każdej maszynie tego Home. Aktualizacje aplikacji, CLI i demona Happier pozostają w Ustawienia → Aktualizacje.",
             reviewRollout: "Przejrzyj wdrożenie…",
-            statusWith: ({ count, total }: { count: number; total: number }) => `Maszyny z aktualizacjami: ${count} z ${total}`,
+            statusWith: ({ count, total }: { count: number; total: number }) => count === total ? total === 1 ? 'Ta maszyna ma aktualizacje' : `Wszystkie maszyny (${total}) mają aktualizacje` : `Maszyny z aktualizacjami: ${count} z ${total}`,
         statusPartial: ({ count, checked, total }: { count: number; checked: number; total: number }) => `${count} z aktualizacjami · sprawdzono ${checked} z ${total}`,
             security: ({ count }: { count: number }) => `bezpieczeństwa: ${count}`,
             all: ({ count }: { count: number }) => `łącznie: ${count}`,

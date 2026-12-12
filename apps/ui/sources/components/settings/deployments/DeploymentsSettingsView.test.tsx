@@ -3,13 +3,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 
 const runnerMountSpy = vi.fn();
+const push = vi.fn();
 let currentBinding: { scope: { serverId: string; accountId: string }; isCurrent: () => boolean } | null = null;
 
 vi.mock('@/components/appShell/workspace/destinationRoute', () => ({
     useIsFocused: () => true,
     useLocalSearchParams: () => ({}),
     usePathname: () => '/settings/deployments',
-    useRouter: () => ({ push: vi.fn() }),
+    useRouter: () => ({ push }),
 }));
 vi.mock('@/sync/store/hooks', () => ({
     useAccountSettingsScope: () => ({ serverId: 'srv-1', accountId: 'acc-1' }),
@@ -69,5 +70,21 @@ describe('DeploymentsSettingsView', () => {
         currentBinding = { scope: { serverId: 'srv-1', accountId: 'acc-1' }, isCurrent: () => true };
         await screen.update(<DeploymentsSettingsView />);
         expect(runnerMountSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('links the Account-wide places deployments use: Connected Accounts, Saved Secrets, backup storage and notification channels', async () => {
+        const { SETTINGS_ROUTES } = await import('@/components/settings/catalog/routes');
+        const { buildPluginsHomeRoute } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
+        currentBinding = { scope: { serverId: 'srv-1', accountId: 'acc-1' }, isCurrent: () => true };
+        const screen = await renderScreen(<DeploymentsSettingsView />);
+        for (const id of ['connectedAccounts', 'savedSecrets', 'backupStorage', 'notifications']) {
+            expect(screen.findByTestId(`deployment-defaults.${id}`)).toBeTruthy();
+        }
+        await screen.pressByTestIdAsync('deployment-defaults.connectedAccounts');
+        expect(push).toHaveBeenLastCalledWith(SETTINGS_ROUTES.connectedServices);
+        await screen.pressByTestIdAsync('deployment-defaults.savedSecrets');
+        expect(push).toHaveBeenLastCalledWith(SETTINGS_ROUTES.secrets);
+        await screen.pressByTestIdAsync('deployment-defaults.backupStorage');
+        expect(push).toHaveBeenLastCalledWith(buildPluginsHomeRoute('app', { view: 'search', query: 'backup' }));
     });
 });

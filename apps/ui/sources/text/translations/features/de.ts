@@ -792,6 +792,10 @@ const deploymentDefaultsTranslations = {
         triggersTitle: "Auslöser", triggersDescription: "Jede Umgebung hat ihre eigenen Auslöser. Öffne eine, um sie zu sehen oder hinzuzufügen.",
     askedAtSetup: "Wird beim Einrichten jeder Umgebung gewählt",
     },
+    linkConnectedAccounts: 'Verbundene Konten',
+    linkSavedSecrets: 'Gespeicherte Secrets',
+    linkCatalogSources: 'App-Kataloge',
+    linkBackupStorage: 'Backup-Speicher',
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "de">;
 
 return { deploymentDefaultsTranslations };
@@ -988,6 +992,7 @@ const deploymentSettingsTranslations = {
     setupOpenStore: 'Store öffnen',
     setupRoleRequired: "Erforderliches gespeichertes Geheimnis",
     setupRoleOptional: 'Optional · nur wenn Ihr Speicher es nutzt',
+    scheduleReadFailed: 'Der Backup-Zeitplan konnte nicht gelesen werden',
     setupNeedsSource: "Wähle zuerst, was gesichert wird.",
     setupNeedsDestination: "Gib zuerst an, wohin die Backups gehen.",
     setupNeedsCredential: ({ credential }) => `${credential}: wähle zuerst ein gespeichertes Geheimnis.`,
@@ -13114,7 +13119,7 @@ const machineDetailPageTranslations = { de: translated({
             title: "Updates",
             description: "Betriebssystempakete, die auf jeder Maschine dieses Homes warten. Updates für Happiers App, CLI und Daemon bleiben unter Einstellungen → Updates.",
             reviewRollout: "Rollout prüfen…",
-            statusWith: ({ count, total }: { count: number; total: number }) => `${count} von ${total} Maschinen haben Updates`,
+            statusWith: ({ count, total }: { count: number; total: number }) => count === total ? total === 1 ? 'Diese Maschine hat Updates' : `Alle ${total} Maschinen haben Updates` : `${count} von ${total} Maschinen ${count === 1 ? 'hat' : 'haben'} Updates`,
         statusPartial: ({ count, checked, total }: { count: number; checked: number; total: number }) => `${count} ${count === 1 ? 'hat' : 'haben'} Updates · ${checked} von ${total} geprüft`,
             security: ({ count }: { count: number }) => `${count} Sicherheit`,
             all: ({ count }: { count: number }) => `${count} insgesamt`,

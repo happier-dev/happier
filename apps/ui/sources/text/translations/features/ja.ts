@@ -793,6 +793,10 @@ const deploymentDefaultsTranslations = {
         triggersTitle: "トリガー", triggersDescription: "トリガーは環境ごとに動きます。環境を開いて確認・追加できます。",
     askedAtSetup: "各環境の設定時に選択します",
     },
+    linkConnectedAccounts: '接続済みアカウント',
+    linkSavedSecrets: '保存済みシークレット',
+    linkCatalogSources: 'アプリカタログ',
+    linkBackupStorage: 'バックアップ保存先',
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "ja">;
 
 return { deploymentDefaultsTranslations };
@@ -985,6 +989,7 @@ const deploymentSettingsTranslations = {
     setupOpenStore: 'ストアを開く',
     setupRoleRequired: "必須の保存済みシークレット",
     setupRoleOptional: '任意 · ストレージが使う場合のみ',
+    scheduleReadFailed: 'バックアップのスケジュールを読み込めませんでした',
     setupNeedsSource: "先にバックアップする対象を選んでください。",
     setupNeedsDestination: "先にバックアップ先を入力してください。",
     setupNeedsCredential: ({ credential }) => `${credential}: 先に保存済みシークレットを選んでください。`,
@@ -13057,7 +13062,7 @@ const machineDetailPageTranslations = { ja: translated({
             title: "アップデート",
             description: "この Home の各マシンで待機中の OS パッケージです。Happier のアプリ、CLI、デーモンのアップデートは 設定 → アップデート にあります。",
             reviewRollout: "ロールアウトを確認…",
-            statusWith: ({ count, total }: { count: number; total: number }) => `${total} 台中 ${count} 台にアップデートがあります`,
+            statusWith: ({ count, total }: { count: number; total: number }) => count === total ? total === 1 ? 'このマシンにアップデートがあります' : `${total} 台すべてにアップデートがあります` : `${total} 台中 ${count} 台にアップデートがあります`,
         statusPartial: ({ count, checked, total }: { count: number; checked: number; total: number }) => `${count} 台にアップデート · ${total} 台中 ${checked} 台を確認済み`,
             security: ({ count }: { count: number }) => `セキュリティ ${count}`,
             all: ({ count }: { count: number }) => `合計 ${count}`,

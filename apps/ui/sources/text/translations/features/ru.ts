@@ -802,6 +802,10 @@ const deploymentDefaultsTranslations = {
         triggersTitle: "Триггеры", triggersDescription: "У каждого окружения свои триггеры. Откройте окружение, чтобы посмотреть или добавить их.",
     askedAtSetup: "Выбирается при настройке каждого окружения",
     },
+    linkConnectedAccounts: 'Подключённые аккаунты',
+    linkSavedSecrets: 'Сохранённые секреты',
+    linkCatalogSources: 'Каталоги приложений',
+    linkBackupStorage: 'Хранилище резервных копий',
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "ru">;
 
 return { deploymentDefaultsTranslations };
@@ -995,6 +999,7 @@ const deploymentSettingsTranslations = {
     setupOpenStore: 'Открыть Магазин',
     setupRoleRequired: "Обязательный сохранённый секрет",
     setupRoleOptional: 'Необязательно · только если хранилище его использует',
+    scheduleReadFailed: 'Не удалось прочитать расписание резервных копий',
     setupNeedsSource: "Сначала выберите, что копировать.",
     setupNeedsDestination: "Сначала укажите, куда сохранять копии.",
     setupNeedsCredential: ({ credential }) => `${credential}: сначала выберите сохранённый секрет.`,
@@ -13146,7 +13151,7 @@ const machineDetailPageTranslations = { ru: translated({
             title: "Обновления",
             description: "Пакеты операционной системы, ожидающие на каждой машине этого Home. Обновления приложения, CLI и демона Happier остаются в Настройки → Обновления.",
             reviewRollout: "Проверить развёртывание…",
-            statusWith: ({ count, total }: { count: number; total: number }) => `Машин с обновлениями: ${count} из ${total}`,
+            statusWith: ({ count, total }: { count: number; total: number }) => count === total ? total === 1 ? 'На этой машине есть обновления' : `На всех машинах (${total}) есть обновления` : `Машин с обновлениями: ${count} из ${total}`,
         statusPartial: ({ count, checked, total }: { count: number; checked: number; total: number }) => `${count} с обновлениями · проверено ${checked} из ${total}`,
             security: ({ count }: { count: number }) => `безопасности: ${count}`,
             all: ({ count }: { count: number }) => `всего: ${count}`,

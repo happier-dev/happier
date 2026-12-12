@@ -103,3 +103,29 @@ it('says each Machine’s Security, All, Restart and when it last checked in its
   expect(onOpen).toHaveBeenCalledWith('hetzner');
   await screen.unmount();
 });
+
+it('says "Not checked yet" once: a narrow row says it only while other Machines of the fleet have answered', async () => {
+  const renderNarrow = async (rows: FleetUpdatesRow[]) => {
+    const screen = await renderScreen(
+      <CoreCollectionScope>
+      <MachineFleetUpdatesTable testID="fleet" onOpen={vi.fn()} rows={rows} />
+      </CoreCollectionScope>,
+    );
+    await act(async () => {
+      invokeTestInstanceHandler(screen.findByTestId('fleet:stage'), 'onLayout', {
+        nativeEvent: { layout: { x: 0, y: 0, width: 340, height: 600 } },
+      });
+    });
+    return screen;
+  };
+  const notChecked = t('machineFleetUpdates.notChecked');
+  // The whole fleet unchecked: the page's count line says it, so the row doesn't repeat it.
+  const none = await renderNarrow([row('fresh', {})]);
+  expect(none.getTextContent()).toContain('fresh');
+  expect(none.getTextContent()).not.toContain(notChecked);
+  await none.unmount();
+  // Part of the fleet checked: the unchecked row is the exception, and says so.
+  const some = await renderNarrow([row('fresh', {}), row('hetzner', { security: 1, all: 2, checkedAt: CHECKED })]);
+  expect(some.getTextContent()).toContain(`Linux · ${notChecked}`);
+  await some.unmount();
+});

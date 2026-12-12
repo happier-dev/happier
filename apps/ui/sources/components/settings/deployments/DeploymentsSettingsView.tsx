@@ -20,6 +20,7 @@ import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHead
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { t } from '@/text';
@@ -87,8 +88,20 @@ function DeploymentDefaultsEditor({ binding, serverId, homeLabel }: Readonly<{
         {serverId && binding ? <SettingAnchor setting={DEPLOYMENTS_SETTINGS.settings.suggestionAgent}>
             <DeploySuggestionRunnerSetting serverId={serverId} execution={execution} testIDPrefix="settings.deployments.suggestionAgent" />
         </SettingAnchor> : null}
-        <ItemGroup><Item testID="deployment-defaults.notifications" title={t('projects.deployments.defaultsEditor.alertChannels')}
-            icon={<Icon name="bell" size={18} color={theme.colors.text.secondary} />}
-            onPress={() => router.push(SETTINGS_ROUTES.notifications)} /></ItemGroup>
+        {/* Where deployments' Account-wide pieces live (P60 §3.5): each row opens that thing's own page. */}
+        <ItemGroup>
+            <Item testID="deployment-defaults.connectedAccounts" title={t('projects.deployments.defaultsEditor.linkConnectedAccounts')}
+                icon={<Icon name="plug" size={18} color={theme.colors.text.secondary} />}
+                onPress={() => router.push(SETTINGS_ROUTES.connectedServices)} />
+            <Item testID="deployment-defaults.savedSecrets" title={t('projects.deployments.defaultsEditor.linkSavedSecrets')}
+                icon={<Icon name="key" size={18} color={theme.colors.text.secondary} />}
+                onPress={() => router.push(SETTINGS_ROUTES.secrets)} />
+            <Item testID="deployment-defaults.backupStorage" title={t('projects.deployments.defaultsEditor.linkBackupStorage')}
+                icon={<Icon name="database" size={18} color={theme.colors.text.secondary} />}
+                onPress={() => router.push(buildPluginsHomeRoute('app', { view: 'search', query: 'backup' }))} />
+            <Item testID="deployment-defaults.notifications" title={t('projects.deployments.defaultsEditor.alertChannels')}
+                icon={<Icon name="bell" size={18} color={theme.colors.text.secondary} />}
+                onPress={() => router.push(SETTINGS_ROUTES.notifications)} />
+        </ItemGroup>
     </ItemList>;
 }

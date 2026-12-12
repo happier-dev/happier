@@ -277,4 +277,26 @@ describe('Machine Security grade summary', () => {
     expect(nothingProtected.findByTestId('machine-security-grade-check-administrator')).toBeNull();
   });
 
+  it('lets the section action alone retry a refused administrator check: the refusal line carries no second Retry', async () => {
+    const onCheck = vi.fn();
+    const control = { onCheck, checking: false, question: null, failure: 'The administrator password was not accepted.' };
+    const screen = await renderScreen(<MachineSecurityGradeSummary view={{ kind: 'ready', result: failing() }} machineName="shop-prod"
+      fix={{ onFix: vi.fn(), onRecover: vi.fn(), busy: false, canFix: true, canRecheck: true }} administratorCheck={control} />);
+    const unread = screen.findByTestId('machine-security-grade-unread');
+    expect(screen.getTextContent()).toContain('The administrator password was not accepted.');
+    const retries = unread?.findAll((node) => node.props?.title === t('common.retry') || node.props?.label === t('common.retry')
+      || node.props?.action?.label === t('common.retry')) ?? [];
+    expect(retries).toEqual([]);
+    expect(screen.findByTestId('machine-security-grade-check-administrator')).toBeTruthy();
+  });
+
+  it('says what to do about the Tailscale administration socket when isolation fails or cannot be verified because of it', async () => {
+    const { screen } = await render({ kind: 'ready', result: { grade: { kind: 'graded', band: 'C' }, updates, rows: [
+      { check: 'isolation', state: 'fail', reason: 'local_admin_api_accessible', risk: 'gap' },
+    ] } });
+    expect(screen.getTextContent()).toContain(t('machineDetailPage.security.grade.reasons.tailscaleSocketReachable'));
+    const { screen: unread } = await render({ kind: 'ready', result: { grade: { kind: 'incomplete', lowerBand: 'A', upperBand: 'C' }, updates,
+      rows: [{ check: 'isolation', state: 'unread', reason: 'local_admin_api_containment_unavailable' }] } });
+    expect(unread.getTextContent()).toContain(t('machineDetailPage.security.grade.reasons.tailscaleSocketUnverified'));
+  });
 });

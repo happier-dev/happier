@@ -301,7 +301,7 @@ export function MachinePresetsPage(props: Readonly<{
           <EmptyState
             testID="machine-presets.empty"
             layout="page"
-            scene="noPlugins"
+            scene="noMachines"
             title={t('machinePresets.emptyTitle')}
             subtitle={t('machinePresets.empty')}
             {...(create ? { primaryAction: { label: create.label, onPress: create.onPress, testID: 'machine-presets.empty.new' } } : {})}

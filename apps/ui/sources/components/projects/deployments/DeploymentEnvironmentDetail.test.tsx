@@ -2950,6 +2950,29 @@ describe('Project deployments page', () => {
     const { commitSubject: _subject, ...withoutSubject } = base.content;
     const serving = createDeploymentReceiptDetailV1({
       deployment: createOpenedReceiptHeaderV1({ id: servingId, state: 'running_unverified' }), content: withoutSubject });
+  it('says Not checked and offers Add a check when nothing watches a serving Environment (monitoring-1115 a2)', async () => {
+    const base = environmentDetailForHome();
+    const servingId = base.targetLinks.find(row => row.targetLink.id === base.environment.runtimeTargetLinkId)?.targetLink.activeDeploymentId;
+    if (!servingId) throw new Error('Expected a serving receipt in the fixture');
+    const serving = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: servingId, state: 'succeeded' }) });
+    const { controller, detail } = controllerFor({ receipt: serving, history: [serving], detail: { ...base, healthAggregate: {
+      v: 1, environmentId: base.environment.id, targetLinkId: base.environment.runtimeTargetLinkId!,
+      protection: base.environment.protection, status: 'unknown', n: 0, down: 0, degraded: 0, unknown: 0,
+      members: [], affectedMachineIds: [], edgeUnreachable: false, authoritativeRecovery: false,
+    } } });
+    try {
+      const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller}
+        environmentId={detail.environment.id} demand={shown} accountId="account-owner" serverId={scope.serverId}
+        phone={false} deploy={null} review={noReview} onOpenReceipt={() => {}} />);
+      await waitForContent(screen, 'project-deployments.environment.facts.health');
+      const healthFact = screen.findByTestId('project-deployments.environment.facts.health');
+      expect(healthFact?.findAll(node => node.props.children === 'Not checked').length).toBeGreaterThan(0);
+      expect(healthFact?.findAll(node => node.props.children === '—').length).toBe(0);
+      await screen.pressByTestIdAsync('project-deployments.environment.facts.addCheck');
+      await waitForContent(screen, 'project-deployments.environment.settings.checks-alerts');
+    } finally { controller.retire(); }
+  });
+
     const failed = createDeploymentReceiptDetailV1({
       deployment: createOpenedReceiptHeaderV1({ id: 'failed-attempt', state: 'failed' }),
       content: { ...withoutSubject, failure: { code: 'machine_target_not_current', phase: 'admission' } } });

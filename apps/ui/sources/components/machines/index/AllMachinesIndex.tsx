@@ -604,7 +604,7 @@ const AllMachinesHeader = React.memo(function AllMachinesHeader(props: Readonly<
             description={props.sentence === null ? props.description ?? t('settingsMachines.pageDescription')
                 : [props.sentence, props.description].filter(Boolean).join('. ')}
             {...(count === undefined ? {} : { count })}
-            countTrailing={retry?.onPress ? <TextLinkButton size="meta" tone="quiet" label={retry.text} onPress={retry.onPress}
+            countAction={retry?.onPress ? <TextLinkButton size="meta" tone="quiet" label={retry.text} onPress={retry.onPress}
                 testID={retry.testID} /> : undefined}
             search={props.search}
             actions={props.phone ? undefined : viewSwitch}

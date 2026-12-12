@@ -87,10 +87,9 @@ export type MainScreenHeaderProps = Readonly<{
   countPending?: boolean;
   /** What the open search reports (its scope, "Search everything"), under the field. Never a count. */
   status?: React.ReactNode;
-  /**
-   * A control after the count line's words (a Retry, or a phone's view switch pushed to the end). Drawn only with the
-   * line, so it never takes a row alone.
-   */
+  /** A quiet action right after the count line's words (a Retry). Drawn only with the line. */
+  countAction?: React.ReactNode;
+  /** A control at the count line's end (a phone's view switch). Drawn only with the line, so it never takes a row alone. */
   countTrailing?: React.ReactNode;
 }>;
 
@@ -217,10 +216,13 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
           ) : searchField}
           {props.conditions}
           {props.status}
-          {countLine === null ? null : props.countTrailing == null ? <View style={styles.countLineText}>{countLine}</View> : (
+          {countLine === null ? null : props.countTrailing == null && props.countAction == null
+            ? <View style={styles.countLineText}>{countLine}</View> : (
             <View style={styles.countLine} {...(props.testID === undefined ? {} : { testID: `${props.testID}:countLine` })}>
               <View style={styles.countLineText}>{countLine}</View>
-              {props.countTrailing}
+              {props.countAction}
+              {/* The end control stands at the line's end whatever the words' length. */}
+              {props.countTrailing == null ? null : <View style={styles.countLineEnd}>{props.countTrailing}</View>}
             </View>
           )}
           </View>
@@ -277,6 +279,9 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     minWidth: 0,
     paddingLeft: PAGE_LIST_METRICS.headingOpticalInsetPx,
+  },
+  countLineEnd: {
+    marginLeft: 'auto',
   },
   countDanger: {
     color: theme.colors.state.danger.textForeground,

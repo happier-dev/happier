@@ -332,8 +332,9 @@ export function DeploymentBackupDestinationRow(props: Readonly<{
     />
     {tested?.registryLabel && props.onOpenRecovery ? <Item testID={`${props.testID}.destination.recovery`}
       title={tested.registryLabel} onPress={() => props.onOpenRecovery?.('registryCredentials')} /> : null}
-    <BackupPathCapacityReview capacity={pathCapacity.capacity}
-      machine={pathCapacity.machineName} testID={`${props.testID}.destination`} />
+    {/* Free space belongs to a destination it can name; an unreadable destination has said Unavailable once. */}
+    {destination ? <BackupPathCapacityReview capacity={pathCapacity.capacity}
+      machine={pathCapacity.machineName} testID={`${props.testID}.destination`} /> : null}
     {destination?.definition.locality === 'local' ? <Item testID={`${props.testID}.destination.localWarning`}
       mode="info" title={t('projects.deployments.settingsSections.setupLocalWarning')}
       // "Keep everything never deletes backups" is true only while nothing is pruned.
@@ -979,7 +980,7 @@ export function DeploymentBackupScheduleRow(props: Readonly<{
     const presented = code ? presentActionFailureOutcome({ ...(outcome.kind === 'refused' && outcome.failure
       ? outcome.failure : { ok: false as const, errorCode: code, error: code }), ...(requestId ? { requestId } : {}) },
       phase === 'change' ? 'deployment' : undefined) : null;
-    setFailure({ reason: phase === 'read' ? t('automations.session.failedToLoad') : presented?.reason ?? t('common.error'), code: presented?.code ?? code,
+    setFailure({ reason: phase === 'read' ? t('projects.deployments.settingsSections.scheduleReadFailed') : presented?.reason ?? t('common.error'), code: presented?.code ?? code,
       detail: presented?.technicalDetails.filter(line => line.key !== 'failure-code').map(line => `${line.label}: ${line.value}`).join('\n') || null });
   };
   const { id: environmentId, controllerMachineId } = props.detail.environment;
@@ -1008,7 +1009,8 @@ export function DeploymentBackupScheduleRow(props: Readonly<{
   } : null;
   const schedules = sets?.flatMap(set => set.triggers.flatMap(trigger => trigger.kind === 'schedule' && trigger.enabled
     ? [formatAutomationScheduleLabel(trigger)] : []));
-  const status = schedules === undefined ? t('common.unavailable') : schedules.length > 0
+  // A failed read says so once, on the line under the row; the row itself then only names the schedule.
+  const status = schedules === undefined ? failure ? undefined : t('common.unavailable') : schedules.length > 0
     ? schedules.join(' · ') : t('projects.deployments.settingsSections.scheduleOff');
   return (
     <>
