@@ -143,7 +143,7 @@ describe('execution lifecycle restart recovery', () => {
     retainedIo.scans = 0;
     retainedIo.opens.length = 0;
     await expect(deps.executionRunStop('parent-session', { runId: run.runId })).resolves.toEqual({
-      ok: true, status: 'succeeded',
+      ok: true, status: 'succeeded', outcome: 'already_finished',
     });
     expect({ scans: retainedIo.scans, opens: retainedIo.opens.length }).toEqual({ scans: 0, opens: 1 });
   });
