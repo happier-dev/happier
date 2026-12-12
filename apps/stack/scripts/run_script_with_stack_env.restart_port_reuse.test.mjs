@@ -655,10 +655,19 @@ test('dev restart retires the producer at the next publication release while two
   }
 });
 
-async function runServingRestartIncumbent(t, { stackName, runtimeStatePath, incumbent }, { sourceRunnerStackBaseDir } = {}) {
+async function runServingRestartIncumbent(t, { stackName, runtimeStatePath, incumbent }, {
+  sourceRunnerStackBaseDir, selectionAtRetirementPath,
+} = {}) {
   const baseDir = dirname(runtimeStatePath);
   const serverSource = `
     import {createServer} from 'node:http';
+    import {existsSync, readFileSync, writeFileSync} from 'node:fs';
+    const retirementPath = ${JSON.stringify(selectionAtRetirementPath)};
+    if (retirementPath) process.once('SIGTERM', () => {
+      const selectedPath = ${JSON.stringify(join(baseDir, 'source-runtime', 'selected-server.json'))};
+      writeFileSync(retirementPath, existsSync(selectedPath) ? readFileSync(selectedPath, 'utf8') : 'null');
+      server.close(() => process.exit(0));
+    });
     const server = createServer((_, response) => {
       response.setHeader('content-type', 'application/json');
       response.end(JSON.stringify({ status: 'ok', service: 'happier-server', generation: 'incumbent' }));
@@ -774,6 +783,7 @@ test('repo-dev restart serves through producer contention, Expo preparation and 
   const migrationFile = fixture.path('migrations-prepared');
   const expoFile = fixture.path('expo-prepared');
   const smokeFile = fixture.path('replacement-smoke');
+  const selectionAtRetirementPath = fixture.path('selection-at-retirement');
   await mkdir(join(rootDir, 'node_modules'));
   await mkdir(join(rootDir, 'apps/ui/scripts'), { recursive: true });
   await writeFile(join(rootDir, 'apps/ui/scripts/ensureWorkspacePackagesBuilt.mjs'), `
@@ -803,7 +813,8 @@ test('repo-dev restart serves through producer contention, Expo preparation and 
     }
     createServer((_, response) => {
       response.setHeader('content-type', 'application/json');
-      response.end(JSON.stringify({ status: 'ok', service: 'happier-server', generation: 'replacement' }));
+      response.end(JSON.stringify({ status: 'ok', service: 'happier-server', generation: 'replacement',
+        entrypoint: process.argv[1] }));
     }).listen(Number(process.env.PORT), '127.0.0.1',
       () => console.log('API ready on port http://localhost:' + process.env.PORT));
   `);
@@ -814,30 +825,39 @@ test('repo-dev restart serves through producer contention, Expo preparation and 
   await writeFile(join(rootDir, 'scripts/dev.mjs'), `
     import assert from 'node:assert/strict';
     import {writeFile} from 'node:fs/promises';
+    import ${JSON.stringify(new URL('./utils/env/env.mjs', import.meta.url).href)};
     import {startDevServer} from ${JSON.stringify(new URL('./utils/dev/server.mjs', import.meta.url).href)};
     import {killProcessTree} from ${JSON.stringify(new URL('./utils/proc/proc.mjs', import.meta.url).href)};
     const stackBaseDir = ${JSON.stringify(baseDir)};
     const stackName = ${JSON.stringify(stackName)};
     const serverPort = Number(process.env.HAPPIER_STACK_SERVER_PORT);
     const internalServerUrl = 'http://127.0.0.1:' + serverPort;
-    const preparedRestart = JSON.parse(process.env.HAPPIER_STACK_DEV_PREPARED_RESTART);
-    const {serverProc, sourceRuntimeLaunchSpec} = await startDevServer({
-      serverComponentName: 'happier-server-light',
-      serverDir: ${JSON.stringify(serverDir)},
-      autostart: { baseDir: stackBaseDir, stackName },
-      baseEnv: process.env, serverPort, internalServerUrl, restart: true, children: [],
-      stackMode: true, runtimeStatePath: ${JSON.stringify(runtimeStatePath)},
-      sourceRuntimeOptions: { repoDir: ${JSON.stringify(rootDir)}, stackBaseDir },
-      preparedSourceIdentity: preparedRestart.serverIdentity,
-      preparedSourceMigrations: preparedRestart.serverMigrations,
-    });
-    try {
-      const response = await fetch(internalServerUrl + '/health');
-      assert.equal(response.status, 200);
-      assert.equal((await response.json()).generation, 'replacement');
-      await writeFile(${JSON.stringify(markerPath)}, sourceRuntimeLaunchSpec.identity);
-    } finally {
-      await killProcessTree(serverProc, 'SIGTERM');
+    const preparedRestart = JSON.parse(process.env.HAPPIER_STACK_DEV_PREPARED_RESTART ?? 'null');
+    if (!preparedRestart?.serverIdentity) {
+      await writeFile(${JSON.stringify(markerPath)}, 'null');
+    } else await launchPreparedServer();
+    async function launchPreparedServer() {
+      const {serverProc, sourceRuntimeLaunchSpec} = await startDevServer({
+        serverComponentName: 'happier-server-light',
+        serverDir: ${JSON.stringify(serverDir)},
+        autostart: { baseDir: stackBaseDir, stackName },
+        baseEnv: process.env, serverPort, internalServerUrl, restart: true, children: [],
+        stackMode: true, runtimeStatePath: ${JSON.stringify(runtimeStatePath)},
+        sourceRuntimeOptions: { repoDir: ${JSON.stringify(rootDir)}, stackBaseDir },
+        preparedSourceIdentity: preparedRestart.serverIdentity,
+        preparedSourceMigrations: preparedRestart.serverMigrations,
+      });
+      try {
+        const response = await fetch(internalServerUrl + '/health');
+        assert.equal(response.status, 200);
+        const health = await response.json();
+        assert.equal(health.generation, 'replacement');
+        await writeFile(${JSON.stringify(markerPath)}, JSON.stringify({
+          entrypoint: health.entrypoint, identity: sourceRuntimeLaunchSpec.identity,
+        }));
+      } finally {
+        await killProcessTree(serverProc, 'SIGTERM');
+      }
     }
   `);
   const env = {
@@ -855,8 +875,14 @@ test('repo-dev restart serves through producer contention, Expo preparation and 
   };
   const built = await native.build({ repoDir: rootDir, stackBaseDir: baseDir, component: 'server',
     serverComponent: 'happier-server-light', dbProvider: 'postgres', devStartup: true, env: { ...native.env, ...env } });
-  const { owner, port, probe } = await runServingRestartIncumbent(t, input);
+  // Keep the sealed producer result and require the restart to select it.
+  await rm(join(baseDir, 'source-runtime', 'selected-server.json'));
+  const { owner, port, probe } = await runServingRestartIncumbent(t, input, { selectionAtRetirementPath });
   await writeFile(incumbentPortFile, String(port));
+  const stackEnvPath = join(baseDir, 'env');
+  await writeFile(stackEnvPath, `${await readFile(stackEnvPath, 'utf8')}\n${Object.entries({
+    ...env, HAPPIER_STACK_SERVER_PORT: port,
+  }).map(([key, value]) => `${key}=${value}`).join('\n')}\n`);
   const { sourceRuntimeProducerBuildLockPath } = await import('./build/build_source_runtime.mjs');
   const { observeWorkspaceBundleLockPriority, withWorkspaceBundleLock } = await import('../../../packages/cli-common/workspaceBundleLock.mjs');
   const producer = sourceRuntimeProducerBuildLockPath(baseDir);
@@ -904,7 +930,16 @@ test('repo-dev restart serves through producer contention, Expo preparation and 
     assert.equal(await readFile(migrationFile, 'utf8'), 'prepared\n');
     assert.equal(await readFile(expoFile, 'utf8'), 'prepared');
     assert.equal(await readFile(smokeFile, 'utf8'), 'ready');
-    assert.equal(await readFile(markerPath, 'utf8'), built.identity);
+    const launched = JSON.parse(await readFile(markerPath, 'utf8'));
+    assert.deepEqual({
+      atRetirement: JSON.parse(await readFile(selectionAtRetirementPath, 'utf8'))?.entrypoint,
+      launchedIdentity: launched?.identity,
+      launchedEntrypoint: launched?.entrypoint,
+    }, {
+      atRetirement: built.entrypoint,
+      launchedIdentity: built.identity,
+      launchedEntrypoint: built.entrypoint,
+    });
     assert.ok(owner.exitCode !== null || owner.signalCode !== null);
   } finally {
     observer.close();
@@ -1411,12 +1446,14 @@ test(`restart cleanup is fenced to the originally observed lifecycle (${ownerPid
       stackName: observedRuntimeState.stackName,
       baseDir,
       env: {
+        ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: baseDir, repoDir: baseDir }),
         HAPPIER_STACK_STACK: observedRuntimeState.stackName,
         HAPPIER_STACK_ENV_FILE: join(baseDir, 'env'),
         HAPPIER_STACK_CLI_HOME_DIR: join(baseDir, 'cli'),
         HAPPIER_STACK_SERVER_COMPONENT: 'happier-server-light',
       },
       incumbentRuntimeState: observedRuntimeState,
+      beforeRetirement: () => assert.fail('a superseded restart must not select its prepared output'),
     });
 
     assert.deepEqual(result.stopAuthorization, {
@@ -1433,6 +1470,25 @@ test(`restart cleanup is fenced to the originally observed lifecycle (${ownerPid
   }
 });
 }
+
+test('a selection refusal leaves the incumbent serving without a recorded stop', async t => {
+  const input = await createRestartPreflightFixture(t, 'dev.mjs');
+  const { fixture, rootDir, stackName, runtimeStatePath } = input;
+  const baseDir = dirname(runtimeStatePath);
+  const { probe } = await runServingRestartIncumbent(t, input);
+  const incumbentRuntimeState = JSON.parse(await readFile(runtimeStatePath, 'utf8'));
+  const refusal = Object.assign(new Error('prepared selection unavailable'), { code: 'source_bundle_unavailable' });
+  await assert.rejects(stackEnvRunner.stopObservedStackForRestart({
+    rootDir, stackName, baseDir, scriptPath: 'dev.mjs', incumbentRuntimeState,
+    env: {
+      ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root, repoDir: rootDir }),
+      HAPPIER_STACK_STACK: stackName, HAPPIER_STACK_ENV_FILE: join(baseDir, 'env'),
+    },
+    beforeRetirement: async () => { await probe(); throw refusal; },
+  }), { code: refusal.code });
+  assert.deepEqual(JSON.parse(await readFile(runtimeStatePath, 'utf8')), incumbentRuntimeState);
+  await probe();
+});
 
 test('buildAlreadyRunningMobileMetroArgs preserves Expo Tailscale mode', () => {
   assert.equal(typeof stackEnvRunner.buildAlreadyRunningMobileMetroArgs, 'function');

@@ -896,16 +896,9 @@ export async function recordStackRuntimeServerPids(
   );
 }
 
-async function recordStackRuntimeStopRequestUnlocked(
+async function authorizeStackRuntimeStop(
   statePath,
-  {
-    signal = 'SIGTERM',
-    requestedBy = 'unknown',
-    reason = '',
-    preserveDaemon = false,
-    expectedOwnerPid = null,
-    expectedOwnerStartedAt = null,
-  } = {},
+  { expectedOwnerPid = null, expectedOwnerStartedAt = null } = {},
 ) {
   const existing = await readStackRuntimeStateFile(statePath);
   const requiredOwnerPid = expectedOwnerPid == null ? null : normalizeRuntimePid(expectedOwnerPid);
@@ -973,6 +966,22 @@ async function recordStackRuntimeStopRequestUnlocked(
       currentOwnerStartedAt,
     };
   }
+  return { runtimeState: existing, authorized: true };
+}
+
+async function recordStackRuntimeStopRequestUnlocked(
+  statePath,
+  {
+    signal = 'SIGTERM',
+    requestedBy = 'unknown',
+    reason = '',
+    preserveDaemon = false,
+    ...owner
+  } = {},
+) {
+  const authorization = await authorizeStackRuntimeStop(statePath, owner);
+  if (authorization.authorized !== true) return authorization;
+  const existing = authorization.runtimeState;
   const freshStopRequest = isPlainObject(existing.stopRequest)
     ? existing.stopRequest
     : null;
@@ -1006,9 +1015,18 @@ export async function recordStackRuntimeStopRequest(statePath, input = {}) {
   });
 }
 
-export async function withStackRuntimeStopTransaction(statePath, input = {}, fn) {
+export async function withStackRuntimeStopTransaction(statePath, { beforeRetirement, ...input } = {}, fn) {
   if (typeof fn !== 'function') throw new Error('withStackRuntimeStopTransaction requires a callback');
-  const stop = await withStackRuntimeStateMutationLock(statePath, async () => {
+  // Preparation can take source publication custody. Source startup may in turn
+  // hold its request while publishing runtime state, so recheck the incarnation
+  // when recording the stop instead of holding the runtime-state lock here.
+  let stop;
+  if (beforeRetirement) {
+    const observed = await authorizeStackRuntimeStop(statePath, input);
+    if (observed.authorized === true) await beforeRetirement();
+    else stop = observed;
+  }
+  stop ??= await withStackRuntimeStateMutationLock(statePath, async () => {
     return await recordStackRuntimeStopRequestUnlocked(statePath, input);
   });
   const resolvedPreserveDaemon = stop.preserveDaemon ?? input.preserveDaemon === true;

@@ -543,6 +543,7 @@ async function stopStackWithEnvSerialized(input = {}, dependencies = {}) {
     preserveDaemon: input.preserveDaemon === true,
     expectedOwnerPid: input.expectedOwnerPid,
     expectedOwnerStartedAt: input.expectedOwnerStartedAt,
+    beforeRetirement: input.beforeRetirement,
   }, async (transaction) => {
     const freshRequest = transaction.runtimeState?.stopRequest;
     return await stopStackWithEnvInternal({

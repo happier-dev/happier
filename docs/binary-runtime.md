@@ -2267,6 +2267,10 @@ capture and publishes their current candidates after both complete. The
 coordinator holds no capacity reservation while requesting producer work.
 Incumbent retirement remains with the restart owner after replacement validation;
 failed preparation preserves the running graph.
+For a local source `stack dev --restart`, the restart owner selects the sealed
+development components before requesting the incumbent stop. The gated runner
+carries those identities through the Stack environment overlay and opens the
+selected records on launch. A selection refusal leaves the incumbent serving.
 
 The shared build-input inventory owns fingerprint membership; the bundle's emitted-code
 hash owns runtime identity. Bundle directories are private allocations; their

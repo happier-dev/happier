@@ -708,6 +708,7 @@ export async function stopObservedStackForRestart({
   json = false,
   preserveDaemon = true,
   preparationSignal,
+  beforeRetirement,
 } = {}) {
   const expectedOwnerPid = incumbentRuntimeState?.ownerPid == null ? null : Number(incumbentRuntimeState.ownerPid);
   const expectedOwnerStartedAt = normalizeStackRuntimeOwnerStartedAt(incumbentRuntimeState?.startedAt);
@@ -740,7 +741,7 @@ export async function stopObservedStackForRestart({
   const dependencies = { cleanupExecutorLockOptions: { timeoutMs: Number.POSITIVE_INFINITY } };
   const stop = async () => {
     preparationSignal?.throwIfAborted();
-    const stopped = await stopStackWithEnv(input, dependencies);
+    const stopped = await stopStackWithEnv({ ...input, beforeRetirement }, dependencies);
     if (stopped.stopAuthorization?.authorized === true && stopped.finalization?.finalized !== true) {
       const reusePreparedSource = env?.HAPPIER_STACK_PREPARED_SOURCE_RELOAD === '1';
       // A confirmed cleanup failure is not a late lifecycle projection. Retain
@@ -1182,8 +1183,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               env,
             });
             retiredForSourceReload = scriptPath === 'run.mjs' && env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD === '1';
-            restartDeferredBrowserCleanup = true;
-            if (preparedLocalDev) console.log(`[stack] ${stackName}: prepared local development components; retiring incumbent`);
+            restartDeferredBrowserCleanup = !preparedLocalDev;
             const stopResult = await stopObservedStackForRestart({
               rootDir,
               stackName,
@@ -1193,14 +1193,21 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               scriptPath,
               preserveDaemon: preserveDaemonForRestart,
               preparationSignal: pendingDevSource?.signal,
+              beforeRetirement: preparedLocalDev && (async () => {
+                await preparedLocalDev.activate();
+                restartDeferredBrowserCleanup = true;
+                console.log(`[stack] ${stackName}: selected prepared local development components; retiring incumbent`);
+              }),
             });
             stoppedDaemonForRestart ||= daemonStopConfirmed(stopResult);
             preservedDaemonForRestart = preserveDaemonForRestart
               && stopResult?.stopAuthorization?.authorized === true;
             if (preparedLocalDev) {
-              if (stopResult?.stopAuthorization?.authorized !== true) throw supersededError('Dev restart lost its incumbent');
+              if (stopResult?.stopAuthorization?.authorized !== true) {
+                restartDeferredBrowserCleanup = false;
+                throw supersededError('Dev restart lost its incumbent');
+              }
               const { components, expo, serverMigrations } = preparedLocalDev;
-              await preparedLocalDev.activate();
               env.HAPPIER_STACK_DEV_PREPARED_RESTART = JSON.stringify({ requestId: pendingDevSource.requestId,
                 serverIdentity: components.server?.identity, serverMigrations,
                 daemonIdentity: components.daemon?.identity, expo });
