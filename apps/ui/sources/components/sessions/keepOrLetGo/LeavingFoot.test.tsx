@@ -1,10 +1,12 @@
 import * as React from 'react';
+import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { SessionCockpitBottomChromeHeightContext } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { createRootLayoutFeaturesResponse, renderScreen } from '@/dev/testkit';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createPlainAccountActionAdmissionHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -266,6 +268,21 @@ describe('LeavingFoot', () => {
         }
         expect(reads.features).toBe(featureReadsBefore);
         expect(reads.other).toBe(0);
+    });
+
+    it('stands above the phone tab bar, so its controls stay reachable', async () => {
+        const bottomMargin = async (tabBarHeight: number) => {
+            const screen = await renderScreen(
+                <SessionCockpitBottomChromeHeightContext.Provider value={tabBarHeight}>
+                    <LeavingSessionsProvider enabled><LeavingFoot /></LeavingSessionsProvider>
+                </SessionCockpitBottomChromeHeightContext.Provider>,
+            );
+            await flush();
+            const margin = StyleSheet.flatten(screen.findByTestId('leaving-foot')?.props.style).marginBottom as number;
+            await screen.unmount();
+            return margin;
+        };
+        expect(await bottomMargin(83) - await bottomMargin(0)).toBe(83);
     });
 
     it('hides previously loaded notices after an offline or failed read', async () => {

@@ -6,6 +6,7 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import { reanimatedMotionTokens as motionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -29,11 +30,13 @@ import { dismissLeavingNotice } from './keepOrLetGoActions';
 import { showKeepOrLetGoSheet } from './KeepOrLetGoSheet';
 import { useLeavingSessionsView } from './leavingSessionsView';
 
+/** The notice's own gap to the bottom of the column, or to the phone's floating tab bar. */
+const FOOT_BOTTOM_GAP_PX = 12;
+
 const stylesheet = StyleSheet.create((theme) => ({
     well: {
         marginHorizontal: 12,
         marginTop: 8,
-        marginBottom: 12,
         paddingVertical: 10,
         paddingLeft: 14,
         paddingRight: 8,
@@ -58,9 +61,13 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
-/** Rises 8 px with a fade, once per batch (the caller keys it); a fade alone with reduced motion. */
+/**
+ * Rises 8 px with a fade, once per batch (the caller keys it); a fade alone with reduced motion. It rests above
+ * the phone's floating tab bar, which would otherwise cover its controls.
+ */
 function FootArrival(props: Readonly<{ children: React.ReactNode; style: React.ComponentProps<typeof View>['style']; testID: string }>) {
     const reducedMotion = useReducedMotionPreference();
+    const clearance = useFloatingChromeClearance();
     const progress = useSharedValue(0);
     React.useEffect(() => {
         progress.value = withTiming(1, { duration: motionTokens.durationMs.base, easing: motionTokens.easing.standard });
@@ -71,7 +78,7 @@ function FootArrival(props: Readonly<{ children: React.ReactNode; style: React.C
         transform: [{ translateY: reducedMotion ? 0 : (1 - progress.value) * 8 }],
     }));
     return (
-        <Animated.View testID={props.testID} style={[props.style, animatedStyle]}>
+        <Animated.View testID={props.testID} style={[props.style, { marginBottom: FOOT_BOTTOM_GAP_PX + clearance }, animatedStyle]}>
             {props.children}
         </Animated.View>
     );
