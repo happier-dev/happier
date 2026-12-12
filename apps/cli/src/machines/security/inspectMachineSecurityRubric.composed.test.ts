@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { expect, it, vi } from 'vitest';
 import type { MachineSetupNativeCommand } from '@happier-dev/cli-common/machineSetup';
+import { MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MachineSecurityInspectResultV1Schema } from '@happier-dev/protocol/machines/security/machineSecurityInspectV1';
 import { LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -56,10 +57,11 @@ it.skipIf(process.platform !== 'linux')('keeps Security entry and refresh unpriv
   });
 });
 
-it.skipIf(process.platform !== 'linux')('checks protected Security facts through one explicit Setup Plan', async () => {
+it('checks protected Security facts through one explicit Setup Plan', async () => {
   const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', adminAccessMode: 'preauthorized',
     machineSecurity: { readMachineSecurityPrivateRoutes: () => ({ coverage: 'complete', routes: [{ kind: 'publicApplication' }] }) },
   });
+  packageOs.emptyLegacyInputFirewall = true;
   packageOs.runNative = async command => {
     if (command.executable === '/usr/bin/ss') return ok();
     if (command.executable === '/usr/sbin/nft') return ok(rules);
@@ -68,9 +70,9 @@ it.skipIf(process.platform !== 'linux')('checks protected Security facts through
   const input = { homeId: 'srv_home', machineId: fixture.machine.id, mode: 'check', checkAccess: 'administrator' };
   const result = await fixture.createExecutor(fixture.credentials).execute('machines.setup.plan', input,
     fixture.context('machines.setup.plan'));
-  expect(result).toMatchObject({ ok: true, result: { security: { rows: expect.arrayContaining([
-    { check: 'firewall', state: 'pass' },
-  ]) } } });
+  if (!result.ok) throw new Error(result.errorCode);
+  const parsed = MachineSetupPlanResultV1Schema.parse(result.result);
+  expect(parsed.security?.rows.find(row => row.check === 'firewall')).toEqual({ check: 'firewall', state: 'pass' });
   expect(fixture.rootLaunches).toHaveLength(1);
   expect(fixture.rootPlans).toEqual([]);
 });

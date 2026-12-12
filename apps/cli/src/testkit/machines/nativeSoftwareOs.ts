@@ -20,6 +20,7 @@ const nativeTerminal = vi.hoisted(() => ({
 }));
 const packageOs = vi.hoisted(() => ({ prefix: '', sudoersDirectory: '',
   connectorCredentialsDirectory: '',
+  emptyLegacyInputFirewall: false,
   connectorOwnership: new Map<string, { uid: number; gid: number }>(),
   runNative: null as ((command: import('@happier-dev/cli-common/machineSetup').MachineSetupNativeCommand) => Promise<import('@happier-dev/cli-common/machineSetup').MachineSetupNativeCommandResult | null>) | null,
   spawnElevation: null as import('@/machines/adminAccess/runElevatedEffect').MachineElevationSpawn | null,
@@ -81,8 +82,14 @@ vi.mock('node:fs/promises', async importOriginal => {
     if (packageOs.sudoersDirectory && sudoersPath(args[0]) && args[1] === 0 && args[2] === 0) return;
     return redirected.chown(...args);
   },
-    readFile: (...args: Parameters<typeof actual.readFile>) => String(args[0]) === '/proc/1/comm' && packageOs.connectorCredentialsDirectory
-      ? Promise.resolve('systemd\n') : redirected.readFile(connectorPath(args[0]), args[1]),
+    readFile: (...args: Parameters<typeof actual.readFile>) => {
+      const path = String(args[0]);
+      if (path === '/proc/1/comm' && packageOs.connectorCredentialsDirectory) return Promise.resolve('systemd\n');
+      if (packageOs.emptyLegacyInputFirewall && (path === '/proc/net/ip_tables_names' || path === '/proc/net/ip6_tables_names')) {
+        return Promise.resolve('');
+      }
+      return redirected.readFile(connectorPath(args[0]), args[1]);
+    },
     writeFile: (...args: Parameters<typeof actual.writeFile>) => redirected.writeFile(connectorPath(args[0]), args[1], args[2]),
     mkdir: (...args: Parameters<typeof actual.mkdir>) => actual.mkdir(connectorPath(args[0]), args[1]),
     chmod: (...args: Parameters<typeof actual.chmod>) => redirected.chmod(connectorPath(args[0]), args[1]),
@@ -140,6 +147,7 @@ export async function createNativeSoftwareOsFixture(options: Readonly<{
         return true;
       } });
     packageOs.prefix = ''; packageOs.sudoersDirectory = ''; packageOs.connectorCredentialsDirectory = ''; packageOs.runNative = null;
+    packageOs.emptyLegacyInputFirewall = false;
     packageOs.connectorOwnership.clear();
     packageOs.spawnElevation = null; packageOs.spawnProcess = null;
     env.restore();
