@@ -86,7 +86,7 @@ function evaluateWorkflowExpression(expression, context) {
   return Function(`return (${body});`)();
 }
 
-test('busy-branch pushes supersede source CI while main and release calls finish', async () => {
+test('dev pushes supersede source CI while v0.3 and release runs finish', async () => {
   const parsed = YAML.parse(await readWorkflow('.github/workflows/tests.yml'));
   assert.equal(
     parsed?.concurrency?.group,
@@ -97,7 +97,7 @@ test('busy-branch pushes supersede source CI while main and release calls finish
   const cancels = (event_name, ref_name) => evaluateWorkflowExpression(parsed.concurrency['cancel-in-progress'], { event_name, ref_name });
 
   for (const branch of parsed.on.push.branches.map(branch => branch.includes('*') ? 'hotfix/0.3.1' : branch)) {
-    assert.equal(cancels('push', branch), branch === 'dev' || branch === 'v0.3');
+    assert.equal(cancels('push', branch), branch === 'dev');
   }
   assert.equal(cancels('workflow_call', 'v0.3'), false);
   assert.equal(cancels('pull_request', '42/merge'), true);

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { parse } from 'yaml';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const workflow = parse(readFileSync(new URL('../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
 
@@ -91,11 +92,17 @@ test('selected pre-release native validation compiles Android and iOS without pu
   assert.ok(job, 'native compilation must run before release');
   assert.deepEqual(job.needs, ['ci_plan']);
   assert.equal(job.if, "${{ !inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_mobile_native == 'true' }}");
-  assert.deepEqual(job.strategy.matrix.include, [
-    { platform: 'android', runner: 'ubuntu-24.04' },
-    { platform: 'ios', runner: 'xcode-27' },
-  ]);
-  assert.equal(job['runs-on'], '${{ matrix.runner }}');
+  const runnersFor = (event_name, ref_name) => {
+    const github = { event_name, ref_name };
+    const rows = job.strategy.matrix.include
+      ?? evaluate(job.strategy.matrix.platform, {}, {}, github).map(platform => ({ platform }));
+    return rows.map(row => [row.platform, evaluate(job['runs-on'], {}, {}, github, {}, {}, row)]);
+  };
+  const fullMatrix = [['android', 'ubuntu-24.04'], ['ios', 'xcode-27']];
+  assert.deepEqual(runnersFor('push', 'v0.3'), [['android', 'ubuntu-24.04']]);
+  assert.deepEqual(runnersFor('push', 'hotfix/0.3.1'), fullMatrix);
+  assert.deepEqual(runnersFor('schedule', 'v0.3'), fullMatrix);
+  assert.deepEqual(runnersFor('workflow_dispatch', 'v0.3'), fullMatrix);
   assert.deepEqual(job.permissions, { contents: 'read' });
   assert.equal(job.environment, undefined);
   assert.doesNotMatch(JSON.stringify(job), /secrets\.|EXPO_TOKEN|APPLE_API_PRIVATE_KEY|maestro|ui-mobile-release|eas build|eas submit/);

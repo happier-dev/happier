@@ -226,8 +226,8 @@ on:
 
 concurrency:
   group: tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ inputs.artifact_namespace != '' && format('-{0}', inputs.artifact_namespace) || '' }}
-  # New pushes supersede source CI on the busy development branches only.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && (github.ref_name == 'dev' || github.ref_name == 'v0.3')) }}
+  # Let active v0.3 push runs finish. GitHub keeps only the newest pending push.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_name == 'dev') }}
 
 env:
   # Speed up CI: UI postinstall vendors large web-only assets (Monaco/Kokoro/Skia web).
@@ -4045,17 +4045,13 @@ jobs:
     name: Pre-release native compile (${{ matrix.platform }})
     needs: [ci_plan]
     if: ${{ !inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_mobile_native == 'true' }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.platform == 'ios' && 'xcode-27' || 'ubuntu-24.04' }}
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: android
-            runner: ubuntu-24.04
-          - platform: ios
-            runner: xcode-27
+        platform: ${{ fromJSON(github.event_name == 'push' && github.ref_name == 'v0.3' && '["android"]' || '["android","ios"]') }}
     env:
       CI: "1"
       EXPO_NO_TELEMETRY: "1"
