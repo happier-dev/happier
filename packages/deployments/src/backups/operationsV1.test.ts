@@ -277,13 +277,17 @@ describe('selected repository backup operations', () => {
         expect(result.entries[1]).not.toHaveProperty('totalBytesProcessed');
     });
 
-    it('verifies the exact receipt snapshot/tree and payload before an optional repository check, without mutations', async () => {
+    it.each(['writable', 'readOnly'] as const)('verifies the exact backup through repositoryCheck with %s access', async mode => {
         const native = boundary();
-        const result = await operation('verifyDeploymentBackupV1')({ ...input(native), configRevision: 1, manifest, level: 'repositoryCheck' });
+        const result = await owners.verifyDeploymentBackupV1({ ...input(native),
+            access: mode === 'readOnly' ? { ...access, readOnly: true } : access,
+            configRevision: 1, manifest, level: 'repositoryCheck' });
         expect(result).toEqual({ kind: 'verified', level: 'repositoryCheck', manifest });
         expect(native.requests.find(request => request.argv.includes('snapshots'))!.argv).toContain(snapshotId);
         expect(native.requests.find(request => request.argv.includes('blob'))!.argv).toContain(treeId);
         expect(native.requests.at(-1)!.argv).toContain('check');
+        expect(native.requests.at(-1)!.argv.includes('--no-lock')).toBe(mode === 'readOnly');
+        expect(native.requests.at(-1)!.writesRepository).toBe(mode === 'readOnly' ? undefined : true);
         expect(native.requests.some(request => request.argv.some(arg => ['backup', 'forget', 'prune', 'restore'].includes(arg)))).toBe(false);
     });
 

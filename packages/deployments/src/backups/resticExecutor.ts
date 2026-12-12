@@ -83,7 +83,12 @@ export function buildResticRequestV1(input: Readonly<{
     switch (command.kind) {
         case 'init': writesRepository = true; argv.push('init', '--repository-version', String(RESTIC_RUNTIME_V1.repositoryVersion)); break;
         case 'config': argv.push('cat', 'config'); break;
-        case 'prune': case 'check': writesRepository = true; argv.push(command.kind); break;
+        case 'prune': writesRepository = true; argv.push('prune'); break;
+        case 'check':
+            // Only restic's default repository lock requires write access for a check.
+            writesRepository = !access.readOnly;
+            argv.push('check');
+            break;
         case 'probe':
             writesRepository = true;
             argv.push('backup', '--host', `happier-probe-${ownershipId(command.operationId)}`,
