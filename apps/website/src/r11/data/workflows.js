@@ -322,13 +322,7 @@ const CI_CODE = {
     --machine-id "$HAPPIER_MACHINE_ID" --json`,
 };
 
-/* ── Starters & Session habits (#recipes) ───────────────────────────────────────────────────────────────────────────────
-   Every built-in starter as a small flow graph, generated from the app's own catalog (src/r11/generated/workflow-starters.js,
-   written by scripts/generate-workflow-starters.mjs from packages/protocol/src/workflows/builtins/examples.ts and the
-   app's English example copy): the trigger on top, then each step on one rail, drawn by kind (an agent step is a dot, a
-   Happier Action a square, If a diamond, a loop a ring, side-by-side lanes a fork, a wait for you a sun dot), with nested
-   steps hanging off their parent. The tabs only group them for browsing; session habits are the examples the app binds to
-   one Session. Styles live in /features/workflows (.wfr). */
+/* Starter summaries are prerendered; opening one loads the same map the public Workflow viewer uses. */
 const WFR_GROUP = {
   servers: ['deploy-on-push', 'check-for-drift', 'run-a-job-on-a-schedule', 'backup-verify', 'nightly-backups', 'deployment-move', 'deployment-data-move', 'restore-drill', 'daily-health-digest', 'restart-when-needed'],
 };
@@ -339,27 +333,27 @@ const WFR_TABS = [
   ['habits', 'sessions', 'Session habits'],
 ];
 const WFR_TRIG = { clock: 'clock', sessions: 'chat', pointer: 'play', tag: 'tag', 'm:github': 'm:github', 'm:sentry': 'm:sentry' };
-const WFR_MAX = 5;
 const wfrTrig = (t) => { const g = WFR_TRIG[t.g] || 'play'; return g.startsWith('m:') ? auiMark(g.slice(2), 14) : auiIcon(g, 14); };
-const wfrSum = (nodes) => {
-  const n = (k) => nodes.filter((x) => x.k === k).length, parts = [];
-  const a = n('agent'), x = n('action'), y = n('you');
-  if (a) parts.push(`${a} agent${a > 1 ? 's' : ''}`);
-  if (x) parts.push(`${x} Action${x > 1 ? 's' : ''}`);
-  if (y) parts.push('you approve');
+const wfrSum = ({ agentSteps, actions, waitsForYou }) => {
+  const parts = [];
+  if (agentSteps) parts.push(`${agentSteps} agent${agentSteps > 1 ? 's' : ''}`);
+  if (actions) parts.push(`${actions} Action${actions > 1 ? 's' : ''}`);
+  if (waitsForYou) parts.push('you approve');
   return parts.join(' · ') || 'Steps you choose';
 };
-const wfrCard = (s) => {
-  const shown = s.nodes.slice(0, WFR_MAX), more = s.nodes.length - shown.length;
-  return `<article class="wfr__card">
-      <header class="wfr__ch"><b>${esc(s.title)}</b><small>${esc(s.text)}</small></header>
-      <div class="wfr__graph">
-        <p class="wfr__trig">${wfrTrig(s.trigger)}<b>${esc(s.trigger.label)}</b>${s.trigger.note ? `<small>${esc(s.trigger.note)}</small>` : ''}</p>
-        <ol class="wfr__nodes">${shown.map((n) => `<li class="wfr__n" data-k="${n.k}" data-d="${Math.min(n.depth, 2)}"><i class="wfr__shape" aria-hidden="true"></i><span><b>${esc(n.label)}</b>${n.note ? `<small>${esc(n.note)}</small>` : ''}</span></li>`).join('')}${more > 0 ? `<li class="wfr__n wfr__n--more" data-d="0"><i class="wfr__shape" aria-hidden="true"></i><span><small>+${more} more step${more > 1 ? 's' : ''}</small></span></li>` : ''}</ol>
-      </div>
-      <footer class="wfr__cf"><span>${wfrSum(s.nodes)}</span><span>${s.session ? 'Habit for one session' : 'Opens as a draft'}</span></footer>
-    </article>`;
-};
+const wfrCard = (s) => `<article class="wfr__card">
+    <header class="wfr__ch"><b>${esc(s.title)}</b><small>${esc(s.text)}</small></header>
+    <p class="wfr__trig">${wfrTrig(s.trigger)}<b>${esc(s.trigger.label)}</b>${s.trigger.note ? `<small>${esc(s.trigger.note)}</small>` : ''}</p>
+    <details class="wfr__detail" name="workflow-starter-maps" data-wfr-map="${esc(s.key)}">
+      <summary>View steps<span class="wfr__sr"> for ${esc(s.title)}</span>${s.key === 'repair-until-it-passes'
+        ? ['light', 'dark'].map(theme => `<img class="wfr__poster" data-poster-theme="${theme}"
+            src="/r11/media/workflows/starter-repair-until-it-passes-${theme}.webp"
+            width="486" height="482" loading="lazy" decoding="async" alt="">`).join('')
+        : ''}</summary>
+      <div class="wfr__map" data-wfr-map-body aria-live="polite"></div>
+    </details>
+    <footer class="wfr__cf"><span>${wfrSum(s)}</span><span>${s.session ? 'Habit for one session' : 'Opens as a draft'}</span></footer>
+  </article>`;
 const recipesHTML = () => {
   const by = Object.fromEntries(WFR_TABS.map(([k]) => [k, WORKFLOW_STARTERS.filter((s) => wfrGroupOf(s) === k)]));
   return `<div class="wfr" data-wfr>
@@ -382,9 +376,35 @@ function mountRecipes(sec) {
   const tabs = [...root.querySelectorAll('[data-wfr-tab]')], panels = [...root.querySelectorAll('.wfr__panel')];
   const pick = (b, focus) => {
     tabs.forEach((t) => { const on = t === b; t.setAttribute('aria-selected', String(on)); t.tabIndex = on ? 0 : -1; });
-    panels.forEach((p) => { const on = p.id === b.getAttribute('aria-controls'); p.hidden = !on; p.toggleAttribute('data-on', on); });
+    panels.forEach((p) => {
+      const on = p.id === b.getAttribute('aria-controls');
+      p.hidden = !on;
+      p.toggleAttribute('data-on', on);
+      if (!on) p.querySelector('[data-wfr-map][open]')?.removeAttribute('open');
+    });
     if (focus) b.focus();
   };
+  root.querySelectorAll('[data-wfr-map]').forEach((details) => {
+    const body = details.querySelector('[data-wfr-map-body]');
+    let dispose;
+    details.addEventListener('toggle', async () => {
+      if (!details.open) {
+        dispose?.();
+        dispose = undefined;
+        return;
+      }
+      body.textContent = 'Loading steps…';
+      try {
+        const { mountWorkflowStarterMap } = await import('../../islands/workflowStarterMap.js');
+        if (details.open && details.isConnected && !dispose) {
+          body.replaceChildren();
+          dispose = mountWorkflowStarterMap(body, details.dataset.wfrMap);
+        }
+      } catch {
+        if (details.open) body.textContent = 'Steps are unavailable. Reload the page to try again.';
+      }
+    });
+  });
   tabs.forEach((b, i) => {
     b.addEventListener('click', () => pick(b));
     b.addEventListener('keydown', (e) => {
