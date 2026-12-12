@@ -2,7 +2,7 @@
   "name": "@happier-dev/app",
   "main": "index.ts",
   "version": "0.2.28",
-  "happierExpoRuntimeVersion": "0.2.15-native",
+  "happierExpoRuntimeVersion": "0.2.16-native",
   "happier": {
     "installFreshnessInputs": [
       "app.config.js",
