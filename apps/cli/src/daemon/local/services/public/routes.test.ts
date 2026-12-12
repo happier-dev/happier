@@ -5,7 +5,8 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { createDeferred } from '@/testkit/async/deferred';
 
 import { createLocalServicePublicPreviewServerRoutes, LocalServicePublicPreviewCreateRefusal } from './routes';
-import { DaemonLocalServicePublicPreviewCreateRequestV1Schema } from '@happier-dev/protocol/local/services/public/v1';
+import { getTemporaryRelayAccessOffer } from '@happier-dev/cli-common/relayAccess';
+import { DaemonLocalServicePublicPreviewCreateRequestV1Schema, DaemonLocalServicePublicPreviewStatusResponseV1Schema } from '@happier-dev/protocol/local/services/public/v1';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
@@ -56,10 +57,17 @@ describe('createLocalServicePublicPreviewServerRoutes', () => {
         const post = vi.fn(async () => { throw new Error('Unexpected Home HTTP request'); });
         const routes = createLocalServicePublicPreviewServerRoutes({ token: 'fixture-token', accountId: 'account_owner', homeEnabled: () => false,
             http: { post, async delete() { throw new Error('Unexpected revoke'); } },
-            temporary: { machineId: exposure.machineId, signal: origin.signal, isEnabled: () => true,
+            temporary: { machineId: exposure.machineId, signal: origin.signal, isEnabled: provider => provider === 'cloudflareQuick',
+                describe: id => getTemporaryRelayAccessOffer({ kind: 'builtin', id }),
                 acquire, open, inspect: async () => ({ kind: 'available' }), now: () => 5_000 },
         });
         const binding = { machineId: exposure.machineId, sessionId: exposure.sessionId, previewId: exposure.previewId };
+        const available = DaemonLocalServicePublicPreviewStatusResponseV1Schema.parse({
+            protocolVersion: 1, snapshot: await routes.getStatus(binding),
+        });
+        expect(available.snapshot.temporaryOffers).toEqual([
+            { provider: 'cloudflareQuick', audience: 'public', testOnly: true, availability: 'available' },
+        ]);
         const created = await routes.createExposure({ ...binding, temporaryProvider: 'cloudflareQuick', mode: 'public', ttlMs: 60_000,
             confirmation: { acknowledged: true } });
         expect(created.exposure).toMatchObject({ publicUrl: 'https://fixture.trycloudflare.com', state: 'active',

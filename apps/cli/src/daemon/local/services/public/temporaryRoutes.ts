@@ -128,9 +128,10 @@ export function createTemporaryPreviewRoutes(input: TemporaryPreviewInput, custo
                 .map(async provider => {
                     const description = input.describe?.(provider);
                     if (!description) return null;
+                    const { audience, testOnly } = description;
                     const result = await input.inspect(provider, signal);
-                    return result.kind === 'available' ? { provider, ...description, availability: 'available' as const }
-                        : { provider, ...description, availability: 'unavailable' as const, reasonCode: result.reason };
+                    return result.kind === 'available' ? { provider, audience, testOnly, availability: 'available' as const }
+                        : { provider, audience, testOnly, availability: 'unavailable' as const, reasonCode: result.reason };
                 }))).filter(offer => offer !== null);
         },
         readActiveRoutes(actorAccountId: string): readonly TemporaryPreviewRouteObservation[] {
