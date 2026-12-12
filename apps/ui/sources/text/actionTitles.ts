@@ -107,6 +107,7 @@ const ACTION_TITLE_KEYS = {
     'remote_hosts.edit': 'settings.remoteHostsEditHostTitle',
     'relay.access.disable': 'settings.relayAccess.disableAction',
     'account.sessions.signOutEverywhere': 'settingsApiTokens.signOutEverywhere.title',
+    'account.encryption.hostedWorkflows.set': 'workflows.triggers.custody.optIn.settingTitleHome',
     'account.encryption.historicalKey.forget': 'settingsAccount.forgetEncryptionKey',
     'account.password.change': 'settingsAccount.nativePassword.changePassword',
     'account.password.remove': 'settingsAccount.nativePassword.removePassword',

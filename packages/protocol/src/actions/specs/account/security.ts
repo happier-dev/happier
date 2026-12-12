@@ -6,7 +6,8 @@ import {
 } from '../../../auth/accountSignIns.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { z } from '../../../zodRuntimePolicy.js';
-import { ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1 } from '../../actionIds.js';
+import { ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1, ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1 } from '../../actionIds.js';
+import { AutomationV3HostedEscrowSettingSchema } from '../../../automations/automationApiV3.js';
 import { ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1 } from '../../actionIds.js';
 import { AccountHistoricalEncryptionKeyForgetInputV1Schema, AccountHistoricalEncryptionKeyForgetResultV1Schema, AccountEncryptionAutomationTemplatesRecoverInputV1Schema, AccountEncryptionAutomationTemplatesRecoverResultV1Schema } from '../../../auth/accountSecurity.js';
 import { ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1, ACCOUNT_PASSWORD_ENROLL_PATH_V1, ACCOUNT_PASSWORD_REMOVE_PATH_V1, ACCOUNT_SECURITY_PATH_V1 } from '../../../auth/accountSecurity.js';
@@ -180,6 +181,20 @@ function createAccountSecurityActionSpecs() {
     inputSchema: AccountEncryptionAutomationTemplatesRecoverInputV1Schema,
     outputSchema: AccountEncryptionAutomationTemplatesRecoverResultV1Schema,
     inputHints: { title: 'Recover older automation templates', fields: [] },
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1,
+    executionPlacement: 'client',
+    // The person answers the app's own question first; nobody else can ask for this.
+    approval: { result: 'none' },
+    title: 'Let this Home run encrypted Workflows',
+    description: 'Choose whether the Home may read and keep the encrypted Workflows it runs while the person is away. Turning it off deletes the copies it holds.',
+    safety: 'danger',
+    sideEffectClass: 'write',
+    placements: [],
+    surfaces: { ui: true, voice: false, agent: false, mcp: false, cli: false, rpc: false },
+    inputSchema: AutomationV3HostedEscrowSettingSchema,
+    outputSchema: AutomationV3HostedEscrowSettingSchema,
   } satisfies PreNormalizedActionSpec,
   {
     id: 'account.encryption.historicalKey.forget', executionPlacement: 'client', approval: {result: 'required'},

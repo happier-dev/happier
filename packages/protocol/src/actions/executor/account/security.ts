@@ -2,7 +2,7 @@ import { AccountSignInsListInputSchema, AccountSignInsRevokeInputSchema } from '
 import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 } from '../../actionIds.js';
 import type { PluginAccountDataEraseActionInputV1Schema } from '../../../plugins/data/accountEraseV1.js';
 import { completeActionResult } from '../resultProjection.js';
-import { ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1 } from '../../actionIds.js';
+import { ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1, ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1 } from '../../actionIds.js';
 import { ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1 } from '../../actionIds.js';
 import type { AccountApiTokensCreateActionInputV1Schema, AccountApiTokensUpdateActionInputV1Schema } from '../../../auth/accountApiTokens.js';
 import type { AccountEmailChangeRequestV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordEnrollRequestV1Schema, AccountPasswordRemoveRequestV1Schema } from '../../../auth/accountSecurity.js';
@@ -120,6 +120,16 @@ export async function dispatchAccountSecurity(inv: Pick<CoreInvocation, 'actionI
         }
         return completeActionResult(await deps.accountEncryptionAutomationTemplatesRecoverAction({
           input: {}, context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}),
+        }));
+      }
+
+      if (actionId === ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1) {
+        if (!deps.accountHostedWorkflowsSetAction) {
+          return { ok: false, errorCode: 'target_unavailable', error: 'Only the app where the person makes this choice can change it.' };
+        }
+        return completeActionResult(await deps.accountHostedWorkflowsSetAction({
+          input: parsed.data as AdmittedActionInputById['account.encryption.hostedWorkflows.set'], context: ctx,
+          ...(ctx.signal ? { signal: ctx.signal } : {}),
         }));
       }
 

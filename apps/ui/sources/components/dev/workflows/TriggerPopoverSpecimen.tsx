@@ -2,11 +2,14 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { HostedWorkflowCustodyGroup } from '@/components/automations/settings/HostedWorkflowCustodySection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { ItemList } from '@/components/ui/lists/ItemList';
 import { HostedDataViewScheduleFields, initialHostedScheduleDelivery, type HostedScheduleDeliveryDraft } from '@/components/workflows/triggers/HostedDataViewScheduleFields';
 import { TriggerPopover } from '@/components/workflows/triggers/TriggerPopover';
 import { TriggerRunsOnRow } from '@/components/workflows/triggers/TriggerRunsOnRow';
 import { TriggerArmCustodyRow } from '@/components/workflows/triggers/TriggerArmCustodyRow';
+import type { HostedWorkflowCustody } from '@/components/automations/settings/useHostedWorkflowCustody';
 import type { AutomationArmingPlacementV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { TriggerFormValue } from '@/components/workflows/triggers/sessionTriggerForm';
@@ -16,22 +19,55 @@ import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 const noopAsync = async () => {};
 const noop = () => {};
 
-type CustodyScene = 'custody-hosted' | 'custody-home' | 'custody-own' | 'custody-team' | 'custody-channels';
+type CustodyScene = 'custody-hosted' | 'custody-off' | 'custody-home-off' | 'custody-checking' | 'custody-unreadable' | 'custody-save-failed' | 'custody-unfinished' | 'custody-home' | 'custody-own' | 'custody-team' | 'custody-channels';
 type DeliveryScene = 'alert' | 'digest';
-export type TriggerPopoverSpecimenScene = 'daily' | 'hourly' | 'new' | DeliveryScene | CustodyScene;
+/** The same choice on Run settings. */
+const RUN_SETTINGS_SCENES = ['run-settings-off', 'run-settings-on', 'run-settings-home', 'run-settings-checking', 'run-settings-unreadable', 'run-settings-save-failed', 'run-settings-unfinished'] as const;
+export type TriggerPopoverSpecimenScene = 'daily' | 'hourly' | 'new' | DeliveryScene | CustodyScene | typeof RUN_SETTINGS_SCENES[number];
 type Scene = TriggerPopoverSpecimenScene;
 
 /** The placement each custody scene stands for; Home's shared placement check picks the custody. */
 const CUSTODY_PLACEMENTS: Readonly<Record<CustodyScene, AutomationArmingPlacementV1>> = {
   'custody-hosted': { kind: 'preset', accountId: 'me', presetOwnerAccountId: 'me' },
   'custody-home': { kind: 'preset', accountId: 'me', presetOwnerAccountId: 'me' },
+  'custody-off': { kind: 'preset', accountId: 'me', presetOwnerAccountId: 'me' },
+  'custody-home-off': { kind: 'preset', accountId: 'me', presetOwnerAccountId: 'me' },
+  'custody-checking': { kind: 'preset', accountId: 'me', presetOwnerAccountId: 'me' },
+  'custody-unreadable': { kind: 'preset', accountId: 'me', presetOwnerAccountId: 'me' },
+  'custody-unfinished': { kind: 'preset', accountId: 'me', presetOwnerAccountId: 'me' },
+  'custody-save-failed': { kind: 'preset', accountId: 'me', presetOwnerAccountId: 'me' },
   'custody-own': { kind: 'preset', accountId: 'me', presetOwnerAccountId: 'me', controllerAccountId: 'me' },
   'custody-team': { kind: 'preset', accountId: 'me', presetOwnerAccountId: 'team-owner', controllerAccountId: 'team-owner' },
   'custody-channels': { kind: 'scheduled-data-view' },
 };
 
+/** What the Account chose in each scene; a scene not named here has allowed it. */
+const CUSTODY_CHOICES: Readonly<Partial<Record<Scene, HostedWorkflowCustody['choice']>>> = {
+  'custody-off': 'off',
+  'custody-home-off': 'off',
+  'custody-checking': 'loading',
+  'custody-unreadable': 'unreadable',
+  'custody-save-failed': 'off',
+  'custody-unfinished': 'unfinished',
+  'run-settings-off': 'off',
+  'run-settings-home': 'off',
+  'run-settings-checking': 'loading',
+  'run-settings-unreadable': 'unreadable',
+  'run-settings-save-failed': 'off',
+  'run-settings-unfinished': 'unfinished',
+};
+
+/** Pressing Allow in an off scene stores it here, so the row shows what it says next. */
+function useSpecimenCustody(scene: Scene): HostedWorkflowCustody {
+  const [choice, setChoice] = React.useState<HostedWorkflowCustody['choice']>(CUSTODY_CHOICES[scene] ?? 'on');
+  return {
+    choice, saving: false, saveFailed: scene.endsWith('save-failed'), retry: noop,
+    change: async enabled => { setChoice(enabled ? 'on' : 'off'); return true; },
+  };
+}
+
 export function isTriggerPopoverSpecimenScene(value: string | undefined): value is Scene {
-  return value === 'daily' || value === 'hourly' || value === 'new' || value === 'alert' || value === 'digest' || (value !== undefined && value in CUSTODY_PLACEMENTS);
+  return value === 'daily' || value === 'hourly' || value === 'new' || value === 'alert' || value === 'digest' || (value !== undefined && (value in CUSTODY_PLACEMENTS || RUN_SETTINGS_SCENES.some(scene => scene === value)));
 }
 
 const FORMS: Readonly<Record<'daily' | 'hourly', TriggerFormValue>> = {
@@ -70,7 +106,9 @@ const FORMS: Readonly<Record<'daily' | 'hourly', TriggerFormValue>> = {
 /**
  * Dev-only: the real trigger popover on a saved Account schedule (`?scene=daily|hourly|new`), a scheduled
  * saved View that sends an alert or a digest (`?scene=alert|digest`, lab data-views v6 and v8), or a new trigger
- * with its unattended custody row (`?scene=custody-hosted|custody-home|custody-own|custody-team|custody-channels`; `custody-home` is a self-hosted Home), anchored
+ * with its unattended custody row (`?scene=custody-hosted|custody-home|custody-own|custody-team|custody-channels`; `custody-home` is a self-hosted Home;
+ * `custody-off|custody-home-off|custody-checking|custody-unreadable|custody-save-failed|custody-unfinished` are the Account's choice),
+ * or the same choice on Run settings (`?scene=run-settings-off|-on|-home|-checking|-unreadable|-save-failed|-unfinished`), anchored
  * under a button the way a Library row anchors it. Never linked from product surfaces.
  */
 export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene }>) {
@@ -81,8 +119,17 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene }>) {
   const [delivery, setDelivery] = React.useState<HostedScheduleDeliveryDraft>(
     { ...initialHostedScheduleDelivery, ...(props.scene === 'alert' || props.scene === 'digest' ? { outcome: props.scene } : {}) });
   const sends = props.scene === 'alert' || props.scene === 'digest';
+  const custody = useSpecimenCustody(props.scene);
   const saved = props.scene === 'daily' || props.scene === 'hourly' ? FORMS[props.scene] : null;
   const placement = props.scene in CUSTODY_PLACEMENTS ? CUSTODY_PLACEMENTS[props.scene as CustodyScene] : null;
+  if (props.scene.startsWith('run-settings')) {
+    return (
+      <ItemList>
+        <HostedWorkflowCustodyGroup custody={custody}
+          homeServerUrl={props.scene === 'run-settings-home' ? 'https://home.example.test' : HAPPIER_CLOUD_ORIGIN} />
+      </ItemList>
+    );
+  }
   return (
     <View style={styles.page} testID="trigger-popover-specimen">
       <View ref={anchorRef} collapsable={false} style={styles.anchor}>
@@ -123,7 +170,8 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene }>) {
                 description={t('workflows.triggers.editor.runsOnAccountDescription')}
               />
               {placement ? <TriggerArmCustodyRow testID="trigger-popover-specimen-custody" placement={placement}
-                homeServerUrl={props.scene === 'custody-home' ? 'https://home.example.test' : HAPPIER_CLOUD_ORIGIN} /> : null}
+                hostedWorkflowCustody={custody}
+                homeServerUrl={props.scene.startsWith('custody-home') ? 'https://home.example.test' : HAPPIER_CLOUD_ORIGIN} /> : null}
             </>
           )}
           machineId={null}

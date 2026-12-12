@@ -7,6 +7,7 @@ import {
 import type { z } from '../zodRuntimePolicy.js';
 import {
   ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1,
+  ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1,
   ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1,
   ACTION_ID_FAMILIES_V1,
   DECISION_ACTION_IDS,
@@ -61,6 +62,7 @@ export const AGENT_ACTION_EXCLUSION_REASONS = Object.freeze({
   [ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1]: 'Terminal pairing requires the person’s Approve press on an authenticated client.',
   'account.apiTokens.create': 'Token creation is human-only: the new bearer secret must never enter an Agent or MCP flow (owner ruling 2026-11-07).',
   [ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1]: 'Adding a device to an Account requires the person’s Approve press on a trusted device.',
+  [ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1]: 'Letting a Home read encrypted Workflows requires the person’s own choice in the app.',
   'plugins.permissions.grants.request': 'Permission requests originate from host-stamped plugin provenance, not a user UI operation.',
   'session.view.toolCalls.set': 'Plan 60 §6 reserves transcript visibility for human UI, user Voice and genuine CLI callers.',
   [MCP_APP_RESOURCE_READ_ACTION_ID_V1]: INTERNAL_ACTION_REASONS[MCP_APP_RESOURCE_READ_ACTION_ID_V1],

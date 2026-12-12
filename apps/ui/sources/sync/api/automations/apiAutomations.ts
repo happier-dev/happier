@@ -185,6 +185,23 @@ export async function getAutomationHostedEscrowSetting(
     return AutomationV3HostedEscrowSettingSchema.parse(raw);
 }
 
+/** Turning it off also deletes every copy this Home holds. The answer is the stored choice. */
+export async function setAutomationHostedEscrowSetting(
+    credentials: AuthCredentials,
+    setting: AutomationV3HostedEscrowSetting,
+    context: AutomationRequestContext,
+    signal?: AbortSignal,
+): Promise<AutomationV3HostedEscrowSetting> {
+    const response = await requestAutomation(credentials, context, '/v3/automations/settings/hosted-escrow', {
+        method: setting.enabled ? 'PUT' : 'DELETE',
+        headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: setting.enabled }),
+        ...(setting.enabled ? { body: JSON.stringify(setting) } : {}),
+        ...(signal ? { signal } : {}),
+    });
+    if (!setting.enabled && response.status === 204) return { enabled: false };
+    return AutomationV3HostedEscrowSettingSchema.parse(await readAutomationJsonOrThrow(response));
+}
+
 /** A complete strict record replaces the server-owned Automation settings projection. */
 export async function updateAutomationSettings(
     credentials: AuthCredentials,

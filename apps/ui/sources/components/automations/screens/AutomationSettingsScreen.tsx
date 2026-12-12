@@ -23,6 +23,7 @@ import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
 import { formatAutomationErrorMessage } from '@/components/automations/automationErrorFormatting';
 import { WORKFLOW_RUN_SETTINGS } from '@/components/automations/settings/workflowRunSettings';
+import { HostedWorkflowCustodySection } from '@/components/automations/settings/HostedWorkflowCustodySection';
 import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
 
 
@@ -244,6 +245,7 @@ export function AutomationSettingsScreen(): React.ReactElement {
                     )}
                 />
             </ItemGroup>
+            {accountLifetime ? <HostedWorkflowCustodySection scope={accountLifetime.scope} /> : null}
         </ItemList>
     );
 }

@@ -365,6 +365,7 @@ import type {
   AccountPasswordRemoveRequestV1,
   AccountSecurityGetResponseV1,
 } from '../../auth/accountSecurity.js';
+import type { AutomationV3HostedEscrowSetting } from '../../automations/automationApiV3.js';
 import type { AccountHistoricalEncryptionKeyForgetResultV1, AccountEncryptionAutomationTemplatesRecoverResultV1 } from '../../auth/accountSecurity.js';
 import type { PluginMachineMaterializationRefV1 } from '../../plugins/availability/materializationRefV1.js';
 import type { PluginSettingsAdministrationActionIdV1 } from '../../plugins/settingsAdministration.js';
@@ -3624,6 +3625,12 @@ export type ActionExecutorDeps = Readonly<{
     context: ActionExecutorContext;
     signal?: AbortSignal;
   }>) => Promise<AccountHistoricalEncryptionKeyForgetResultV1 | ActionExecuteFailure>;
+  /** The app's own Account sign-in; the Home refuses any other. */
+  accountHostedWorkflowsSetAction?: (args: Readonly<{
+    input: AutomationV3HostedEscrowSetting;
+    context: ActionExecutorContext;
+    signal?: AbortSignal;
+  }>) => Promise<AutomationV3HostedEscrowSetting | ActionExecuteFailure>;
   accountEncryptionAutomationTemplatesRecoverAction?: (args: Readonly<{
     input: Record<string, never>;
     context: ActionExecutorContext;

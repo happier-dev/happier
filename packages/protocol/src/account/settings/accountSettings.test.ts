@@ -83,6 +83,14 @@ it('preserves the Account choice to ask before loading external GIFs', () => {
   expect(accountSettingsParse({ askBeforeLoadingExternalGifs: true }).askBeforeLoadingExternalGifs).toBe(true);
 });
 
+it('keeps hosted encrypted Workflows off until the person allows them, and only their own Action can', () => {
+  expect(accountSettingsParse({}).hostedWorkflowCustodyAllowed).toBe(false);
+  expect(accountSettingsParse({ hostedWorkflowCustodyAllowed: 'true' }).hostedWorkflowCustodyAllowed).toBe(false);
+  expect(accountSettingsParse({ hostedWorkflowCustodyAllowed: true }).hostedWorkflowCustodyAllowed).toBe(true);
+  // A declared setting can be changed by agents through `settings.set`.
+  expect(JSON.stringify(BUILT_IN_SETTINGS_METADATA_V1)).not.toContain('hostedWorkflowCustodyAllowed');
+});
+
 it('enables side question transcript access by default and preserves an explicit opt-out', () => {
   expect(accountSettingsParse({}).sideQuestionTranscriptAccess).toBe(true);
   expect(accountSettingsParse({ sideQuestionTranscriptAccess: false }).sideQuestionTranscriptAccess).toBe(false);
@@ -268,6 +276,7 @@ describe('coordinator creation preferences', () => {
 });
 import { readAcpCatalogTransferSourceV2 } from '../../acp/catalog/transferAcpCatalogV2.js';
 import { applyAccountSettingMutationV1 } from './accountSettingMutationV1.js';
+import { BUILT_IN_SETTINGS_METADATA_V1 } from '../../actions/settings/builtInSettingsMetadata.js';
 
 type ActionSurface = NonNullable<ActionEnablementContext['surface']>;
 

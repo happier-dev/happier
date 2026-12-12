@@ -4730,11 +4730,26 @@ when the Account has a retained arm. Enabling it allows controllerless arming
 and start admission. Happier Cloud uses `hosted_secret_delegation` Terms
 acceptance. A self-hosted Home skips that legal confirmation. Both check the
 selected resources' `hostedWorkerConsents`. Account opt-out and retirement
-withdraw the arm through the queued-start owner. The arming device reads this
-setting through `GET /v3/automations/settings/hosted-escrow` before it opens
-the preset. When the setting is off or cannot be read, the save refuses with
-`automation_hosted_escrow_not_enabled` or `automation_hosted_escrow_unavailable`
-and sends no Workflow or preset content.
+withdraw the arm through the queued-start owner. The arming device requires
+two records before it opens the preset, and reads both each time: this setting,
+through `GET /v3/automations/settings/hosted-escrow`, and the person's own Allow,
+`hostedWorkflowCustodyAllowed` in the encrypted Account settings. The Home
+can't write the second one, so its word alone never releases content. When
+either is off the save refuses with `automation_hosted_escrow_not_enabled`;
+when either cannot be read or opened it refuses with
+`automation_hosted_escrow_unavailable`. It sends no Workflow or preset content.
+An encrypted settings copy doesn't prove it is the newest one: a Home could
+answer with an older copy from while the person had it on.
+
+`account.encryption.hostedWorkflows.set` changes both. The Allow is written
+after the Home's setting and cleared before it. If only one write succeeds, the
+app says the change is half saved, refuses new arms and offers both answers
+again. Only the signed-in
+person in the app can run it: agents, MCP, the CLI and plugins have no binding
+for it, and the Home refuses a Machine's sign-in. The app asks before each change
+and, on Happier Cloud, records the Terms acceptance before it turns the setting
+on. Turning it off is a `DELETE`, which withdraws every hosted arm, including
+scheduled delivery arms.
 
 Scheduled hosted Data View delivery (`hostedDelivery`) is exempt from the
 Account's hosted escrow setting and uses the View's delivery consent. Opting

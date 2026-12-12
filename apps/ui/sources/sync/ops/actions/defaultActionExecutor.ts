@@ -318,6 +318,7 @@ import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/server
 import { resolveAgentIdForPermissionUi } from '@/agents/catalog/resolve';
 import { resolveSessionPermissionBehavior } from '@/sync/ops/sessionPermissionAnswers';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { setHostedWorkflowCustody } from '@/sync/ops/settings/hostedWorkflowCustody';
 import { createSettingsDeclarationAction, isBuiltInLocalSettingMutation, readSettingsDeclarationOperation } from './settingsDeclarationAction';
 import { executeUiApprovalProfileChange, readApprovalProfileCatalog, readBoundApprovalProfile } from '@/sync/engine/settings/approvalProfileCatalog';
 import { createAtmosphereSettingServices } from './atmosphereSettingServices';
@@ -3033,6 +3034,10 @@ function deferActionPort<T>(create: () => T): () => T {
       }
       accountContext?.assertCurrent();
       return await recoverHistoricalAutomationTemplates({ settingsScope: scope, ...(signal ? { signal } : {}) });
+    },
+    accountHostedWorkflowsSetAction: async ({ input, signal }) => {
+      if (!accountContext) return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
+      return await accountContext.runPrepared(() => setHostedWorkflowCustody(accountContext, input, signal));
     },
     accountHistoricalEncryptionKeyForgetAction: async ({ context, signal }) => {
       const scope = accountContext?.accountLifetime.scope ?? getActiveServerAccountScope();

@@ -1,11 +1,16 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 
 import { TriggerArmCustodyRow } from './TriggerArmCustodyRow';
+
+type Custody = React.ComponentProps<typeof TriggerArmCustodyRow>['hostedWorkflowCustody'];
+const custodyChoice = (patch: Partial<Custody>): Custody => ({
+  choice: 'on', saving: false, saveFailed: false, change: async () => true, retry: () => {}, ...patch,
+});
 
 const SELF_HOSTED = 'https://home.example.test';
 const personalPreset = {
@@ -17,12 +22,14 @@ const personalPreset = {
 async function renderRowText(
   placement: React.ComponentProps<typeof TriggerArmCustodyRow>['placement'],
   homeServerUrl = HAPPIER_CLOUD_ORIGIN,
+  custody: Partial<Custody> = {},
 ): Promise<string> {
   const screen = await renderScreen(
     <TriggerArmCustodyRow
       testID="custody"
       placement={placement}
       homeServerUrl={homeServerUrl}
+      hostedWorkflowCustody={custodyChoice(custody)}
     />,
   );
   return screen.getTextContent();
@@ -90,6 +97,32 @@ describe('unattended custody row', () => {
       );
       expect(text).not.toContain(t('workflows.triggers.custody.heldByHappier'));
     }
+  });
+
+  it.each([
+    ['off', 'offDescription'],
+    ['loading', 'checking'],
+    ['unreadable', 'unreadableValue'],
+  ] as const)('never says Happier holds a workflow while the person’s choice is %s', async (choice, shown) => {
+    const text = await renderRowText(personalPreset, HAPPIER_CLOUD_ORIGIN, { choice });
+    expect(text).toContain(t(`workflows.triggers.custody.optIn.${shown}`));
+    expect(text).not.toContain(t('workflows.triggers.custody.heldByHappier'));
+    expect(text).not.toContain(t('workflows.triggers.custody.armedState'));
+  });
+
+  it('asks nothing for a scheduled delivery, which carries its own consent', async () => {
+    const text = await renderRowText({ kind: 'scheduled-data-view' }, HAPPIER_CLOUD_ORIGIN, { choice: 'off' });
+    expect(text).toContain(t('workflows.triggers.custody.heldByHappier'));
+  });
+
+  it('retries a choice it could not read without changing it', async () => {
+    const retry = vi.fn();
+    const change = vi.fn(async () => true);
+    const screen = await renderScreen(<TriggerArmCustodyRow testID="custody" placement={personalPreset}
+      homeServerUrl={HAPPIER_CLOUD_ORIGIN} hostedWorkflowCustody={custodyChoice({ choice: 'unreadable', retry, change })} />);
+    await screen.pressByTestIdAsync('custody-retry');
+    expect(retry).toHaveBeenCalledOnce();
+    expect(change).not.toHaveBeenCalled();
   });
 
   it.each([

@@ -520,6 +520,7 @@ export function isSessionOrganizationAppearanceActionId(value: string): value is
   return (SESSION_ORGANIZATION_APPEARANCE_ACTION_IDS as readonly string[]).includes(value);
 }
 export const ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1 = 'account.devices.approve' as const;
+export const ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1 = 'account.encryption.hostedWorkflows.set' as const;
 export const ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1 = 'account.terminals.approve' as const;
 export const ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1 = 'account.apiTokens.create' as const;
 export const ACCOUNT_API_TOKENS_UPDATE_ACTION_ID_V1 = 'account.apiTokens.update' as const;
@@ -1231,6 +1232,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1,
     'account.encryption.historicalKey.forget',
     'account.encryption.automationTemplates.recover',
+    ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1,
     'account.security.get',
     'account.password.enroll',
     'account.password.change',

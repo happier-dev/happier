@@ -10,11 +10,12 @@ import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protoco
 
 import { randomUUID } from '@/platform/randomUUID';
 import { createMachinePresetActionClient } from '@/sync/api/machines/managedMachinePresets';
-import { AutomationApiError, getAutomationHostedEscrowSetting } from '@/sync/api/automations/apiAutomations';
+import { AutomationApiError } from '@/sync/api/automations/apiAutomations';
 import { createActivePluginCollectionClientForContractRef } from '@/sync/api/plugins/data/activePluginCollectionClient';
 import type { createWorkflowRunAccountStorage } from '@/sync/api/automations/apiWorkflowRunStorage';
 import { isWorkflowOperationErrorCode } from '@/sync/domains/workflows/workflowActionError';
 import { prepareHostedWorkflowAutomationArmV1 } from '@/sync/ops/machines/managedMachinePresetCustody';
+import { readHostedWorkflowCustody } from '@/sync/ops/settings/hostedWorkflowCustody';
 
 import type { LazyActionAccountContext } from './actionAccountContext';
 
@@ -25,18 +26,19 @@ function refuse(code: 'automation_hosted_escrow_not_enabled' | 'automation_hoste
 }
 
 /**
- * A hosted Workflow arm hands this Home content it could not read before, so the Account's own opt-in is
- * read before anything is opened or sent. The Home checks the same setting again when it stores the arm.
+ * A hosted Workflow arm hands this Home content it could not read before, so the person's own Allow is read
+ * from their encrypted settings before anything is opened or sent. The Home's word alone is not enough: both
+ * must hold. The Home checks its own setting again when it stores the arm.
  */
 async function requireHostedEscrowOptIn(account: LazyActionAccountContext, signal: AbortSignal | undefined): Promise<void> {
-    const setting = await getAutomationHostedEscrowSetting(account.credentials, account, signal).catch((error: unknown) => {
+    const choice = await readHostedWorkflowCustody(account, signal).catch((error: unknown) => {
         signal?.throwIfAborted();
         account.assertCurrent();
         // A refusal the Home already typed (signed out, for one) keeps its own code.
         if (error instanceof AutomationApiError && isWorkflowOperationErrorCode(error.code ?? null)) throw error;
         return refuse('automation_hosted_escrow_unavailable', error);
     });
-    if (!setting.enabled) refuse('automation_hosted_escrow_not_enabled');
+    if (choice !== 'on') refuse('automation_hosted_escrow_not_enabled');
 }
 
 /**

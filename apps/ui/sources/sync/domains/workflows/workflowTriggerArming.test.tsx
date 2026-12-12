@@ -1,9 +1,11 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { ArmedWorkflowRunMaterialV1Schema } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { AutomationArmingGrantV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
@@ -54,6 +56,13 @@ const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, p
 const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { addWorkflowTrigger, updateWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
 const { TriggerPresetCustodyRow } = await import('@/components/workflows/triggers/TriggerArmCustodyRow');
+const { HostedWorkflowCustodySection } = await import('@/components/automations/settings/HostedWorkflowCustodySection');
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+const { Modal } = await import('@/modal');
+const { HAPPIER_CLOUD_ORIGIN } = await import('@happier-dev/cli-common/happierCloud');
+const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { t } = await import('@/text');
 const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
 const { resolveWorkflowProblemPresentation } = await import('@/components/workflows/presentation/workflowProblemPresentation');
@@ -74,6 +83,7 @@ beforeEach(() => {
     previous = storage.getState(); applied = getAppliedActiveServerSnapshot(); available = isAppliedActiveServerRuntimeAvailable();
 });
 afterEach(async () => {
+    vi.restoreAllMocks();
     disposeLoader?.();
     disposeLoader = undefined;
     await standardCleanup();
@@ -85,7 +95,8 @@ afterEach(async () => {
 
 /** One person's E2EE Home with a verified Account recipient, their own controller-less preset and Automation persistence. */
 async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' = 'e2ee',
-    controller?: Readonly<{ machineId: string; installationId: string }>, accountEncryptionMode: 'e2ee' | 'plain' = 'e2ee') {
+    controller?: Readonly<{ machineId: string; installationId: string }>, accountEncryptionMode: 'e2ee' | 'plain' = 'e2ee',
+    serverUrl = 'https://hosted-trigger-arm.example') {
     disposeLoader = await installRealActionExecutorModuleLoader();
     const recoverySecret = new Uint8Array(32).fill(17);
     const credentials = {
@@ -93,7 +104,7 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
         secret: encodeBase64(recoverySecret, 'base64url'),
     };
     const serverId = await harness.addHome({
-        name: 'Hosted trigger Home', serverUrl: 'https://hosted-trigger-arm.example',
+        name: 'Hosted trigger Home', serverUrl,
         accountId, serverIdentityId: homeId, currentAccount: true, accountEncryptionMode,
         // A plain Account holds no key material on this device.
         credentials: accountEncryptionMode === 'plain' ? { token: credentials.token } : credentials,
@@ -156,6 +167,7 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
 
     // The person let this Home hold encrypted Workflows; a case that did not says so.
     answerHostedEscrow(serverId, { body: { enabled: true } });
+    const settings = storeAccountSettings(serverId, accountEncryptionMode, recoverySecret, { hostedWorkflowCustodyAllowed: true });
 
     // The trigger save retains requester custody on each assigned Machine; this person's own Machine needs none.
     harness.answer(serverId, 'POST /v1/machines/read-batch', { select: raw => ({ body: MachineReadBatchResponseV1Schema.parse({
@@ -179,14 +191,63 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
         return { status: response.status, body };
     };
     harness.answer(serverId, 'POST /v3/automations', { select: persist('POST') });
-    return { serverId, ownerWriteRecipient, content, writes, rows, encryption, credentials, recoverySecret, binding, signedXWingRecipient,
+    return { serverId, settings, persistCreate: persist('POST'), ownerWriteRecipient, content, writes, rows, encryption, credentials, recoverySecret, binding, signedXWingRecipient,
         accountSigningPublicKey: binding.mlDsa65Pk };
 }
 
+const accountSettingsPath = '/v2/account/settings';
+/** The Account's settings as its Home stores them. On an encrypted Account only its key holders can change what they say. */
+function storeAccountSettings(serverId: string, mode: 'e2ee' | 'plain', secret: Uint8Array, initial: Record<string, unknown>) {
+    const sealing = { kind: 'account_settings', material: { type: 'legacy', secret } } as const;
+    const seal = (raw: Record<string, unknown>) => mode === 'plain' ? { t: 'plain' as const, v: raw }
+        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ ...sealing, payload: raw, randomBytes: getRandomBytes,
+            writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }) }) };
+    const stored: { version: number; content: { t: 'plain'; v: Record<string, unknown> } | { t: 'encrypted'; c: string } } = { version: 1, content: seal(initial) };
+    const answerWrites = () => harness.answer(serverId, `POST ${accountSettingsPath}`, { select: input => {
+        const write = input as Readonly<{ content: typeof stored.content; expectedVersion: number }>;
+        if (write.expectedVersion !== stored.version) {
+            return { body: { success: false, error: 'version-mismatch', currentVersion: stored.version, currentContent: stored.content } };
+        }
+        stored.version += 1; stored.content = write.content;
+        return { body: { success: true, version: stored.version } };
+    } });
+    harness.answer(serverId, `GET ${accountSettingsPath}`, { select: () => ({ body: stored }) });
+    answerWrites();
+    return {
+        /** Another of the person's devices saves their settings. */
+        writeElsewhere: (raw: Record<string, unknown>) => { stored.version += 1; stored.content = seal(raw); },
+        /** The Home answers with content of its own. */
+        replace: (content: typeof stored.content) => { stored.version += 1; stored.content = content; },
+        refuseWrites: () => harness.answer(serverId, `POST ${accountSettingsPath}`, { status: 503, body: { error: 'unavailable' } }),
+        answerWrites,
+        readAllow: (): unknown => {
+            const { content } = stored;
+            const raw = content.t === 'plain' ? content.v : openAccountScopedBlobCiphertext({ ...sealing, ciphertext: content.c })?.value;
+            return (raw as Record<string, unknown> | undefined)?.hostedWorkflowCustodyAllowed;
+        },
+    };
+}
+
 const hostedEscrowPath = '/v3/automations/settings/hosted-escrow';
+/** Home's stored choice, changed only by its own PUT and DELETE. */
+function storeHostedEscrow(serverId: string, enabled: boolean) {
+    const stored = { enabled, writes: [] as string[] };
+    answerHostedEscrow(serverId, { select: () => ({ body: { enabled: stored.enabled } }) });
+    harness.answer(serverId, `PUT ${hostedEscrowPath}`, { select: input => {
+        stored.enabled = (input as { enabled: boolean }).enabled; stored.writes.push('PUT');
+        return { body: { enabled: stored.enabled } };
+    } });
+    harness.answer(serverId, `DELETE ${hostedEscrowPath}`, { select: () => {
+        stored.enabled = false; stored.writes.push('DELETE');
+        return { status: 204, body: null };
+    } });
+    return stored;
+}
 function answerHostedEscrow(serverId: string, answer: Parameters<typeof harness.answer>[2]) {
     harness.answer(serverId, `GET ${hostedEscrowPath}`, answer);
 }
+
+type ArmingSettings = ReturnType<typeof storeAccountSettings>;
 
 /** No request carried the arm, the opened preset or the arm's signing seed. */
 function expectNoMaterialSent() {
@@ -199,6 +260,185 @@ function readHostedArm(input: Record<string, unknown>) {
     if (!grant || grant.issuerMode !== 'hosted_escrow') throw new Error(`Expected a hosted arm, got ${JSON.stringify(grant)}`);
     return { grant, material: ArmedWorkflowRunMaterialV1Schema.parse(grant.hostedMaterial) };
 }
+
+describe('letting this Home read and keep encrypted Workflows', () => {
+    const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
+    const optIn = (key: string) => t(`workflows.triggers.custody.optIn.${key}` as 'workflows.triggers.custody.optIn.off');
+
+    it('asks before the save, stores nothing when the person cancels, and lets the save arm once they allow it', async () => {
+        const home = await createArmingHome();
+        const stored = storeHostedEscrow(home.serverId, false);
+        home.settings.writeElsewhere({});
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false).mockResolvedValue(true);
+        const show = vi.spyOn(Modal, 'show');
+        try {
+            const row = await renderScreen(<TriggerPresetCustodyRow testID="custody" target={project} />);
+            await vi.waitFor(() => expect(row.getTextContent()).toContain(optIn('offDescriptionHome')));
+            expect(row.getTextContent()).not.toContain(t('workflows.triggers.custody.armedState'));
+            await row.pressByTestIdAsync('custody-allow');
+            expect(confirm).toHaveBeenCalledOnce();
+            expect(stored.writes).toEqual([]);
+            expect(home.settings.readAllow()).toBeUndefined();
+            await row.pressByTestIdAsync('custody-allow');
+            await vi.waitFor(() => expect(row.getTextContent()).toContain(optIn('allowed')));
+            // The Home's setting and the person's own encrypted Allow are both stored.
+            expect(stored.writes).toEqual(['PUT']);
+            expect(home.settings.readAllow()).toBe(true);
+            expect(row.getTextContent()).toContain(t('workflows.triggers.custody.heldByThisHome'));
+            // Allowing sends no Workflow. The save does, and it arms. This self-hosted Home has no Terms to accept.
+            expectNoMaterialSent();
+            expect(show).not.toHaveBeenCalled();
+            expect(harness.requestsFor('/v1/account/legal/terms-acceptance')).toEqual([]);
+            await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            }) }, project, trigger: schedule });
+            readHostedArm(home.writes[0]!.input);
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it.each([['accepts', true], ['declines', false]] as const)('asks for the Happier Cloud Terms the arm needs, and allows nothing unless the person %s', async (_name, accepts) => {
+        const home = await createArmingHome('e2ee', undefined, 'e2ee', HAPPIER_CLOUD_ORIGIN);
+        const stored = storeHostedEscrow(home.serverId, false);
+        home.settings.writeElsewhere({});
+        const recorded: unknown[] = [];
+        // Happier Cloud stores no arm before this Account accepted the Terms for it.
+        const persist = home.persistCreate;
+        harness.answer(home.serverId, 'POST /v3/automations', { select: async (input, request) =>
+            recorded.length > 0 ? await persist(input, request) : { status: 403, body: { error: 'terms_acceptance_required' } } });
+        harness.answer(home.serverId, 'GET /v1/account/legal/terms-acceptance', { body: { accepted: false } });
+        harness.answer(home.serverId, 'POST /v1/account/legal/terms-acceptance', { select: input => {
+            recorded.push(input);
+            return { body: { accepted: true } };
+        } });
+        vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+        vi.spyOn(Modal, 'show').mockImplementation(config => {
+            (config.props as { onDecision: (accepted: boolean) => void }).onDecision(accepts);
+            return 'terms';
+        });
+        try {
+            const row = await renderScreen(<TriggerPresetCustodyRow testID="custody" target={project} />);
+            await vi.waitFor(() => expect(row.getTextContent()).toContain(optIn('offDescription')));
+            await row.pressByTestIdAsync('custody-allow');
+            if (accepts) {
+                await vi.waitFor(() => expect(row.getTextContent()).toContain(optIn('allowed')));
+                expect(recorded).toEqual([expect.objectContaining({ context: 'hosted_secret_delegation' })]);
+                expect(stored.writes).toEqual(['PUT']);
+                await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
+                    defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+                }) }, project, trigger: schedule });
+                readHostedArm(home.writes[0]!.input);
+            } else {
+                expect(row.getTextContent()).toContain(optIn('offDescription'));
+                expect(recorded).toEqual([]);
+                expect(stored.writes).toEqual([]);
+                expect(home.settings.readAllow()).toBeUndefined();
+                expectNoMaterialSent();
+            }
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it('turns it on and off from Run settings, asking each time', async () => {
+        const home = await createArmingHome();
+        const stored = storeHostedEscrow(home.serverId, false);
+        home.settings.writeElsewhere({});
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+        try {
+            const screen = await renderScreen(<InjectedAuthProvider credentials={home.credentials}>
+                <HostedWorkflowCustodySection scope={{ serverId: home.serverId, accountId }} /></InjectedAuthProvider>);
+            const toggle = () => screen.findByTestId('automation-settings-hosted-workflows-switch');
+            await vi.waitFor(() => expect(toggle()?.props.value).toBe(false));
+            await act(async () => { toggle()!.props.onValueChange(true); });
+            await vi.waitFor(() => expect(toggle()?.props.value).toBe(true));
+            expect(home.settings.readAllow()).toBe(true);
+            await act(async () => { toggle()!.props.onValueChange(false); });
+            await vi.waitFor(() => expect(toggle()?.props.value).toBe(false));
+            expect(stored.writes).toEqual(['PUT', 'DELETE']);
+            expect(home.settings.readAllow()).toBe(false);
+            expect(confirm).toHaveBeenCalledTimes(2);
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it('shows what the Home holds after a save it refused, and never shows an unreadable choice as off or on', async () => {
+        const home = await createArmingHome();
+        storeHostedEscrow(home.serverId, false);
+        home.settings.writeElsewhere({});
+        harness.answer(home.serverId, `PUT ${hostedEscrowPath}`, { status: 503, body: { error: 'unavailable' } });
+        vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+        try {
+            const screen = await renderScreen(<InjectedAuthProvider credentials={home.credentials}>
+                <HostedWorkflowCustodySection scope={{ serverId: home.serverId, accountId }} /></InjectedAuthProvider>);
+            const toggle = () => screen.findByTestId('automation-settings-hosted-workflows-switch');
+            await vi.waitFor(() => expect(toggle()?.props.value).toBe(false));
+            await act(async () => { toggle()!.props.onValueChange(true); });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(optIn('saveFailed')));
+            expect(toggle()?.props.value).toBe(false);
+
+            // The reply is lost and the Home can't be read either: the choice is unknown until a retry answers.
+            answerHostedEscrow(home.serverId, { status: 503, body: { error: 'unavailable' } });
+            await act(async () => { toggle()!.props.onValueChange(true); });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(optIn('unreadable')));
+            expect(toggle()).toBeNull();
+            answerHostedEscrow(home.serverId, { body: { enabled: true } });
+            home.settings.writeElsewhere({ hostedWorkflowCustodyAllowed: true });
+            await screen.pressByTestIdAsync('automation-settings-hosted-workflows-retry');
+            await vi.waitFor(() => expect(toggle()?.props.value).toBe(true));
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it.each([['allowing', true], ['turning off', false]] as const)('says when %s was only half saved, sends nothing meanwhile, and finishes on a retry', async (_name, enabled) => {
+        const home = await createArmingHome();
+        const stored = storeHostedEscrow(home.serverId, !enabled);
+        if (enabled) { home.settings.writeElsewhere({}); home.settings.refuseWrites(); }
+        else harness.answer(home.serverId, `DELETE ${hostedEscrowPath}`, { status: 503, body: { error: 'unavailable' } });
+        vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+        try {
+            const screen = await renderScreen(<InjectedAuthProvider credentials={home.credentials}>
+                <HostedWorkflowCustodySection scope={{ serverId: home.serverId, accountId }} /></InjectedAuthProvider>);
+            const toggle = () => screen.findByTestId('automation-settings-hosted-workflows-switch');
+            await vi.waitFor(() => expect(toggle()?.props.value).toBe(!enabled));
+            await act(async () => { toggle()!.props.onValueChange(enabled); });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(optIn('unfinished')));
+            expect(toggle()).toBeNull();
+            expect(stored.enabled).toBe(true);
+            expect(home.settings.readAllow()).not.toBe(true);
+            const refused = await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            }) }, project, trigger: schedule }).then(() => null, (error: unknown) => error);
+            expect((refused as InstanceType<typeof WorkflowActionError>).rawCode).toBe('automation_hosted_escrow_not_enabled');
+            expectNoMaterialSent();
+
+            home.settings.answerWrites();
+            storeHostedEscrow(home.serverId, true);
+            await screen.pressByTestIdAsync(`automation-settings-hosted-workflows-${enabled ? 'allow' : 'turn-off'}`);
+            await vi.waitFor(() => expect(toggle()?.props.value).toBe(enabled));
+            expect(home.settings.readAllow()).toBe(enabled);
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it('offers a plain Account nothing, because its Home already reads what it runs', async () => {
+        const home = await createArmingHome('plain', undefined, 'plain');
+        try {
+            const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: home.credentials.token }}>
+                <HostedWorkflowCustodySection scope={{ serverId: home.serverId, accountId }} /></InjectedAuthProvider>);
+            await vi.waitFor(() => expect(harness.requestsFor('/v1/account/encryption').length).toBeGreaterThan(0));
+            await act(async () => {});
+            expect(screen.findByTestId('automation-settings-hosted-workflows')).toBeNull();
+            expect(harness.requestsFor(hostedEscrowPath)).toEqual([]);
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+});
 
 describe('saving an unattended trigger held by Happier', () => {
     it('arms every revision of a set on the person\'s own preset', async () => {
@@ -253,6 +493,32 @@ describe('saving an unattended trigger held by Happier', () => {
             expect((refused as InstanceType<typeof WorkflowActionError>).rawCode).toBe(code);
             expect(resolveWorkflowProblemPresentation(refused)).toMatchObject({ code });
             expect(harness.requestsFor(hostedEscrowPath).length).toBeGreaterThan(0);
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it.each([
+        ['nothing in their settings allows it', (settings: ArmingSettings) => settings.writeElsewhere({}), 'automation_hosted_escrow_not_enabled'],
+        ['another device turned it off', (settings: ArmingSettings) =>
+            settings.writeElsewhere({ hostedWorkflowCustodyAllowed: false }), 'automation_hosted_escrow_not_enabled'],
+        ['their settings can\'t be opened', (settings: ArmingSettings) => settings.replace({ t: 'encrypted', c: 'AAAA' }), 'automation_hosted_escrow_unavailable'],
+        ['the Home answers with settings it wrote itself', (settings: ArmingSettings) =>
+            settings.replace({ t: 'plain', v: { hostedWorkflowCustodyAllowed: true } }), 'automation_hosted_escrow_unavailable'],
+    ] as const)('does not take the Home\'s word that the person allowed it when %s', async (_state, arrange, code) => {
+        const home = await createArmingHome();
+        try {
+            // This device still holds the settings it last synced, with the Allow in them.
+            saveAccountSettings({ serverId: resolveServerProfileScopeIdForIdentifier(home.serverId), accountId },
+                settingsParse({ hostedWorkflowCustodyAllowed: true }), 1);
+            arrange(home.settings);
+            const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
+            const refused = await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            }) }, project, trigger: schedule }).then(() => null, (error: unknown) => error);
+            expectNoMaterialSent();
+            expect(home.writes).toEqual([]);
+            expect((refused as InstanceType<typeof WorkflowActionError>).rawCode).toBe(code);
         } finally {
             home.encryption.retireAccountMaterial();
         }

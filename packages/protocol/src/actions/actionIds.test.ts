@@ -108,6 +108,7 @@ describe('ActionIdSchema', () => {
       'account.devices.approve',
       'account.encryption.historicalKey.forget',
       'account.encryption.automationTemplates.recover',
+      'account.encryption.hostedWorkflows.set',
       'account.security.get',
       'account.password.enroll',
       'account.password.change',

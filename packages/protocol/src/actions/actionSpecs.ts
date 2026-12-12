@@ -68,6 +68,7 @@ import { VOICE_CONVERSATION_ACTION_SPECS, VoiceConversationActionInputSchemas, V
 import { z } from '../zodRuntimePolicy.js';
 import { AccountHistoricalEncryptionKeyForgetInputV1Schema, AccountHistoricalEncryptionKeyForgetResultV1Schema,
   AccountEncryptionAutomationTemplatesRecoverInputV1Schema, AccountEncryptionAutomationTemplatesRecoverResultV1Schema } from '../auth/accountSecurity.js';
+import type { AutomationV3HostedEscrowSettingSchema } from '../automations/automationApiV3.js';
 import type { WorkBoardActionIdV1 } from '../boards/actionIdsV1.js';
 import { WorkBoardActionInputSchemasV1, WorkBoardActionOutputSchemasV1 } from '../boards/actionsV1.js';
 import { DECISION_ACTION_IDS, TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS } from './decisionAuthority.js';
@@ -1498,6 +1499,11 @@ type AccountSecurityActionSpecDefinition =
       'account.encryption.historicalKey.forget',
       typeof AccountHistoricalEncryptionKeyForgetInputV1Schema,
       typeof AccountHistoricalEncryptionKeyForgetResultV1Schema
+    >
+  | CanonicalActionSchemaDefinition<
+      'account.encryption.hostedWorkflows.set',
+      typeof AutomationV3HostedEscrowSettingSchema,
+      typeof AutomationV3HostedEscrowSettingSchema
     >
   | CanonicalActionSchemaDefinition<
       'account.security.get',
