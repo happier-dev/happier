@@ -50,7 +50,7 @@ describe("authenticated billing sessions", () => {
         const on = { ...env, HAPPIER_PLANS__CONFIG: JSON.stringify(plans) };
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const { pathname } = new URL(String(input));
-            if (pathname === "/v1/subscriptions/") return Response.json({ items: [], pagination: { max_page: 1 } });
+            if (pathname === "/v1/subscriptions/") return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
             if (pathname === "/v1/checkouts/" && init?.method === "POST") {
                 expect(JSON.parse(String(init.body)).products).toEqual([yearlyProductId]);
                 return Response.json({ id: checkoutId, url: checkoutUrl });
