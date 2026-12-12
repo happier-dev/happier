@@ -4149,11 +4149,10 @@ first-deploy handoff and composed live validation remain integration work.
 
 ### Machine-resource guidance and review (0.3 development)
 
-Resource Actions declare `prompting.agentGuidance` and `toolExposure` at the
-existing spec owner. Action discovery projects that guidance to clients; it is
-instructional metadata, not another approval policy. The primary Vitals,
-Processes, Storage summary, Suggestions and Guard reads are directly exposed;
-the remaining operations are discoverable. Every mutation still enters the
+Resource Action specs own the guidance and exposure that Action discovery
+projects to clients. The current Vitals, Storage summary and Guard reads
+are available as direct agent tools. Use Action discovery for process inventory,
+Storage suggestions and less common resource operations. Every mutation enters the
 ordinary Action executor and uses the person's existing per-Action approval
 setting. Neither a storage verdict nor an Automation origin adds an approval
 floor. The daemon's filesystem refusal facts remain separate from approval.
