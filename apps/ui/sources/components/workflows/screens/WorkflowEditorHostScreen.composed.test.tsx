@@ -96,7 +96,10 @@ import { RPC_METHODS, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createWorkflowActionHttpTransport } from '@/dev/testkit/fixtures/workflowActionHttpTransport';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import {
+    createPlainAccountEncryptionCurrentnessFixture,
+    createSealingLegacyAccountEncryptionCurrentnessFixture,
+} from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { encodeBase64 } from '@/encryption/base64';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -973,7 +976,9 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
     const secret = new Uint8Array(32).fill(17);
     const encryptedCredentials = accountMode === 'e2ee' ? { token: createAccountTokenForTests('account-a', { currentAccount: true }),
         secret: encodeBase64(secret, 'base64url') } : undefined;
-    const currentness = accountMode === 'e2ee' ? createLegacyAccountEncryptionCurrentnessFixture({ secret })
+    const homeIdentity = serverIdentityId ?? (accountMode === 'e2ee' ? 'srv_workflow-editor-test' : undefined);
+    const currentness = homeIdentity && accountMode === 'e2ee'
+        ? await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId: homeIdentity, accountId: 'account-a' })
         : createPlainAccountEncryptionCurrentnessFixture();
     const encryptedArtifacts = accountMode === 'e2ee'
         ? createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: accountMode }) : null;
@@ -1020,7 +1025,7 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
     const boundary = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://workflow-mcp.test',
         accountId: 'account-a', currentAccount: true, settings, accountMode, encryptionCurrentness: () => currentness,
         ...(encryptedCredentials ? { credentials: encryptedCredentials } : {}),
-        ...(serverIdentityId ? { serverIdentityId } : {}) }], route: async request => {
+        ...(homeIdentity ? { serverIdentityId: homeIdentity } : {}) }], route: async request => {
         const runResponse = await runActionBoundary?.handle(request.url, { method: request.method,
             ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
         if (runResponse) return runResponse;
