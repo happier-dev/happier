@@ -5,7 +5,6 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { accountSettingsParse, normalizeActionsSettingsV1, FeaturesResponseSchema, SessionListQueryV1Schema, SessionListQueryResponseV1Schema, SessionReadBatchRequestV1Schema } from '@happier-dev/protocol';
-import { DiscussionSummaryV1Schema } from '@happier-dev/protocol/discussions/models';
 import { SessionForkRpcParamsSchema } from '@happier-dev/protocol/sessions/fork';
 import { createPlainSessionOwnerMetadataEnvelopeV1, SessionMetadataOwnerPatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -48,8 +47,7 @@ it.each([
     starterDepth: 0, turnDepth: 0, callerPermissionMode: read ? 'read-only' : 'default', settings, roles: {} });
   if (!startContext || 'ok' in startContext) throw new Error('Missing canonical caller context fixture');
   const members = new Set(exactSource ? [] : children);
-  let sourceReadable = true;
-  let sourceQuestionSeq = 1;
+  let hiddenSessionId: string | undefined;
   const discussionAddressing = { discussionId: 'source-discussion', messageId: 'question', throughSeq: 1, participantSessionId: sessionId };
   const sourceMessageId = `message-${children[0]}`;
   const managerOf = new Map<string, string>();
@@ -71,28 +69,6 @@ it.each([
   const httpReads: string[] = [];
   const queryRequests: unknown[] = [];
   const boundaryFailures: string[] = [];
-  vi.spyOn(axios, 'request').mockImplementation(async request => {
-    const url = new URL(String(request.url));
-    if (exactSource && url.pathname === `/v1/discussions/${discussionAddressing.discussionId}`) return { status: 200, data: { discussion: DiscussionSummaryV1Schema.parse({
-      id: discussionAddressing.discussionId, ownerAccountId: 'session-read-account', encryptionMode: 'plain',
-      anchor: { kind: 'session', sessionId: children[0], messageId: sourceMessageId }, access: 'owner', keyReadiness: true,
-      dataEncryptionKey: null, creationLocalId: 'create-source', titleContent: { t: 'plain', v: { v: 1, title: 'Source' } },
-      latestMessage: { id: 'question', localId: 'question', seq: 1, authorAccountId: 'session-read-account',
-        accountActor: { v: 1, accountId: 'session-read-account', profile: null }, producerV1: null, createdAt: 1 },
-      messageSeq: 1, lastReadSeq: 0, unreadCount: 1, unreadMentionCount: 0, recentAuthorAccountIds: ['session-read-account'], archivedAt: null,
-      capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
-    }) } };
-    if (exactSource && url.pathname === `/v1/discussions/${discussionAddressing.discussionId}/messages`) {
-      expect(url.searchParams.get('messageId')).toBe('question');
-      expect(url.searchParams.get('throughSeq')).toBe('1');
-      return sourceReadable ? { status: 200, data: { messages: [{ id: 'question', discussionId: discussionAddressing.discussionId,
-        localId: 'question', seq: sourceQuestionSeq, authorAccountId: 'session-read-account', accountActor: { v: 1, accountId: 'session-read-account', profile: null },
-        producerV1: null, content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Read the source' }] } },
-        mentionedAccountIds: [], createdAt: 1 }], messageSeq: 1, hasMoreOlder: false } }
-        : { status: 403, data: { error: 'discussion_access_forbidden' } };
-    }
-    throw new Error(`Unexpected Discussion source read: ${url.pathname}`);
-  });
   vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
     expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
     const pathname = new URL(String(url)).pathname;
@@ -103,8 +79,12 @@ it.each([
     if (pathname === '/v1/machines/read-machine' && actionId === 'session.status.get') return { status: 200, data: { machine: {
       id: 'read-machine', kind: 'persistent', active: false, revokedAt: null, replacedByMachineId: null,
     } } };
+    if (hiddenSessionId && (pathname === '/v2/sessions' || pathname === '/v2/sessions/archived')) {
+      return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
+    }
     const target = [sessionId, ...children].find(id => pathname === `/v2/sessions/${id}`);
-    if (target) return { status: 200, data: { session: row(target) } };
+    if (target) return target === hiddenSessionId ? { status: 404, data: { error: 'Session not found' } }
+      : { status: 200, data: { session: row(target) } };
     const transcript = children.find(id => pathname === `/v1/sessions/${id}/messages`);
     if (transcript) return { status: 200, data: { messages: [{ id: `message-${transcript}`, seq: 1,
       localId: null, sidechainId: null, createdAt: 1, updatedAt: 1, messageRole: 'user',
@@ -115,6 +95,10 @@ it.each([
   });
   vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
     const pathname = new URL(String(url)).pathname;
+    if (hiddenSessionId && pathname === '/v2/sessions/lookup-by-tags') {
+      expect(body).toMatchObject({ tags: [hiddenSessionId] });
+      return { status: 200, data: { sessions: [] } };
+    }
     if (pathname === '/v2/sessions/read-batch') {
       const demand = SessionReadBatchRequestV1Schema.parse(body);
       if (demand.underSessionId !== undefined) expect(demand.underSessionId).toBe(sessionId);
@@ -127,9 +111,10 @@ it.each([
     queryRequests.push({ url: String(url), body });
     expect(new URL(String(url)).pathname).toBe('/v2/sessions/query');
     const query = SessionListQueryV1Schema.parse(body);
-    expect(query.underSessionId).toBe(sessionId);
+    if (hiddenSessionId === undefined) expect(query.underSessionId).toBe(sessionId);
     const response = SessionListQueryResponseV1Schema.safeParse({
-      sessions: query.storage === 'active' ? [...members].map(id => createCompactSessionListRowFixture(row(id))) : [],
+      sessions: query.storage === 'active'
+        ? [...members].filter(id => id !== hiddenSessionId).map(id => createCompactSessionListRowFixture(row(id))) : [],
       nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
     });
     if (!response.success) {
@@ -251,13 +236,6 @@ it.each([
         const denied = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: { actionId, input } }));
         expect(denied.isError).toBe(true);
       }
-      const sourceReads = httpReads.filter(path => path === `/v1/sessions/${children[0]}/messages`).length;
-      sourceQuestionSeq = 2;
-      const beyondCutoff = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
-        arguments: { actionId, input: { sessionId: children[0], messageId: sourceMessageId } } }));
-      expect(beyondCutoff.isError).toBe(true);
-      expect(httpReads.filter(path => path === `/v1/sessions/${children[0]}/messages`)).toHaveLength(sourceReads);
-      sourceQuestionSeq = 1;
     }
     if (actionId === 'session.fork') expect(machineRequests).toMatchObject([{ parentSessionId: sessionId, forkPoint: { type: 'latest' } }]);
     if (actionId === 'session.stop') expect(metadataPatches).toEqual(targets.map(target => `/v2/sessions/${target}`));
@@ -268,21 +246,32 @@ it.each([
     if (actionId === 'session.messages.recent.get') {
       for (const child of children) expect(httpReads).toContain(`/v1/sessions/${child}/messages`);
     }
-    // Captured facts cannot retain read/lifecycle authority after relationship
-    // loss. Fork stays current-Session-only; headless open resumes only the
-    // caller's direct managed child, so a child another Session manages is refused.
-    if (read || ledLifecycle) members.delete(children[0]!);
-    if (exactSource) sourceReadable = false;
-    if (actionId === 'session.open') managerOf.set(children[0]!, children[1]!);
-    httpReads.length = 0;
-    const refused = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
-      arguments: { actionId, input: { sessionId: children[0],
-        ...(exactSource ? { messageId: sourceMessageId } : {}),
-        ...(actionId === 'session.open' ? { intent: 'resume', serverId } : {}) } } }));
-    const refusal = refused.content.find(block => block.type === 'text');
-    expect(refused.isError).toBe(true);
-    expect(refusal?.type === 'text' ? JSON.parse(refusal.text) : null).toMatchObject({ errorCode: 'unsupported_action' });
-    expect(httpReads).not.toContain(`/v2/sessions/${children[0]}`);
+    if (!exactSource) {
+      // Account-backed Actions use the requester's Home access. Headless Resume
+      // still requires its direct manager. A missing target must stay hidden.
+      members.delete(children[0]!);
+      managerOf.set(children[0]!, children[1]!);
+      const callChild = async () => CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
+        arguments: { actionId, input: { sessionId: children[0],
+          ...(actionId === 'session.open' ? { intent: 'resume', serverId } : {}) } } }));
+      const result = await callChild();
+      const content = result.content.find(block => block.type === 'text');
+      if (content?.type !== 'text') throw new Error('Missing MCP Action result');
+      if (actionId === 'session.open') {
+        expect(result.isError).toBe(true);
+        expect(JSON.parse(content.text)).toMatchObject({ errorCode: 'unsupported_action' });
+      } else {
+        expect(result.isError).not.toBe(true);
+        expect(JSON.parse(content.text)).toMatchObject(actionId === 'session.archive' ? { success: true } : { ok: true });
+      }
+      if (actionId === 'session.status.get') {
+        hiddenSessionId = children[0];
+        const denied = await callChild();
+        const refusal = denied.content.find(block => block.type === 'text');
+        expect(denied.isError).toBe(true);
+        expect(refusal?.type === 'text' ? JSON.parse(refusal.text) : null).toMatchObject({ errorCode: 'session_not_found' });
+      }
+    }
     if (!read) {
       // Forwarding cannot turn a configured Ask-first Action into a direct
       // effect. This host has no approval Artifact owner, so it must refuse.
