@@ -4,7 +4,11 @@ import { MachineProvisionersListResultV1Schema } from '@happier-dev/protocol/plu
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { renderHook, standardCleanup } from '@/dev/testkit';
-import { createEnabledMachinePluginIntentReadFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
+import {
+    createEnabledMachinePluginIntentReadFixture,
+    createManagedControllerMachineFixture,
+} from '@/dev/testkit/fixtures/machineProvisionerFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import {
     createHomeGovernanceHarness,
     installHomeGovernanceBoundaries,
@@ -226,6 +230,84 @@ describe('useManagedConfigurationProvisioners exact-availability cold recovery',
             expect(calls).toBe(2);
             expect(hook.getCurrent().provisioner?.contribution).toEqual({
                 pluginId: 'happier.devcontainer',
+                localId: 'devcontainer',
+            });
+        });
+    });
+
+    it('reads a daemon-only provisioner from the present controller during presetOnly authoring', async () => {
+        onTestFinished(clearPluginAccountAvailabilityProjection);
+        onTestFinished(installBundledPluginUiDeclarationsForTests([]));
+        const { DEVCONTAINER_PLUGIN } = await import('@happier-dev/plugins-devcontainer/manifest');
+        const manifest = PluginPortableReleaseManifestV1Schema.parse(DEVCONTAINER_PLUGIN.manifest);
+        const serverId = await harness.addHome({
+            name: 'Compute',
+            serverUrl: 'https://devcontainer-preset-controller.example.test',
+            serverIdentityId: 'srv_devcontainer_preset_controller',
+            accountId: 'owner',
+            currentAccount: true,
+        });
+        const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId) || serverId, accountId: 'owner' };
+        replacePluginAccountAvailabilityProjection({
+            scope,
+            snapshot: {
+                availabilityCursor: 1,
+                inventoryComplete: true,
+                intentReads: [],
+                materializations: [],
+                snapshots: [],
+            },
+        });
+        const controller = { machineId: 'devbox', installationId: 'installation' };
+        const machine = createManagedControllerMachineFixture({
+            id: controller.machineId,
+            installationId: controller.installationId,
+            activeAt: Date.now(),
+            kind: 'persistent',
+            isShared: false,
+        });
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine]);
+
+        const pluginId = 'sandbox.controller-only';
+        const provisionerKey = `${pluginId}/devcontainer`;
+        const descriptor = manifest.contributes.machineProvisioners[0]!;
+        const listResult = MachineProvisionersListResultV1Schema.parse({
+            controller,
+            provisioners: [{
+                contribution: { pluginId, localId: descriptor.id },
+                occurrenceId: JSON.stringify(['@happier-dev/plugins-devcontainer', pluginId, manifest.version]),
+                acquireExecutionTarget: 'daemon',
+                credentialPurposes: [],
+                descriptor,
+            }],
+        });
+
+        readProvisionersMock.mockImplementation((_actionId: string, input: { controller?: { machineId: string; installationId: string } }) => {
+            if (input.controller?.machineId === controller.machineId && input.controller?.installationId === controller.installationId) {
+                return Promise.resolve({ kind: 'succeeded' as const, value: listResult });
+            }
+            return Promise.resolve({ kind: 'failed' as const, code: 'plugin_account_execution_unavailable' });
+        });
+
+        const { useManagedConfigurationProvisioners } = await import('./useManagedProvisioners');
+        const hook = await renderHook(() => useManagedConfigurationProvisioners({
+            serverId,
+            provisionerKey,
+            catalogContributionKey: provisionerKey,
+            enabled: true,
+            presetOnly: true,
+            standalone: false,
+            pooled: false,
+            controllerCandidate: controller,
+            controllerIsNamed: true,
+            onApprovalPending: () => {},
+        }));
+        onTestFinished(() => hook.unmount());
+
+        await waitForHomeGovernance(() => {
+            expect(hook.getCurrent().catalogController).toEqual(controller);
+            expect(hook.getCurrent().provisioner?.contribution).toEqual({
+                pluginId,
                 localId: 'devcontainer',
             });
         });

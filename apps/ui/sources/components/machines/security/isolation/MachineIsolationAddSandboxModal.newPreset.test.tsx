@@ -130,7 +130,12 @@ it('creates a new preset inside the sheet with one footer, then returns to the P
     } finally { observe.mockRestore(); }
     // The configurator publishes its own Save and Cancel as the sheet footer once its form reads; until then the
     // sheet drops the earlier steps' footer, so there is never a second set of actions.
-    expect(setChrome.mock.calls.at(-1)![0].footer).toBeNull();
+    expect(setChrome.mock.calls.some(([chrome]) => chrome.screenKey === 'author' && chrome.footer === null)).toBe(true);
+    await waitForHomeGovernance(() => {
+      const latest = setChrome.mock.calls.at(-1)![0];
+      expect(latest.screenKey).toBe('author');
+      expect(latest.footer?.props?.testID).toBe('managed-config');
+    });
     // Saving the new preset brings the sheet back to its Preset step with that preset chosen; nothing is added yet.
     const configurator = screen.findAllByType(ManagedMachineConfigurationView)[0]!;
     await act(async () => { configurator.props.onPresetSaved({ id: 'new-preset' }); });

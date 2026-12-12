@@ -102,6 +102,10 @@ export function useManagedConfigurationProvisioners(input: Readonly<{
     const { accountReader, contribution } = source;
     // A named controller may have its own installed version of the contribution. Only an automatic fallback can be skipped.
     const preferAccount = input.enabled && standalone && !pooled && !input.controllerIsNamed;
+    const accountExecutionAvailable = React.useMemo(() => {
+        if (!contribution) return false;
+        return accountReader?.readCurrentAccountExecution(contribution.pluginId).kind === 'available';
+    }, [accountReader, contribution]);
     const accountDeclaration = React.useMemo(() => {
         if (!preferAccount || !contribution) return undefined;
         const selection = accountReader?.readCurrentAccountExecution(contribution.pluginId);
@@ -117,10 +121,13 @@ export function useManagedConfigurationProvisioners(input: Readonly<{
     const [discoveredAccountPlacement, setDiscoveredAccountPlacement] = React.useState(false);
     const accountAcquire = standalone && (directAccountPlacement !== null || discoveredAccountPlacement);
     const requestedController = accountAcquire ? undefined : controllerCandidate;
-    const requestedControllerPresent = useServerScopedMachine(presetOnly || !input.enabled ? '' : serverId, requestedController?.machineId,
+    // Daemon-only provisioners absent from Account execution availability (e.g. Devcontainer in Add Sandbox)
+    // must read their declaration from the present controller during presetOnly authoring.
+    const needsControllerForPreset = presetOnly && !accountExecutionAvailable;
+    const requestedControllerPresent = useServerScopedMachine((presetOnly && !needsControllerForPreset) || !input.enabled ? '' : serverId, requestedController?.machineId,
         React.useCallback((machine: Machine | null) => !!machine && isMachineVisibleForSelection(machine)
             && machine.installationId === requestedController?.installationId, [requestedController?.installationId]));
-    const catalogController = !presetOnly && input.enabled && requestedControllerPresent ? requestedController : undefined;
+    const catalogController = (!presetOnly || needsControllerForPreset) && input.enabled && requestedControllerPresent ? requestedController : undefined;
     const catalogPlacementAvailable = presetOnly || requestedController === undefined || catalogController !== undefined;
     const catalog = useManagedProvisionerCatalog(source, serverId, input.enabled && !hostPlacementPending && catalogPlacementAvailable,
         true, catalogContributionKey, catalogController, input.onApprovalPending);
