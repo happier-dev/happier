@@ -1521,6 +1521,79 @@ it('shares one portable Account Resource read for the exact Session and withdraw
     }
 });
 
+it('replaces a mounted outside Account Resource release and ignores its retired watch', async () => {
+    installNativeRuntimeFetchBoundaryForTest();
+    const account = await createAccountLifetime({ accountId: 'release-watch-account' });
+    const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+    const pluginId = 'example.release-watch';
+    const install = async (version: string, initialValue: string) => {
+        const execution = { target: 'account', account: { artifactId: 'release-watch', exportName: 'activate' } };
+        const parsed = parsePluginManifest({ schemaVersion: 2, id: pluginId, version, displayName: 'Release watch',
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 }, contributes: {
+                actions: [{ id: 'release', title: 'Release', scopes: ['global'], surfaces: ['plugin'],
+                    execution, dangerLevel: 'safe', readOnly: true }],
+                resources: [{ id: 'status', source: 'dynamic', scope: 'global', kind: 'config',
+                    contentType: 'application/json', execution }],
+            } });
+        if (!parsed.ok) throw new Error(JSON.stringify(parsed.diagnostics));
+        let value = initialValue;
+        const disposeWatch = vi.fn();
+        const read = vi.fn(() => JSON.stringify({ value }));
+        const watching = createDeferred<() => void>();
+        const fixture = await installPortableAccountPluginReleaseForTest({ manifest: parsed.manifest,
+            accountLifetime: account.lifetime, publishProjection: true, activate(api) {
+                api.actions.register('release', async () => ({ version }));
+                api.resources.registerDynamicResource('status', {
+                    read,
+                    observe(notify) {
+                        watching.resolve(notify);
+                        return { dispose: disposeWatch };
+                    },
+                });
+            } });
+        return { fixture, disposeWatch, read, watching, setValue(next: string) { value = next; } };
+    };
+    const first = await install('1.0.0', 'Old release');
+    const renderResource = (projection: typeof first.fixture.projection | null) => {
+        const declaration = projection?.resourcesById[`${pluginId}/status`];
+        return <PluginContextualResourceStoreProvider>{declaration?.occurrenceId ? (
+            <PluginContextualResourceState resource="status" binding={{ accountLifetime: account.lifetime,
+                pluginId, machineId: null, serverId: account.lifetime.scope.serverId, accountResource: declaration,
+                expectedCallerOccurrenceId: declaration.occurrenceId, context: { kind: 'global' } }}>
+                {snapshot => snapshot?.value ? <Text>{new TextDecoder().decode(snapshot.value.bytes)}</Text> : null}
+            </PluginContextualResourceState>
+        ) : null}</PluginContextualResourceStoreProvider>;
+    };
+    let second: Awaited<ReturnType<typeof install>> | undefined;
+    const screen = await renderScreen(renderResource(first.fixture.projection));
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Old release'));
+        const notifyRetiredWatch = await first.watching.promise;
+        await act(async () => screen.update(renderResource(first.fixture.disable())));
+        await vi.waitFor(() => expect(first.disposeWatch).toHaveBeenCalledTimes(1));
+        expect(screen.getTextContent()).not.toContain('Old release');
+        await first.fixture.dispose();
+        second = await install('1.1.0', 'Replacement release');
+        await act(async () => screen.update(renderResource(second!.fixture.projection)));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Replacement release'));
+        const notifyCurrentWatch = await second.watching.promise;
+
+        const retiredReads = first.read.mock.calls.length;
+        const currentReads = second.read.mock.calls.length;
+        await act(async () => notifyRetiredWatch());
+        expect(first.read).toHaveBeenCalledTimes(retiredReads);
+        expect(second.read).toHaveBeenCalledTimes(currentReads);
+        second.setValue('Updated replacement release');
+        await act(async () => notifyCurrentWatch());
+        await vi.waitFor(() => expect(second!.read).toHaveBeenCalledTimes(currentReads + 1));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Updated replacement release'));
+        expect(machineResourceRpc.read).not.toHaveBeenCalled();
+    } finally {
+        await screen.unmount();
+        await (second ?? first).fixture.dispose();
+    }
+});
+
 it.each(['initial observation', 'live observation', 'dependent watch', 'repeated retirement with a fresh snapshot'] as const)('readmits a retired Account Resource projection during %s', async (phase) => {
     installNativeRuntimeFetchBoundaryForTest();
     const account = await createAccountLifetime({ accountId: 'nested-read-retirement' });

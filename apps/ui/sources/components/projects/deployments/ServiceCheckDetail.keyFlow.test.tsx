@@ -554,13 +554,14 @@ it('every other check keeps its retained response chart and reads no collector',
 it('explains a refused Monitoring response window beside retained history and retries the selected window', async () => {
   const scope = { serverId: 'server-1', accountId: 'account-1' };
   const newer = NOW + 60_000;
-  const windows: number[] = [];
+  const windows: { since: number; until: number }[] = [];
+  const windowEnding = (until: number) => ({ since: until - 24 * HOUR, until });
   const executor = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
     async invokeContributedAction(request) {
-      const { until } = request.input as { until: number };
-      windows.push(until);
+      const { since, until } = request.input as { since: number; until: number };
+      windows.push({ since, until });
       if (windows.length === 2) {
-        return { ok: false, errorCode: 'database_connection_unavailable', error: 'collector database unavailable' };
+        return { ok: false, errorCode: 'collector_unavailable', error: 'collector_unavailable' };
       }
       return { ok: true, result: read };
     },
@@ -577,12 +578,12 @@ it('explains a refused Monitoring response window beside retained history and re
   const screen = await renderScreen(view(NOW));
   await vi.waitFor(() => expect(screen.tree.root.findByType(StackedSeriesChart).props.series[0].points).toHaveLength(3));
   await act(async () => screen.update(view(newer)));
-  expect(windows).toEqual([NOW, newer]);
-  expect(screen.getTextContent()).toContain(t('approvals.transientFailureTitle'));
+  expect(windows).toEqual([windowEnding(NOW), windowEnding(newer)]);
+  expect(screen.getTextContent()).toContain(t('common.retry'));
   expect(screen.tree.root.findByType(StackedSeriesChart).props.series[0].points).toHaveLength(3);
 
   await screen.pressByTestIdAsync('services.check.response.freshness-action');
-  expect(windows).toEqual([NOW, newer, newer]);
+  expect(windows).toEqual([windowEnding(NOW), windowEnding(newer), windowEnding(newer)]);
   expect(screen.findHostByTestId('services.check.response.freshness')).toBeFalsy();
 });
 
