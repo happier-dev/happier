@@ -45,6 +45,7 @@ import type { PluginNativeArtifactResourceHandle } from '@/sync/domains/plugins/
 import type { PluginBrowserHostedWebArtifactHandle } from '@/sync/domains/plugins/availability/hostedWebArtifactLease';
 import type {
     BrowserDiagnosticsEngineBridgeConfig,
+    BrowserFrameMessageReceipt,
     BrowserFrameNavigationCommand,
 } from '@/components/browser/frame/types';
 import { BrowserFrameError } from '@/components/browser/frame/BrowserFrameError';
@@ -1162,12 +1163,14 @@ export function PluginHostedWebPane(props: Readonly<{
     }, [hostApiBridgeHandler, subscribeResourceInvalidations]);
     const handleBridgeMessage = React.useCallback((
         envelope: PluginHostedWebBridgeEnvelopeV1,
+        receipt?: BrowserFrameMessageReceipt,
     ) => {
+        const documentReceipt = receipt?.viaDocumentPort ? receipt : undefined;
         if (!isSurfaceCurrent()) {
-            return hostApiBridgeHandler?.(envelope);
+            return hostApiBridgeHandler?.(envelope, documentReceipt);
         }
         props.onBridgeMessage?.(envelope);
-        return hostApiBridgeHandler?.(envelope);
+        return hostApiBridgeHandler?.(envelope, documentReceipt);
     }, [hostApiBridgeHandler, isSurfaceCurrent, props.onBridgeMessage]);
     const bridgeRequested = Boolean((props.onBridgeMessage || hostApiBridgeHandler) && bridgeAllowedMessageKinds.size > 0);
     const hasNativeArtifactFrame = nativeArtifactFrame !== null;

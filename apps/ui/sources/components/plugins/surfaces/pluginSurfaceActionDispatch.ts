@@ -2270,9 +2270,8 @@ async function executeClientContributedAction(
                 }
             };
             const invokeHandler = (messageAction?: MessageActionAvailableSnapshotV1) => {
-                // Read observation hooks retain their Account-local dependency
-                // subscriptions. The finite read effect takes this placement path.
-                if (current.action.execution.target !== 'account' || input.readObservation
+                // Read observations and selected files have custody on this runtime.
+                if (current.action.execution.target !== 'account' || input.readObservation || input.actionFile
                     || preparation.accountReadSetPlacement === 'local') return executeHandler(messageAction);
                 const accountLifetime = current.registration.accountLifetime;
                 if (!accountLifetime) throw new PluginError({ code: 'plugin_surface_account_action_unavailable' });
@@ -2880,10 +2879,10 @@ async function executeContributedAction(
             : run(dispatch);
     }
     // Machine-hosted Account effects enter their existing whole-Action owner.
-    // Browser executable preparation belongs only to Account-local handlers.
+    // A selected file stays with the runtime that opened it until the admitted Machine child consumes it.
     const machineOrigin = readPluginUiContributionOrigin(projectedAction);
     const accountOrigin = readPluginUiAccountExecutableOrigin(projectedAction);
-    if (projectedAction.execution.target === 'account' && !projectedAction.execution.invokingUi
+    if (projectedAction.execution.target === 'account' && !projectedAction.execution.invokingUi && !input.actionFile
         && !input.readObservation && (!accountOrigin && machineOrigin
             || accountOrigin && !input.resourceCaller && !resolveClientContributedActionSelection(input, identity, projectedAction)
             && !await resolvesAccountActionLocally({ accountScope: accountOrigin, action: identity,

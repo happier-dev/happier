@@ -791,6 +791,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
             if (!isActive) transientActivationConsumed = false;
             let receiptConsumed = false;
             return Object.freeze({
+                ...(documentPort ? { viaDocumentPort: true as const } : {}),
                 consumeTransientActivation(): boolean {
                     if (!isActive || !exactFrameFocused || receiptConsumed || transientActivationConsumed) {
                         return false;

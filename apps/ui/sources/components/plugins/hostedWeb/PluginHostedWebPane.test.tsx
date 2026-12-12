@@ -2170,11 +2170,13 @@ describe('PluginHostedWebPane', () => {
 
     it('bootstraps the selected B generated V2 Artifact frame from its nonce-bound sessionless ready message', async () => {
         const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
+        const { HostedFrameHost } = await import('@/components/ui/surfaces/framed/HostedFrameHost');
         const listeners = new Set<(event: MessageEvent) => void>();
         const iframeSource = { postMessage: vi.fn() } as unknown as WindowProxy;
         const previousWindow = (globalThis as any).window;
         const previousLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
         (globalThis as any).window = {
+            location: { origin: 'https://host.happier.test', href: 'https://host.happier.test/' },
             addEventListener: (event: string, listener: (event: MessageEvent) => void) => {
                 if (event === 'message') listeners.add(listener);
             },
@@ -2232,14 +2234,25 @@ describe('PluginHostedWebPane', () => {
                         surfaceId: 'targeted:review-hosted-42',
                     }}
                     pluginUiProjection={bridgeProjection}
-                    endpointUrl="https://artifacts.happier.test/v1/plugins/availability/ui-artifacts/browser/capability/"
-                    opaqueArtifactFrame
+                    browserArtifactAdoption={{
+                        kind: 'hostedWebBrowser',
+                        handle: {
+                            bundle: artifactHtmlBundleFromBodyV1('<p>Checkout Studio</p>'),
+                            isCurrent: () => true,
+                            onRevoke: () => ({ dispose() {} }),
+                        },
+                        isCurrent: () => true,
+                        dispose: () => {},
+                        commit: () => true,
+                        fail: () => {},
+                    }}
                     platform="web"
-                    hostApi={{ platform: 'web', channel: 'internal', handleRequest: async () => null }}
+                    hostApi={{ platform: 'web', channel: 'internal', handleRequest: async (_request, options) =>
+                        options?.actionFile ? await options.actionFile.text() : null }}
                     canonicalHostApi={{
                         authorPlugin: { id: identity.pluginId, version: identity.pluginVersion },
                         mount: canonicalMount,
-                        methods: ['context'],
+                        methods: ['context', 'executeAction'],
                         target: { kind: 'browser', targetId: 'browser-targeted-hosted-77' },
                         accountEncryptionMode: 'plain',
                         translations: {},
@@ -2265,7 +2278,12 @@ describe('PluginHostedWebPane', () => {
                     ),
                 },
             );
-            expect(new URL(String(findHostedWebIframe(screen).props.src)).searchParams.get('happierSessionId')).toBeNull();
+            expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeNull();
+            const iframe = await vi.waitFor(async () => {
+                await act(async () => {});
+                return findHostedWebIframe(screen);
+            });
+            expect(new URL(String(iframe.props.src)).searchParams.get('happierSessionId')).toBeNull();
 
             // The real opaque guest bootstrap: an opaque document has no
             // addressable origin, so it creates a MessageChannel, keeps one
@@ -2274,7 +2292,7 @@ describe('PluginHostedWebPane', () => {
             // window `message` payload transport this test used to fabricate
             // does not exist on this path.
             const documentChannel = createTestMessageChannel();
-            const incumbentIdentity = readFrameWireIdentity(screen);
+            const incumbentIdentity = screen.root.findByType(HostedFrameHost).props.bootstrapConfig!.identity;
             await act(async () => {
                 (globalThis as any).window.dispatchEvent({
                     origin: 'null',
@@ -2296,6 +2314,10 @@ describe('PluginHostedWebPane', () => {
                 kind: 'bootstrap',
                 identity: incumbentIdentity,
                 payload: expect.objectContaining({ identity: incumbentIdentity, authorPlugin: { id: identity.pluginId, version: identity.pluginVersion } }),
+            }));
+            expect(documentChannel.port1PostMessage).toHaveBeenCalledWith(expect.objectContaining({
+                kind: 'ack',
+                payload: expect.objectContaining({ capabilities: expect.objectContaining({ actionFileUploads: true }) }),
             }));
             // An opaque frame is never addressed by a window post: doing so
             // would broadcast host facts to whatever document now occupies it.
@@ -2333,6 +2355,23 @@ describe('PluginHostedWebPane', () => {
                 kind: 'ack',
                 payload: expect.objectContaining({ readyState: 'duplicate' }),
             }));
+
+            const send = async (sequence: number, payload: unknown, file?: Blob) => {
+                await act(async () => documentChannel.port2.postMessage({
+                    version: 1, identity: incumbentIdentity, sequence, kind: 'hostApi', payload,
+                    ...(file ? { file } : {}),
+                }));
+            };
+            await send(4, { wireVersion: 1, kind: 'negotiate', identity: incumbentIdentity, apiRange: '^1.0.0' });
+            await send(5, {
+                wireVersion: 1, kind: 'request', identity: incumbentIdentity,
+                method: 'executeAction', requestId: 'import-local-file', payload: { action: 'example' },
+            }, new Blob(['checkout-image']));
+            await vi.waitFor(() => expect(documentChannel.port1PostMessage).toHaveBeenCalledWith(expect.objectContaining({
+                kind: 'result', payload: expect.objectContaining({
+                    kind: 'result', requestId: 'import-local-file', result: 'checkout-image',
+                }),
+            })));
         } finally {
             (globalThis as any).window = previousWindow;
             if (previousLocation) Object.defineProperty(globalThis, 'location', previousLocation);

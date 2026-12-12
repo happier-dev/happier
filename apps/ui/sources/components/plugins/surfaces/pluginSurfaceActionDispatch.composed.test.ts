@@ -8471,6 +8471,64 @@ describe('plugin-surface action branch selection', () => {
         }
     });
 
+    it('keeps the selected upload on the browser while ordinary finite Account work relays', async () => {
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { buildDeferredDaemonProjectionSections } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+        const lifetime = clientAccountLifetime();
+        const previous = getStorage().getState();
+        const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://server-client-action',
+            serverIdentityId: 'srv_client_action', accountId: lifetime.scope.accountId, machineId: 'upload-machine',
+            actionId: 'action.invoke', tokenEpoch: 0, execute: async () => ({ retainedBrowserUpload: false }) });
+        const machine = createHydratedPlainMachineFixture({ id: boundary.machine.id, accountId: lifetime.scope.accountId,
+            machine: { activeAt: Date.now(), access: boundary.machine.access } });
+        network.setHttpResponder(async (url, init) => {
+            const endpoint = new URL(String(url));
+            if (endpoint.pathname === '/v1/machines/read-batch') {
+                return createMachineReadBatchResponseFixture(init?.body, id => id === machine.id ? boundary.machine : null);
+            }
+            return await boundary.handle(endpoint, init) ?? createEmptyAccountBootstrapHttpResponse(endpoint.pathname, init);
+        });
+        const activation = createClientActionActivation({ accountPlacement: true, accountLifetime: lifetime,
+            accountHandler: () => ({ retainedBrowserUpload: true }) });
+        const identity = { pluginId: CALLER_PLUGIN_ID, localId: activation.action.id };
+        const receiver = buildDeferredDaemonProjectionSections({ protocolVersion: 1, projectionDigest: 'd'.repeat(64),
+            projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1, actionsById: {
+                [buildQualifiedPluginContributionKey(identity)]: createClientTargetAction({ identity, accountPlacement: true }),
+            } }) });
+        daemonRpc.mockImplementation(async (request: { method: string; machineId: string;
+            payload?: { sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] } } }) => {
+            if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE || request.machineId !== machine.id) {
+                return answerActionSchemasRead(request);
+            }
+            const read = request.payload?.sectionRead;
+            return read ? receiver.read(read.digest, read.offset, read.includeDigests) : receiver.manifest;
+        });
+        accountBrowserRelay.enabled = true;
+        try {
+            await publishMachineInventoryForTest(lifetime.scope, [machine]);
+            await activation.composition.unload();
+            await activation.composition.reconcile([activation.activation]);
+            const common = { action: identity, resolveContributedAction: resolveExactClientAction(activation.action), clientAction: {} };
+            const file = new Blob(['selected image']);
+            const source = { sourceId: 'selected-image', sizeBytes: file.size,
+                sha256: '2b490d72d0c0cca5df66413ec67efd745df824752a3f366e1062f903a37624e7' };
+            await expect(dispatchPluginSurfaceAction({ ...common, input: { source }, actionFile: { file, source } }))
+                .resolves.toEqual({ ok: true, result: { retainedBrowserUpload: true } });
+            await expect(dispatchPluginSurfaceAction({ ...common, input: {} }))
+                .resolves.toEqual({ ok: true, result: { retainedBrowserUpload: false } });
+        } finally {
+            accountBrowserRelay.enabled = false;
+            await activation.composition.unload();
+            lifetime.retire();
+            getStorage().setState({ profileScope: previous.profileScope, machines: previous.machines,
+                machineRecordsByServerId: previous.machineRecordsByServerId, machineDisplayById: previous.machineDisplayById,
+                machinePresenceById: previous.machinePresenceById, machinePresenceByServerId: previous.machinePresenceByServerId,
+                machineListByServerId: previous.machineListByServerId, machineListStatusByServerId: previous.machineListStatusByServerId });
+        }
+    });
+
     it.each(['parent', 'unadmitted', 'child'] as const)('keeps a nested Account Action on its admitted own or managed shared Machine (%s binding)', async bindingOwner => {
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');

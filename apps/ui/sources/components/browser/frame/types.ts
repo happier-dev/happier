@@ -89,6 +89,8 @@ export type BrowserFrameHostMessageAttachment = Readonly<{
 
 /** Host-owned evidence attached to one physical frame message receipt. */
 export type BrowserFrameMessageReceipt = Readonly<{
+    /** The engine bound this message to the admitted Document's port. */
+    viaDocumentPort?: true;
     /** Spend this exact receipt's transient activation at most once. */
     consumeTransientActivation(): boolean;
 }>;
