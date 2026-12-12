@@ -1824,8 +1824,11 @@ describe('installed deployment storage and target composition', () => {
                 let runtimeWatchCount = 0;
                 let runtimeWatchDisposals = 0;
                 let backgroundProbe;
+                let beginBackground;
+                const backgroundStart = new Promise(resolve => { beginBackground = resolve; });
                 let finishBackground;
                 const backgroundCompletion = new Promise(resolve => { finishBackground = resolve; });
+                export function startBackgroundProbe() { beginBackground(); }
                 export function readBackgroundProbe() { return backgroundProbe; }
                 export function waitForBackgroundCompletion() { return backgroundCompletion; }
                 export function readObservationCount() { return observationCount; }
@@ -1833,6 +1836,7 @@ describe('installed deployment storage and target composition', () => {
                 export function activate(api) {
                 ${sdkBackgroundObservation ? `api.backgroundServices.register('observer', async context => {
                     try {
+                        await backgroundStart;
                         const results = [];
                         for (let i = 0; i < 3; i++) results.push(await context.services.actions.execute('deployments.receipts.observe', {
                             serverId: 'home', environmentId: 'environment-staging', deploymentId: '${receiptId}' }, { signal: context.signal }));
@@ -3544,6 +3548,9 @@ describe('installed deployment storage and target composition', () => {
                     if (!module || !('readBackgroundProbe' in module) || typeof module.readBackgroundProbe !== 'function') throw new Error('Missing SDK runner probe');
                     if (!('waitForBackgroundCompletion' in module) || typeof module.waitForBackgroundCompletion !== 'function')
                         throw new Error('Missing SDK runner completion');
+                    if (!('startBackgroundProbe' in module) || typeof module.startBackgroundProbe !== 'function')
+                        throw new Error('Missing SDK runner start');
+                    module.startBackgroundProbe();
                     await module.waitForBackgroundCompletion();
                     expect(module.readBackgroundProbe(), JSON.stringify({
                         probe: module.readBackgroundProbe(), rootAdmissions, receivedPluginCalls,
