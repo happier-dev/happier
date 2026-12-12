@@ -15,6 +15,9 @@ import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import {
     APPROVAL_PROFILE_ARTIFACT_KIND_V1,
     ApprovalProfileArtifactV1Schema,
@@ -148,10 +151,15 @@ vi.mock('expo-router', async () => {
 
 let account: SecretSettingsTestHarness;
 let homeReach: MachineReachV1;
+let projectRows: readonly WorkspaceRefV1[];
 beforeEach(async () => {
     homeReach = { kind: 'own_machine' };
+    projectRows = [];
     account = await createSecretSettingsTestHarness({
         handleRequest: async (path, init) => {
+            if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
+                return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: projectRows }));
+            }
             if (path !== ACCOUNT_MACHINE_DRIVE_REACH_PATH_V1) return null;
             if (init?.method === 'PUT') {
                 const { rule } = MachineDriveReachWriteV1Schema.parse(JSON.parse(String(init.body)));
@@ -276,6 +284,9 @@ describe('ActionSettingsDetailView', () => {
         { actionId: 'session.permission.respond', attentionKind: 'approval' },
     ] as const)('stores scoped attention responses for $actionId on the profile only', async ({ actionId, attentionKind }) => {
         const id = 'attention-profile';
+        const projectKey = 'approval-project';
+        projectRows = [{ id: 'approval-checkout', serverId: account.scope.serverId, machineId: 'approval-machine',
+            rootPath: '/approval-project', projectKey, createdAtMs: 1 }];
         const content = ApprovalProfileArtifactV1Schema.parse({
             kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1,
             profile: { name: 'Attention profile', actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } },
@@ -295,17 +306,25 @@ describe('ActionSettingsDetailView', () => {
         const danger = () => renderedProps(Switch).find(props => props.testID === `${prefix}:danger`);
 
         const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
-        await renderScreen(<ActionSettingsDetailContent actionId={actionId} target={{ kind: 'profile', id }} />);
+        const screen = await renderScreen(<ActionSettingsDetailContent actionId={actionId} target={{ kind: 'profile', id }} />);
 
         await vi.waitFor(() => expect(field('kinds')).toBeDefined());
         expect(danger()?.value).toBe(false);
         expect(danger()?.disabled).toBe(true);
+        await screen.pressByTestIdAsync(`${prefix}:projects`);
+        await vi.waitFor(() => expect(screen.findHostByTestId(`${prefix}:project:${projectKey}`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${prefix}:project:${projectKey}`);
+        await screen.pressByTestIdAsync(`${prefix}:projects:done`);
+        await vi.waitFor(() => expect(storedRule()?.sessionAttention).toEqual({ allowedAttentionKinds: [], allowedProjectIds: [projectKey] }));
+        expect(danger()?.disabled).toBe(true);
         await React.act(async () => { await (field('kinds')?.onCommit as (ids: string[]) => Promise<void>)([attentionKind]); });
-        await vi.waitFor(() => expect(storedRule()?.sessionAttention).toEqual({ allowedAttentionKinds: [attentionKind] }));
+        await vi.waitFor(() => expect(storedRule()?.sessionAttention).toEqual({ allowedAttentionKinds: [attentionKind], allowedProjectIds: [projectKey] }));
         await vi.waitFor(() => expect(danger()?.disabled).toBe(false));
         await React.act(async () => { (danger()?.onValueChange as (value: boolean) => void)(true); });
         await vi.waitFor(() => expect(storedRule()).toEqual({
-            approvalRequiredSurfaces: ['cli'], sessionAttention: { allowedAttentionKinds: [attentionKind], allowDanger: true },
+            approvalRequiredSurfaces: ['cli'], sessionAttention: {
+                allowedAttentionKinds: [attentionKind], allowedProjectIds: [projectKey], allowDanger: true,
+            },
         }));
         expect(account.persistedSettings.actionsSettingsV1.actions?.[actionId]).toBeUndefined();
     });
