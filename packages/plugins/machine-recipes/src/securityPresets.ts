@@ -1,4 +1,5 @@
-import type { MachineSetupPresetContributionV1 } from '@happier-dev/plugin-sdk';
+import { DOCKER_ENGINE_RECIPE_REF_V1, type MachineSetupPresetContributionV1 } from '@happier-dev/plugin-sdk';
+import { machineRecipes } from './machineRecipes.js';
 
 type SecurityPreset = Omit<MachineSetupPresetContributionV1, 'id'>;
 
@@ -7,9 +8,10 @@ type SecurityPreset = Omit<MachineSetupPresetContributionV1, 'id'>;
  * order and states only what makes it this bundle (a web host opens 80 and 443 beside SSH).
  */
 type RecipeInputs = Extract<NonNullable<SecurityPreset['setup']['items']>[number], { kind: 'setupRecipe' }>['selection']['inputs'];
-function recipeSetup(recipeIds: readonly string[], inputs: Readonly<Record<string, RecipeInputs>> = {}): SecurityPreset['setup'] {
+function recipeSetup(recipeIds: readonly (keyof typeof machineRecipes)[], inputs: Readonly<Record<string, RecipeInputs>> = {}): SecurityPreset['setup'] {
   return { items: recipeIds.map(recipeId => ({ kind: 'setupRecipe' as const, selection: {
-    ref: { pluginId: 'happier.machine.recipes', recipeId, revision: '1' }, inputs: inputs[recipeId] ?? {},
+    ref: { pluginId: DOCKER_ENGINE_RECIPE_REF_V1.pluginId, recipeId, revision: machineRecipes[recipeId].revision },
+    inputs: inputs[recipeId] ?? {},
   } })) };
 }
 

@@ -31,7 +31,9 @@ function questionsLeft(presetId: keyof typeof expected): string[] {
   const recipes = MACHINE_RECIPES_PLUGIN.manifest.contributes.machineRecipes ?? [];
   return (securityPresets[presetId]!.setup.items ?? []).flatMap((item) => {
     if (item.kind === 'app') return [];
-    const recipe = recipes.find(entry => entry.id === item.selection.ref.recipeId)!;
+    const ref = item.selection.ref;
+    const recipe = recipes.find(entry => entry.id === ref.recipeId && entry.revision === ref.revision);
+    if (!recipe) throw new Error(`Preset ${presetId} references an unavailable recipe revision: ${ref.recipeId}@${ref.revision}`);
     const hints = normalizePluginActionInputHintsV2(recipe.inputHints, recipe.inputSchema);
     const seeded = seedInputByFieldHints({ inputHints: hints }, item.selection.inputs as Record<string, unknown>);
     const validate = compilePluginJsonSchema(recipe.inputSchema);
