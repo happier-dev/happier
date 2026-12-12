@@ -25,7 +25,7 @@ import {
 } from './automationEvents.js';
 import { observeSlackWebhook, receiveSlackWebhook, slackWebhookObservationInput } from './slackWebhook.js';
 import {
-  SLACK_PLUGIN_ID, SLACK_CHANNEL_PROVIDER_CONTRIBUTION_ID, SLACK_CHANNEL_ACTION_IDS,
+  SLACK_PLUGIN_ID, SLACK_BRAND_RESOURCE_ID, SLACK_CHANNEL_PROVIDER_CONTRIBUTION_ID, SLACK_CHANNEL_ACTION_IDS,
   SLACK_CONNECTED_ACCOUNT_ID, SLACK_CREDENTIAL_PURPOSE,
   SLACK_SOCKET_BACKGROUND_SERVICE_ID, SLACK_SOCKET_WORKER_ATTEMPT_ACTION_ID,
   SLACK_EVENTS_OBSERVE_ACTION_ID, SLACK_EVENTS_WEBHOOK_ACTION_ID, SLACK_EVENTS_WEBHOOK_ID, SLACK_EVENTS_WEBHOOK_VERIFIER,
@@ -54,6 +54,8 @@ function createSlackPlugin() {
     id: SLACK_PLUGIN_ID, version: '0.0.0', displayName: 'Slack Channels',
     description: 'Connects Slack conversations to Happier Channels.',
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
+    brand: { iconResourceId: SLACK_BRAND_RESOURCE_ID },
+    resources: { [SLACK_BRAND_RESOURCE_ID]: { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' } },
     activation: { events: [], configuration: { accountCollections: [{ pluginId: 'happier.channels', collectionId: 'channel-state' }] } },
     hostAccess: { required: [
       { id: 'slack-web-api', capability: 'network', reason: 'Verify Slack identities and conversations and send messages through the Web API.',

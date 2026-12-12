@@ -10,7 +10,7 @@
     "./manifest": { "happier-source": "./src/manifest.ts", "types": "./dist/manifest.d.ts", "default": "./dist/manifest.js" },
     "./installation-oauth": { "happier-source": "./src/installationOAuth.ts", "types": "./dist/installationOAuth.d.ts", "default": "./dist/installationOAuth.js" }
   },
-  "files": ["dist", ".happier-plugin", ".happier-plugin-build", "package.json", "README.md"],
+  "files": ["dist", "assets", ".happier-plugin", ".happier-plugin-build", "package.json", "README.md"],
   "scripts": {
     "tsc": "node ../../../scripts/workspaces/runTypeScriptCli.mjs",
     "build": "node ../../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json",

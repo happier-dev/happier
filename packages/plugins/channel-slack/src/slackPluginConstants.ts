@@ -3,6 +3,7 @@ import { SLACK_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/plugin-sdk/webho
 import type { SlackChannel, SlackIdentity } from './slackApi.js';
 
 export const SLACK_PLUGIN_ID = SLACK_APP_WEBHOOK_CONTRIBUTION_V1.pluginId;
+export const SLACK_BRAND_RESOURCE_ID = 'brand-icon';
 export const SLACK_CHANNEL_PROVIDER_CONTRIBUTION_ID = 'slack-provider';
 export const SLACK_CONNECTED_ACCOUNT_ID = 'slack-bot';
 export const SLACK_CREDENTIAL_PURPOSE = 'slack-credentials';
