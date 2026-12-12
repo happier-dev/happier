@@ -781,6 +781,40 @@ describe('MachineServicesTab rendered production wiring', () => {
             watchId: row.watchId, expectedRevision: row.watchRevision }]));
     });
 
+    it('releases pending native discovery when the Watch picker closes', () => withPopoverWebGlobals(async () => {
+        const reply = createDeferred<void>();
+        const discovery = createDeferred<AbortSignal | null | undefined>();
+        let attempts = 0;
+        answerAction('machines.services.discovery', async (_envelope, request) => {
+            if (++attempts === 1) {
+                discovery.resolve(request.signal);
+                await reply.promise;
+            }
+            return { kind: 'snapshot', candidates: [], failures: [] };
+        });
+        const { MachineServiceWatchMenu } = await import('./MachineServiceWatchMenu');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const screen = await renderScreen(<MachineServiceWatchMenu serverId={serverId} machineId={machineId}
+            machineName={machineName} rows={[]} />);
+        try {
+            await screen.pressByTestIdAsync('machine-services-watch');
+            await waitForHomeGovernance(() => {
+                expect(homes.requestsFor('/v1/actions/machines.services.discovery')).toHaveLength(1);
+            });
+            const signal = await discovery.promise;
+            await act(async () => { screen.findByType(DropdownMenu).props.onOpenChange(false); });
+            await waitForHomeGovernance(() => expect(signal?.aborted).toBe(true));
+            await screen.pressByTestIdAsync('machine-services-watch');
+            await waitForHomeGovernance(() => {
+                expect(screen.findByType(DropdownMenu).props.emptyLabel).toBe(t('machineServices.watch.none', { machine: machineName }));
+                expect(homes.requestsFor('/v1/actions/machines.services.discovery')).toHaveLength(2);
+            });
+        } finally {
+            reply.resolve();
+            await screen.unmount();
+        }
+    }));
+
     it('offers Add Check in the watched Service menu to a Machine manager', async () => {
         await shareWith('manage');
         const row = service('Web');

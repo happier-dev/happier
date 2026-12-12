@@ -227,10 +227,7 @@ export const MachineArrivedCard = React.memo(function MachineArrivedCard(props: 
     const router = useRouter();
     // The arrival line (ruling 08:07Z): what the first successful read of this Machine found, said here and nowhere else.
     const { rows, firstInventoryCount } = useMachineServicesList({ serverId: props.serverId, machineId: props.machineId, active: true });
-    const { discovery, discover } = useMachineServiceWatch({ serverId: props.serverId, machineId: props.machineId });
-    React.useEffect(() => {
-        if (discovery.kind === 'idle') discover();
-    }, [discover, discovery.kind]);
+    const { discovery } = useMachineServiceWatch({ serverId: props.serverId, machineId: props.machineId, active: true });
     const arrivalCount = React.useMemo(() => {
         if (firstInventoryCount === null) return null;
         if (discovery.kind === 'listed') {

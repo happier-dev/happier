@@ -24,18 +24,13 @@ export function MachineServiceWatchMenu(props: Readonly<{
   serverId: string; machineId: string; machineName: string; rows: readonly MachineServiceRowV1[];
 }>) {
   const { theme } = useUnistyles();
-  const watcher = useMachineServiceWatch({ serverId: props.serverId, machineId: props.machineId });
   const [open, setOpen] = React.useState(false);
+  const watcher = useMachineServiceWatch({ serverId: props.serverId, machineId: props.machineId, active: open });
   const [picked, setPicked] = React.useState<ReadonlySet<string>>(NO_PICKS);
-  const { discover } = watcher;
   const onOpenChange = React.useCallback((next: boolean) => {
     setOpen(next);
-    if (next) discover(); else setPicked(NO_PICKS);
-  }, [discover]);
-  // Opened before this menu's Account binding resolved (the empty card mounts it just as the list answers), `discover`
-  // did nothing; it asks as soon as it can, so the picker never stays on "Looking" with nothing asked.
-  const unasked = open && watcher.discovery.kind === 'idle';
-  React.useEffect(() => { if (unasked) discover(); }, [discover, unasked]);
+    if (!next) setPicked(NO_PICKS);
+  }, []);
   const choices = React.useMemo(() => watcher.discovery.kind === 'listed'
     ? machineServiceWatchChoices(watcher.discovery.candidates, props.rows) : [], [watcher.discovery, props.rows]);
   const items = React.useMemo((): readonly DropdownMenuItem[] => choices.map(choice => ({

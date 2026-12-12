@@ -24,26 +24,38 @@ export type MachineServiceWatchOutcome = Readonly<{ kind: 'approval' }> | Readon
  * then one `machines.services.watch` per picked candidate at the revision they saw. A watched service is what
  * `Watched` lists (development purpose). Success says nothing of its own: the list Resource shows the new rows.
  */
-export function useMachineServiceWatch(input: Readonly<{ serverId: string; machineId: string }>) {
-  const { binding: lifetime } = useServerCredentialAccountScopeBinding(input.serverId);
-  const [discovery, setDiscovery] = React.useState<MachineServiceDiscovery>({ kind: 'idle' });
+export function useMachineServiceWatch({ serverId, machineId, active }: Readonly<{
+  serverId: string; machineId: string; active: boolean;
+}>) {
+  const { binding: lifetime } = useServerCredentialAccountScopeBinding(serverId);
+  const scope = React.useMemo(() => active && lifetime ? { lifetime, serverId, machineId } : null,
+    [active, lifetime, serverId, machineId]);
+  const [observation, setObservation] = React.useState<Readonly<{
+    scope: NonNullable<typeof scope>; discovery: MachineServiceDiscovery;
+  }> | null>(null);
   const [pending, setPending] = React.useState(false);
   const [outcome, setOutcome] = React.useState<MachineServiceWatchOutcome | null>(null);
-  const discover = React.useCallback(() => {
-    if (!lifetime?.isCurrent()) return;
-    setDiscovery(previous => previous.kind === 'listed' ? previous : { kind: 'reading' });
+  React.useEffect(() => {
+    if (!scope?.lifetime.isCurrent()) return;
+    const controller = new AbortController();
+    const retirement = scope.lifetime.onRetire(() => controller.abort());
     setOutcome(null);
-    void settle(execute('machines.services.discovery', { serverId: input.serverId, machineId: input.machineId },
-      { serverId: input.serverId, surface: 'ui', expectedAccountId: lifetime.scope.accountId }), 'machines.services.discovery')
+    void settle(execute('machines.services.discovery', { serverId: scope.serverId, machineId: scope.machineId }, {
+      serverId: scope.serverId, surface: 'ui', expectedAccountId: scope.lifetime.scope.accountId, signal: controller.signal,
+    }), 'machines.services.discovery')
       .then((result) => {
+        if (controller.signal.aborted) return;
         const parsed = result.ok ? MachineServicesDiscoveryResultV1Schema.safeParse(result.result) : null;
-        setDiscovery(parsed?.success && parsed.data.kind === 'snapshot'
+        const discovery: MachineServiceDiscovery = parsed?.success && parsed.data.kind === 'snapshot'
           ? { kind: 'listed', candidates: parsed.data.candidates, failures: parsed.data.failures }
           : { kind: 'unavailable', failure: !result.ok ? result : { ok: false,
               errorCode: parsed?.success && parsed.data.kind === 'unavailable' ? parsed.data.reason : 'action_invalid_output',
-              error: parsed?.success && parsed.data.kind === 'unavailable' ? parsed.data.reason : 'action_invalid_output' } });
-      });
-  }, [lifetime, input.serverId, input.machineId]);
+              error: parsed?.success && parsed.data.kind === 'unavailable' ? parsed.data.reason : 'action_invalid_output' } };
+        setObservation({ scope, discovery });
+      })
+      .finally(() => retirement.dispose());
+    return () => controller.abort();
+  }, [scope]);
   const watch = React.useCallback(async (choices: readonly MachineServiceWatchChoice[]): Promise<boolean> => {
     if (pending || choices.length === 0 || !lifetime?.isCurrent()) return false;
     setPending(true);
@@ -53,9 +65,9 @@ export function useMachineServiceWatch(input: Readonly<{ serverId: string; machi
     let approval = false;
     for (const choice of choices) {
       const result = await settle(execute('machines.services.watch', {
-        serverId: input.serverId, machineId: input.machineId, candidateId: choice.candidateId,
+        serverId, machineId, candidateId: choice.candidateId,
         expectedRevision: choice.revision, lifecyclePurpose: 'development',
-      }, { serverId: input.serverId, surface: 'ui', expectedAccountId: lifetime.scope.accountId }), 'machines.services.watch');
+      }, { serverId, surface: 'ui', expectedAccountId: lifetime.scope.accountId }), 'machines.services.watch');
       const parsed = result.ok ? MachineServiceWatchMutationResultV1Schema.safeParse(result.result) : null;
       if (parsed?.success && (parsed.data.kind === 'applied' || parsed.data.kind === 'unchanged')) continue;
       if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) { approval = true; continue; }
@@ -69,6 +81,7 @@ export function useMachineServiceWatch(input: Readonly<{ serverId: string; machi
     setPending(false);
     setOutcome(firstFailure ? { kind: 'failed', count: failed, failure: firstFailure } : approval ? { kind: 'approval' } : null);
     return failed === 0 && !approval;
-  }, [pending, lifetime, input.serverId, input.machineId]);
-  return { discovery, discover, watch, pending, outcome };
+  }, [pending, lifetime, serverId, machineId]);
+  const discovery: MachineServiceDiscovery = observation?.scope === scope ? observation.discovery : { kind: scope ? 'reading' : 'idle' };
+  return { discovery, watch, pending, outcome };
 }

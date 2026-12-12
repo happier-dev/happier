@@ -242,13 +242,8 @@ describe('Machine Services portable Home identity (profile ID !== serverIdentity
     });
 
     const { useMachineServiceWatch } = await import('./useMachineServiceWatch');
-    const hook = await renderHook(() => useMachineServiceWatch({ serverId: profileId, machineId: MACHINE_ID }));
+    const hook = await renderHook(() => useMachineServiceWatch({ serverId: profileId, machineId: MACHINE_ID, active: true }));
     try {
-      await vi.waitFor(async () => {
-        await flushHookEffects();
-        act(() => { hook.getCurrent().discover(); });
-        expect(hook.getCurrent().discovery.kind).not.toBe('idle');
-      });
       await vi.waitFor(() => expect(hook.getCurrent().discovery).toMatchObject({
         kind: 'listed',
         candidates: [{ candidateId, name: 'owned-qa-unit.service' }],
