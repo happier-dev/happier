@@ -459,7 +459,16 @@ describe('hosted analytics Data View source', () => {
         } } });
         expect(missingSteps).toMatchObject({ status: 409, body: { ok: false, code: 'data_view_rearm_required' } });
         expect(queries).toHaveLength(0);
-        const result = await read();
+        const now = Date.now();
+        const timeout = vi.spyOn(AbortSignal, 'timeout');
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+        const result = await read({ leaseExpiresAt: new Date(now + 27_000) }).then(result => {
+            expect(timeout).toHaveBeenCalledWith(27_000);
+            return result;
+        }).finally(() => {
+            clock.mockRestore();
+            timeout.mockRestore();
+        });
         expect(result).toMatchObject({ status: 200, body: { ok: true, rowCount: 0 } });
         if (!result.body.ok) throw new Error(result.body.code);
         expect(result.body.projection).toEqual({ totalEvents: 7, uniqueActors: null, buckets: [] });

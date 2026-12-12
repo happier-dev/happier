@@ -82,9 +82,9 @@ export async function runHostedDatabaseViewEffect(input: HostedDatabaseViewEffec
     try {
         connection = view.engine === 'postgresql'
             ? await openPostgresqlConnection(input.secretValue, querySignal,
-                { access: 'read', sessionGuardSql: "SET statement_timeout = '20s'", tls, openStream })
+                { access: 'read', sessionGuardSql: `SET statement_timeout = ${remainingMs}`, tls, openStream })
             : await openMysqlConnection(input.secretValue, querySignal,
-                { sessionGuardSql: 'SET SESSION max_execution_time=20000', tls, openStream });
+                { sessionGuardSql: `SET SESSION max_execution_time=${remainingMs}`, tls, openStream });
         const target = { kind: 'connection' as const, ...connectionRef };
         const result = await connection.execute({ operation: 'statement.run', mode: 'read', target, statement,
             demand: { rows: view.rowLimit } }, querySignal);

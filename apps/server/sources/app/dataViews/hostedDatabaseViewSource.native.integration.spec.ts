@@ -41,9 +41,16 @@ describe('hosted Data View native database transports', () => {
             const oversized = view('postgresql', "SELECT repeat('x', 8192) AS value");
             expect(await runHostedDatabaseViewEffect({ ...oversized, ...connection, view: { ...oversized.view, outputBytesLimit: 4096 } }))
                 .toMatchObject({ status: 413, body: { ok: false, code: 'data_view_output_limit_exceeded' } });
-            const guard = await runHostedDatabaseViewEffect({ ...view('postgresql', 'SHOW statement_timeout'), ...connection });
+            const guard = await runHostedDatabaseViewEffect({ ...view('postgresql',
+                "SELECT (EXTRACT(epoch FROM current_setting('statement_timeout')::interval) * 1000)::integer AS limit_ms"), ...connection,
+                leaseExpiresAt: new Date(Date.now() + 10_000) });
             expect(guard).toMatchObject({ status: 200, body: { ok: true,
-                projection: { rows: [{ cells: [{ value: '20s' }] }] } } });
+                projection: { rows: [{ cells: [{ value: expect.stringMatching(/^\d+$/u) }] }] } } });
+            if (!guard.body.ok) throw new Error(guard.body.code);
+            const cell = guard.body.projection.rows[0]?.cells[0];
+            const timeout = Number(cell && 'value' in cell ? cell.value : undefined);
+            expect(timeout).toBeGreaterThan(0);
+            expect(timeout).toBeLessThanOrEqual(10_000);
 
             const dayMs = 86_400_000;
             const scheduledFor = Date.UTC(2026, 11, 12);
@@ -87,9 +94,15 @@ describe('hosted Data View native database transports', () => {
             expect(result).toMatchObject({ status: 200, body: { ok: true, rowCount: 1 } });
             if (!result.body.ok) throw new Error(result.body.code);
             expect(DatabaseStatementResultV1Schema.parse(result.body.projection).rows).toHaveLength(1);
-            const guard = await runHostedDatabaseViewEffect({ ...view('mysql', 'SELECT @@SESSION.max_execution_time AS limit_ms'), ...connection });
+            const guard = await runHostedDatabaseViewEffect({ ...view('mysql', 'SELECT @@SESSION.max_execution_time AS limit_ms'),
+                ...connection, leaseExpiresAt: new Date(Date.now() + 10_000) });
             expect(guard).toMatchObject({ status: 200, body: { ok: true,
-                projection: { rows: [{ cells: [{ value: '20000' }] }] } } });
+                projection: { rows: [{ cells: [{ value: expect.stringMatching(/^\d+$/u) }] }] } } });
+            if (!guard.body.ok) throw new Error(guard.body.code);
+            const cell = guard.body.projection.rows[0]?.cells[0];
+            const timeout = Number(cell && 'value' in cell ? cell.value : undefined);
+            expect(timeout).toBeGreaterThan(0);
+            expect(timeout).toBeLessThanOrEqual(10_000);
         } finally { await execute('docker', ['stop', id]).catch(() => {}); }
     }, 120_000);
 });

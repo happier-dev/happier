@@ -79,7 +79,7 @@ export async function runHostedAnalyticsViewEffect(input: HostedAnalyticsViewEff
 
     const url = input.env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL?.trim();
     if (!url) return refuse(503, 'hosted_analytics_not_configured');
-    const remaining = Math.min(20_000, leaseExpiresAt.getTime() - Date.now());
+    const remaining = leaseExpiresAt.getTime() - Date.now();
     if (signal.aborted) return refuse(409, 'data_view_cancelled');
     if (!Number.isFinite(remaining) || remaining <= 0) return refuse(504, 'data_view_query_timeout');
     const deadline = AbortSignal.timeout(remaining);
