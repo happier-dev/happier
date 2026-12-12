@@ -24,7 +24,7 @@ import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/
 import { MACHINE_INSTALLATION_BINDING_STALE, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineRegistrationReplacementResultSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
 import { MachineKeyBasisV1Schema, MachinePublishedRowV1Schema, MachineContentKeyTransitionResultV1Schema, MachineContentKeyTransitionSnapshotV1Schema, prepareMachineContentKeyV1, MachineContentKeyPreparationErrorV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
-import { readAccountIdFromToken, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
+import { decodeJwtPayload, readAccountIdFromToken, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
 import { renewStoredCredentialsForActiveHome, tokenExpiresSoon } from '@/auth/refreshStoredCredentials';
 import { join } from 'node:path';
 import { createMachineContentCodec } from './machine/machineStoredContent';
@@ -1696,12 +1696,22 @@ export class ApiClient {
       managedMachineId: managedEnrollment.managedId, controllerMachineId: managedEnrollment.controller?.machineId,
       enrolledMachineId: opts.machineId, resource: managedEnrollment.resource,
     }) : undefined;
-    const accountMode = await this.getAccountEncryptionMode({ throwOnTransportError: true });
+    // The managed claim only routes the CLI to the enrollment reads. Home
+    // verifies and binds it when registration commits.
+    const managedBootstrap = managedEnrollment !== undefined
+      && Boolean(decodeJwtPayload(this.credential.token)?.managedEnrollment);
+    const accountMode = managedBootstrap
+      ? (await fetchAccountEncryptionCurrentness({
+          token: this.credential.token,
+          credentials: this.credential,
+          allowCredentialRecovery: false,
+        })).mode
+      : await this.getAccountEncryptionMode({ throwOnTransportError: true });
     if (accountMode === 'unknown') throw new MachineContentKeyUnavailableError(opts.machineId);
     const machineStorageMode = accountMode === 'plain' ? 'plain' : 'e2ee';
     const registrationServerId = configuration.activeServerId;
     const registrationServerUrl = resolveServerHttpBaseUrl();
-    let incumbentRow = await this.readPublishedMachineRow(opts.machineId);
+    let incumbentRow = managedBootstrap ? null : await this.readPublishedMachineRow(opts.machineId);
     if (incumbentRow && accountMode === 'plain'
       && !isPlainMachineDataKeyMarker(incumbentRow.dataEncryptionKey)) {
       if (!this.credential.encryption) throw new MachineContentKeyUnavailableError(opts.machineId);
@@ -1747,15 +1757,18 @@ export class ApiClient {
 
     // Registration material is prepared against the earlier Account mode. Recheck
     // current Home authority before transmitting it, even with live socket custody.
-    let registrationMode: ConnectedServiceAccountEncryptionMode;
-    try {
-      registrationMode = await this.getAccountEncryptionMode({ usage: 'fresh-authority', throwOnTransportError: true });
-    } catch (error) {
-      if (isAccountModeDowngradeUnverifiedError(error)) throw new MachineContentKeyUnavailableError(opts.machineId);
-      throw error;
+    if (!managedBootstrap) {
+      let registrationMode: ConnectedServiceAccountEncryptionMode;
+      try {
+        registrationMode = await this.getAccountEncryptionMode({ usage: 'fresh-authority', throwOnTransportError: true });
+      } catch (error) {
+        if (isAccountModeDowngradeUnverifiedError(error)) throw new MachineContentKeyUnavailableError(opts.machineId);
+        throw error;
+      }
+      if (registrationMode !== accountMode) throw new MachineContentKeyUnavailableError(opts.machineId);
     }
-    if (registrationMode !== accountMode || (opts.publishInstallationKeySelfBinding
-      && (configuration.activeServerId !== registrationServerId || resolveServerHttpBaseUrl() !== registrationServerUrl))) {
+    if (opts.publishInstallationKeySelfBinding
+      && (configuration.activeServerId !== registrationServerId || resolveServerHttpBaseUrl() !== registrationServerUrl)) {
       throw new MachineContentKeyUnavailableError(opts.machineId);
     }
 

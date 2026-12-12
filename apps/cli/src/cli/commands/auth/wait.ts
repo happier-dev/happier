@@ -7,6 +7,7 @@ import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/featu
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
 import { MachineEnrollmentCorrelationV1Schema, ManagedEnrollmentMachineMetadataV1Schema, type MachineEnrollmentCorrelationV1, type ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { MachinePublishedMetadataV1Schema, DeploymentAppMachineBindingV1Schema, type DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import { MachineInstallationPairingCandidateV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 
 import { decodeBase64 } from '@/api/encryption';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
@@ -48,6 +49,7 @@ type PendingAuthState = Readonly<{
   pairingRequirement: 'v3';
   homeConnectionDescriptor?: HomeConnectionDescriptorV1;
   managedEnrollment?: MachineEnrollmentCorrelationV1;
+  pairingMachineId?: string;
   machineDisplayName?: string;
   initialMachineMetadata?: ManagedEnrollmentMachineMetadataV1;
   deploymentAppBinding?: DeploymentAppMachineBindingV1;
@@ -156,6 +158,8 @@ function parsePendingAuthState(raw: string): PendingAuthState {
   }
   const managedEnrollment = parsed.managedEnrollment === undefined ? undefined
     : MachineEnrollmentCorrelationV1Schema.parse(parsed.managedEnrollment);
+  const pairingMachineId = parsed.pairingMachineId === undefined ? undefined
+    : MachineInstallationPairingCandidateV1Schema.shape.machineId.parse(parsed.pairingMachineId);
   if (managedEnrollment && (!parsedDescriptor?.success || managedEnrollment.homeId !== normalizedServerIdentityId)) {
     throw new Error('Invalid auth state (managed enrollment Home)');
   }
@@ -191,6 +195,7 @@ function parsePendingAuthState(raw: string): PendingAuthState {
     pairingRequirement: 'v3',
     ...(parsedDescriptor?.success ? { homeConnectionDescriptor: parsedDescriptor.data } : {}),
     ...(managedEnrollment ? { managedEnrollment } : {}),
+    ...(pairingMachineId ? { pairingMachineId } : {}),
     ...(parsed.deploymentAppBinding !== undefined ? { deploymentAppBinding: DeploymentAppMachineBindingV1Schema.parse(parsed.deploymentAppBinding) } : {}),
     ...(parsed.initialMachineMetadata !== undefined ? { initialMachineMetadata: ManagedEnrollmentMachineMetadataV1Schema.parse(parsed.initialMachineMetadata) } : {}),
     ...(parsed.machineDisplayName !== undefined ? {
@@ -373,6 +378,7 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
         await removeProtectedLocalStateFile(statePath, PENDING_AUTH_STATE_PROTECTION);
         ({ machineId, encryptionType } = await registerAndPersistManagedTerminalEnrollmentCredential({ token, opened,
           runtimeOrigin: acquired.runtime.runtimeOrigin, managedEnrollment: state.managedEnrollment,
+          pairingMachineId: state.pairingMachineId,
           machineDisplayName: state.machineDisplayName, initialMachineMetadata: state.initialMachineMetadata, deploymentAppBinding: state.deploymentAppBinding,
           homeRetry,
           assertCurrent: () => signal?.throwIfAborted() }));

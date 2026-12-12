@@ -320,6 +320,7 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
         if (managedEnrollment) {
           return await registerAndPersistManagedTerminalEnrollmentCredential({ token, opened,
             runtimeOrigin: acquired.runtime.runtimeOrigin, managedEnrollment,
+            pairingMachineId: installationBindingCandidate.machineId,
             machineDisplayName: params.machineDisplayName, initialMachineMetadata: params.initialMachineMetadata, deploymentAppBinding: params.deploymentAppBinding,
             homeRetry,
             assertCurrent: () => throwIfStopped(params.signal, deadlineMs) });

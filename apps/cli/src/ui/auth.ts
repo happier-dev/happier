@@ -906,7 +906,7 @@ export function decryptWithEphemeralKey(encryptedBundle: Uint8Array, recipientSe
 
 export async function ensureMachineIdForCredentials(
     credentials: StoredCredentials,
-    opts?: { forceNew?: boolean },
+    opts?: { forceNew?: boolean; initialMachineId?: string },
 ): Promise<{ machineId: string }> {
     // Session commands can enter here directly after reading private requester
     // custody. Their admitted Machine never selects the custodian's global one.
@@ -932,6 +932,7 @@ export async function ensureMachineIdForCredentials(
     const ensured = await ensureLocalMachineId({
         accountId,
         forceNew: Boolean(opts?.forceNew) && !accountId,
+        initialMachineId: opts?.initialMachineId,
     });
     if (accountId && previousAccountId && previousAccountId !== accountId) {
         logger.info(

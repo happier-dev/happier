@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFile } from 'node:fs/promises';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import predecessor from '@/api/machine/machineLegacyContent.predecessor.fixture.json';
 import { CORE_MACHINE_ROLE_IDS_V1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 // Load this large real CLI graph during collection; each case reloads its
@@ -123,7 +124,7 @@ describe('managed enrollment historical custody', () => {
       });
     });
   });
-  it.each([false, true])('activates the registered guest roles at first boot (Home retained an explicit enable: %s)', async explicit => {
+  it.each([false, true])('registers the Machine offered in pairing before activating guest roles (Home retained an explicit enable: %s)', async explicit => {
     await withTempDir('managed-enrollment-roles-', async home => {
       env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: 'https://managed-home.test', HAPPIER_API_TOKEN: undefined });
       vi.resetModules();
@@ -134,30 +135,56 @@ describe('managed enrollment historical custody', () => {
       const { createDaemonMachineRolesRuntime } = await import('@/daemon/roles/machineRolesRuntime');
       const { createMachineRoleActivationRuntime } = await import('@/daemon/roles/machineRoleActivation');
       const { decodePlainMachineStoredContent, encodePlainMachineStoredContent } = await import('@happier-dev/protocol/machines/machineStoredContent');
+      const managedEnrollment = { homeId: 'srv_managed_home', managedId: 'managed-child', expectedIntentRevision: 2,
+        requestId: 'approved-create', controller: { machineId: 'physical-controller', installationId: 'host-installation' } };
+      const { homeId, managedId, requestId } = managedEnrollment;
+      const { buildTerminalInstallationBindingCandidate } = await import('@/daemon/machineIdentity/pairedInstallationBinding');
+      const { readMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+      const { machineId: pairingMachineId, installationId } = await buildTerminalInstallationBindingCandidate({
+        pairingSecret: new Uint8Array(32).fill(17), terminalPublicKey: new Uint8Array(32).fill(18), homeServerIdentityId: homeId,
+      });
+      // The approving controller can admit a fresh guest without a stored Account binding.
+      expect((await readMachineRegistration()).machineId).toBeUndefined();
+      // The Home's persistent token generator writes managed enrollment as a top-level JWT claim.
+      const pendingClaims = {
+        sub: 'owner', tokenEpoch: 0, sid: 'managed-terminal-signin',
+        provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
+        managedEnrollment: { homeId, managedId, requestId, machineId: pairingMachineId, installationId },
+      };
+      const pendingCredential = `e30.${Buffer.from(JSON.stringify(pendingClaims)).toString('base64url')}.sig`;
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 404 })));
       const initialMachineRoles = { active: CORE_MACHINE_ROLE_IDS_V1.filter(role => role !== 'broker') };
       const retainedRoles = { active: [...CORE_MACHINE_ROLE_IDS_V1] };
       let registeredMetadata: unknown;
+      const preRegistrationReads: string[] = [];
       vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
-        if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-        if (url.includes('/v1/machines/')) throw new axios.AxiosError('No Machine yet', 'ERR_BAD_REQUEST', undefined, undefined,
-          { status: 404, statusText: 'Not Found', data: {}, headers: {}, config: { headers: new axios.AxiosHeaders() } });
+        preRegistrationReads.push(new URL(url).pathname);
+        if (url.endsWith('/v1/account/encryption/currentness')) {
+          return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+        }
+        if (url.endsWith('/v1/account/encryption') || url.includes('/v1/machines/')) {
+          throw new axios.AxiosError('Pending managed credential has no access to this route', 'ERR_BAD_REQUEST', undefined, undefined,
+            { status: 403, statusText: 'Forbidden', data: { error: 'credential_scope_denied' }, headers: {},
+              config: { headers: new axios.AxiosHeaders() } });
+        }
         throw new Error('Unexpected Home read');
       });
       vi.spyOn(axios, 'post').mockImplementation(async (url: string, body: unknown) => {
         if (!url.endsWith('/v1/machines') || !body || typeof body !== 'object' || !('metadata' in body)
           || typeof body.metadata !== 'string') throw new Error('Unexpected Home registration');
         registeredMetadata = decodePlainMachineStoredContent(body.metadata);
+        expect(preRegistrationReads).toEqual(['/v1/account/encryption/currentness']);
+        expect(body).toMatchObject({ id: pairingMachineId, installationId, managedEnrollment });
         expect(await persistence.readStoredCredentialsForServerId(configuration.activeServerId)).toBeNull();
         return { status: 200, data: { machine: { ...predecessor.rows[0]!.machine, ...body,
           ...(explicit ? { metadata: encodePlainMachineStoredContent({ ...registeredMetadata as object, rolesV1: retainedRoles }) } : {}),
           storageMode: 'plain', metadataVersion: 1, daemonState: null, daemonStateVersion: 0 } } };
       });
-      const params = { token: token('guest'), opened: { type: 'tokenOnly' as const, authenticated: true as const },
-        runtimeOrigin: 'https://managed-home.test', initialMachineMetadata: { rolesV1: initialMachineRoles },
-        managedEnrollment: { homeId: 'srv_managed_home', managedId: 'managed-child', expectedIntentRevision: 2,
-          requestId: 'approved-create', controller: { machineId: 'physical-controller', installationId: 'host-installation' } },
+      const params = { token: pendingCredential, opened: { type: 'tokenOnly' as const, authenticated: true as const }, pairingMachineId,
+        runtimeOrigin: 'https://managed-home.test', initialMachineMetadata: { rolesV1: initialMachineRoles }, managedEnrollment,
         homeRetry: { deadlineMs: Date.now() + 5_000, pollIntervalMs: 1 }, assertCurrent() {} };
       const { machineId } = await registerAndPersistManagedTerminalEnrollmentCredential(params);
+      expect(await readMachineRegistration()).toMatchObject({ machineId: pairingMachineId, confirmedByServer: true });
       expect((await persistence.readStoredCredentialsForServerId(configuration.activeServerId))?.token).toBe(params.token);
       const roles = await createDaemonMachineRolesRuntime({ serverId: configuration.activeServerId, resolveMachineId: () => machineId, port: {
         read: async () => ({ status: 'unavailable' }), compareAndSwap: async () => ({ status: 'unavailable' }),
@@ -185,6 +212,7 @@ describe('managed enrollment historical custody', () => {
       const { default: axios } = await import('axios');
       const persistence = await import('@/persistence');
       const { configuration } = await import('@/configuration');
+      const { updateMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
       const fixture = predecessor.rows.find(row => row.credentialKind === 'dataKey');
       if (!fixture || !fixture.accountPublicKey) throw new Error('Missing captured predecessor data-key fixture');
       const encryption = { type: 'dataKey' as const, machineKey: new Uint8Array(Buffer.from(fixture.accountSecret, 'base64')),
@@ -195,10 +223,10 @@ describe('managed enrollment historical custody', () => {
       // The person already confirmed the conversion. A keyless enrollment alone cannot reclassify an active pin.
       await expect(persistence.writeAccountE2eeCustodyForServerId(serverId, oldToken, 'historical')).resolves.toBe(true);
       const originalCredentialBytes = await readFile(configuration.privateKeyFile, 'utf8');
-      await persistence.updateSettings(settings => ({ ...settings,
-        machineIdByServerId: { [configuration.activeServerId]: fixture.machine.id },
-        machineIdByServerIdByAccountId: { [configuration.activeServerId]: { owner: fixture.machine.id } },
-        lastTokenSubByServerId: { [configuration.activeServerId]: 'owner' },
+      await updateMachineRegistration(registration => ({ ...registration,
+        machineId: fixture.machine.id,
+        accountId: 'owner',
+        machineIdByAccountId: { owner: fixture.machine.id },
       }));
       const managedEnrollment = { homeId: 'srv_managed_home', managedId: 'managed-child', expectedIntentRevision: 2,
         requestId: 'approved-create', controller: { machineId: 'physical-controller', installationId: 'host-installation' },

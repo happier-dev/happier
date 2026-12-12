@@ -192,7 +192,9 @@ export async function readRegisteredMachineId(serverId: string, accountId: strin
     return resolveRegisteredMachineId(await readMachineRegistration(serverId), accountId);
 }
 
-export async function ensureLocalMachineId(opts?: Readonly<{ forceNew?: boolean; accountId?: string | null }>): Promise<{ machineId: string }> {
+export async function ensureLocalMachineId(opts?: Readonly<{
+    forceNew?: boolean; accountId?: string | null; initialMachineId?: string;
+}>): Promise<{ machineId: string }> {
     const accountId = opts?.accountId?.trim() ?? '';
     const registration = await updateMachineRegistration(current => {
         const previousMachineId = current.machineId?.trim();
@@ -204,7 +206,8 @@ export async function ensureLocalMachineId(opts?: Readonly<{ forceNew?: boolean;
         const didAccountSwap = previousAccount && previousAccount !== accountId;
         const existingForAccount = Object.hasOwn(current.machineIdByAccountId ?? {}, accountId)
             ? current.machineIdByAccountId?.[accountId]?.trim() : undefined;
-        const machineId = (!opts?.forceNew && (existingForAccount || (!didAccountSwap && previousMachineId))) || randomUUID();
+        const machineId = (!opts?.forceNew && (existingForAccount || (!didAccountSwap && previousMachineId) || opts?.initialMachineId))
+            || randomUUID();
         return {
             ...current, machineId, accountId,
             machineIdByAccountId: { ...current.machineIdByAccountId, [accountId]: machineId },

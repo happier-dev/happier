@@ -123,6 +123,7 @@ export async function registerAndPersistManagedTerminalEnrollmentCredential(para
   opened: OpenTerminalProvisioningResponseResult;
   runtimeOrigin: string;
   managedEnrollment: MachineEnrollmentCorrelationV1;
+  pairingMachineId?: string;
   machineDisplayName?: string;
   initialMachineMetadata?: ManagedEnrollmentMachineMetadataV1;
   deploymentAppBinding?: DeploymentAppMachineBindingV1;
@@ -142,7 +143,8 @@ export async function registerAndPersistManagedTerminalEnrollmentCredential(para
     ? await prepareCredentialsTokenOnlyForServerId(configuration.activeServerId, { token: params.token }, { previousAccountId })
     : prepared.credentials;
   params.assertCurrent();
-  const machineId = await registerTerminalEnrollmentMachine(credentials, params.runtimeOrigin, params.managedEnrollment, params.homeRetry, params.machineDisplayName, params.deploymentAppBinding, params.initialMachineMetadata);
+  const machineId = await registerTerminalEnrollmentMachine(credentials, params.runtimeOrigin, params.managedEnrollment,
+    params.homeRetry, params.machineDisplayName, params.deploymentAppBinding, params.initialMachineMetadata, params.pairingMachineId);
   params.assertCurrent();
   await prepared.persist();
   return { machineId, encryptionType: prepared.encryptionType };
@@ -156,9 +158,11 @@ export async function registerTerminalEnrollmentMachine(
   machineDisplayName?: string,
   deploymentAppBinding?: DeploymentAppMachineBindingV1,
   enrollmentMetadata?: ManagedEnrollmentMachineMetadataV1,
+  pairingMachineId?: string,
 ): Promise<string> {
   const register = async () => await runWithServerHttpBaseUrl(runtimeOrigin, async () => {
-    const { machineId } = await ensureMachineIdForCredentials(credentials);
+    // Managed admission retains the Machine ID offered by this installation.
+    const { machineId } = await ensureMachineIdForCredentials(credentials, { initialMachineId: pairingMachineId });
     const api = await ApiClient.create(credentials);
     const registered = await ensureMachineRegistered({
       api,
