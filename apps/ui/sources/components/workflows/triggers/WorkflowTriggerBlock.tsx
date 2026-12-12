@@ -95,7 +95,8 @@ import {
 } from './workflowTriggerStarts';
 
 const styles = StyleSheet.create((theme) => ({
-  block: { gap: theme.space.s4, paddingVertical: theme.space.s12 },
+  // The step card's row rhythm (`actionFieldRow`): rows hold boxed controls, so the gap carries the separation.
+  block: { gap: theme.space.s16, paddingVertical: theme.space.s12 },
   // A wrapped sentence keeps its glyph and actions on its first line (the row owner's `contentAlign="start"`
   // rule): each takes the title's line height as its box and centres in it.
   firstLine: { height: Typography.variant('label', 'semiBold').lineHeight, justifyContent: 'center' },
@@ -112,6 +113,8 @@ const styles = StyleSheet.create((theme) => ({
     flexGrow: 1,
   },
   actions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, minHeight: Typography.variant('label', 'semiBold').lineHeight },
+  // As a row of its own, the switch centres on the field height its label reads level with.
+  actionsRow: { minHeight: FIELD_BOX_METRICS.minHeightPx },
   valueLine: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -141,14 +144,14 @@ export function TrackRow(
   props: Readonly<{
     label: string;
     trackKey: string;
-    /** `control`: the value grows beneath its first line (filter clauses), so the label stays level with that line. */
+    /** `center`: the value is plain words, not a control. Default: the label is level with its control's first line. */
     labelAlign?: 'center' | 'control';
     children: React.ReactNode;
   }>,
 ) {
   return (
     <View style={workflowEditorStyles.actionFieldRow}>
-      <WorkflowFieldPair label={props.label} trackKey={props.trackKey} labelAlign={props.labelAlign}>
+      <WorkflowFieldPair label={props.label} trackKey={props.trackKey} labelAlign={props.labelAlign ?? 'control'}>
         {props.children}
       </WorkflowFieldPair>
     </View>
@@ -296,7 +299,7 @@ export function WorkflowTriggerBlock(
     />
   ) : null;
   const controls = (
-    <View style={styles.actions}>
+    <View style={[styles.actions, hostedStep ? styles.actionsRow : null]}>
       {props.spentOnce ? null : <Switch
         testID={`${props.testID}-toggle`}
         value={props.enabled && !props.incomplete}
@@ -332,6 +335,7 @@ export function WorkflowTriggerBlock(
       <TrackRow
         label={t('workflows.triggers.card.when')}
         trackKey={`${props.testID}-when`}
+        labelAlign={startId === null ? 'center' : 'control'}
       >
         {startId === null ? (
           // Created from the run it follows, or from the Session whose pull request it watches; here
@@ -369,7 +373,7 @@ export function WorkflowTriggerBlock(
         />
       ) : null}
       {when?.kind === 'pluginEvent' && props.nativeSourceName !== undefined ? (
-        <TrackRow label={t('workflows.triggers.card.source')} trackKey={`${props.testID}-source`}>
+        <TrackRow label={t('workflows.triggers.card.source')} trackKey={`${props.testID}-source`} labelAlign="center">
           <Text testID={`${props.testID}-native-source`} style={styles.value}>{props.nativeSourceName}</Text>
         </TrackRow>
       ) : eventRows}
@@ -1191,7 +1195,7 @@ function SessionEventTrackRows(
           </View>
         </TrackRow>
       ) : null}
-      <TrackRow label={t('automations.form.trigger.eventFilter')} trackKey={`${props.testID}-only-when`} labelAlign="control">
+      <TrackRow label={t('automations.form.trigger.eventFilter')} trackKey={`${props.testID}-only-when`}>
         <SessionLifecycleFilterFields when={when} onChange={props.onChange} />
       </TrackRow>
     </>

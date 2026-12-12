@@ -780,7 +780,7 @@ function WorkflowTriggerInputRow(props: Readonly<{
     const field = useHappierFieldValueDraft({ value: props.value, onCommit: props.onCommit, kind: 'text', allowEmpty: props.allowEmpty });
     return (
         <View style={workflowEditorStyles.actionFieldRow} testID={props.testID}>
-            <WorkflowFieldPair label={props.name} trackKey={`trigger-input-${props.name}`}>
+            <WorkflowFieldPair label={props.name} trackKey={`trigger-input-${props.name}`} labelAlign="control">
                 <FieldTextInput
                     testID={`${props.testID}-field`}
                     value={field.draft}
