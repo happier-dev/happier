@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { commitLane } from '../board/postBoardEntry.mjs';
-import { sdkApiPathsTouched, SDK_API_CENSUS, SDK_ROOT } from './actionDtoCommitInputs.mjs';
+import { ACTION_TYPE_MAP_ENTRY, ACTION_TYPE_MAP_REPAIR, actionDtoPathsTouched, sdkApiPathsTouched, SDK_API_CENSUS, SDK_ROOT } from './actionDtoCommitInputs.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
 import { BUNDLED_MANIFEST_ASSET, changedBundledManifestFindings, commitPluginManifests,
   selectBundledManifestChecks } from './commitPluginManifests.mjs';
@@ -224,6 +224,34 @@ export async function finalizeFrozenCommit({
   const gate = await runCommitGate({ repo, base, tree: originalTree });
   if (gate.verdict !== 'pass') return currentTooling() ?? { gate };
   const changedPaths = commitChangedPaths({ repo, base, tree: originalTree }).map(({ path }) => path);
+  const actionTypeMap = actionDtoPathsTouched(changedPaths);
+  const hasActionWriter = tree => Boolean(git(['ls-tree', '--name-only', tree, '--', ACTION_TYPE_MAP_ENTRY]).trim());
+  const checkActionTypeMap = async ({ tree, head }) => {
+    const { checkPublicationActionTypeMap, publicationActionTypeMapInputs } = await import('./commitTreeEntryLoads.mjs');
+    let findings;
+    let useWorker = targetRef === 'refs/heads/v0.3' && Boolean(process.env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.trim());
+    if (!useWorker) {
+      try {
+        findings = await checkPublicationActionTypeMap({ repo, tree, env: process.env });
+      } catch (error) {
+        if (targetRef !== 'refs/heads/v0.3' || error.code !== COMMIT_GATE_DISK_LOW) throw error;
+        useWorker = true;
+      }
+    }
+    if (useWorker) {
+      const { workerBundledManifestPublication } = await import('./commitPackageTypecheck.mjs');
+      const toolingTree = git(['rev-parse', `${head}^{tree}`]).trim();
+      const worker = await workerBundledManifestPublication({
+        repo, tree, paths: [], env: process.env, toolingTree, actionTypeMap: true,
+      });
+      if (!Array.isArray(worker?.actionTypeMap) || !worker.actionTypeMap.every(path => typeof path === 'string')) {
+        throw new Error(`Worker did not check the Action type map for tree ${tree}`);
+      }
+      findings = worker.actionTypeMap;
+    }
+    return { tree, inputs: publicationActionTypeMapInputs(repo, tree), findings };
+  };
+  let actionVerdict;
   const sdkApi = !mergeParents.length && sdkApiPathsTouched(changedPaths);
   const sdkApiEntry = `${SDK_ROOT}/scripts/apiSurfaceCli.mjs`;
   const hasSdkApiWriter = tree => Boolean(git(['ls-tree', '--name-only', tree, '--', sdkApiEntry]).trim())
@@ -324,6 +352,16 @@ export async function finalizeFrozenCommit({
       }
       tree = git(['write-tree'], { env }).trim();
     }
+    if (actionTypeMap && (hasActionWriter(tree) || hasActionWriter(head))) {
+      if (!actionVerdict || (tree !== actionVerdict.tree
+        && git(['diff', '--name-only', actionVerdict.tree, tree, '--', ...actionVerdict.inputs]).trim())) {
+        return { checkActionTypeMap: { head, tree } };
+      }
+      if (actionVerdict.findings.length) return { gate: refusal('Action type map generation', [
+        ...actionVerdict.findings,
+        `Run ${ACTION_TYPE_MAP_REPAIR} in a private worktree containing the candidate source and include the generated files in the packet.`,
+      ]) };
+    }
     if (renderManifests) {
       const packet = manifests?.packet;
       if (!manifests || (manifests.tree !== tree && (!packet?.files
@@ -416,18 +454,20 @@ export async function finalizeFrozenCommit({
   const removeScratch = registerCommitIndexScratch(scratch);
   try {
     const attempt = () => dry ? publish() : withPublicationLock({ repo, lane }, publish);
-    // Prepare both generator outputs before joining the publication lock.
-    result = renderManifests || sdkApi ? await publish({ prepareOnly: true }) : undefined;
+    // Prepare generator work before joining the publication lock.
+    result = renderManifests || sdkApi || actionTypeMap ? await publish({ prepareOnly: true }) : undefined;
     for (;;) {
-      if (result?.renderManifest) manifests = await renderManifestPacket(result.renderManifest);
+      if (result?.checkActionTypeMap) actionVerdict = await checkActionTypeMap(result.checkActionTypeMap);
+      else if (result?.renderManifest) manifests = await renderManifestPacket(result.renderManifest);
       else if (result?.renderSdkApi) sdkApiPacket = await renderSdkApi(result.renderSdkApi);
       else break;
       result = await publish({ prepareOnly: true });
     }
     if (result?.gate?.check === 'publication tooling') return result;
     result = await attempt();
-    while (result.renderManifest || result.renderSdkApi || result.retryOrigin) {
-      if (result.renderManifest) manifests = await renderManifestPacket(result.renderManifest);
+    while (result.checkActionTypeMap || result.renderManifest || result.renderSdkApi || result.retryOrigin) {
+      if (result.checkActionTypeMap) actionVerdict = await checkActionTypeMap(result.checkActionTypeMap);
+      else if (result.renderManifest) manifests = await renderManifestPacket(result.renderManifest);
       else if (result.renderSdkApi) sdkApiPacket = await renderSdkApi(result.renderSdkApi);
       result = await attempt();
     }

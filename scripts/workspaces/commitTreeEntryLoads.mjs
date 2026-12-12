@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isPublicRuntimeImportDiagnostic, isRuntimeImportProgressLine, probeRuntimeImport } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
 import { readProcessJobScopeOomCount } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { withJsonOwnerFileLock } from '../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
-import { actionDtoPathsTouched, readActionDtoOutputInventory, sdkApiPathsTouched, TEST_OR_DOC, SDK_API_CENSUS, SDK_ROOT, SDK_TOOLCHAIN_OUTPUT, PROTOCOL_POLICY_INPUTS } from './actionDtoCommitInputs.mjs';
+import { ACTION_TYPE_MAP_REPAIR, actionDtoPathsTouched, readActionDtoOutputInventory, sdkApiPathsTouched, TEST_OR_DOC, SDK_API_CENSUS, SDK_ROOT, SDK_TOOLCHAIN_OUTPUT, PROTOCOL_POLICY_INPUTS } from './actionDtoCommitInputs.mjs';
 import { BUNDLED_MANIFEST_ASSET, selectBundledManifestChecks } from './commitPluginManifests.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
@@ -1088,10 +1088,9 @@ export async function checkCommitGeneratedOutputFreshness(options) {
   return await (await prepareCommitGeneratedOutputFreshness(options))();
 }
 
-export async function prepareCommitGeneratedOutputFreshness({ repo, tree, paths, env, recordInputs, recordGeneratorVerdict,
-  protocolParity, protocolOnly = false }) {
-  const prepared = await prepareGeneratedOutputCheck({ repo, tree, paths, env, recordInputs, recordGeneratorVerdict,
-    protocolParity, protocolOnly });
+export async function prepareCommitGeneratedOutputFreshness(options) {
+  const prepared = await prepareGeneratedOutputCheck(options);
+  const { env } = options;
   return prepared ? () => withMountedCommitTree(prepared.context, async ({ dir }) => {
     await prepareGeneratedOutputInputs(dir, env);
     return await prepared.run(dir);
@@ -1104,14 +1103,22 @@ async function prepareGeneratedOutputInputs(dir, env) {
   await writeEmbeddedFeaturePolicies({ repoRoot: dir, env });
 }
 
-async function prepareGeneratedOutputCheck({ repo, tree, paths, env, recordInputs, recordGeneratorVerdict,
-  protocolParity, protocolOnly = false }) {
+export async function checkPublicationActionTypeMap({ repo, tree, env, installDir = repo }) {
+  return await checkCommitGeneratedOutputFreshness({ repo, tree, env, installDir, actionTypeMapOnly: true });
+}
+
+export function publicationActionTypeMapInputs(repo, tree) {
+  return [...actionDtoInputRoots(gitAt(repo), tree), ...ROOT_RESOLUTION_PATHS];
+}
+
+async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir = repo, recordInputs, recordGeneratorVerdict,
+  protocolParity, protocolOnly = false, actionTypeMapOnly = false }) {
   const git = gitAt(repo);
   const hasWorkspace = path => {
     recordInputs?.([path]);
     return git(['ls-tree', '--name-only', tree, '--', path]).length > 0;
   };
-  const selected = selectGeneratedOutputChecks(paths, hasWorkspace);
+  const selected = actionTypeMapOnly ? { dto: true } : selectGeneratedOutputChecks(paths, hasWorkspace);
   const { website, api, toolchain, dto, protocolExports, workflowStarters } = protocolOnly
     ? { protocolExports: selected.protocolExports } : selected;
   if (!website && !api && !toolchain && !dto && !protocolExports && !workflowStarters) return;
@@ -1120,7 +1127,7 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, recordInput
   // Some candidate fixture trees lack optional root config. An absent checked output
   // is different: its producer must see the absence and return a drift finding.
   const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...capturePaths]).toString().split('\0').filter(Boolean);
-  const context = { repo, tree, installDir: repo, root: defaultRoot(), env, timings: {}, waitForDependencies: false,
+  const context = { repo, tree, installDir, root: defaultRoot(), env, timings: {}, waitForDependencies: false,
     paths: capturePaths.filter(path => tracked.some(file => file === path || file.startsWith(`${path}/`))),
   };
   const run = async dir => {
@@ -1336,7 +1343,7 @@ export function generatedOutputDriftRepair({ repo, base, head, failure }) {
   const git = gitAt(repo);
   if (check === `Entry load (${ACTION_DTO_GRAPH})` || (check === 'generated output freshness' && dtoOutput)) {
     return { first: firstGeneratorInputChange(git, base, head, actionDtoInputRoots),
-      command: 'pnpm --filter @happier-dev/plugin-sdk generate:action-type-map', label: 'Action generator' };
+      command: ACTION_TYPE_MAP_REPAIR, label: 'Action generator' };
   }
   if (check !== 'generated output freshness' || !path) return;
   const writers = [
@@ -1718,15 +1725,15 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
         }
         const options = { repo, tree, env: process.env, installDir: resolve(option('install-dir') ?? repo) };
         const manifests = paths.length ? await renderBundledManifestPublication({ ...options, paths }) : undefined;
-        const packet = request.sdkApi === true
-          ? { ...manifests, sdkApi: await renderPublicationSdkApi(options) }
-          : manifests;
+        let packet = manifests;
+        if (request.sdkApi === true) packet = { ...packet, sdkApi: await renderPublicationSdkApi(options) };
+        if (request.actionTypeMap === true) packet = { ...packet, actionTypeMap: await checkPublicationActionTypeMap(options) };
         await new Promise((resolve, reject) => {
           process.stdout.write(BUNDLED_MANIFEST_PUBLICATION_RESULT + JSON.stringify(packet ?? null) + '\n',
             error => error ? reject(error) : resolve());
         });
       } catch (error) {
-        console.error(`bundled manifest generation unavailable: ${error.message}`);
+        console.error(`publication generator unavailable: ${error.message}`);
         process.exitCode = 75;
       }
       process.exit(process.exitCode ?? 0);

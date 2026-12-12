@@ -3,6 +3,8 @@ import { isAbsolute, relative, resolve, sep } from 'node:path';
 
 export const TEST_OR_DOC = /(?:^|\/)(?:__tests__|__snapshots__|docs)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|\.mdx?$/iu;
 export const SDK_ROOT = 'packages/plugin-sdk';
+export const ACTION_TYPE_MAP_ENTRY = `${SDK_ROOT}/scripts/generateActionTypeMap.mjs`;
+export const ACTION_TYPE_MAP_REPAIR = 'pnpm --filter @happier-dev/plugin-sdk generate:action-type-map';
 export const SDK_API_CENSUS = `${SDK_ROOT}/API.md`;
 export const SDK_TOOLCHAIN_OUTPUT = `${SDK_ROOT}/src/ui/build/publicToolchainCompatibility.generated.ts`;
 export const PROTOCOL_POLICY_INPUTS = ['packages/protocol/scripts/generate-embedded-feature-policies.mjs', '.github/feature-policy'];
@@ -16,7 +18,7 @@ export function sdkApiPathsTouched(paths) {
 
 export function actionDtoPathsTouched(paths) {
   const inputs = [
-    'packages/protocol/src', ...PROTOCOL_POLICY_INPUTS, SDK_ROOT + '/scripts/generateActionTypeMap.mjs',
+    'packages/protocol/src', ...PROTOCOL_POLICY_INPUTS, ACTION_TYPE_MAP_ENTRY,
     SDK_ROOT + '/scripts/deriveActionDtos.mjs', SDK_ROOT + '/scripts/projectCatalogMetadata.mjs',
     SDK_ROOT + '/scripts/readActionCatalog.mjs', SDK_ROOT + '/scripts/shareActionDtoStructures.mjs',
     SDK_ROOT + '/scripts/shareWorkflowDtoStructures.mjs', SDK_ROOT + '/package.json',

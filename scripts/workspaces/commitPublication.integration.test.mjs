@@ -355,6 +355,42 @@ test('publication validates a bundled manifest against replayed transitive works
   assert.equal(readFileSync(join(repo, input), 'utf8'), 'export const id = "dirty";\n');
 });
 
+test('publication refuses an added Action with stale generated names and accepts regenerated output', async t => {
+  const actions = 'packages/protocol/src/actions/specs/fixture.ts';
+  const output = 'packages/protocol/src/tools/autoApprovedNames.generated.ts';
+  const original = 'export const names = ["fixture.read"];\n';
+  const updated = 'export const names = ["fixture.read", "fixture.add"];\n';
+  const { repo, git, base, commit } = fixture(t, {
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': '',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+    'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk","dependencies":{"@happier-dev/protocol":"workspace:*"}}',
+    [actions]: original,
+    [output]: original,
+    'packages/plugin-sdk/scripts/generateActionTypeMap.mjs': `
+      import { readFileSync } from 'node:fs';
+      const read = path => readFileSync(new URL('../../protocol/src/' + path, import.meta.url), 'utf8');
+      if (read('actions/specs/fixture.ts') !== read('tools/autoApprovedNames.generated.ts')) {
+        console.error('ActionDtoDriftError: is stale ' + Buffer.from('${output}').toString('hex'));
+        process.exitCode = 1;
+      }
+    `,
+  });
+  const candidate = commit(actions, updated);
+  const stale = await finalizeFrozenCommit({ repo, candidate });
+  assert.equal(stale.gate?.verdict, 'refused', JSON.stringify(stale));
+  assert.equal(stale.gate.check, 'Action type map generation');
+  assert.ok(stale.gate.findings.includes(output));
+  assert.match(stale.gate.findings.join(' '), /pnpm --filter @happier-dev\/plugin-sdk generate:action-type-map/u);
+  assert.equal(git('rev-parse', 'HEAD'), base);
+
+  const corrected = commit(output, updated);
+  const accepted = await finalizeFrozenCommit({ repo, candidate: corrected });
+  assert.equal(accepted.commit, corrected, JSON.stringify(accepted));
+  assert.equal(git('show', `HEAD:${output}`), updated.trim());
+});
+
 test('Action DTO input movement during publication', async t => {
   const schema = 'packages/protocol/src/execution/runs/responseSchemas.ts';
   const companion = 'packages/protocol/src/execution/runs/requestSchemas.ts';
@@ -363,7 +399,7 @@ test('Action DTO input movement during publication', async t => {
   const off = 'export const enabled = false;\n';
   const on = 'export const enabled = true;\n';
   for (const drift of [false, true]) {
-    await t.test(drift ? 'rolling freshness names the output stale only on the merged tree' : 'a disjoint packet publishes', async t => {
+    await t.test(drift ? 'publication refuses output stale only on the merged tree' : 'a disjoint packet publishes', async t => {
       const { repo, git, base, commit } = fixture(t, {
         'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
         'packages/cli-common/registerSourceRuntime.mjs': '',
@@ -389,21 +425,20 @@ test('Action DTO input movement during publication', async t => {
       const winner = commit(schema, on);
       assert.equal((await runCommitGate({ repo, base, tree: winner })).verdict, 'pass');
       const result = await finalizeFrozenCommit({ repo, candidate: queued }, undefined, async (_, publish) => {
-        git('update-ref', 'HEAD', winner, base);
+        if (git('rev-parse', 'HEAD') === base) git('update-ref', 'HEAD', winner, base);
         return await publish();
       });
 
-      assert.ok(result.commit, JSON.stringify(result));
-      assert.equal(git('rev-parse', 'HEAD^'), winner);
-      assert.equal(git('show', `HEAD:${schema}`), on.trim());
-      assert.equal(git('show', `HEAD:${drift ? companion : 'disjoint.txt'}`), drift ? on.trim() : 'queued');
-      const rolling = await runCommitGate({ repo, base: winner, tree: result.tree, phase: 'post-commit' });
       if (drift) {
-        assert.equal(rolling.verdict, 'refused', JSON.stringify(rolling));
-        assert.equal(rolling.check, 'generated output freshness');
-        assert.deepEqual(rolling.findings, [output]);
+        assert.equal(result.gate?.verdict, 'refused', JSON.stringify(result));
+        assert.equal(result.gate.check, 'Action type map generation');
+        assert.ok(result.gate.findings.includes(output));
+        assert.equal(git('rev-parse', 'HEAD'), winner);
       } else {
-        assert.equal(rolling.verdict, 'pass', JSON.stringify(rolling));
+        assert.ok(result.commit, JSON.stringify(result));
+        assert.equal(git('rev-parse', 'HEAD^'), winner);
+        assert.equal(git('show', `HEAD:${schema}`), on.trim());
+        assert.equal(git('show', 'HEAD:disjoint.txt'), 'queued');
       }
     });
   }

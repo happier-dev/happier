@@ -916,6 +916,13 @@ through the same checks. A failed push leaves the packet uncommitted locally.
 If Git cannot fast-forward, reconcile the local work and the origin history
 before resubmitting the packet.
 
+For packets that touch Action type map inputs, publication runs the Action
+generator's freshness check on the candidate tree before advancing the ref. A
+replay that changes generator inputs gets a fresh check. If the check reports
+drift, run `pnpm --filter @happier-dev/plugin-sdk generate:action-type-map` in a
+private worktree containing the candidate and include the generated files in
+the packet.
+
 For an authorized dependency packet, prefix the partial writer invocation with
 `P03_CP_EXACT_PREIMAGE=1`. Reconciliation applies the landed changes, including
 deletions, to paths that still match the landed parent's bytes and mode and

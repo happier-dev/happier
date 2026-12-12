@@ -2775,7 +2775,7 @@ export async function workerCommitEntryLoads({ repo, base, tree, selected, phase
   return await runtimeEntryLoadWorker({ repo, state, env, log: console.error, phase, workers: ['nl3'], signal })(base, tree, selected);
 }
 
-export async function workerBundledManifestPublication({ repo, tree, paths, env, toolingTree, sdkApi = false, transport }) {
+export async function workerBundledManifestPublication({ repo, tree, paths, env, toolingTree, sdkApi = false, actionTypeMap = false, transport }) {
   const state = commitPackageTypecheckStateDir(repo, env);
   mkdirSync(state, { recursive: true });
   const workers = (env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? LINUX_ENTRY_LOAD_WORKERS)
@@ -2783,15 +2783,15 @@ export async function workerBundledManifestPublication({ repo, tree, paths, env,
   const dispatch = gitTreeWorker({ repo, state, env, log: console.error, workers, lane: RUNTIME_ENTRY_LANE,
     entry: 'scripts/workspaces/commitPackageTypecheck.mjs', resourceClass: 'gate-entry-loads', rankingScope: 'packages',
     transport });
+  const output = actionTypeMap ? 'Action type map' : sdkApi ? 'SDK census' : 'Bundled manifest';
   const run = await dispatch([tree], {
-    label: `${sdkApi ? 'SDK census' : 'bundled manifest'} generation ${tree}`,
-    unavailable: code => code, request: sdkApi ? { paths, sdkApi } : paths, toolingTree,
+    label: `${output} publication ${tree}`,
+    unavailable: code => code, request: actionTypeMap ? { paths, actionTypeMap } : sdkApi ? { paths, sdkApi } : paths, toolingTree,
     retry: result => result.status === COMMIT_GATE_EXIT.unavailable || result.status === 255,
     args: ['--worker-runtime-entry-loads', '--render-bundled-manifests', `--base=${tree}`, `--tree=${tree}`, '--graphs=[]'],
   });
   const line = run?.stdout?.split('\n').find(row => row.startsWith(BUNDLED_MANIFEST_PUBLICATION_RESULT));
   if (run?.status !== 0 || !line) {
-    const output = sdkApi ? 'SDK census' : 'Bundled manifest';
     throw new Error(`${output} generation did not complete for tree ${tree} (${run?.diagnostic ?? run?.status ?? run})`);
   }
   return JSON.parse(line.slice(BUNDLED_MANIFEST_PUBLICATION_RESULT.length));
