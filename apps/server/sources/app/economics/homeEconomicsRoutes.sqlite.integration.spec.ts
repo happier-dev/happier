@@ -3,7 +3,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { HomeEconomicsOverviewV1Schema, HomeEconomicsPeriodV1Schema, HomeEconomicsRatesV1Schema } from '@happier-dev/protocol/home/economics';
+import {
+    HomeEconomicsAnalysisV1Schema, HomeEconomicsCsvV1Schema, HomeEconomicsOverviewV1Schema,
+    HomeEconomicsPeriodV1Schema, HomeEconomicsRatesV1Schema, measuredArtifactBytes, measuredStorageCost, measuredVoice,
+} from '@happier-dev/protocol/home/economics';
 import {
     HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1,
     HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1,
@@ -18,6 +21,7 @@ import { db } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { registerHomeEconomicsRoutes } from './homeEconomicsRoutes';
+import { refreshPriorDayVoiceCosts } from './operatorCosts';
 
 describe('owner Economics period read on SQLite', () => {
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
@@ -26,47 +30,100 @@ describe('owner Economics period read on SQLite', () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
-    it('ranks unopened Accounts using recorded costs and comparable net revenue', async () => {
+    it('carries settled revenue, Voice and measured storage from period analysis to Account detail and CSV', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), homeRole: 'owner' } });
         const account = await db.account.create({ data: {
             publicKey: randomUUID(), plan: 'pro', createdAt: new Date('2027-01-03T00:00:00Z'),
         } });
         const foreign = await db.account.create({ data: { publicKey: randomUUID() } });
         const day = '2027-07-14';
+        const period = { fromDay: day, toDay: '2027-07-15' };
+        const env = { HAPPIER_PLANS__CONFIG: 'cloud' };
+        const storageMask = measuredArtifactBytes | measuredStorageCost;
         for (const [subject, currency] of [[account, 'usd'], [foreign, 'chf']] as const) {
-            await db.accountDailyCostRollup.create({ data: {
-                accountId: subject.id, dayKey: day, voiceCents: 150, totalCents: 150, measuredMask: 1,
-            } });
             await db.billingRevenueEntry.create({ data: {
                 id: `polar:order:${subject.id}`, accountId: subject.id, provider: 'polar', kind: 'order', externalId: subject.id,
-                grossCents: 120, feeCents: 20, netCents: 100, currency, occurredAt: new Date(`${day}T12:00:00Z`),
+                grossCents: 120, feeCents: 20, netCents: 100, feeEstimated: false, currency,
+                occurredAt: new Date(`${day}T12:00:00Z`),
             } });
         }
+        // The closed day already has a storage observation. Voice can settle later than that snapshot.
+        await db.accountDailyCostRollup.create({ data: {
+            accountId: account.id, dayKey: day, artifactBytes: BigInt(2 ** 30),
+            storageCents: 75, totalCents: 75, measuredMask: storageMask,
+        } });
+        await db.voiceConversation.create({ data: {
+            accountId: account.id, providerId: 'fixture', providerConversationId: randomUUID(), durationSeconds: 60,
+            createdAt: new Date(`${day}T13:00:00Z`), providerUsage: {
+                inputTokens: 750_000, cachedInputTokens: 0, outputTokens: 0,
+                sttAudioBytes: 0, ttsCharacters: 0, llmUsageIncomplete: false,
+            },
+        } });
+        const rate = await db.operatorCostRateVersion.create({ data: {
+            version: 1, createdAt: new Date('2027-07-01T00:00:00Z'), rates: {
+                v: 1, voice: { inputPerMillionTokens: 2, cachedInputPerMillionTokens: 0,
+                    outputPerMillionTokens: 0, sttPerMinute: 0, ttsPerMillionCharacters: 0 }, storageUsdPerGiBMonth: 22.5,
+            },
+        } });
         const app = createAuthenticatedTestApp();
-        registerHomeEconomicsRoutes(app, { HAPPIER_PLANS__CONFIG: 'cloud' });
-        const read = (accountId: string, view: string) => app.inject({
-            method: 'POST', url: '/v1/home/economics/analysis', headers: { 'x-test-user-id': accountId },
-            payload: { fromDay: day, toDay: '2027-07-15', view },
+        registerHomeEconomicsRoutes(app, env);
+        const request = (operation: string, payload: object, actorId = owner.id) => app.inject({
+            method: 'POST', url: `/v1/home/economics/${operation}`, headers: { 'x-test-user-id': actorId }, payload,
         });
+        const read = async (operation: string, payload: object = period) => {
+            const response = await request(operation, payload);
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json();
+        };
         try {
-            const ranked = await read(owner.id, 'accounts');
-            expect(ranked.statusCode, ranked.body).toBe(200);
-            expect(ranked.json()).toMatchObject({ view: 'accounts', accounts: [{
-                accountId: account.id, costCents: 150, netRevenueCents: 100, lossCents: 50, measuredMask: 1,
+            const cold = HomeEconomicsOverviewV1Schema.parse(await read('overview'));
+            expect(cold.costs).toMatchObject({ voiceCents: 150, storageCents: 75, totalCents: 225, measuredMask: storageMask });
+            expect(cold.revenue).toEqual([
+                { currency: 'chf', grossCents: 120, feeCents: 20, netCents: 100, feeEstimated: false },
+                { currency: 'usd', grossCents: 120, feeCents: 20, netCents: 100, feeEstimated: false },
+            ]);
+            await refreshPriorDayVoiceCosts(env, day);
+            expect(await read('overview')).toEqual({
+                ...cold, costs: { ...cold.costs, measuredMask: storageMask | measuredVoice },
+            });
+
+            const analyze = async (view: string) => HomeEconomicsAnalysisV1Schema.parse(await read('analysis', { ...period, view }));
+            expect(await analyze('overview')).toEqual({ view: 'overview', accountsWithPositiveRevenue: 2 });
+            expect(await analyze('accounts')).toMatchObject({ view: 'accounts', incomparableAccounts: 1, accounts: [{
+                accountId: account.id, costCents: 225, netRevenueCents: 100, lossCents: 125,
+                measuredMask: storageMask | measuredVoice,
             }] });
-            expect((await read(account.id, 'accounts')).statusCode).toBe(403);
-            const alerts = await read(owner.id, 'alerts');
-            expect(alerts.statusCode, alerts.body).toBe(200);
-            expect(alerts.json()).toMatchObject({ view: 'alerts', accountsAboveRevenue: 1 });
+            expect((await request('analysis', { ...period, view: 'accounts' }, account.id)).statusCode).toBe(403);
+            expect(await analyze('alerts')).toMatchObject({ view: 'alerts', accountsAboveRevenue: 1,
+                payingAccountsAboveRevenue: 1, incomparableAccounts: 1, accountsWithPartialCosts: 1 });
             for (const [view, key] of [['byPlan', 'pro'], ['cohorts', '2027-01']] as const) {
-                const grouped = await read(owner.id, view);
-                expect(grouped.statusCode, grouped.body).toBe(200);
-                expect(grouped.json().groups).toContainEqual({
-                    key, observedAccounts: 1, accountsWithPositiveRevenue: 1, recordedCostCents: 150, costsPartial: true,
-                    revenue: [{ currency: 'usd', grossCents: 120, feeCents: 20, netCents: 100, feeEstimated: true }],
-                });
+                expect(await analyze(view)).toMatchObject({ groups: expect.arrayContaining([{
+                    key, observedAccounts: 1, accountsWithPositiveRevenue: 1, recordedCostCents: 225, costsPartial: false,
+                    revenue: [{ currency: 'usd', grossCents: 120, feeCents: 20, netCents: 100, feeEstimated: false }],
+                }]) });
             }
-        } finally { await app.close(); }
+            // Export before opening detail so the period CSV must populate both Accounts independently.
+            const { fileName, csv } = HomeEconomicsCsvV1Schema.parse(await read('csv'));
+            expect(fileName).toBe('economics-2027-07-14-to-2027-07-15.csv');
+            const [header, ...lines] = csv.trimEnd().split('\n');
+            const columns = header.split(',');
+            const exportRows = lines.map(line => {
+                const cells = line.split(',');
+                return Object.fromEntries(columns.map((column, index) => [column, cells[index]]));
+            });
+            expect(exportRows).toEqual(expect.arrayContaining([
+                expect.objectContaining({ accountId: account.id, currency: 'usd', netCents: '100', voiceCents: '150', storageCents: '75', totalCostCents: '225' }),
+                expect.objectContaining({ accountId: foreign.id, currency: 'chf', netCents: '100', voiceCents: '', storageCents: '', totalCostCents: '' }),
+            ]));
+            const detail = HomeEconomicsPeriodV1Schema.parse(await read('period', { ...period, accountId: account.id }));
+            expect(detail).toMatchObject({
+                revenue: [{ accountId: account.id, currency: 'usd', netCents: 100 }],
+                costs: [{ accountId: account.id, voiceCents: 150, storageCents: 75, totalCents: 225 }],
+            });
+        } finally {
+            try { await app.close(); }
+            finally { await db.operatorCostRateVersion.delete({ where: { version: rate.version } }); }
+        }
     });
 
     it('serves account-period and rate reads to an admitted Home owner through MCP', async () => {

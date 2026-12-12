@@ -1,4 +1,4 @@
-import type { HomeEconomicsOverviewV1 } from '@happier-dev/protocol/home/economics';
+import type { HomeEconomicsOverviewV1, HomeEconomicsPeriodV1 } from '@happier-dev/protocol/home/economics';
 
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { storageSql } from '@/storage/storageSql';
@@ -7,18 +7,11 @@ import { dayBounds, isErasedEconomicsAccountId, measuredVoice, normalizeCostMeas
 import { readVoiceDayCorrections } from './operatorEconomicsVoice';
 import { PENDING_POLAR_REFUND_REVERSAL } from '@/app/billing/revenueLedger';
 
-type RevenueTotal = { accountId: string | null; currency: string; grossCents: number;
-    feeCents: number; netCents: number; feeEstimated: boolean };
-type CostTotal = { accountId: string | null; voiceCents: number; analyticsCents: number;
-    growthCents: number; alwaysOnCents: number; sandboxCents: number; storageCents: number;
-    relayCents: number; resetsEstimatedCents: number; totalCents: number; measuredMask: number };
-type FixedCost = { monthKey: string; category: string; amountCents: number; currency: string };
+export type OperatorEconomicsPeriod = Readonly<HomeEconomicsPeriodV1>;
 
-export type OperatorEconomicsPeriod = Readonly<{
-    revenue: readonly RevenueTotal[];
-    costs: readonly CostTotal[];
-    fixedCosts: readonly FixedCost[];
-}>;
+type RevenueTotal = OperatorEconomicsPeriod['revenue'][number];
+type CostTotal = OperatorEconomicsPeriod['costs'][number];
+type FixedCost = OperatorEconomicsPeriod['fixedCosts'][number];
 
 const revenueAmounts = { grossCents: true, feeCents: true, netCents: true } as const;
 const costAmounts = { voiceCents: true, analyticsCents: true, growthCents: true,
