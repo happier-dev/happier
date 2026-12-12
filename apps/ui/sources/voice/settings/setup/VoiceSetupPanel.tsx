@@ -39,6 +39,7 @@ export type VoiceSetupPanelModel = Readonly<{
     readiness: Readonly<{ reason: string | null; action: string | null }> | null;
     /** A retained Try attempt supplies the status and heard words. */
     tryLive: boolean;
+    /** Why the retained attempt failed, in the attempt owner's words. */
     tryFailure?: string | null;
     canStart: boolean;
     startRefusal?: VoiceAttemptControlProjection['startRefusal'];
@@ -91,7 +92,7 @@ export const VoiceSetupPanel = React.memo(function VoiceSetupPanel(props: Readon
     const complete = facts.complete && !model.tryLive;
     const [changingService, setChangingService] = React.useState(false);
 
-    const failed = isVoiceSetupFailed(facts);
+    const failed = isVoiceSetupFailed(facts) || Boolean(model.tryFailure);
     const lightProgress = readVoiceSetupLight(facts);
     const light = React.useMemo(() => planetLightForProgress(lightProgress), [lightProgress]);
     const daybreak = useDaybreakWash();
@@ -396,9 +397,9 @@ function buildStep(
                 return {
                     key: step.id,
                     testID,
-                    state: 'current',
-                    title: t('voiceMoments.setupTryTitle'),
-                    detail: model.tryFailure ?? undefined,
+                    // A failed try is named by its cause, with the attempt's own recovery beneath (lab TS).
+                    state: model.tryFailure ? 'failed' : 'current',
+                    title: model.tryFailure ?? t('voiceMoments.setupTryTitle'),
                     body: context.renderTry,
                 };
             }

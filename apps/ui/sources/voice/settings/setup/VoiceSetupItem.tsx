@@ -210,7 +210,10 @@ function usePresentedVoiceSetupBlock(input: VoiceSetupBlockInput, presentation: 
     ), [dismiss, input.layout, openPanel, setup.facts]);
     const renderPanel = React.useCallback(() => (
         <VoiceSetupPanel testID="hub-setup.voice:setup" model={model} actions={actions}
-            renderTry={<VoiceSetupTryReadout voice={voice} />} />
+            renderTry={tryFailure
+                // The step's title says why it stopped, so only the recovery and the dismissal remain.
+                ? <VoiceTransport voice={voice} size="island" />
+                : <VoiceSetupTryReadout voice={voice} />} />
     ), [actions, model, voice]);
     return React.useMemo(() => !voiceEnabled || setup.hidden || (setup.facts.complete && !panelOpen) ? null : {
         id: VOICE_SETUP_STEP_ID,

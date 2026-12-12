@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { SetupSteps, type SetupStep } from '@/components/ui/setupBlocks/SetupSteps';
 import { Text } from '@/components/ui/text/Text';
+import { VoiceMarkArt } from '@/components/voice/presence/VoiceMark';
 import { renderScreen, type RenderScreenResult } from '@/dev/testkit';
 import { t } from '@/text';
 
@@ -79,6 +81,11 @@ describe('VoiceSetupPanel', () => {
 
         expect(screen.getTextContent()).toContain(reason);
         expect(screen.getTextContent()).not.toContain(t('voiceMoments.setupInCallNote'));
+        // The step is named by its cause and marked failed, not left asking for a phrase (lab TS).
+        expect(screen.getTextContent()).not.toContain(t('voiceMoments.setupTryTitle'));
+        const steps = screen.tree.findByType(SetupSteps).props.steps as readonly SetupStep[];
+        expect(steps.at(-1)?.state).toBe('failed');
+        expect(screen.tree.findByType(VoiceMarkArt).props.pose).toBe('shade');
     });
 
     it('asks only for the current step and never again for a step that is already true', async () => {
