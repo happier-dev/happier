@@ -7,7 +7,7 @@ import * as database from '@happier-dev/database-protocol';
 import { DATABASE_CAPTURE_PLUGIN } from './manifest.js';
 import { localCaptureBackground } from './background.js';
 import { captureMigrations } from './store/capture.js';
-import { createCaptureSqliteFixture } from './testing/sqlite.js';
+import { createCaptureSqliteFixture, createCaptureSqliteWalFixture } from './testing/sqlite.js';
 import type { NormalizedMetricPoint } from './otlp/types.js';
 import { readKeyFlowWindow, readKeyFlowWindows } from './health.js';
 import { runTelemetryCollector } from './telemetry/runner.js';
@@ -21,6 +21,53 @@ function histogram(status: number, counts: string[]): NormalizedMetricPoint {
 }
 
 describe('published selected key-flow reads', () => {
+    it('reports an interrupted collector as unavailable and can reread its retained day after restart', async () => {
+        const fixture = await createCaptureSqliteWalFixture();
+        let lease: Awaited<ReturnType<typeof localCaptureBackground.acquireRuntime>> | undefined;
+        const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
+        const unexpectedDatabaseOperation = async () => { throw new Error('Expected only the Telemetry read admission'); };
+        const deploymentDatabases = {
+            admit: unexpectedDatabaseOperation,
+            listTargets: unexpectedDatabaseOperation,
+            resolve: unexpectedDatabaseOperation,
+            admitTelemetryRead: async () => ({
+                environment: { serverId: 'home', environmentId: 'checkout', revision: 1 },
+                collectorMachineId: 'collector',
+                capabilities: resolveDeploymentTelemetryCapabilitiesV1({ metrics: true }),
+            }),
+        } satisfies NonNullable<PluginServices['deploymentDatabases']>;
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: { storage, deploymentDatabases } });
+        const start = () => localCaptureBackground.acquireRuntime({ signal: new AbortController().signal, services: { storage } });
+        const since = 1000;
+        const until = since + 24 * 60 * 60 * 1000;
+        const read = () => host.invokeAction(databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
+            serverId: 'home', environmentId: 'checkout', serviceName: 'checkout', since, until,
+            measure: { kind: 'route', routes: [{ method: 'POST', route: '/checkout' }], statistic: 'p95' },
+        });
+        try {
+            for (const migration of captureMigrations) await migration.up(fixture.db);
+            lease = await start();
+            await lease.runtime.store.write([{ id: 'previous-request', worktree: 'environment:checkout', kind: 'span',
+                source: 'otlp', at: since + 1000, serviceName: 'checkout', spanKind: 2,
+                endpointMethod: 'POST', endpointRoute: '/checkout', durationMs: 42 }]);
+            const settled = await read();
+            expect(settled).toMatchObject({ result: { measurements: { window: { since, until } } }, trend: [{ value: 42 }] });
+
+            await lease.release();
+            await expect(read()).rejects.toMatchObject({ code: 'collector_unavailable' });
+
+            lease = await start();
+            expect(await read()).toMatchObject({ result: { measurements: { window: { since, until } } }, trend: [{ value: 42 }] });
+        } finally {
+            try { await host.dispose(); }
+            finally {
+                try { await lease?.release(); }
+                finally { await fixture.dispose(); }
+            }
+        }
+    });
+
     it('preserves a remote Spend collector failure in the saved check response', async () => {
         const failure = { ok: false, status: 'failed', code: 'collector_unavailable',
             reason: 'collector_read_failed', cause: { source: 'transport', code: 'disconnected', message: 'Collector disconnected' } } as const;

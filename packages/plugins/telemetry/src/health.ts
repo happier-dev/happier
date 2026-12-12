@@ -375,15 +375,16 @@ export const telemetryHealthActions = {
             const lease = input.serviceName === undefined ? await localCaptureBackground.acquireRuntime(context) : undefined;
             try {
                 const availableRuntime = lease?.runtime ?? runtime;
+                if (!availableRuntime) throw new PluginError({ code: 'collector_unavailable' });
                 const route = measure.kind === 'route' && measure.routes.length === 1 ? measure.routes[0] : undefined;
                 // Use the same retained endpoint ordering and filters as the standalone endpoint read.
                 const automaticService = lease ? (await lease.runtime.store.endpoints({
                     worktree: telemetryPartition(input.environmentId), since: input.since, until: input.until, limit: 1, route,
                 }))[0]?.serviceName : undefined;
                 const serviceName = input.serviceName ?? automaticService;
-                const reason = !availableRuntime ? 'collector_unavailable' : !serviceName ? 'measurement_unavailable' : undefined;
-                const selected = reason ? { measurements: unknown(input, reason), routes: [], trend: [] }
-                    : await readKeyFlowWindow(availableRuntime!, { ...input, serviceName, measure });
+                const selected = serviceName
+                    ? await readKeyFlowWindow(availableRuntime, { ...input, serviceName, measure })
+                    : { measurements: unknown(input, 'measurement_unavailable'), routes: [], trend: [] };
                 const evaluate = (measurement: KeyFlowMeasurements) => evaluateKeyFlow(
                     measurement, undefined, context.invokedAtMs, admitted.collectorMachineId);
                 return projectTelemetryMetricsActionReadResultV1({
