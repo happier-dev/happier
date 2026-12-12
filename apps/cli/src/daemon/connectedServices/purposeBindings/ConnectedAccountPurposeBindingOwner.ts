@@ -24,7 +24,7 @@ import { QualifiedConnectedAccountPurposeV1Schema } from '@happier-dev/protocol/
 import { QualifiedConnectedAccountRequestAuthUseV1Schema } from '@happier-dev/protocol/connect/connected-account-request-auth';
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
-import { ConnectedAccountServiceIdentityV1Schema, HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1, sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { buildQualifiedConnectedAccountLocalSubjectId, ConnectedAccountServiceIdentityV1Schema, HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1, sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthResourceV1';
 import { MCP_REQUEST_AUTH_PURPOSE } from '@/mcp/runtime/mcpRequestAuth';
 import type { PluginContributionIdentityV1, ConnectedServiceCredentialRevisionV1, QualifiedConnectedAccountPurposeBindingsV1, QualifiedConnectedAccountPurposeBindingV1, QualifiedConnectedAccountPurposeBindingTargetV1, QualifiedConnectedAccountPurposeTeamResourceSelectionV1, QualifiedConnectedAccountPurposeV1, QualifiedConnectedAccountRequestAuthUseV1, QualifiedConnectedAccountRef, TeamResourceConnectedServiceSelectionV2 } from '@happier-dev/protocol';
@@ -524,6 +524,7 @@ export type ConnectedAccountPurposeBindingOwner =
       purposes: readonly QualifiedConnectedAccountPurposeV1[];
       bindings: readonly QualifiedConnectedAccountPurposeBindingV1[];
       bindingSelections?: readonly ConnectedAccountPurposeBindingIntentSelection[];
+      accountSelections?: readonly ConnectedAccountPurposeBindingIntentSelection[];
       directMaterialOrigins?: readonly ConnectedAccountTeamDirectMaterialOrigin[];
       /** Host-only observation port bound to this exact operation lifetime. */
       recordOperationCredentialUse?: (use: ActionOperationCredentialUseV1) => void;
@@ -543,12 +544,14 @@ export type ConnectedAccountPurposeBindingOwner =
       purpose: QualifiedConnectedAccountPurposeV1;
       target: QualifiedConnectedAccountPurposeBindingTargetV1;
       serviceRefs: readonly PluginContributionRef[];
+      requesterAccountId?: string;
       signal: AbortSignal;
     }>): Promise<QualifiedConnectedAccountPurposeBindingV1>;
     resolveBindingIntentSelection(input: Readonly<{
       purpose: QualifiedConnectedAccountPurposeV1;
       target: QualifiedConnectedAccountPurposeBindingTargetV1;
       serviceRefs: readonly PluginContributionRef[];
+      requesterAccountId?: string;
       signal: AbortSignal;
     }>): Promise<ConnectedAccountPurposeBindingIntentSelection>;
     /**
@@ -818,6 +821,7 @@ export function createConnectedAccountPurposeBindingOwner(
     coveredPurposeKeys: ReadonlySet<string>;
     bindingByPurposeKey: ReadonlyMap<string, QualifiedConnectedAccountPurposeBindingV1>;
     bindingSelectionByPurposeKey: ReadonlyMap<string, ConnectedAccountPurposeBindingIntentSelection>;
+    accountSelectionsByPurposeKey: ReadonlyMap<string, ReadonlyMap<string, ConnectedAccountPurposeBindingIntentSelection>>;
     finiteOperation?: true;
     bindings: readonly QualifiedConnectedAccountPurposeBindingV1[];
     credentialConfigurations?: ManagedCredentialConfigurations;
@@ -847,9 +851,11 @@ export function createConnectedAccountPurposeBindingOwner(
     exactPurposeBindingSubjectId?: string;
     sessionId?: string;
     purpose: QualifiedConnectedAccountPurposeV1;
+    expectedAccount?: QualifiedConnectedAccountRef;
   }>): Readonly<{
     covered: boolean;
     binding: QualifiedConnectedAccountPurposeBindingV1 | null;
+    retainedSelection?: ConnectedAccountPurposeBindingIntentSelection;
     directMaterialOrigin: ActiveConnectedAccountTeamDirectMaterialOrigin | null;
     unavailableReason?: BindingUnavailableReason;
   }> => {
@@ -864,14 +870,18 @@ export function createConnectedAccountPurposeBindingOwner(
       } catch {
         current = false;
       }
+      const selected = current && input.expectedAccount
+        ? state?.accountSelectionsByPurposeKey.get(purposeKey)?.get(buildQualifiedConnectedAccountLocalSubjectId(input.expectedAccount))
+        : undefined;
       return {
         covered: true,
         ...(!state ? { unavailableReason: 'subject_absent' as const }
           : !current ? { unavailableReason: 'subject_retired' as const }
           : !state.coveredPurposeKeys.has(purposeKey) ? { unavailableReason: 'purpose_unauthorized' as const } : {}),
         binding: current && state?.coveredPurposeKeys.has(purposeKey)
-          ? state.bindingByPurposeKey.get(purposeKey) ?? null
+          ? selected?.binding ?? state.bindingByPurposeKey.get(purposeKey) ?? null
           : null,
+        ...(selected ? { retainedSelection: selected } : {}),
         directMaterialOrigin: current && state?.coveredPurposeKeys.has(purposeKey)
           ? state.directMaterialOriginByPurposeKey.get(purposeKey) ?? null
           : null,
@@ -1176,6 +1186,20 @@ export function createConnectedAccountPurposeBindingOwner(
       }
       bindingSelectionByPurposeKey.set(key, selection);
     }
+    const finiteOperation = subject.kind === 'operation' && !subject.sessionId;
+    const accountSelectionsByPurposeKey = new Map<string, Map<string, ConnectedAccountPurposeBindingIntentSelection>>();
+    for (const selection of input.accountSelections ?? []) {
+      const { purpose, target } = selection.binding;
+      const key = qualifiedPurposeKey(purpose);
+      if (!finiteOperation || target.kind !== 'account' || !coveredPurposeKeys.has(key) || bindingByPurposeKey.has(key)) {
+        throw bindingOutOfScope();
+      }
+      const accountKey = buildQualifiedConnectedAccountLocalSubjectId(target.account);
+      const accounts = accountSelectionsByPurposeKey.get(key) ?? new Map();
+      if (accounts.has(accountKey)) throw bindingOutOfScope();
+      accounts.set(accountKey, selection);
+      accountSelectionsByPurposeKey.set(key, accounts);
+    }
     const state: PurposeBindingState = Object.freeze({
       subjectId: normalized.subjectId,
       isSubjectCurrent: normalized.isSubjectCurrent,
@@ -1183,7 +1207,8 @@ export function createConnectedAccountPurposeBindingOwner(
       coveredPurposeKeys,
       bindingByPurposeKey,
       bindingSelectionByPurposeKey,
-      ...(subject.kind === 'operation' && !subject.sessionId ? { finiteOperation: true as const } : {}),
+      accountSelectionsByPurposeKey,
+      ...(finiteOperation ? { finiteOperation: true as const } : {}),
       bindings: Object.freeze(parsedBindings),
       ...(subject.kind === 'managed_provider_operation' && subject.credentialConfigurations !== undefined
         ? { credentialConfigurations: subject.credentialConfigurations } : {}),
@@ -1263,6 +1288,7 @@ export function createConnectedAccountPurposeBindingOwner(
     signal: AbortSignal;
     observationOnly?: true;
     useAdmittedExactAccount?: true;
+    expectedAccount?: QualifiedConnectedAccountRef;
   }>, publishedCatalog?: QualifiedConnectedAccountPurposeBindingsV1): Promise<Readonly<{
     target: QualifiedConnectedAccountPurposeBindingTargetV1;
     resolved: ConnectedAccountPurposeResolvedTarget;
@@ -1278,6 +1304,7 @@ export function createConnectedAccountPurposeBindingOwner(
           }
         : {}),
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+      ...(input.expectedAccount ? { expectedAccount: input.expectedAccount } : {}),
       purpose,
     }));
     if (sessionBinding.covered) {
@@ -1301,7 +1328,7 @@ export function createConnectedAccountPurposeBindingOwner(
       }
       const subject = input.exactPurposeBindingSubjectId
         ? purposeBindingsBySubjectId.get(input.exactPurposeBindingSubjectId) : undefined;
-      const retainedSelection = subject?.bindingSelectionByPurposeKey.get(qualifiedPurposeKey(purpose));
+      const retainedSelection = sessionBinding.retainedSelection ?? subject?.bindingSelectionByPurposeKey.get(qualifiedPurposeKey(purpose));
       // Exact credential acquisition still reads the selected Account at the material owner.
       if (input.useAdmittedExactAccount && subject?.finiteOperation && target.kind === 'account' && retainedSelection) {
         return { target, resolved: retainedSelection.resolved, directMaterialOrigin: null };
@@ -1519,6 +1546,7 @@ export function createConnectedAccountPurposeBindingOwner(
     const authorizationInput = Object.freeze({
       purpose: input.purpose,
       serviceRefs: input.serviceRefs,
+      ...(input.expectedAccount ? { expectedAccount: input.expectedAccount } : {}),
       ...(input.exactPurposeBindingSubjectId
         ? { exactPurposeBindingSubjectId: input.exactPurposeBindingSubjectId }
         : {}),
@@ -1895,6 +1923,8 @@ export function createConnectedAccountPurposeBindingOwner(
   const resolveBindingIntentSelection: ConnectedAccountPurposeBindingOwner['resolveBindingIntentSelection'] = async (input) => {
     input.signal.throwIfAborted();
     const purpose = QualifiedConnectedAccountPurposeV1Schema.parse(input.purpose);
+    if (input.requesterAccountId !== undefined && dependencies.credentialOwnerAccountId !== undefined
+      && input.requesterAccountId !== dependencies.credentialOwnerAccountId) throw resourceNotSelected(purpose);
     const target = QualifiedConnectedAccountPurposeBindingTargetV1Schema.parse(input.target);
     assertTargetAuthorized(target, input.serviceRefs);
     const resolved = await dependencies.resolveTarget(target, input.signal);

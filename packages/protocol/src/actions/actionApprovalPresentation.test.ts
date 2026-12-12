@@ -393,6 +393,26 @@ describe('approval field presentation', () => {
     ]);
   });
 
+  it('associates each admitted publication preview with its qualified account', () => {
+    const account = (localId: string, accountId: string) => ({ service: { pluginId: 'happier.social', localId }, accountId });
+    const first = account('x', 'one');
+    const second = account('bluesky', 'two');
+    const presentation = describeApprovalRequestFields({
+      kind: 'plugin_target_action', secretInputPaths: [],
+      inputFields: [{ path: 'targets.[].parts', title: 'Posts', preview: { kind: 'postThread',
+        accountPaths: ['targets.[].account', 'targets.[].contributedAccount'],
+      } }],
+      input: { targets: [
+        { account: first, parts: [{ text: 'First post', media: [{ path: 'image.png', altText: 'Cover', sha256: 'digest', mediaDeliveryUrl: 'private-delivery' }] }] },
+        { contributedAccount: second, parts: [{ text: 'Second post', article: { title: 'Approved article', tags: ['growth'] } }] },
+      ] },
+    });
+    expect(presentation.postThreads).toEqual([
+      { path: 'input.targets.0.parts', account: first, parts: [{ text: 'First post', media: [{ path: 'image.png', altText: 'Cover' }] }] },
+      { path: 'input.targets.1.parts', account: second, parts: [{ text: 'Second post', article: { title: 'Approved article', tags: ['growth'] } }] },
+    ]);
+  });
+
   // R11 M2: an object never reads as a raw JSON value row; its exact literal stays disclosed under Technical details.
   it('keeps structured plugin operands under Technical details and scalar operands in the main facts', () => {
     const input = { kind: 'attach', target: { automationId: 'automation-1', triggerKind: 'prComment' },

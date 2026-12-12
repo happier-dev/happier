@@ -34,6 +34,7 @@ import { normalizeUiSurfaceCapabilityRequestV1 } from '../plugins/contributions/
 import { SessionSurfaceItemV1Schema, type SessionSurfaceItemV1 } from '../sessions/board/item.js';
 import { SetSessionAccessContextResponseV1Schema, type SetSessionAccessContextResponseV1 } from '../sessions/access/sessionAccessOperationsV1.js';
 import { z } from '../zodRuntimePolicy.js';
+import { QualifiedConnectedAccountRefSchema, type QualifiedConnectedAccountRef } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { readWidgetActionSurfaceV1 } from '../widgets/actionsV1.js';
 import { unwrapActionInputSchema } from './actionInputSchemaPath.js';
 import { isSettingsDeclarationActionIdV1 } from './settingsDeclarationActionFamily.js';
@@ -530,10 +531,16 @@ function describeMcpReviewConfiguration(value: unknown): readonly ApprovalStruct
 const ApprovalPostPartsSchema = lazyZodSchema(() => z.array(z.object({
   text: z.string(),
   media: z.optional(z.array(z.object({ path: z.string(), altText: z.optional(z.string()) }))),
+  article: z.optional(z.object({
+    title: z.string(),
+    canonicalUrl: z.optional(z.string()),
+    tags: z.optional(z.array(z.string())),
+  })),
 })).check(z.minLength(1)));
 
 export type ApprovalPostThreadPreview = Readonly<{
   path: string;
+  account?: QualifiedConnectedAccountRef;
   parts: z.infer<typeof ApprovalPostPartsSchema>;
   length?: NonNullable<TargetActionApprovalInputField['preview']>['length'];
 }>;
@@ -645,20 +652,24 @@ const STRUCTURED_ANSWER_FIELD_PATH_BY_ACTION_ID: Readonly<Record<string, string>
   'session.user_action.answer': 'answers',
 };
 
-function visitSegments(value: unknown, segments: readonly string[], index: number, output: unknown[]): void {
+function visitSegments(
+  value: unknown, segments: readonly string[], index: number,
+  visit: (value: unknown, path: readonly string[], parent: unknown) => void,
+  path: readonly string[] = [], parent?: unknown,
+): void {
   if (index >= segments.length) {
-    output.push(value);
+    visit(value, path, parent);
     return;
   }
   const segment = segments[index];
   if (!segment) return;
   if (segment === '[]') {
     if (!Array.isArray(value)) return;
-    for (const entry of value) visitSegments(entry, segments, index + 1, output);
+    value.forEach((entry, item) => visitSegments(entry, segments, index + 1, visit, [...path, String(item)], value));
     return;
   }
   if (!isRecord(value)) return;
-  visitSegments(value[segment], segments, index + 1, output);
+  visitSegments(value[segment], segments, index + 1, visit, [...path, segment], value);
 }
 
 export function getApprovalFieldValues(input: unknown, path: string): readonly unknown[] {
@@ -672,7 +683,7 @@ export function getApprovalFieldValues(input: unknown, path: string): readonly u
   const segments = path.split('.').map((segment) => segment.trim()).filter(Boolean);
   if (segments.length === 0) return [];
   const output: unknown[] = [];
-  visitSegments(input, segments, 0, output);
+  visitSegments(input, segments, 0, value => output.push(value));
   return output;
 }
 
@@ -1784,7 +1795,7 @@ export function projectTargetActionApprovalOperandRows(
         && matchesConfidentialInputPath(segments.slice(0, concealed.length), concealed);
     })) return [];
     const values: unknown[] = [];
-    visitSegments(projection.input, segments, 0, values);
+    visitSegments(projection.input, segments, 0, value => values.push(value));
     const value = values.length === 1 ? values[0] : undefined;
     const label = typeof value === 'string' && field.valueLabels && Object.hasOwn(field.valueLabels, value)
       ? field.valueLabels[value] : undefined;
@@ -1820,24 +1831,36 @@ function describeTargetActionApprovalFields(request: TargetActionApprovalFieldsR
     ? Object.entries(redacted).map(([key, value]) => ({ key, value }))
     : [{ key: '', value: redacted }];
   try {
+    const previewPaths = new Set<string>();
     const postThreads = request.inputFields?.flatMap((field): ApprovalPostThreadPreview[] => {
-      if (field.preview?.kind !== 'postThread') return [];
+      const preview = field.preview;
+      if (preview?.kind !== 'postThread') return [];
       const segments = field.path.split('.');
       if (confidentialPaths.some(path => {
         const concealed = path ? path.split('.') : [];
         const sharedDepth = Math.min(segments.length, concealed.length);
         return matchesConfidentialInputPath(segments.slice(0, sharedDepth), concealed.slice(0, sharedDepth));
       })) return [];
-      const values: unknown[] = [];
-      visitSegments(redacted, segments, 0, values);
-      if (values.length !== 1) return [];
-      const parts = ApprovalPostPartsSchema.safeParse(values[0]);
-      return parts.success ? [{ path: `input.${field.path}`, parts: parts.data,
-        ...(field.preview.length ? { length: field.preview.length } : {}) }] : [];
+      const threads: ApprovalPostThreadPreview[] = [];
+      visitSegments(redacted, segments, 0, (value, path, parent) => {
+        const parts = ApprovalPostPartsSchema.safeParse(value);
+        if (!parts.success) return;
+        const account = preview.accountPaths?.map(accountPath => {
+          const field = accountPath.split('.').at(-1);
+          return field && isRecord(parent) ? QualifiedConnectedAccountRefSchema.safeParse(parent[field]) : undefined;
+        }).find(candidate => candidate?.success);
+        if (preview.accountPaths && !account?.success) return;
+        threads.push({ path: `input.${path.join('.')}`, parts: parts.data,
+          ...(account?.success ? { account: account.data } : {}),
+          ...(preview.length ? { length: preview.length } : {}) });
+      });
+      if (threads.length > 0) previewPaths.add(`input.${field.path}`);
+      return threads;
     });
     const fallback = request.inputFields?.length ? undefined : context?.targetActionFieldPresentation;
     const rows = confidentialRows.concat(projectTargetActionApprovalOperandRows(projection,
-      fallback?.fields ?? request.inputFields ?? [], context?.resolvePluginConfirmationText, fallback?.formatValue));
+      fallback?.fields ?? request.inputFields ?? [], context?.resolvePluginConfirmationText, fallback?.formatValue)
+      .map(row => previewPaths.has(row.path) ? { ...row, technical: true as const } : row));
     const hasDeclaredFacts = fallback !== undefined || rows.length > confidentialPaths.length;
     for (const { key, value } of fields) {
       if (confidentialPaths.includes('') || confidentialPaths.includes(key)) continue;

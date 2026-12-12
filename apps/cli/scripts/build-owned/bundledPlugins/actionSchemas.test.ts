@@ -10,6 +10,7 @@ import { compilePluginJsonSchema as compileSdkPluginJsonSchema } from '@happier-
 import { compactActionSchemas } from './actionSchemas.ts';
 import { checkTriageSourceContributionV1 } from '@happier-dev/triage-protocol/testing/v1';
 import { renderCliBundledPluginManifestAssets } from './registry.ts';
+import { decodeIndexedBundledDeclarationManifest } from '../../../src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { serializeCanonicalPluginManifest } from '../../../src/plugins/manifest/serialize';
 import type { PluginManifestJson } from './projectionFacts.ts';
 
@@ -58,7 +59,7 @@ describe('published Action schema compaction', () => {
       packageName: '@happier-dev/plugins-source-fixture', packageVersion: '0.0.0',
       manifest: source.PLUGIN_MANIFEST,
     }] });
-    const after = checkTriageSourceContributionV1(JSON.parse(assets[0]!.out));
+    const after = checkTriageSourceContributionV1(decodeIndexedBundledDeclarationManifest(Buffer.from(assets[0]!.out)));
     expect(after.ok, after.ok ? undefined : after.errors.join('\n')).toBe(true);
   });
   it('compacts and admits the final asset while preserving authored runtime agreement facts', () => {
@@ -68,7 +69,7 @@ describe('published Action schema compaction', () => {
       pluginId: manifest.id, pluginPackageId: 'schema-fixture', packageName: '@happier-dev/plugins-schema-fixture',
       packageVersion: '0.0.0', manifest,
     }] });
-    const parsed = ingestPluginManifestV2(assets[0]!.out);
+    const parsed = ingestPluginManifestV2(decodeIndexedBundledDeclarationManifest(Buffer.from(assets[0]!.out)));
     if (!parsed.ok) throw new Error(JSON.stringify(parsed.diagnostics));
     expect(parsed.manifest.contributes.actions[0]!.inputSchema!.properties!.first!.$ref).toBeDefined();
     // Authored order and the writer's canonical key order must project the
@@ -79,6 +80,41 @@ describe('published Action schema compaction', () => {
     expect(compactActionSchemas(parsed.manifest)).toEqual(parsed.manifest);
     expect(JSON.stringify(manifest)).toBe(original);
     expect(manifest.contributes.actions[0]!.inputSchema!.properties!.first!.type).toBe('object');
+  });
+
+  it('admits the published Social manifest with exact multi-account approval and credential operands', async () => {
+    const { PLUGIN_MANIFEST: manifest } = await import('../../../../../packages/plugins/social/src/manifest.ts');
+    const authored = ingestPluginManifestV2(manifest);
+    if (!authored.ok) throw new Error(JSON.stringify(authored.diagnostics));
+    const [asset] = renderCliBundledPluginManifestAssets({ pluginPackages: [{
+      pluginId: manifest.id, pluginPackageId: 'social', packageName: '@happier-dev/plugins-social',
+      packageVersion: '0.0.0', manifest: authored.manifest,
+    }] });
+    const admitted = ingestPluginManifestV2(decodeIndexedBundledDeclarationManifest(Buffer.from(asset!.out)));
+    expect(admitted.ok, admitted.ok ? undefined : JSON.stringify(admitted.diagnostics)).toBe(true);
+  });
+
+  it('publishes the operands inspected by a confirmation variant', () => {
+    const manifest = fixture();
+    const original = manifest.contributes.actions[0]!;
+    const targets = { type: 'array', items: record } satisfies PluginJsonSchemaV2;
+    const action = {
+      ...original,
+      confirmation: { ...original.confirmation!, variant: {
+        when: { op: 'truthy' as const, path: 'targets' }, title: 'Review targets?',
+        inputFields: [{ path: 'targets.[].title', title: 'Target title' }],
+      } },
+      inputSchema: { ...original.inputSchema!, properties: {
+        ...original.inputSchema!.properties, targets, backup: structuredClone(targets),
+      } },
+    };
+    const authored = ingestPluginManifestV2({ ...manifest, contributes: { actions: [action] } });
+    if (!authored.ok) throw new Error(JSON.stringify(authored.diagnostics));
+    const assets = renderCliBundledPluginManifestAssets({ pluginPackages: [{
+      pluginId: manifest.id, pluginPackageId: 'schema-fixture', packageName: '@happier-dev/plugins-schema-fixture',
+      packageVersion: '0.0.0', manifest: authored.manifest,
+    }] });
+    expect(ingestPluginManifestV2(decodeIndexedBundledDeclarationManifest(Buffer.from(assets[0]!.out))).ok).toBe(true);
   });
 
   it.each([

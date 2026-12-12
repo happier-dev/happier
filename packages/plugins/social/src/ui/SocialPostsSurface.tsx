@@ -6,12 +6,13 @@ import {
   useExecutePluginAction, usePluginTranslation, usePublishCurrentUiContext, useSurfaceContext,
 } from '@happier-dev/plugin-ui';
 import { SOCIAL_ACTIONS, SOCIAL_SETTINGS_PAGE } from '../actionIds.js';
-import { draftInput, findUnboundMedia } from '../postDraft.js';
+import { draftInput, findUnboundMedia, resolveDraft } from '../postDraft.js';
+import { publishComposeResult } from '../composePublication.js';
 import { accountKey, projectSocialPublished, socialTelemetrySource, type SocialInboxEntry, type SocialQueuedPost } from './model.js';
 import { PublishedMetrics } from './posts/PublishedMetrics.js';
 import { renderNetworkMark } from './posts/postWords.js';
 import {
-  socialComposerParts, type SocialComposerDraft, type SocialComposerSubmission, type SocialMediaSource,
+  socialComposerParts, type SocialComposerDraft, type SocialComposerSubmission, type SocialMediaSource, type TargetSettlement,
 } from './posts/SocialComposer.js';
 import { PublishedReplies } from './posts/PublishedReplies.js';
 import { SOCIAL_POSTS_TABS, SocialPostsPage, type SocialPostsTab } from './posts/SocialPostsPage.js';
@@ -228,9 +229,37 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   });
 
   const submitDraft = async (draft: SocialComposerDraft): Promise<SocialComposerSubmission> => {
-    const settled = new Map<string, 'published' | 'scheduled' | 'approvalRequested' | 'unconfirmed'>();
+    const settled = new Map<string, TargetSettlement>();
     const { scheduledAt, project } = draft;
-    if (scheduledAt !== null && !project) {
+    const parts = socialComposerParts(draft);
+    const metadata = {
+      ...(draft.campaign ? { campaign: draft.campaign } : {}),
+      ...(draft.keywordListIds?.length ? { keywordListIds: draft.keywordListIds } : {}),
+    };
+    const keyOf = ({ accountId, service }: SocialComposerDraft['accounts'][number]) =>
+      accountKey(accountId, service.localId, service.pluginId);
+    if (scheduledAt === null) {
+      const result = await composerPublish.execute({ ...metadata, targets: draft.accounts.map(account => ({
+        ...providerOperand(account), parts: resolveDraft(parts, draft, account),
+      })) });
+      if (result.status === 'success' || result.status === 'outcomeUnknown') {
+        const approvalRequested = result.status === 'success' && isPluginActionApprovalRequestCreated(result.result);
+        for (const account of draft.accounts) settled.set(keyOf(account), approvalRequested ? 'approvalRequested' : 'unconfirmed');
+        if (result.status === 'success' && !approvalRequested) {
+          const receipt = publishComposeResult.safeParse(result.result);
+          if (receipt.success) for (const { account, outcome } of receipt.data.targets) {
+            const key = keyOf(account);
+            if (!settled.has(key)) continue;
+            settled.set(key, outcome.status === 'failed' ? { status: 'failed', code: outcome.cause.code }
+              : outcome.status === 'outcome_unknown' ? 'unconfirmed' : outcome.status);
+          }
+        }
+        reloadHistory();
+      }
+      const complete = result.status === 'success' && [...settled.values()].every(value => typeof value === 'string');
+      return { complete, settled };
+    }
+    if (!project) {
       // post-schedule needs a project on the chosen Machine, and no Automation here names one yet. The Session
       // schedules it; until then nothing is queued, so the composer stays open and says so.
       await openAgent(`Schedule this post with post-schedule for each account, from this project: ${draftFacts(draft)}`);
@@ -238,23 +267,20 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     }
     let complete = true;
     for (const account of draft.accounts) {
-      const key = accountKey(account.accountId, account.service.localId, account.service.pluginId);
+      const key = keyOf(account);
       if (settled.has(key)) continue;
       const network = account.service.localId;
       const override = draft.overridesByNetwork?.[network];
       const common = {
         ...providerOperand(account),
-        parts: socialComposerParts(draft),
+        parts,
         // Each account's request carries only its own network's copy, so its approval shows what it sends.
         ...(override ? { overridesByNetwork: { [network]: override } } : {}),
-        ...(draft.campaign ? { campaign: draft.campaign } : {}),
-        ...(draft.keywordListIds?.length ? { keywordListIds: draft.keywordListIds } : {}),
+        ...metadata,
       };
-      const result = scheduledAt !== null && project
-        ? await composerSchedule.execute({ ...common, scheduledAt, project,
+      const result = await composerSchedule.execute({ ...common, scheduledAt, project,
             ...(draft.siteId === undefined ? {} : { siteId: draft.siteId, cloudDisclosureAccepted: draft.cloudDisclosureAccepted,
-              ...(draft.cloudCredentials?.[key] === undefined ? {} : { cloudCredential: draft.cloudCredentials[key] }) }) })
-        : await composerPublish.execute(common);
+              ...(draft.cloudCredentials?.[key] === undefined ? {} : { cloudCredential: draft.cloudCredentials[key] }) }) });
       if (result.status === 'outcomeUnknown') {
         settled.set(key, 'unconfirmed');
       } else if (result.status !== 'success') {
@@ -262,13 +288,9 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         break;
       } else if (isPluginActionApprovalRequestCreated(result.result)) {
         settled.set(key, 'approvalRequested');
-      } else if (scheduledAt !== null) {
+      } else {
         // post-schedule returns only after the row and its Automation are saved.
         settled.set(key, 'scheduled');
-      } else {
-        const receipt = result.result;
-        const published = receipt && typeof receipt === 'object' && 'status' in receipt && receipt.status === 'published';
-        settled.set(key, published ? 'published' : 'unconfirmed');
       }
     }
     reloadHistory();

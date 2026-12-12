@@ -909,7 +909,12 @@ describe('Growth → Social → New post', () => {
           account: { ref: accountFor(network), displayName: network, status: 'connected' },
         })) };
         if (id === 'scheduled-list') return { items: [], nextCursor: null };
-        if (id === 'post-publish') return publish((input as { account: { accountId: string } }).account.accountId, input);
+        if (id === 'post-publish') {
+          const { targets, ...metadata } = input as { targets: { account: ReturnType<typeof accountFor> }[] };
+          return { targets: targets.map(target => ({
+            account: target.account, outcome: publish(target.account.accountId, { ...target, ...metadata }),
+          })) };
+        }
         return null;
       },
     });
@@ -928,23 +933,24 @@ describe('Growth → Social → New post', () => {
     expect(sends).toEqual([]);
   });
 
-  it('retries only targets that were refused or never attempted, preserving an earlier unconfirmed outcome', async () => {
-    const sends: string[] = [];
-    let refused = false;
-    const page = await liveComposer(['mastodon', 'x', 'bluesky', 'threads'], id => {
-      sends.push(id);
-      if (id === 'mastodon') return { status: 'outcome_unknown', posts: [], failedIndex: 0 };
-      if (id === 'bluesky' && !refused) {
-        refused = true;
-        throw new PluginError({ code: 'provider_rejected' });
-      }
-      return { status: 'published' };
+  it('submits one publication and retries only a refused target', async () => {
+    const sends: string[][] = [];
+    const page = await liveComposer(['mastodon', 'x', 'bluesky', 'threads'], () => null, {}, {
+      'post-publish': input => {
+        const targets = (input as { targets?: { account: ReturnType<typeof accountFor> }[] }).targets ?? [];
+        sends.push(targets.map(({ account }) => account.accountId));
+        return { targets: targets.map(({ account }) => {
+          if (account.accountId === 'mastodon') return { account, outcome: { status: 'outcome_unknown', posts: [], failedIndex: 0 } };
+          if (account.accountId === 'bluesky' && sends.length === 1) return { account, outcome: { status: 'failed', cause: { code: 'provider_rejected' } } };
+          return { account, outcome: { status: 'published', posts: [] } };
+        }) };
+      },
     });
     await page.press(await buttonNamed(page, 'Post to 4 accounts'));
-    expect(sends).toEqual(['mastodon', 'x', 'bluesky']);
+    expect(sends).toEqual([['mastodon', 'x', 'bluesky', 'threads']]);
     expect(byTestId('social.compose.target.mastodon')?.textContent).toContain('Check the profile');
-    await page.press(await buttonNamed(page, 'Retry 2 accounts'));
-    expect(sends).toEqual(['mastodon', 'x', 'bluesky', 'bluesky', 'threads']);
+    await page.press(await buttonNamed(page, 'Retry 1 accounts'));
+    expect(sends).toEqual([['mastodon', 'x', 'bluesky', 'threads'], ['bluesky']]);
     expect(byTestId('social.compose.target.mastodon')?.textContent).toContain('Check the profile');
   });
 
@@ -1147,7 +1153,7 @@ describe('Growth → Social → New post', () => {
     ] }] }]);
   });
 
-  it('tailors the copy per network, gives DEV its article title, and sends each account only its own override', async () => {
+  it('sends each account its reviewed variant, including the DEV article title', async () => {
     const sent: unknown[] = [];
     const page = await liveComposer(['x', 'devto'], (_, input) => { sent.push(input); return { status: 'published' }; });
     expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
@@ -1156,9 +1162,8 @@ describe('Growth → Social → New post', () => {
     expect(byTestId('social.compose.preview')?.textContent).toContain('Lumen 1.43 is out.');
     await page.press(await buttonNamed(page, 'Post to 2 accounts'));
     expect(sent).toEqual([
-      { account: accountFor('x'), parts: [{ text: 'Lumen ships today.' }], overridesByNetwork: { x: [{ text: 'Lumen 1.43 is out.' }] } },
-      { account: accountFor('devto'), parts: [{ text: 'Lumen ships today.' }],
-        overridesByNetwork: { devto: [{ article: { title: 'What shipped in Lumen 1.43' } }] } },
+      { account: accountFor('x'), parts: [{ text: 'Lumen 1.43 is out.' }] },
+      { account: accountFor('devto'), parts: [{ text: 'Lumen ships today.', article: { title: 'What shipped in Lumen 1.43' } }] },
     ]);
   });
 

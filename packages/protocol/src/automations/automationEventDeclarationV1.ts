@@ -126,7 +126,7 @@ return z.strictObject({
       message: 'Connected Account source bindings require a history-gap recovery Action.',
     });
   }
-  if (!hasValidPluginConnectedAccountPurposeBindingsV2(
+  if (purposeBindings.some(binding => binding.manyPath !== undefined) || !hasValidPluginConnectedAccountPurposeBindingsV2(
     value.source.sourceConfigSchema,
     purposeBindings,
   )) {

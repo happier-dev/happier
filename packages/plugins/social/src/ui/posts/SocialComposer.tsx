@@ -75,7 +75,8 @@ export type SocialMediaSource =
   | Readonly<{ path: string; project: SocialScheduleProject }>
   | Readonly<{ artifactId: string }>;
 
-type TargetSettlement = 'published' | 'scheduled' | 'approvalRequested' | 'unconfirmed';
+export type TargetSettlement = 'published' | 'scheduled' | 'approvalRequested' | 'unconfirmed' | 'partial'
+  | Readonly<{ status: 'failed'; code: string }>;
 export type SocialComposerSubmission = Readonly<{
   complete: boolean;
   settled: ReadonlyMap<string, TargetSettlement>;
@@ -84,7 +85,7 @@ export type SocialComposerSubmission = Readonly<{
 }>;
 
 export type SocialComposerIntents = Readonly<{
-  /** Publish or schedule through the Social Actions, one per account, under the person's Approval settings. */
+  /** Submit through the Social Actions under the person's Approval settings. */
   submit: (draft: SocialComposerDraft) => Promise<SocialComposerSubmission>;
   requestCloudCredentials?: () => void;
   /** Open Happier Design to make this post's image; its Send to Social opens a new post with the image attached. */
@@ -160,6 +161,10 @@ function targetLine(t: SocialTranslate, target: SocialDraftTarget, images: numbe
   if (settlement === 'published') return t('plugins.social.compose.published', 'Published');
   if (settlement === 'scheduled') return t('plugins.social.compose.scheduled', 'Scheduled');
   if (settlement === 'approvalRequested') return t('plugins.social.compose.approvalRequested', 'Awaiting approval');
+  if (settlement === 'partial')
+    return t('plugins.social.compose.partial', 'Published in part. Open the post in History to continue.');
+  if (typeof settlement === 'object')
+    return t('plugins.social.compose.failed', 'Publication failed ({code}).', { code: settlement.code });
   if (settlement === 'unconfirmed')
     return t('plugins.social.compose.unconfirmed', 'Publication unconfirmed. Check the profile before trying again.');
   if (target.account.reconnectRequired)
@@ -252,7 +257,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   );
   const chosen = all.filter(
     (target) =>
-      selected.includes(targetKey(target.account)) && !settled.has(targetKey(target.account)) && !target.account.reconnectRequired,
+      selected.includes(targetKey(target.account)) && typeof settled.get(targetKey(target.account)) !== 'string' && !target.account.reconnectRequired,
   );
   const chosenCredentials: Record<string, { resourceId: string; revision: number }> = {};
   for (const target of chosen) {
@@ -586,7 +591,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
           const key = targetKey(target.account);
           const settlement = settled.get(key);
           const on =
-            selected.includes(key) && settlement === undefined &&
+            selected.includes(key) && typeof settlement !== 'string' &&
             !target.account.reconnectRequired;
           return (
             <Item
@@ -594,9 +599,9 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               icon={props.networkMark(target.account.network)}
               title={accountTitle(target.account)}
               subtitle={targetLine(t, target, media.length, settlement)}
-              {...((target.state === 'over' || target.requirement !== null) && on
+              {...(typeof settlement === 'object' || (target.state === 'over' || target.requirement !== null) && on
                 ? { tone: 'danger' as const }
-                : settlement === 'unconfirmed' || (target.state === 'near' || target.needsPublicMediaLink) && on
+                : settlement === 'unconfirmed' || settlement === 'partial' || (target.state === 'near' || target.needsPublicMediaLink) && on
                   ? { tone: 'warning' as const }
                   : {})}
               onPress={() => setPreviewId(key)}
@@ -608,7 +613,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                     { account: accountTitle(target.account) },
                   )}
                   value={on}
-                  disabled={busy || settlement !== undefined || target.account.reconnectRequired}
+                  disabled={busy || typeof settlement === 'string' || target.account.reconnectRequired}
                   onChange={(value) =>
                     setSelected((current) =>
                       value
@@ -920,7 +925,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               const next = new Map([...settled, ...submission.settled]);
               setSettled(next);
               setHandedOff(submission.handoff === 'session');
-              if (submission.complete && ![...next.values()].includes('unconfirmed')) props.intents.close();
+              if (submission.complete && ![...next.values()].some(value => value === 'unconfirmed' || value === 'partial' || typeof value === 'object')) props.intents.close();
             } finally {
               setBusy(false);
             }

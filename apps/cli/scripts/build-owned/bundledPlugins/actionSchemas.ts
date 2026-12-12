@@ -1,4 +1,5 @@
 import { normalizePluginActionInputHintsV2, type PluginActionContributionV2 } from '@happier-dev/protocol/plugins/actions/v2';
+import { readInputPredicatePaths } from '@happier-dev/protocol/inputs/inputPredicates';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { readMachineProvisionerActionRolesV1 } from '../../../../../packages/protocol/src/plugins/contributions/machineProvisioners.js';
 import { readAccessProviderActionRolesV1 } from '../../../../../packages/protocol/src/plugins/contributions/accessProviders.js';
@@ -100,11 +101,16 @@ function compactSchema(schema: Schema, inlineFields?: ReadonlySet<string>): Sche
 }
 
 function inlineInputFields(action: PluginActionContributionV2): ReadonlySet<string> {
+  const variant = action.confirmation?.variant;
+  const confirmationFields = [...(action.confirmation?.inputFields ?? []), ...(variant?.inputFields ?? [])];
   const paths = [
     action.sessionTarget?.field,
     ...Object.keys(action.contextualDefaults ?? {}),
-    ...(action.connectedAccountPurposeBindings ?? []).flatMap(binding => [binding.path, binding.nativeServicePath]),
-    ...(action.confirmation?.inputFields ?? []).map(field => field.path),
+    ...(action.connectedAccountPurposeBindings ?? []).flatMap(binding => [
+      binding.path, binding.nativeServicePath, binding.manyPath, ...(binding.alternativePaths ?? []),
+    ]),
+    ...confirmationFields.flatMap(field => [field.path, ...(field.preview?.accountPaths ?? [])]),
+    ...readInputPredicatePaths(variant?.when),
     ...(action.inputHints?.fields ?? []).map(field => field.path),
     // The canonical presentation owner decides text/select/list controls. A
     // reference would otherwise turn an inferred scalar control into JSON.

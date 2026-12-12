@@ -101,8 +101,17 @@ export const actions = {
     },
     [ids.publish]: {
         ...posting, hostAccess: [...posting.hostAccess, storage], title: 'Publish a social post',
+        connectedAccountPurposeBindings: [{ path: 'account', manyPath: 'targets.[].account', purpose: SOCIAL_PURPOSE }],
         inputSchema: publishInput,
-        confirmation: { title: 'Publish these posts?', inputFields: [accountField, contributedAccountField, postsField, ...overrideFields] }, run: publish,
+        confirmation: {
+            title: 'Publish these posts?', inputFields: [accountField, contributedAccountField, postsField, ...overrideFields],
+            variant: {
+                when: { op: 'truthy', path: 'targets' }, title: 'Publish to these accounts?',
+                inputFields: [{ path: 'targets.[].parts', title: 'Posts', preview: { kind: 'postThread',
+                    accountPaths: ['targets.[].account', 'targets.[].contributedAccount'],
+                } }],
+            },
+        }, run: publish,
     },
     [ids.schedule]: {
         ...posting, hostAccess: [...posting.hostAccess, storage], title: 'Schedule a social post',

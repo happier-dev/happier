@@ -13,7 +13,7 @@ import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugin
 import { QualifiedConnectedAccountPurposeV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';
 import { resolveScmHostingConnectedAccountPurposeV1 } from '@happier-dev/protocol/plugins/contributions/scmHostingProviders';
 import { readInputPath as readActionInputPath } from '@happier-dev/protocol/inputs/inputPredicates';
-import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { QualifiedConnectedAccountRefSchema, sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { ConnectedAccountSourceReconnectRequiredError, readDeclaredConnectedAccountActionSelection } from '@happier-dev/cli-common/connectedAccounts';
 import { PluginError, isPluginError } from '@happier-dev/plugin-sdk';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -123,6 +123,7 @@ export type RegistryConnectedAccountActionPurposeBindingSnapshot = Readonly<{
   directMaterialOrigins?: readonly ConnectedAccountTeamDirectMaterialOrigin[];
   teamResourceSelections?: readonly QualifiedConnectedAccountPurposeTeamResourceSelectionV1[];
   bindingSelections?: readonly Awaited<ReturnType<ConnectedAccountPurposeBindingOwner['resolveBindingIntentSelection']>>[];
+  accountSelections?: readonly Awaited<ReturnType<ConnectedAccountPurposeBindingOwner['resolveBindingIntentSelection']>>[];
 }>;
 
 /**
@@ -367,6 +368,7 @@ export async function revalidateRegistryConnectedAccountActionFormInput(input: R
   registry: RegistryConnectedAccountActionAuthorizationProjection;
   qualifiedActionId: string;
   value: unknown;
+  requesterAccountId?: string;
   /** Present only after the deployment owner opened and admitted the stored principal. */
   admittedPurposeTarget?: QualifiedConnectedAccountPurposeBindingTargetV1;
   admittedTeamPrincipal?: Extract<import('@happier-dev/protocol/plugins/contributions/v2').DeploymentTargetRoleCommonInputV1['credentialPrincipal'], { kind: 'team' }>;
@@ -383,6 +385,10 @@ export async function revalidateRegistryConnectedAccountActionFormInput(input: R
   const fields = match.action.inputHints?.fields.filter((field) => (
     field.connectedAccountOptions === true
   )) ?? [];
+  const intentContext = {
+    ...(input.requesterAccountId !== undefined ? { requesterAccountId: input.requesterAccountId } : {}),
+    signal: input.signal,
+  };
   for (const field of fields) {
     const rawValue = readActionInputPath(input.value, field.path);
     const mapping = match.action.connectedAccountPurposeBindings?.find(binding => binding.path === field.path);
@@ -410,7 +416,7 @@ export async function revalidateRegistryConnectedAccountActionFormInput(input: R
         const resolve = input.actionFormConnectedAccounts.resolveBindingIntentSelection;
         if (!resolve) return actionFormUnavailable();
         const selection = await resolve({ purpose: authorization.purpose, target: input.admittedPurposeTarget,
-          serviceRefs: authorization.serviceRefs, signal: input.signal });
+          serviceRefs: authorization.serviceRefs, ...intentContext });
         if (!sameQualifiedConnectedAccountRef(selection.resolved.account, selected.account)
           || !await selection.isCurrent(input.signal)) return actionFormUnavailable();
         input.admittedBindings?.set(purposeKey, Object.freeze({ binding: selection.binding, selection }));
@@ -425,7 +431,7 @@ export async function revalidateRegistryConnectedAccountActionFormInput(input: R
           purpose: authorization.purpose,
           target,
           serviceRefs: authorization.serviceRefs,
-          signal: input.signal,
+          ...intentContext,
         });
         input.admittedBindings.set(purposeKey, Object.freeze({ binding: selection.binding, selection }));
       } else {
@@ -433,7 +439,7 @@ export async function revalidateRegistryConnectedAccountActionFormInput(input: R
           purpose: authorization.purpose,
           target,
           serviceRefs: authorization.serviceRefs,
-          signal: input.signal,
+          ...intentContext,
         });
         input.admittedBindings?.set(purposeKey, Object.freeze({ binding }));
       }
@@ -458,6 +464,7 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
   registry: RegistryConnectedAccountActionAuthorizationProjection;
   qualifiedActionId: string;
   value: unknown;
+  requesterAccountId?: string;
   /** Host-local validated target, never read from authored input. */
   admittedPurposeTarget?: QualifiedConnectedAccountPurposeBindingTargetV1;
   admittedTeamPrincipal?: Extract<import('@happier-dev/protocol/plugins/contributions/v2').DeploymentTargetRoleCommonInputV1['credentialPrincipal'], { kind: 'team' }>;
@@ -498,7 +505,12 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
   const directMaterialOrigins: ConnectedAccountTeamDirectMaterialOrigin[] = [];
   const teamResourceSelections: QualifiedConnectedAccountPurposeTeamResourceSelectionV1[] = [];
   const bindingSelections: Awaited<ReturnType<ConnectedAccountPurposeBindingOwner['resolveBindingIntentSelection']>>[] = [];
+  const accountSelections: typeof bindingSelections = [];
   const purposeKeys = new Set<string>();
+  const intentContext = {
+    ...(input.requesterAccountId !== undefined ? { requesterAccountId: input.requesterAccountId } : {}),
+    signal: input.signal,
+  };
   for (const mapping of mappings) {
     const authorization = resolveRegistryConnectedAccountActionCredentialPurposeAuthorization({
       registry: input.registry,
@@ -510,6 +522,32 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
         : {}),
     });
     if (!authorization) return actionFormUnavailable();
+    const [listPath, itemPath] = mapping.manyPath?.split('.[].') ?? [];
+    const list = listPath ? readActionInputPath(input.value, listPath) : undefined;
+    if (list !== undefined) {
+      const resolve = actionFormConnectedAccounts.resolveBindingIntentSelection;
+      if (!resolve || !itemPath || !Array.isArray(list) || readActionInputPath(input.value, mapping.path) !== undefined) {
+        return actionFormUnavailable();
+      }
+      purposes.push(authorization.purpose);
+      try {
+        for (const item of list) {
+          const value = readActionInputPath(item, itemPath);
+          if (value === undefined) continue;
+          const account = QualifiedConnectedAccountRefSchema.safeParse(value);
+          if (!account.success) return actionFormUnavailable();
+          accountSelections.push(await resolve({ purpose: authorization.purpose,
+            target: { kind: 'account', account: account.data }, serviceRefs: authorization.serviceRefs, ...intentContext }));
+        }
+      } catch (error) {
+        if (input.signal.aborted) throw error;
+        preserveActionFormFailure(error);
+        return input.isCurrent() ? actionFormUnavailable() : actionGenerationRetired();
+      }
+      input.signal.throwIfAborted();
+      if (!input.isCurrent()) return actionGenerationRetired();
+      continue;
+    }
     const selected = readDeclaredConnectedAccountActionSelection(input.value, mapping, authorization.serviceRefs);
     if (selected.kind === 'invalid') return actionFormUnavailable();
     // Optional Account operands inherit the incumbent purpose unless the
@@ -558,7 +596,7 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
         const resolve = actionFormConnectedAccounts.resolveBindingIntentSelection;
         if (!resolve) return actionFormUnavailable();
         const selection = await resolve({ purpose: authorization.purpose, target: input.admittedPurposeTarget,
-          serviceRefs: authorization.serviceRefs, signal: input.signal });
+          serviceRefs: authorization.serviceRefs, ...intentContext });
         if (!sameQualifiedConnectedAccountRef(selection.resolved.account, selected.account)
           || !await selection.isCurrent(input.signal)) return actionFormUnavailable();
         bindings.push(selection.binding);
@@ -580,7 +618,7 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
           purpose: authorization.purpose,
           target,
           serviceRefs: authorization.serviceRefs,
-          signal: input.signal,
+          ...intentContext,
         });
         bindings.push(selection.binding);
         bindingSelections.push(selection);
@@ -589,7 +627,7 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
           purpose: authorization.purpose,
           target,
           serviceRefs: authorization.serviceRefs,
-          signal: input.signal,
+          ...intentContext,
         }));
       }
     } catch (error) {
@@ -679,6 +717,7 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
     ...(directMaterialOrigins.length ? { directMaterialOrigins: Object.freeze(directMaterialOrigins) } : {}),
     ...(teamResourceSelections.length ? { teamResourceSelections: Object.freeze(teamResourceSelections) } : {}),
     ...(bindingSelections.length ? { bindingSelections: Object.freeze(bindingSelections) } : {}),
+    ...(accountSelections.length ? { accountSelections: Object.freeze(accountSelections) } : {}),
   });
 }
 

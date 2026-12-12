@@ -237,6 +237,8 @@ export const PluginActionConfirmationInputFieldV2Schema = lazyZodSchema(() => z.
   valueLabels: z.optional(z.record(z.string(), PluginActionConfirmationTitleV2Schema)),
   preview: z.optional(z.strictObject({
     kind: z.literal('postThread'),
+    /** Exact account operands on the same input item as the post parts. */
+    accountPaths: z.optional(z.array(ActionInputPathSchema).check(z.minLength(1))),
     length: z.optional(z.strictObject({
       max: z.int().check(z.positive()),
       unit: z.enum(['chars', 'graphemes', 'weighted']),
@@ -416,6 +418,18 @@ function hasValidPurposeBindingInputLeaves(
   inputSchema: PluginJsonSchemaV2,
   binding: PluginActionConnectedAccountPurposeBindingV2,
 ): boolean {
+  if (binding.manyPath) {
+    if (binding.nativeServicePath || binding.alternativePaths?.length) return false;
+    const [listPath, itemPath, ...extra] = binding.manyPath.split('.[].');
+    if (!listPath || !itemPath || extra.length) return false;
+    const listLeaves = resolveDeclaredInputLeaves(inputSchema, listPath, 'conditional-field');
+    const refs = resolveDeclaredInputLeaves(inputSchema, binding.manyPath, 'review-field');
+    const scalar = resolveDeclaredInputLeaves(inputSchema, binding.path, 'conditional-field');
+    return !!listLeaves?.every(leaf => leaf.type === 'array')
+      && !!refs?.every(isExactConnectedAccountSelectionInputLeaf)
+      && !!scalar?.every(isExactOrNullableConnectedAccountSelectionInputLeaf)
+      && declaredInputLeavesAgree(scalar);
+  }
   if (!binding.nativeServicePath && !binding.alternativePaths?.length) {
     const leaves = resolveDeclaredInputLeaves(inputSchema, binding.path);
     return leaves !== null && leaves.every(isExactOrNullableConnectedAccountSelectionInputLeaf)
@@ -444,7 +458,8 @@ function purposeBindingIdentityIssues(bindings: readonly PluginActionConnectedAc
   const purposes = new Set<string>();
   const issues: { index: number; field: 'path' | 'purpose' }[] = [];
   bindings.forEach((binding, index) => {
-    const declaredPaths = [binding.path, ...(binding.alternativePaths ?? []), ...(binding.nativeServicePath ? [binding.nativeServicePath] : [])];
+    const declaredPaths = [binding.path, ...(binding.alternativePaths ?? []), ...(binding.nativeServicePath ? [binding.nativeServicePath] : []),
+      ...(binding.manyPath ? [binding.manyPath] : [])];
     let duplicatePath = false;
     for (const path of declaredPaths) {
       if (paths.has(path)) duplicatePath = true;
@@ -730,6 +745,17 @@ export const PluginActionContributionV2Schema = lazyZodSchema(() => z.strictObje
   const traversableInputSchema = declaresTraversableObjectInput(inputSchema) ? inputSchema : undefined;
   const checkConfirmationFields = (fields: readonly PluginActionConfirmationInputFieldV2[] | undefined, prefix: readonly string[]) => {
     fields?.forEach((field, index) => {
+      const parent = field.path.split('.').slice(0, -1).join('.');
+      for (const accountPath of field.preview?.accountPaths ?? []) {
+        const leaves = traversableInputSchema && resolveDeclaredInputLeaves(traversableInputSchema, accountPath, 'review-field');
+        if (accountPath.split('.').slice(0, -1).join('.') === parent
+          && leaves?.every(isExactOrNullableConnectedAccountSelectionInputLeaf)) continue;
+        ctx.addIssue({
+          code: 'custom',
+          path: [...prefix, 'inputFields', index, 'preview', 'accountPaths'],
+          message: 'Post account preview paths must identify exact account operands beside the post parts.',
+        });
+      }
       if (traversableInputSchema && resolveDeclaredInputLeaves(traversableInputSchema, field.path, 'review-field')) return;
       ctx.addIssue({
         code: 'custom',

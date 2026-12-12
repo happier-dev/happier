@@ -16,6 +16,7 @@ import { nativeProviders } from './providerRegistry.js';
 import { replyPage } from './providerProtocol.js';
 import { contributedDescriptors, openContributedProvider } from './contributedProviders.js';
 import { asObject, refusal, type Adapter, type Replies } from './providers/contract.js';
+import { exactComposeAccount, type PublishComposeInput } from './composePublication.js';
 
 type DraftPart = StoredPart;
 
@@ -60,11 +61,18 @@ export async function prepareContentHash(input: ProviderOperand & DraftOverrides
     return { contentHash: hashContent(await hashParts(parts, await localParts(parts, context))) };
 }
 
-export async function publish(input: ProviderOperand & DraftOverrides & {
+type ImmediatePublication = DraftOverrides & {
     parts: readonly DraftPart[]; contentHash?: string; campaign?: string; keywordListIds?: readonly string[]; publicToken?: string;
-}, context: PluginInvocationContext) {
+};
+
+export async function publish(input: ProviderOperand & ImmediatePublication, context: PluginInvocationContext) {
+    return publishToAccount(input, await selectedAccount(context, input), context, context.invocationId);
+}
+
+async function publishToAccount(
+    input: ImmediatePublication, account: QualifiedConnectedAccountRef, context: PluginInvocationContext, key?: string,
+) {
     const { contentHash, campaign, keywordListIds, publicToken } = input;
-    const account = await selectedAccount(context, input);
     const parts = resolveDraft(input.parts, input, account);
     requireMediaDigest(parts, contentHash);
     const id = randomUUID();
@@ -75,7 +83,7 @@ export async function publish(input: ProviderOperand & DraftOverrides & {
     if (contentHash !== undefined && hashContent(storedParts) !== contentHash) {
         throw refusal('content_hash_mismatch');
     }
-    const outcome = await publishThread(() => provider(context, account), draft, [], { key: context.invocationId ?? id });
+    const outcome = await publishThread(() => provider(context, account), draft, [], { key: key ?? id, signal });
     const retainedParts = draftInput(storedParts);
     return recordPublication(outcome, invokedAtMs, receipt => store.put({
         id, account, parts: retainedParts, scheduledAt: invokedAtMs, automationId: null, outcome: receipt,
@@ -83,6 +91,27 @@ export async function publish(input: ProviderOperand & DraftOverrides & {
         ...(publicToken === undefined ? {} : { publicToken }),
         ...(contentHash === undefined ? {} : { contentHash: hashContent(retainedParts) }),
     }, { expectedRevision: 'absent', signal }));
+}
+
+export async function publishCompose(input: PublishComposeInput, context: PluginInvocationContext) {
+    const { targets: requested, ...metadata } = input;
+    const targets = [];
+    for (const [index, target] of requested.entries()) {
+        context.signal.throwIfAborted();
+        const account = 'account' in target ? target.account : target.contributedAccount;
+        try {
+            const key = context.invocationId === undefined ? undefined : `${context.invocationId}:${index}`;
+            const outcome = await publishToAccount({ ...metadata, parts: target.parts,
+                ...(target.contentHash === undefined ? {} : { contentHash: target.contentHash }) }, exactComposeAccount(target), context, key);
+            targets.push({ account, outcome });
+        } catch (error) {
+            context.signal.throwIfAborted();
+            const cause = isPluginError(error) ? { code: error.code,
+                ...(error.details === undefined ? {} : { details: error.details }) } : { code: 'action_failed' };
+            targets.push({ account, outcome: { status: 'failed' as const, cause } });
+        }
+    }
+    return { targets };
 }
 
 export async function replies(input: ProviderOperand & { postId: string; cursor?: string }, context: PluginInvocationContext) {

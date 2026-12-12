@@ -15,7 +15,8 @@ import {
     selectedScheduledDraft, selectedScheduledOutcome, providerOperand, selection, sha256, text, timestamp,
 } from './postRecords.js';
 import type { ProviderOperand } from './posting.js';
-import { provider, publish as publishImmediate, selectedAccount } from './posting.js';
+import { provider, publish as publishImmediate, publishCompose, selectedAccount } from './posting.js';
+import { publishComposeInput } from './composePublication.js';
 import { hashParts, localParts, requireMediaDigest, snapshotParts } from './media.js';
 import { publishThread, resumeRetainedPublication, validateParts, type PublishOutcome } from './providers.js';
 import { asObject, refusal, type Adapter, type Part, type Post } from './providers/contract.js';
@@ -34,9 +35,10 @@ export const updateInput = defineProtocolObject({
     expectedRevision: timestamp.optional(),
     ...campaignFields, scheduledAt: timestamp.optional(), contentHash: sha256.optional(), cloudCredential: cloudCredential.optional(),
 }, closed);
-export const publishInput = defineProtocolObject({
+const publishSingleInput = defineProtocolObject({
     ...providerOperand, parts, ...draftOverrideFields, ...campaignFields, contentHash: sha256.optional(), scheduledPostId: text.optional(), startIndex: timestamp.optional(),
 }, closed);
+export const publishInput = defineProtocolUnion([publishSingleInput, publishComposeInput]);
 export const reconcileInput = defineProtocolObject({
     scheduledPostId: text, ...providerOperand,
     resolution: defineProtocolUnion([
@@ -459,6 +461,7 @@ export async function fire(request: ReturnType<typeof fireInput.parse>, context:
 }
 
 export async function publish(request: ReturnType<typeof publishInput.parse>, context: PluginInvocationContext) {
+    if ('targets' in request) return publishCompose(request, context);
     const { scheduledPostId, startIndex = 0, contentHash } = request;
     if (!scheduledPostId) {
         if (startIndex !== 0) throw refusal('invalid_input');
