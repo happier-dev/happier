@@ -2594,7 +2594,9 @@ export const english = {
         title: "Updates",
         description: "Operating-system packages waiting on each machine of this Home. Happier’s own app, CLI and daemon updates stay in Settings → Updates.",
         reviewRollout: "Review rollout…",
-        statusWith: ({ count, total }: { count: number; total: number }) => `${count} of ${total} machines have updates`,
+        statusWith: ({ count, total }: { count: number; total: number }) => count === total
+            ? total === 1 ? 'This machine has updates' : `All ${total} machines have updates`
+            : `${count} of ${total} machines ${count === 1 ? 'has' : 'have'} updates`,
         statusPartial: ({ count, checked, total }: { count: number; checked: number; total: number }) => `${count} ${count === 1 ? 'has' : 'have'} updates · ${checked} of ${total} checked`,
         security: ({ count }: { count: number }) => `${count} security`,
         all: ({ count }: { count: number }) => `${count} in all`,
