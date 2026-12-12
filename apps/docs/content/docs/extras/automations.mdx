@@ -89,6 +89,26 @@ picker. Its heading is **Model**, without a separate **Effective** row. For
 Agents that expose Thinking, larger or long-labelled choice sets use a select;
 short sets can use segments. The choices come from the selected Agent and model.
 
+### Inspect and test a step (development source)
+
+Open a step in the Workflow editor to see its **Step I/O**. In **Input**, use
+**Schema** to see how values are defined. Use **Values** to inspect data from
+an earlier step in the Run you selected. In **Output**, use **Result** to
+configure the step's reply. **Last run** shows the recorded output for the
+selected occurrence. If the step ran in a loop, select the item you want to
+inspect.
+
+For a saved Workflow, use **Pin output** to reuse a recorded result on this
+device. A pin is marked **Pinned mock**. When you choose **Test step**, pins
+supply earlier values for the test. The step under test can still run
+Actions. Choose **Unpin** to return to the recorded result. Normal Runs use
+their own results.
+
+Choose **Use as workflow report…** in **Output**, then select the result or
+field to report. After a successful Run, open its **Report** to see the chosen
+value. A structured report offers **Fields** and **Raw JSON**, and you can
+copy the report from the Run.
+
 Existing scheduled recipes created by released 0.2 clients remain readable.
 Current 0.3 development source converts them to saved-step Workflows through the canonical
 trigger reader, with the retained encrypted case requiring your review below.

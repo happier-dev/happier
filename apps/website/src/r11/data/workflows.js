@@ -1057,6 +1057,8 @@ export default {
             'Pinpoint the exact failing lane, missing typed field, or command error in one view',
             'Retry just the failed step, run again, or hand it to a different coding agent',
             'Open the failed run in the editor, fix the step, and re-run from it while earlier steps keep their results',
+            'In 0.3 development, inspect the selected Run in Step I/O and pin an earlier output for Test step',
+            'Choose a step result for the Run Report and copy the recorded value',
             'Distinguish clearly between interrupted runs and uncertain outcomes after a restart',
           ],
           pic: { ...FAILED, crop: FAILURE, alt: 'Prepare the 0.3 release Failed: Run test suite ended without a valid result. The Tests lane shows the failure, the inspector explains the missing Passed field, with Retry step, Run again, Conversation, Workspace and Technical details.' } },
