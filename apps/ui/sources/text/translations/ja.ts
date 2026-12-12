@@ -9945,6 +9945,8 @@ localTailscale: {
         plugin_mcp_preparation_unavailable: "プラグインの MCP 準備を利用できません。対象のマシンを確認してから、セッションを再試行してください。",
         mcp_tool_catalog_unavailable: "エージェントの起動前に MCP ツールカタログを読み取れませんでした。選択した MCP サーバーを確認してから、セッションの起動を再試行してください。",
         mcp_catalog_unavailable: "セッションの開始中に MCP サーバーが変更されました。もう一度セッションを開始してください。",
+        project_association_unavailable: "このセッションのプロジェクトを読み取れませんでした。Home への接続とアカウントの暗号化へのアクセスを確認してから、もう一度お試しください。",
+        project_source_unavailable: "選択したプロジェクトソースを読み取れませんでした。ソースへのアクセス権を確認してから、もう一度お試しください。",
         project_environment_binding_unavailable: "プロジェクトに必要な環境変数のバインディングを利用できません。プロジェクトの変数と選択したプロファイルを確認してから、セッションを再試行してください。",
         agent_cli_not_runnable: "このメンバーではこのエージェントを実行できません。Happier が管理するランタイムをインストールしてください。",
         agent_runtime_daemon_service_generation_not_current: "ランナーのエージェント世代が最新ではありません。対象のマシンでセッションを再試行してください。",

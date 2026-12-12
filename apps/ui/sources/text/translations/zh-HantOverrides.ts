@@ -8007,6 +8007,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               plugin_mcp_preparation_unavailable: "外掛程式 MCP 準備無法使用。請檢查目標機器，然後重試工作階段。",
               mcp_tool_catalog_unavailable: "代理程式啟動前無法讀取 MCP 工具目錄。請檢查所選的 MCP 伺服器，然後重新啟動工作階段。",
               mcp_catalog_unavailable: "工作階段啟動期間 MCP 伺服器發生了變化。請重新啟動工作階段。",
+              project_association_unavailable: "無法讀取此工作階段的專案。請確認 Home 連線與帳戶加密存取權限，然後重試。",
+              project_source_unavailable: "無法讀取選取的專案來源。請確認你有權存取該來源，然後重試。",
               project_environment_binding_unavailable: "專案所需的環境繫結無法使用。請檢查專案變數和所選設定檔，然後重試工作階段。",
               agent_cli_not_runnable: "此代理程式無法以此成員身分執行。請安裝由 Happier 管理的執行環境。",
               agent_runtime_daemon_service_generation_not_current: "執行器的代理程式世代已不是最新。請在目標機器上重試工作階段。",
