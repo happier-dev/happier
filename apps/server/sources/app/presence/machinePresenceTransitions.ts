@@ -41,7 +41,13 @@ async function readPresenceCandidatesInTx(tx: Tx, input: Readonly<{
 }
 
 export async function readMachinePresenceForAccountInTx(tx: Tx, input: Readonly<{ actorAccountId: string; machineId: string }>) {
-    const openings = await readAccessibleMachineOpeningsInTx(tx, { actorAccountId: input.actorAccountId, machineIds: [input.machineId] });
+    const openings = await readAccessibleMachineOpeningsInTx(tx, {
+        actorAccountId: input.actorAccountId,
+        machineIds: [input.machineId],
+        contentProjection: 'none',
+        includePresenceTransitions: true,
+        includeManagedWakeAvailability: false,
+    });
     const opening = openings.get(input.machineId);
     if (!opening) return { kind: 'refused' as const, code: 'machine_unavailable' as const };
     const transitions = parseStoredMachinePresenceTransitions(opening.machine.presenceTransitions);

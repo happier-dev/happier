@@ -48,9 +48,54 @@ function encodeMachinePlainEnvelope(value: unknown): string {
   );
 }
 
+/**
+ * RFC 8259 JSON object leading bytes (`{` + JSON whitespace) plus the UTF-8 BOM
+ * lead byte (`0xEF`) stripped by WHATWG `TextDecoder` (`ignoreBOM: false`).
+ * Any stored payload whose first decoded byte is outside this 6-byte set cannot
+ * parse as a plain `{ t: 'plain', v: ... }` JSON object.
+ */
+function canStartPlainMachineEnvelopeByte(byte: number): boolean {
+  return byte === 0x7b // '{'
+    || byte === 0x20 // ' '
+    || byte === 0x09 // '\t'
+    || byte === 0x0a // '\n'
+    || byte === 0x0d // '\r'
+    || byte === 0xef; // UTF-8 BOM lead byte
+}
+
+function base64AlphabetValue(charCode: number): number {
+  if (charCode >= 65 && charCode <= 90) return charCode - 65; // 'A'-'Z'
+  if (charCode >= 97 && charCode <= 122) return charCode - 71; // 'a'-'z'
+  if (charCode >= 48 && charCode <= 57) return charCode + 4; // '0'-'9'
+  if (charCode === 43) return 62; // '+'
+  if (charCode === 47) return 63; // '/'
+  return -1;
+}
+
+/**
+ * Computes the exact first decoded byte of `decodeBase64(value, 'base64')`
+ * without scanning, normalizing, or allocating the full string.
+ */
+function readFirstDecodedBase64Byte(value: string): number | null {
+  let first = -1;
+  for (let i = 0; i < value.length; i += 1) {
+    const val = base64AlphabetValue(value.charCodeAt(i));
+    if (val < 0) continue;
+    if (first < 0) {
+      first = val;
+    } else {
+      return ((first << 2) | (val >> 4)) & 0xff;
+    }
+  }
+  return null;
+}
+
 function parseMachinePlainEnvelopeBytes(value: Uint8Array, strict = false): z.infer<
   typeof MachinePlainStoredContentEnvelopeSchema
 > | null {
+  if (value.length === 0 || !canStartPlainMachineEnvelopeByte(value[0]!)) {
+    return null;
+  }
   try {
     const parsed = (strict ? MachinePlainStoredContentEnvelopeSchema : MachinePlainStoredContentReadSchema).safeParse(
       JSON.parse(new TextDecoder().decode(value)),
@@ -64,6 +109,10 @@ function parseMachinePlainEnvelopeBytes(value: Uint8Array, strict = false): z.in
 function parseEncodedMachinePlainEnvelope(value: string, strict = false): z.infer<
   typeof MachinePlainStoredContentEnvelopeSchema
 > | null {
+  const firstByte = readFirstDecodedBase64Byte(value);
+  if (firstByte === null || !canStartPlainMachineEnvelopeByte(firstByte)) {
+    return null;
+  }
   try {
     return parseMachinePlainEnvelopeBytes(decodeBase64(value, 'base64'), strict);
   } catch {
@@ -139,7 +188,9 @@ export function encodePlainMachineStoredContent(value: unknown): string {
 }
 
 function isPlainMachineStoredContent(value: unknown, strict = false): boolean {
-  return typeof value === 'string' && parseEncodedMachinePlainEnvelope(value, strict) !== null;
+  if (typeof value === 'string') return parseEncodedMachinePlainEnvelope(value, strict) !== null;
+  if (value instanceof Uint8Array) return parseMachinePlainEnvelopeBytes(value, strict) !== null;
+  return false;
 }
 
 export function decodePlainMachineStoredContent(value: string): unknown {
@@ -152,8 +203,8 @@ export function decodePlainMachineStoredContent(value: string): unknown {
 
 export function machineStoredContentMatchesAccountMode(params: Readonly<{
   mode: 'plain' | 'e2ee';
-  metadata: string;
-  daemonState?: string;
+  metadata: string | Uint8Array;
+  daemonState?: string | Uint8Array;
   dataEncryptionKey?: string | Uint8Array | null;
   /** Persistence inspection tolerates additive fields; mutation admission remains strict. */
   storedRead?: boolean;

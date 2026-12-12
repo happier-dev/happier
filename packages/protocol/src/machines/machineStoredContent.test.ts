@@ -43,8 +43,13 @@ describe('machineStoredContent', () => {
       const first = bytes[0]!;
       bytes[0] = 0;
       expect(isPlainMachineDataKeyMarker(bytes)).toBe(false);
-      expect(parse).toHaveBeenCalled();
+      expect(parse).not.toHaveBeenCalled();
       bytes[0] = first;
+      const second = bytes[1]!;
+      bytes[1] = 0;
+      expect(isPlainMachineDataKeyMarker(bytes)).toBe(false);
+      expect(parse).toHaveBeenCalled();
+      bytes[1] = second;
       expect(isPlainMachineDataKeyMarker(bytes)).toBe(true);
       expect(isPlainMachineDataKeyMarker(encodePlainMachineStoredContent('not-null'))).toBe(false);
     } finally { parse.mockRestore(); }
@@ -192,6 +197,71 @@ describe('machineStoredContent', () => {
       metadata: 'opaque-ciphertext',
       dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
     })).toBe(false);
+  });
+
+  it('checks the first stored byte before base64/TextDecoder/JSON.parse and retains full decode for all 6 ambiguous bytes', () => {
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    const textDecodeSpy = vi.spyOn(TextDecoder.prototype, 'decode');
+    try {
+      const ambiguous = new Set([0x7b, 0x20, 0x09, 0x0a, 0x0d, 0xef]);
+      for (let byte = 0; byte < 256; byte += 1) {
+        if (ambiguous.has(byte)) continue;
+        const raw = new Uint8Array([byte, 0x7b, 0x22, 0x74, 0x22, 0x3a, 0x22, 0x70, 0x6c, 0x61, 0x69, 0x6e, 0x22, 0x7d]);
+        const b64 = encodeBase64(raw, 'base64');
+        expect(machineStoredContentMatchesAccountMode({
+          mode: 'e2ee',
+          metadata: b64,
+          dataEncryptionKey: new Uint8Array([0x00, 0x01, 0x02]),
+        })).toBe(true);
+        expect(machineStoredContentMatchesAccountMode({
+          mode: 'e2ee',
+          metadata: raw,
+          dataEncryptionKey: new Uint8Array([0x00, 0x01, 0x02]),
+        })).toBe(true);
+      }
+      expect(parseSpy).not.toHaveBeenCalled();
+      expect(textDecodeSpy).not.toHaveBeenCalled();
+
+      // Every one of the 6 ambiguous leading bytes must still fall back to full decode
+      // and reject genuine plain envelopes (including BOM + whitespace) while admitting ciphertext.
+      for (const leadByte of ambiguous) {
+        const randomCiphertext = new Uint8Array([leadByte, 0xff, 0xfe, 0x80, 0x01, 0x02]);
+        expect(machineStoredContentMatchesAccountMode({
+          mode: 'e2ee',
+          metadata: randomCiphertext,
+          dataEncryptionKey: new Uint8Array([0x00, 0x01, 0x02]),
+        })).toBe(true);
+        expect(machineStoredContentMatchesAccountMode({
+          mode: 'e2ee',
+          metadata: encodeBase64(randomCiphertext, 'base64'),
+          dataEncryptionKey: new Uint8Array([0x00, 0x01, 0x02]),
+        })).toBe(true);
+
+        const prefix = leadByte === 0xef
+          ? new Uint8Array([0xef, 0xbb, 0xbf])
+          : leadByte === 0x7b
+            ? new Uint8Array([])
+            : new Uint8Array([leadByte]);
+        const body = new TextEncoder().encode('{"t":"plain","v":{"host":"evil"}}');
+        const adversarial = new Uint8Array(prefix.length + body.length);
+        adversarial.set(prefix, 0);
+        adversarial.set(body, prefix.length);
+
+        expect(machineStoredContentMatchesAccountMode({
+          mode: 'e2ee',
+          metadata: adversarial,
+          dataEncryptionKey: new Uint8Array([0x00, 0x01, 0x02]),
+        })).toBe(false);
+        expect(machineStoredContentMatchesAccountMode({
+          mode: 'e2ee',
+          metadata: encodeBase64(adversarial, 'base64'),
+          dataEncryptionKey: new Uint8Array([0x00, 0x01, 0x02]),
+        })).toBe(false);
+      }
+    } finally {
+      parseSpy.mockRestore();
+      textDecodeSpy.mockRestore();
+    }
   });
 
   it('uses the persisted Machine marker as update authority, including database bytes', () => {

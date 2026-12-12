@@ -138,6 +138,7 @@ async function readAccessibleMachineProjectionsInTx(
     tx: Tx,
     input: Readonly<{ actorAccountId: string; machineIds: readonly string[]; request: FastifyRequest; projection?: MachineReadProjection;
         compactRevoked?: boolean;
+        daemonStateScope?: 'active';
         includeOwnInstallationKeySelfBinding?: true;
         discovery?: Readonly<{ includeRevoked: boolean; persistentOnly: boolean }>;
         admission?: SocketRpcMachineAdmissionContextV1 }>,
@@ -151,21 +152,43 @@ async function readAccessibleMachineProjectionsInTx(
         && externalActionExecutionAuthorized !== true && (schedulesAccountRepair || schedulesTerminalRepair);
     const preparedBirth = input.projection === 'preparedBirth';
     const includePresenceHistory = preparedBirth || input.request.headers.accept === MACHINE_PRESENCE_EVENTS_PROJECTION_V1;
+    if (input.projection === 'hostFacts') {
+        const openings = await readAccessibleMachineOpeningsInTx(tx, {
+            actorAccountId: input.actorAccountId,
+            machineIds: input.machineIds,
+            discovery: input.discovery,
+            contentProjection: 'hostFacts',
+            ...(input.admission ? { admission: input.admission } : {}),
+        });
+        return input.machineIds.flatMap(machineId => {
+            const opening = openings.get(machineId);
+            if (!opening) return [];
+            return [{ ...opening, projection: serializeMachineHostFacts(opening.machine, opening.access) }];
+        });
+    }
     const openings = await readAccessibleMachineOpeningsInTx(tx, { actorAccountId: input.actorAccountId, machineIds: input.machineIds,
         discovery: input.discovery,
+        contentProjection: input.projection === 'actionBootstrap' ? 'actionBootstrap' : 'full',
+        includePresenceTransitions: includePresenceHistory,
+        ...(input.compactRevoked ? { compactRevoked: true } : {}),
+        ...(input.daemonStateScope ? { daemonStateScope: input.daemonStateScope } : {}),
         ...(preparedBirth ? { includeInstallationRecipient: true as const } : {}),
         ...(input.includeOwnInstallationKeySelfBinding ? { includeInstallationKeySelfBinding: true as const } : {}),
         ...(input.admission ? { admission: input.admission } : {}),
         ...(schedulesRecipientRepair ? { includeRecipientWork: schedulesTerminalRepair ? 'owned' : true } : {}) });
-    const accessClasses = input.projection !== 'hostFacts'
-        && input.request.headers[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1] === '1'
+    const accessClasses = input.request.headers[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1] === '1'
         ? await resolveEffectiveMachineAccessClassesInTx(tx, [...openings.keys()], input.actorAccountId)
         : undefined;
     const openingRows = [...openings.values()].map(opening => opening.machine);
     const includeOrdinaryBodies = input.projection === undefined || preparedBirth;
     const children = includeOrdinaryBodies ? await projectMachineDevcontainerChildrenInTx(tx, openingRows) : null;
     const apps = includeOrdinaryBodies ? await readDeploymentAppEnrollmentsForMachinesInTx(tx, {
-        machines: openingRows,
+        machines: openingRows.map(machine => ({
+            id: machine.id,
+            deploymentAppDeploymentId: machine.deploymentAppDeploymentId ?? null,
+            revokedAt: machine.revokedAt,
+            replacedByMachineId: machine.replacedByMachineId,
+        })),
         reader: { accountId: input.request.userId, authentication: readTeamOperationAuthenticationFromRequest(input.request) },
     }) : null;
     return input.machineIds.flatMap(machineId => {
@@ -173,41 +196,37 @@ async function readAccessibleMachineProjectionsInTx(
         if (!opening) return [];
         const { machine } = opening;
         const accessClass = accessClasses?.get(machineId) ?? (accessClasses && machine.accessClass === 'restricted' ? 'restricted' : undefined);
+        const row = {
+            ...serializeAccessibleMachineRow(machine, {
+                ...opening,
+                devcontainerChild: children?.get(machine.id) ?? null,
+                deploymentApp: apps?.get(machine.id) ?? null,
+                omitBodies: input.projection === 'actionBootstrap',
+                recipientAccountStoredContentProtocolVersion:
+                    readAccountStoredContentCompatibilityForHttpRequest(input.request).declaration?.protocolVersion,
+            }),
+            ...(accessClass ? { accessClass } : {}),
+            ...(preparedBirth && opening.access.accessState === 'ready' && machine.installationId
+                && machine.installationPublicKey && machine.installationXWingPublicKey
+                ? {
+                    installationXWingPublicKey: Buffer.from(machine.installationXWingPublicKey).toString('base64url'),
+                    // Sealers verify this against the Account signing key from their own trusted scope.
+                    ...readStoredMachineInstallationBinding(machine.installationBinding),
+                } : {}),
+            ...(input.includeOwnInstallationKeySelfBinding
+                && machine.accountId === input.request.userId && opening.access.resourceMode === 'e2ee'
+                && machine.installationKeySelfBindingV1
+                ? { installationKeySelfBindingV1: Buffer.from(machine.installationKeySelfBindingV1).toString('base64') } : {}),
+            ...(includePresenceHistory ? { presenceTransitions: parseStoredMachinePresenceTransitions(machine.presenceTransitions) } : {}),
+        };
         let projection;
-        if (input.projection === 'hostFacts') {
-            projection = serializeMachineHostFacts(machine, opening.access);
+        if (input.compactRevoked && machine.revokedAt !== null && !opening.recipientWorkPending) {
+            // Keep the replacement identity and retained Event facts. The
+            // full projection carries the content and wrapping for exact readers.
+            const { metadata, daemonState, dataEncryptionKey, keyBasis, ...facts } = row;
+            projection = facts;
         } else {
-            const row = {
-                ...serializeAccessibleMachineRow(machine, {
-                    ...opening,
-                    devcontainerChild: children?.get(machine.id) ?? null,
-                    deploymentApp: apps?.get(machine.id) ?? null,
-                    omitBodies: input.projection === 'actionBootstrap',
-                    recipientAccountStoredContentProtocolVersion:
-                        readAccountStoredContentCompatibilityForHttpRequest(input.request).declaration?.protocolVersion,
-                }),
-                ...(accessClass ? { accessClass } : {}),
-                ...(preparedBirth && opening.access.accessState === 'ready' && machine.installationId
-                    && machine.installationPublicKey && machine.installationXWingPublicKey
-                    ? {
-                        installationXWingPublicKey: Buffer.from(machine.installationXWingPublicKey).toString('base64url'),
-                        // Sealers verify this against the Account signing key from their own trusted scope.
-                        ...readStoredMachineInstallationBinding(machine.installationBinding),
-                    } : {}),
-                ...(input.includeOwnInstallationKeySelfBinding
-                    && machine.accountId === input.request.userId && opening.access.resourceMode === 'e2ee'
-                    && machine.installationKeySelfBindingV1
-                    ? { installationKeySelfBindingV1: Buffer.from(machine.installationKeySelfBindingV1).toString('base64') } : {}),
-                ...(includePresenceHistory ? { presenceTransitions: parseStoredMachinePresenceTransitions(machine.presenceTransitions) } : {}),
-            };
-            if (input.compactRevoked && machine.revokedAt !== null && !opening.recipientWorkPending) {
-                // Keep the replacement identity and retained Event facts. The
-                // full projection carries the content and wrapping for exact readers.
-                const { metadata, daemonState, dataEncryptionKey, keyBasis, ...facts } = row;
-                projection = facts;
-            } else {
-                projection = row;
-            }
+            projection = row;
         }
         return [{ ...opening, projection }];
     });
@@ -1225,25 +1244,47 @@ export function machinesRoutes(app: Fastify) {
         // is still owner-only; persistent shared targets use current access.
         const isApiTokenCaller = request.authTokenKind === "api_token";
         const projection = readMachineProjection(request);
-        let sharedWithTeamScopes: Awaited<ReturnType<typeof listScopedTeamMachineCandidatesInTx>> | undefined;
-        const { accessible, claimByMachineId } = await inReadSnapshot(async (tx) => {
-            sharedWithTeamScopes = request.query.sharedWithTeamId
+        const discovery = { includeRevoked: includeRevokedOwned, persistentOnly: !isApiTokenCaller };
+        const byLastActive = (left: { machine: { lastActiveAt: Date } }, right: { machine: { lastActiveAt: Date } }) =>
+            right.machine.lastActiveAt.getTime() - left.machine.lastActiveAt.getTime();
+        const result = await inReadSnapshot(async (tx) => {
+            const sharedWithTeamScopes = request.query.sharedWithTeamId
                 ? await listScopedTeamMachineCandidatesInTx(tx, userId, request.query.sharedWithTeamId) : undefined;
             const ids = sharedWithTeamScopes ? [...sharedWithTeamScopes.keys()]
                 : await listMachineCandidatesInTx(tx, userId, { includeRevokedOwned });
-            const machines = await readAccessibleMachineProjectionsInTx(tx, { actorAccountId: userId, machineIds: ids, request, projection,
-                compactRevoked: !isApiTokenCaller && request.query.revokedProjection === 'compact',
-                discovery: { includeRevoked: includeRevokedOwned, persistentOnly: !isApiTokenCaller } });
-            const accessible = machines.sort((left, right) => right.machine.lastActiveAt.getTime() - left.machine.lastActiveAt.getTime());
-            const claimByMachineId = isApiTokenCaller && projection !== 'hostFacts'
-                ? await readRunnerClaimsInTx(tx, userId, accessible) : undefined;
-            return { accessible, claimByMachineId };
+            if (isApiTokenCaller && projection !== 'hostFacts') {
+                const openings = await readAccessibleMachineOpeningsInTx(tx, {
+                    actorAccountId: userId,
+                    machineIds: ids,
+                    discovery,
+                    contentProjection: 'apiTokenBootstrap',
+                    includeManagedWakeAvailability: false,
+                });
+                const accessible = ids.flatMap(id => {
+                    const opening = openings.get(id);
+                    return opening ? [opening] : [];
+                }).sort(byLastActive);
+                const claimByMachineId = await readRunnerClaimsInTx(tx, userId, accessible);
+                return { kind: 'bootstrap', accessible, sharedWithTeamScopes, claimByMachineId } as const;
+            }
+            const accessible = await readAccessibleMachineProjectionsInTx(tx, {
+                actorAccountId: userId,
+                machineIds: ids,
+                request,
+                projection,
+                discovery,
+                compactRevoked: request.query.revokedProjection === 'compact',
+                daemonStateScope: request.query.daemonStateScope,
+            });
+            return { kind: 'standard', accessible: accessible.sort(byLastActive), sharedWithTeamScopes } as const;
         });
-        if (isApiTokenCaller && projection !== 'hostFacts') {
+        const { kind, accessible, sharedWithTeamScopes } = result;
+        if (kind === 'bootstrap') {
+            const { claimByMachineId } = result;
             return accessible.map(({ machine, owned, access, callerDataEncryptionKey }) => {
                 return { ...serializeExternalActionMachineBootstrapRow({
                     ...machine,
-                    activationClaim: claimByMachineId?.get(machine.id) ?? null,
+                    activationClaim: claimByMachineId.get(machine.id) ?? null,
                     access,
                     ...(!owned ? {
                         dataEncryptionKey: access.accessState === 'ready' ? callerDataEncryptionKey : null,
