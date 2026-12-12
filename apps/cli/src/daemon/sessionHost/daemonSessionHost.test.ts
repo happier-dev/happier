@@ -628,6 +628,39 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     }
   });
 
+  it('refuses Stop completion when a hosted watch channel is lost without a command-end report', { timeout: 120_000 }, async () => {
+    const harness = await createHarness();
+    const { record } = await harness.spawnSession('stop-during-host-loss');
+    const host = harness.hosts[0]!;
+    const hosted = record.hostedSession!;
+    const observeExit = createOnChildExited({
+      trackedSessionsByKey: harness.tracked, spawnResourceCleanupByKey: new Map(),
+      sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: () => null,
+    });
+    harness.setExitObserver(async (pid, exit) => { await observeExit(pid, exit); });
+    const stop = createStopSession({
+      trackedSessionsByKey: harness.tracked,
+      waitForTrackedRunnersExit: async () => { throw new Error('Hosted Stop must use its Session end observer'); },
+      retireUpstreamAuthorityBeforeProcessStop: async () => {
+        expect(harness.tracked.get(record.trackingKey)).toBe(record);
+        host.exit(1);
+        await hosted.observed;
+        expect(harness.tracked.has(record.trackingKey)).toBe(false);
+        expect(hosted.hasReportedCommandEnd?.()).toBe(false);
+        return true;
+      },
+    });
+    try {
+      await expect(stop(record.happySessionId!)).resolves.toEqual({
+        status: 'incomplete', reason: 'runner_signal_incomplete',
+      });
+    } finally {
+      harness.releaseAll();
+      host.process.emit('SIGTERM');
+      await host.host.whenEnded;
+    }
+  });
+
   it('admits an idle hosted Session when its Linux scope belongs to Happier', { timeout: 120_000 }, async () => {
     const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
       runtimeOptions: { pluginIds: ['happier.agent.claude'] } });

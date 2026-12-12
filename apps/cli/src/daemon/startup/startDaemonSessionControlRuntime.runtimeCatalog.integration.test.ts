@@ -13868,7 +13868,7 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     });
 
-    it('fences Resume before runner launch for an exact live host without a control descriptor', async () => {
+    it('stops a disconnected terminal host when its missing control descriptor fences Resume', async () => {
         const sessionId = 'session-exact-live-terminal';
         const attachment = await writeTerminalHostAttachmentInfo({
             happyHomeDir: configuration.happyHomeDir,
@@ -13921,13 +13921,10 @@ describe('startDaemonSessionControlRuntime', () => {
 
             await expect(runtime.stopSession(sessionId)).resolves.toEqual({ status: 'stopped' });
             expect(dispose).toHaveBeenCalledWith(attachment.handle);
-
-            await expect(runtime.spawnSession({
-                directory: '/tmp/project',
-                backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
-                existingSessionId: sessionId,
-            })).resolves.toEqual({ type: 'success', sessionId: 'spawned-session' });
-            expect(executeSpawnSessionRequest).toHaveBeenCalledTimes(1);
+            await expect(readTerminalHostAttachmentInfo({
+                happyHomeDir: configuration.happyHomeDir,
+                sessionId,
+            })).resolves.toBeNull();
         } finally {
             await runtime.stopControlServer();
             await removeTerminalHostAttachmentInfo({

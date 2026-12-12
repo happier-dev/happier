@@ -8384,15 +8384,15 @@ export async function startDaemonSessionControlRuntime(
               }
             : {}),
           requireTerminalTopologyProof: true,
-          areTrackedRunnersExited: async ({ runners }) =>
+          areTrackedRunnersExited: async ({ trackedPids }) =>
             await waitForTrackedRunnerProcessesExit({
-              runners,
+              runners: trackedPids.map((pid) => ({ pid })),
               timeoutMs: 0,
               pollIntervalMs: 0,
             }),
-          waitForTrackedRunnersExit: async ({ runners }) =>
+          waitForTrackedRunnersExit: async ({ trackedPids }) =>
             await waitForTrackedRunnerProcessesExit({
-              runners,
+              runners: trackedPids.map((pid) => ({ pid })),
               timeoutMs: configuration.daemonStopSessionWaitForExitMs,
               pollIntervalMs:
                 configuration.daemonStopSessionWaitForExitPollIntervalMs,

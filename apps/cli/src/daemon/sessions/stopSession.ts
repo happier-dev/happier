@@ -263,10 +263,15 @@ export function createStopSession(params: Readonly<{
       const expected = expectedTrackedSessionsByPid.get(pid);
       return expected?.hostedSession ? { tracked: expected, hosted: expected.hostedSession } : null;
     };
+    const hasSettledHostedEnd = (pid: number): boolean => {
+      const captured = hostedSessionForPid(pid);
+      return captured?.hosted.hasReportedCommandEnd?.() === true
+        && !isCurrentTrackedSession(trackedSessionsByKey, captured.tracked);
+    };
     const waitForStoppedRunnersExit = async (): Promise<boolean> => {
       const hostedPids = pidsToStop.filter(pid => hostedSessionForPid(pid));
       await Promise.all(hostedPids.map(pid => hostedSessionForPid(pid)!.hosted.observed));
-      if (hostedPids.some(pid => isCurrentTrackedSession(trackedSessionsByKey, hostedSessionForPid(pid)!.tracked))) return false;
+      if (hostedPids.some(pid => !hasSettledHostedEnd(pid))) return false;
       const runnerPids = pidsToStop.filter(pid => !hostedPids.includes(pid));
       return runnerPids.length === 0 || await params.waitForTrackedRunnersExit!({
         sessionId: normalizedSessionId,
@@ -280,7 +285,7 @@ export function createStopSession(params: Readonly<{
       });
       if (trackedPids.some(pid => {
         const hosted = hostedSessionForPid(pid);
-        return hosted !== null && isCurrentTrackedSession(trackedSessionsByKey, hosted.tracked);
+        return hosted !== null && !hasSettledHostedEnd(pid);
       })) return false;
       if (runnerPids.length === 0) return true;
       if (!params.areTrackedRunnersExited) return false;
