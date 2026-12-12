@@ -1,5 +1,6 @@
 import {
   countClaudeCliOptionValues,
+  isClaudeCliToolListOption,
   isClaudePrintFlag,
 } from './flagArity';
 
@@ -55,6 +56,9 @@ export function extractClaudeTerminalInitialPrompt(
       if (arg === '--mcp-config' && valueCount > 1) {
         // Repeated flags keep every config bound after the one-time prompt is consumed.
         for (const value of args.slice(index + 1, end)) passthroughArgs.push(arg, value);
+      } else if (valueCount > 1 && isClaudeCliToolListOption(arg)) {
+        // Claude accepts a comma-separated list. Keep the tool operands bound on legacy retries.
+        passthroughArgs.push(arg, args.slice(index + 1, end).join(','));
       } else {
         passthroughArgs.push(...args.slice(index, end));
       }

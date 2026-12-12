@@ -41,16 +41,20 @@ const flagsWithOptionalValue = new Set<string>([
     '-w',
 ]);
 
-const flagsWithVariadicValue = new Set<string>([
-    '--add-dir',
+const toolListFlags = new Set([
     '--allowedTools',
     '--allowed-tools',
-    '--betas',
     '--disallowedTools',
     '--disallowed-tools',
+    '--tools',
+]);
+
+const flagsWithVariadicValue = new Set([
+    ...toolListFlags,
+    '--add-dir',
+    '--betas',
     '--file',
     '--mcp-config',
-    '--tools',
 ]);
 
 export function claudeCliFlagHasRequiredValue(flag: string): boolean {
@@ -63,6 +67,10 @@ export function claudeCliFlagHasOptionalValue(flag: string): boolean {
 
 export function isClaudePrintFlag(flag: string): boolean {
     return flag === '--print' || flag === '-p';
+}
+
+export function isClaudeCliToolListOption(arg: string): boolean {
+    return toolListFlags.has(arg.split('=', 1)[0]);
 }
 
 export function isClaudeCliVariadicOption(arg: string): boolean {
@@ -90,9 +98,9 @@ export function countClaudeCliOptionValues(argv: readonly string[], optionIndex:
     return (claudeCliFlagHasOptionalValue(option) || isClaudePrintFlag(option)) && !next.startsWith('-') ? 1 : 0;
 }
 
-/** Historical terminal invocations reserve only one value per separated MCP config option. */
+/** Separated tool lists and MCP configs historically reserve one value before positional text. */
 export function countClaudeTerminalOptionValues(argv: readonly string[], optionIndex: number): number {
-    return argv[optionIndex] === '--mcp-config'
+    return argv[optionIndex] === '--mcp-config' || isClaudeCliToolListOption(argv[optionIndex])
         ? Math.min(1, countClaudeCliOptionValues(argv, optionIndex))
         : countClaudeCliOptionValues(argv, optionIndex);
 }
@@ -110,7 +118,8 @@ export function countClaudeSessionOptionValues(
 }
 
 export function countClaudeTerminalSessionOptionValues(argv: readonly string[], optionIndex: number): number {
-    return argv[optionIndex] === '--mcp-config'
-        ? countClaudeTerminalOptionValues(argv, optionIndex)
-        : countClaudeSessionOptionValues(argv, optionIndex);
+    const option = argv[optionIndex];
+    return option === '--js-runtime' || option === '--prompt'
+        ? countClaudeSessionOptionValues(argv, optionIndex)
+        : countClaudeTerminalOptionValues(argv, optionIndex);
 }
