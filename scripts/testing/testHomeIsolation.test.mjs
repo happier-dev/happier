@@ -123,15 +123,22 @@ test('package harnesses isolate even a configuration import before worker setup'
 });
 
 test('an isolated Home keeps the browsers the runner installed for Playwright', () => {
-  const before = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH };
+  const before = Object.fromEntries(['HOME', 'USERPROFILE', 'PLAYWRIGHT_BROWSERS_PATH', 'XDG_CACHE_HOME']
+    .map(key => [key, process.env[key]]));
   try {
     delete process.env.PLAYWRIGHT_BROWSERS_PATH;
+    delete process.env.XDG_CACHE_HOME;
     process.env.HOME = join(repoRoot, 'runner-user');
     process.env.USERPROFILE = process.env.HOME;
     const first = resolveTestHomeEnvironment(join(repoRoot, 'temporary'));
     assert.match(first.PLAYWRIGHT_BROWSERS_PATH, /ms-playwright$/u);
     assert.ok(first.PLAYWRIGHT_BROWSERS_PATH.includes('runner-user') || process.platform === 'win32');
     assert.ok(!first.PLAYWRIGHT_BROWSERS_PATH.includes('temporary'));
+    if (process.platform === 'linux') {
+      process.env.XDG_CACHE_HOME = join(repoRoot, 'runner-cache');
+      assert.equal(resolveTestHomeEnvironment(join(repoRoot, 'temporary')).PLAYWRIGHT_BROWSERS_PATH,
+        join(process.env.XDG_CACHE_HOME, 'ms-playwright'));
+    }
     // A worker resolving again from the isolated Home keeps the same location.
     process.env.PLAYWRIGHT_BROWSERS_PATH = first.PLAYWRIGHT_BROWSERS_PATH;
     process.env.HOME = first.HOME;

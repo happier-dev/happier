@@ -1,11 +1,12 @@
 import { existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { mkdir, readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { resolvePnpmCommandInvocation } from '../../../../../scripts/workspaces/execPnpmCommand.mjs';
-import { run } from '../proc/proc.mjs';
+import { run, runCommand } from '../proc/proc.mjs';
 import { readJsonIfExists } from '../fs/json.mjs';
 import { resolveRemoteValidationPreparationEnv } from './validation_env.mjs';
 import { adoptDependencyInstallation, assertDependenciesReady, isDependencyRefreshDisabled, withDependencyConsumption, withDependencyRefresh } from '../proc/dependency_refresh.mjs';
@@ -214,6 +215,35 @@ export async function bootstrapRemoteDependencies({
   }
 }
 
+// The caller runs this after mounting the selected dependency view. A command
+// replica can borrow a warm install with a different browser revision from the
+// worker checkout, so dependency refresh alone cannot establish browser readiness.
+async function preparePlaywrightBrowser(repoDir) {
+  const browser = 'chromium-headless-shell';
+  const warn = detail => console.warn(`[dev-targets] WARN HSTACK_PLAYWRIGHT_BROWSER_INSTALL_FAILED ${browser} (${detail})`);
+  try {
+    const cli = createRequire(join(repoDir, 'packages', 'tests', 'package.json')).resolve('@playwright/test/cli');
+    const playwright = createRequire(cli).resolve('playwright/package.json');
+    const core = createRequire(playwright);
+    // Playwright moved its registry into coreBundle. Let either installed
+    // registry resolve its own revision, platform executable and cache path.
+    let registryPath;
+    try {
+      registryPath = core.resolve('playwright-core/lib/server/registry/index');
+    } catch (error) {
+      if (error.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw error;
+    }
+    const registry = registryPath ? core(registryPath).registry : core('playwright-core/lib/coreBundle').registry.registry;
+    const executable = registry.findExecutable(browser)?.executablePath();
+    if (executable && existsSync(executable)) return;
+
+    const result = await runCommand(process.execPath, [cli, 'install', browser], { stdio: ['ignore', 'inherit', 'inherit'] });
+    if (result.status !== 0) warn(result.error?.code ?? result.signal ?? `exit ${result.status}`);
+  } catch (error) {
+    warn(error.code ?? error.name);
+  }
+}
+
 const entryPath = String(process.argv[1] ?? '').trim();
 if (entryPath && pathToFileURL(resolve(entryPath)).href === import.meta.url) {
   if (process.argv.includes('--adopt-installed')) {
@@ -224,6 +254,10 @@ if (entryPath && pathToFileURL(resolve(entryPath)).href === import.meta.url) {
   const kind = process.argv.slice(2).find(value => value.startsWith('--validation-kind='));
   const component = process.argv.slice(2).find(value => value.startsWith('--component-relative-dir='));
   const repo = process.argv.slice(2).find(value => value.startsWith('--repo-dir='));
+  if (process.argv.includes('--prepare-playwright')) {
+    await preparePlaywrightBrowser(repo ? resolve(repo.slice('--repo-dir='.length)) : process.cwd());
+    process.exit(0);
+  }
   const placement = process.argv.slice(2).find(value => value.startsWith('--execution-placement='));
   const buildMode = process.argv.slice(2).find(value => value.startsWith('--default-build-mode='));
   if (placement === '--execution-placement=remote') {

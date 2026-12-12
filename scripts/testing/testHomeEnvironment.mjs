@@ -23,6 +23,9 @@ function resolvePlaywrightBrowsersPath() {
     const localAppData = process.env.LOCALAPPDATA || (userHome && join(userHome, 'AppData', 'Local'));
     return localAppData ? join(localAppData, 'ms-playwright') : undefined;
   }
+  if (process.platform === 'linux' && process.env.XDG_CACHE_HOME) {
+    return join(process.env.XDG_CACHE_HOME, 'ms-playwright');
+  }
   return userHome ? join(userHome, process.platform === 'darwin' ? 'Library/Caches' : '.cache', 'ms-playwright') : undefined;
 }
 

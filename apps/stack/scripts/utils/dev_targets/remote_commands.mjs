@@ -1940,8 +1940,12 @@ export function buildRemoteExecCommand(
   const runDurationEntries = normalizeRemoteEnvironment(environment).filter(([key]) => RUN_ADMISSION_DURATION_KEYS.includes(key));
   const environmentEntries = normalizeRemoteEnvironment(environment).filter(([key]) => !RUN_ADMISSION_DURATION_KEYS.includes(key));
   const normalizedExecutionId = requireRemoteExecutionId(executionId);
+  const browserPreparation = commandPolicy?.browserRunner === '1' ? [
+    'node', `${target.executorRepoDir ?? target.repoDir}/apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs`,
+    '--prepare-playwright', `--repo-dir=${target.repoDir}`,
+  ] : null;
   const pidFile = resolveRemoteExecutionPidFile(target, normalizedExecutionId);
-  if (target.platform !== 'windows' && (preparation || admissionClass)) {
+  if (target.platform !== 'windows' && (preparation || admissionClass || browserPreparation)) {
     const repoDir = requireRemoteRelativeWorkingDirectory(target, '.');
     const policy = commandPolicy ?? resolveRemoteCommandPolicy(args, { cwd: workingDirectory, repoRoot: repoDir, env: environment });
     if (policy.admissionScript && ['sh', 'bash'].includes(commandBasename(args[0])) && args.length === 3) {
@@ -1971,6 +1975,7 @@ export function buildRemoteExecCommand(
       body.push(`${cacheEnv}${preparesEnv} node ./apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs ${preparationArgs.map(posixQuote).join(' ')} ${posixQuote(`--default-build-mode=${defaultBuildMode}`)}${FOCUSED_TEST_ADMISSION_CLASSES.includes(policy.heavyClass) ? ' --focused-test' : ''}`);
     }
     body.push(`cd -- ${posixQuote(workingDirectory)}`);
+    if (browserPreparation) body.push(browserPreparation.map(posixQuote).join(' '));
     let payloadCommand = '';
     if (admissionClass) {
       // Dependency/build lock holders can need admission themselves. Only
@@ -2009,6 +2014,7 @@ export function buildRemoteExecCommand(
         'try { '
           + `Set-Location -LiteralPath ${powershellQuote(workingDirectory)}; `
           + environmentEntries.map(([key, value]) => `$env:${key} = ${powershellQuote(value)}; `).join('')
+          + (browserPreparation ? `& ${browserPreparation.map(powershellNativeArgument).join(' ')}; ` : '')
           + `& ${args.map(powershellNativeArgument).join(' ')}; `
           + '$commandStatus = $LASTEXITCODE; '
           + 'if ($null -eq $commandStatus) { $commandStatus = 0 }; '

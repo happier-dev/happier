@@ -2728,6 +2728,10 @@ if [ "$resource_governor_priority" = background ]; then
 fi
 # Explicit per-invocation environment wins over inherited caller budgets.
 remote_command_environment="$remote_command_environment$explicit_remote_environment"
+if [ "${policy_browserRunner-0}" = 1 ]; then
+  # Run after mounting the command's dependency view and exporting its cache environment.
+  remote_command_environment="$remote_command_environment node $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs") --prepare-playwright $(quote_remote "--repo-dir=$remote_repo");"
+fi
 remote_command_arguments=
 if runs_admission_script "$@"; then set -- "$1" "$2" "$policy_admissionScript"; fi
 append_remote_command_argument() {
