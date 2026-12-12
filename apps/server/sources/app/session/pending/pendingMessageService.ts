@@ -1,3 +1,5 @@
+import { lockPendingWriteTargetsInTx } from "@/app/session/pending/lockPendingWriteTargetsInTx";
+import { inSessionWriteTx } from "@/app/session/inSessionWriteTx";
 import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
 import type { SessionParticipantCursor } from "@/app/session/changeTracking/markSessionParticipantsChanged";
 import { applyPendingSessionStateChange } from "@/app/session/pending/applyPendingSessionStateChange";
@@ -9,11 +11,12 @@ import {
     resolveSessionPendingEditAccess,
     resolveSessionPendingOwnerAccess,
     resolveSessionPendingViewAccess,
+    type SessionPendingAccess,
 } from "@/app/session/pending/resolveSessionPendingAccess";
 import type { PendingMessageRow } from "@/app/session/pending/mapPendingMessageRow";
 import { db } from "@/storage/db";
 import { inTx, isTransactionAcquisitionUnavailableError } from "@/storage/inTx";
-import { isPrismaErrorCode } from "@/storage/prisma";
+import { getActiveDbProvider, isPrismaErrorCode } from "@/storage/prisma";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import {
     isStoredContentKindAllowedForSessionByStoragePolicy,
@@ -66,6 +69,21 @@ import type { PendingActivationFailureCodeV1 } from "@happier-dev/protocol";
 
 type ParticipantCursor = SessionParticipantCursor;
 type PendingServiceTx = Parameters<Parameters<typeof inTx>[0]>[0];
+
+function inPendingEditTx<T>(
+    actorUserId: string,
+    sessionId: string,
+    localIds: readonly string[],
+    write: (tx: PendingServiceTx, access: Extract<SessionPendingAccess, { ok: true }>) => Promise<T>,
+    postgresIsolationLevel?: "ReadCommitted",
+): Promise<T | Extract<SessionPendingAccess, { ok: false }>> {
+    return inSessionWriteTx(sessionId, async tx => {
+        const access = await resolveSessionPendingEditAccess(actorUserId, sessionId, tx);
+        if (!access.ok) return access;
+        await lockPendingWriteTargetsInTx(tx, sessionId, { localIds });
+        return await write(tx, access);
+    }, { postgresIsolationLevel, sharedWriterAccountId: actorUserId });
+}
 type PendingActivationTarget = Readonly<{
     accountId: string;
     requestId: string;
@@ -359,11 +377,12 @@ export async function enqueuePendingMessage(params: {
         return { ok: false, error: "invalid-params" };
     }
 
-    const access = await resolveSessionPendingEditAccess(actorUserId, sessionId);
-    if (!access.ok) return { ok: false, error: access.error };
-
     try {
-        return await inTx(async (tx) => {
+        if (getActiveDbProvider() === "postgres") {
+            const access = await resolveSessionPendingEditAccess(actorUserId, sessionId);
+            if (!access.ok) return { ok: false, error: access.error };
+        }
+        return await inPendingEditTx(actorUserId, sessionId, [], async (tx, access) => {
             const session = await tx.session.findUnique({
                 where: { id: sessionId },
                 select: {
@@ -441,6 +460,7 @@ export async function enqueuePendingMessage(params: {
                 const needsMessageRoleBackfill = existing.messageRole === null && messageRole !== null;
                 let pending = existing;
                 if (needsMessageRoleBackfill) {
+                    await lockPendingWriteTargetsInTx(tx, sessionId, { observed: existing });
                     const backfillUpdatedAt = new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1));
                     const backfilled = await tx.sessionPendingMessage.updateMany({
                         where: {
@@ -617,7 +637,7 @@ export async function enqueuePendingMessage(params: {
                 participantCursors,
                 ...(activationTarget ? { activationTarget } : {}),
             };
-        });
+        }, "ReadCommitted");
     } catch (error) {
         if (isTransactionAcquisitionUnavailableError(error)) {
             const underlyingError = error.cause;
@@ -676,7 +696,7 @@ export async function updatePendingMessage(params: {
     if (!access.ok) return { ok: false, error: access.error };
 
     try {
-        return await inTx(async (tx) => {
+        return await inPendingEditTx(actorUserId, sessionId, [localId], async (tx) => {
             const session = await tx.session.findUnique({
                 where: { id: sessionId },
                 select: { encryptionMode: true },
@@ -782,7 +802,7 @@ export async function updatePendingRequestedAction(params: {
         const currentActionValue = currentAction.data;
         const nextUpdatedAt = new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1));
 
-        return await inTx(async (tx) => {
+        return await inPendingEditTx(actorUserId, sessionId, [localId], async (tx) => {
             const retriesProvenPreEffectBlock =
                 existing.deliveryState === "blocked"
                 && !isPendingDeliveryProviderEffectPossibleV1(normalizePendingDeliveryStatusV1({
@@ -943,7 +963,7 @@ export async function deletePendingMessage(params: {
     if (!access.ok) return { ok: false, error: access.error };
 
     try {
-        return await inTx(async (tx) => {
+        return await inPendingEditTx(actorUserId, sessionId, [localId], async (tx) => {
             const existing = await tx.sessionPendingMessage.findUnique({
                 where: { sessionId_localId: { sessionId, localId } },
                 select: { status: true, deliveryState: true, deliveryBlockedReason: true },
@@ -1286,7 +1306,7 @@ export async function resolveAcceptedPendingDelivery(params: {
     if (!access.ok) return { ok: false, error: access.error };
 
     try {
-        return await retryPendingDeliveryResolutionRace(() => inTx(async (tx) => {
+        return await retryPendingDeliveryResolutionRace(() => inSessionWriteTx(sessionId, async (tx) => {
             if (!await acquireTrustedPendingPublisherAuthority({
                 tx,
                 actorUserId,
@@ -1295,6 +1315,7 @@ export async function resolveAcceptedPendingDelivery(params: {
             })) {
                 return { ok: false, error: "forbidden" } as const;
             }
+            await lockPendingWriteTargetsInTx(tx, sessionId, { localIds: [localId] });
             const existing = await tx.sessionPendingMessage.findUnique({
                 where: { sessionId_localId: { sessionId, localId } },
                 select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true, messageRole: true, content: true, requestedAction: true, position: true, providerAction: true },
@@ -1469,7 +1490,8 @@ export async function blockPendingDelivery(params: {
     if (!access.ok) return { ok: false, error: access.error };
 
     try {
-        return await inTx(async (tx) => {
+        return await inSessionWriteTx(sessionId, async (tx) => {
+            await lockPendingWriteTargetsInTx(tx, sessionId, { localIds: [localId] });
             const existing = await tx.sessionPendingMessage.findUnique({
                 where: { sessionId_localId: { sessionId, localId } },
                 select: {
@@ -1606,7 +1628,7 @@ export async function markPendingDeliveryHandled(params: {
     if (!access.ok) return { ok: false, error: access.error };
 
     try {
-        return await retryPendingDeliveryResolutionRace(() => inTx(async (tx) => {
+        return await retryPendingDeliveryResolutionRace(() => inPendingEditTx(actorUserId, sessionId, [localId], async (tx) => {
             const existing = await tx.sessionPendingMessage.findUnique({
                 where: { sessionId_localId: { sessionId, localId } },
                 select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true, messageRole: true, content: true, requestedAction: true, position: true },
@@ -1660,7 +1682,7 @@ export async function dismissPendingDelivery(params: {
     if (!access.ok) return { ok: false, error: access.error };
 
     try {
-        return await retryPendingDeliveryResolutionRace(() => inTx(async (tx) => {
+        return await retryPendingDeliveryResolutionRace(() => inPendingEditTx(actorUserId, sessionId, [localId], async (tx) => {
             const existing = await tx.sessionPendingMessage.findUnique({
                 where: { sessionId_localId: { sessionId, localId } },
                 select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true },
@@ -1729,7 +1751,7 @@ export async function sendPendingDeliveryAsNew(params: {
     if (!access.ok) return { ok: false, error: access.error };
 
     try {
-        return await retryPendingDeliveryResolutionRace(() => inTx(async (tx) => {
+        return await retryPendingDeliveryResolutionRace(() => inPendingEditTx(actorUserId, sessionId, [localId], async (tx) => {
             const existing = await tx.sessionPendingMessage.findUnique({
                 where: { sessionId_localId: { sessionId, localId } },
                 select: {
@@ -1826,7 +1848,7 @@ export async function discardPendingMessage(params: {
     if (!access.ok) return { ok: false, error: access.error };
 
     try {
-        return await inTx(async (tx) => {
+        return await inPendingEditTx(actorUserId, sessionId, [localId], async (tx) => {
             const existing = await tx.sessionPendingMessage.findUnique({
                 where: { sessionId_localId: { sessionId, localId } },
                 select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true },
@@ -1910,7 +1932,7 @@ export async function restorePendingMessage(params: {
     if (!access.ok) return { ok: false, error: access.error };
 
     try {
-        return await inTx(async (tx) => {
+        return await inPendingEditTx(actorUserId, sessionId, [localId], async (tx) => {
             const existing = await tx.sessionPendingMessage.findUnique({
                 where: { sessionId_localId: { sessionId, localId } },
                 select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true },
@@ -1980,7 +2002,7 @@ export async function reorderPendingMessages(params: {
     if (!access.ok) return { ok: false, error: access.error };
 
     try {
-        return await inTx(async (tx) => {
+        return await inPendingEditTx(actorUserId, sessionId, orderedLocalIds, async (tx) => {
             const queued = await tx.sessionPendingMessage.findMany({
                 where: { sessionId, status: "queued" },
                 select: { localId: true, deliveryState: true, deliveryBlockedReason: true, position: true },

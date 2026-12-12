@@ -1,13 +1,15 @@
 import { parseIntEnv } from "@/config/env";
 import { delay } from "@/utils/runtime/delay";
 import { db } from "@/storage/db";
-import { getDbProviderFromEnv, isPrismaErrorCode, type TransactionClient } from "@/storage/prisma";
+import { getActiveDbProvider, getDbProviderFromEnv, isPrismaErrorCode, prismaRuntime, type TransactionClient } from "@/storage/prisma";
 import { isRetryableSqliteWriteError } from "@/storage/sqliteRetryClassifier";
+import { attachTransactionState, readTransactionState } from "@/storage/transactionState";
 
 export type Tx = TransactionClient;
 
 export type InTxOptions = Readonly<{
     deadlineAtMs?: number;
+    postgresIsolationLevel?: "ReadCommitted";
 }>;
 
 export class TransactionAcquisitionUnavailableError extends Error {
@@ -30,8 +32,6 @@ export class TransactionDeadlineExceededError extends Error {
         this.cause = cause;
     }
 }
-
-const symbol = Symbol();
 
 type SqliteTransactionConfig = Readonly<{
     maxRetries: number;
@@ -124,16 +124,60 @@ function canStartAnotherSqliteTransactionAttempt(params: Readonly<{
     return elapsedMs + params.retryDelayMs + nextAttemptBudgetMs <= params.config.totalRetryBudgetMs;
 }
 
+export class PostgresWriteReplayRequiredError extends Error {
+    constructor(message: string, cause?: unknown) {
+        super(message, { cause });
+        this.name = "PostgresWriteReplayRequiredError";
+    }
+}
+
+/** Retry the transaction when an explicit NOWAIT row lock must yield to another writer. */
+export async function tryPostgresWriteLockInTx<T>(lock: () => Promise<T>): Promise<T> {
+    try {
+        return await lock();
+    } catch (error) {
+        if (readPostgresQueryError(error)?.code === "55P03") {
+            throw new PostgresWriteReplayRequiredError("PostgreSQL write lock unavailable", error);
+        }
+        throw error;
+    }
+}
+
 export function isRetryableTransactionError(params: Readonly<{ provider: string; err: unknown }>): boolean {
     // Acquisition-shaped P2028 requires callback-entry context, which only inTx owns.
     if (isTransactionAcquisitionTimeout(params.err)) return false;
     if (isPrismaErrorCode(params.err, "P2034")) return true;
+    if (params.provider === "postgres") {
+        if (params.err instanceof PostgresWriteReplayRequiredError) return true;
+        const sqlState = readPostgresQueryError(params.err)?.code;
+        if (sqlState === "40001" || sqlState === "40P01") return true;
+    }
 
     if (params.provider === "sqlite") {
         if (isRetryableSqliteWriteError(params.err)) return true;
     }
 
     return false;
+}
+
+function readPostgresQueryError(error: unknown): { code: string; message?: string } | undefined {
+    if (isPrismaErrorCode(error, "P2010")) {
+        const meta = (error as { meta?: { code?: unknown; message?: unknown } }).meta;
+        if (typeof meta?.code === "string") {
+            return { code: meta.code, message: typeof meta.message === "string" ? meta.message : undefined };
+        }
+    }
+    // Prisma 6 exposes the PostgreSQL diagnostic from some model queries in an opaque connector error.
+    if (error instanceof prismaRuntime.PrismaClientUnknownRequestError) {
+        const match = /kind: QueryError\(PostgresError \{ code: "([0-9A-Z]{5})", message: "([^"]*)"/.exec(error.message);
+        if (match?.[1]) return { code: match[1], message: match[2] };
+    }
+    return undefined;
+}
+
+function isPostgresStatementTimeout(error: unknown): boolean {
+    const queryError = readPostgresQueryError(error);
+    return queryError?.code === "57014" && queryError.message?.includes("canceling statement due to statement timeout") === true;
 }
 
 function readTransactionErrorMessage(error: unknown): string {
@@ -161,7 +205,7 @@ export function afterTx(tx: Tx, callback: () => void) {
     // - Instead, schedule them with afterTx so they only fire after commit.
     //
     // `afterTx` is only valid for transactions created via `inTx()`.
-    const callbacks = (tx as any)[symbol] as (() => void)[] | undefined;
+    const callbacks = readTransactionState(tx)?.afterCommit;
     if (!callbacks) {
         throw new Error('afterTx(tx, ...) called outside inTx() transaction');
     }
@@ -186,6 +230,22 @@ export function isTransactionDeadlineExceededError(error: unknown): error is Tra
     return error instanceof TransactionDeadlineExceededError;
 }
 
+async function applyPostgresStatementBudget(tx: Tx, timeoutMs: number): Promise<void> {
+    const expiresAt = Date.now() + timeoutMs;
+    // Utility statements leave the caller in charge of the first Serializable snapshot.
+    const [setting] = await tx.$queryRaw<{ statement_timeout: string }[]>`SHOW statement_timeout`;
+    const configured = /^(\d+)(ms|s|min|h|d)?$/.exec(setting.statement_timeout);
+    if (!configured) throw new Error("Invalid PostgreSQL statement_timeout setting");
+    const units = { ms: 1, s: 1_000, min: 60_000, h: 3_600_000, d: 86_400_000 } as const;
+    const unit = configured[2] as keyof typeof units | undefined;
+    const configuredMs = Number(configured[1]) * units[unit ?? "ms"];
+    const remainingMs = Math.floor(expiresAt - Date.now());
+    if (remainingMs < 1) throw new TransactionDeadlineExceededError(null);
+    const budgetMs = configuredMs === 0 ? remainingMs : Math.min(configuredMs, remainingMs);
+    // PostgreSQL SET does not take bind parameters. The value is an integer from the attempt budget or database.
+    await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = ${budgetMs}`);
+}
+
 export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options: InTxOptions = {}): Promise<T> {
     const provider = getDbProviderFromEnv(process.env, "postgres");
     const sqliteTransactionConfig = provider === "sqlite" ? readSqliteTransactionConfigFromEnv(process.env) : null;
@@ -195,15 +255,10 @@ export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options: InTxOptions =
     const maxRetries = sqliteTransactionConfig?.maxRetries
         ?? readTransactionMaxRetriesFromEnv(process.env, DEFAULT_POSTGRES_TRANSACTION_MAX_RETRIES);
     const startedAtMs = Date.now();
+    const postgresReadCommitted = provider === "postgres" && options.postgresIsolationLevel === "ReadCommitted";
+    const usePostgresStatementBudget = options.deadlineAtMs !== undefined && getActiveDbProvider() === "postgres";
     let counter = 0;
     let transactionCallbackEntered = false;
-    let wrapped = async (tx: Tx) => {
-        transactionCallbackEntered = true;
-        (tx as any)[symbol] = [];
-        let result = await fn(tx);
-        let callbacks = (tx as any)[symbol] as (() => void)[];
-        return { result, callbacks };
-    }
     while (true) {
         transactionCallbackEntered = false;
         try {
@@ -220,11 +275,24 @@ export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options: InTxOptions =
                     maxWait: bounded?.maxWait ?? sqliteTransactionConfig.maxWaitMs,
                 }
                 : {
-                    isolationLevel: "Serializable" as const,
+                    isolationLevel: postgresReadCommitted ? "ReadCommitted" as const : "Serializable" as const,
                     timeout: bounded?.timeout ?? 10_000,
                     ...(bounded ? { maxWait: bounded.maxWait } : {}),
                 };
-            let result = await db.$transaction(wrapped, txOpts);
+            const result = await db.$transaction(async tx => {
+                transactionCallbackEntered = true;
+                if (usePostgresStatementBudget) {
+                    // Prisma's interactive timeout cannot interrupt a statement waiting on a database lock.
+                    await applyPostgresStatementBudget(tx, txOpts.timeout);
+                }
+                const callbacks: Array<() => void> = [];
+                attachTransactionState(tx, {
+                    afterCommit: callbacks,
+                    postgresReadCommitted,
+                });
+                const result = await fn(tx);
+                return { result, callbacks };
+            }, txOpts);
             for (let callback of result.callbacks) {
                 try {
                     callback();
@@ -242,6 +310,7 @@ export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options: InTxOptions =
                 && (
                     Date.now() >= options.deadlineAtMs
                     || isPrismaErrorCode(e, "P2028")
+                    || (usePostgresStatementBudget && isPostgresStatementTimeout(e))
                 )
             ) {
                 throw new TransactionDeadlineExceededError(e);
