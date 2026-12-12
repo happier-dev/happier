@@ -192,7 +192,7 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
   'parent-carrier', 'shared-view-session', 'shared-edit-session', 'missing-session', 'member-logging-failure',
   'historical-capsule', 'retained-owner-capsule', 'foreign-home-capsule',
   'malformed-capsule', 'different-bearer-capsule', 'foreign-account-capsule',
-  'no-mcp-provider', 'no-mcp-provider-e2ee', 'mcp-provider-overlay', 'no-mcp-provider-restricted',
+  'no-mcp-provider-admitted-agent', 'no-mcp-provider-e2ee', 'mcp-provider-overlay', 'no-mcp-provider-restricted',
   'no-mcp-plugin-exec-refusal', 'voice-child-owner', 'voice-child-member-use', 'voice-child-member-manage'] as const).filter(kind => !kind.startsWith('member-native') || process.platform === 'linux'))(
   'qualifies an ordinary native Session from its authenticated physical custodian, not absent requester scope (%s)', async kind => {
   const nativeCase = kind.startsWith('member-native');
@@ -258,6 +258,10 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
   });
   const runtimeFixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
     runtimeOptions: { contributes, pluginIds: nativeCase ? sourceDeclarations.map(declaration => declaration.pluginId) : [] } });
+  const admittedAgent = kind === 'no-mcp-provider-admitted-agent' ? contributes.agentDefinitionsById.get('pi') : undefined;
+  if (kind === 'no-mcp-provider-admitted-agent' && !admittedAgent?.catalogEntry) {
+    throw new Error('The admitted Pi fixture must supply its tool declaration');
+  }
   const profileId = 'pi-native-owner-regression';
   const token = `e30.${Buffer.from(JSON.stringify({ sub: kind.startsWith('member') || kind.includes('child-member') ? 'pi-member' : 'pi-owner', session: 'pi-terminal' })).toString('base64url')}.fixture`;
   const accountMachineKey = new Uint8Array(32).fill(7);
@@ -724,6 +728,7 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
       return settings;
     },
     pluginRuntimeRegistryLease: runtimeFixture.lease,
+    ...(admittedAgent ? { readSessionAgent: () => admittedAgent } : {}),
     ...(kind === 'no-mcp-provider-restricted' ? { runtimeAuthority: {
       scope: 'session' as const, sessionCredentials: credentials, accountCredentials: null,
     } } : {}),
