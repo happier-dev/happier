@@ -118,6 +118,7 @@ import { AppShellPluginUiProjectionProvider } from '@/components/appShell/plugin
 import { buildConnectedServicesIndexModel } from '../model/buildConnectedServicesIndexModel';
 import { buildConnectedAccountSettingsRoute } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
 import { getActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
+import { HappierChoiceField } from '@happier-dev/plugin-ui/presentation';
 import type { PoolMemberRow } from '../pools/PoolMemberRow';
 import { QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnectedAccountGroupMemberDeleteV4Schema,
     QualifiedConnectedAccountGroupPatchV4Schema, QualifiedConnectedAccountGroupActiveAccountV4Schema,
@@ -3528,13 +3529,14 @@ describe('ConnectedAccountSetupController real ownership', () => {
         });
     });
 
-    it.each(['controller', 'page', 'inline', 'inline-offer'] as const)('retains the email-shaped draft through a choice, target loss and options refresh at the real setup owner (%s)', async (host) => {
+    it.each(['controller', 'page', 'connect-more', 'connect-more-offer'] as const)('retains the email-shaped draft through a choice, target loss and options refresh at the real setup owner (%s)', async (host) => {
         waiveConfigurationConfirmation();
-        if (host === 'inline' || host === 'inline-offer') {
-            // Window geometry is the native boundary; the actual inline host,
-            // catalog projection, setup panel and controller all remain real.
+        const opensSheet = host === 'connect-more' || host === 'connect-more-offer';
+        if (opensSheet) {
+            // Window geometry is the native boundary. Connect More opens the real sheet.
             const native = await import('react-native');
             vi.spyOn(native, 'useWindowDimensions').mockReturnValue({ width: 1440, height: 900, scale: 1, fontScale: 1 });
+            await seedConnectedServicesPage();
         }
         // Use the real published descriptor, under the external-plugin fixture's
         // identity: the host must not special-case the bundled email plugin.
@@ -3570,17 +3572,18 @@ describe('ConnectedAccountSetupController real ownership', () => {
             label: 'Email', usedBy: [], usedByAgentIds: [], connectedCount: 0, section: 'tools', canAdd: true,
         }];
         let requestedTarget: ConnectedServiceSetupTarget = { kind: 'service', serviceKey: `${service.pluginId}/${service.localId}` };
-        const handled = () => {};
-        const inline = () => <InjectedAuthProvider credentials={null}>
-            <ConnectedServicesConnectMore layout="section" request={requestedTarget} onRequestHandled={handled} onConnected={onConnected}
-                targetSelection={selected} model={buildConnectedServicesIndexModel({ transport: 'advertised-v4',
+        let sheetRequest: ConnectedServiceSetupTarget | null = requestedTarget;
+        const handled = () => { sheetRequest = null; };
+        const connectMore = () => <InjectedAuthProvider credentials={account.credentials}><ModalProvider>
+            <ConnectedServicesConnectMore layout="section" request={sheetRequest} onRequestHandled={handled} onConnected={onConnected}
+                model={buildConnectedServicesIndexModel({ transport: 'advertised-v4',
                     entries: catalog.map(() => registryEntry),
                     qualifiedAccounts: [], qualifiedGroups: [], legacyServices: [], defaultAccountByServiceKey: {},
                     resolveLabel: entry => String(entry?.projectedTitle ?? ''), resolveFallbackEntry: () => null,
                     presentDiagnostics: () => ({ primary: null, supportDetails: null }), loadingLabel: 'Loading',
-                    agentUses: host === 'inline-offer' ? [{ title: 'Acme Agent', services: [service], defaults: [] }] : [] })} />
-        </InjectedAuthProvider>;
-        const setup = () => host === 'controller' ? element(selected) : host === 'inline' || host === 'inline-offer' ? inline() : <InjectedAuthProvider credentials={null}>
+                    agentUses: host === 'connect-more-offer' ? [{ title: 'Acme Agent', services: [service], defaults: [] }] : [] })} />
+        </ModalProvider></InjectedAuthProvider>;
+        const setup = () => host === 'controller' ? element(selected) : opensSheet ? connectMore() : <InjectedAuthProvider credentials={null}>
             <ConnectedServiceSetupPanel chrome="page" target={requestedTarget}
                 catalog={catalog} targetSelection={selected} onTargetChange={() => {}} onClose={onCancel}
                 onConnected={account => onConnected(account)} />
@@ -3592,16 +3595,22 @@ describe('ConnectedAccountSetupController real ownership', () => {
         for (const [id, value] of Object.entries(entered)) {
             await act(async () => screen.changeTextByTestId(`connected-account-configuration:${id}`, value));
         }
-        const securityChoice = () => screen.tree.findAllByType(DropdownMenu)
+        const dropdown = () => screen.tree.findAllByType(DropdownMenu)
+            .find(node => node.props.testID === 'connected-account-configuration:smtpSecurity')!;
+        const choiceField = () => screen.tree.findAllByType(HappierChoiceField)
             .find(node => node.props.testID === 'connected-account-configuration:smtpSecurity')!;
         const assertDraft = () => {
             for (const [id, value] of Object.entries(entered)) {
                 expect(screen.findHostByTestId(`connected-account-configuration:${id}`)?.props.value, id).toBe(value);
             }
-            expect(securityChoice().props.selectedId).toBe(JSON.stringify('starttls'));
+            expect(opensSheet ? choiceField().props.value : dropdown().props.selectedId).toBe(JSON.stringify('starttls'));
             expect(screen.findHostByTestId('connected-account-manual:password')?.props.value).toBe('synthetic-email-password');
         };
-        await act(async () => securityChoice().props.onSelect(JSON.stringify('starttls')));
+        await act(async () => {
+            const startTls = JSON.stringify('starttls');
+            if (opensSheet) choiceField().props.onChange(startTls);
+            else dropdown().props.onSelect(startTls);
+        });
         await act(async () => screen.changeTextByTestId('connected-account-manual:password', 'synthetic-email-password'));
         assertDraft();
         const state = storage.getState();
@@ -3618,16 +3627,18 @@ describe('ConnectedAccountSetupController real ownership', () => {
                 options: [...field.presentation!.options!].reverse() } } : field) } };
         // Mis-wiring negative: retaining values never lends authority to a
         // resolver that returns another Machine. Recovery uses the same draft.
-        misbound = true;
-        selected = { ...selected };
-        await screen.update(setup());
-        await screen.pressByTestIdAsync('connected-account-manual:submit');
-        expect(authenticationCommands).toEqual([]);
-        expect(controlCommands.some(command => command.operation === 'replaceConfiguration')).toBe(false);
-        assertDraft();
-        misbound = false;
-        selected = { ...selected };
-        await screen.update(setup());
+        if (!opensSheet) {
+            misbound = true;
+            selected = { ...selected };
+            await screen.update(setup());
+            await screen.pressByTestIdAsync('connected-account-manual:submit');
+            expect(authenticationCommands).toEqual([]);
+            expect(controlCommands.some(command => command.operation === 'replaceConfiguration')).toBe(false);
+            assertDraft();
+            misbound = false;
+            selected = { ...selected };
+            await screen.update(setup());
+        }
         await screen.pressByTestIdAsync('connected-account-manual:submit');
         await vi.waitFor(() => expect(controlCommands.some(command => command.operation === 'replaceConfiguration')).toBe(true));
         // Catalog discovery can refresh while Replace/approval is in flight.
@@ -3638,13 +3649,13 @@ describe('ConnectedAccountSetupController real ownership', () => {
         await act(async () => replacement.resolve({ ...reply(), status: 'configurationCommitted',
             configuration: { ...reply().configuration, status: 'ready', revision: 'config-2' } }));
         await vi.waitFor(() => expect(onConnected.mock.calls[0]?.[0]).toEqual({ service, accountId: 'email-account' }));
-        if (host === 'inline' || host === 'inline-offer') expect(onConnected.mock.calls[0]?.[1]).toBe(`${service.pluginId}/${service.localId}`);
+        if (opensSheet) expect(onConnected.mock.calls[0]?.[1]).toBe(`${service.pluginId}/${service.localId}`);
         expect(screen.findHostByTestId('connected-account-manual:password')).toBeNull();
         expect(authenticationCommands.filter(command => command.operation === 'beginConnect')).toHaveLength(1);
         expect(authenticationCommands).toContainEqual({ operation: 'continueConnect', attemptId: 'attempt-1', expectedConfigurationRevision: 'config-2' });
         expect(controlCommands).toContainEqual({ operation: 'replaceConfiguration', target: { kind: 'attempt', attemptId: 'attempt-1' },
             expectedRevision: 'config-1', values: { ...entered, imapPort: 39753, smtpPort: 37419, smtpSecurity: 'starttls' }, secretValues: {} });
-        if (host !== 'controller') {
+        if (host === 'page') {
             // Retention follows the continuing user intent. Returning to the
             // catalog must still retire the old attempt and its secret form.
             requestedTarget = { kind: 'catalog' };
