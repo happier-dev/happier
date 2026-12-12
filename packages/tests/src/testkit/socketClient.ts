@@ -5,6 +5,7 @@ import {
   type SocketRpcAuthorizationContext,
 } from '@happier-dev/protocol';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { buildMachineScopedSocketAuth, type MachineDaemonOwnershipMetadata } from '@happier-dev/protocol/machines/ownership/daemonOwnership';
 
 import { attachSocketEventCollector, SocketEventCollector, type CapturedEvent } from './socketEventCollector';
 
@@ -285,14 +286,15 @@ export function createMachineScopedSocketCollector(
   baseUrl: string,
   token: string,
   machineId: string,
-  options?: SocketCollectorOptions,
+  options?: SocketCollectorOptions & Readonly<{ ownership?: MachineDaemonOwnershipMetadata }>,
 ): SocketCollector {
   const socket = io(baseUrl, {
     path: '/v1/updates/',
     auth: {
-      token,
-      clientType: 'machine-scoped' as const,
-      machineId,
+      ...buildMachineScopedSocketAuth({ token, machineId, ...options?.ownership }),
+      ...(options?.declareCurrentAccountStoredContentCompatibility
+        ? buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION)
+        : {}),
     },
     transports: [...(options?.transports ?? ['websocket'])],
     timeout: options?.connectTimeoutMs,
