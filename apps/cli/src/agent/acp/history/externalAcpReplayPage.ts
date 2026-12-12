@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { isRecord } from '@happier-dev/plugin-sdk';
-import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { projectNativeJsonValueForTransport, type ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import {
   createAgentExternalSessionsProducerOverflowFailure,
   fitAgentExternalSessionsTranscriptPage,
@@ -41,7 +41,7 @@ function projectReplayEvent(agentId: string, id: string, event: AcpReplayEvent) 
   const toolResult = event.type === 'tool_result'
     ? extractAcpMediaContentBlocks(event.rawOutput ?? event.content ?? null, { originSource: 'tool-output', toolCallId })
     : undefined;
-  const data = event.type === 'tool_call'
+  const data: ProtocolJsonValue = event.type === 'tool_call'
     ? {
       type: 'tool-call' as const,
       callId: toolCallId,
