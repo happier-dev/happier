@@ -27,6 +27,14 @@ import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { PluginDiagnosticRemediationV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import type { DeploymentTargetRoleResultV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 
+/** Home storage refusals use its HTTP error envelope outside Deployment route outputs. */
+export function readHomeStorageRefusal(response: Readonly<{ status: number; data: unknown }>): ActionExecuteFailure | null {
+    if (response.status !== 503) return null;
+    const fallback: ActionExecuteFailure = { ok: false, errorCode: 'action_failed', error: 'action_failed' };
+    const projected = projectConfirmedActionHttpRefusal(fallback, response.status, response.data);
+    return projected === fallback ? null : projected;
+}
+
 /** Throwing host readers retain the Artifact owner's code-only validation cause. */
 export function refuseDeploymentArtifactRead(failure: DeploymentArtifactReadFailureV1): never {
     throw createActionExecuteFailureError({ ok: false, errorCode: failure.error, error: failure.error,

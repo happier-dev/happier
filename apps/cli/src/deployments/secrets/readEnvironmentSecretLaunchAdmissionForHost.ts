@@ -12,7 +12,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, isDeploymentBackupActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { deploymentOutputValidationFailure } from '../outputValidation';
-import { projectDeploymentException } from '../deploymentFailure';
+import { projectDeploymentException, readHomeStorageRefusal } from '../deploymentFailure';
 import { isAxiosError } from 'axios';
 import axios from '@/api/client/credentialAxios';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -169,10 +169,10 @@ function createInstalledSecretTransportForHost(input: InstalledSecretHostInput,
         const url = `${input.serverHttpBaseUrl}${path}`;
         const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authorizationHeaders };
         return async (signal: AbortSignal) => {
+            let response;
             try {
-                const response = await axios.request<unknown>({ method: 'POST', url, headers, data, signal,
+                response = await axios.request<unknown>({ method: 'POST', url, headers, data, signal,
                     maxRedirects: 0, validateStatus: () => true });
-                return response;
             } catch (error) {
                 if (error instanceof SignedHomeAuthorizationHttpError) return refuse(error.code, error.failure);
                 if (signal.aborted) return refuse('cancelled');
@@ -184,6 +184,9 @@ function createInstalledSecretTransportForHost(input: InstalledSecretHostInput,
                 const failure = projectDeploymentException(error, { phase: 'deployment.secrets.admission.request' });
                 return refuse(failure.errorCode, failure);
             }
+            const storageRefusal = readHomeStorageRefusal(response);
+            if (storageRefusal) return refuse(storageRefusal.errorCode, storageRefusal);
+            return response;
         };
     };
     const request = async (path: string, body: EnvironmentSecretLaunchAdmissionBodyV1 | MachineConnectorSecretGrantBodyV1

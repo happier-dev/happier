@@ -7,12 +7,11 @@ import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/d
 import { deploymentAuthorizationFailure, readDeploymentAuthorizationFailure } from './deploymentAuthorizationFailure';
 import { projectUnsignedHomeAuthorizationHttpFailure, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { deploymentOutputValidationFailure } from './outputValidation';
-import { projectDeploymentException, refuseDeploymentArtifactRead } from './deploymentFailure';
+import { projectDeploymentException, readHomeStorageRefusal, refuseDeploymentArtifactRead } from './deploymentFailure';
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
 import type { DeploymentArtifactDocumentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { projectConfirmedActionHttpRefusal } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import axios from '@/api/client/credentialAxios';
 import { readHttpStatus } from '@/api/client/httpStatusError';
 import { DEPLOYMENT_STOP_ACCEPTED_HEADER_V1, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, type DeploymentCancelInputV1, DeploymentTargetLinkStorageInputV1Schema, DeploymentHostedDeployAdmissionInputV1Schema, DeploymentHostedRollbackAdmissionInputV1Schema, DeploymentEnvironmentCreateResultV1Schema, type DeploymentActionInputV1, type DeploymentActionOutputV1, type DeploymentEnvironmentGetResultV1, type DeploymentReceiptResultV1, type DeploymentEnvironmentCreationReviewV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -89,13 +88,6 @@ export type CliDeploymentEnvironmentAccessRead = (input: Omit<DeploymentEnvironm
 const normalizeProviderVariables = (value: NonNullable<PreparedDeploymentBindingStorageV1['providerVariables']>, persisted: boolean) => ({ ...value, persisted });
 const failure = (errorCode: string): ActionExecuteFailure => errorCode === 'invalid_action_output'
   ? deploymentOutputValidationFailure('deployments.home', undefined) : ({ ok: false, errorCode, error: errorCode });
-// Home's storage refusals use its HTTP error envelope, outside each Deployment output.
-function readHomeStorageRefusal(response: Readonly<{ status: number; data: unknown }>): ActionExecuteFailure | null {
-  if (response.status !== 503) return null;
-  const fallback = failure('action_failed');
-  const projected = projectConfirmedActionHttpRefusal(fallback, response.status, response.data);
-  return projected === fallback ? null : projected;
-}
 
 const domainOperationUnavailable = (requiredFact: 'operationAcceptance' | 'requestId'): ActionExecuteFailure => {
   const phase = requiredFact === 'operationAcceptance'

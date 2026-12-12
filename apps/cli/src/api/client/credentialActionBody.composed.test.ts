@@ -21,18 +21,21 @@ import { waitFailureDispositionV1 } from '@happier-dev/protocol/actions/executor
 import axios from './credentialAxios';
 
 it.each([
-  { kind: 'signed envelope', body: { error: 'credential_scope_denied', authorizationRefusal: 'effect_family' },
+  { kind: 'signed envelope', status: 403, body: { error: 'credential_scope_denied', authorizationRefusal: 'effect_family' },
     failure: { errorCode: 'action_forbidden', failureCause: { phase: 'home.authorization.effect_family', httpStatus: 403 } } },
-  { kind: 'endpoint', body: { ok: false, error: 'deployment_access_denied' },
+  { kind: 'endpoint', status: 403, body: { ok: false, error: 'deployment_access_denied' },
     failure: { errorCode: 'deployment_access_denied', failureCause: { phase: 'deployment.secret_launch.admission', httpStatus: 403 } } },
-  { kind: 'empty body', body: undefined,
+  { kind: 'confirmed Home rollback', status: 503, body: { error: 'database_transaction_conflict_exhausted', statusCode: 503 },
+    failure: { errorCode: 'database_transaction_conflict_exhausted', effectAttempted: false,
+      failureCause: { phase: 'home.database.transaction', errorCode: 'database_transaction_conflict_exhausted', httpStatus: 503 } } },
+  { kind: 'empty body', status: 403, body: undefined,
     failure: { errorCode: 'action_forbidden', failureCause: undefined } },
-] as const)('preserves the secret launch reader result for a $kind 403', async ({ body, failure }) => {
+] as const)('preserves the secret launch reader result for a $kind response', async ({ body, failure, status }) => {
   const directory = await mkdtemp(join(tmpdir(), 'credential-action-'));
   const installationIdentityFile = join(directory, 'identity.json');
   const server = createServer((request, response) => {
     request.resume();
-    response.writeHead(403, { 'content-type': 'application/json' })
+    response.writeHead(status, { 'content-type': 'application/json' })
       .end(body === undefined ? undefined : JSON.stringify(body));
   });
   try {
@@ -50,6 +53,7 @@ it.each([
       createRequestHeaders: async () => ({ [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'fixture' }),
     }).catch((error: unknown) => error);
     expect(result).toMatchObject({ ok: false, errorCode: failure.errorCode });
+    if ('effectAttempted' in failure) expect(result).toHaveProperty('effectAttempted', failure.effectAttempted);
     if (failure.failureCause) expect(result).toMatchObject({ failureCause: failure.failureCause });
     else expect(result).not.toHaveProperty('failureCause');
   } finally {
