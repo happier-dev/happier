@@ -548,7 +548,7 @@ export default {
         {
           icon: 'browser',
           title: 'Browser Preview handoff',
-          text: 'Open running dev servers discovered alongside your terminal in Browser Preview.',
+          text: 'In 0.3 development builds, check the session header for discovered terminal programs, including workers without a listening port. Stop a worker from its row or open a supported dev server in Browser Preview.',
           href: '/features/browser',
         },
         { icon: 'folder', href: '/features/remote-workspaces', title: 'Open a project before any agent', text: 'Open Files, Git and Terminal for a local or remote project, start its dev server, and start a session only when you need one.' },
