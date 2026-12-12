@@ -16,6 +16,8 @@ export type LocalModelRow = Readonly<{
     sizeBytes: number | null;
     /** Bytes received so far while downloading, when the daemon reports them. */
     downloadedBytes: number | null;
+    /** Total bytes reported for the current download. */
+    totalBytes: number | null;
     licenseId: string | null;
 }>;
 
@@ -76,6 +78,7 @@ export function buildLocalModelRows(params: Readonly<{
                 row, task,
                 sizeBytes: entry?.sizeBytes ?? null,
                 downloadedBytes: row.state === 'downloading' ? status?.progress?.bytesDownloaded ?? null : null,
+                totalBytes: row.state === 'downloading' ? status?.progress?.totalBytes ?? null : null,
                 licenseId: license?.id ?? null,
             };
             if (status?.installState === 'installed') {

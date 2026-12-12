@@ -46,12 +46,16 @@ describe('buildLocalModelRows', () => {
     it('keeps a downloading pack under Available with its progress and cancel-able state', () => {
         const groups = buildLocalModelRows({ statuses: [
             status(BIREFNET_GENERAL_MODEL_PACK_ID, { installState: 'installing', progress: {
-                phase: 'downloading', progress: 0.45, bytesDownloaded: 212_400_000, totalBytes: 473_498_532, message: null,
+                phase: 'downloading', progress: 0.45, bytesDownloaded: 212_400_000, totalBytes: 470_000_000, message: null,
             } }),
         ] });
         const general = groups.available.find(model => model.row.packId === BIREFNET_GENERAL_MODEL_PACK_ID)!;
         expect(general.row).toMatchObject({ state: 'downloading', progress: 0.45 });
-        expect(general.downloadedBytes).toBe(212_400_000);
+        expect(general).toMatchObject({
+            sizeBytes: getModelPackCatalogEntry(BIREFNET_GENERAL_MODEL_PACK_ID)!.sizeBytes,
+            downloadedBytes: 212_400_000,
+            totalBytes: 470_000_000,
+        });
         expect(groups.installed).toEqual([]);
     });
 

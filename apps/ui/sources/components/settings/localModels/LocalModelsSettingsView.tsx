@@ -321,7 +321,7 @@ function LocalModelItem(props: Readonly<{
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const progressTheme = usePluginUiTheme(theme);
-    const { row, task, sizeBytes, downloadedBytes, licenseId } = props.model;
+    const { row, task, sizeBytes, downloadedBytes, totalBytes, licenseId } = props.model;
     const testID = `local-model-${row.packId}`;
     const size = sizeBytes !== null ? formatSize(sizeBytes) : null;
     const downloading = row.state === 'downloading' || props.actionInFlight;
@@ -339,9 +339,9 @@ function LocalModelItem(props: Readonly<{
                 fillColor={theme.colors.text.primary}
                 trackColor={theme.colors.border.default}
             />
-            {downloadedBytes !== null && sizeBytes !== null ? (
+            {downloadedBytes !== null && totalBytes !== null ? (
                 <Text style={styles.progressText}>
-                    {t('localModels.downloadProgress', { done: formatSize(downloadedBytes), total: formatSize(sizeBytes) })}
+                    {t('localModels.downloadProgress', { done: formatSize(downloadedBytes), total: formatSize(totalBytes) })}
                 </Text>
             ) : null}
         </View>
