@@ -78,7 +78,7 @@ describe('readDeploymentReceiptsBatch', () => {
         }]);
     });
 
-    it('falls back cleanly to per-Environment GET when an older server returns 404 without a domain error body', async () => {
+    it('returns the typed route failure without issuing per-Environment reads', async () => {
         const baseReceipt = createDeploymentReceiptDetailV1().deployment;
         const receiptA = { ...baseReceipt, id: 'dep-a1', environmentId: 'env-a' };
 
@@ -100,14 +100,10 @@ describe('readDeploymentReceiptsBatch', () => {
             limitPerEnvironment: 5,
         });
 
-        expect(result.ok).toBe(true);
-        if (!result.ok) throw new Error(result.error);
-        expect(result.results).toEqual([
-            { environmentId: 'env-a', items: [receiptA], nextCursor: null },
-        ]);
+        expect(result).toEqual({ ok: false, error: 'unsupported_action' });
         expect(homes.requestsFor(DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1)).toHaveLength(1);
-        expect(homes.requests.filter(request => request.path.split('?')[0] === '/v1/deployments/environments/env-a/deployments')).toHaveLength(1);
-        expect(homes.requests.filter(request => request.path.split('?')[0] === '/v1/deployments/environments/env-b/deployments')).toHaveLength(1);
+        expect(homes.requests.filter(request => request.path.split('?')[0] === '/v1/deployments/environments/env-a/deployments')).toHaveLength(0);
+        expect(homes.requests.filter(request => request.path.split('?')[0] === '/v1/deployments/environments/env-b/deployments')).toHaveLength(0);
     });
 
     it('returns empty results without issuing HTTP requests when environmentIds is empty', async () => {

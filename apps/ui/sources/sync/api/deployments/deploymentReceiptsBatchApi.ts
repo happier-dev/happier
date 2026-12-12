@@ -3,8 +3,6 @@ import {
     DeploymentActionFailureV1Schema,
     DeploymentReceiptReadBatchInputV1Schema,
     DeploymentReceiptReadBatchResultV1Schema,
-    DeploymentReceiptListResultV1Schema,
-    decodeDeploymentReceiptHistoryPageV1,
     type DeploymentReceiptReadBatchInputV1,
     type DeploymentReceiptReadBatchItemV1,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -31,27 +29,6 @@ const deploymentDomainErrorCodeSchema = {
     },
 };
 
-function buildFallbackQuery(
-    serverId: string,
-    input: Omit<DeploymentReceiptReadBatchInputV1, 'serverId' | 'environmentIds'>,
-): string {
-    const params = new URLSearchParams({ serverId });
-    if (input.limitPerEnvironment !== undefined) params.set('limit', String(input.limitPerEnvironment));
-    if (input.state !== undefined) params.set('state', input.state);
-    if (input.actorAccountId !== undefined) params.set('actorAccountId', input.actorAccountId);
-    if (input.requestedAtFromMs !== undefined) params.set('requestedAtFromMs', String(input.requestedAtFromMs));
-    if (input.requestedAtToMs !== undefined) params.set('requestedAtToMs', String(input.requestedAtToMs));
-    if (input.operation !== undefined) params.set('operation', input.operation);
-    if (input.orderBy !== undefined) params.set('orderBy', input.orderBy);
-    if (input.inProgressOnly) params.set('inProgressOnly', 'true');
-    if (input.attemptsOnly) params.set('attemptsOnly', 'true');
-    return params.toString();
-}
-
-/**
- * Batch-reads newest-first Deployment receipt headers across multiple Environments in one HTTP POST.
- * Falls back cleanly to per-Environment GET when an older server returns HTTP 404 without a domain error body.
- */
 export async function readDeploymentReceiptsBatch(
     params: ReadDeploymentReceiptsBatchParams,
 ): Promise<ReadDeploymentReceiptsBatchResult> {
@@ -88,84 +65,6 @@ export async function readDeploymentReceiptsBatch(
             }
         }
         return { ok: true, results: answer.value.results };
-    }
-
-    // Older server compatibility: HTTP 404 with no deployment domain error code (or generic route not_found)
-    // means the batch route is not present.
-    if (answer.failure.httpStatus === 404 && (answer.failure.code === null || answer.failure.code === 'not_found')) {
-        const queryString = buildFallbackQuery(serverId, filters);
-        // Bound per-origin concurrency to standard HTTP/1.1 connection limits so legacy servers are not saturated.
-        const fallbackConcurrency = Math.min(6, environmentIds.length);
-        const ordered: Array<DeploymentReceiptReadBatchItemV1 | null> = new Array(environmentIds.length).fill(null);
-        const fallbackAbort = new AbortController();
-        const onCallerAbort = () => fallbackAbort.abort(signal?.reason);
-        if (signal?.aborted) {
-            fallbackAbort.abort(signal.reason);
-        } else {
-            signal?.addEventListener('abort', onCallerAbort, { once: true });
-        }
-        let nextIndex = 0;
-        let fatalError: string | null = null;
-        let fatalIndex = Number.POSITIVE_INFINITY;
-
-        const recordFatalError = (index: number, error: string) => {
-            if (index < fatalIndex) {
-                fatalIndex = index;
-                fatalError = error;
-            }
-            if (!fallbackAbort.signal.aborted) fallbackAbort.abort();
-        };
-
-        try {
-            const workers = Array.from({ length: fallbackConcurrency }, async () => {
-                while (nextIndex < environmentIds.length) {
-                    if (fatalError !== null || fallbackAbort.signal.aborted) break;
-                    const index = nextIndex;
-                    nextIndex += 1;
-                    const environmentId = environmentIds[index]!;
-                    signal?.throwIfAborted();
-                    const single = await requestHomeDomain({
-                        scope: account.accountLifetime.scope,
-                        requestAuthority: account,
-                        path: `/v1/deployments/environments/${encodeURIComponent(environmentId)}/deployments?${queryString}`,
-                        method: 'GET',
-                        effect: 'read',
-                        schema: DeploymentReceiptListResultV1Schema,
-                        errorSchema: deploymentDomainErrorCodeSchema,
-                        input: undefined,
-                        signal: fallbackAbort.signal,
-                    });
-                    if (fallbackAbort.signal.aborted && !signal?.aborted) break;
-                    if (!single.ok) {
-                        if (single.failure.code === 'deployment_unavailable' || single.failure.httpStatus === 404) {
-                            continue;
-                        }
-                        recordFatalError(index, homeDomainFailureCode(single.failure));
-                        break;
-                    }
-                    const page = decodeDeploymentReceiptHistoryPageV1(single.value, environmentId);
-                    if (!page.ok) {
-                        if (page.error === 'deployment_unavailable') continue;
-                        recordFatalError(index, page.error);
-                        break;
-                    }
-                    ordered[index] = {
-                        environmentId,
-                        items: page.items,
-                        nextCursor: page.nextCursor,
-                    };
-                }
-            });
-            await Promise.all(workers);
-        } finally {
-            signal?.removeEventListener('abort', onCallerAbort);
-        }
-        signal?.throwIfAborted();
-        if (fatalError !== null) return { ok: false, error: fatalError };
-        return {
-            ok: true,
-            results: ordered.filter((entry): entry is DeploymentReceiptReadBatchItemV1 => entry !== null),
-        };
     }
 
     return { ok: false, error: homeDomainFailureCode(answer.failure) };
