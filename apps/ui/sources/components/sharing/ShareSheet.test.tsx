@@ -553,6 +553,27 @@ describe('ShareSheet full presentation', () => {
             expect(queries).toEqual(['']);
         });
 
+        it('adds nobody when the typed words name several people, and the one they name exactly', async () => {
+            const samOkafor = presentSharePrincipal({ ref: { kind: 'account', accountId: 'sam-o' }, name: 'Sam Okafor' });
+            const samuel = presentSharePrincipal({ ref: { kind: 'account', accountId: 'sam-l' }, name: 'Samuel Lind' });
+            const added: unknown[] = [];
+            const queries: string[] = [];
+            const invite = async (query: string) => {
+                const screen = await renderScreen(<ShareSheet host={SHARE_SHEET_HOST}
+                    model={{ ...peopleModel, directory: { ...directory(() => [samuel, samOkafor]), query } }}
+                    actions={{ ...actions, addPrincipal: ref => { added.push(ref); }, setQuery: next => { queries.push(next); } }}
+                    adapter={peopleAdapter} onRequestClose={() => {}} presentation="full" testID="document-share-editor" />);
+                await screen.pressByTestIdAsync('document-share-invite');
+                await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+                await screen.unmount();
+            };
+            await invite('sam');
+            expect(added).toEqual([]);
+            expect(queries).toEqual([]);
+            await invite('sam okafor');
+            expect(added).toEqual([{ kind: 'account', accountId: 'sam-o' }]);
+        });
+
         it('falls through to the Teams when no person matches, and adds nobody when nothing does', async () => {
             const added: unknown[] = [];
             const render = (query: string) => renderScreen(<ShareSheet host={SHARE_SHEET_HOST}

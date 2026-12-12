@@ -35,25 +35,29 @@ export type ShareSheetProps<TRow extends ShareGrantRowModel> = Readonly<{
 }>;
 
 /**
- * Invite adds the person or Team the typed words name: the first candidate a directory offers for them that can be
- * added. Searchable directories answer the words themselves; fixed lists match the name.
+ * Whom Invite may add for the typed words: everyone a directory offers for them who can be added, or only the one they
+ * name exactly. Access is never given on a guess, so several matches leave the choice to the suggestions.
+ * Searchable directories answer the words themselves; fixed lists match the name.
  */
-async function findInvitee<TRow extends ShareGrantRowModel>(model: ShareSheetModel<TRow>, query: string,
-    signal: AbortSignal): Promise<ShareCandidateRowModel | undefined> {
+async function findInvitees<TRow extends ShareGrantRowModel>(model: ShareSheetModel<TRow>, query: string,
+    signal: AbortSignal): Promise<readonly ShareCandidateRowModel[]> {
     const present = new Set(model.grants.map(row => row.principal.key));
     if (model.owner) present.add(model.owner.principal.key);
     const needle = query.toLocaleLowerCase();
+    const names = (row: ShareCandidateRowModel) => [row.principal.displayName, row.principal.secondaryLabel, row.principal.handle]
+        .flatMap(name => name ? [name.toLocaleLowerCase()] : []);
+    const found = new Map<string, ShareCandidateRowModel>();
     for (const kind of SHARE_DIRECTORY_KINDS) {
         const source = model.directory.sections.find(section => section.kind === kind);
         if (!source) continue;
         const rows = source.resolveCandidates ? await source.resolveCandidates(query, signal).catch(() => [])
-            : source.candidates.filter(row => row.principal.displayName.toLocaleLowerCase().includes(needle)
-                || row.principal.secondaryLabel?.toLocaleLowerCase().includes(needle));
-        if (signal.aborted) return undefined;
-        const found = rows.find(row => row.addition.kind !== 'blocked' && !present.has(row.principal.key));
-        if (found) return found;
+            : source.candidates.filter(row => names(row).some(name => name.includes(needle)));
+        if (signal.aborted) return [];
+        for (const row of rows) if (row.addition.kind !== 'blocked' && !present.has(row.principal.key)) found.set(row.principal.key, row);
     }
-    return undefined;
+    const matches = [...found.values()];
+    const exact = matches.filter(row => names(row).some(name => name === needle || name === `@${needle}`));
+    return exact.length === 1 ? exact : matches;
 }
 
 /**
@@ -152,9 +156,11 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
         const request = new AbortController();
         inviteRequest.current = request;
         setInviting(true);
-        void findInvitee(model, query, request.signal).then((found) => {
+        void findInvitees(model, query, request.signal).then((matches) => {
             if (request.signal.aborted) return;
-            if (found) { actions.addPrincipal(found.principal.ref); actions.setQuery(''); }
+            const [match] = matches;
+            if (match && matches.length === 1) { actions.addPrincipal(match.principal.ref); actions.setQuery(''); }
+            else if (match) setAddingStarted(true);
             else host.announce(host.noMatchingPeople(query));
         }).finally(() => { if (inviteRequest.current === request) { inviteRequest.current = null; setInviting(false); } });
     };
