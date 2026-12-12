@@ -25,7 +25,8 @@ import { redactBugReportSensitiveText, registerSensitiveDiagnosticValues, type S
 
 import { createHttpStatusError, isAuthenticationStatus, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { AccountEncryptionCurrentnessUnavailableError, fetchAccountEncryptionCurrentnessFromServer } from '@/api/client/accountEncryptionCurrentness';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { confirmAccountSignInLogout } from '@/api/accountSignInLogout';
+import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -1031,6 +1032,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
       ]));
       let legacyContentKey: Uint8Array | undefined;
       let contentRoot: Uint8Array | undefined;
+      let retireUnadmittedSignIn: (() => Promise<boolean>) | undefined;
       try {
         signal?.throwIfAborted();
         const serverApiUrl = resolveServerHttpBaseUrl();
@@ -1074,6 +1076,9 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         }
         const { token, proofSuite } = authenticated;
         diagnosticLeases.push(registerSensitiveDiagnosticValues([token]));
+        // The fresh terminal belongs to this attempt until Machine registration takes it.
+        retireUnadmittedSignIn = () => runWithServerHttpBaseUrl(serverApiUrl, () =>
+          confirmAccountSignInLogout(token, AbortSignal.timeout(configuration.sessionControlHttpTimeoutMs)));
         phase = 'home_features';
         const { observeAuthenticatedHomeConnection } = await import('@/server/profileObservation');
         const { observation } = await observeAuthenticatedHomeConnection({
@@ -1140,6 +1145,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         } };
         phase = 'machine_registration';
         const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
+        retireUnadmittedSignIn = undefined;
         const registration = await registerMachineWithAuthenticatedHomeRuntime({
           credentials,
           ...(rePair ? { rePair } : { forceNew: true }),
@@ -1203,6 +1209,9 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         contentRoot?.fill(0);
         legacyContentKey?.fill(0);
         parsed.bytes.fill(0);
+        if (retireUnadmittedSignIn && !await retireUnadmittedSignIn().catch(() => false)) {
+          console.error('Could not confirm sign-out of the incomplete recovery-key login.');
+        }
       }
     }
     parsed.bytes.fill(0);

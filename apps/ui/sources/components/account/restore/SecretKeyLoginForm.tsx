@@ -112,6 +112,7 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
         authenticationControllerRef.current = controller;
         const cancellation = mergeAbortSignals([controller.signal, props.target?.signal]);
         const isCurrent = () => mountedRef.current && !cancellation.signal.aborted;
+        let retireUnadmittedSignIn: (() => Promise<boolean>) | undefined;
         try {
             if (!isCurrent()) return { kind: 'cancelled' };
             // Sign-out retires the authenticated transport, not the selected Home.
@@ -152,6 +153,11 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
                     else if (proof.suite === 'ml-dsa-65') rotatedHomeId = proof.homeId;
                 },
             });
+            // Retirement uses the captured Home even if the form's attempt has been cancelled.
+            retireUnadmittedSignIn = async () => {
+                const { confirmHomeSignInLogout } = await import('@/sync/api/account/revokeCurrentHomeSignIn');
+                return confirmHomeSignInLogout(createServerFetchAtEndpoint({ ...target, credentials: authenticated, signal: undefined }));
+            };
             if (!isCurrent()) return { kind: 'cancelled' };
             const request = createServerFetchAtEndpoint({ ...target, credentials: authenticated });
             const recoveryHomeId = input.createAccount ? undefined : originalHomeId;
@@ -192,9 +198,11 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
 
             let completed = false;
             await presentFirstKeyCredentialLifecycle({
-                run: async () => isCurrent()
-                    ? await auth.loginWithCredentials(credentials, { target: persistenceTarget, signInMethodId: 'key_challenge' })
-                    : { kind: 'recovery_failed' },
+                run: async () => {
+                    if (!isCurrent()) return { kind: 'recovery_failed' };
+                    retireUnadmittedSignIn = undefined;
+                    return auth.loginWithCredentials(credentials, { target: persistenceTarget, signInMethodId: 'key_challenge' });
+                },
                 onCompleted: () => {
                     completed = true;
                 },
@@ -223,6 +231,9 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
         } finally {
             cancellation.dispose();
             if (authenticationControllerRef.current === controller) authenticationControllerRef.current = null;
+            if (retireUnadmittedSignIn && !await retireUnadmittedSignIn().catch(() => false)) {
+                console.warn('Could not confirm sign-out of the incomplete recovery-key login.');
+            }
         }
     }, [auth, handleSuccess, props]);
 

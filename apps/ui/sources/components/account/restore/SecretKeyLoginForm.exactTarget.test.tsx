@@ -16,6 +16,7 @@ import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wiza
 import { SecretKeyLoginForm } from './SecretKeyLoginForm';
 import { t } from '@/text';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -306,6 +307,7 @@ it.each(['partial', 'unenrolled', 'contradicting'] as const)(
     const facts = { homeId, accountId: 'account-home',
         ed25519Pk: encodeBase64(deriveAccountSigningPublicKey(recoverySecret), 'base64url'), predecessorInstallations: [] };
     const ops: string[] = [];
+    let signInActive = false;
     boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
         if (path === '/v1/auth/ping') return Response.json({});
         expect(endpoint).toBe(home.serverUrl);
@@ -323,7 +325,14 @@ it.each(['partial', 'unenrolled', 'contradicting'] as const)(
                 return Response.json({ error: 'Invalid signature' }, { status: 401 });
             }
             expect(body.proofSuite).toBe(layout === 'unenrolled' ? 'ed25519' : 'ml-dsa-65');
+            signInActive = true;
             return Response.json({ token: fixture.token });
+        }
+        if (path === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 && init?.method === 'POST') {
+            expect(new Headers(init.headers).get('authorization')).toBe(`Bearer ${fixture.token}`);
+            expect(signInActive).toBe(true);
+            signInActive = false;
+            return Response.json({ status: 'signed_out' });
         }
         if (path === '/v1/account/encryption/currentness') {
             ops.push('currentness');
@@ -360,9 +369,11 @@ it.each(['partial', 'unenrolled', 'contradicting'] as const)(
         expect(onAuthenticated).not.toHaveBeenCalled();
         expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: homeId })).toBeNull();
         expect(screen.findByTestId('restore-manual-secret-error')?.props.children).toBe(t('status.encryptedRepairNeeded'));
+        expect(signInActive).toBe(false);
     } else {
         await vi.waitFor(() => expect(onAuthenticated).toHaveBeenCalledOnce());
         expect(ops).toEqual(['currentness', 'prepare_pq_enrollment', 'enroll_pq']);
+        expect(signInActive).toBe(true);
     }
 });
 
