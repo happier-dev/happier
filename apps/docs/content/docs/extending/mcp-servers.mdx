@@ -156,8 +156,12 @@ Use **Test** to obtain the server's tool list, then open **Tools**. The server d
 | Setting | Effect where the Agent supports enforcement |
 | --- | --- |
 | **Off** | Hide the tool at launch, or reject its call through the live approval handler. |
-| **Ask** | Use the Session's permission decision; full-access mode may allow it automatically. |
+| **Ask** | Use the active permission policy to decide whether to prompt. |
 | **Allow** | Permit the MCP tool without that additional MCP approval. Other Session restrictions still apply. |
+
+In 0.3 development, a tool set to **Ask** prompts even when it appears on the
+allowed tools list. An eligible existing approval can still answer the request.
+A Run that cannot ask for an answer declines the call.
 
 Read/write/destructive annotations help describe tools and inform defaults; they are claims from the server, not an independent safety audit. Read-only automatic permission also requires the server's explicit read-only opt-in.
 

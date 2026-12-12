@@ -62,16 +62,18 @@ export type HappierActionPermissionDecision =
 
 export function resolveProviderPermissionForHappierAction(params: HappierToolCall & Readonly<{
   permissionMode: PermissionMode;
+  readCallerSession?: () => ActionSessionAddressV1;
   callerSession?: ActionSessionAddressV1;
 }>): HappierActionPermissionDecision {
   const invocation = resolveHappierActionInvocation(params);
   if (!invocation) return { decision: null, actionId: null };
 
+  const callerSession = params.callerSession ?? (params.permissionMode === 'plan' ? params.readCallerSession?.() : undefined);
   return {
     ...resolveHappierActionPermission({
       spec: getActionSpec(invocation.actionId), permissionMode: params.permissionMode,
       input: params.permissionMode === 'plan' ? normalizeActionExecuteInput(invocation.input) : invocation.input,
-      callerSession: params.callerSession, defaultSessionId: params.callerSession?.sessionId,
+      callerSession, defaultSessionId: callerSession?.sessionId,
     }),
     actionId: invocation.actionId,
   };

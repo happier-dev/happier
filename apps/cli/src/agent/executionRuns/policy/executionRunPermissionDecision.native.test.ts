@@ -85,6 +85,10 @@ it('publishes the exact offered native requirement through the existing Run pend
   try {
     await Promise.resolve();
     expect(f.state().requests?.['native-approval']?.nativeChoices).toEqual(nativeChoices);
+    expect(await f.handler.respondToPermissionRequest('native-approval', {
+      decision: 'approved',
+      nativeChoice: { requirementId: nativeChoices.requirementId, choiceId: 'unoffered-persistent-choice' },
+    })).toBeNull();
   } finally { await f.handler.abortPendingRequestsAndFlush?.('test cleanup'); await pending; }
 });
 
@@ -95,10 +99,11 @@ it('preserves the actual offered choice when a matching native observation prece
   const source = 'native_tool_approval_once';
   const answer = { decision: 'approved' as const,
     nativeChoice: { requirementId: nativeChoices.requirementId, choiceId: nativeChoices.choices[0]!.id } };
+  const owner = { kind: 'plugin' as const, pluginId: 'native-agent-plugin' };
   const pending = f.handler.handleToolCall('native-observed', 'Bash', { command: 'echo harmless' }, {
-    nativeChoices, source, async acknowledgeDecisionApplication() {
+    nativeChoices, source, owner, async acknowledgeDecisionApplication() {
       // Native notifications are read independently of the command result.
-      void f.handler.settleObservedDecision({ requestId: 'native-observed', source, decision: 'approved' })
+      void f.handler.settleObservedDecision({ requestId: 'native-observed', source, decision: 'approved', owner })
         .then(observed.resolve);
       await native.promise;
     },
@@ -162,20 +167,15 @@ it('acknowledges native application before delivery and keeps a refused applicat
   } finally { native.resolve(); await f.handler.abortPendingRequestsAndFlush?.('test cleanup'); await pending; }
 });
 
-it('keeps a native offer authoritative even when Run mode otherwise auto-approves the tool', async () => {
-  const f = fixture('yolo');
+it.each(['yolo', 'safe-yolo'])('uses the offered native choice when %s automatically approves a tool', (mode) => {
+  const f = fixture(mode);
   const context = { nativeChoices, source: 'native_tool_approval_once' };
-  const pending = f.handler.handleToolCall('native-offer', 'Bash', { command: 'echo harmless' }, context);
-  const answer = { decision: 'approved' as const,
-    nativeChoice: { requirementId: nativeChoices.requirementId, choiceId: nativeChoices.choices[0]!.id } };
-  try {
-    await Promise.resolve();
-    expect(f.state().requests?.['native-offer']?.nativeChoices).toEqual(nativeChoices);
-    expect(await f.handler.respondToPermissionRequest('native-offer', { ...answer,
-      nativeChoice: { ...answer.nativeChoice, choiceId: 'unoffered-persistent-choice' } })).toBeNull();
-    expect(await f.handler.respondToPermissionRequest('native-offer', answer)).toEqual(answer);
-    await expect(pending).resolves.toEqual(answer);
-  } finally { await f.handler.abortPendingRequestsAndFlush?.('test cleanup'); await pending; }
+  expect(f.handler.getImmediateDecision('native-offer', 'Bash', { command: 'git add notes.txt' }, context))
+    .toEqual({
+      decision: 'approved',
+      nativeChoice: { requirementId: nativeChoices.requirementId, choiceId: nativeChoices.choices[0]!.id },
+    });
+  expect(f.state().requests?.['native-offer']).toBeUndefined();
 });
 
 it('keeps native questions pending for an actual structured answer under automatic tool mode', async () => {

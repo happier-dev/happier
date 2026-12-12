@@ -773,18 +773,19 @@ export abstract class BasePermissionHandler {
 
     /** Re-evaluated for pending responses as well as fresh calls, before YOLO or grants. */
     protected resolveWorkspaceWriteDecision(toolName: string, input: unknown, mcpEffectClass?: 'read' | 'write' | 'unknown'): PermissionResult | null {
-        let workspaceWrites: 'allow' | 'deny' | undefined;
-        if (this.getWorkspaceWrites) workspaceWrites = this.getWorkspaceWrites();
-        else {
-            const metadata = this.session.getMetadataSnapshot();
-            const read = this.getAccountRoleOverrides();
-            const roles = readSessionRolesV1(metadata);
-            const inherited = roles?.roleId ? roles.sessionRoles[roles.roleId] : undefined;
-            workspaceWrites = read.status === 'ready'
-                ? readSessionWorkspaceWritesV1(metadata, { settingsOverrides: read.overrides })
-                : inherited ? readSessionWorkspaceWritesV1(metadata) : 'deny';
-        }
-        return isWorkspaceWriteDeniedByRole({ workspaceWrites, toolName, toolInput: input, mcpEffectClass }) ? { decision: 'denied' } : null;
+        return isWorkspaceWriteDeniedByRole({ workspaceWrites: this.readWorkspaceWrites(), toolName, toolInput, mcpEffectClass })
+            ? { decision: 'denied' } : null;
+    }
+
+    protected readWorkspaceWrites(): 'allow' | 'deny' | undefined {
+        if (this.getWorkspaceWrites) return this.getWorkspaceWrites();
+        const metadata = this.session.getMetadataSnapshot();
+        const read = this.getAccountRoleOverrides();
+        const roles = readSessionRolesV1(metadata);
+        const inherited = roles?.roleId ? roles.sessionRoles[roles.roleId] : undefined;
+        return read.status === 'ready'
+            ? readSessionWorkspaceWritesV1(metadata, { settingsOverrides: read.overrides })
+            : inherited ? readSessionWorkspaceWritesV1(metadata) : 'deny';
     }
 
     private readonly approvalReviews = new Map<string, Promise<'allow_once' | 'escalate'>>();
@@ -1551,7 +1552,6 @@ export abstract class BasePermissionHandler {
 
     private seedAllowedToolsFromAgentState(): void {
         try {
-            applyAllowedToolsToAllowlist(this.allowedToolIdentifiers, this.session.getMetadataSnapshot?.()?.allowedTools);
             const snapshot = this.session.getAgentStateSnapshot?.() ?? null;
             const completed = snapshot?.completedRequests;
             if (!completed) return;
@@ -4141,10 +4141,10 @@ export abstract class BasePermissionHandler {
             // silently settle a different mediated prompt outside that
             // source-owned request flow.
             if (pending.owner?.sourceAuthority) continue;
-            if (!this.isAllowedForSessionForOwner(pending.toolName, pending.input, pending.owner)) continue;
+            if (!this.isGrantedForSessionForOwner(pending.toolName, pending.input, pending.owner)) continue;
 
             const resolveCurrentPermissionDecision = (): PermissionResult | null => {
-                if (!this.isAllowedForSessionForOwner(pending.toolName, pending.input, pending.owner)) return null;
+                if (!this.isGrantedForSessionForOwner(pending.toolName, pending.input, pending.owner)) return null;
                 return pending.resolveCurrentPermissionDecision?.() ?? { decision: 'approved' };
             };
             const currentResult = resolveCurrentPermissionDecision();
@@ -4160,7 +4160,8 @@ export abstract class BasePermissionHandler {
     }
 
     protected isAllowedForSession(toolName: string, input: unknown): boolean {
-        return this.isAllowedForSessionForOwner(toolName, input, null);
+        return this.isGrantedForSessionForOwner(toolName, input, null)
+            || this.isAllowedBySessionToolPolicy(toolName, input);
     }
 
     protected recordAutoDecision(
@@ -4257,7 +4258,7 @@ export abstract class BasePermissionHandler {
         return isToolAllowedForSession(this.session.getMetadataSnapshot?.()?.allowedTools ?? [], toolName, input);
     }
 
-    protected isAllowedForSessionForOwner(
+    protected isGrantedForSessionForOwner(
         toolName: string,
         input: unknown,
         owner: PermissionRequestOwner | null | undefined,
@@ -4278,10 +4279,6 @@ export abstract class BasePermissionHandler {
         let allowedIdentifiers = this.allowedToolIdentifiersByOwner.get(key);
         if (!allowedIdentifiers) {
             allowedIdentifiers = new Set<string>();
-            // The spawn seed belongs to the Session, unlike grants approved for
-            // one plugin owner. Seed each incumbent owner allowlist without
-            // borrowing another owner's later approvals.
-            applyAllowedToolsToAllowlist(allowedIdentifiers, this.session.getMetadataSnapshot?.()?.allowedTools);
             this.allowedToolIdentifiersByOwner.set(key, allowedIdentifiers);
         }
         return allowedIdentifiers;

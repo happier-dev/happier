@@ -1,9 +1,9 @@
 import type { AcpPermissionHandler } from '@/agent/acp/AcpBackend';
 import type { ExecutionRunPermissionInteractionMode } from './executionRunPermissionInteractionPolicy';
-import { createExecutionRunPermissionHandler, type ExecutionRunPermissionCallContext, type ExecutionRunPermissionHandler, type ExecutionRunPermissionResponder } from './executionRunPermissionDecision';
+import { type ExecutionRunPermissionCallContext, type ExecutionRunPermissionHandler, type ExecutionRunPermissionResponder } from './executionRunPermissionDecision';
 import type { AcpPermissionCallContext } from '@/agent/acp/permissions/acpPermissionHandler';
-import { applyNativePermissionImmediateDecision, resolveNativePermissionImmediateDecision } from '@/agent/permissions/nativePermissionChoice';
-import { isAgentStructuredQuestionRequest, isHostOccurrenceQuestion } from '@/agent/permissions/requestKind';
+import { prepareRunToolPolicy, type RunToolPolicyOptions, type ToolPermissionCallContext } from '@/agent/permissions/providerEnforced/immediatePolicy';
+import { isHostOccurrenceQuestion } from '@/agent/permissions/requestKind';
 import { buildRunScopedExecutionPermissionRequestId, readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 
 export { buildRunScopedExecutionPermissionRequestId };
@@ -26,7 +26,7 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
   handler: AcpPermissionHandler & Partial<Pick<ExecutionRunPermissionHandler, 'respondToPermissionRequest' | 'settleObservedDecision'>>;
   /** Explicit detached scope has no Session startup question owner. */
   parentSessionId?: string | null;
-  toolPolicy?: Omit<Parameters<typeof createExecutionRunPermissionHandler>[0], 'publishPendingRequest'>;
+  toolPolicy?: RunToolPolicyOptions & Readonly<{ backendId?: string }>;
   mcpToolPolicy?: NonNullable<AcpPermissionCallContext['mcpToolPolicy']>;
   onPendingRequestAborted?: (request: Readonly<{
     requestId: string;
@@ -48,7 +48,7 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
     throw new Error('Execution-run permission scope requires exact permission cancellation support');
   }
   const pendingRequestIds = new Set<string>();
-  const toolPolicy = params.toolPolicy ? createExecutionRunPermissionHandler(params.toolPolicy) : null;
+  const toolPolicy = params.toolPolicy ? prepareRunToolPolicy(params.toolPolicy) : undefined;
   const cleanupRequestIds = new Set<string>();
   const abortingRequestIds = new Set<string>();
   const scopedRequestId = (requestId: string) => buildRunScopedExecutionPermissionRequestId({
@@ -56,16 +56,19 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
     controllerOccurrenceId,
     providerRequestId: requestId,
   });
-  const mcpContext = (context: ExecutionRunPermissionCallContext): ExecutionRunPermissionCallContext => {
-    if (context?.mcpToolPolicy?.selectedTool) return context;
-    const policy = params.mcpToolPolicy ?? (params.toolPolicy?.getMcpToolContext
-      ? { permissionMode: params.toolPolicy.permissionMode, readContext: params.toolPolicy.getMcpToolContext } : undefined);
-    return policy ? { ...context, mcpToolPolicy: policy } : context;
-  };
-  const readImmediate = (toolCallId: string, toolName: string, input: unknown, context?: ExecutionRunPermissionCallContext): ReturnType<NonNullable<AcpPermissionHandler['getImmediateDecision']>> => {
-    const inherited = params.handler.getImmediateDecision?.(toolCallId, toolName, input, mcpContext(context)) ?? null;
-    if (inherited?.decision === 'denied' || inherited?.decision === 'abort') return inherited;
-    return toolPolicy?.getImmediateDecision(toolCallId, toolName, input, context) ?? inherited;
+  const scopedContext = (toolName: string, context: ExecutionRunPermissionCallContext): ToolPermissionCallContext => {
+    const mcpToolPolicy = context?.mcpToolPolicy?.selectedTool ? context.mcpToolPolicy
+      : params.mcpToolPolicy ?? (toolPolicy?.getMcpToolContext
+        ? { permissionMode: toolPolicy.permissionMode, readContext: toolPolicy.getMcpToolContext }
+        : context?.mcpToolPolicy);
+    return {
+      ...context,
+      ...(toolPolicy ? { runToolPolicy: toolPolicy } : {}),
+      ...(mcpToolPolicy ? { mcpToolPolicy } : {}),
+      ...(params.readInteractionMode && !(isHostOccurrenceQuestion(toolName, context) && params.parentSessionId !== null)
+        ? { readRunInteractionMode: params.readInteractionMode }
+        : {}),
+    };
   };
 
   const abortExact = async (requestId: string, reason: string, options?: Readonly<{ preserveQuestions?: boolean }>): Promise<void> => {
@@ -89,42 +92,17 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
 
   return {
     handler: {
-      ...(params.handler.resolvePrePromptDecision
-        ? {
-            resolvePrePromptDecision: async (toolCallId, toolName, input) =>
-              readImmediate(scopedRequestId(toolCallId), toolName, input)
-              ?? await params.handler.resolvePrePromptDecision!(scopedRequestId(toolCallId), toolName, input),
-          }
-        : {}),
-      ...(params.handler.getImmediateDecision || params.toolPolicy
+      ...(params.handler.getImmediateDecision
         ? {
             getImmediateDecision: (toolCallId, toolName, input, context) =>
-              readImmediate(scopedRequestId(toolCallId), toolName, input, context),
+              params.handler.getImmediateDecision!(scopedRequestId(toolCallId), toolName, input, scopedContext(toolName, context)),
           }
         : {}),
       async handleToolCall(toolCallId, toolName, input, context) {
         const requestId = scopedRequestId(toolCallId);
-        const question = !context?.nativeChoices && isAgentStructuredQuestionRequest({ toolName, source: context?.source });
-        const immediate = readImmediate(requestId, toolName, input, context);
-        if (immediate) return await applyNativePermissionImmediateDecision(immediate, context);
-        // Startup questions have no admitted executable turn. Keep their exact
-        // Run scope, but let the Session question owner collect the person's answer.
-        const interactionMode = isHostOccurrenceQuestion(toolName, context) && params.parentSessionId !== null
-          ? undefined : params.readInteractionMode?.(question ? 'question' : 'permission');
-        if (interactionMode === 'interaction_unavailable'
-          || (question && (interactionMode === 'deterministic' || interactionMode === 'fail_closed'))) {
-          throw Object.assign(
-            new Error('Execution-run permission interaction target is unavailable'),
-            { code: 'execution_run_interaction_unavailable' },
-          );
-        }
-        if ((interactionMode === 'deterministic' && !context?.nativeChoices) || interactionMode === 'fail_closed') {
-          return await applyNativePermissionImmediateDecision(
-            resolveNativePermissionImmediateDecision({ decision: 'denied' }, context?.nativeChoices)!, context);
-        }
         pendingRequestIds.add(requestId);
         try {
-          return await params.handler.handleToolCall(requestId, toolName, input, mcpContext(context));
+          return await params.handler.handleToolCall(requestId, toolName, input, scopedContext(toolName, context));
         } finally {
           if (!abortingRequestIds.has(requestId)) pendingRequestIds.delete(requestId);
         }

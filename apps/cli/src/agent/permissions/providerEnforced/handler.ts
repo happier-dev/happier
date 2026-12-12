@@ -20,9 +20,6 @@ import {
 } from '@/agent/permissions/BasePermissionHandler';
 import type { ToolNormalizationSourceV3 } from '@happier-dev/protocol/tools/v2/meta';
 import type { SessionPermissionDecisionRequest } from '@happier-dev/plugin-sdk/sessions';
-import { resolveProviderPermissionForHappierAction } from '@/agent/tools/happierTools/resolveHappierActionForMcpToolName';
-import { SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import type { AccountSettings, CodingPromptBehaviorV1 } from '@happier-dev/protocol';
 import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 import type { AcpPermissionCallContext } from '@/agent/acp/permissions/acpPermissionHandler';
@@ -32,16 +29,17 @@ import {
 } from '../permissionTaxonomy';
 import { shouldDenyAgentSessionTitleToolCall } from '../codingPromptTitlePermission';
 import { normalizePermissionRequestOwner, type PermissionRequestOwner } from '../permissionRequestOwner';
-import { isAgentStructuredQuestionRequest, resolveAgentRequestKind } from '../requestKind';
-import { resolveCausalPermissionMode } from '../causalPermissionMode';
-import { isWorkspaceWriteDeniedByRole } from '../workspaceWritePolicy';
+import { isAgentStructuredQuestionRequest } from '../requestKind';
 import type { PermissionRequestCoordinatorContext } from '../permissionRequestCoordinator';
-import { isManagedMcpTransportTool, prepareMcpToolCatalog, resolveMcpToolIdentity, type McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
-import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
-import { parseSessionPermissionModeAlias } from '@happier-dev/protocol/sessions/metadata/permission-modes';
-import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
-import { MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1 } from '@happier-dev/protocol/mcp/apps/mcpAppSessionV1';
-import { applyNativePermissionImmediateDecision, filterAutomaticPermissionDecision, resolveNativePermissionImmediateDecision } from '../nativePermissionChoice';
+import { prepareMcpToolCatalog, type McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
+import { applyNativePermissionImmediateDecision, resolveNativePermissionImmediateDecision } from '../nativePermissionChoice';
+
+import {
+  readToolPermissionFacts,
+  resolveImmediateToolPermission,
+  resolvePendingRunToolPermission,
+  type ToolPermissionCallContext,
+} from './immediatePolicy';
 
 export type { PermissionResult, PendingRequest };
 
@@ -69,18 +67,6 @@ const DEFAULT_SAFE_TOOL_NAME_SEGMENTS = SHARED_PROVIDER_ENFORCED_SAFE_TOOL_NAME_
 // filesystem boundary, so a restarted handler can reconstruct the incumbent
 // policy input without inventing a second permission owner.
 const HOST_ACP_FS_WRITE_PERMISSION_SOURCE = 'happier.host_acp_fs_write.v1';
-
-function denyWithReasonCode(reasonCode: string, detail?: string): PermissionResult {
-  return { decision: 'denied', reasonCode, rationale: detail ? `${reasonCode}: ${detail}` : reasonCode };
-}
-
-function isFullAccessPermissionMode(mode: PermissionMode): boolean {
-  return mode === 'yolo' || mode === 'bypassPermissions';
-}
-
-function deniesHostMediatedFsWrites(mode: PermissionMode): boolean {
-  return mode === 'read-only' || mode === 'plan';
-}
 
 export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
   private readonly logPrefix: string;
@@ -217,151 +203,65 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     return policy ? policy.readContext() : this.getMcpToolContext();
   }
 
-  private resolveMcpTool(toolName: string, context: AcpPermissionCallContext | undefined, parentMode: PermissionMode) {
-    const child = context?.mcpToolPolicy;
-    const effective = child ? resolveEffectivePermissionMode({
-      currentMode: parseSessionPermissionModeAlias(child.permissionMode) ?? 'default',
-      admittedPermissionCeiling: parseAgentPermissionIntentV1Alias(parentMode) ?? 'default',
-    }) : null;
-    return resolveMcpToolIdentity({ toolName, context: this.readMcpToolPolicyContext(context), selectedTool: child?.selectedTool,
-      permissionMode: parseAgentPermissionIntentV1Alias(effective?.ok ? effective.effectiveMode : parentMode) ?? 'default' });
-  }
-
-  private resolveManagedMcpTransportDecision(toolName: string, context?: AcpPermissionCallContext): PermissionResult | null {
-    if (context?.requireExplicitApproval === 'provider') return null;
-    if (context?.mcpToolPolicy?.selectedTool || !isManagedMcpTransportTool(toolName, this.readMcpToolPolicyContext(context))) return null;
-    return resolveNativePermissionImmediateDecision({ decision: 'approved' }, context?.nativeChoices, 'managed_mcp_transport');
+  private readToolPermissionFacts(toolName: string, context?: ToolPermissionCallContext) {
+    return readToolPermissionFacts({
+      toolName, context, currentMode: this.currentPermissionMode, readMcpToolContext: this.getMcpToolContext,
+    });
   }
 
   getImmediateDecision(
-    toolCallId: string,
+    _toolCallId: string,
     toolName: string,
     input: unknown,
-    context?: AcpPermissionCallContext,
+    context?: ToolPermissionCallContext,
   ): PermissionResult | null {
-    const managedTransportDecision = this.resolveManagedMcpTransportDecision(toolName, context);
-    if (managedTransportDecision) return managedTransportDecision;
-    const decision = this.resolveImmediateDecision(toolCallId, toolName, input, context);
-    return resolveNativePermissionImmediateDecision(
-      filterAutomaticPermissionDecision(decision, Boolean(context?.requireExplicitApproval)), context?.nativeChoices);
+    return this.resolveImmediateDecision(toolName, input, context, this.readToolPermissionFacts(toolName, context));
   }
 
   private resolveImmediateDecision(
-    toolCallId: string,
     toolName: string,
     input: unknown,
-    context?: AcpPermissionCallContext,
+    context: ToolPermissionCallContext | undefined,
+    facts: ReturnType<typeof readToolPermissionFacts>,
   ): PermissionResult | null {
-    // Structured questions ask for input and grant no tool authority.
-    if (!context?.nativeChoices && isAgentStructuredQuestionRequest({ toolName, source: context?.source })) return null;
-    if (this.isUnlistedToolDenied(toolName, input)) return denyWithReasonCode('unlisted_tool_denied');
-    const effective = resolveCausalPermissionMode({
-      currentPermissionMode: this.currentPermissionMode,
-      context,
+    const session = this.session;
+    return resolveImmediateToolPermission({
+      toolName, toolInput: input, context, facts,
+      session: {
+        readCallerSession: () => ({ sessionId: session.sessionId, serverId: session.getServerBinding().serverId }),
+        isUnlistedDenied: () => this.isUnlistedToolDenied(toolName, input),
+        isListed: () => this.isAllowedBySessionToolPolicy(toolName, input),
+        isAlwaysAutoApproved: () => this.isAlwaysAutoApprove(toolName),
+        readWorkspaceWrites: () => this.readWorkspaceWrites(),
+        isTitleDenied: () => shouldDenyAgentSessionTitleToolCall({
+          settings: this.getAccountSettingsSnapshot(), codingPromptBehavior: this.getCodingPromptBehavior(),
+          profileId: this.getSessionProfileId(), toolName, input,
+        }),
+      },
     });
-    if (!effective.ok) {
-      logger.debug(`${this.getLogPrefix()} Causal permission authority is invalid for ${toolName} (${toolCallId})`);
-      return denyWithReasonCode(effective.reason);
-    }
-    const permissionMode = effective.effectiveMode;
-    const mcpTool = this.resolveMcpTool(toolName, context, permissionMode);
-    if (!mcpTool && context?.mcpToolPolicy?.selectedTool?.appVisibility !== undefined) {
-      return denyWithReasonCode(MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1);
-    }
-    const workspaceDecision = this.resolveWorkspaceWriteDecision(toolName, input, mcpTool?.decision.effectClass);
-    if (workspaceDecision) return denyWithReasonCode('workspace_write_denied');
-
-    if (shouldDenyAgentSessionTitleToolCall({
-      settings: this.getAccountSettingsSnapshot(),
-      codingPromptBehavior: this.getCodingPromptBehavior(),
-      profileId: this.getSessionProfileId(),
-      toolName,
-      input,
-    })) {
-      return denyWithReasonCode('session_title_updates_disabled');
-    }
-    if (
-      (context?.origin === 'host_acp_fs_write' || context?.origin === 'host_acp_terminal')
-      && deniesHostMediatedFsWrites(permissionMode)
-    ) {
-      return denyWithReasonCode('permission_exceeds_ceiling');
-    }
-    const happierActionPermission = resolveProviderPermissionForHappierAction({
-      toolName,
-      input,
-      permissionMode,
-      ...(permissionMode === 'plan' ? {
-        callerSession: { sessionId: this.session.sessionId, serverId: this.session.getServerBinding().serverId },
-      } : {}),
-    });
-    if (happierActionPermission.decision) {
-      if (happierActionPermission.decision === 'denied'
-        && happierActionPermission.actionId === SESSION_PENDING_SEND_NOW_ACTION_ID_V1
-        && effective.authority === 'admittedSessionInputV1'
-        && context?.causalPermissionAuthority?.admittedPermissionCeiling === 'read-only'
-        && toolName.startsWith(formatMcpToolWireNameV1('happier', ''))
-        && this.readMcpToolPolicyContext(context)?.hasManagedHappierMcp
-        && !context?.mcpToolPolicy?.selectedTool) {
-        // The mounted bridge reports the ceiling as a correlated MCP result.
-        // Action execution and any approval remain subject to its ingress guard.
-        return resolveNativePermissionImmediateDecision({ decision: 'approved' }, context?.nativeChoices, 'managed_mcp_transport');
-      }
-      // Happier Actions enforce their own enablement, authorization, and
-      // configurable confirmation. The provider layer only applies the
-      // effective permission-mode ceiling before delegating to that owner.
-      const { actionId: _actionId, ...decision } = happierActionPermission;
-      return resolveNativePermissionImmediateDecision(decision, context?.nativeChoices, happierActionPermission);
-    }
-    if (mcpTool) {
-      return resolveNativePermissionImmediateDecision(
-        mcpTool.decision.approval === 'deny'
-          ? denyWithReasonCode(mcpTool.decision.exposed ? 'permission_exceeds_ceiling' : 'permission_denied')
-          : mcpTool.decision.approval === 'allow' ? { decision: 'approved' } : null,
-        context?.nativeChoices, mcpTool);
-    }
-    if (deniesHostMediatedFsWrites(permissionMode)
-      && this.isAllowedBySessionToolPolicy(toolName, input)
-      && !toolName.toLowerCase().startsWith('mcp__')
-      && isWorkspaceWriteDeniedByRole({ workspaceWrites: 'deny', toolName, toolInput: input })) {
-      // A birth seed cannot widen the admitted builtin workspace ceiling.
-      // Explicit external MCP grants and Action decisions remain with their owners.
-      return denyWithReasonCode('permission_exceeds_ceiling');
-    }
-    if (isFullAccessPermissionMode(permissionMode) && resolveAgentRequestKind(toolName) === 'permission') {
-      return { decision: 'approved' };
-    }
-    if (this.isAlwaysAutoApprove(toolName)) {
-      return { decision: 'approved' };
-    }
-    return null;
   }
 
   private resolveAutomaticDecisionForToolCall(
-    toolCallId: string,
     toolName: string,
     input: unknown,
     owner: PermissionRequestOwner | null,
-    context?: AcpPermissionCallContext & Readonly<{ source?: string | null }>,
+    context: ToolPermissionCallContext | undefined,
+    facts: ReturnType<typeof readToolPermissionFacts>,
   ): PermissionResult | null {
-    // A question always needs an answer, never an automatic tool/session grant.
     if (!context?.nativeChoices && isAgentStructuredQuestionRequest({ toolName, source: context?.source })) return null;
-    const immediate = this.getImmediateDecision(toolCallId, toolName, input, context);
+    const immediate = this.resolveImmediateDecision(toolName, input, context, facts);
     if (immediate || context?.requireExplicitApproval) return immediate;
 
-    const effective = resolveCausalPermissionMode({
-      currentPermissionMode: this.currentPermissionMode,
-      context,
-    });
+    const { effective, mcpTool } = facts;
     if (!effective.ok) return null;
-    const nativeDecision = (decision: PermissionResult) => resolveNativePermissionImmediateDecision(
-      decision, context?.nativeChoices, this.resolveMcpTool(toolName, context, effective.effectiveMode));
-    if (effective.sourceAuthority && this.isAllowedBySessionToolPolicy(toolName, input)) {
-      // The immutable birth seed is preapproved independently of interactive
-      // grants. The request's causal and workspace ceilings remain in force.
-      return nativeDecision({ decision: 'approved' });
-    }
-    if (!effective.sourceAuthority && this.isAllowedForSessionForOwner(toolName, input, owner)) {
+    const nativeDecision = (decision: PermissionResult) =>
+      resolveNativePermissionImmediateDecision(decision, context?.nativeChoices, mcpTool);
+    if (!effective.sourceAuthority && this.isGrantedForSessionForOwner(toolName, input, owner)) {
       return nativeDecision({ decision: context?.source === NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE ? 'approved' : 'approved_for_session' });
+    }
+    if (mcpTool?.decision.approval !== 'ask' && this.isAllowedBySessionToolPolicy(toolName, input)) {
+      // Recording a birth-list approval as a session grant would replay it as a grant after reopen.
+      return nativeDecision({ decision: 'approved' });
     }
     if (
       effective.sourceAuthority
@@ -376,7 +276,7 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     toolCallId: string,
     toolName: string,
     input: unknown,
-    options?: AcpPermissionCallContext & Readonly<{
+    options?: ToolPermissionCallContext & Readonly<{
       owner?: PermissionRequestOwner | null;
       source?: string | null;
       traceSummary?: SessionPermissionDecisionRequest['traceSummary'];
@@ -387,8 +287,6 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     if (options?.signal?.aborted) {
       throw new Error('Permission request aborted');
     }
-    const managedTransportDecision = this.resolveManagedMcpTransportDecision(toolName, options);
-    if (managedTransportDecision) return await applyNativePermissionImmediateDecision(managedTransportDecision, options);
     const owner = normalizePermissionRequestOwner(options?.owner);
     const catalogPreparation = prepareMcpToolCatalog({ toolName, context: this.readMcpToolPolicyContext(options) });
     if (catalogPreparation) {
@@ -414,6 +312,7 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
         if (this.pendingRequests.get(toolCallId) === request) this.pendingRequests.delete(toolCallId);
       }
     }
+    let facts: ReturnType<typeof readToolPermissionFacts> | undefined;
     const source = typeof options?.source === 'string' ? options.source.trim() : '';
     const persistedSource = source || (
       options?.origin === 'host_acp_fs_write'
@@ -424,7 +323,10 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
       toolCallId,
       toolName,
       input,
-      resolve: () => this.resolveAutomaticDecisionForToolCall(toolCallId, toolName, input, owner, options),
+      resolve: () => {
+        facts = this.readToolPermissionFacts(toolName, options);
+        return this.resolveAutomaticDecisionForToolCall(toolName, input, owner, options, facts);
+      },
       options: {
         ...(owner ? { owner } : {}),
         ...(persistedSource ? { source: persistedSource } : {}),
@@ -448,19 +350,15 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     };
 
     // Respect user "don't ask again for session" choices captured via our permission UI.
-    const effective = resolveCausalPermissionMode({
-      currentPermissionMode: this.currentPermissionMode,
-      context: options,
-    });
-    const mcpTool = effective.ok
-      ? this.resolveMcpTool(toolName, options, effective.effectiveMode)
-      : null;
+    const { effective, mcpTool } = facts ?? this.readToolPermissionFacts(toolName, options);
     const nativeChoices = options?.buildNativeChoices
       ? options.buildNativeChoices({ mcpTool })
       : options?.nativeChoices;
     const causalPermissionContext = nativeChoices === undefined
       ? options
       : { ...options, nativeChoices };
+    const disposition = resolvePendingRunToolPermission(toolName, causalPermissionContext, mcpTool);
+    if (disposition) return await applyNativePermissionImmediateDecision(disposition, causalPermissionContext);
     if (!effective.ok) {
       return this.requestPermissionDecision(toolCallId, toolName, input, {
         ...(options?.traceSummary ? { traceSummary: options.traceSummary } : {}),

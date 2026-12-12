@@ -674,6 +674,28 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
     await expect(pending).resolves.toEqual({ decision: 'denied' });
   });
 
+  it('re-decides a pending request of the user\'s own turn under the mode the user switches the session to', async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as any, { logPrefix: '[Test]' });
+    handler.setPermissionMode('default');
+
+    const pending = handler.handleToolCall(
+      'own-turn-pending-provider-1',
+      'Bash',
+      { command: 'echo hi' },
+      {
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+        followsSessionPolicy: true,
+      },
+    );
+    expect(session.agentState.requests['own-turn-pending-provider-1']).toBeTruthy();
+
+    handler.setPermissionMode('yolo');
+
+    await expect(pending).resolves.toMatchObject({ decision: 'approved' });
+    expect(session.agentState.requests['own-turn-pending-provider-1']).toBeUndefined();
+  });
+
   it('auto-approves known safe tools and recognized Actions but not substring collisions', async () => {
     const session = new FakeSession();
     const handler = new ProviderEnforcedPermissionHandler(session as any, { logPrefix: '[Test]' });

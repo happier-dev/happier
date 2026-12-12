@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { McpServerToolPolicyV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
-import { createExecutionRunPermissionHandler, resolveExecutionRunPermissionDecision } from './executionRunPermissionDecision';
+import { createExecutionRunPermissionHandler } from './executionRunPermissionDecision';
 import { createRunScopedExecutionPermissionHandler } from './runScopedExecutionPermissionHandler';
 
 describe('MCP policy for execution runs', () => {
@@ -39,11 +39,44 @@ describe('MCP policy for execution runs', () => {
   }
   it('Off wins over yolo and a listed external tool, while Allow is admitted in default mode', () => {
     const f = fixture({ default: 'ask', overrides: { create: 'off' } });
-    const request = { backendId: 'agent', permissionMode: 'yolo', allowedTools: ['mcp__docs__create'], toolName: 'mcp__docs__create', getMcpToolContext: f.getMcpToolContext };
-    expect(resolveExecutionRunPermissionDecision(request)).toBe('denied');
+    const policy = { backendId: 'agent', permissionMode: 'yolo', allowedTools: ['mcp__docs__create'],
+      getMcpToolContext: f.getMcpToolContext };
+    expect(createExecutionRunPermissionHandler(policy).getImmediateDecision('off', 'mcp__docs__create', {}))
+      .toMatchObject({ decision: 'denied' });
     f.change({ default: 'ask', overrides: { create: 'allow' } });
-    expect(resolveExecutionRunPermissionDecision({ ...request, permissionMode: 'default', allowedTools: [] })).toBe('approved_for_session');
+    expect(createExecutionRunPermissionHandler({ ...policy, permissionMode: 'default', allowedTools: [] })
+      .getImmediateDecision('allow', 'mcp__docs__create', {})).toEqual({ decision: 'approved' });
   });
+  it('treats a listed Ask as pending with a responder and denied in a hands-off Run', async () => {
+    const f = fixture({ default: 'ask', overrides: {} });
+    const toolName = 'mcp__docs__create';
+    const policy = { backendId: 'agent', permissionMode: 'safe-yolo', allowedTools: [toolName],
+      getMcpToolContext: f.getMcpToolContext };
+    const requests: string[] = [];
+    const handler = createExecutionRunPermissionHandler({ ...policy,
+      publishPendingRequest: request => { requests.push(request.requestId); } });
+
+    const handsOff = createRunScopedExecutionPermissionHandler({
+      runId: 'hands-off', controllerOccurrenceId: 'current', handler, readInteractionMode: () => 'deterministic',
+    });
+    try {
+      await expect(handsOff.handler.handleToolCall('decline', toolName, {}))
+        .resolves.toMatchObject({ decision: 'denied', reasonCode: 'permission_denied' });
+      expect(requests).toEqual([]);
+    } finally {
+      await handsOff.dispose('test cleanup');
+    }
+    const result = handler.handleToolCall('permission', toolName, {});
+    try {
+      expect(requests).toEqual(['permission']);
+      expect(handler.respondToPermissionRequest('other-occurrence', true)).toBe(false);
+      expect(handler.respondToPermissionRequest('permission', true)).toBe(true);
+      await expect(result).resolves.toEqual({ decision: 'approved' });
+    } finally {
+      await handler.abortPendingRequestsAndFlush?.('test cleanup');
+    }
+  });
+
   it('Ask is interactive even in safe-yolo, and Off is reread before an answer settles', async () => {
     const f = fixture({ default: 'ask', overrides: {} });
     const requests: string[] = [];
@@ -64,6 +97,9 @@ describe('MCP policy for execution runs', () => {
       publishPendingRequest: request => { published.push(request.requestId); },
     });
 
+    const handsOff = createRunScopedExecutionPermissionHandler({
+      runId: 'hands-off', controllerOccurrenceId: 'current', handler, readInteractionMode: () => 'deterministic',
+    });
     for (const command of [
       'git push origin main',
       'git -C repo push origin main',
@@ -81,13 +117,11 @@ describe('MCP policy for execution runs', () => {
     ]) {
       // Immediate decision must be null (Ask) and deterministic fallback must fail closed (denied)
       expect(handler.getImmediateDecision('call-1', 'Bash', { command })).toBeNull();
-      expect(resolveExecutionRunPermissionDecision({
-        backendId: 'agent',
-        permissionMode: 'safe-yolo',
-        toolName: 'Bash',
-        input: { command },
-      })).toBe('denied');
+      await expect(handsOff.handler.handleToolCall('call-1', 'Bash', { command })).resolves.toEqual({ decision: 'denied' });
     }
+
+    expect(published).toEqual([]);
+    await handsOff.dispose('test complete');
 
     // Interactive handler surfaces a pending permission prompt for git push and settles on explicit user answer
     const pending = handler.handleToolCall('push-1', 'Bash', { command: 'git push origin main' });
@@ -96,15 +130,11 @@ describe('MCP policy for execution runs', () => {
     await expect(pending).resolves.toEqual({ decision: 'denied' });
 
     // Local workspace commands and edits remain auto-approved in safe-yolo
-    expect(handler.getImmediateDecision('call-ok-1', 'Bash', { command: 'pnpm test' })?.decision).toBe('approved_for_session');
-    expect(handler.getImmediateDecision('call-ok-2', 'Edit', { file_path: 'src/index.ts' })?.decision).toBe('approved_for_session');
+    expect(handler.getImmediateDecision('call-ok-1', 'Bash', { command: 'pnpm test' })?.decision).toBe('approved');
+    expect(handler.getImmediateDecision('call-ok-2', 'Edit', { file_path: 'src/index.ts' })?.decision).toBe('approved');
 
     // Explicit yolo still auto-approves
-    expect(resolveExecutionRunPermissionDecision({
-      backendId: 'agent',
-      permissionMode: 'yolo',
-      toolName: 'Bash',
-      input: { command: 'git push origin main' },
-    })).toBe('approved_for_session');
+    expect(createExecutionRunPermissionHandler({ backendId: 'agent', permissionMode: 'yolo' })
+      .getImmediateDecision('push-yolo', 'Bash', { command: 'git push origin main' })).toEqual({ decision: 'approved' });
   });
 });

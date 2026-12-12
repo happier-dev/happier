@@ -102,7 +102,7 @@ describe('execution-run hands-off permission ceiling', () => {
     const parent = createExecutionRunPermissionHandler({ permissionMode: 'default', backendId: 'claude',
       workspaceWrites: 'deny', allowedTools: ['Glob', 'Read'] });
     const run = createRunScopedExecutionPermissionHandler({ runId: 'run', controllerOccurrenceId: 'occurrence',
-      handler: { handleToolCall: parent.handleToolCall, abortPendingRequestAndFlush: parent.abortPendingRequestAndFlush },
+      handler: parent,
       toolPolicy: { permissionMode: 'default', backendId: 'claude', workspaceWrites: 'deny',
         allowedTools: ['Read', 'Write'], unlistedTools: 'deny' } });
     expect(run.handler.getImmediateDecision?.('unlisted', 'Glob', { pattern: '*' })).toEqual({ decision: 'denied' });

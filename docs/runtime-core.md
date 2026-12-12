@@ -106,6 +106,13 @@ can offer a separate approval for each command stage, and a network grant can
 arrive for the same tool call. The approval card and Session status Action read
 the same native choice labels and scope from the permission occurrence.
 
+In 0.3 development, Sessions and Runs use the same immediate tool permission
+policy. The policy combines the admitted caller mode, the workspace and tool
+ceilings, and the managed MCP decision. A listed MCP tool set to Ask is eligible
+to run, and its request still needs an answer or a qualifying existing grant.
+A Run without a responder declines the request. The existing Session or Run
+occurrence owns the answer and any exact choice the native runtime offered.
+
 In 0.3 development, native Review runs can ask structured clarification questions
 through their existing execution-run response target, including detached runs.
 The interaction policy distinguishes questions from tool permission requests:

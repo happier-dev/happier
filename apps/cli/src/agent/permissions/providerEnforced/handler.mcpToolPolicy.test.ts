@@ -16,15 +16,17 @@ function catalog(policy: McpServerToolPolicyV1): McpServerCatalogSnapshotV1 {
       toolsSnapshot: { checkedAt: 1, machineId: 'machine', tools: [{ name: 'read_page', title: 'Read page', annotations: { readOnlyHint: true }, tokens: 1 }] } }], bindings: [] } };
 }
 afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
-function fixture(policy: McpServerToolPolicyV1, managedDispatch?: true) {
+function fixture(policy: McpServerToolPolicyV1, options?: { managedDispatch?: true; listedTool?: string }) {
   setActiveAccountSettingsSnapshot({ scopeKey: 'mcp-policy-account', source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], rawSettings: {}, promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] } });
-  const session = createMutableApiSessionClientFixture({ sessionId: 'mcp-policy-session' });
+  const session = createMutableApiSessionClientFixture({ sessionId: 'mcp-policy-session',
+    ...(options?.listedTool ? { metadata: { allowedTools: [options.listedTool] } } : {}),
+  });
   const rpcHandlers = new ServerBoundPermissionRpcHandlerManager(session.sessionId);
   // The authenticated server stamps permission-response RPC authority.
   vi.spyOn(session.rpcHandlerManager, 'registerHandler').mockImplementation((name, handler) => rpcHandlers.registerHandler(name, handler));
   let current = catalog(policy);
   const getMcpToolContext = () => ({ catalog: current, mcpServerIdentities: { docs: { serverId: 'catalog-id', serverTitle: 'Team docs',
-    ...(managedDispatch ? { managedDispatch } : {}) } } });
+    ...(options?.managedDispatch ? { managedDispatch: options.managedDispatch } : {}) } } });
   const handler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[MCP policy]', getWorkspaceWrites: () => 'allow', getMcpToolContext });
   return { session, handler, getMcpToolContext, change(next: McpServerToolPolicyV1) { current = catalog(next); },
     async answer(id: string, fields: Record<string, unknown> = {}) { await rpcHandlers.handlers.get('permission')?.({ id, approved: true, ...fields }); } };
@@ -47,6 +49,22 @@ describe('live MCP policy at the session permission owner', () => {
     const pending = f.handler.handleToolCall('ask', 'mcp__docs__read_page', {});
     expect(f.session.__getAgentState().requests?.ask).toMatchObject({ mcpTool: { server: 'docs', tool: 'read_page', item: { serverId: 'catalog-id' }, serverTitle: 'Team docs', toolTitle: 'Read page', decision: { approval: 'ask', effectClass: 'read' } } });
     await f.answer('ask'); await pending;
+  });
+  it('asks for a tool listed at Session birth and honors a subsequent session grant', async () => {
+    const tool = 'mcp__docs__read_page';
+    const f = fixture({ default: 'ask', overrides: {} }, { listedTool: tool });
+    const pending = f.handler.handleToolCall('birth-list', tool, { page: 'team' });
+    try {
+      expect(f.session.__getAgentState().requests?.['birth-list']).toMatchObject({
+        mcpTool: { decision: { approval: 'ask' } },
+      });
+      await f.answer('birth-list', { allowedTools: [tool] });
+      await expect(pending).resolves.toMatchObject({ decision: 'approved' });
+      await expect(f.handler.handleToolCall('grant', tool, { page: 'next' }))
+        .resolves.toMatchObject({ decision: 'approved_for_session' });
+    } finally {
+      await f.handler.abortPendingRequestsAndFlush('test cleanup');
+    }
   });
   it('rereads Off at answer time and never applies the pending Allow', async () => {
     const f = fixture({ default: 'ask', overrides: {} });
@@ -83,12 +101,13 @@ describe('live MCP policy at the session permission owner', () => {
   });
 
   it('settles only attached Run relay delivery automatically and still asks for its selected effect', async () => {
-    const f = fixture({ default: 'ask', overrides: {} }, true);
+    const f = fixture({ default: 'ask', overrides: {} }, { managedDispatch: true });
     const tool = 'mcp__docs__read_page';
     const args = { page: 'team' };
     const nativeChoices = createMcpPermissionChoices('provider-mcp', null);
     const managedPolicy = { permissionMode: 'default' as const, readContext: f.getMcpToolContext };
     const managed = createRunScopedExecutionPermissionHandler({ runId: 'managed', controllerOccurrenceId: 'managed-occurrence', handler: f.handler,
+      toolPolicy: { permissionMode: 'default', allowedTools: [tool] },
       mcpToolPolicy: managedPolicy });
     let directCatalogAvailable = true;
     const direct = createRunScopedExecutionPermissionHandler({ runId: 'direct', controllerOccurrenceId: 'direct-occurrence', handler: f.handler,
