@@ -3,10 +3,11 @@ import { appendFile, open } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 import { resolveClaudeSessionTranscriptPath } from '@/backends/claude/utils/claudeCheckSession';
-import { resolveClaudeNativeTranscriptFile } from '@/backends/claude/utils/resolveClaudeNativeSessionLogPath';
+import { hasClaudeTranscriptSessionProof, resolveClaudeNativeTranscriptFile } from '@/backends/claude/utils/resolveClaudeNativeSessionLogPath';
 import { resolveConfiguredClaudeConfigDir } from '@/backends/claude/utils/resolveConfiguredClaudeConfigDir';
 import { readClaudeTranscriptRecordSessionId } from '@/backends/claude/utils/readClaudeTranscriptRecordSessionId';
 import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
 import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers';
 
 type TranscriptEntry = Readonly<{
@@ -169,7 +170,15 @@ async function readTailUtf8(path: string, maxBytes: number): Promise<{ text: str
     }
 }
 
-async function repairJsonlTail(params: Readonly<{ transcriptPath: string }>): Promise<void> {
+async function canRepairTranscript(path: string, sessionId: string): Promise<boolean> {
+    if (await hasClaudeTranscriptSessionProof({ path, sessionId, allowIncompleteTail: true })) return true;
+    logger.infoFile('[Claude transcript repair] Skipped write because the transcript identity was unproven', {
+        providerSessionId: sessionId,
+    });
+    return false;
+}
+
+async function repairJsonlTail(params: Readonly<{ transcriptPath: string; sessionId: string }>): Promise<void> {
     const maxBytes = configuration.filesReadMaxBytes;
     const effectiveMaxBytes = Number.isFinite(maxBytes) ? Math.max(1, Math.trunc(maxBytes)) : 1;
 
@@ -201,23 +210,24 @@ async function repairJsonlTail(params: Readonly<{ transcriptPath: string }>): Pr
             if (lastNewlineIndex === -1) return;
 
             const tailLine = buf.slice(lastNewlineIndex + 1).toString('utf8').trim();
-            if (tailLine.length === 0) {
-                await appendFile(params.transcriptPath, '\n');
-                return;
+            let hasCompleteTail = tailLine.length === 0;
+            if (!hasCompleteTail) {
+                try {
+                    JSON.parse(tailLine);
+                    hasCompleteTail = true;
+                } catch {
+                    // Give an incomplete line time to settle before dropping it.
+                }
             }
-
-            try {
-                JSON.parse(tailLine);
-                await appendFile(params.transcriptPath, '\n');
-                return;
-            } catch {
-                // Fall through: invalid last line. Prefer waiting briefly for an in-flight write to settle
-                // rather than truncating immediately and potentially losing data.
-            }
-
-            if (settleEnabled && Date.now() < deadline) {
+            if (!hasCompleteTail && settleEnabled && Date.now() < deadline) {
                 await new Promise((resolve) => setTimeout(resolve, effectivePollIntervalMs));
                 continue;
+            }
+
+            if (!await canRepairTranscript(params.transcriptPath, params.sessionId)) return;
+            if (hasCompleteTail) {
+                await appendFile(params.transcriptPath, '\n');
+                return;
             }
 
             const truncateTo = start + lastNewlineIndex + 1;
@@ -252,7 +262,7 @@ export async function repairClaudeTranscriptAfterInterrupt(params: Readonly<{
     const settled = await waitForTranscriptToSettle({ transcriptPath: path }).catch(() => false);
     if (!settled) return;
 
-    await repairJsonlTail({ transcriptPath: path });
+    await repairJsonlTail({ transcriptPath: path, sessionId });
 
     const computeMissingToolResults = async (): Promise<{ missing: string[]; text: string; toolUseEntry: TranscriptEntry | null }> => {
         const { text, truncatedPrefix } = await readTailUtf8(path, configuration.filesReadMaxBytes).catch(() => ({
@@ -305,6 +315,7 @@ export async function repairClaudeTranscriptAfterInterrupt(params: Readonly<{
     // chained to the tool_use entry and carries the session identity of a real conversation entry.
     const recordedSessionId = readClaudeTranscriptRecordSessionId(toolUseEntry);
     if (recordedSessionId && recordedSessionId !== sessionId) return;
+    if (!await canRepairTranscript(path, sessionId)) return;
     const appended = JSON.stringify({
         parentUuid: toolUseEntry.uuid,
         isSidechain: toolUseEntry.isSidechain ?? false,

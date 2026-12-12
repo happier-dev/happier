@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 
 import { getProjectPath } from './path';
-import { resolveClaudeNativeSessionLogPath } from './resolveClaudeNativeSessionLogPath';
+import { resolveClaudeNativeSessionLogPath, resolveRecordedClaudeResumeTranscript } from './resolveClaudeNativeSessionLogPath';
 
 it('resolves the linked native transcript after a different workspace is selected', async () => {
   const root = await mkdtemp(join(tmpdir(), 'happier-claude-linked-resume-'));
@@ -21,7 +21,7 @@ it('resolves the linked native transcript after a different workspace is selecte
     vi.stubEnv('CLAUDE_CONFIG_DIR', configDir);
     await mkdir(linkedProject, { recursive: true });
     await mkdir(selectedProject, { recursive: true });
-    await writeFile(transcriptPath, row);
+    await writeFile(transcriptPath, `${row}{"type":`);
     await writeFile(join(selectedProject, `${sessionId}.jsonl`), row);
     const metadata = {
       path: workspace,
@@ -33,6 +33,9 @@ it('resolves the linked native transcript after a different workspace is selecte
 
     const nativePath = await realpath(transcriptPath);
     await expect(resolveClaudeNativeSessionLogPath({ vendorResumeId: sessionId, metadata })).resolves.toBe(nativePath);
+    await expect(resolveRecordedClaudeResumeTranscript({
+      sessionId, metadata, configDir, importedHandoffProjectId: 'missing-imported-project',
+    })).resolves.toBeNull();
     await rm(transcriptPath);
     await expect(resolveClaudeNativeSessionLogPath({ vendorResumeId: sessionId, metadata })).resolves.toBeNull();
   } finally {

@@ -4,13 +4,12 @@ import { flattenLazyDirectoryTree } from './flattenLazyDirectoryTree';
 import type { LazyDirectoryTreeEntry, LazyDirectoryTreeLoadResult } from './lazyDirectoryTreeTypes';
 
 function normalizeDirectoryPath(input: string): string {
-    const trimmed = input.trim();
-    if (trimmed === '/') return '/';
-    const windowsRootMatch = /^([A-Za-z]:)[\\/]*$/.exec(trimmed);
+    if (input === '/') return '/';
+    const windowsRootMatch = /^([A-Za-z]:)[\\/]*$/.exec(input);
     if (windowsRootMatch) {
         return `${windowsRootMatch[1]}\\`;
     }
-    return trimmed.replace(/\/+$/g, '');
+    return input.replace(/\/+$/g, '');
 }
 
 function normalizeExpandedPaths(paths: readonly string[]): string[] {

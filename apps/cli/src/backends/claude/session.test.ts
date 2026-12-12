@@ -987,6 +987,30 @@ describe('Session', () => {
     }
   });
 
+  it('rejects a recorded transcript whose native records belong to another session', async () => {
+    const configDir = mkdtempSync(join(tmpdir(), 'happier-claude-resume-'));
+    vi.stubEnv('CLAUDE_CONFIG_DIR', configDir);
+    const sessionId = 'sess_linked';
+    const transcriptDir = join(configDir, 'projects', 'recorded-project');
+    const transcriptPath = join(transcriptDir, `${sessionId}.jsonl`);
+    const metadata = createMetadataStub({ claudeSessionId: sessionId, claudeTranscriptPath: transcriptPath });
+    const session = createSession(createSessionClientStub({ getMetadataSnapshot: () => metadata }), ['--resume', sessionId]);
+
+    try {
+      mkdirSync(transcriptDir, { recursive: true });
+      writeClaudeTranscriptInit(transcriptPath, 'sess_unrelated');
+
+      await expect(session.prepareRecordedResumeTranscript()).rejects.toMatchObject({
+        code: 'claude_resume_session_unavailable',
+        providerSessionId: sessionId,
+      });
+      expect(session.getResumableSessionIdentity()).toEqual({ sessionId, transcriptPath: null });
+    } finally {
+      session.cleanup();
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  });
+
   it('keeps a hook-observed session id provisional for remote resume until its transcript materializes', async () => {
     const tempDir = mkdtempSync(join(tmpdir(), 'happier-claude-session-'));
     vi.stubEnv('CLAUDE_CONFIG_DIR', tempDir);

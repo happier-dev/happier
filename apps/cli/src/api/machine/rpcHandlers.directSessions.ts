@@ -52,7 +52,7 @@ import { validateDirectMachineSource } from '@/api/directSessions/security/valid
 import { findTrustedDirectSessionOwner } from '@/api/directSessions/takeover/findTrustedDirectSessionOwner';
 import { loadLinkedDirectSession } from '@/api/directSessions/takeover/loadLinkedDirectSession';
 import { resolveDirectTakeoverSpawnOptions } from '@/api/directSessions/takeover/resolveDirectTakeoverSpawnOptions';
-import { readSessionDirectoryPlatformError } from '@/daemon/startup/ensureSessionDirectory';
+import { ensureSessionDirectory, readSessionDirectoryPlatformError } from '@/daemon/startup/ensureSessionDirectory';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { logger } from '@/utils/logger';
@@ -684,14 +684,23 @@ export function registerMachineDirectSessionsRpcHandlers(params: Readonly<{
     });
     if (!spawnOptions) return err('invalid_request', 'direct_session_directory_unavailable');
     const originalDirectoryError = readSessionDirectoryPlatformError(spawnOptions.directory);
-    if (request.workspaceDirectory && !originalDirectoryError) {
-      return err('invalid_request', 'direct_session_workspace_selection_unavailable');
-    }
-    const directoryError = request.workspaceDirectory
-      ? readSessionDirectoryPlatformError(request.workspaceDirectory)
-      : originalDirectoryError;
-    if (directoryError) {
-      return { ...err('internal_error', directoryError.errorMessage), errorDetail: directoryError.errorDetail };
+    if (request.workspaceDirectory) {
+      if (!originalDirectoryError) return err('invalid_request', 'direct_session_workspace_selection_unavailable');
+      const directory = await ensureSessionDirectory({
+        directory: request.workspaceDirectory,
+        approvedNewDirectoryCreation: false,
+      });
+      if (!directory.ok) {
+        const { response } = directory;
+        return response.type === 'error'
+          ? { ...err('invalid_request', response.errorMessage), errorDetail: response.errorDetail }
+          : err('invalid_request', 'direct_session_workspace_unavailable');
+      }
+    } else if (originalDirectoryError) {
+      return {
+        ...err('internal_error', originalDirectoryError.errorMessage),
+        errorDetail: originalDirectoryError.errorDetail,
+      };
     }
     if (trustedOwner && trustedOwner.happySessionId !== request.sessionId) {
       control.signal.throwIfAborted();
@@ -760,7 +769,7 @@ export function registerMachineDirectSessionsRpcHandlers(params: Readonly<{
       updater: (current) => {
         const next: Record<string, unknown> = { ...current };
         delete next.directSessionV1;
-        if (typeof next.path !== 'string' || !next.path.trim()) {
+        if (request.workspaceDirectory || typeof next.path !== 'string' || !next.path.trim()) {
           next.path = directSpawnOptions.directory;
         }
         next.externalHistoryImportV1 = {

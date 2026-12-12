@@ -82,6 +82,17 @@ describe('ensureSessionDirectory', () => {
     });
   });
 
+  it('rejects an existing file in place of a directory', async () => {
+    const root = await createTempRoot();
+    const directory = join(root, 'file');
+    await fs.writeFile(directory, 'content');
+
+    await expect(ensureSessionDirectory({ directory, approvedNewDirectoryCreation: false })).resolves.toMatchObject({
+      ok: false,
+      response: { type: 'error', errorCode: 'DIRECTORY_CREATE_FAILED' },
+    });
+  });
+
   it('creates missing directory when approved', async () => {
     const root = await createTempRoot();
     const directory = join(root, 'missing', 'nested');

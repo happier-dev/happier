@@ -138,6 +138,8 @@ export type AgentHandoffConfig = Readonly<{
     vendorStateTransfer: VendorHandoffSupportLevel;
     existingState?: boolean;
     requiresExplicitSessionId?: boolean;
+    /** Native transcript and checkpoint facts invalidated when the target binding is written. */
+    sourcePlacementMetadataKeys?: readonly string[];
 }>;
 
 export type AgentLocalControlConfig = Readonly<{

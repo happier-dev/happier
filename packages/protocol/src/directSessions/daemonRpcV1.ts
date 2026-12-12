@@ -484,7 +484,7 @@ export const DirectSessionTakeoverRequestSchema = lazySchema(() => z
     forceStop: z.boolean().optional(),
     requestId: z.string().trim().min(1).optional(),
     terminal: SpawnSessionTerminalSchema.optional(),
-    workspaceDirectory: z.string().trim().min(1).optional(),
+    workspaceDirectory: z.string().refine((path) => path.trim().length > 0).optional(),
   })
   .passthrough());
 export type DirectSessionTakeoverRequest = z.infer<typeof DirectSessionTakeoverRequestSchema>;

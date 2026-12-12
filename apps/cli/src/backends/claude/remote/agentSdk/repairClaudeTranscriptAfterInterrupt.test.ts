@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -34,6 +34,7 @@ describe('repairClaudeTranscriptAfterInterrupt', () => {
                 type: 'assistant',
                 uuid: 'asst_1',
                 isSidechain: false,
+                sessionId: 'sess_1',
                 message: {
                     role: 'assistant',
                     content: [
@@ -144,6 +145,30 @@ describe('repairClaudeTranscriptAfterInterrupt', () => {
 
         await repairClaudeTranscriptAfterInterrupt({ sessionId: 'sess_1', transcriptPath, workDir, claudeConfigDir });
         expect(await readFile(transcriptPath, 'utf8')).toBe(repaired);
+    });
+
+    it.each([
+        { recordedId: 'sess_unrelated', repairsTail: false },
+        { recordedId: 'sess_expected', repairsTail: true },
+    ])('repairs an incomplete tail only when its native records prove ownership ($recordedId)', async ({ recordedId, repairsTail }) => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-claude-repair-unrelated-'));
+        const claudeConfigDir = join(root, 'claude-config');
+        const workDir = join(root, 'selected-workspace');
+        const transcriptDir = getProjectPath(join(root, 'recorded-workspace'), claudeConfigDir);
+        const transcriptPath = join(transcriptDir, 'sess_expected.jsonl');
+        const completedRecord = `${JSON.stringify({ type: 'user', uuid: 'first-message', sessionId: recordedId })}\n`;
+        const original = `${completedRecord}{"type":`;
+        try {
+            await mkdir(transcriptDir, { recursive: true });
+            await writeFile(transcriptPath, original, 'utf8');
+
+            const { repairClaudeTranscriptAfterInterrupt } = await import('./repairClaudeTranscriptAfterInterrupt');
+            await repairClaudeTranscriptAfterInterrupt({ sessionId: 'sess_expected', transcriptPath, workDir, claudeConfigDir });
+
+            expect(await readFile(transcriptPath, 'utf8')).toBe(repairsTail ? completedRecord : original);
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
     });
 
     it('ignores tool_use blocks echoed by non-conversation entries such as api-request-blob', async () => {
@@ -381,6 +406,7 @@ describe('repairClaudeTranscriptAfterInterrupt', () => {
                 type: 'assistant',
                 uuid: 'asst_1',
                 isSidechain: false,
+                sessionId: 'sess_1',
                 message: {
                     role: 'assistant',
                     content: [
@@ -427,6 +453,7 @@ describe('repairClaudeTranscriptAfterInterrupt', () => {
                 type: 'assistant',
                 uuid: 'asst_1',
                 isSidechain: false,
+                sessionId: 'sess_1',
                 message: {
                     role: 'assistant',
                     content: [

@@ -438,6 +438,8 @@ Same-machine session handoff extends the existing tracked handoff operation and 
 
 Source start validates a distinct local destination before stopping the session. Once the target is committed, source cleanup preserves its v2 job and does not stop the resumed session on the same daemon. Cancellation addresses that shared job once through the existing abort owner. The v1 cleanup adapter remains available for source cleanup; it cannot mutate an uncommitted v2 target job.
 
+For a Claude transcript transfer, the target importer carries the installed project through the existing resume environment. The runner verifies the requested native conversation in that project before reporting readiness. Final handoff binding drops source transcript and checkpoint references through the shared Agent metadata projector. Later resumes use the target binding until the target runtime publishes its proven transcript path.
+
 ### Existing-state session handoff (development)
 
 The existing Start/Prepare handoff schemas accept optional `stateTransfer: 'existing'`. The public `session.handoff` CLI Action consumes the existing tracked source entry point, whose coordinator requires source and target daemons to advertise `existingState: true` through their v2 capability owner before source stop/export. The raw source handler independently checks target support before effects. Missing or older peer support refuses admission. Explicit `transfer` normalizes to omission on outgoing requests so default transfer retains its existing peer contract.

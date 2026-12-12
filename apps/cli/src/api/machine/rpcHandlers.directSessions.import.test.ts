@@ -111,6 +111,37 @@ describe('direct-session import operation', () => {
     expect(spawnSession).not.toHaveBeenCalled();
   });
 
+  it.skipIf(process.platform === 'win32')('does not import history when the selected workspace is gone', async () => {
+    session.metadata = JSON.stringify({ ...JSON.parse(session.metadata), path: 'C:\\Users\\me\\work' });
+    const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: {} });
+
+    const result = await handlers.get(RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_PERSIST)!({
+      ...input,
+      workspaceDirectory: join(root, 'missing'),
+    });
+
+    expect(post).not.toHaveBeenCalled();
+    expect(spawnSession).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: false, errorCode: 'invalid_request' });
+    expect(JSON.parse(session.metadata)).toHaveProperty('directSessionV1');
+  });
+
+  it.skipIf(process.platform === 'win32')('persists the selected workspace during conversion even when startup leaves the old path', async () => {
+    const workspaceDirectory = join(root, 'selected ');
+    await mkdir(workspaceDirectory);
+    session.metadata = JSON.stringify({ ...JSON.parse(session.metadata), path: 'C:\\Users\\me\\work' });
+    vi.spyOn(axios, 'post').mockResolvedValue({
+      status: 200,
+      data: { didWrite: true, message: { id: 'm1', seq: 1, createdAt: 1, localId: 'l1' } },
+    });
+
+    const result = await handlers.get(RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_PERSIST)!({ ...input, workspaceDirectory });
+
+    expect(result).toEqual({ ok: true, converted: true });
+    expect(JSON.parse(session.metadata)).toMatchObject({ path: workspaceDirectory });
+    expect(JSON.parse(session.metadata)).not.toHaveProperty('directSessionV1');
+  });
+
   it('retries a cancelled import with stable message IDs, completes conversion, and disables stop once starting', async () => {
     const localIds: string[] = [];
     let releaseFirst!: () => void;

@@ -41,8 +41,8 @@ function resolvePathForComparison(path: string, platform: NodeJS.Platform): stri
 
 export function validateMachineBrowsePath(input: ValidateMachineBrowsePathInput): MachineBrowsePathValidationResult {
   const platform = input.platform ?? process.platform
-  const rawPath = String(input.targetPath ?? '').trim()
-  if (!rawPath) {
+  const rawPath = input.targetPath
+  if (!rawPath.trim()) {
     return { valid: false, error: 'Path is required' }
   }
   if (platform === 'win32' ? !win32.isAbsolute(rawPath) : !posix.isAbsolute(rawPath)) {

@@ -30,7 +30,17 @@ export async function ensureSessionDirectory(opts: {
   if (platformError) return { ok: false, response: platformError };
 
   try {
-    await fs.access(opts.directory);
+    const entry = await fs.stat(opts.directory);
+    if (!entry.isDirectory()) {
+      return {
+        ok: false,
+        response: {
+          type: 'error',
+          errorCode: SPAWN_SESSION_ERROR_CODES.DIRECTORY_CREATE_FAILED,
+          errorMessage: `A file already exists at '${opts.directory}'. Please choose a different directory.`,
+        },
+      };
+    }
     return { ok: true, directoryCreated: false };
   } catch {
     if (!opts.approvedNewDirectoryCreation) {

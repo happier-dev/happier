@@ -1,11 +1,16 @@
 import { realpath, stat } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
+
+import { readJsonlFileForward } from '@/api/directSessions/filePaging/jsonlForwardReader';
 import {
   readRecordedClaudeDirectSessionSource,
   resolveClaudeDirectSessionFile,
 } from '../directSessions/resolveClaudeDirectSessionFile';
 import { resolveClaudeSessionTranscriptPath } from './claudeCheckSession';
 import { resolveConfiguredClaudeConfigDir } from './resolveConfiguredClaudeConfigDir';
+import { readClaudeTranscriptRecordSessionId } from './readClaudeTranscriptRecordSessionId';
+
+export const CLAUDE_HANDOFF_IMPORTED_PROJECT_ID_ENV = 'HAPPIER_CLAUDE_HANDOFF_IMPORTED_PROJECT_ID';
 
 export async function resolveClaudeNativeTranscriptFile(input: Readonly<{
   sessionId: string;
@@ -25,25 +30,77 @@ export async function resolveClaudeNativeTranscriptFile(input: Readonly<{
   }
 }
 
+export async function hasClaudeTranscriptSessionProof(input: Readonly<{
+  path: string;
+  sessionId: string;
+  allowIncompleteTail?: boolean;
+}>): Promise<boolean> {
+  let hasMatchingRecord = false;
+  let offsetBytes = 0;
+  try {
+    while (true) {
+      const page = await readJsonlFileForward({
+        filePath: input.path,
+        offsetBytes,
+        maxBytes: 64 * 1024,
+        maxItems: Number.POSITIVE_INFINITY,
+        // A page budget must not make a valid first prompt ineligible for resume.
+        maxOversizeLineBytes: Number.POSITIVE_INFINITY,
+      });
+      if (page.truncated) return false;
+      for (const item of page.items) {
+        const rowSessionId = readClaudeTranscriptRecordSessionId(item.value);
+        if (!rowSessionId) continue;
+        if (rowSessionId !== input.sessionId) return false;
+        hasMatchingRecord = true;
+      }
+      if (page.reachedEnd) return hasMatchingRecord;
+      if (!page.hitPageLimit) return input.allowIncompleteTail === true && hasMatchingRecord;
+      if (page.nextOffsetBytes <= offsetBytes) return false;
+      offsetBytes = page.nextOffsetBytes;
+    }
+  } catch {
+    return false;
+  }
+}
+
+export async function resolveProvenClaudeNativeTranscriptFile(input: Readonly<{
+  sessionId: string;
+  candidate: string;
+  configDir: string;
+  allowIncompleteTail?: boolean;
+}>): Promise<string | null> {
+  const path = await resolveClaudeNativeTranscriptFile(input);
+  return path && await hasClaudeTranscriptSessionProof({ ...input, path }) ? path : null;
+}
+
 /** Undefined means there is no recorded transcript for this identity. Null means its file is unavailable. */
 export async function resolveRecordedClaudeResumeTranscript(input: Readonly<{
   sessionId: string;
   metadata: Record<string, unknown>;
   configDir: string;
+  importedHandoffProjectId?: string;
 }>): Promise<string | null | undefined> {
-  const { sessionId, metadata, configDir } = input;
+  const { sessionId, metadata, configDir, importedHandoffProjectId } = input;
   const linkedSource = readRecordedClaudeDirectSessionSource(metadata.directSessionV1, sessionId, metadata.claudeSessionId);
   const recordedPath = (metadata.claudeSessionId == null || metadata.claudeSessionId === sessionId)
     && typeof metadata.claudeTranscriptPath === 'string' ? metadata.claudeTranscriptPath.trim() : '';
   const importedSource = recordedPath ? null : readRecordedClaudeDirectSessionSource(metadata.externalHistoryImportV1, sessionId, metadata.claudeSessionId);
-  const source = linkedSource ?? importedSource;
+  // Target import owns the exact project until the handoff publishes the new binding.
+  const source = importedHandoffProjectId !== undefined
+    ? { kind: 'claudeConfig' as const, configDir, projectId: importedHandoffProjectId }
+    : linkedSource ?? importedSource;
   if (source) {
     const file = await resolveClaudeDirectSessionFile({ source, remoteSessionId: sessionId, lookup: 'recorded-project' });
     if (!file) return null;
-    return await resolveClaudeNativeTranscriptFile({ sessionId, candidate: resolve(file.filePath), configDir });
+    return await resolveProvenClaudeNativeTranscriptFile({
+      sessionId, candidate: resolve(file.filePath), configDir, allowIncompleteTail: true,
+    });
   }
   if (!recordedPath) return undefined;
-  return await resolveClaudeNativeTranscriptFile({ sessionId, candidate: recordedPath, configDir });
+  return await resolveProvenClaudeNativeTranscriptFile({
+    sessionId, candidate: recordedPath, configDir, allowIncompleteTail: true,
+  });
 }
 
 export async function resolveClaudeNativeSessionLogPath(input: Readonly<{

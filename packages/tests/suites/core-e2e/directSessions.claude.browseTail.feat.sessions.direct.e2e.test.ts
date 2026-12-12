@@ -16,7 +16,7 @@ import { createDataKeyRpcClient, createRpcClient, unwrapDataKeyRpcResult, unwrap
 import { waitFor } from '../../src/testkit/timing';
 import {
   fakeClaudeFixturePath,
-  waitForFakeClaudeInvocation,
+  readFakeClaudeLogEvents,
   waitForFakeClaudeUserText,
 } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
@@ -265,7 +265,7 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
     const testDir = run.testDir(foreignWorkspace ? 'direct-claude-cross-platform-takeover' : 'direct-sessions-claude-takeover-persist');
     const daemonHomeDir = resolve(join(testDir, 'daemon-home'));
     const claudeConfigDir = resolve(join(testDir, '.claude'));
-    const workspaceDir = resolve(join(testDir, 'selected-workspace'));
+    const workspaceDir = resolve(join(testDir, foreignWorkspace ? 'selected-workspace ' : 'selected-workspace'));
     await mkdir(workspaceDir, { recursive: true });
     const originalWorkspace = foreignWorkspace ? 'C:\\Users\\me' : workspaceDir;
     const claudeProjectId = foreignWorkspace ? 'C--Users-me' : resolveClaudeProjectId(workspaceDir);
@@ -451,8 +451,15 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
       expect(stopped.status).toBe(200);
       expect(['stopped', 'requested']).toContain(stopped.data.status);
       await waitFor(
-        async () => (await fetchSessionV2(server!.baseUrl, auth.token, sessionId)).active === false,
-        { timeoutMs: 30_000, context: 'converted direct session becomes inactive before queued resume' },
+        async () => {
+          const listed = await daemonControlPostJson<{ children: Array<{ happySessionId: string }> }>({
+            port: daemon!.state.httpPort,
+            path: '/list',
+            controlToken: daemon!.state.controlToken,
+          });
+          return listed.status === 200 && !listed.data.children.some((child) => child.happySessionId === sessionId);
+        },
+        { timeoutMs: 30_000, context: 'daemon releases the converted session runner before queued resume' },
       );
 
       const localId = `persisted-post-${randomUUID()}`;
@@ -508,12 +515,17 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
       );
       expect(deliveredText).toContain('persisted follow-up prompt');
       if (foreignWorkspace) {
-        await waitForFakeClaudeInvocation(fakeClaudeLogPath, (invocation) => {
-          const resumeIndex = invocation.argv.indexOf('--resume');
-          return resumeIndex >= 0
-            && invocation.argv[resumeIndex + 1] === 'sess-direct-persist'
-            && invocation.cwd === workspaceDir;
-        });
+        const events = await readFakeClaudeLogEvents(fakeClaudeLogPath);
+        const promptEvent = events.find((event) =>
+          event.type === 'sdk_stdin' && event.userTextPreview === deliveredText);
+        expect(promptEvent?.invocationId).toEqual(expect.any(String));
+        const invocation = events.find((event) =>
+          event.type === 'invocation' && event.invocationId === promptEvent?.invocationId);
+        expect(invocation?.cwd).toBe(workspaceDir);
+        const argv = Array.isArray(invocation?.argv) ? invocation.argv : [];
+        const resumeIndex = argv.indexOf('--resume');
+        expect(resumeIndex).toBeGreaterThanOrEqual(0);
+        expect(argv[resumeIndex + 1]).toBe('sess-direct-persist');
       }
     } finally {
       ui.close();

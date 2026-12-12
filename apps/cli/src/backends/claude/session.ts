@@ -36,7 +36,11 @@ import {
     hasClaudeMaterializedSessionTranscript,
     resolveClaudeSessionTranscriptPath,
 } from './utils/claudeCheckSession';
-import { resolveRecordedClaudeResumeTranscript, resolveClaudeNativeTranscriptFile } from './utils/resolveClaudeNativeSessionLogPath';
+import {
+    CLAUDE_HANDOFF_IMPORTED_PROJECT_ID_ENV,
+    resolveRecordedClaudeResumeTranscript,
+    resolveProvenClaudeNativeTranscriptFile,
+} from './utils/resolveClaudeNativeSessionLogPath';
 import { readExplicitClaudeResumeSessionIdFromArgs } from './utils/claudeResumeArgs';
 import {
     createClaudeProviderActivityLedger,
@@ -50,8 +54,6 @@ import {
 } from './utils/sessionHookAttribution';
 import { ClaudeConnectedServiceAuthGroupRequestFence } from './connectedServices/claudeConnectedServiceAuthGroupRequestFence';
 import type { SessionProviderInputConsumer } from '@/agent/runtime/sessionInput/types';
-import { readJsonlFileForward } from '@/api/directSessions/filePaging/jsonlForwardReader';
-import { readClaudeTranscriptRecordSessionId } from './utils/readClaudeTranscriptRecordSessionId';
 import { readSessionTranscriptStorage } from '@/agent/runtime/readSessionTranscriptStorage';
 
 export type SessionFoundInfo = {
@@ -166,46 +168,18 @@ function readRecord(value: unknown): Record<string, unknown> | null {
         : null;
 }
 
-async function readClaudeTranscriptProofSessionId(path: string): Promise<string | null> {
-    let proofSessionId: string | null = null;
-    let offsetBytes = 0;
-    try {
-        while (true) {
-            const page = await readJsonlFileForward({
-                filePath: path,
-                offsetBytes,
-                maxBytes: 64 * 1024,
-                maxItems: Number.POSITIVE_INFINITY,
-                // A page budget must not make a valid first prompt ineligible for resume.
-                maxOversizeLineBytes: Number.POSITIVE_INFINITY,
-            });
-            for (const item of page.items) {
-                const rowSessionId = readClaudeTranscriptRecordSessionId(item.value);
-                if (!rowSessionId) continue;
-                if (proofSessionId && proofSessionId !== rowSessionId) return null;
-                proofSessionId = rowSessionId;
-            }
-            if (page.reachedEnd) return proofSessionId;
-            if (!page.hitPageLimit || page.nextOffsetBytes <= offsetBytes) return null;
-            offsetBytes = page.nextOffsetBytes;
-        }
-    } catch {
-        return null;
-    }
-}
-
 async function isProvenClaudeTranscriptPath(params: Readonly<{
     sessionId: string;
     transcriptPath: string | null;
 }>): Promise<boolean> {
     const transcriptPath = params.transcriptPath;
     if (!transcriptPath) return false;
-    const nativePath = await resolveClaudeNativeTranscriptFile({
+    const nativePath = await resolveProvenClaudeNativeTranscriptFile({
         candidate: transcriptPath,
         sessionId: params.sessionId,
         configDir: resolveConfiguredClaudeConfigDir({ env: process.env }),
     });
-    return nativePath !== null && await readClaudeTranscriptProofSessionId(nativePath) === params.sessionId;
+    return nativePath !== null;
 }
 
 function isClaudeNativeTranscriptPathCandidate(params: Readonly<{
@@ -382,6 +356,7 @@ export class Session {
     private providerInputAdmissionClosed = false;
     private connectedServiceExactApplicationHandler: (() => Promise<void>) | null = null;
     private readonly reportSessionMetadataToDaemon: SessionMetadataDaemonReporter | null;
+    private readonly importedHandoffProjectId?: string;
     
     /** Keep alive interval reference for cleanup */
     private keepAliveTimer: NodeJS.Timeout | null = null;
@@ -452,6 +427,10 @@ export class Session {
         this.claudeStatuslineForwarder = opts.claudeStatuslineForwarder ?? null;
         this.jsRuntime = opts.jsRuntime ?? 'node';
         this.startedBy = opts.startedBy ?? 'terminal';
+        if (this.startedBy === 'daemon') {
+            this.importedHandoffProjectId = process.env[CLAUDE_HANDOFF_IMPORTED_PROJECT_ID_ENV];
+            delete process.env[CLAUDE_HANDOFF_IMPORTED_PROJECT_ID_ENV];
+        }
         this.terminalRuntime = opts.terminalRuntime ?? null;
         this.defaultSystemPromptText =
             typeof opts.defaultSystemPromptText === 'string' && opts.defaultSystemPromptText.trim().length > 0
@@ -508,13 +487,13 @@ export class Session {
 
     async prepareRecordedResumeTranscript(): Promise<void> {
         const sessionId = this.sessionId;
-        const metadata = this.client.getMetadataSnapshot?.();
-        if (!sessionId || !this.sessionIdMustBeResumed || this.transcriptPath || !metadata) return;
+        if (!sessionId || !this.sessionIdMustBeResumed || this.transcriptPath) return;
 
         const transcriptPath = await resolveRecordedClaudeResumeTranscript({
             sessionId,
-            metadata,
+            metadata: this.client.getMetadataSnapshot?.() ?? {},
             configDir: resolveConfiguredClaudeConfigDir({ env: process.env }),
+            importedHandoffProjectId: this.importedHandoffProjectId,
         });
         if (transcriptPath === null) throw new ClaudeResumeSessionUnavailableError(sessionId);
         if (transcriptPath) this.transcriptPath = transcriptPath;
