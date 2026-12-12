@@ -1,4 +1,4 @@
-import { watch, type FSWatcher } from 'node:fs';
+import { watch, type BigIntStats, type FSWatcher } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { join, posix, win32 } from 'node:path';
 import {
@@ -149,7 +149,7 @@ export const FolderFileArrivedPayloadV1Schema = defineProtocolObject({
     sourceInstanceId: idSchema,
 }, { policy: 'closed' });
 
-type FileSnapshot = Readonly<{ sizeBytes: number; mtimeMs: number }>;
+type FileSnapshot = Readonly<{ sizeBytes: number; mtimeMs: number; fileIdentity?: string }>;
 
 type FolderCheckpointV1 = Readonly<{
     v: 1;
@@ -160,9 +160,8 @@ type FolderCheckpointV1 = Readonly<{
 }>;
 
 type PendingSettledFile = Readonly<{
-    relativePath: string;
-    sizeBytes: number;
-    mtimeMs: number;
+    file: FileSnapshot;
+    changeTimeNs: string;
     arrivedAt: number;
 }>;
 
@@ -193,6 +192,14 @@ function checkpointKey(stateKey: string): string {
 
 const SCAN_STAT_CONCURRENCY = 16;
 
+function snapshotFile(info: BigIntStats): FileSnapshot {
+    return {
+        sizeBytes: Number(info.size),
+        mtimeMs: Number(info.mtimeNs / 1_000_000n),
+        ...(info.ino === 0n ? {} : { fileIdentity: `${info.dev}:${info.ino}` }),
+    };
+}
+
 async function scanDirectorySnapshot(directoryPath: string): Promise<Record<string, FileSnapshot>> {
     const entries = await readdir(directoryPath, { withFileTypes: true });
     const fileEntries = entries.filter((entry) => entry.isFile());
@@ -207,12 +214,9 @@ async function scanDirectorySnapshot(directoryPath: string): Promise<Record<stri
             nextIndex = index + 1;
             const entry = fileEntries[index]!;
             try {
-                const info = await stat(join(directoryPath, entry.name));
+                const info = await stat(join(directoryPath, entry.name), { bigint: true });
                 if (info.isFile()) {
-                    snapshot[entry.name] = {
-                        sizeBytes: info.size,
-                        mtimeMs: Math.trunc(info.mtimeMs),
-                    };
+                    snapshot[entry.name] = snapshotFile(info);
                 }
             } catch {
                 // File disappeared before stat; ignore transient entry.
@@ -232,7 +236,7 @@ function sameFileSnapshotMap(
     for (const key of aKeys) {
         const av = a[key];
         const bv = b[key];
-        if (!av || !bv || av.sizeBytes !== bv.sizeBytes || av.mtimeMs !== bv.mtimeMs) return false;
+        if (!av || !bv || av.sizeBytes !== bv.sizeBytes || av.mtimeMs !== bv.mtimeMs || av.fileIdentity !== bv.fileIdentity) return false;
     }
     return true;
 }
@@ -295,19 +299,16 @@ export function createFolderArrivalEventSourceAdapter(
             void (async () => {
                 try {
                     if (liveWatchers.get(state.basis) !== state) return;
-                    const firstStat = await stat(fullPath);
+                    const firstStat = await stat(fullPath, { bigint: true });
                     if (liveWatchers.get(state.basis) !== state || state.settleTimers.get(filename) !== timer) return;
                     if (!firstStat.isFile()) {
                         state.settledQueue.delete(filename);
                         await wakeCallback?.(sourceInstanceId);
                         return;
                     }
-                    const sizeBytes = firstStat.size;
-                    const mtimeMs = Math.trunc(firstStat.mtimeMs);
                     state.settledQueue.set(filename, {
-                        relativePath: filename,
-                        sizeBytes,
-                        mtimeMs,
+                        file: snapshotFile(firstStat),
+                        changeTimeNs: String(firstStat.ctimeNs),
                         arrivedAt: now(),
                     });
                     await wakeCallback?.(sourceInstanceId);
@@ -522,28 +523,32 @@ export function createFolderArrivalEventSourceAdapter(
             const nextFiles: Record<string, FileSnapshot> = {};
             for (const [name, snap] of Object.entries(baselineFiles)) {
                 if (!presentEntries.has(name)) continue;
-                if (reconcile && !newlyAttached && !Object.hasOwn(stored.files, name)
-                    && (state.settleTimers.has(name) || state.settledQueue.has(name))) continue;
+                if (reconcile && !newlyAttached && (state.settleTimers.has(name) || state.settledQueue.has(name))) {
+                    // A named observation still needs its previous identity to tell an edit from a replacement.
+                    if (Object.hasOwn(stored.files, name)) nextFiles[name] = stored.files[name]!;
+                    continue;
+                }
                 nextFiles[name] = snap;
             }
             const observations: PluginEventObservationV1[] = [];
             const committedSettled = newlyAttached ? [] : Array.from(state.settledQueue.entries());
             for (const [relativePath, settled] of committedSettled) {
-                const alreadyPresent = Object.prototype.hasOwnProperty.call(stored.files, relativePath);
+                const previous = Object.hasOwn(stored.files, relativePath) ? stored.files[relativePath] : undefined;
+                const { file } = settled;
                 if (presentEntries.has(relativePath)) {
-                    nextFiles[relativePath] = {
-                        sizeBytes: settled.sizeBytes,
-                        mtimeMs: settled.mtimeMs,
-                    };
+                    nextFiles[relativePath] = file;
                 }
-                if (alreadyPresent) {
+                // Older checkpoints and filesystems without a file ID retain the existing name-based baseline.
+                if (previous && (!previous.fileIdentity || !file.fileIdentity || previous.fileIdentity === file.fileIdentity)) {
                     continue;
                 }
                 const occurrenceId = computeCanonicalDomainSeparatedDigest('happier.machine.folder.file_arrived.v1', [
                     definition.sourceInstanceId,
                     relativePath,
-                    String(settled.sizeBytes),
-                    String(settled.mtimeMs),
+                    String(file.sizeBytes),
+                    String(file.mtimeMs),
+                    // A later rename-over may reuse an earlier inode with the original size and mtime.
+                    ...(file.fileIdentity === undefined ? [] : [file.fileIdentity, settled.changeTimeNs]),
                 ]);
                 const observedDelta: 0 | 1 = state.emittedSettled.has(settled) ? 0 : 1;
                 state.emittedSettled.add(settled);
@@ -557,7 +562,7 @@ export function createFolderArrivalEventSourceAdapter(
                     observedDelta,
                     payload: {
                         relativePath,
-                        sizeBytes: settled.sizeBytes,
+                        sizeBytes: file.sizeBytes,
                         arrivedAt: settled.arrivedAt,
                         sourceInstanceId: definition.sourceInstanceId,
                     },

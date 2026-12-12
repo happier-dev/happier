@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { watch, type FSWatcher } from 'node:fs';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, rename, rm, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BackgroundServiceContext, PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
@@ -208,6 +208,54 @@ describe('settled machine-local folder file-arrival observer', () => {
             expect(arrival.nextEligibleAt).toBeNull();
         } finally {
             sub.dispose();
+        }
+    });
+
+    it('emits one arrival when an atomic save replaces a baselined file, even with the same size and mtime', async () => {
+        const dir = await makeTempWatchDir();
+        const target = join(dir, 'receipt.txt');
+        const replacement = join(dir, 'receipt.txt.tmp');
+        const timestamp = new Date('2026-01-01T00:00:00Z');
+        await writeFile(target, 'old');
+        await utimes(target, timestamp, timestamp);
+
+        const { context } = createMemoryStorageContext();
+        const definition = makeDefinition(dir);
+        const adapter = createFolderArrivalEventSourceAdapter();
+        const source = adapter.decode(definition)!;
+        const args = { context, definition, definitions: [definition], source, isCurrent: async () => true };
+        const subscription = adapter.subscribeWake!(async () => {});
+        try {
+            const baseline = await adapter.observe(args);
+            expect(baseline.observations).toHaveLength(0);
+            await adapter.save({ ...args, checkpoint: baseline.checkpoint! });
+
+            async function atomicSave(contents: string) {
+                await writeFile(replacement, contents);
+                await utimes(replacement, timestamp, timestamp);
+                await rename(replacement, target);
+
+                return await vi.waitFor(async () => {
+                    const arrival = await adapter.observe(args);
+                    expect(arrival.observations).toHaveLength(1);
+                    const [observation] = arrival.observations;
+                    expect(observation).toMatchObject({
+                        observedDelta: 1,
+                        payload: { relativePath: 'receipt.txt', sizeBytes: 3 },
+                    });
+                    await adapter.save({ ...args, checkpoint: arrival.checkpoint! });
+                    return observation!.occurrenceId;
+                });
+            }
+
+            const first = await atomicSave('new');
+            const second = await atomicSave('end');
+            const third = await atomicSave('one');
+            const fourth = await atomicSave('two');
+            expect(new Set([first, second, third, fourth]).size).toBe(4);
+            expect((await adapter.observe(args)).observations).toHaveLength(0);
+        } finally {
+            subscription.dispose();
         }
     });
 

@@ -631,7 +631,7 @@ locked.
 An event trigger is observed in one of three ways, and the difference matters
 operationally:
 
-- **Checkpointed pull** — a watcher materialized on a specific machine polls
+- **Checkpointed pull** — a watcher materialized on a specific machine observes
   the source and records a checkpoint as it goes. It needs that machine to be
   up; when it comes back, the checkpoint tells it where to resume without
   re-processing earlier occurrences. If the upstream source no longer offers
@@ -648,6 +648,15 @@ operationally:
   events while its machine is connected. Happier resumes the provider session
   when the provider permits it; if that session cannot be resumed, the trigger
   reports a history gap instead of pretending the missed interval was observed.
+
+#### Folder Watch in 0.3 development source
+
+**Summarize an arrived file** watches a folder on the selected Machine. Files
+already there establish the starting point. While the watch is active, a new
+file or an editor save that replaces an existing file can start the Workflow
+once the file settles. An in-place edit to the same file does not start it.
+If the Machine missed part of the watch, check the trigger's **History** for an
+observation gap.
 
 #### MCP events in 0.3 development source
 
