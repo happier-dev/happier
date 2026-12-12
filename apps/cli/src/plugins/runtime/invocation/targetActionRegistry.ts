@@ -417,6 +417,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         localId: string;
         input: unknown;
         sessionId?: string;
+        requesterAccountId?: string;
         signal: AbortSignal;
         isCurrent(): boolean;
         approvalContext?: import('@happier-dev/protocol').ActionExecutorContext;
@@ -432,6 +433,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         pluginVersion: string;
         caller?: PluginInvocationCaller;
         approvalContext?: import('@happier-dev/protocol').ActionExecutorContext;
+        requesterAccountId?: string;
         localId: string;
         input: JsonValue;
         correlationId: string;
@@ -609,6 +611,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
             admittedContext, invocation.externalActionContext?.externalActionExecutionAuthorization,
         );
         const readCurrentPluginOccurrenceId = params.readCurrentPluginOccurrenceId;
+        const requester = requesterAccountId === undefined ? {} : { requesterAccountId };
         let actionHandlerInvocation: PluginActionHandlerInvocation | undefined = 'notStarted';
         const operationProgress = registration.definition.operation
             ? invocation.operationProgress
@@ -650,6 +653,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             localId: registration.localId,
                             input,
                             ...(invocation.sessionId ? { sessionId: invocation.sessionId } : {}),
+                            ...requester,
                             signal,
                             isCurrent: indexed.isCurrent,
                             ...(invocation.approvalContext ? { approvalContext: invocation.approvalContext } : {}),
@@ -844,6 +848,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         pluginVersion: registration.pluginVersion,
                         ...(invocation.caller ? { caller: invocation.caller } : {}),
                         ...(invocation.approvalContext ? { approvalContext: invocation.approvalContext } : {}),
+                        ...requester,
                         localId: registration.localId,
                         input,
                         correlationId,

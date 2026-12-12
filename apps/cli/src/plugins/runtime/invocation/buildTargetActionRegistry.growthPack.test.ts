@@ -5,6 +5,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol';
+import { describeApprovalRequestFields, projectTargetActionApprovalInput, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
@@ -24,6 +25,7 @@ import { activate as activateSocial, PLUGIN_MANIFEST as socialManifest } from '.
 import { X_API } from '../../../../../../packages/plugins/social/src/providers/x';
 import { createCaptureSqliteFixture } from '../../../../../../packages/plugins/telemetry/src/testing/sqlite';
 import { buildTargetActionInvocationRegistry } from './buildTargetActionRegistry';
+import type { TargetActionCurrentIntentRequest } from './actionExecutor';
 import { createProductionPluginInvocationServiceOwners } from './services/production';
 
 const requester = 'session-requester';
@@ -47,8 +49,9 @@ async function actionFixture(options: {
     localId: string;
     serviceId: string;
     purpose: string;
+    additionalProfileId?: string;
     input: (account: { service: { pluginId: string; localId: string }; accountId: string }) => JsonValue;
-    secrets: (owner: string) => Readonly<Record<string, string>>;
+    secrets: (owner: string, accountId: string) => Readonly<Record<string, string>>;
     request: ProviderRequest;
     storage: Pick<ProductionOwners, 'accountStorage' | 'daemonDatabase'>;
 }) {
@@ -86,10 +89,12 @@ async function actionFixture(options: {
     const service = { pluginId, localId: serviceId };
     const account = { service, accountId: sharedProfileId };
     const foreign = { service, accountId: 'custodian-only-profile' };
+    const additional = options.additionalProfileId ? { service, accountId: options.additionalProfileId } : null;
     const authentication = descriptor.authentication;
     const revision = 'csr_abcdefghijklmnopqrstuv';
     const request = vi.fn<ProviderRequest>(options.request);
     const materialized = vi.fn<(owner: string) => void>();
+    const reviews: TargetActionCurrentIntentRequest[] = [];
     const http = createStablePluginHttpHost({ adapter: { request, openWebSocket: unexpected } });
 
     function targetFor(owner: string, accounts: readonly (typeof account)[]) {
@@ -106,10 +111,10 @@ async function actionFixture(options: {
                 })),
             }),
             resolveCredentialRevision: async () => revision,
-            materializeAccount: async ({ request: material, credentialRevisionBasis, signal }) => {
+            materializeAccount: async ({ account, request: material, credentialRevisionBasis, signal }) => {
                 materialized(owner);
                 credentialRevisionBasis?.captureCredentialRevision(revision);
-                const secrets = options.secrets(owner);
+                const secrets = options.secrets(owner, account.accountId);
                 const credentialContext = {
                     signal, credentials: { get: async (key: string) => secrets[key] ?? null },
                     services: { http: { request } },
@@ -147,7 +152,7 @@ async function actionFixture(options: {
 
     // Both daemons can dispatch the real handler and hold the same provider profile ID.
     // The host must refuse the custodian inventory even when that reference resolves there.
-    const requesterTarget = targetFor(requester, [account]);
+    const requesterTarget = targetFor(requester, additional ? [account, additional] : [account]);
     const daemonTarget = targetFor(custodian, [account, foreign]);
     const invoke = (target: typeof requesterTarget, selected: typeof account) => target.invoke({
         pluginId, localId, surface: 'agent', sessionId: 'requester-session',
@@ -157,7 +162,11 @@ async function actionFixture(options: {
             machineAdmission: { ...machine, actorAccountId: requester, custodianAccountId: custodian, role: 'use', encryptionMode: 'plain' },
             verifyMachineAdmissionCurrent: async () => true,
         },
-        requestCurrentIntent: async ({ fingerprint }) => ({ status: 'approved', fingerprint }),
+        requestCurrentIntent: async review => {
+            reviews.push(review);
+            if (options.additionalProfileId) expect(request).not.toHaveBeenCalled();
+            return { status: 'approved', fingerprint: review.fingerprint };
+        },
         input: options.input(selected),
     });
     const expectRefusal = async (result: ReturnType<typeof invoke>) => {
@@ -168,7 +177,7 @@ async function actionFixture(options: {
         expect(request).not.toHaveBeenCalled();
     };
     return {
-        request, materialized,
+        request, materialized, reviews,
         invokeOwn: () => invoke(requesterTarget, account),
         refuseForeign: () => expectRefusal(invoke(requesterTarget, foreign)),
         refuseDaemonFallback: () => expectRefusal(invoke(daemonTarget, account)),
@@ -284,6 +293,52 @@ describe('Growth Pack Agent Session Connected Account custody', () => {
         providerStatus = 201;
         fixture.materialized.mockClear();
         fixture.request.mockClear();
+        await fixture.refuseDaemonFallback();
+    });
+
+    it('reviews two exact Social targets once and settles each under the Session requester', async () => {
+        const secondProfileId = 'second-provider-account';
+        const token = (owner: string, accountId: string) => `${owner}-${accountId}-access-token`;
+        const put = vi.fn(async (_value: JsonValue) => {});
+        const fixture = await actionFixture({
+            manifest: socialManifest, activate: activateSocial, localId: SOCIAL_ACTIONS.publish, serviceId: 'x', purpose: SOCIAL_PURPOSE,
+            additionalProfileId: secondProfileId,
+            input: account => ({ targets: [
+                { account, parts: [{ text: 'First variant' }] },
+                { account: { ...account, accountId: secondProfileId }, parts: [{ text: 'Second variant' }] },
+            ] }),
+            secrets: (owner, accountId) => ({ token: token(owner, accountId), providerId: accountId, scopes: 'tweet.write' }),
+            request: async ({ url, body, headers }) => {
+                const text = JSON.parse(new TextDecoder().decode(body)).text;
+                if (text === 'First variant') {
+                    expect(headers.authorization).toBe('Bearer ' + token(requester, sharedProfileId));
+                    return providerResponse(url, 201, { data: { id: '101' } });
+                }
+                expect(text).toBe('Second variant');
+                expect(headers.authorization).toBe('Bearer ' + token(requester, secondProfileId));
+                return providerResponse(url, 429, { detail: 'Too many requests' });
+            },
+            storage: { accountStorage: { bind: () => ({ collection: () => ({ put }) }) as PluginAccountStorageScope } },
+        });
+        await expect(fixture.invokeOwn()).resolves.toMatchObject({ status: 'executed', value: { targets: [
+            { account: { accountId: sharedProfileId }, outcome: { status: 'published', posts: [{ id: '101' }] } },
+            { account: { accountId: secondProfileId }, outcome: { status: 'failed', cause: { code: 'rate_limited' } } },
+        ] } });
+        expect(fixture.reviews).toHaveLength(1);
+        const { input, confirmation, secretInputPaths } = fixture.reviews[0]!.action;
+        const presentation = resolveTargetActionConfirmationPresentation(confirmation, projectTargetActionApprovalInput(input, secretInputPaths));
+        expect(describeApprovalRequestFields({ kind: 'plugin_target_action', input,
+            inputFields: presentation?.inputFields, secretInputPaths: secretInputPaths ?? [],
+        }).postThreads).toMatchObject([
+            { account: { accountId: sharedProfileId }, parts: [{ text: 'First variant' }] },
+            { account: { accountId: secondProfileId }, parts: [{ text: 'Second variant' }] },
+        ]);
+        expect(fixture.request).toHaveBeenCalledTimes(2);
+        expect(put).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ account: expect.objectContaining({ accountId: sharedProfileId }) }), expect.anything());
+
+        fixture.materialized.mockClear();
+        fixture.request.mockClear();
+        await fixture.refuseForeign();
         await fixture.refuseDaemonFallback();
     });
 });

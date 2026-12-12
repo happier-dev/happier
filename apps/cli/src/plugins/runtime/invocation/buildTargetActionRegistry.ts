@@ -669,6 +669,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     }),
                 ),
                 value: input.input,
+                ...(input.requesterAccountId !== undefined ? { requesterAccountId: input.requesterAccountId } : {}),
                 ...(admittedPurposeTarget ? { admittedPurposeTarget } : {}),
                 ...(admittedTeamPrincipal ? { admittedTeamPrincipal } : {}),
                 ...(params.resolveOptionalAccess
