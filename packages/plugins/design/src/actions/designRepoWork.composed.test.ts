@@ -770,6 +770,67 @@ it('transfers a 20 MiB repo media asset through the chunked carrier within the p
     }
 });
 
+it('fills a repository template with an existing large image while its bytes stay in the checkout', async () => {
+    const io = await checkout();
+    const bytes = new Uint8Array(26 * 1024 * 1024).fill(41);
+    const largeImage = createDesignPackageAssetV1('image/png', bytes);
+    const frame = work.frames.Frame!;
+    const template = DesignWorkV1Schema.parse({ ...work, roots: ['Frame'], nodes: { Frame: work.nodes.Frame },
+        assets: [...work.assets, largeImage.assetId], parameters: [{ key: 'hero', kind: 'image', label: 'Hero' }],
+        frames: { Frame: { ...frame, layerTree: { ...frame.layerTree, nodes: { ...frame.layerTree.nodes,
+            image: { ...frame.layerTree.nodes.image, attributes: { 'data-design-param': 'hero' } },
+        } } } },
+    });
+    await copyDesignWorkToRepo(io.port, { ref, title: 'Source', work: template, media: { assets: [image, largeImage] } });
+    const manifestBytes = await readFile(join(root, ref.path));
+    const manifest = decodeDesignRepoManifest(manifestBytes).value;
+    const largePath = folder + manifest.assets[largeImage.assetId]!.file;
+    const { repoSaveBasis } = await openDesignRepoWork(io.port, ref);
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design,
+        services: { worktreeEnvironment: { admitCheckout: async () => io.port, readDotenv: async () => undefined, listDotenv: async () => undefined } } });
+    const accountScope = { serverId: 'home', accountId: 'designer' };
+    const overBudget: string[] = [];
+    const actions: ActionsService = {
+        async execute(id, input) {
+            if (typeof id !== 'object' || (id.localId !== DESIGN_ACTION_IDS.repoRead && id.localId !== DESIGN_ACTION_IDS.repoSave)) {
+                throw new Error(`Unexpected action ${JSON.stringify(id)}`);
+            }
+            if (!isExternalActionRequestWithinLimit({ v: 1, requestId: 'repo-fill', target: { kind: 'machine', machineId: ref.machineId }, input })) {
+                overBudget.push(`${id.localId} request`);
+            }
+            const result = await daemon.invokeAction(id.localId, input, { surface: 'plugin', accountScope });
+            if (!isExternalActionResultWithinResponseEnvelopeLimitV1(result)) overBudget.push(`${id.localId} response`);
+            return result;
+        },
+    };
+    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions } });
+    try {
+        const fill = () => account.invokeAction(DESIGN_ACTION_IDS.templateApply, {
+            ref, repoSaveBasis, title: 'Filled', rows: [{ values: { hero: { kind: 'asset', assetId: largeImage.assetId, alt: 'Launch' } } }],
+        }, { surface: 'ui', accountScope });
+        await writeFile(join(root, largePath), new Uint8Array([0]));
+        await expect(fill()).rejects.toMatchObject({ code: 'version_mismatch' });
+        expect(await readFile(join(root, ref.path))).toEqual(manifestBytes);
+        await writeFile(join(root, largePath), bytes);
+
+        io.reads.length = io.writes.length = 0;
+        const filled = await fill();
+        expect(overBudget).toEqual([]);
+        expect(filled).toMatchObject({ works: [{ ref, title: 'Filled', frames: [{ sourceFrameId: 'Frame' }] }] });
+        expect(io.ranges).toEqual([]);
+        expect(io.reads.flat()).not.toContain(largePath);
+        expect(io.writes).not.toContain(largePath);
+        const reopened = await openDesignRepoWork(io.port, ref, { includeAssets: false });
+        const [filledFrame] = Object.values(reopened.work.frames);
+        expect(filledFrame?.layerTree.nodes.image).toMatchObject({ assetId: largeImage.assetId, attributes: { alt: 'Launch' } });
+        expect(computeSha256HexDigest(await readFile(join(root, largePath)))).toBe(computeSha256HexDigest(bytes));
+        await expect(fill()).rejects.toMatchObject({ code: 'version_mismatch' });
+    } finally {
+        await account.dispose();
+        await daemon.dispose();
+    }
+});
+
 it('saves a large recovered draft through the public Action and Artifact binary upload', async () => {
     const { port } = await checkout();
     const bytes = new Uint8Array(26 * 1024 * 1024).fill(41);

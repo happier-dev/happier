@@ -213,6 +213,7 @@ export const DesignRepoReadResultSchema = z.strictObject({
     designSystemRef: DesignRepoManifestSchema.shape.designSystemRef,
     repoTokenModes: DesignTokenModesV1Schema.optional(),
     media: DesignRepoActionMediaSchema.optional(),
+    assetMimes: z.record(designId, DesignRepoManifestSchema.shape.assets.valueType.shape.mime).optional(),
 });
 export const DesignRepoWorkReadResultSchema = DesignRepoReadResultSchema.extend({
     header: z.strictObject({ title: z.string(), kind: DesignWorkV1Schema.shape.kind }),

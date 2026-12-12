@@ -34,6 +34,8 @@ export type DesignParameterMedia = Readonly<{
     fontFaces: readonly DesignPackageFontFaceV1[];
 }>;
 
+type DesignParameterAssets = ReadonlyMap<string, Pick<DesignPackageAssetV1, 'mime'>>;
+
 type DesignParameterFrame = Pick<DesignFrameV1, 'frameId' | 'frameRevision' | 'viewportId' | 'modeId'> & {
     rowIndex: number;
     sourceFrameId: string;
@@ -68,7 +70,7 @@ function defaultValue(parameter: DesignParameterV1): string | number | boolean |
 }
 
 function resolveBinding(parameter: Exclude<DesignParameterV1, { kind: 'mode' }>, value: unknown,
-    media: DesignParameterMedia | undefined, added: Map<string, DesignPackageAssetV1>, rowIndex: number): Binding {
+    existingAssets: DesignParameterAssets | undefined, added: Map<string, DesignPackageAssetV1>, rowIndex: number): Binding {
     const { key } = parameter;
     switch (parameter.kind) {
         case 'text':
@@ -91,7 +93,7 @@ function resolveBinding(parameter: Exclude<DesignParameterV1, { kind: 'mode' }>,
             const parsed = assetInput.safeParse(value);
             if (!parsed.success) invalidValue(rowIndex, key, 'Expected an existing raster image asset.');
             const { assetId, alt } = parsed.data;
-            const asset = media?.assets.get(assetId);
+            const asset = existingAssets?.get(assetId);
             if (!asset || !DESIGN_RASTER_MIME_TYPES.some(mime => mime === asset.mime)) {
                 invalidValue(rowIndex, key, 'The raster image asset is missing.');
             }
@@ -121,7 +123,7 @@ function resolveBinding(parameter: Exclude<DesignParameterV1, { kind: 'mode' }>,
     };
 }
 
-function resolveRow(workAssets: ReadonlySet<string>, media: DesignParameterMedia | undefined, row: ParameterRow, rowIndex: number,
+function resolveRow(workAssets: ReadonlySet<string>, existingAssets: DesignParameterAssets | undefined, row: ParameterRow, rowIndex: number,
     parameters: ReadonlyMap<string, DesignParameterV1>, modes: ReadonlySet<string>) {
     const bindings = new Map<string, Binding>();
     const added = new Map<string, DesignPackageAssetV1>();
@@ -142,7 +144,7 @@ function resolveRow(workAssets: ReadonlySet<string>, media: DesignParameterMedia
             if (typeof value !== 'string' || !modes.has(value)) invalidValue(rowIndex, key, 'The theme mode is missing.');
             modeId = value;
         } else {
-            const binding = resolveBinding(parameter, value, media, added, rowIndex);
+            const binding = resolveBinding(parameter, value, existingAssets, added, rowIndex);
             if (binding.kind === 'image' && !added.has(binding.assetId) && !workAssets.has(binding.assetId)) {
                 invalidValue(rowIndex, key, 'The raster image is absent from the template assets.');
             }
@@ -277,7 +279,7 @@ function fillFrame(plan: TemplateFramePlan, frameId: string, row: ReturnType<typ
 
 /** Instantiate the whole batch before the caller writes any new Artifacts. */
 export function applyDesignParameters(work: DesignWorkV1, media: DesignParameterMedia | undefined,
-    input: DesignParameterBatchInput): DesignParameterWork[] {
+    input: DesignParameterBatchInput, existingAssets: DesignParameterAssets | undefined = media?.assets): DesignParameterWork[] {
     const { rows, frameIds, output } = DesignParameterBatchInputSchema.parse(input);
     const selected = frameIds === undefined ? Object.keys(work.frames) : [...new Set(frameIds)];
     if (!selected.length || selected.some(id => !Object.hasOwn(work.frames, id))) {
@@ -297,7 +299,7 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
     }
     const combined = perRow ? undefined : newWork(rows.length === 1 ? rows[0]!.title : undefined);
     for (const [rowIndex, row] of rows.entries()) {
-        const resolved = resolveRow(workAssets, media, row, rowIndex, parameters, modes);
+        const resolved = resolveRow(workAssets, existingAssets, row, rowIndex, parameters, modes);
         const result = combined ?? newWork(row.title);
         if (resolved.added.size > 0) {
             const assets = new Map(result.media?.assets);

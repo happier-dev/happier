@@ -77,6 +77,7 @@ export { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js
 
 type WorkReadOptions = DesignPackageReadOptionsV1 & Readonly<{
     repoAssetDemand?: 'scene';
+    includeAssetMimes?: true;
     repoSaveBasis?: DesignRepoSaveBasis;
     verifyAllObserved?: boolean;
 }>;
@@ -100,6 +101,7 @@ async function executeRepoAction(context: WorkActionContext, localId: typeof ids
 async function openRepoWorkEnvelope(context: PluginAccountActionContext, target: DesignRepoRef, options?: WorkReadOptions) {
     const repo = DesignRepoReadResultSchema.parse(await executeRepoAction(context, ids.repoRead, target.machineId, {
         ref: target, includeAssets: options?.repoAssetDemand ?? (options?.includeAssets !== false),
+        ...(options?.includeAssetMimes ? { includeAssetMimes: true } : {}),
         ...(options?.repoSaveBasis ? { repoSaveBasis: options.repoSaveBasis } : {}),
         ...(options?.verifyAllObserved === undefined ? {} : { verifyAllObserved: options.verifyAllObserved }),
     }));
@@ -626,10 +628,13 @@ export const designActions = {
         confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional(),
         projectKey: z.optional(designId), projectSourceId: z.optional(designId),
     }), true, async ({ ref, revision, repoSaveBasis, confirmUnsupportedMarkup, title, projectKey, projectSourceId, ...batch }, context) => {
-        const basis = ref.kind === 'repo' ? await readMutation(context, { ref, repoSaveBasis, confirmUnsupportedMarkup, expectedRevision: revision }, { includeAssets: true })
+        const basis = ref.kind === 'repo' ? await readMutation(context, { ref, repoSaveBasis, confirmUnsupportedMarkup, expectedRevision: revision }, { includeAssetMimes: true })
             : revision ? await openDesignWorkRevision(context, ref, revision) : await openWork(context, ref);
         const { work, media } = basis;
-        const results = applyDesignParameters(work, media, batch);
+        // Existing checkout assets are validated by the manifest and saved against the caller's file hashes.
+        const existingAssets = 'assetMimes' in basis && basis.assetMimes
+            ? new Map(Object.entries(basis.assetMimes).map(([id, mime]) => [id, { mime }] as const)) : undefined;
+        const results = applyDesignParameters(work, media, batch, existingAssets);
         if ('expectedRepoSaveBasis' in basis) {
             if (results.length !== 1) fail('design_invalid_edit', 'Apply one combined output to this repository Work.');
             const result = results[0]!;

@@ -90,8 +90,10 @@ function collectManifestSceneAssetIds(manifest: DesignRepoManifest): ReadonlySet
 }
 
 export async function openDesignRepoWork(checkout: DesignRepoCheckout, ref: DesignRepoRef,
-    options: Readonly<{ includeAssets?: DesignRepoAssetDemand; repoSaveBasis?: DesignRepoSaveBasis; verifyAllObserved?: boolean }> = {}) {
-    const { includeAssets = true, repoSaveBasis: expected, verifyAllObserved = true } = options;
+    options: Readonly<{
+        includeAssets?: DesignRepoAssetDemand; includeAssetMimes?: boolean; repoSaveBasis?: DesignRepoSaveBasis; verifyAllObserved?: boolean;
+    }> = {}) {
+    const { includeAssets = true, includeAssetMimes, repoSaveBasis: expected, verifyAllObserved = true } = options;
     const exactScene = includeAssets === 'scene' && expected && verifyAllObserved;
     const { value: manifest, manifestHash } = await readManifest(checkout, ref, expected?.manifestHash);
     const assets = Object.entries(manifest.assets);
@@ -163,6 +165,7 @@ export async function openDesignRepoWork(checkout: DesignRepoCheckout, ref: Desi
         fontFaces: manifest.fontFaces,
     } : undefined;
     return { ref, title: manifest.title, work, diagnostics, media, designSystemRef: manifest.designSystemRef,
+        ...(includeAssetMimes ? { assetMimes: Object.fromEntries(assets.map(([id, { mime }]) => [id, mime])) } : {}),
         ...(repoTokenModes ? { repoTokenModes } : {}),
         repoSaveBasis: { manifestHash, files: Object.fromEntries(hashes), ...(systemFiles ? { systemFiles } : {}) } };
 }

@@ -35,6 +35,7 @@ function daemonAction<Input extends z.core.$ZodType>(title: string, access: 'rea
 
 const repoWorkInput = { ref: DesignRepoRefSchema, work: DesignWorkV1Schema, media: DesignRepoActionMediaSchema.optional() };
 const readInput = z.strictObject({ ref: DesignRepoRefSchema, includeAssets: DesignRepoAssetDemandSchema.optional(),
+    includeAssetMimes: z.literal(true).optional(),
     repoSaveBasis: DesignRepoSaveBasisSchema.optional(), verifyAllObserved: z.boolean().optional(),
     assetChunk: DesignRepoAssetChunkRequestSchema.optional() });
 const saveInput = z.strictObject({
