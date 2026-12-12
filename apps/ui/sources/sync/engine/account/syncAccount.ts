@@ -240,6 +240,8 @@ export async function fetchHomeNotificationSettings(
 export async function handleUpdateAccountSocketUpdate(params: {
     accountUpdate: any;
     updateCreatedAt: number;
+    updateSeq?: number;
+    recordPushedAccountSettingsCursor?: (credentials: AuthCredentials, cursor: number, settingsVersion: number) => void;
     currentProfile: Profile;
     encryption: Encryption | null;
     credentials?: AuthCredentials | null;
@@ -250,6 +252,7 @@ export async function handleUpdateAccountSocketUpdate(params: {
     settingsScope?: AccountSettingsScope | null;
     applySettingsForScope?: (scope: AccountSettingsScope, settings: any, version: number) => void;
     getLocalSettings?: () => unknown;
+    shouldContinue?: () => boolean;
     log: { log: (message: string) => void };
 }): Promise<void> {
     const {
@@ -358,8 +361,10 @@ export async function handleUpdateAccountSocketUpdate(params: {
     const applyStoredAccountSettings = (paramsForSettings: Readonly<{
         content: unknown;
         version: number;
+        hasExplicitVersion: boolean;
         source: 'v1' | 'v2';
     }>): void => {
+        if (params.shouldContinue && !params.shouldContinue()) return;
         const credentials = params.credentials;
         if (!credentials) {
             throw new HappyError('Account encryption observation unavailable', false, {
@@ -400,6 +405,14 @@ export async function handleUpdateAccountSocketUpdate(params: {
         applyAccountSettings(normalizedSettings, paramsForSettings.version);
         // The socket carries the full document: catalog wakes for this write read it here, not over HTTP.
         if (settingsScope) retainAccountSettingsRawSnapshot(settingsScope, paramsForSettings.version, opened.raw);
+        if (
+            params.shouldContinue?.() !== false
+            && paramsForSettings.hasExplicitVersion
+            && params.updateSeq !== undefined
+            && params.updateSeq > 0
+        ) {
+            params.recordPushedAccountSettingsCursor?.(credentials, params.updateSeq, paramsForSettings.version);
+        }
         if (pushWasEnabled !== isExpoPushNotificationChannelEnabled(normalizedSettings)) {
             if (settingsScope) schedulePushTokenReconciliationForHome(settingsScope.serverId);
             else schedulePushTokenReconciliation();
@@ -426,6 +439,7 @@ export async function handleUpdateAccountSocketUpdate(params: {
             applyStoredAccountSettings({
                 content: accountUpdate.settingsV2.content,
                 version: Number(accountUpdate.settingsV2.version ?? 0),
+                hasExplicitVersion: typeof accountUpdate.settingsV2.version === 'number',
                 source: 'v2',
             });
         } catch (error) {
@@ -439,6 +453,7 @@ export async function handleUpdateAccountSocketUpdate(params: {
                     c: accountUpdate.settings.value,
                 },
                 version: accountUpdate.settings.version,
+                hasExplicitVersion: typeof accountUpdate.settings.version === 'number',
                 source: 'v1',
             });
         } catch (error) {

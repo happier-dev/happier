@@ -69,15 +69,15 @@ function isSelfContainedPushedKvKey(key: string): boolean {
     return isUsageSourceDismissalsKvKey(key);
 }
 
-// Exact Account-change cursors whose complete KV batch consisted solely of allow-listed
-// push-delivered keys. Keyed by hashed credential scope (never raw bearer strings), bounded,
-// and cleared on Account departure.
-const MAX_SELF_CONTAINED_KV_SCOPES = 16;
-const MAX_SELF_CONTAINED_KV_CURSORS_PER_SCOPE = 32;
-const pushedSelfContainedKvCursorsByScope = new Map<string, Set<number>>();
+// Exact Account-change cursors whose complete socket push was self-contained (allow-listed KV
+// batches or admitted account-settings documents). Keyed by hashed credential scope (never raw
+// bearer strings), bounded, and cleared on Account departure.
+const MAX_SELF_CONTAINED_PUSH_SCOPES = 16;
+const MAX_SELF_CONTAINED_PUSH_CURSORS_PER_SCOPE = 32;
+const pushedSelfContainedCursorsByScope = new Map<string, Set<string>>();
 subscribeHomeCredentialChange((event, { accountLeft }) => {
     if (accountLeft) {
-        pushedSelfContainedKvCursorsByScope.clear();
+        pushedSelfContainedCursorsByScope.clear();
         pushedCursorByTokenAndKey.clear();
         return;
     }
@@ -87,42 +87,73 @@ subscribeHomeCredentialChange((event, { accountLeft }) => {
     }
 });
 
-function readSelfContainedKvScopeKey(credentials: AuthCredentials | null | undefined): string | null {
+function readSelfContainedPushScopeKey(credentials: AuthCredentials | null | undefined): string | null {
     if (!credentials?.token) return null;
     return resolveAuthCredentialsScopeKey(credentials);
 }
 
-function recordPushedSelfContainedKvCursor(credentials: AuthCredentials, cursor: number): void {
-    const scopeKey = readSelfContainedKvScopeKey(credentials);
+function recordPushedSelfContainedCursorKey(credentials: AuthCredentials, entryKey: string): void {
+    const scopeKey = readSelfContainedPushScopeKey(credentials);
     if (!scopeKey) return;
-    let cursors = pushedSelfContainedKvCursorsByScope.get(scopeKey);
+    let cursors = pushedSelfContainedCursorsByScope.get(scopeKey);
     if (cursors) {
-        pushedSelfContainedKvCursorsByScope.delete(scopeKey);
+        pushedSelfContainedCursorsByScope.delete(scopeKey);
     } else {
-        cursors = new Set<number>();
+        cursors = new Set<string>();
     }
-    pushedSelfContainedKvCursorsByScope.set(scopeKey, cursors);
-    while (pushedSelfContainedKvCursorsByScope.size > MAX_SELF_CONTAINED_KV_SCOPES) {
-        const oldestScope = pushedSelfContainedKvCursorsByScope.keys().next().value;
+    pushedSelfContainedCursorsByScope.set(scopeKey, cursors);
+    while (pushedSelfContainedCursorsByScope.size > MAX_SELF_CONTAINED_PUSH_SCOPES) {
+        const oldestScope = pushedSelfContainedCursorsByScope.keys().next().value;
         if (oldestScope === undefined || oldestScope === scopeKey) break;
-        pushedSelfContainedKvCursorsByScope.delete(oldestScope);
+        pushedSelfContainedCursorsByScope.delete(oldestScope);
     }
-    cursors.delete(cursor);
-    cursors.add(cursor);
-    while (cursors.size > MAX_SELF_CONTAINED_KV_CURSORS_PER_SCOPE) {
+    cursors.delete(entryKey);
+    cursors.add(entryKey);
+    while (cursors.size > MAX_SELF_CONTAINED_PUSH_CURSORS_PER_SCOPE) {
         const oldest = cursors.values().next().value;
         if (oldest === undefined) break;
         cursors.delete(oldest);
     }
 }
 
+function hasPushedSelfContainedCursorKey(
+    credentials: AuthCredentials | null | undefined,
+    entryKey: string,
+): boolean {
+    const scopeKey = readSelfContainedPushScopeKey(credentials);
+    if (!scopeKey) return false;
+    return pushedSelfContainedCursorsByScope.get(scopeKey)?.has(entryKey) ?? false;
+}
+
+function recordPushedSelfContainedKvCursor(credentials: AuthCredentials, cursor: number): void {
+    recordPushedSelfContainedCursorKey(credentials, `kv:${cursor}`);
+}
+
 export function hasPushedSelfContainedKvCursor(
     credentials: AuthCredentials | null | undefined,
     cursor: number,
 ): boolean {
-    const scopeKey = readSelfContainedKvScopeKey(credentials);
-    if (!scopeKey) return false;
-    return pushedSelfContainedKvCursorsByScope.get(scopeKey)?.has(cursor) ?? false;
+    return hasPushedSelfContainedCursorKey(credentials, `kv:${cursor}`);
+}
+
+export function recordPushedSelfContainedAccountSettingsCursor(
+    credentials: AuthCredentials,
+    cursor: number,
+    settingsVersion: number,
+): void {
+    if (!Number.isSafeInteger(cursor) || cursor <= 0) return;
+    if (!Number.isSafeInteger(settingsVersion) || settingsVersion < 0) return;
+    recordPushedSelfContainedCursorKey(credentials, `account-settings:${cursor}:${settingsVersion}`);
+}
+
+export function hasPushedSelfContainedAccountSettingsCursor(
+    credentials: AuthCredentials | null | undefined,
+    cursor: number,
+    settingsVersion: number,
+): boolean {
+    if (!Number.isSafeInteger(cursor) || cursor <= 0) return false;
+    if (!Number.isSafeInteger(settingsVersion) || settingsVersion < 0) return false;
+    return hasPushedSelfContainedCursorKey(credentials, `account-settings:${cursor}:${settingsVersion}`);
 }
 
 /** Subscribers retain their mounted Account lifetime; no KV value is owned here. */

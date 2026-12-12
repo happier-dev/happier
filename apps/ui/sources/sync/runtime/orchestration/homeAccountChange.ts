@@ -46,6 +46,7 @@ import {
     plannedWorkflowDefinitionAutomationIds,
     plannedSessionReadinessChanges,
     plannedSessionFollowSourceIds,
+    plannedReviewCommentChanges,
     planSessionReadinessWake,
     type SessionReadinessChanges,
     type ReviewCommentChange,
@@ -593,6 +594,54 @@ function readDeploymentReceiptCompletions(entityIds: readonly string[] | undefin
     return receipts.length === 0 ? undefined : Object.freeze(receipts);
 }
 
+function buildAccountSettingsChangeDetails(
+    settingsVersion: number,
+    changedAccountSettingsKeys?: readonly string[],
+): HomeAccountChangeDetails {
+    const planned = planSyncActionsFromChanges([{ kind: 'account', entityId: 'self', cursor: 0, changedAt: 0,
+        hint: { settingsVersion } }]);
+    return {
+        changeKinds: ['account'],
+        sessionSystemRecords: [],
+        sessionReadinessChanges: plannedSessionReadinessChanges(planned),
+        sessionListQueryAffects: plannedChangesAffectSessionListQuery(planned),
+        accountSettingsAffects: planned.invalidate.settings,
+        settingsDocumentChange: 'only',
+        ...(changedAccountSettingsKeys !== undefined ? { changedAccountSettingsKeys } : {}),
+        machineResourcesAffect: plannedChangesAffectMachineResources(planned),
+        teamSharedResourcesAffect: plannedChangesAffectTeamSharedResources(planned),
+        managedMachineInventoryAffect: plannedChangesAffectManagedMachineInventory(planned),
+        profileCatalogAffects: plannedChangesAffectProfileCatalog(planned, undefined, changedAccountSettingsKeys),
+        publicProfileAffects: planned.invalidate.publicProfile,
+        connectedAccountProfileAffects: planned.connectedAccountProfileAffects === true,
+        usageQueryAffects: plannedChangesAffectUsageQuery(planned),
+        usageAccountingAffects: plannedChangesAffectUsageAccounting(planned),
+        workflowTriggersAffect: plannedChangesAffectWorkflowTriggers(planned, undefined, changedAccountSettingsKeys),
+        workflowDefinitionsAffect: plannedChangesAffectWorkflowDefinitions(planned),
+        workflowPluginSourcesAffect: plannedChangesAffectWorkflowPluginSources(planned, undefined, changedAccountSettingsKeys),
+        automationRunsAffect: plannedChangesAffectAutomationRuns(planned),
+        workflowSectionChanges: planned.workflowSectionChanges,
+        sessionFollowSourceIds: plannedSessionFollowSourceIds(planned),
+        reviewCommentChanges: plannedReviewCommentChanges(planned),
+    };
+}
+
+/**
+ * Publish a contiguous self-contained socket Account Settings document update whose cursor was
+ * checkpointed directly without a redundant `/v2/changes` read.
+ */
+export function publishConsumedAccountSettingsChange(
+    serverId: string,
+    settingsVersion: number,
+    options?: Readonly<{ changedAccountSettingsKeys?: readonly string[] }>,
+): HomeAccountChangeEvent {
+    return publishHomeAccountChangeForRouting(serverId, [], {
+        feedPageConsumed: true,
+        entityRevisions: {},
+        ...buildAccountSettingsChangeDetails(settingsVersion, options?.changedAccountSettingsKeys),
+    });
+}
+
 /** Both Home ingress paths retain producer facts without claiming feed materialization. */
 export function publishHomeAccountChangeWake(
     serverId: string,
@@ -634,27 +683,9 @@ export function publishHomeAccountChangeWake(
     }
     // This synthetic row routes an admitted socket fact through the incumbent
     // planner only. It advances no cursor and is never checkpoint evidence.
-    const planned = planSyncActionsFromChanges([{ kind: 'account', entityId: 'self', cursor: 0, changedAt: 0,
-        hint: { settingsVersion: wake.settingsVersion } }]);
-    const changedAccountSettingsKeys = options?.changedAccountSettingsKeys;
     return publishHomeAccountChangeForRouting(serverId, [], {
-        source, changeKinds: ['account'], sessionSystemRecords: [],
-        sessionReadinessChanges: plannedSessionReadinessChanges(planned),
-        sessionListQueryAffects: plannedChangesAffectSessionListQuery(planned),
-        accountSettingsAffects: planned.invalidate.settings,
-        settingsDocumentChange: 'only',
-        ...(changedAccountSettingsKeys !== undefined ? { changedAccountSettingsKeys } : {}),
-        machineResourcesAffect: plannedChangesAffectMachineResources(planned),
-        teamSharedResourcesAffect: plannedChangesAffectTeamSharedResources(planned),
-        managedMachineInventoryAffect: plannedChangesAffectManagedMachineInventory(planned),
-        profileCatalogAffects: plannedChangesAffectProfileCatalog(planned, undefined, changedAccountSettingsKeys),
-        publicProfileAffects: planned.invalidate.publicProfile,
-        connectedAccountProfileAffects: planned.connectedAccountProfileAffects === true,
-        usageQueryAffects: plannedChangesAffectUsageQuery(planned),
-        usageAccountingAffects: plannedChangesAffectUsageAccounting(planned),
-        workflowTriggersAffect: plannedChangesAffectWorkflowTriggers(planned, undefined, changedAccountSettingsKeys),
-        workflowDefinitionsAffect: plannedChangesAffectWorkflowDefinitions(planned),
-        workflowPluginSourcesAffect: plannedChangesAffectWorkflowPluginSources(planned, undefined, changedAccountSettingsKeys),
+        source,
+        ...buildAccountSettingsChangeDetails(wake.settingsVersion, options?.changedAccountSettingsKeys),
     });
 }
 

@@ -144,7 +144,10 @@ import {
     handleNewFeedPostUpdate,
     handleRelationshipUpdatedSocketUpdate,
 } from '@/sync/engine/social/syncFeed';
-import { dispatchKvBatchUpdate } from './kvUpdateDispatcher';
+import {
+    dispatchKvBatchUpdate,
+    recordPushedSelfContainedAccountSettingsCursor,
+} from './kvUpdateDispatcher';
 import { applyAutomationSocketUpdate } from '@/sync/engine/automations/automationSocketApply';
 import type { AutomationRefreshOptions } from '@/sync/engine/automations/syncAutomations';
 import { normalizeRelationshipUpdatedUpdateBody } from '@/sync/engine/social/relationshipUpdate';
@@ -2062,18 +2065,22 @@ export async function handleUpdateContainer(params: {
             }
         }
     } else if (updateData.body.t === 'update-account') {
+        if (!shouldContinue()) return;
         const accountUpdate = updateData.body;
         const currentProfile = storage.getState().profile;
 
         await handleUpdateAccountSocketUpdate({
             accountUpdate,
             updateCreatedAt: updateData.createdAt,
+            updateSeq: updateData.seq,
+            recordPushedAccountSettingsCursor: recordPushedSelfContainedAccountSettingsCursor,
             currentProfile,
             encryption,
             credentials: params.credentials,
             settingsSecretsKey: params.settingsSecretsKey,
             settingsSecretsReadKeys: params.settingsSecretsReadKeys,
             settingsScope,
+            shouldContinue,
             applyProfile: (profile) => {
                 if (!shouldContinue()) return;
                 if (settingsScope) {

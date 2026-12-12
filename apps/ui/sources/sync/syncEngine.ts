@@ -2,7 +2,11 @@ import type { AccountEnvelopeRepairCandidatesV1 } from '@happier-dev/protocol/ac
 import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { loadAccountProfile } from '@/sync/domains/state/accountProfilePersistence';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
-import { dispatchKvFeedChanges, hasPushedSelfContainedKvCursor } from '@/sync/engine/socket/kvUpdateDispatcher';
+import {
+    dispatchKvFeedChanges,
+    hasPushedSelfContainedAccountSettingsCursor,
+    hasPushedSelfContainedKvCursor,
+} from '@/sync/engine/socket/kvUpdateDispatcher';
 import { buildSessionOrganizationLabelKey } from '@/sync/domains/session/organization/keys';
 import { readNavigationPlacementPreferences, readNavigationSurfacePlacements, readPhonePinnedBotSessionIds } from '@/sync/domains/settings/navigationPlacement';
 import { readAppRailArrival } from '@/sync/domains/state/appRailArrivalsUiState';
@@ -38,6 +42,7 @@ import { EMPTY_PROJECT_AUTHORING_SESSION_INPUTS } from '@/sync/store/domains/pro
 import { readProviderAccountUsageChangeScopeV1, readProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import { readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import {
+    publishConsumedAccountSettingsChange,
     publishHomeAccountChange,
     publishHomeAccountChangeWake,
     publishSessionRecordHistorySocketUpdate,
@@ -15796,6 +15801,50 @@ class Sync {
                       && wake.entityIds[0] === 'self' && parsedUpdate
                       && context.credentials === this.credentials && shouldContinue()
                       && hasPushedSelfContainedKvCursor(context.credentials, parsedUpdate.seq)) return;
+                  // A contiguous update-account push already opened, applied, and retained this
+                  // exact settings document at currentCursor + 1. Checkpoint directly via the
+                  // single cursor owner and publish the narrowed consumed event without /v2/changes.
+                  if (wake.t === 'account-settings-changed' && parsedUpdate && parsedUpdate.seq > 0
+                      && context.credentials === this.credentials && shouldContinue()
+                      && !this.embedSessionScope && this.changesCursor !== null
+                      && hasPushedSelfContainedAccountSettingsCursor(
+                          context.credentials,
+                          parsedUpdate.seq,
+                          wake.settingsVersion,
+                      )) {
+                      const currentCursor = Number(this.changesCursor);
+                      if (Number.isSafeInteger(currentCursor) && parsedUpdate.seq === currentCursor + 1) {
+                          const checkpoint = decideChangesCursorCheckpoint({
+                              currentCursor: this.changesCursor,
+                              approvedCursor: String(parsedUpdate.seq),
+                              shouldAdvance: true,
+                              scope: this.buildCursorScopeForServer(sourceServerId),
+                          });
+                          if (checkpoint.status === 'advanced' || checkpoint.status === 'unchanged') {
+                              this.changesCursor = checkpoint.cursor;
+                              this.safeCursorLagState = null;
+                              this.publishedAccountChangeCursors.set('account:self', parsedUpdate.seq);
+                              if (sourceServerId) {
+                                  const activeSettingsScope = this.pendingSettingsScope ?? storage.getState().settingsScope;
+                                  const changedAccountSettingsKeys = activeSettingsScope
+                                      ? readAccountSettingsChangedKeysForVersion(activeSettingsScope, wake.settingsVersion)
+                                      : undefined;
+                                  publishConsumedAccountSettingsChange(
+                                      sourceServerId,
+                                      wake.settingsVersion,
+                                      changedAccountSettingsKeys !== undefined ? { changedAccountSettingsKeys } : undefined,
+                                  );
+                              }
+                              return;
+                          }
+                          if (checkpoint.status === 'storage-write-failed') {
+                              syncReliabilityTelemetry.recordCritical('sync.cursor.checkpointStorageWriteFailed', {
+                                  cursor: String(parsedUpdate.seq),
+                                  reason: 'pushed-account-settings',
+                              });
+                          }
+                      }
+                  }
                   // Catalogs that need current rows independently of the history
                   // cursor opt into this wake at the existing snapshot lifecycle.
                   if (shouldContinue() && sourceServerId) {
@@ -15814,7 +15863,8 @@ class Sync {
                   }
                   // The Account wake's envelope seq is its committed feed cursor.
                   // Advisory ids and Machine payloads cannot advance that checkpoint.
-                  const wakeCursor = wake.t === 'account-change' && parsedUpdate && parsedUpdate.seq > 0
+                  const wakeCursor = (wake.t === 'account-change' || wake.t === 'account-settings-changed')
+                      && parsedUpdate && parsedUpdate.seq > 0
                       ? parsedUpdate.seq : undefined;
                   this.requestChangesCatchUp(wakeCursor);
               },
