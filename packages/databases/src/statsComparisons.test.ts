@@ -51,6 +51,12 @@ describe('database stats comparisons', () => {
         expect(compareDatabaseStatsCountersV1(before, after)).toEqual({ status: 'available', fromMs: 1000, toMs: 2000,
             rows: [{ key: 'db:user:query:top', calls: '2', totalTimeMs: 90, rows: '10', meanTimeMs: 45 }], missingKeys: ['evicted'] });
     });
+    it('reports the interval as unavailable when no displayed statement occurs in both samples', () => {
+        const before = sample([{ key: 'evicted', calls: '10', totalTimeMs: 50, rows: '30' }], 1000);
+        const after = sample([{ key: 'replacement', calls: '3', totalTimeMs: 20, rows: '15' }], 2000);
+        expect(compareDatabaseStatsCountersV1(before, after))
+            .toEqual({ status: 'unavailable', reason: 'comparison_unavailable' });
+    });
     it('makes resets, changed bindings, and partial observations unavailable instead of claiming improvement', () => {
         const before = sample([{ key: 'a', calls: '10', totalTimeMs: 50, rows: '30' }], 1000);
         const after = sample([{ key: 'a', calls: '9', totalTimeMs: 60, rows: '40' }], 2000);

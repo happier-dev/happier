@@ -25,6 +25,7 @@ export function compareDatabaseStatsCountersV1(previous: DatabaseStatsCounterSam
         if (calls < 0n || count < 0n || totalTimeMs < 0) return { status: 'unavailable', reason: 'counter_reset' };
         rows.push({ key: row.key, calls: calls.toString(), totalTimeMs, rows: count.toString(), meanTimeMs: calls === 0n ? null : totalTimeMs / Number(calls) });
     }
+    if (rows.length === 0) return { status: 'unavailable', reason: 'comparison_unavailable' };
     return { status: 'available', fromMs: previous.observedAtMs, toMs: current.observedAtMs, rows, missingKeys: [...prior.keys()] };
 }
 
