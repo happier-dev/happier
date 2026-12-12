@@ -29,7 +29,7 @@ import { LONG_LIVED_SSH_SERVER_ALIVE } from './ssh_liveness.mjs';
 import { resolveRemoteServerRuntimeConfig, projectRemoteIrohEnvironment, projectDevTargetDiagnosticsEnvironment } from './server_environment.mjs';
 export { resolveRemoteServerRuntimeConfig } from './server_environment.mjs';
 import { resolveRemoteValidationPlacementClass } from './validation_preparation_policy.mjs';
-import { readShellCommandPrefix, workspaceBuildCommands, workspaceBuildSequence } from './shell_command_sequence.mjs';
+import { readShellCommandLines, readShellCommandPrefix, workspaceBuildCommands, workspaceBuildSequence } from './shell_command_sequence.mjs';
 import { HOST_ADMISSION_OBSERVATION, HOST_OBSERVATION_PROGRAMS } from './host_observation.mjs';
 import { COMPILER_NATIVE_TEST_FILES, COMPILER_TEST_SUITES, refineCompilerSuiteSelection } from './compiler_test_suites.mjs';
 import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY as EXPORT_MEMORY, SOURCE_WEB_EXPORT_MEMORY_SEGMENTS as EXPORT_MEMORY_SEGMENTS, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, usesElasticAdmissionWorkers } from './command_resources.mjs';
@@ -595,6 +595,9 @@ function normalizeCommandArguments(commandArgs, cwd, repoRoot = COMMAND_REPO_ROO
   const normalizedRepoRoot = normalizeCommandPath(repoRoot);
   const entryPath = posix.normalize(rawEntryPath.startsWith(normalizedRepoRoot + '/') ? rawEntryPath.slice(normalizedRepoRoot.length + 1) : rawEntryPath);
   const packageExecutable = nodeCommand ? Object.entries(NODE_PACKAGE_EXECUTABLES).find(([path]) => entryPath === path || entryPath.endsWith(`/${path}`))?.[1] ?? '' : '';
+  const rawCompilerArguments = /^(?:tsc|tsgo|tsrs)(?:\.(?:cmd|exe))?$/iu.test(command) ? args.slice(1)
+    : nodeCommand && /(?:^|\/)node_modules\/typescript\/(?:bin\/tsc|lib\/_?tsc\.js)$/u.test(entryPath)
+      ? args.slice(entryIndex + 1) : null;
   const executableVerb = `${packageExecutable || command}:${nodeCommand ? args[entryIndex + 1] ?? '' : entry}`;
   let config = 'vitest.config.ts', resolverOverride = '0', project = '', mode = 'write', noCheck = '0';
   const projects = [];
@@ -673,7 +676,7 @@ function normalizeCommandArguments(commandArgs, cwd, repoRoot = COMMAND_REPO_ROO
     nativeLoader: args.some(arg => /^(?:--import|--require|--loader|--experimental-loader)(?:=|$)/.test(arg) || /^-r/.test(arg)) ? '1' : '0',
     workerRequest: args.some(arg => arg.startsWith('--worker-request=') && arg.length > '--worker-request='.length) ? '1' : '0',
     component: normalizeCommandPath(slashCwd), managerCwd, project, singleProject: projects.length === 1 ? '1' : '0', mixedProjects: projectScopes.size > 1 ? '1' : '0',
-    nativeTestPaths: testPaths,
+    rawCompilerArguments, nativeTestPaths: testPaths,
     nativeTestPath: testPaths.length === 1 ? testPaths[0] : '',
     nativeCompilerSuite: testPaths.some(path => REMOTE_COMMAND_CLASSIFICATION.compilerNativeTestFiles.includes(path)) ? '1' : '0',
     nativeComponent: testComponents.length && testComponents.every(component => component === testComponents[0]) ? testComponents[0] : '',
@@ -1102,6 +1105,28 @@ export async function isSelfPublishingPackageCommand(commandArgs, options = {}) 
   return (await resolveWorkspacePackageScriptPolicy({ ...options, ...manifest, cwd: manifest.packageDir })).selfPublisher;
 }
 
+function refuseRawProjectCompiler(facts, repoRoot) {
+  const args = facts.rawCompilerArguments;
+  if (!args) return;
+  // Use TypeScript's option arity so a .ts option value cannot look like an
+  // explicitly named root. A response file is opaque on the controller.
+  const { parseCommandLine } = createRequire(import.meta.url)('typescript');
+  const parsed = parseCommandLine(args, () => undefined);
+  const build = args.some(arg => /^(-b|--build)$/iu.test(arg));
+  if (!build && (parsed.options.help || parsed.options.version || parsed.options.showConfig)) return;
+  if (!build && !facts.project && !parsed.options.project && parsed.fileNames.length
+    && !args.some(arg => arg.startsWith('@'))) return;
+  const component = path => path.match(/^(apps\/[\w.-]+|packages\/(?:plugins\/)?[\w.-]+)(?:\/|$)/u)?.[1];
+  const fromRoot = path => normalizeCommandPath(relative(repoRoot, path));
+  const cwd = resolve(repoRoot, facts.component);
+  const projectOwner = facts.project && component(fromRoot(resolve(cwd, compilerProjectDirectory(facts.project))));
+  const owner = projectOwner || component(fromRoot(cwd));
+  const command = owner ? `pnpm --dir ${owner} run typecheck` : 'pnpm run typecheck';
+  const error = new Error(`[command-policy] HSTACK_RAW_PROJECT_TYPECHECK_REFUSED: raw project compiler checks are refused. From the repository root, use \`${command}\` for the admitted package check.`);
+  error.code = 'HSTACK_RAW_PROJECT_TYPECHECK_REFUSED';
+  throw error;
+}
+
 async function resolveComposedCommandPolicy(commandArgs, options) {
   const facts = normalizeCommandArguments(commandArgs, options.cwd ?? process.cwd(), options.repoRoot);
   if (facts.commandEnvironment) options = { ...options, env: { ...(options.env ?? process.env), ...facts.commandEnvironment } };
@@ -1114,6 +1139,7 @@ async function resolveComposedCommandPolicy(commandArgs, options) {
     const cwd = await resolveCommandPackageDirectory(context, options.repoRoot ?? COMMAND_REPO_ROOT);
     return resolvePackageCommandPolicy(context.args, { ...options, cwd: cwd ?? context.cwd, packageDir: undefined });
   }
+  refuseRawProjectCompiler(facts, options.repoRoot ?? COMMAND_REPO_ROOT);
   const { policy, facts: policyFacts, skipCompilerSetup } = resolveCommandPolicyContext(commandArgs, options);
   await refineCompilerSuiteSelection(policy, policyFacts, options.repoRoot ?? COMMAND_REPO_ROOT, skipCompilerSetup, options.env);
   if (policy.kind === 'typecheck' && policy.compilerLeaf === '1' && policy.heavyClass === 'compilation-ui') {
@@ -1165,6 +1191,13 @@ export async function resolvePackageCommandPolicy(commandArgs, options = {}) {
       commandClass: child.commandClass === 'unclassified' ? outer.commandClass : child.commandClass,
       requiredTools: [...new Set([...outer.requiredTools.split(/\s+/u), ...child.requiredTools.split(/\s+/u)].filter(Boolean))].join(' '),
     };
+  }
+  if (['sh', 'bash'].includes(facts.command)) {
+    const repoRoot = options.repoRoot ?? COMMAND_REPO_ROOT;
+    const cwd = options.cwd ?? process.cwd();
+    for (const args of await readShellCommandLines(commandArgs, { repoRoot, cwd })) {
+      refuseRawProjectCompiler(normalizeCommandArguments(args, cwd, repoRoot), repoRoot);
+    }
   }
   if (['node', 'nodejs'].includes(facts.command)
     && facts.entryRepositoryPath === 'packages/tests/scripts/run-extended-db-docker.mjs') {
@@ -3292,7 +3325,9 @@ export async function runRemoteCommandPolicyCli(argv = process.argv.slice(2)) {
     const probe = selfPublishing ? isSelfPublishingPackageCommand : isSelfDispatchingPackageCommand;
     return await probe(commandArgs, { repoRoot, cwd }) ? 0 : 1;
   } catch (error) {
-    process.stderr.write(`[command-policy] package ownership probe failed: ${error.message}\n`);
+    const message = error.code === 'HSTACK_RAW_PROJECT_TYPECHECK_REFUSED' ? error.message
+      : `[command-policy] package ownership probe failed: ${error.message}`;
+    process.stderr.write(`${message}\n`);
     return 2;
   }
 }

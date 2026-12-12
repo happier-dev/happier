@@ -969,7 +969,7 @@ test('package binary invocations use payload placement instead of same-named scr
   binaries.push({ cwd: root, args: ['corepack', 'pnpm', '--dir', 'apps', '--filter=@happier-dev/app', 'exec', 'vitest', 'run', 'sample.test.ts'] });
   binaries.push({ cwd: root, args: ['pnpm', '--dir', 'apps', 'exec', 'pnpm', '--dir', 'ui', 'exec', 'vitest', 'run', 'sample.test.ts'] });
   binaries.push({ cwd, args: ['npm', 'exec', '--', 'vitest', 'run', 'sample.test.ts'] });
-  for (const payload of [['rg', '--files'], ['node', '--test', 'sample.test.mjs'], ['tsc', '--noEmit']]) {
+  for (const payload of [['rg', '--files'], ['node', '--test', 'sample.test.mjs'], ['tsc', '--noEmit', 'sample.ts']]) {
     binaries.push({ cwd, args: ['pnpm', 'exec', ...payload], payload });
   }
   for (const request of binaries) {

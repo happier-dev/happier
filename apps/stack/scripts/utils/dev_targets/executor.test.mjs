@@ -375,6 +375,51 @@ test('explicit remote execution rejects authority-bound commands before sync or 
   assert.equal(boundaryCalls, 0);
 });
 
+test('whole-package raw compilers are refused before remote execution and file checks still dispatch', async () => {
+  const calls = [];
+  const dependencies = {
+    runCaptureResult: async () => readyListResult(),
+    spawnProcess: ({ args }) => {
+      calls.push(args);
+      return { completion: Promise.resolve({ code: 0, signal: null }) };
+    },
+  };
+  const checks = [
+    ['tsc', '--noEmit'],
+    ['pnpm', 'exec', 'tsc', '-p', '/tmp/tsconfig.dnd1-check.json'],
+    ['node_modules/.bin/tsc.cmd', '--project=tsconfig.json'],
+    ['tsc', '--generateTrace', 'trace.ts'],
+    ['node', 'node_modules/typescript/bin/tsc', '--build'],
+    ['bash', '-lc', [
+      'SANDBOX=$(mktemp -d)',
+      'cat > "$SANDBOX/tsconfig.json" <<\'JSON\'',
+      '{"include":["sources/**/*.ts"]}',
+      'JSON',
+      'pnpm exec tsc --noEmit --incremental false -p "$SANDBOX/tsconfig.json" > "$SANDBOX/tsc.log" 2>&1',
+    ].join('\n')],
+  ];
+  for (const commandTarget of [target, { ...target, platform: 'windows' }]) {
+    for (const commandArgs of checks) {
+      await assert.rejects(runDevTargetCommand({
+        target: commandTarget, stackBaseDir: '/tmp/stack', cwd: 'apps/ui', commandArgs, env: {},
+      }, dependencies), /HSTACK_RAW_PROJECT_TYPECHECK_REFUSED[\s\S]*pnpm --dir apps\/ui run typecheck/);
+    }
+  }
+  assert.equal(calls.length, 0);
+
+  for (const commandArgs of [
+    ['tsc', '--noEmit', 'sources/example.ts'],
+    ['pnpm', 'exec', 'tsc', '--noEmit', 'sources/example.ts'],
+    ['bash', '-lc', 'pnpm exec tsc --noEmit sources/example.ts > "$LOG"'],
+    ['bash', '-lc', "cat > /tmp/notes <<'TEXT'\npnpm exec tsc --noEmit\nTEXT"],
+  ]) {
+    await runDevTargetCommand({
+      target, stackBaseDir: '/tmp/stack', cwd: 'apps/ui', commandArgs, env: {},
+    }, dependencies);
+  }
+  assert.equal(calls.length, 4);
+});
+
 test('POSIX dependency-consuming commands prepare inside their SSH operation while source-only commands stay bootstrap-free', async () => {
   const calls = [];
   const dependencies = {
@@ -443,7 +488,7 @@ test('POSIX dependency-consuming commands prepare inside their SSH operation whi
     ['node', '--test', 'packages/plugin-sdk/scripts/generateActionTypeMap.test.mjs'],
     ['yarn', '-s', 'custom:script'],
     ['vitest', 'run', 'owner.test.ts'],
-    ['tsc', '--noEmit'],
+    ['tsc', '--noEmit', 'owner.ts'],
     ['node', 'scripts/workspaces/runTypeScriptCli.mjs', '--noEmit'],
     ['node', 'node_modules/vitest/vitest.mjs', 'run', 'owner.test.ts'],
     ['nodejs', 'node_modules/vitest/vitest.mjs', 'run', 'owner.test.ts'],

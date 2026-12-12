@@ -212,10 +212,14 @@ resolve_self_publisher_policy() {
   if [ "${policy_selfPublisher-0}" != 1 ] \
     && ! { [ "$policy_commandClass" = targeted-validation ] && [ "$policy_kind" = runtime ]; }; then
     case "$policy_command" in
-      corepack|yarn|npm|npx|pnpm|hstack-exec) ;;
+      corepack|yarn|npm|npx|pnpm|hstack-exec|tsc|tsc.cmd|tsc.exe|tsgo|tsgo.cmd|tsgo.exe|tsrs|tsrs.cmd|tsrs.exe) ;;
       sh|bash) ;;
-      node|nodejs) [ "${explicit_relative_cwd_set-0}" = 1 ] || [ "$policy_kind" = typecheck ] \
-        || [ "$policy_entryRepositoryPath" = packages/tests/scripts/run-extended-db-docker.mjs ] || return 0 ;;
+      node|nodejs)
+        case "$policy_entryRepositoryPath" in
+          */typescript/lib/tsc.js|*/typescript/lib/_tsc.js) ;;
+          *) [ "${explicit_relative_cwd_set-0}" = 1 ] || [ "$policy_kind" = typecheck ] \
+            || [ "$policy_entryRepositoryPath" = packages/tests/scripts/run-extended-db-docker.mjs ] || return 0 ;;
+        esac ;;
       *) return 0 ;;
     esac
   fi
