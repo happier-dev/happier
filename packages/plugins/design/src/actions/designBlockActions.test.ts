@@ -161,7 +161,8 @@ it('saves and inserts the block’s used font faces and preserves the existing p
 
 it('saves bound parameter definitions and gives each placement an independent field', async () => {
     const { rows, seed, invoke, readWork } = setup();
-    const source = makeWork('<h2 data-design-param="headline">Default</h2>');
+    const { applyDesignParameters } = await import('../artifacts/designParameters.js');
+    const source = makeWork('<h2 data-design-param=" headline ">Default</h2>');
     source.parameters = [{ kind: 'text', label: 'Headline', key: 'headline' }];
     seed('source', source);
     await invoke(ids.put, { ref: ref('system'), expectedRevision: revision, blockId: 'hero', title: 'Hero',
@@ -172,13 +173,14 @@ it('saves bound parameter definitions and gives each placement an independent fi
             frameId: 'frame', systemRef: ref('system'), blockId: 'hero' });
     }
     const work = readWork('target');
-    const tree = work.frames.frame!.layerTree;
-    const keys = tree.roots.slice(1).map(id => {
-        const layer = tree.nodes[id]!;
-        return layer.kind === 'element' && layer.attributes['data-design-param'];
-    });
+    const keys = work.parameters?.map(field => field.key) ?? [];
     expect(new Set(keys).size).toBe(2);
-    expect(work.parameters?.map(field => field.key)).toEqual(keys);
+    const [filled] = applyDesignParameters(work, undefined, {
+        rows: [{ values: { [keys[0]!]: 'First placement', [keys[1]!]: 'Second placement' } }],
+    });
+    const frame = Object.values(filled!.work.frames)[0]!;
+    const html = serializeDesignMarkup(frame.layerTree);
+    expect(html).toMatch(/First placement<\/h2><h2[^>]*>Second placement/u);
 });
 
 it.each([

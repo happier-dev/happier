@@ -71,14 +71,12 @@ function sameSlotValue(left: SlotValue | undefined, right: SlotValue | undefined
     return false;
 }
 
-function slotNames(layer: DesignLayerV1): string[] {
-    if (layer.kind !== 'element') return [];
-    const key = layer.attributes[parameterAttribute]?.trim();
-    return key ? [key] : [];
+function slotName(layer: DesignLayerV1): string | undefined {
+    return layer.kind === 'element' ? layer.attributes[parameterAttribute]?.trim() || undefined : undefined;
 }
 
 export function designBlockParameters(tree: DesignLayerTreeV1, parameters?: readonly DesignParameterV1[]) {
-    const keys = new Set(Object.values(tree.nodes).flatMap(slotNames));
+    const keys = new Set(Object.values(tree.nodes).map(slotName));
     return parameters?.filter(field => keys.has(field.key));
 }
 
@@ -119,8 +117,9 @@ export function placeDesignBlock(block: DesignBlockV1, systemId: string, allocat
         const layer = tree.nodes[nodeId]!;
         if (layer.kind !== 'element') continue;
         delete layer.attributes[baseAttribute];
-        const key = layer.attributes[parameterAttribute];
-        if (key && keys.has(key)) layer.attributes[parameterAttribute] = keys.get(key)!;
+        const key = slotName(layer);
+        const placedKey = key === undefined ? undefined : keys.get(key);
+        if (placedKey !== undefined) layer.attributes[parameterAttribute] = placedKey;
         if (cssKeys.size === 0) continue;
         const styles = layer.styles;
         let nextStyles: Record<string, string> | null = null;
@@ -230,7 +229,7 @@ function slotTextNodes(tree: DesignLayerTreeV1, node: Element): string[] {
         const id = pending.pop()!;
         const child = tree.nodes[id]!;
         if (child.kind === 'text') textIds.push(id);
-        else if (slotNames(child).length === 0) {
+        else if (slotName(child) === undefined) {
             for (let i = child.children.length - 1; i >= 0; i--) pending.push(child.children[i]!);
         }
     }
@@ -240,15 +239,16 @@ function slotTextNodes(tree: DesignLayerTreeV1, node: Element): string[] {
 function readSlots(tree: DesignLayerTreeV1): Map<string, SlotValue> {
     const slots = new Map<string, SlotValue>();
     for (const layer of Object.values(tree.nodes)) {
-        const names = slotNames(layer);
-        if (layer.kind !== 'element' || names.length === 0) continue;
+        if (layer.kind !== 'element') continue;
+        const name = slotName(layer);
+        if (name === undefined || slots.has(name)) continue;
         const value: SlotValue = layer.tag === 'img'
             ? { kind: 'image', assetId: layer.assetId, alt: layer.attributes.alt, objectPosition: layer.styles['object-position'] }
             : { kind: 'text', text: slotTextNodes(tree, layer).map(id => {
                 const child = tree.nodes[id]!;
                 return child.kind === 'text' ? child.text : '';
             }).join('') };
-        for (const name of names) if (!slots.has(name)) slots.set(name, value);
+        slots.set(name, value);
     }
     return slots;
 }
@@ -263,9 +263,10 @@ function applySlots(tree: DesignLayerTreeV1, slots: ReadonlyMap<string, SlotValu
     for (const layer of Object.values(tree.nodes)) {
         if (layer.kind !== 'element') continue;
         const expectedKind = layer.tag === 'img' ? 'image' : 'text';
-        const name = slotNames(layer).find(name => slots.get(name)?.kind === expectedKind);
-        if (!name) continue;
-        const value = slots.get(name)!;
+        const name = slotName(layer);
+        if (name === undefined) continue;
+        const value = slots.get(name);
+        if (value?.kind !== expectedKind) continue;
         if (value.kind === 'image') {
             if (value.assetId === undefined) delete layer.assetId;
             else layer.assetId = value.assetId;
