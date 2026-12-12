@@ -31,7 +31,7 @@ import { HAPPIER_BASE_SYSTEM_PROMPT_V1 } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
 import { isNativeProcessExited, isProviderInLauncher } from '../../../scripts/native_process_exit.cjs';
 import { logClaudeRuntimeAuthEnvDiagnostic } from './spawn/logClaudeRuntimeAuthEnvDiagnostic';
-import { countClaudeCliOptionValues, countClaudeTerminalOptionValues, isClaudeCliToolListOption, isClaudeCliVariadicOption } from './cli/flagArity';
+import { countClaudeCliOptionValues, countClaudeTerminalOptionValues } from './cli/flagArity';
 import {
     buildClaudePermissionModeLaunchSettings,
     resolveClaudeLaunchSettingsOverlayArg,
@@ -379,18 +379,13 @@ export async function claudeLocal(opts: {
             }
             positionalArgs.push(...literalArgs);
             if (positionalArgs.length > 0) {
-                // Claude Code treats some flags (notably `--mcp-config`) as variadic, so they will
-                // greedily consume subsequent non-flag tokens. Without a `--` delimiter, a user
-                // prompt can be mis-parsed as an additional MCP config path, causing the session
-                // to start without the initial prompt (or erroring if the prompt is not a file).
-                //
-                const forwardedOptions = [...argvOptionIndices(args, countClaudeCliOptionValues)].map(index => args[index]);
-                // Offline launches without an MCP option historically let a final tool list consume trailing words.
-                const finalOption = forwardedOptions.at(-1);
-                const nativeToolListTail = finalOption !== undefined && isClaudeCliToolListOption(finalOption)
-                    && !forwardedOptions.some(arg => arg === '--mcp-config' || arg.startsWith('--mcp-config='));
-                const needsVariadicDelimiter = !nativeToolListTail && forwardedOptions.some(isClaudeCliVariadicOption);
-                if (needsVariadicDelimiter || literalIndex >= 0 || opts.initialPrompt !== undefined) {
+                // Preserve the legacy native argument order, including Claude's own variadic tails.
+                // MCP is the historical exception so a prompt cannot become another config path.
+                const hasMcpConfig = [...argvOptionIndices(args, countClaudeCliOptionValues)].some(index => {
+                    const option = args[index];
+                    return option === '--mcp-config' || option.startsWith('--mcp-config=');
+                });
+                if (hasMcpConfig || literalIndex >= 0 || opts.initialPrompt !== undefined) {
                     args.push('--');
                 }
                 args.push(...positionalArgs);
