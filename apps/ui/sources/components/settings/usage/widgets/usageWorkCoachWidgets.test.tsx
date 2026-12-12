@@ -42,6 +42,7 @@ import {
   applyUsageCoachPreferences,
   evaluateUsageCoach,
 } from '@happier-dev/protocol/usage/coach/evaluateUsageCoach';
+import type { UsageCoachDetailFacts } from '@happier-dev/protocol/usage/coach/coachFinding';
 import type { UsageQueryBatchResult, UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { collectUsageWorkSources } from '@happier-dev/protocol/usage/usageWorkSources';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
@@ -199,17 +200,20 @@ const work = allocateFixtureWork({
   contributions,
   evidence: [evidence('s1', 't1', 2493)],
 });
-const compactions = [
-  { evidenceId: 'c1', observedAtMs: 10, sessionId: 's', turnId: 't', immediateRefillToLimit: true },
-  { evidenceId: 'c2', observedAtMs: 20, sessionId: 's', turnId: 't', immediateRefillToLimit: true },
-  { evidenceId: 'c3', observedAtMs: 30, sessionId: 's', turnId: 't', immediateRefillToLimit: true },
-];
+const coachDetail: UsageCoachDetailFacts = {
+  coverage: 'partial',
+  compactions: [
+    { evidenceId: 'c1', observedAtMs: 10, sessionId: 's', turnId: 't', immediateRefillToLimit: true },
+    { evidenceId: 'c2', observedAtMs: 20, sessionId: 's', turnId: 't', immediateRefillToLimit: true },
+    { evidenceId: 'c3', observedAtMs: 30, sessionId: 's', turnId: 't', immediateRefillToLimit: true },
+  ],
+};
 const coach = evaluateUsageCoach({
   queryKey: key,
   period: { startMs: 0, endMs: 1000 },
   asOfMs: 1000,
   currentness: 'current',
-  detail: { coverage: 'partial', compactions },
+  detail: coachDetail,
 }, bundledUsageModelPriceCatalog);
 const slice: UsageQueryResultSlice = {
   key,
@@ -1191,7 +1195,7 @@ describe('Work and Coach widget bodies', () => {
   });
   it('keeps the previous Coach finding readable and offers Retry when Accounting times out', async () => {
     const { contributions: _contributions, ...accounting } = slice.accounting!;
-    const evidence = { query, asOfMs: 1000, detail: { status: 'partial' as const, coach: { detail: { compactions } } } };
+    const evidence = { query, asOfMs: 1000, detail: { status: 'partial' as const, coach: { detail: coachDetail } } };
     const initial = resolveUsagePageAggregation({ queries: [query], nowMs: 1000,
       accounting: [{ query, value: accounting, status: 'available', asOfMs: 1000 }], howYouWork: [evidence],
     }, bundledUsageModelPriceCatalog);

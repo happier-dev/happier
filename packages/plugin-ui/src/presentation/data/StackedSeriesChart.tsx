@@ -1,4 +1,4 @@
-import { Fragment, createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { Animated, Easing, Platform, StyleSheet, View, type ViewStyle } from 'react-native';
 import { Circle, ClipPath, Defs, Line, LinearGradient, Path, Pattern, Rect, Stop } from 'react-native-svg';
 
@@ -220,7 +220,7 @@ function StaticSeriesBar(props: SeriesBarProps) {
 function AnimatedSeriesBar(props: SeriesBarProps & Readonly<{ change: BarChange; initialHeight: number; animateOnMount: boolean }>) {
   const [animatedHeight] = useState(() => new Animated.Value(props.initialHeight));
   const mounted = useRef(false);
-  const webBar = useRef<View>(null);
+  const webBar = useRef<ComponentRef<typeof View>>(null);
   const paintedHeight = useRef(props.initialHeight);
   const bottomEdge = props.top + props.height;
   useLayoutEffect(() => {
