@@ -358,21 +358,18 @@ export async function claudeLocalLauncher(
 
         async function doAbort() {
             logger.debug('[local]: doAbort');
-            if (remoteSwitchingEnabled && !canSwitchToLegacyRemote()) return false;
             session.noteUserAbortRequested();
 
-            // Legacy local mode aborts by handing off to remote mode. Unified terminal
-            // disables that handoff because remote writes are handled by host injection.
+            // Before the first turn starts, cancel the local process without a remote handoff.
+            const switchToRemote = remoteSwitchingEnabled && firstPromptHandoff === null;
             if (!exitReason) {
-                exitReason = remoteSwitchingEnabled ? { type: 'switch' } : { type: 'exit', code: 0 };
+                exitReason = switchToRemote ? { type: 'switch' } : { type: 'exit', code: 0 };
             }
-            abortingForModeSwitch = remoteSwitchingEnabled;
+            abortingForModeSwitch = switchToRemote;
+            terminationRequested ||= !switchToRemote;
 
-            // Reset sent messages
             session.queue.reset();
-
-            // Abort
-            await ensureSessionInfoBeforeSwitch({ session });
+            if (switchToRemote) await ensureSessionInfoBeforeSwitch({ session });
             await abort();
             return true;
         }
