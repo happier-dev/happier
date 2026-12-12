@@ -39,6 +39,7 @@ import {
   AutomationPluginEventDefinitionTriggerSchema,
 } from '../automations/automationTriggerDefinition.js';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from './builtins/examples.js';
+import { WorkflowDefinitionCreateRequestV1Schema } from './actionsV1.js';
 
 describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exit Codes, Overlap, 5 Templates)', () => {
   it('parses and validates kind: finish and kind: code blocks with observationFingerprint', () => {
@@ -101,7 +102,12 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
       ],
     };
 
-    const parsed = WorkflowDefinitionV1Schema.parse(def);
+    const request = WorkflowDefinitionCreateRequestV1Schema.parse({
+      definitionId: '00000000-0000-4000-8000-000000000001',
+      metadata: { title: 'Check first' },
+      definition: def,
+    });
+    const parsed = WorkflowDefinitionV1Schema.parse(request.definition);
     expect(parsed.observationFingerprint).toEqual({
       kind: 'result',
       producer: { blockId: 'check', scope: { kind: 'current' } },

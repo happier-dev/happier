@@ -7,13 +7,14 @@ import type { PluginActionWorkflowConditionV1, PluginActionWorkflowValueReferenc
 
 type WorkflowsActionDefinition4 = {
     blocks: unknown[];
-    version?: 1 | undefined;
     inputs?: undefined | unknown[];
     defaults?: unknown;
     roles?: unknown;
     onRunFailure?: undefined | unknown[];
     alwaysAtEnd?: undefined | unknown[];
     finalOutput?: unknown;
+    observationFingerprint?: unknown;
+    version?: 1 | undefined;
 };
 type WorkflowsActionDefinition3 = {
     v: 1;
@@ -533,13 +534,14 @@ export type WorkflowsActionInputById = {
     } | {
         draft: {
             blocks: unknown[];
-            version?: 1 | undefined;
             inputs?: undefined | unknown[];
             defaults?: unknown;
             roles?: unknown;
             onRunFailure?: undefined | unknown[];
             alwaysAtEnd?: undefined | unknown[];
             finalOutput?: unknown;
+            observationFingerprint?: unknown;
+            version?: 1 | undefined;
         };
         format?: 'yaml' | undefined;
     } | {

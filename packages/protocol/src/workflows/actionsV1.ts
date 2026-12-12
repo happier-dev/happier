@@ -116,7 +116,7 @@ const RevisionSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegati
  */
 const WorkflowIngressCarrierV1Schema = lazyZodSchema(() => {
   const schema = z.strictObject({
-    version: z.optional(z.literal(1)),
+    ...WorkflowIngressSchema.shape,
     inputs: z.optional(z.array(z.unknown())),
     defaults: z.optional(z.unknown()),
     roles: z.optional(z.unknown()),
@@ -124,6 +124,7 @@ const WorkflowIngressCarrierV1Schema = lazyZodSchema(() => {
     onRunFailure: z.optional(z.array(z.unknown())),
     alwaysAtEnd: z.optional(z.array(z.unknown())),
     finalOutput: z.optional(z.unknown()),
+    observationFingerprint: z.optional(z.unknown()),
   });
   // Transport remains shallow so the iterative validator owns deep diagnostics.
   // Discovery describes that owner's authored grammar, including recursive
