@@ -240,20 +240,19 @@ function useUsageWidgetQuerySnapshot(resource: Pick<UsageWidgetResource, 'entry'
                 && !projectedSlice.sources.some(source => source.asOfMs !== undefined || source.status === 'error')
                 ? undefined : projectedSlice;
             const allowanceReadPending = query?.includeAccounting === false && allowancePending;
-            // Keep the Resource's admitted freshness during a sibling-only
-            // read. Transport failures and authority changes still use its
-            // current snapshot; an unchanged slice does not manufacture fresh.
-            const siblingSnapshot = query?.includeAccounting === false && !allowanceReadPending
-                && snapshot.pending !== 'idle' && snapshot.subscription === 'live' && !snapshot.error
-                && slice !== undefined && previous?.slice === slice ? previous : undefined;
-            const freshness = slice?.sources.some(source => source.errorCode || source.status === 'stale') ? 'stale'
-                : siblingSnapshot ? siblingSnapshot.freshness : snapshot.freshness;
             // Select the shown facts' own acquisition, rather than the batch's
             // lifecycle representation. Before progress, preserve immediate
             // refresh activity; presentation below gates it on shown facts.
             const shownReadPending = query?.includeAccounting === false ? allowanceReadPending : !slice
                 || slice.sources.some(source => source.source === 'accounting' && source.status === 'pending')
                 || slice.comparison?.source.status === 'pending';
+            // An unchanged answer keeps its displayed freshness while the Resource
+            // retries another source. Real read activity and failures still update it.
+            const retainedFreshness = !shownReadPending && snapshot.pending !== 'idle'
+                && snapshot.subscription === 'live' && !snapshot.error && slice !== undefined && previous?.slice === slice
+                ? previous.freshness : undefined;
+            const freshness = slice?.sources.some(source => source.errorCode || source.status === 'stale') ? 'stale'
+                : retainedFreshness ?? snapshot.freshness;
             const readActivity = current && snapshot.pending !== 'idle' && shownReadPending;
             const pending = current && (!presentationReady || slice?.pending === true || readActivity || !slice && snapshot.pending !== 'idle')
                 && !(hasSettledRead && slices.some(value => value.key === key && hasSettledRead(value)));

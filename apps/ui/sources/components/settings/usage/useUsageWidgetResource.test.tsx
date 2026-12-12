@@ -570,7 +570,7 @@ describe('Usage widget shared Resource selection', () => {
         let model: UsageWidgetBodyModel | undefined;
         let receivedContext: ActionExecutorContext | undefined;
         function SelectedBody(props: Readonly<{ agents: readonly string[]; period: UsageQuery['period'] }>) {
-            model = useUsageWidgetModel({ agents: [...props.agents], period: props.period,
+            model = useUsageWidgetModel({ agents: [...props.agents], period: projectNativeJsonValueForTransport(props.period),
                 // Plan fit consumes both accounting and allowance; a breakdown
                 // intentionally cannot exercise nested quota admission.
                 metric: query.metric }, 'usage_plan_fit').model;
@@ -1282,7 +1282,7 @@ describe('Usage widget shared Resource selection', () => {
             } }) : undefined);
         const query = normalizeUsageQuery({ period: { startMs: 1000, endMs: 2000 },
             includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false,
-            includeComparison: false, includeQuotaHistory: false });
+            includeComparison: false, includeQuota: false, includeQuotaHistory: false });
         const bodyIds = Array.from({ length: 7 }, (_, index) => `semantic-${index}`);
         const queryPlan: UsageWidgetQueryPlan = { ...plan(query), widgets: new Map(bodyIds.map(id =>
             [id, plan(query).widgets.get('first')!] as const)) };
@@ -1321,8 +1321,8 @@ describe('Usage widget shared Resource selection', () => {
         for (const model of models.values()) {
             expect(model.pending).toBe(true);
             expect(model.refreshing).toBe(false);
-            expect(model.freshness).toBe('stale');
-            expect(model.error?.code).toBe('no_connected_accounts');
+            expect(model.freshness).toBe('fresh');
+            expect(model.error).toBeNull();
         }
         const builtViews = views.size;
         expect(builtViews).toBe(1);
@@ -1339,8 +1339,8 @@ describe('Usage widget shared Resource selection', () => {
             expect(model.slice).toBe(slice);
             expect(model.pending).toBe(true);
             expect(model.refreshing).toBe(false);
-            expect(model.freshness).toBe('stale');
-            expect(model.error?.code).toBe('no_connected_accounts');
+            expect(model.freshness).toBe('fresh');
+            expect(model.error).toBeNull();
         }
         expect(posts()).toBe(beforePosts);
         expect(views.size).toBe(builtViews);
