@@ -174,10 +174,12 @@ private reader until the service releases it; connection URLs do not enter targe
 metadata or persistent associations. This is unreleased 0.3 source behavior.
 
 Discovery also supplies the exact Worktree service-variable address to capture
-in the same private launch. Telemetry resolves a PostgreSQL connection by the
-database name in its Startup message, including when several offered databases
-share one listener. Unknown or ambiguous names keep their queries as Worktree
-evidence.
+in the same private launch. Each service variable gets its own listener from the
+Worktree port owner, so the port a connection arrived on names its database
+member, including when a web service and a worker share one database. Telemetry
+also checks the database name in the Startup message against that member's: a
+connection to another database, or to a listener shared by several members,
+keeps its queries as Worktree evidence.
 Retained queries from before attribution and unmatched OTLP are Worktree
 evidence as well. Selected database access still uses the database target's
 ordinary admission. At Start, the daemon's own Account can admit the selected

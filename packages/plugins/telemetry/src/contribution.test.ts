@@ -39,7 +39,7 @@ describe('local capture SDK launch contribution', () => {
    .resolves.toMatchObject({ kind: 'unavailable', code: 'service_launch_environment_unavailable',
     reason: 'unsupported_execution_placement', diagnostic: { code: 'telemetry_capture_unavailable' } });
  });
- it('groups credential-distinct URLs by upstream, binds B assignments, preserves authored OTLP and releases real sockets', async () => {
+ it('binds one B-assigned listener per database variable, preserves authored OTLP and releases real sockets', async () => {
   const f = createCaptureSqliteFixture();
   for (const migration of captureMigrations) await migration.up(f.db);
   const runtime = await createCaptureRuntime({ database: f.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
@@ -55,7 +55,8 @@ describe('local capture SDK launch contribution', () => {
   try {
    expect(result.kind).toBe('replace'); if (result.kind !== 'replace') throw new Error('Expected local capture binding');
    expect(reads).toBe(1);
-   expect(demands).toEqual([[expect.any(String)]]);
+   expect(demands).toEqual([[expect.any(String), expect.any(String)]]);
+   expect(new Set(demands[0]).size).toBe(2);
    expect(JSON.stringify(demands)).not.toMatch(/p%40ss|encoded|other/);
    expect(partitions).toEqual([JSON.stringify(['account', 'server', 'machine', 'project', 'worktree'])]);
    expect(result.replacements).toEqual({ DATABASE_URL: first.replace(`127.0.0.1:${upstream.port}`, `127.0.0.1:${slot.port}`), READ_URL: second.replace(`127.0.0.1:${upstream.port}`, `127.0.0.1:${slot.port}`) });
@@ -63,7 +64,72 @@ describe('local capture SDK launch contribution', () => {
    const client = createConnection(slot.port, '127.0.0.1'); await once(client, 'connect'); const response = once(client, 'data'); client.write('relay-ok'); expect((await response)[0].toString()).toBe('relay-ok'); client.destroy();
   } finally { if (result.kind === 'replace') await result.release(); await upstream.close(); f.close(); }
  });
- it.each<{ offered: Record<string, string>; reason: string }>([
+ it('gives each of two services sharing one database its own queries', async () => {
+  const f = createCaptureSqliteFixture();
+  for (const migration of captureMigrations) await migration.up(f.db);
+  const runtime = await createCaptureRuntime({ database: f.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
+  // A PostgreSQL stand-in: it completes every simple query, which is all the wire capture needs to observe it.
+  const upstream = createServer(socket => {
+   let buffered = Buffer.alloc(0);
+   socket.on('data', chunk => {
+    buffered = Buffer.concat([buffered, chunk]);
+    if (buffered.at(-1) === 0 && buffered.includes('SELECT id FROM ')) socket.write(Buffer.from('430000000d53454c4543542031005a0000000549', 'hex'));
+   });
+  });
+  upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
+  const upstreamPort = (upstream.address() as { port: number }).port;
+  // The host's Worktree port owner: one stable listener per demanded key, a distinct one per distinct key.
+  const spare = [await listener(), await listener(), await listener(), await listener()];
+  await Promise.all(spare.map(socket => socket.close()));
+  const assigned = new Map<string, number>();
+  const assign = (keys: readonly string[]) => Object.fromEntries(keys.map(key => {
+   if (!assigned.has(key)) assigned.set(key, spare[assigned.size]!.port);
+   return [key, assigned.get(key)!];
+  }));
+  const member = (serviceId: string) => ({ kind: 'worktree', accountId: 'account', installationId: 'install', projectKey: 'project',
+   workspace: { serverId: 'server', machineId: 'machine', workspaceId: 'worktree', rootPath: '/project' },
+   source: { kind: 'service', serviceId, variable: 'DATABASE_URL' } }) as const;
+  const environment = { DATABASE_URL: `postgres://user@127.0.0.1:${upstreamPort}/shared` };
+  const contribution = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'],
+   acquireLocalCapture: options => bindLocalCapture({ ...options, runtime }) });
+  const start = (serviceId: string) => contribution.prepare({ ...input(environment), serviceId,
+   async requestListenerPorts(keys) { return { kind: 'ready', assignment: { ports: [], listenerPorts: assign(keys) } }; },
+   async readWorktreeDatabaseMembers() { return [member(serviceId)]; } });
+  const results = [await start('web'), await start('worker')];
+  try {
+   const urls = results.map(result => {
+    if (result.kind !== 'replace') throw new Error('Expected a capture binding');
+    return new URL(result.replacements.DATABASE_URL!);
+   });
+   const query = async (url: URL, table: string) => {
+    const socket = createConnection(Number(url.port), '127.0.0.1');
+    try {
+     await once(socket, 'connect');
+     const parameters = Buffer.from('user\0user\0database\0shared\0\0');
+     const startup = Buffer.alloc(8);
+     startup.writeInt32BE(startup.length + parameters.length); startup.writeInt32BE(196608, 4);
+     const text = Buffer.from(`SELECT id FROM ${table}\0`);
+     const header = Buffer.alloc(5); header.write('Q'); header.writeInt32BE(text.length + 4, 1);
+     const response = once(socket, 'data');
+     socket.write(Buffer.concat([startup, parameters, header, text]));
+     await response;
+     await runtime.ingest.settled();
+    } finally { socket.destroy(); }
+   };
+   await query(urls[0]!, 'web_items');
+   await query(urls[1]!, 'worker_items');
+   const read = async (serviceId: string) => (await runtime.store.list({
+    worktree: JSON.stringify(['account', 'server', 'machine', 'project', 'worktree']), kind: 'query', limit: 10, databaseMember: member(serviceId),
+   })).map(item => item.shape);
+   expect(await read('web')).toEqual(['select id from web_items']);
+   expect(await read('worker')).toEqual(['select id from worker_items']);
+  } finally {
+   for (const result of results) if (result.kind === 'replace') await result.release();
+   await new Promise<void>(resolve => upstream.close(() => resolve()));
+   f.close();
+  }
+ });
+  it.each<{ offered: Record<string, string>; reason: string }>([
   { offered: { READ_URL: 'postgres://remote.example/db', OTEL_EXPORTER_OTLP_ENDPOINT: 'https://collector.example' }, reason: 'unsupported_loopback_authority' },
   { offered: { OTEL_EXPORTER_OTLP_PROTOCOL: 'grpc' }, reason: 'unsupported_otlp_transport' },
  ])('relays the eligible database when $reason prevents another capture path', async ({ offered, reason }) => {
@@ -79,7 +145,7 @@ describe('local capture SDK launch contribution', () => {
    const result = await contribution.prepare({
     ...input({ DATABASE_URL: `postgres://127.0.0.1:${upstream.port}/db`, ...offered }),
     async requestListenerPorts(keys) {
-     expect(keys).toEqual([JSON.stringify(['postgresql', '127.0.0.1', upstream.port])]);
+     expect(keys).toHaveLength(1);
      return { kind: 'ready', assignment: { ports: [], listenerPorts: { [keys[0]!]: slot.port } } };
     },
    });

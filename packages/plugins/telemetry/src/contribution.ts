@@ -50,7 +50,9 @@ export function createLocalCaptureContribution(options: LocalCaptureContribution
     skippedReason ??= parsed.reason;
     continue;
    }
-   const slot = JSON.stringify(['postgresql', parsed.upstream.host, parsed.upstream.port]);
+   // One listener per service variable: the port a connection arrives on is what names its database member, so
+   // services (or variables) sharing one database never collapse into rows no member owns.
+   const slot = JSON.stringify(['postgresql', input.serviceId, name, parsed.upstream.host, parsed.upstream.port]);
    keys.add(slot);
    selected.push({ slot, offer: { name, original, upstream: parsed.upstream, hostSpan: parsed.hostSpan } });
   }
