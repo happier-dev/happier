@@ -23,6 +23,9 @@ export type SessionRowPreviewSample = Readonly<{
   status: WorkStatusPresentation;
   /** A calm row's age takes the status slot, as on the real list. */
   age?: string;
+  progress?: SessionRowProgress;
+  pullRequest?: NonNullable<SessionListRowContextPresentation['pullRequest']>;
+  changes?: NonNullable<SessionListRowContextPresentation['changes']>;
   parts: Readonly<
     Partial<Record<SessionRowSamplePartSlot, SessionRowSamplePart>>
   >;
