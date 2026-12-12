@@ -10,7 +10,7 @@ export type ReplacementAwareMachineRpcTarget = Readonly<{
     replaced: boolean;
 }>;
 
-function isMachineRevoked(machine: Readonly<{ revokedAt?: unknown }> | null | undefined): boolean {
+export function isMachineRevoked(machine: Readonly<{ revokedAt?: unknown }> | null | undefined): boolean {
     return typeof machine?.revokedAt === 'number' && Number.isFinite(machine.revokedAt) && machine.revokedAt > 0;
 }
 

@@ -30,6 +30,8 @@ import {
     refreshLeavingSessions,
 } from '@/sync/domains/session/retention/leavingSessionsResource';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { isMachineReplaced } from '@/sync/domains/machines/identity/machineIdentityTypes';
+import { isMachineRevoked } from '@/sync/domains/machines/identity/resolveReplacementAwareMachineRpcTarget';
 import { readSessionListRowForServerId, readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
@@ -269,10 +271,10 @@ type LeavingMachine = ReturnType<typeof resolveServerScopedMachine>;
 function resolveLeavingLocalCopy(full: LeavingFull, row: LeavingRow | undefined, machine: LeavingMachine | undefined): LeavingLocalCopy {
     const metadata = full?.metadata ?? row?.metadata;
     if (!metadata) return { kind: 'unknown' };
-    if (full?.metadata) {
-        if (deriveLinkFromHostedMetadata(full.metadata) === null) return { kind: 'none' };
-    } else if (!row?.metadata?.externalSessionV1) {
-        return { kind: 'unknown' };
+    const link = full?.metadata ? deriveLinkFromHostedMetadata(full.metadata) : row?.metadata?.externalSessionV1;
+    if (!link) return { kind: full?.metadata ? 'none' : 'unknown' };
+    if (machine?.id === link.machineId && isMachineRevoked(machine) && !isMachineReplaced(machine)) {
+        return { kind: 'none' };
     }
     const machineId = metadata.machineId?.trim();
     if (!machineId) return { kind: 'machine', machine: null };

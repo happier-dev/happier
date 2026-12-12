@@ -3,7 +3,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createPlainAccountEncryptionCurrentnessFixture, createRootLayoutFeaturesResponse, createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createPlainAccountEncryptionCurrentnessFixture, createRootLayoutFeaturesResponse, createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -303,6 +303,35 @@ describe('KeepOrLetGoSheet', () => {
         expect(row(ids[0]!)).toContain('If the Agent log is still on studio-mac');
         expect(row(ids[1]!)).toContain('no local copy');
         expect(screen.getTextContent()).not.toContain('Direct');
+    });
+
+    it('offers to keep the cloud copy when the Home withdraws the source Machine', async () => {
+        const ids = sessionIds(1);
+        const machine = createMachineFixture({
+            id: 'leaving-source-machine', active: false, updatedAt: NOW, activeAt: NOW - DAY_MS,
+        });
+        leavingPayload = seedSessions(ids, () => ({
+            flavor: 'claude', claudeSessionId: 'native-leaving-id', host: 'studio-mac', machineId: machine.id,
+        }));
+        const scope = { sourceServerId: getActiveServerSnapshot().serverId, sourceAccountId: 'account-a' };
+        storage.getState().applyMachines([machine], false, scope);
+        const screen = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} />);
+        await flush();
+
+        expect(screen.getTextContent()).toContain('If the Agent log is still on');
+        expect(screen.getTextContent()).not.toContain('no local copy');
+        const readsBeforeRevocation = leavingReads();
+
+        await act(async () => {
+            storage.getState().applyMachines([{
+                ...machine, seq: machine.seq + 1, updatedAt: NOW + 1, revokedAt: NOW + 1,
+            }], false, scope);
+        });
+
+        expect(screen.getTextContent()).toContain('no local copy: pin to keep');
+        expect(screen.getTextContent()).not.toContain('If the Agent log is still on');
+        expect(leavingReads()).toBe(readsBeforeRevocation);
+        expect(serverWrites()).toEqual([]);
     });
 
     it('opens a leaving session from its row and closes the sheet without writing anything', async () => {
