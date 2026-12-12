@@ -402,7 +402,7 @@ type Frame = WorkflowScopeFrame & {
   scopeRunId: string;
   conversationOwnerKey: string;
   resultContext: Readonly<{ definition: WorkflowDefinitionV1; frozenChildren: Readonly<Record<string, WorkflowDefinitionV1>>;
-    triggerEventValues?: readonly WorkflowTriggerEventValueV1[]; seed?: ReturnType<typeof prepareWorkflowExecutionSeed> }>;
+    triggerEventValues?: readonly WorkflowTriggerEventValueV1[]; seed?: Awaited<ReturnType<typeof prepareWorkflowExecutionSeed>> }>;
   parent?: Frame;
   collectedFailures: boolean;
   readsPriorOutcomes?: boolean;
@@ -1089,7 +1089,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
       });
       holds.confirm = () => trackedStore.confirmReviewHolds({ runId, recordIds: [...holds.waiters.keys()] });
       try {
-        const seed = executionSeed ? prepareWorkflowExecutionSeed({ executionSeed, runId, definition: authoredDefinition,
+        const seed = executionSeed ? await prepareWorkflowExecutionSeed({ executionSeed, runId, definition: authoredDefinition,
           frozenChildren, inputs, triggerEventValues, store: trackedStore, invocationKey: workflowInvocationKey }) : undefined;
         const root: Frame = {
           scopeRunId: runId,
@@ -1264,7 +1264,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
 
 type ExecutionContext = Readonly<{
   runId: string;
-  seed?: ReturnType<typeof prepareWorkflowExecutionSeed>;
+  seed?: Awaited<ReturnType<typeof prepareWorkflowExecutionSeed>>;
   source?: WorkflowAcceptedSnapshotV1['source'];
   definition: WorkflowDefinitionV1;
   authoredDefinition: WorkflowDefinitionV1;

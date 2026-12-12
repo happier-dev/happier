@@ -302,4 +302,50 @@ describe('occurrence-seeded workflow execution', () => {
       executionSeed })).resolves.toEqual({ state: 'failed', reason: 'workflow_seed_cut_invalid' });
     expect(refused.store.list()).toEqual([]);
   });
+
+  it('compares the Role selected by the exact item of a reused loop step', async () => {
+    const reviewer = { roleId: 'local-reviewer', name: 'Local Reviewer', instructions: 'Check the tests.',
+      runsAs: { kind: 'session' as const } };
+    const writer = { roleId: 'local-writer', name: 'Local Writer', instructions: 'Draft a summary.',
+      runsAs: { kind: 'session' as const } };
+    const workflow: WorkflowDefinitionV1 = {
+      ...definition([{
+        kind: 'loop', id: 'loop',
+        repetition: { kind: 'items', execution: 'sequential', failurePolicy: 'fail_stop',
+          items: { kind: 'input', name: 'choices' } },
+        body: [
+          { ...step('first'), execution: { conversation: { kind: 'fresh' }, engine: { kind: 'item', path: ['engine'] } } },
+          step('second', [previous]),
+        ],
+      }]),
+      inputs: [{ name: 'choices', valueType: 'json', required: true }],
+      roles: [reviewer, writer],
+    };
+    const inputs = { choices: [{ engine: { role: reviewer.roleId } }, { engine: { role: writer.roleId } }] };
+    const source = await sourceFacts(workflow, inputs);
+    const fromOccurrencePath = {
+      ...secondPath, scope: [{ kind: 'iteration', blockId: 'loop', index: 0 }],
+    } satisfies WorkflowInvocationPathV1;
+    const sourceAttemptId = source.facts.find(({ progress }) => progress.invocationPath.blockId === 'second')!.index.id;
+    const executionSeed = {
+      kind: 'replay', fromOccurrencePath, source: { ...source, sourceAttemptId },
+    } satisfies WorkflowRunExecutionSeedV1;
+
+    const refused = coordinator(undefined, async () => ({ kind: 'completed', result: 'should not execute' }));
+    await expect(refused.run({ runId: targetRunId, inputs, executionSeed,
+      definition: { ...workflow, roles: [{ ...reviewer, instructions: 'Check for data leaks.' }, writer] },
+    })).resolves.toEqual({ state: 'failed', reason: 'workflow_seed_cut_invalid' });
+    expect(refused.store.list()).toEqual([]);
+
+    const calls: unknown[] = [];
+    const reused = coordinator(undefined, async ({ step, input, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push([step.id, input.values]);
+      return { kind: 'completed', result: 'new' };
+    });
+    await expect(reused.run({ runId: targetRunId, inputs, executionSeed,
+      definition: { ...workflow, roles: [reviewer, { ...writer, instructions: 'Draft a shorter summary.' }] },
+    })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(calls).toEqual([['second', ['first:0']], ['first', []], ['second', ['new']]]);
+  });
 });

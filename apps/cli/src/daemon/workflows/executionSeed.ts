@@ -5,8 +5,8 @@ import type { WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows
 import type { WorkflowInvocationPathV1, WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readWorkflowValuePathV1, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
-import { compareWorkflowAuthoredOccurrenceOrderV1, createWorkflowAuthoredOccurrenceLocatorV1,
-  type WorkflowAuthoredOccurrencePositionV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import { compareWorkflowAuthoredOccurrenceOrderV1, createWorkflowAuthoredOccurrenceLocatorV1, resolveWorkflowInvocationStructureV1,
+  type WorkflowAuthoredOccurrencePositionV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { readWorkflowEngineChoiceV1, resolveWorkflowEngineSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { WorkflowCoordinatorInvocation, WorkflowCoordinatorStore } from './coordinator';
 import type { WorkflowJsonValue } from './input';
@@ -47,29 +47,13 @@ function selectedWorkflowRole(params: Readonly<{
   itemValue?: WorkflowJsonValue;
 }>): NonNullable<WorkflowDefinitionV1['roles']>[number] | undefined {
   if (!('execution' in params.block)) return undefined;
-  const choice = readWorkflowEngineChoiceV1(params.definition.defaults, params.block.execution);
-  if (!choice) return undefined;
-  let roleId: string | undefined;
-  if ('roleId' in choice) {
-    roleId = choice.roleId;
-  } else if (choice.kind === 'input') {
-    // Unknown frame inputs cannot prove the input-selected Role is unchanged.
-    if (!params.inputs) throw new WorkflowExecutionSeedError('workflow_seed_cut_invalid');
-    const resolved = resolveWorkflowEngineSelectionV1({
-      defaults: params.definition.defaults,
-      step: params.block.execution,
-      inputs: params.inputs,
-    });
-    if (resolved && 'role' in resolved) roleId = resolved.role;
-  } else if (choice.kind === 'item' && params.itemValue !== undefined) {
-    const resolved = resolveWorkflowEngineSelectionV1({
-      defaults: params.definition.defaults,
-      step: params.block.execution,
-      itemValue: params.itemValue,
-    });
-    if (resolved && 'role' in resolved) roleId = resolved.role;
-  }
-  return roleId ? params.definition.roles?.find(role => role.roleId === roleId) : undefined;
+  const resolved = resolveWorkflowEngineSelectionV1({
+    defaults: params.definition.defaults,
+    step: params.block.execution,
+    inputs: params.inputs,
+    itemValue: params.itemValue,
+  });
+  return resolved && 'role' in resolved ? params.definition.roles?.find(role => role.roleId === resolved.role) : undefined;
 }
 
 function compareCapturedInputs(params: Readonly<{
@@ -108,7 +92,7 @@ function compareCapturedInputs(params: Readonly<{
 
 type SeedFact = NonNullable<WorkflowRunExecutionSeedV1['source']>['facts'][number];
 
-export function prepareWorkflowExecutionSeed(params: Readonly<{
+export async function prepareWorkflowExecutionSeed(params: Readonly<{
   executionSeed: WorkflowRunExecutionSeedV1;
   runId: string;
   definition: WorkflowDefinitionV1;
@@ -154,6 +138,11 @@ export function prepareWorkflowExecutionSeed(params: Readonly<{
   const membersByParent = new Map<string, Map<string, string>>();
   const structure = new Map<string, SeedFact>();
   const sourceFacts = new Map(seed.source?.facts.map(fact => [fact.index.id, fact]));
+  const readSourceInvocation = async (id: string): Promise<WorkflowInvocationBindingRowV1 | undefined> => {
+    const fact = sourceFacts.get(id);
+    return fact ? { index: fact.index, progress: { ...fact.progress, kind: 'happier.workflow-progress.v1',
+      logicalInvocationRecordId: id } } : undefined;
+  };
   const rowsByKey = new Map<string, WorkflowCoordinatorInvocation>();
   const rowsByPath = new Map<string, WorkflowCoordinatorInvocation>();
   const rootKey = keyOf(rootPath);
@@ -183,24 +172,6 @@ export function prepareWorkflowExecutionSeed(params: Readonly<{
       ancestor = parent;
     }
     if (!sameAuthoredValue(ancestor.progress.invocationPath, rootPath)) return invalidCut();
-    // An inline child binds its inputs once at admission and persists them on
-    // its container. A seeded Run never rebinds them: a `before` child is not
-    // re-entered and an enclosing child reads this container through
-    // `readEnclosing`, so these are the child's inputs on both sides.
-    const frameInputsOf = (fact: SeedFact, occurrence: NonNullable<ReturnType<typeof sourceOccurrences>>): Inputs | undefined => {
-      if (occurrence.definition === source.definition) return source.inputs;
-      for (let current = fact, at = occurrence; ;) {
-        const parent = current.index.parentRecordId === null ? undefined : sourceFacts.get(current.index.parentRecordId);
-        const parentOccurrence = sourceOccurrences(at.parent);
-        if (!parent || !parentOccurrence || !sameAuthoredValue(parent.progress.invocationPath, at.parent)) return undefined;
-        if (parentOccurrence.block.kind === 'workflow') {
-          return parent.progress.container?.kind === 'body' ? parent.progress.container.frameInputs : undefined;
-        }
-        current = parent;
-        at = parentOccurrence;
-      }
-    };
-
     for (const fact of source.facts) {
       const { index, progress } = fact;
       if (index.lifecycle === 'superseded' || progress.invocationPath.blockId === rootPath.blockId) continue;
@@ -214,27 +185,31 @@ export function prepareWorkflowExecutionSeed(params: Readonly<{
         || !overridden && (!sameAuthoredValue(old.definition.defaults, next.definition.defaults)
         || !sameAuthoredValue(position === 'enclosing' ? enclosingSpec(old.block) : old.block,
           position === 'enclosing' ? enclosingSpec(next.block) : next.block))) return invalidCut();
-      if (!overridden && position === 'before') {
-        const frameInputs = frameInputsOf(fact, old);
-        let oldRole: ReturnType<typeof selectedWorkflowRole>;
-        let nextRole: ReturnType<typeof selectedWorkflowRole>;
-        try {
-          oldRole = selectedWorkflowRole({
-            definition: old.definition,
-            block: old.block,
-            inputs: frameInputs,
-            itemValue: progress.frame?.item?.value,
-          });
-          nextRole = selectedWorkflowRole({
-            definition: next.definition,
-            block: next.block,
-            inputs: next.definition === params.definition ? params.inputs : frameInputs,
-            itemValue: progress.frame?.item?.value,
-          });
-        } catch {
-          return invalidCut();
+      if (!overridden && position === 'before' && 'execution' in old.block) {
+        const choice = readWorkflowEngineChoiceV1(old.definition.defaults, old.block.execution);
+        const binding = choice && !('roleId' in choice) ? choice.kind : undefined;
+        // The reused item is frozen. Only changes to local Roles can make its selection differ.
+        if (binding !== 'item' || !sameAuthoredValue(old.definition.roles ?? [], next.definition.roles ?? [])) {
+          const needsFrame = binding === 'item' || binding === 'input' && old.definition !== source.definition;
+          const invocation = needsFrame ? await readSourceInvocation(index.id) : undefined;
+          const captured = invocation ? await resolveWorkflowInvocationStructureV1({
+            definition: source.definition, frozenChildren: source.frozenChildren, inputs: source.inputs, invocation,
+            readInvocation: readSourceInvocation,
+            keyOfInvocation: (row) => keyOf(row.progress.invocationPath, Number(row.index.attempt)),
+          }) : undefined;
+          if (needsFrame && !captured) return invalidCut();
+          // A called Workflow's input bindings were frozen at its original admission.
+          const frameInputs = captured?.inputs ?? source.inputs;
+          const itemValue = captured?.frame.item?.value;
+          try {
+            const oldRole = selectedWorkflowRole({ definition: old.definition, block: old.block, inputs: frameInputs, itemValue });
+            const nextRole = selectedWorkflowRole({ definition: next.definition, block: next.block,
+              inputs: next.definition === params.definition ? params.inputs : frameInputs, itemValue });
+            if (!sameAuthoredValue(oldRole, nextRole)) return invalidCut();
+          } catch {
+            return invalidCut();
+          }
         }
-        if (!sameAuthoredValue(oldRole, nextRole)) return invalidCut();
       }
       if (!overridden && old.definition === source.definition) {
         compareCapturedInputs({ block: old.block, previous: source.inputs, current: params.inputs,
@@ -316,9 +291,7 @@ export function prepareWorkflowExecutionSeed(params: Readonly<{
           };
         case 'readInvocationBindingRow':
           return async (id: string) => {
-            const fact = sourceFacts.get(id);
-            return fact ? { index: fact.index, progress: { ...fact.progress, kind: 'happier.workflow-progress.v1',
-              logicalInvocationRecordId: id } } : await base.readInvocationBindingRow(id);
+            return await readSourceInvocation(id) ?? await base.readInvocationBindingRow(id);
           };
         case 'readContainerResult':
           return async (...[record, resolve]: Parameters<WorkflowCoordinatorStore['readContainerResult']>) =>
