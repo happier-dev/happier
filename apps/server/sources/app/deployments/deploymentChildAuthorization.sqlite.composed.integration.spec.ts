@@ -878,10 +878,13 @@ describe('deployment children retain their controller Action authority', () => {
         if (!stored.ok) throw new Error(stored.error);
         if (!stored.artifact.dataEncryptionKey) throw new Error('Environment fixture requires its content key envelope');
         const artifactId = createDeploymentEnvironmentContentArtifactIdV1({ ...authorization.binding, environmentId: f.environment.id });
+        const ownerRecipient = contentMode === 'e2ee'
+            ? (await readCurrentAccountResourceRecipientsInTx(db, [f.account.id])).get(f.account.id) : undefined;
         const publication = ArtifactJsonCreateHttpInputV1Schema.parse({ id: artifactId,
             kind: 'v1:other:deployment-environment.v1', header: privacyKit.encodeBase64(new Uint8Array(stored.artifact.header)),
             body: privacyKit.encodeBase64(new Uint8Array(stored.artifact.body)),
-            dataEncryptionKey: privacyKit.encodeBase64(new Uint8Array(stored.artifact.dataEncryptionKey)) });
+            dataEncryptionKey: privacyKit.encodeBase64(new Uint8Array(stored.artifact.dataEncryptionKey)),
+            ...(ownerRecipient ? { expectedOwnerContentPublicKeyFingerprint: ownerRecipient.recipient.bindingFingerprint } : {}) });
         expect(await verify(actionId, 'POST', '/v1/artifacts', publication)).not.toBeNull();
         expect(await verify(actionId, 'POST', '/v1/artifacts', { ...publication, id: crypto.randomUUID() })).toBeNull();
         const workspaceRead = { key: { kind: 'workspace-ref' as const, serverId, id: 'selected-workspace' } };
@@ -895,8 +898,9 @@ describe('deployment children retain their controller Action authority', () => {
         expect(await verify(actionId, 'POST', '/v1/account/project-rows/list', {
             kinds: ['project-organization'],
         })).toBeNull();
-        const rowCipher = createProjectAccountRowCipherV1({ mode: contentMode, writePolicy: admitAccountWritePolicy({ mode: contentMode, accountScopedWriteV2At: null }),
-            material: contentMode === 'plain' ? null : { type: 'dataKey', machineKey: f.accountKeys.secretKey },
+        const rowCipher = createProjectAccountRowCipherV1({ mode: contentMode, writePolicy: admitAccountWritePolicy({ mode: contentMode,
+            accountScopedWriteV2At: f.account.accountScopedWriteV2At?.getTime() ?? null }),
+            material: f.accountEncryption,
             randomBytes: nacl.randomBytes });
         const workspaceValue = { id: 'selected-workspace', serverId, rootPath: '/repo', machineId: f.member.id, createdAtMs: 1 };
         const workspaceContent = rowCipher.seal({ key: workspaceRead.key, value: workspaceValue });
@@ -980,7 +984,8 @@ describe('deployment children retain their controller Action authority', () => {
         expect(await verify(child.actionId, 'PATCH', `${updatePath}/unrelated`, update, child)).toBeNull();
         const candidate = await createArtifact({ actorUserId: f.account.id, artifactId,
             kind: publication.kind, header: new Uint8Array(stored.artifact.header), body: new Uint8Array(stored.artifact.body),
-            dataEncryptionKey: new Uint8Array(stored.artifact.dataEncryptionKey) });
+            dataEncryptionKey: new Uint8Array(stored.artifact.dataEncryptionKey),
+            expectedOwnerContentPublicKeyFingerprint: publication.expectedOwnerContentPublicKeyFingerprint });
         if (!candidate.ok) throw new Error(candidate.error);
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
             const signedHeaders = { ...currentAccountStoredContentCompatibilityHeaders,
