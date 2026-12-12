@@ -152,7 +152,7 @@ it.each([false, true])('keeps named Project context selection without unrelated 
   vi.spyOn(axios, 'request').mockResolvedValue({ status: 503, data: { ok: false, error: 'source_backend_unavailable' } });
   const context = readCliProjectPromptStackContext({ credentials: { token: 'project-token', encryption: null },
     projectRef: { serverId, projectKey: 'project' } });
-  if (sourced) await expect(context).rejects.toMatchObject({ code: 'project_context_unavailable' });
+  if (sourced) await expect(context).rejects.toMatchObject({ code: 'source_backend_unavailable' });
   else await expect(context).resolves.toMatchObject({ entries: [{ id: 'named-context', ref: { serverId } }] });
   expect(transport.mock.calls.map(([, body]) => body)).toEqual([
     { kinds: ['workspace-ref'], serverId }, ...(sourced ? [] : [{ key }]),
@@ -244,6 +244,7 @@ it.each(['busy', 'network', 'access refused'] as const)('settles a Project Sourc
   const refused = reason === 'access refused';
   await expect(preparation).rejects.toMatchObject({
     code: refused ? 'project_source_unavailable' : 'preparation_pending', status: 'preparation_pending',
+    retryable: !refused,
   });
   const error = await preparation.then(() => null, (failure: unknown) => failure);
   const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start', error });
@@ -258,6 +259,7 @@ it('preserves a definite failure for an unavailable Project association at clien
   const missingAssociation = await resolveSessionProjectPromptStack({ credentials: { token: 'project-token', encryption: null },
     metadata: { projectId: 'project', path: '/different' }, machineId: 'machine', directory: '/different',
   }).then(() => null, (error: unknown) => error);
+  expect(missingAssociation).toMatchObject({ code: 'project_association_unavailable', retryable: false });
   expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start', error: missingAssociation }))
     .toMatchObject({ code: 'project_association_unavailable', source: 'dependency_failure',
       failureCause: { phase: 'client_start' } });

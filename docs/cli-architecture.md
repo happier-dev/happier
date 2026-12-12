@@ -1063,10 +1063,11 @@ cause through the shared turn lifecycle before archiving this launch's new row.
 Host-seeded managed-target acquisition failures follow that post-binding rule.
 An uncertain launch outcome retains its existing pending/recovery semantics.
 
-When native startup cannot open the Session’s Project association or access its
-selected Project Source, the launch result carries `project_association_unavailable`
-or `project_source_unavailable` with guidance for retrying the Session. Temporary
-Home read failures keep the existing `preparation_pending` recovery behavior.
+When startup or pre-turn preparation cannot open the Session's Project
+association or access its selected Project Source, the Session reports
+`project_association_unavailable` or `project_source_unavailable` with recovery
+guidance. Temporary Home read failures keep the existing `preparation_pending`
+recovery behavior.
 
 Fresh daemon admission resolves an omitted connected-account choice through
 `resolveSessionSpawnConnectedServicesDefaultsPayload`, the same fresh Account

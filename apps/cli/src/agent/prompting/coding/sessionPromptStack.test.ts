@@ -26,6 +26,14 @@ afterEach(() => {
   resetActiveAccountSettingsSnapshotForTests();
 });
 
+it('honors an admitted no-Project placement and stops on a required association without credentials', async () => {
+  const input = { metadata: { workspaceId: 'checkout', projectId: 'project' }, machineId: 'prompt-machine' };
+  await expect(prepareSessionPromptStackInputs({ ...input, admittedProjectKey: null }))
+    .resolves.toMatchObject({ projectEntries: [] });
+  await expect(prepareSessionPromptStackInputs({ ...input, admittedProjectKey: 'project' }))
+    .rejects.toMatchObject({ code: 'project_association_unavailable', retryable: false });
+});
+
 it.each(['coding', 'voice'] as const)('%s awaits prompt inventory invalidated while the selected Profile is being prepared', async surface => runWithServerHttpBaseUrl('https://prompt-profile-race.test', async () => {
   const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'prompt-profile-race' })).toString('base64url')}.signature`, encryption: null };
   const scopeKey = resolveAccountSettingsScopeKey(credentials);

@@ -15,7 +15,8 @@ import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifet
   readAccountPromptStackSources,
   isActiveAccountSettingsSnapshotLifetimeCurrent,
   type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { readSessionProjectDesignPrompt, resolveSessionProjectPromptStack, type SessionProjectPromptStackPreparation } from './sessionProjectPromptStack';
+import { readSessionProjectDesignPrompt, resolveSessionProjectPromptStack, throwSessionProjectPreparationPending,
+  type SessionProjectPromptStackPreparation } from './sessionProjectPromptStack';
 import { withCliPromptLibraryArtifactReader } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { logger } from '@/ui/logger';
@@ -128,7 +129,7 @@ export async function prepareSessionPromptStackInputs(input: SessionPromptStackI
     lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
     settings: null,
   };
-  const unavailable = (reason?: string, contextSource: 'account_lifetime' | 'account_prompt_inventory' | 'profile_prompt_inventory' | 'project_association' = 'account_lifetime'): never => {
+  const unavailable = (reason?: string, contextSource: 'account_lifetime' | 'account_prompt_inventory' | 'profile_prompt_inventory' = 'account_lifetime'): never => {
     const snapshot = input.operationContext ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
     logger.infoFile('[prompts] Context source unavailable', {
       sessionId: input.sessionId, contextSource, reason: reason ?? 'scope-unavailable',
@@ -238,7 +239,10 @@ export async function prepareSessionPromptStackInputs(input: SessionPromptStackI
       const accountInventory = currentAccount ? readAccountPromptStackSources(currentAccount, { surface: 'coding' }) : null;
       return unavailable(accountSources.reason, accountInventory?.status === 'ready' ? 'profile_prompt_inventory' : 'account_prompt_inventory');
     }
-    if (!input.credentials && (workspaceId !== undefined || projectId !== undefined)) return unavailable(undefined, 'project_association');
+    if (!input.credentials && input.admittedProjectKey !== null
+      && (input.admittedProjectKey !== undefined || workspaceId !== undefined || projectId !== undefined)) {
+      return throwSessionProjectPreparationPending('project_association_unavailable');
+    }
     let projectResolution = null;
     if (projectResolutionPromise) {
       const settledProject = await projectResolutionPromise;

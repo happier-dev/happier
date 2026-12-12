@@ -24,12 +24,15 @@ type SessionProjectPromptStackResult = Readonly<{
   designSystem?: NonNullable<ReturnType<typeof projectSourceContextV1>['designSystem']> & Readonly<{ projectSourceId: string }>;
   designBreakpoints?: ReturnType<typeof projectSourceContextV1>['designBreakpoints'];
 }>;
-const projectPending = (reason: 'project_association_unavailable' | 'project_source_unavailable', retryable = false): never => {
+export function throwSessionProjectPreparationPending(
+  reason: 'project_association_unavailable' | 'project_source_unavailable',
+  retryable = false,
+): never {
   throw Object.assign(new Error(reason), {
     code: retryable ? 'preparation_pending' : reason,
-    status: 'preparation_pending', reason, details: { v: 1, source: 'dependency_failure' },
+    status: 'preparation_pending', reason, retryable, details: { v: 1, source: 'dependency_failure' },
   });
-};
+}
 
 export type SessionProjectPromptStackPreparation = Readonly<{
   resolve(input: Pick<SessionProjectPromptStackInput, 'metadata' | 'machineId' | 'directory'>): Promise<SessionProjectPromptStackResult>;
@@ -45,7 +48,7 @@ export function createSessionProjectPromptStackPreparation(binding: Readonly<{
   const contexts = new Map<string, Promise<SessionProjectPromptStackResult>>();
   const assertCurrent = async () => {
     binding.signal?.throwIfAborted();
-    if (observation && !await (await observation).isCurrent()) projectPending('project_association_unavailable');
+    if (observation && !await (await observation).isCurrent()) throwSessionProjectPreparationPending('project_association_unavailable');
     binding.signal?.throwIfAborted();
   };
   const readRows: SessionProjectAccountRowsReader = async input => {
@@ -59,7 +62,7 @@ export function createSessionProjectPromptStackPreparation(binding: Readonly<{
     const input = { ...binding, metadata: local.metadata, machineId: local.machineId, directory: local.directory };
     const resolved = await resolveSessionProjectKey(input, readRows);
     if (resolved.kind === 'none') return { entries: [], projectKey: null, skillMigration: { status: 'ready' } };
-    if (resolved.kind === 'pending') return projectPending(resolved.reason);
+    if (resolved.kind === 'pending') return throwSessionProjectPreparationPending(resolved.reason);
     // Association remains per Session. Only the selected Project's identical
     // source/context read is shared, not its Session attachments or exclusions.
     const key = JSON.stringify([resolved.projectKey, resolved.workspaceRef.source ?? null]);
@@ -103,7 +106,7 @@ export async function resolveSessionProjectPromptStack(input: SessionProjectProm
   const serverHttpBaseUrl = input.operationContext?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
   const resolved = await resolveSessionProjectKey(input);
   if (resolved.kind === 'none') return { entries: [], projectKey: null, skillMigration: { status: 'ready' } };
-  if (resolved.kind === 'pending') return projectPending(resolved.reason);
+  if (resolved.kind === 'pending') return throwSessionProjectPreparationPending(resolved.reason);
   return readResolvedSessionProjectPromptStack(input, resolved, serverHttpBaseUrl);
 }
 
@@ -148,11 +151,11 @@ async function readResolvedSessionProjectPromptStack(input: SessionProjectPrompt
     const result = await sourceOwner.projectSourcesRead!({ serverId, sourceId: workspaceRef.source.sourceId }, { signal: input.signal })
       .catch(error => {
         input.signal?.throwIfAborted();
-        return projectPending('project_source_unavailable', classifyServerEndpointError(error).retryable);
+        return throwSessionProjectPreparationPending('project_source_unavailable', classifyServerEndpointError(error).retryable);
       });
     const source = ProjectSourcesReadOutputV1Schema.safeParse(result);
     input.signal?.throwIfAborted();
-    if (!source.success || !source.data.ok) return projectPending('project_source_unavailable');
+    if (!source.success || !source.data.ok) return throwSessionProjectPreparationPending('project_source_unavailable');
     const context = projectSourceContextV1(source.data.source, serverId);
     entries = context.entries;
     designSystem = context.designSystem && { ...context.designSystem, projectSourceId: source.data.source.id };
