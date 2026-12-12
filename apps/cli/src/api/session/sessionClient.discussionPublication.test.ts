@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
-import { FeaturesResponseSchema, normalizeActionsSettingsV1 } from '@happier-dev/protocol';
+import { accountSettingsParse, FeaturesResponseSchema, normalizeActionsSettingsV1 } from '@happier-dev/protocol';
 import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionAgentPostRequestV1Schema, DiscussionAgentPostPublicationV1Schema, DiscussionAgentCreateRequestV1Schema } from '@happier-dev/protocol/discussions/api';
 import { createApiSessionSocketStub, createSessionTranscriptHomeStub, createSessionRuntimeActivityHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -12,6 +12,8 @@ import { ApiSessionClient } from './sessionClient';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { DiscussionMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
 import { SessionBroadcastContainerSchema } from '@happier-dev/protocol/updates';
 
 const clients = new Set<ApiSessionClient>();
@@ -22,10 +24,15 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it.each(['failed', 'cancelled'] as const)('publishes an Account Action and its exact %s return through the current Session publisher', async terminalKind => {
+it.each([
+  { terminalKind: 'failed', includeExpressions: false },
+  { terminalKind: 'failed', includeExpressions: true },
+  { terminalKind: 'cancelled', includeExpressions: true },
+] as const)('publishes an Account Action and its exact $terminalKind return (expressions=$includeExpressions)', async ({ terminalKind, includeExpressions }) => {
   const sessionId = 'cmv3discussionparticipant';
   const profileId = 'device-local-discussion-profile';
-  const credentials = { token: 'discussion-owner', encryption: null };
+  const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.fixture`;
+  const credentials = { token, encryption: null };
   const features = await fetchServerFeaturesSnapshot({ serverUrl: 'https://discussion-home.test', token: credentials.token,
     fetchImpl: async () => Response.json(FeaturesResponseSchema.parse({
       features: { sessions: { enabled: true, conversations: { enabled: true } }, sharing: { enabled: true, session: { enabled: true } } },
@@ -62,23 +69,27 @@ it.each(['failed', 'cancelled'] as const)('publishes an Account Action and its e
       id: 'original-row', localId: 'original', seq: 1, createdAt: 1, updatedAt: 1,
       content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Question' } } },
     } } };
-    if (String(url).includes('/messages?')) return { status: 200, data: { messages: [{ id: 'stopped-partial', localId: 'partial',
-      seq: 2, createdAt: 2, updatedAt: 2, content: { t: 'plain', v: { role: 'agent', content: { type: 'acp',
-        agentId: 'codex', data: { type: 'text', text: 'Stopped partial answer' } } } } },
+    if (String(url).includes('/messages?')) {
+      const rows = [{ id: 'stopped-partial', localId: 'partial',
+        seq: 2, createdAt: 2, updatedAt: 2, content: { t: 'plain', v: { role: 'agent', content: { type: 'acp',
+          agentId: 'codex', data: { type: 'text', text: 'Stopped partial answer' } } } } },
       { id: 'unrelated-later', localId: 'later', seq: 3, createdAt: 3, updatedAt: 3,
-        content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'codex', data: { type: 'text', text: 'Later answer' } } } } }] } };
+        content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'codex', data: { type: 'text', text: 'Later answer' } } } } }];
+      const messageId = new URL(String(url)).searchParams.get('messageId');
+      return { status: 200, data: { hasMore: false, messages: messageId ? rows.filter(row => row.id === messageId) : rows } };
+    }
     if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
     } };
     if (String(url).endsWith('/v1/discussions/discussion-1')) return { status: 200, data: { discussion: summary } };
-    return { status: 200, data: { session: createSessionRecordFixture({ id: sessionId, share: null, encryptionMode: 'plain' }) } };
+    return { status: 200, data: { session: createSessionRecordFixture({ id: sessionId, share: null, encryptionMode: 'plain', metadata: '{}' }) } };
   });
   const requests: string[] = [];
   vi.spyOn(axios, 'request').mockImplementation(async config => {
     requests.push(String(config.url));
     if (config.method === 'GET' && config.url?.endsWith('/v1/discussions/discussion-1/participants'))
       return { status: 200, data: { discussionId: summary.id, ownerAccountId: 'owner', access: 'owner', grants: [],
-        participants: [{ participant: { kind: 'session', sessionId }, answerPolicy: 'when_addressed', createdAt: 1 }] } };
+        participants: [{ participant: { kind: 'session', sessionId }, answerPolicy: 'watches_and_speaks_up', createdAt: 1 }] } };
     if (config.method === 'GET' && config.url?.endsWith('/v1/discussions/discussion-1'))
       return { status: 200, data: { discussion: summary } };
     if (config.method === 'GET' && config.url?.endsWith('/v1/account/encryption/currentness'))
@@ -194,6 +205,7 @@ it.each(['failed', 'cancelled'] as const)('publishes an Account Action and its e
   publications.length = 0;
   const execute = createDaemonSessionAccountActionExecutor({
     serverId: profileId, serverHttpBaseUrl: 'https://discussion-home.test', token: credentials.token, credentials,
+    readAccountEncryptionMode: async () => 'plain', resolveServerFeaturesSnapshot: () => features,
     postAgentDiscussionMessage: async (request, admittedWitness, options) => await client.rpcHandlerManager.invokeLocal(
       'discussion.agentPost.v1', { request, witness: admittedWitness }, options,
     ),
@@ -201,32 +213,48 @@ it.each(['failed', 'cancelled'] as const)('publishes an Account Action and its e
       return createCliActionExecutor({
       token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null,
       serverId: profileId, serverHttpBaseUrl: 'https://discussion-home.test',
-      resolveServerFeaturesSnapshot: () => features, postAgentDiscussionMessage,
-      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
+      resolveServerFeaturesSnapshot: () => features, postAgentDiscussionMessage, pluginActionExecutionOwner: 'current_process',
+      actionsSettingsProvider: { getAccountSettings: () => accountSettingsParse({}), getActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
         approvalWaivedSurfaces: { 'discussion.post': ['agent'], 'discussion.create': ['agent'] } }) },
       });
     },
   });
+  const expressionContent = includeExpressions ? DiscussionMessageContentV1Schema.parse({ v: 1, parts: [
+    ...content.parts,
+    { t: 'expression', attachment: {
+      v: 1, instanceId: 'exact-sticker', attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1, key: 'sticker:ship',
+      value: { kind: 'pack_asset', packId: 'shipping', assetId: 'ship', version: '2', label: 'ship' },
+      presentation: { label: 'ship', typeLabel: 'Sticker' },
+    } },
+    { t: 'expression', attachment: {
+      v: 1, instanceId: 'linked-gif', attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1, key: 'gif:ship',
+      value: { kind: 'linked_gif', providerId: 'klipy', vendorId: 'ship', label: 'Ship it', attribution: 'KLIPY' },
+      presentation: { label: 'Ship it', typeLabel: 'GIF' },
+    } },
+  ] }) : content;
   const operation = { kind: 'action.execute' as const, requestId: 'tool-1', actionId: 'discussion.post' as const,
-    input: { discussionId: 'discussion-1', localId: 'answer-1', content }, witness };
-  expect(await execute(operation, { sessionId, isCurrent: async () => true })).toMatchObject({
-    ok: true, result: { message: { id: 'committed-answer', content, producerV1: { sessionId } } },
+    input: { discussionId: 'discussion-1', localId: 'answer-1', content: expressionContent }, witness };
+  const post = await execute(operation, { sessionId, isCurrent: async () => true });
+  if (!post.ok) throw new Error(JSON.stringify(post));
+  expect(post).toMatchObject({
+    ok: true, result: { message: { id: 'committed-answer', content: expressionContent, producerV1: { sessionId } } },
   });
   expect(publications).toHaveLength(1);
-  const createInput = { creationLocalId: 'create-by-agent', title: 'Created by actual Session', firstMessage: { localId: 'first-by-agent', content } };
+  expect(publications[0]).toMatchObject({ request: { content: { t: 'plain', v: expressionContent } } });
+  const createInput = { creationLocalId: 'create-by-agent', title: 'Created by actual Session', firstMessage: { localId: 'first-by-agent', content: expressionContent } };
   expect(await execute({ ...operation, requestId: 'create-tool', actionId: 'discussion.create', input: createInput },
     { sessionId, isCurrent: async () => true })).toMatchObject({ ok: true });
   expect(publications).toHaveLength(2);
   expect(publications[1]).toMatchObject({ operation: 'create', request: {
     creationLocalId: createInput.creationLocalId,
-    firstMessage: { content: { t: 'plain', v: content } },
+    firstMessage: { content: { t: 'plain', v: expressionContent } },
   } });
   // This test owns the current Session publisher. Actual approved MCP replay
   // uses the real Artifact store in sessionClient.discussionApprovalReplay.test.ts.
   const created = await client.rpcHandlerManager.invokeLocal('discussion.agentPost.v1', {
     request: { v: 1, operation: 'create', sessionId, toolCallId: 'create-tool', request: {
       creationLocalId: createInput.creationLocalId, titleContent: { t: 'plain', v: { v: 1, title: createInput.title } },
-      firstMessage: { localId: createInput.firstMessage.localId, content: { t: 'plain', v: content }, mentionedAccountIds: [] },
+      firstMessage: { localId: createInput.firstMessage.localId, content: { t: 'plain', v: expressionContent }, mentionedAccountIds: [] },
     } }, witness,
   }, { rpcContext: { callerAuthority: 'present_user' } });
   expect(created).toMatchObject({ ok: true, value: {

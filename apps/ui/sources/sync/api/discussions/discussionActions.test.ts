@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createDeferred } from '@/dev/testkit';
+import { act, createDeferred, renderScreen } from '@/dev/testkit';
+import { createElement } from 'react';
+import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionQueryV1Schema, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1, type DiscussionPostRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { CanvasEditProposeInputV1Schema, prepareCanvasDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
@@ -205,7 +210,7 @@ describe('Discussion key-opening demand', () => {
         const transport = http('e2ee');
         const owner = await adapter('e2ee', transport);
         const packId = '08579ca1-fd35-41c5-9296-c71aa8006c6d';
-        const locator = { packId, assetId: 'wave', version: '1.0.0', label: 'wave' };
+        const locator = { packId, assetId: 'wave', version: '1', label: 'wave' };
         const sticker = { v: 1 as const, parts: [format === 'inline'
             ? { t: 'reference' as const, reference: makeRegistryAssetMessageReferenceV1(locator) }
             : { t: 'expression' as const, attachment: {
@@ -218,10 +223,14 @@ describe('Discussion key-opening demand', () => {
         expect(transport.creates[0]?.firstMessage.mentionedAccountIds).toEqual([]);
 
         const current = transport.readStored()!;
-        const ownerEncryption = await Encryption.create(new Uint8Array(32).fill(7));
-        const guestEncryption = await Encryption.create(new Uint8Array(32).fill(8));
-        const discussionKey = await ownerEncryption.decryptEncryptionKey(current.discussion.dataEncryptionKey!);
-        const row = { ...current.discussion, dataEncryptionKey: encodeBase64((await guestEncryption.encryptEncryptionKey(discussionKey!))!) };
+        const ownerEncryption = await Encryption.create(ownerSecret);
+        const guestSecret = new Uint8Array(32).fill(8);
+        const guestEncryption = await Encryption.create(guestSecret);
+        const discussionKey = await ownerEncryption.decryptEncryptionKey(current.discussion.dataEncryptionKey!, { ...scope, dataKeyPurpose: 'discussion' });
+        if (!discussionKey) throw new Error('The owner must open the committed Discussion key');
+        const guestEnvelope = await guestEncryption.encryptEncryptionKey(discussionKey, { suite: 'legacy', purpose: 'discussion' });
+        if (!guestEnvelope) throw new Error('The guest must receive a Discussion key envelope');
+        const row = { ...current.discussion, dataEncryptionKey: encodeBase64(guestEnvelope) };
         const guest = createDiscussionActionAdapter({ scope: { ...scope, accountId: 'guest' }, encryption: guestEncryption,
             availability: 'available', request: async (path, init) => path === '/v1/discussions/discussion-a'
                 ? json({ discussion: row }) : transport.request(path, init) });
@@ -229,6 +238,41 @@ describe('Discussion key-opening demand', () => {
         const opened = DiscussionReadResultV1Schema.parse(await guest({ actionId: 'discussion.read', input: { discussionId: row.id }, context }));
         expect(opened.messages[0]?.content).toEqual(sticker);
         expect(readDiscussionMessagePreview(opened.messages[0]?.content ?? null)).toBe(':wave:');
+
+        const network = await installSessionOpsNetworkBoundary();
+        try {
+            const home = await network.addHome('https://discussion-asset-visibility.test', 'guest', {
+                encryptionMode: 'e2ee',
+                credentials: { token: createAccountTokenForTests('guest'), secret: encodeBase64(guestSecret) },
+            });
+            const { captureActionAccountTransport } = await import('@/sync/ops/actions/actionAccountContext');
+            const account = await captureActionAccountTransport({ serverId: home.id, accountId: home.accountId });
+            try {
+                const exactRead = createDeferred<{ ids: readonly string[]; authenticated: boolean }>();
+                network.setHttpResponder(async (request, init) => {
+                    if (new URL(String(request)).pathname !== '/v1/artifacts/read') return null;
+                    const input = ArtifactReadBatchHttpInputV1Schema.parse(JSON.parse(String(init?.body)));
+                    exactRead.resolve({ ids: input.artifactIds, authenticated: new Headers(init?.headers).get('authorization') === `Bearer ${home.token}` });
+                    return createArtifactReadBatchHttpResponse(input, artifactId => ({
+                        artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false,
+                    }));
+                });
+                const { DiscussionMessageContent } = await import('@/components/discussions/DiscussionMessageContent');
+                const screen = await renderScreen(createElement(DiscussionMessageContent, {
+                    message: opened.messages[0]!, serverId: home.id, accountLifetime: account.accountLifetime,
+                }));
+                try {
+                    await act(async () => { expect(await exactRead.promise).toEqual({ ids: [packId], authenticated: true }); });
+                    expect(screen.findByType('EnrichedMarkdownText').props.markdown).toBe(':wave:');
+                } finally {
+                    await screen.unmount();
+                }
+            } finally {
+                account.dispose();
+            }
+        } finally {
+            await network.dispose();
+        }
     });
 
     it('opens task comments for a recipient whose only envelope is the Task key', async () => {
