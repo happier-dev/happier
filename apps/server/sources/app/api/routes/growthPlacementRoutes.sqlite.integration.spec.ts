@@ -34,6 +34,7 @@ import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accou
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 
 let harness: LightSqliteHarness;
 const app = fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
@@ -325,17 +326,30 @@ it('ends an issued media capability when its scheduled occurrence settles', asyn
     } as const;
     const key = randomBytes(32);
     const signal = new AbortController().signal;
-    expect(await service.issueGrowthMediaDeliveryGrant({
+    const urlFor = (grant: { url: string }) => {
+        const url = new URL(grant.url);
+        return app.inject({ method: 'HEAD', url: url.pathname + url.search });
+    };
+    const unadmitted = await service.issueGrowthMediaDeliveryGrant({
         media: { ...media, binding: { ...media.binding, jobId: randomUUID() } },
-        key, signal, occurrenceSignal: occurrence.signal,
-    })).toBeNull();
-    const grant = await service.issueGrowthMediaDeliveryGrant({
-        media,
-        key, signal, occurrenceSignal: occurrence.signal,
+        key, signal, occurrenceSignal: new AbortController().signal,
     });
+    if (unadmitted) {
+        try { expect((await urlFor(unadmitted)).statusCode).toBe(404); }
+        finally { await unadmitted.revoke(); }
+    }
+
+    let activeRunReads = 0;
+    const stop = observeSqliteRequests({ before: request => {
+        if (request.model === 'AutomationRun' && request.action === 'findFirst') activeRunReads++;
+    } });
+    const input = { media, key, signal, occurrenceSignal: occurrence.signal };
+    const grant = await service.issueGrowthMediaDeliveryGrant(input).finally(stop);
     expect(grant).not.toBeNull();
-    const url = new URL(grant!.url);
-    const request = () => app.inject({ method: 'HEAD', url: url.pathname + url.search });
+    expect(activeRunReads).toBe(0);
+    // A second URL would reset the configured request allowance for the same blob and occurrence.
+    expect(await service.issueGrowthMediaDeliveryGrant(input)).toBeNull();
+    const request = () => urlFor(grant!);
     expect((await request()).statusCode).toBe(200);
     await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', finishedAt: new Date() } });
     expect((await request()).statusCode).toBe(404);
@@ -641,9 +655,13 @@ it('serves admitted encrypted media through the DB-backed ingress and refuses re
         expect((await get(url)).statusCode).toBe(404);
 
         const stranger = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
-        expect(await service.issueGrowthMediaDeliveryGrant({ media: { ...media,
+        const foreign = await service.issueGrowthMediaDeliveryGrant({ media: { ...media,
             binding: { ...binding, requesterAccountId: stranger.id } }, key, signal,
-            occurrenceSignal: new AbortController().signal })).toBeNull();
+            occurrenceSignal: new AbortController().signal });
+        if (foreign) {
+            try { expect((await get(new URL(foreign.url))).statusCode).toBe(404); }
+            finally { await foreign.revoke(); }
+        }
 
         const revised = await service.issueGrowthMediaDeliveryGrant({ media: { ...media,
             binding: { ...binding, revision: binding.revision + 1 } }, key, signal,
@@ -661,7 +679,7 @@ it('serves admitted encrypted media through the DB-backed ingress and refuses re
         const stored = await db.repeatKey.findUniqueOrThrow({ where });
         expect(stored.value).not.toBe('');
         const unrelated = await db.repeatKey.create({
-            data: { key: randomUUID(), value: 'test repeat key', expiresAt: stored.expiresAt },
+            data: { key: randomUUID(), value: 'test repeat key', expiresAt: new Date(stored.expiresAt.getTime() + 60_000) },
         });
         const env = { HAPPIER_SERVER_RETENTION__DRY_RUN: 'true' };
         const expiresAt = new Date(stored.expiresAt.getTime() + 1);
@@ -675,7 +693,7 @@ it('serves admitted encrypted media through the DB-backed ingress and refuses re
             // Simulate process loss by leaving the issued grant behind without invoking its revocation callback.
             const finished = Promise.withResolvers<void>();
             const worker = startRetentionWorker({
-                readEnv: async () => env,
+                readEnv: async () => ({}),
                 reclaimStorage: async () => finished.resolve(),
             });
             try {

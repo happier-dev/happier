@@ -102,11 +102,6 @@ function createHostedGrowthMediaDelivery(env: NodeJS.ProcessEnv) {
             const lifetime = AbortSignal.any([signal, occurrenceSignal]);
             if ((key === null ? media.binding.recipientKeyId !== null
                 : key.byteLength !== SESSION_DATA_KEY_BYTES || media.binding.recipientKeyId === null) || lifetime.aborted) return null;
-            const active = await db.automationRun.findFirst({
-                where: activeScheduledAutomationOccurrenceWhere(media.binding, new Date()),
-                select: { id: true },
-            });
-            if (!active) return null;
             const { artifactId, revision, blobId } = media.binding;
             const identity = JSON.stringify([artifactId, revision, blobId]);
             const blobs = issued.get(occurrenceSignal) ?? new Set<string>();
