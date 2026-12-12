@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { Metadata } from '@/api/types';
@@ -20,6 +20,7 @@ import type { ConnectedServiceRuntimeRegistry as ConnectedServiceRuntimeRegistry
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from './connectedServices/connectedServiceChildEnvironment';
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1 } from './connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import type { TrackedSession } from './types';
+import { CANONICAL_DAEMON_STATE_BASENAME } from './ownership/daemonOwnershipPaths';
 import { PI_BROKER_SELECTION_IDENTITY_ENV } from '@/backends/pi/brokerExtension';
 
 type ShutdownSource = 'happier-app' | 'happier-cli' | 'os-signal' | 'exception';
@@ -652,12 +653,13 @@ vi.mock('@/backends/catalog', async (importOriginal) => ({
 }));
 
 vi.mock('@/persistence', async (importOriginal) => {
-  const { parseDaemonLockPid, requireEncryptionCredentials } = await importOriginal<typeof import('@/persistence')>();
+  const { parseDaemonLockPid, reclaimDeadDaemonPublication, requireEncryptionCredentials } = await importOriginal<typeof import('@/persistence')>();
   const writeDaemonState = vi.fn();
   const clearDaemonState = vi.fn(async () => true);
   return {
     requireEncryptionCredentials,
     parseDaemonLockPid,
+    reclaimDeadDaemonPublication,
     readDaemonState: vi.fn<typeof import('@/persistence').readDaemonState>(async () => null),
     clearDaemonState,
     writeDaemonState,
@@ -1186,15 +1188,23 @@ function readCapturedDaemonControlToken(): string {
 }
 
 async function withIncumbentDaemon(check: (pid: number) => Promise<void>): Promise<void> {
+  const { configuration } = await import('@/configuration');
   const { resolveComparableCliVersion } = await import('./resolveComparableCliVersion');
   const { spawnStoppableHttpDaemon } = await import('./testkit/fakeDaemonLifecycle.testkit');
+  const { readDaemonState } = await import('@/persistence');
+  const persistence = await vi.importActual<typeof import('@/persistence')>('@/persistence');
   const httpPort = await reserveEphemeralPort();
   const controlToken = 'automation-incumbent';
+  const publicationDir = await createTempDir('happier-automation-incumbent-');
+  const daemonStateFile = join(publicationDir, CANONICAL_DAEMON_STATE_BASENAME);
+  const daemonLockFile = `${daemonStateFile}.lock`;
+  const originalPaths = { daemonStateFile: configuration.daemonStateFile, daemonLockFile: configuration.daemonLockFile };
   const incumbent = spawnStoppableHttpDaemon(httpPort, 200, { controlToken });
   try {
     expect(await waitForHttpReady(httpPort)).toBe(true);
-    const { readDaemonState } = await import('@/persistence');
-    vi.mocked(readDaemonState).mockResolvedValue({
+    Object.assign(configuration, { daemonStateFile, daemonLockFile });
+    writeFileSync(daemonLockFile, String(incumbent.pid));
+    persistence.writeDaemonState({
       pid: incumbent.pid,
       httpPort,
       controlToken,
@@ -1205,9 +1215,12 @@ async function withIncumbentDaemon(check: (pid: number) => Promise<void>): Promi
         readFileSyncImpl: readFileSync,
       }),
     });
+    vi.mocked(readDaemonState).mockImplementation(persistence.readDaemonState);
     await check(incumbent.pid);
   } finally {
+    Object.assign(configuration, originalPaths);
     if (!await waitForProcessExit(incumbent.pid, { timeoutMs: 1 })) await incumbent.kill();
+    await removeTempDir(publicationDir);
   }
 }
 
@@ -1605,6 +1618,9 @@ describe('startDaemon automation wiring (integration)', () => {
       );
 
       expect(await waitForProcessExit(pid, { timeoutMs: 1_000 })).toBe(true);
+      const { configuration } = await import('@/configuration');
+      expect(existsSync(configuration.daemonStateFile)).toBe(false);
+      expect(existsSync(configuration.daemonLockFile)).toBe(false);
       expect(ensureMachineRegistered).toHaveBeenCalledTimes(2);
       expect(vi.mocked(ensureMachineRegistered).mock.calls[0]?.[0]).not.toHaveProperty('daemonState');
       expect(vi.mocked(ensureMachineRegistered).mock.calls[1]?.[0]).toEqual(expect.objectContaining({
