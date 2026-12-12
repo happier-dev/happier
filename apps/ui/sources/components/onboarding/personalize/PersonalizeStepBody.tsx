@@ -227,7 +227,8 @@ function StyleStep(props: Readonly<{ flow: PersonalizeFlow; phone: boolean; test
     return (
         <>
             {props.phone ? (
-                <ItemGroup title={t('personalize.styleTitle')} surface="none">
+                // The page's heading already says "Start from a style": the tiles carry it only as their accessibility label.
+                <ItemGroup surface="none">
                     <PersonalizeStyleChoices {...props} />
                 </ItemGroup>
             ) : selected === 'keep' ? (

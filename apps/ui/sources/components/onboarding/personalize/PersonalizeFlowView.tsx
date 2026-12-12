@@ -7,6 +7,7 @@ import { PersonalizeConfigSlot, type PersonalizeConfigControllerSurface } from '
 import { PersonalizeSplitFrame } from './PersonalizeSplitFrame';
 import { Icon } from '@/components/ui/icons/Icon';
 import { MeterBar } from '@/components/ui/lists/MeterBar';
+import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SlideTransitionSwitch } from '@/components/ui/motion/SlideTransitionSwitch';
 import { Text } from '@/components/ui/text/Text';
@@ -159,6 +160,8 @@ export function PersonalizeFlowSheet(props: Readonly<{ initialPage?: Personalize
 
 function PersonalizePhonePresentation(props: Readonly<{ flow: PersonalizeFlow; testID?: string }>) {
     const { theme } = useUnistyles();
+    // The sheet's title row stands in the corner where a phone's Side Chat launcher floats: "Later" ends before it.
+    const launcherReservePx = useSideChatLauncherReservePx();
     const testID = props.testID ?? 'personalize-sheet';
     const { flow } = props;
     const progress = resolveProgress(flow.page);
@@ -184,7 +187,7 @@ function PersonalizePhonePresentation(props: Readonly<{ flow: PersonalizeFlow; t
     );
     return (
         <View testID={testID} style={styles.sheet}>
-            <View style={styles.sheetHeader}>
+            <View style={[styles.sheetHeader, launcherReservePx > 0 ? { paddingRight: launcherReservePx } : null]}>
                 <HappierPressable
                     testID={`${testID}-back`}
                     accessibilityRole="button"
@@ -220,6 +223,7 @@ const styles = StyleSheet.create((theme) => ({
         ...Typography.default('semiBold'),
         ...happierPageTextMetrics('rowTitle'),
         color: theme.colors.text.secondary,
+        textAlign: 'center',
     },
     headerAction: {
         ...Typography.default('semiBold'),
@@ -276,6 +280,8 @@ const styles = StyleSheet.create((theme) => ({
     },
     sheetTitle: {
         alignItems: 'center',
+        flexShrink: 1,
+        minWidth: 0,
     },
     hidden: {
         opacity: 0,

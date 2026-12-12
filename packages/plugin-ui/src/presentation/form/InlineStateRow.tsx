@@ -81,23 +81,28 @@ export function HappierInlineStateRow(props: HappierInlineStateRowProps) {
   const palette = useOptionalHappierUiPalette(props.theme) ?? resolveHappierUiPalette(props.theme);
   return (
     <View testID={props.testID} style={{ flexDirection: 'row', alignItems: list ? 'center' : 'flex-start', columnGap: list ? 0 : HAPPIER_SPACE_STEPS.s12,
+      // A first-level row's action sits beside its sentence while the two fit the row, and under it when they do not, so the
+      // sentence keeps the row's whole width (a Machine name is never broken to make room for the button).
+      ...(list ? { flexWrap: 'wrap', rowGap: HAPPIER_SPACE_STEPS.s8 } : null),
       ...(card ? { borderWidth: StyleSheet.hairlineWidth, borderColor: palette.sheetBorder, borderRadius: HAPPIER_CHOICE_ROW_METRICS.radiusPx,
         paddingVertical: HAPPIER_CHOICE_ROW_METRICS.paddingVerticalPx, paddingHorizontal: HAPPIER_CHOICE_ROW_METRICS.paddingHorizontalPx } : null) }}>
-      {props.leading === undefined || props.leading === null ? null : list ? (
-        <View testID={id('leading')} style={card ? CARD_MARK_STYLE : LIST_MARK_STYLE} aria-hidden importantForAccessibility="no-hide-descendants">{props.leading}</View>
-      ) : props.leading}
-      <View style={{ flex: 1, minWidth: 0 }}>
-        <HappierText testID={id('title')} style={{ ...titleStyle, color: props.theme.colors.text }}>{props.title}</HappierText>
-        {props.subtitle === '' && !props.linkAction ? null : (
-          <View testID={id('subtitle')} style={{ marginTop: HAPPIER_DECISION_BLOCK_METRICS.leadGapPx }}>
-            {props.linkAction ? (
-              <HappierTextLinkButton {...props.linkAction} testID={id('link')} Text={HappierText}
-                note={{ text: props.subtitle, style: { ...subtitleStyle, color: props.theme.colors.secondaryText } }}
-                labelStyle={{ ...subtitleStyle, lineHeight: subtitleHeight, color: props.theme.colors.text }}
-                hoverColor={props.theme.colors.text} focusColor={props.theme.colors.focus} />
-            ) : <HappierText style={{ ...subtitleStyle, color: props.theme.colors.secondaryText }}>{props.subtitle}</HappierText>}
-          </View>
-        )}
+      <View style={list ? { flexDirection: 'row', alignItems: 'center', flexGrow: 1, flexShrink: 1, minWidth: 0 } : { flexDirection: 'row', alignItems: 'flex-start', flex: 1, minWidth: 0, columnGap: HAPPIER_SPACE_STEPS.s12 }}>
+        {props.leading === undefined || props.leading === null ? null : list ? (
+          <View testID={id('leading')} style={card ? CARD_MARK_STYLE : LIST_MARK_STYLE} aria-hidden importantForAccessibility="no-hide-descendants">{props.leading}</View>
+        ) : props.leading}
+        <View style={list ? { flexGrow: 1, flexShrink: 1, minWidth: 0 } : { flex: 1, minWidth: 0 }}>
+          <HappierText testID={id('title')} style={{ ...titleStyle, color: props.theme.colors.text }}>{props.title}</HappierText>
+          {props.subtitle === '' && !props.linkAction ? null : (
+            <View testID={id('subtitle')} style={{ marginTop: HAPPIER_DECISION_BLOCK_METRICS.leadGapPx }}>
+              {props.linkAction ? (
+                <HappierTextLinkButton {...props.linkAction} testID={id('link')} Text={HappierText}
+                  note={{ text: props.subtitle, style: { ...subtitleStyle, color: props.theme.colors.secondaryText } }}
+                  labelStyle={{ ...subtitleStyle, lineHeight: subtitleHeight, color: props.theme.colors.text }}
+                  hoverColor={props.theme.colors.text} focusColor={props.theme.colors.focus} />
+              ) : <HappierText style={{ ...subtitleStyle, color: props.theme.colors.secondaryText }}>{props.subtitle}</HappierText>}
+            </View>
+          )}
+        </View>
       </View>
       {props.action ? (
         <View style={{ flexShrink: 0, ...(list ? { marginLeft: HAPPIER_SPACE_STEPS.s12 } : { marginTop: (titleHeight - HAPPIER_SMALL_BUTTON_HEIGHT) / 2 }) }}>

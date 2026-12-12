@@ -36,7 +36,8 @@ export function ProjectSourceAddressRefusalRow(props: Readonly<{
         testID={props.testID}
         theme={pluginTheme}
         placement="list"
-        leading={<Icon name="github-logo" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
+        // The host is the Machine's to name and a refusal never resolved it: a neutral repository mark, never one forge's.
+        leading={<Icon name="git-branch" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
         title={presentProjectSourceAddressRefusal(props.resolution, props.reason, props.machineName)}
         subtitle={presentProjectSourceAddressRefusalCause(props.resolution) ?? ''}
         action={props.onRetry ? { label: t('newApp.retry'), onPress: props.onRetry } : undefined}

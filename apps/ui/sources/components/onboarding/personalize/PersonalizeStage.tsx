@@ -54,12 +54,12 @@ export const PersonalizeStage = React.memo(function PersonalizeStage(props: Read
     );
     const ring = { borderColor: theme.colors.state.active.foreground };
     const sessions = (
-        <GlassSurface surfaceGroup="sidebar" testID={props.testID ? `${props.testID}-sessions` : undefined} style={[styles.sessions, props.presentation !== 'card' ? styles.sessionsSidebar : null, focus === 'sessions' ? [styles.ring, ring] : null]}>
+        <GlassSurface surfaceGroup="sidebar" testID={props.testID ? `${props.testID}-sessions` : undefined} style={[styles.sessions, props.presentation !== 'card' ? styles.sessionsSidebar : null, focus === 'sessions' && props.presentation !== 'card' ? [styles.ring, ring] : null]}>
             <SessionListSample rowLayout={{ preset: draft.listDensity }} groups={groups} />
         </GlassSurface>
     );
     const transcript = (
-        <GlassSurface surfaceGroup="content" testID={props.testID ? `${props.testID}-transcript` : undefined} solidColor={theme.colors.background.canvas} style={[styles.transcript, focus === 'transcript' ? [styles.ring, ring] : null]}>
+        <GlassSurface surfaceGroup="content" testID={props.testID ? `${props.testID}-transcript` : undefined} solidColor={theme.colors.background.canvas} style={[styles.transcript, focus === 'transcript' && props.presentation !== 'card' ? [styles.ring, ring] : null]}>
             <View style={styles.sessionHeader}>
                 <Icon name="chat-circle" size={16} color={theme.colors.text.secondary} />
                 <Text numberOfLines={1} style={styles.sessionTitle}>{t('personalize.sampleSessionReconnect')}</Text>
@@ -78,7 +78,8 @@ export const PersonalizeStage = React.memo(function PersonalizeStage(props: Read
         const showSessions = focus === 'sessions';
         return (
             <GlassPresetPreview preset={draft.glass} settings={draft.glassSettings} style={[styles.preview, styles.previewCard]}>
-                <View testID={props.testID} style={styles.card}>
+                {/* The ring is the card's own border (always 2 px, so it moves nothing), drawn on the card whose radius it follows. */}
+                <View testID={props.testID} style={[styles.card, showSessions || focus === 'transcript' ? ring : null]}>
                     {showSessions ? sessions : focus === 'notifications' ? <NotificationSamples draft={draft} /> : transcript}
                 </View>
             </GlassPresetPreview>
@@ -174,9 +175,12 @@ const styles = StyleSheet.create((theme) => ({
         borderColor: theme.colors.border.default,
         ...shadowLevelStyle(theme.colors.shadowLevels[4]),
     },
+    // A tile's miniature is a bordered control on the page: its edge is the raised control edge, so an unchosen tile
+    // keeps a visible outline in the dark theme (RS-11).
     windowMiniature: {
         flex: 1,
         maxHeight: undefined,
+        borderColor: theme.colors.edge.strong,
         boxShadow: undefined,
         shadowOpacity: 0,
         elevation: 0,
@@ -274,7 +278,7 @@ const styles = StyleSheet.create((theme) => ({
         overflow: 'hidden',
         borderRadius: PAGE_LIST_METRICS.sheetRadiusPx,
         borderCurve: 'continuous',
-        borderWidth: 1,
+        borderWidth: 2,
         borderColor: theme.colors.border.default,
     },
     note: {

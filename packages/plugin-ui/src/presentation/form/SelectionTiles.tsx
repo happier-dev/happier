@@ -1603,6 +1603,8 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       flexDirection: 'row',
       flexWrap: 'wrap',
       alignItems: 'center',
+      // The name and its badge centre like the name of a tile with no badge and like the sublabel under them.
+      justifyContent: 'center',
       gap: 6,
     },
     visualRing: {
