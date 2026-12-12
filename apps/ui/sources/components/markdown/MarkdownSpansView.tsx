@@ -20,6 +20,8 @@ export type MarkdownSpansViewProps = {
     streamingRevealPreset?: StreamingTextRevealPreset;
 };
 
+const INLINE_CODE_DATA_SET = { markdownInlineCode: 'true' } as const;
+
 export const MarkdownSpansView = React.memo((props: MarkdownSpansViewProps) => {
     const resolveSpanStyle = (name: MarkdownSpan['styles'][number]) =>
         props.variant === 'thinking' && name === 'code' ? styles.thinkingInlineCode : styles[name];
@@ -83,7 +85,8 @@ export const MarkdownSpansView = React.memo((props: MarkdownSpansViewProps) => {
                 }
 
                 const spanStyle = [props.baseStyle, span.styles.map(resolveSpanStyle)];
-                if (props.streamingReveal === true && !span.styles.includes('code')) {
+                const isCode = span.styles.includes('code');
+                if (props.streamingReveal === true && !isCode) {
                     return (
                         <StreamingTextReveal
                             key={index}
@@ -101,6 +104,7 @@ export const MarkdownSpansView = React.memo((props: MarkdownSpansViewProps) => {
                         key={index}
                         selectable={inlineTextSelectable}
                         style={spanStyle}
+                        {...(Platform.OS === 'web' && isCode ? { dataSet: INLINE_CODE_DATA_SET } : {})}
                     >
                         {span.text}
                     </Text>
