@@ -1168,7 +1168,8 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           await writeCredentialsDataKey({ token, machineKey: legacyContentKey, contentRoot,
             publicKey: tweetnacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey });
         }
-        if (rePair && !plain) {
+        // A recovery login can acknowledge the registered Machine while it still holds the Account proof.
+        if (!plain) {
           phase = 'machine_content_root_acknowledgment';
           const [{ readCurrentMachineInstallation }, { upgradeOwnMachineContentRoot }] = await Promise.all([
             import('@/daemon/identity/currentMachineInstallation'),
@@ -1179,7 +1180,8 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           signal?.throwIfAborted();
           assertStillCaptured(captured);
           if (installation?.machineId === registration.machineId
-            && installation.identity.installationId === rePair.installation.installationId && persisted?.token === token) {
+            && (!rePair || installation.identity.installationId === rePair.installation.installationId)
+            && persisted?.token === token) {
             await upgradeOwnMachineContentRoot({
               installation, credentials: persisted, homeId: serverIdentityId, serverId, serverHttpBaseUrl: serverApiUrl,
               signal: signal ?? new AbortController().signal,

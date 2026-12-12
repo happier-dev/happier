@@ -202,12 +202,15 @@ it('acknowledges the retained 0.2 installation when authenticated Account curren
     });
 }, 90_000);
 
-it('acknowledges the exact recovery-login installation with Account proof before discarding the recovery secret', async () => {
-    await withPredecessorInstallation(async ({ scope, secret, identity, incumbent, readStoredCredentials }) => {
+it.each(['retained', 'new'] as const)('acknowledges the %s recovery-login Machine with Account proof before discarding the recovery secret', async pairing => {
+    await withPredecessorInstallation(async ({ secret, identity, incumbent, readStoredCredentials }) => {
         const { updateMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
-        await updateMachineRegistration(current => ({ ...current, machineId, accountId, confirmedByServer: true }));
+        if (pairing === 'retained') {
+            await updateMachineRegistration(current => ({ ...current, machineId, accountId, confirmedByServer: true }));
+        }
         const facts = { accountId, homeId, ed25519Pk: encodeBase64(deriveEd25519KeyPair(secret).publicKey, 'base64url'),
-            predecessorInstallations: [computeAccountPqEnrollmentPredecessorInstallationId(machineId, incumbent.publicKey)] };
+            predecessorInstallations: pairing === 'retained'
+                ? [computeAccountPqEnrollmentPredecessorInstallationId(machineId, incumbent.publicKey)] : [] };
         let enrollment: z.infer<typeof AccountPqEnrollmentV1Schema> | undefined;
         await enrollAccountFromRecoverySecretV1({ ...facts, recoverySecret: secret, randomBytes, credentialIsCurrent: async () => true,
             mutate: async body => {
@@ -225,7 +228,8 @@ it('acknowledges the exact recovery-login installation with Account proof before
             features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } },
         }) });
         const currentness = { mode: 'e2ee' as const, version: 2, updatedAt: 1,
-            signingKeyFingerprint: 'signer', contentKeyFingerprint: 'content', accountScopedWriteV2At: null, pqEnrollmentAvailable: true as const };
+            signingKeyFingerprint: 'signer', contentKeyFingerprint: 'content', accountScopedWriteV2At: null,
+            pqEnrollmentAvailable: true as const, signedXWingRecipient: enrollment, recipientEd25519Pk: binding.ed25519Pk };
         const publishedMachine = { id: machineId, managedMachineRef: null, metadata: null, metadataVersion: 0,
             daemonState: null, daemonStateVersion: 0, dataEncryptionKey: null, installationId: identity.installationId };
         const network = (await import('axios')).default;
@@ -240,7 +244,12 @@ it('acknowledges the exact recovery-login installation with Account proof before
             if (url.endsWith('/account/profile')) return { status: 200, data: { id: accountId } };
             if (url.endsWith('/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
             if (url.endsWith('/currentness')) return { status: 200, data: currentness };
-            if (url.endsWith(`/machines/${machineId}`)) return { status: 200, data: { machine: publishedMachine } };
+            if (url.includes('/v1/machines/')) {
+                if ((registered || pairing === 'retained') && url.endsWith(`/machines/${publishedMachine.id}`)) {
+                    return { status: 200, data: { machine: publishedMachine } };
+                }
+                throw Object.assign(new Error('Machine not found'), { isAxiosError: true, response: { status: 404 } });
+            }
             throw new Error(`Unexpected GET ${url}`);
         });
         vi.spyOn(network, 'post').mockImplementation(async (url, body: unknown) => {
@@ -256,14 +265,22 @@ it('acknowledges the exact recovery-login installation with Account proof before
                 return { status: 200, data: { success: true, token: token(signedSignIn) } };
             }
             if (url.endsWith('/v1/machines')) {
-                expect(body).toMatchObject({ id: machineId, installationId: identity.installationId, rePairSignIn: true });
+                expect(body).toMatchObject({ id: expect.any(String), installationId: identity.installationId });
+                const request = body as { id: string; rePairSignIn?: boolean };
+                if (pairing === 'retained') {
+                    expect(request).toMatchObject({ id: machineId, rePairSignIn: true });
+                } else {
+                    expect(request.id).not.toBe(machineId);
+                    expect(request.rePairSignIn).toBeUndefined();
+                }
+                publishedMachine.id = request.id;
                 registered = true;
-                return { status: 200, data: { machineSignInRePair: true, machine: publishedMachine } };
+                return { status: 200, data: { ...(request.rePairSignIn ? { machineSignInRePair: true } : {}), machine: publishedMachine } };
             }
             if (!url.endsWith('/content-root-upgrade')) throw new Error(`Unexpected POST ${url}`);
             const operation = MachineContentRootUpgradeOperationV1Schema.parse(body);
             if (operation.op !== 'acknowledge' || !('ack' in operation)) throw new Error('Expected direct ACK');
-            expect(operation.request.request).toMatchObject({ homeId, accountId, machineId, signInId: signedSignIn,
+            expect(operation.request.request).toMatchObject({ homeId, accountId, machineId: publishedMachine.id, signInId: signedSignIn,
                 installationId: identity.installationId });
             expect(verifyMachineContentRootRequestV1(operation.request, incumbent.publicKey)).toBe(true);
             const message = createMachineContentRootDirectAcknowledgementInputV1(operation.ack);
@@ -279,13 +296,11 @@ it('acknowledges the exact recovery-login installation with Account proof before
         });
         const stdout = vi.spyOn(console, 'log').mockImplementation(() => {});
         const { handleAuthEmailNativeCommand } = await import('@/cli/commands/auth/nativeEmail');
-        await handleAuthEmailNativeCommand(['recovery-key', 'login', '--key', formatRecoveryKey(secret), '--force', '--keep-machine-id']);
+        await handleAuthEmailNativeCommand(['recovery-key', 'login', '--key', formatRecoveryKey(secret),
+            ...(pairing === 'retained' ? ['--force', '--keep-machine-id'] : [])]);
         expect(stdout).toHaveBeenCalledWith('Recovery-key authentication successful.');
         const credentials = await readStoredCredentials();
         expect(credentials).toMatchObject({ token: token(signedSignIn), encryption: { type: 'dataKey' } });
-        if (!credentials) throw new Error('Expected persisted recovery-login credentials');
-        const { upgradeOwnMachineContentRoot } = await import('./upgradeMachineContentRoot');
-        if (!readySlot) await upgradeOwnMachineContentRoot({ ...scope, credentials });
         expect(acknowledgements).toEqual([{ source: 'local-recovery', status: 200 }]);
     });
 }, 90_000);

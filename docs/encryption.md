@@ -3616,8 +3616,11 @@ The hardened terminal claim or a current local recovery proof can establish
 the same ready fact without a capsule. A released Machine that holds the
 original recovery key can authenticate through the Home's Account Key Challenge,
 store its current terminal sign-in, and register it against the same Machine
-and installation before acknowledging readiness. While activation is off, the
-daemon skips the upgrade route on reconnect. When this upgrade is available,
+and installation before acknowledging readiness. An encrypted recovery-key
+login uses the Account proof to acknowledge the registered installation before
+discarding the entered recovery key, whether it registers a new Machine or
+re-pairs the existing one. While activation is off, the daemon skips the
+upgrade route on reconnect. When this upgrade is available,
 Account Settings → Devices names the Machines whose content readers still
 hold up the switch, including offline readers.
 
