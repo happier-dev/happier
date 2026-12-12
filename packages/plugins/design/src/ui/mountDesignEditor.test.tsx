@@ -141,19 +141,23 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.textContent).toContain('--sc-checkout-ink: green');
     });
 
-    it('checks a fresh Work before saving and sending its exact image with alternative text into Composer', async () => {
+    it.each(['with a headline', 'without text'])('sends a checked image from a Work %s to Composer for accessible publication', async (scene) => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
         const lifetime = new AbortController();
         const work = createPricingWork();
         const frameId = 'pricing-page';
+        const hasHeadline = scene === 'with a headline';
+        if (!hasHeadline) {
+            work.frames[frameId]!.layerTree = importDesignHtml('<div style="width:100px;height:60px;background-color:blue"></div>');
+        }
         const revision = { headerVersion: 1, bodyVersion: 3 };
         const digest = 'c'.repeat(64);
         const capture = { artifactRef: { serverId: 'home', artifactId: 'saved-png', revision },
             mime: 'image/png' as const, digest, byteSize: 64 };
         const altText = 'Plans that grow with your agents. Start free on your own machines. Bring your Team when sessions get shared.';
-        let missingAlt = true;
+        let missingAlt = hasHeadline;
         const storageRead = vi.fn(async () => { throw new Error('An exact receipt needs no Artifact read'); });
         const { manifest, plugin } = await import('../../../social/src/manifest.js');
         const { default: surface } = await import('../../../social/src/ui/SocialPostsSurface.js');
@@ -173,7 +177,7 @@ describe('hosted Design editor mounted observation', () => {
                         nodeId: work.frames[frameId]!.layerTree.roots[0]!, bounds: { x: 0, y: 0, width: 100, height: 60 },
                         ...(missingAlt
                             ? { missingAlt: true }
-                            : { text: { color: 'rgb(20, 20, 20)', fontSize: 24, fontWeight: '700', backgrounds: [] } }),
+                            : hasHeadline ? { text: { color: 'rgb(20, 20, 20)', fontSize: 24, fontWeight: '700', backgrounds: [] } } : {}),
                     }] } : { kind: 'screenshot', pngBase64: 'capture' },
                 };
             },
@@ -234,30 +238,33 @@ describe('hosted Design editor mounted observation', () => {
             await act(async () => button!.click());
         }
         await click('Export / Code');
-        await click('Save as image');
-        expect(host.textContent).toContain('Image needs non-empty alternative text.');
-        expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.screenshot)).toHaveLength(0);
-        expect(openSurface).not.toHaveBeenCalled();
+        if (hasHeadline) {
+            await click('Save as image');
+            expect(host.textContent).toContain('Image needs non-empty alternative text.');
+            expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.screenshot)).toHaveLength(0);
+            expect(openSurface).not.toHaveBeenCalled();
 
-        missingAlt = false;
-        await click('Preflight');
-        expect(host.textContent).toContain('The text backdrop could not be measured.');
-        await click('Save as image');
-        expect(host.textContent).toContain('Image saved to Artifacts.');
-        expect(openSurface).not.toHaveBeenCalled();
+            missingAlt = false;
+            await click('Preflight');
+            expect(host.textContent).toContain('The text backdrop could not be measured.');
+            await click('Save as image');
+            expect(host.textContent).toContain('Image saved to Artifacts.');
+            expect(openSurface).not.toHaveBeenCalled();
+        }
+
+        const designChecks = hasHeadline ? [{ code: 'contrast_not_checked', severity: 'warning', frameId,
+            nodeId: work.frames[frameId]!.layerTree.roots[0]!, message: 'The text backdrop could not be measured.' }] : [];
         await click('Send to Social');
         await act(async () => { await openSurface.mock.results[0]?.value; });
         expect(openSurface).toHaveBeenCalledWith({ pluginId: 'happier.social', localId: 'posts' }, { compose: {
             text: 'Pricing is live.', media: [{ artifactId: 'saved-png', artifactRevision: revision, sha256: digest,
-                mimeType: 'image/png', size: 64, altText, designChecks: [{ code: 'contrast_not_checked', severity: 'warning',
-                    frameId, nodeId: work.frames[frameId]!.layerTree.roots[0]!, message: 'The text backdrop could not be measured.' }] }],
+                mimeType: 'image/png', size: 64, ...(hasHeadline ? { altText } : {}), designChecks }],
         } }, { signal: lifetime.signal });
-        expect(host.textContent).toContain('The text backdrop could not be measured.');
         const altField = document.querySelector<HTMLInputElement>('[data-testid="social.compose.media.0.altText"]')!;
         const submit = document.querySelector('[data-testid="social.compose.submit"]')!;
         const hint = document.querySelector('[data-testid="social.compose.hint"]')!;
-        expect(altField.value).toBe(altText);
-        expect(submit.getAttribute('aria-disabled')).not.toBe('true');
+        expect(altField.value).toBe(hasHeadline ? altText : '');
+        expect(submit.getAttribute('aria-disabled') === 'true').toBe(!hasHeadline);
         async function editAlt(value: string) {
             await act(async () => {
                 Object.getOwnPropertyDescriptor(Object.getPrototypeOf(altField), 'value')?.set?.call(altField, value);
@@ -269,10 +276,10 @@ describe('hosted Design editor mounted observation', () => {
         expect(hint.textContent).toContain('Add alt text');
         await editAlt('Pricing plans for solo and Team accounts.');
         expect(submit.getAttribute('aria-disabled')).not.toBe('true');
-        expect(hint.textContent).toContain('The text backdrop could not be measured.');
-        expect(effects.persist).toHaveBeenCalledTimes(2);
+        if (hasHeadline) expect(hint.textContent).toContain('The text backdrop could not be measured.');
+        expect(effects.persist).toHaveBeenCalledTimes(hasHeadline ? 2 : 1);
         expect(storageRead).not.toHaveBeenCalled();
-        expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.lint)).toHaveLength(2);
+        expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.lint)).toHaveLength(hasHeadline ? 2 : 1);
     });
 
     it('adopts an acknowledged mounted edit at the bound revision and undoes it through the editor', async () => {
@@ -682,8 +689,13 @@ describe('hosted Design editor mounted observation', () => {
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
         const share = { id: 'share-1', subject: { kind: 'artifact', id: 'preview-1' }, expiresAt: null, maxUses: null, useCount: 3,
             isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', commentMode: 'open' };
+        const approval = { kind: 'unicode', emoji: '👍' };
         const guest = { id: 'c1', createdAt: 1, hidden: false, author: 'guest', email: 'jules@example.test', content: { v: 1,
-            parts: [{ t: 'text', text: 'Show the yearly price?' }], publicReview: { name: 'Jules Roche', pin: { frameId: 'pricing-page', nodeId: cta, x: 0.5, y: 0.5 } } } };
+            parts: [{ t: 'text', text: 'Show the yearly price?' }], publicReview: { name: 'Jules Roche', pin: { frameId: 'pricing-page', nodeId: cta, x: 0.5, y: 0.5 } } },
+            reactions: [
+                { actorId: 'guest:jules', equalityToken: 'A'.repeat(43), reaction: approval, mine: false },
+                { actorId: 'mika', equalityToken: 'B'.repeat(42) + 'A', reaction: approval, mine: true },
+            ] };
         let comments: unknown[] = [guest];
         const executeAction = vi.fn(async (id: string, input: unknown) => {
             if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
@@ -730,6 +742,9 @@ describe('hosted Design editor mounted observation', () => {
         expect(pin).not.toBeNull();
         await act(async () => pin!.click());
         expect(host.querySelector('.dce-thread')?.textContent).toContain('jules@example.test');
+        const reactions = host.querySelectorAll('.dce-thread [aria-label="Reactions"] [role="listitem"]');
+        expect(reactions).toHaveLength(1);
+        expect(reactions[0]?.getAttribute('aria-label')).toBe('👍, 2 reactions, including yours');
         const composer = host.querySelector<HTMLInputElement>('.dce-thread input')!;
         await act(async () => {
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(composer, 'Adding a toggle.');

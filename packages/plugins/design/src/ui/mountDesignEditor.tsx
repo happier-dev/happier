@@ -1264,7 +1264,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const check = await checkedFrame(addressed);
       if (check.summary.errors > 0) return check.issues;
       const altText = designCaptureAltText(scene.frame);
-      if (!altText) throw new PluginError({ code: 'missing_alt', message: 'Add text describing this frame before sending it to Social.' });
       const launch = designSocialLaunch([{ result: await captureImage(addressed), altText, designChecks: check.issues }], input.socialDraftText);
       if (!launch) throw new Error('The saved image could not be attached.');
       await openSurface(SOCIAL_POSTS_SURFACE, launch, options);
