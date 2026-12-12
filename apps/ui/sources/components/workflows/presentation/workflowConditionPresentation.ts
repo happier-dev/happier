@@ -15,6 +15,12 @@ export const WORKFLOW_CONDITION_OPERATOR_LABEL_KEYS = {
     gte: 'workflows.condition.operatorGte',
 } as const;
 
+export const workflowPercentChangeDirectionLabels = {
+    increase: 'workflows.condition.percentChangeIncrease',
+    decrease: 'workflows.condition.percentChangeDecrease',
+    absolute: 'workflows.condition.percentChangeAbsolute',
+} as const satisfies Record<Extract<WorkflowCondition, { kind: 'percent_change' }>['direction'], string>;
+
 /**
  * A condition read as one sentence ("Check the build result · verdict is
  * “pass”"): Step options' Only run when row, container headings ("Repeat

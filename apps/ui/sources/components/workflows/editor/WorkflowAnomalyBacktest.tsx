@@ -5,7 +5,7 @@ import { resolveExternalActionTargetFromInputV1 } from '@happier-dev/protocol/ac
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import { WorkflowAnomalyBacktestResultV1Schema, type WorkflowAnomalyBacktestInputV1 } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import type { WorkflowCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import type { WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 
 import { Text } from '@/components/ui/text/Text';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -19,29 +19,42 @@ import { WorkflowStepPlaceContext } from './WorkflowProjectTargetControl';
 import { WorkflowQuietAction } from './WorkflowStepInspector';
 import { workflowEditorStyles } from './workflowEditorStyles';
 
-type BacktestInput = Omit<Extract<WorkflowAnomalyBacktestInputV1, { robustScoreThreshold: number }>, 'previewTo'>;
-type BacktestSummary = Readonly<{ anomalies: number; evaluated: number; skipped: number }>;
+type WithoutPreviewTime<T> = T extends WorkflowAnomalyBacktestInputV1 ? Omit<T, 'previewTo'> : never;
+export type WorkflowBacktestInput = WithoutPreviewTime<WorkflowAnomalyBacktestInputV1>;
+type BacktestSummary = Readonly<{ anomalies: number; evaluated: number; skipped: number;
+    latest: 'anomaly' | 'normal' | 'unavailable' }>;
 type BacktestState = { kind: 'idle' | 'loading' | 'failed' }
     | { kind: 'refused'; refusal: string }
     | { kind: 'ready'; summary: BacktestSummary };
 const seriesActionId = formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1);
 
-function BacktestPreview({ input, testID }: Readonly<{ input: BacktestInput; testID: string }>) {
-    const editorLifetime = useWorkflowAccountLifetime();
+export function WorkflowBacktestPreview(props: Readonly<{
+    testID: string;
+    conditionKind: 'anomaly' | 'percent_change' | 'threshold';
+}> & (Readonly<{ input: WorkflowBacktestInput }> | Readonly<{
+    accountLifetime: ReturnType<typeof useWorkflowAccountLifetime>;
+    resolveInput: (lifetime: NonNullable<ReturnType<typeof useWorkflowAccountLifetime>>, signal: AbortSignal) => Promise<WorkflowBacktestInput>;
+}>)) {
+    const workflowLifetime = useWorkflowAccountLifetime();
+    const editorLifetime = 'accountLifetime' in props ? props.accountLifetime : workflowLifetime;
+    const summaryKey = props.conditionKind === 'anomaly' ? 'workflows.condition.anomalyBacktestSummary' : 'workflows.condition.percentBacktestSummary';
     const abort = React.useRef<AbortController | null>(null);
     const [state, setState] = React.useState<BacktestState>({ kind: 'idle' });
+    const [mode, setMode] = React.useState<'backtest' | 'check'>('backtest');
     React.useEffect(() => () => abort.current?.abort(), [editorLifetime]);
 
-    const preview = async () => {
+    const preview = async (mode: 'backtest' | 'check') => {
         if (abort.current) return;
         const accountLifetime = editorLifetime === undefined ? captureActiveServerAccountScopeLifetime() : editorLifetime;
         if (!accountLifetime?.isCurrent()) return;
         const controller = new AbortController();
         abort.current = controller;
         const retirement = accountLifetime.onRetire(() => controller.abort());
+        setMode(mode);
         setState({ kind: 'loading' });
         try {
             const actionId = WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1;
+            const input = 'input' in props ? props.input : await props.resolveInput(accountLifetime, controller.signal);
             const actionInput = { ...input, previewTo: Date.now() };
             const result = await callWorkflowAction({
                 actionId,
@@ -62,7 +75,9 @@ function BacktestPreview({ input, testID }: Readonly<{ input: BacktestInput; tes
                 if (evaluation.kind === 'anomaly') anomalies++;
                 if (evaluation.kind === 'anomaly' || evaluation.kind === 'normal') evaluated++;
             }
-            setState({ kind: 'ready', summary: { anomalies, evaluated, skipped: result.points.length - evaluated } });
+            const last = result.points.at(-1)?.evaluation.kind;
+            const latest = last === 'anomaly' || last === 'normal' ? last : 'unavailable';
+            setState({ kind: 'ready', summary: { anomalies, evaluated, skipped: result.points.length - evaluated, latest } });
         } catch (error) {
             if (!controller.signal.aborted) {
                 setState(error instanceof WorkflowActionError && error.code
@@ -75,17 +90,22 @@ function BacktestPreview({ input, testID }: Readonly<{ input: BacktestInput; tes
     };
 
     return editorLifetime === null ? null : <>
-        <WorkflowQuietAction testID={testID}
-            label={t(state.kind === 'loading' ? 'workflows.condition.anomalyBacktestLoading' : 'workflows.condition.anomalyBacktest')}
-            onPress={() => { void preview(); }} />
-        {state.kind === 'ready' ? <Text style={workflowEditorStyles.metaText}>{t('workflows.condition.anomalyBacktestSummary', state.summary)}</Text> : null}
+        <WorkflowQuietAction testID={props.testID}
+            label={t(state.kind === 'loading' && mode === 'backtest' ? 'workflows.condition.anomalyBacktestLoading' : 'workflows.condition.anomalyBacktest')}
+            onPress={() => { void preview('backtest'); }} />
+        {'resolveInput' in props ? <WorkflowQuietAction testID={`${props.testID}-check-now`}
+            label={t(state.kind === 'loading' && mode === 'check' ? 'workflows.condition.anomalyBacktestLoading' : 'workflows.bi.scheduledCheckNow')}
+            onPress={() => { void preview('check'); }} /> : null}
+        {state.kind === 'ready' ? <Text style={workflowEditorStyles.metaText}>{mode === 'backtest' ? t(summaryKey, state.summary)
+            : t(state.summary.latest === 'anomaly' ? 'workflows.bi.scheduledCheckMatch'
+                : state.summary.latest === 'normal' ? 'workflows.bi.scheduledCheckNormal' : 'workflows.bi.hostedResultUnavailable')}</Text> : null}
         {state.kind === 'refused' ? <Text style={workflowEditorStyles.metaText}>{t('workflows.condition.anomalyBacktestRefused', { refusal: state.refusal })}</Text> : null}
         {state.kind === 'failed' ? <Text style={workflowEditorStyles.metaText}>{t('workflows.condition.anomalyBacktestFailed')}</Text> : null}
     </>;
 }
 
 export function WorkflowAnomalyBacktest({ condition, draft, testID }: Readonly<{
-    condition: Extract<WorkflowCondition, { kind: 'anomaly' }>;
+    condition: WorkflowSeriesCondition;
     draft: WorkflowEditorDraft;
     testID: string;
 }>) {
@@ -95,14 +115,16 @@ export function WorkflowAnomalyBacktest({ condition, draft, testID }: Readonly<{
     if (source?.kind !== 'action' || source.actionId !== seriesActionId) return null;
     const { viewRef, range } = source.input;
     if (viewRef?.kind !== 'literal' || range?.kind !== 'metric_series_range') return null;
-    const input: BacktestInput = {
+    const input: WorkflowBacktestInput = {
         viewRef: viewRef.value,
         ...(machineId === undefined ? {} : { machineId }),
         granularity: range.granularity,
         seasonality: condition.seasonality,
-        robustScoreThreshold: condition.robustScoreThreshold,
+        ...(condition.kind === 'percent_change'
+            ? { kind: condition.kind, direction: condition.direction, percentThreshold: condition.percentThreshold }
+            : { robustScoreThreshold: condition.robustScoreThreshold }),
         minAbsoluteChange: condition.minAbsoluteChange,
         minPercentChange: condition.minPercentChange,
     };
-    return <BacktestPreview key={JSON.stringify(input)} input={input} testID={testID} />;
+    return <WorkflowBacktestPreview key={JSON.stringify(input)} input={input} testID={testID} conditionKind={condition.kind} />;
 }

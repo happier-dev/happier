@@ -1,6 +1,7 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import { HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1, HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1,
+  HOSTED_DATA_VIEW_PREPARE_DELIVERY_ACTION_ID_V1,
   HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1, HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1 } from '../../dataViews/hostedDataViewActionIdsV1.js';
 import {
   HOSTED_DATA_VIEW_INVALIDATE_PATH_V1, HOSTED_DATA_VIEW_PUBLISH_PATH_V1,
@@ -8,6 +9,7 @@ import {
   HOSTED_DATA_VIEW_REMOVE_PATH_V1, HostedDataViewRemoveInputV1Schema, HostedDataViewRemoveResultV1Schema,
   HostedDataViewPublishInputV1Schema, HostedDataViewPublishResultV1Schema,
   HOSTED_DATA_VIEW_RESULT_PATH_V1, HostedDataViewReadResultInputV1Schema, HostedDataViewReadResultV1Schema,
+  HOSTED_DATA_VIEW_PREPARE_DELIVERY_PATH_V1, HostedDataViewPrepareDeliveryInputV1Schema, HostedDataViewPrepareDeliveryResultV1Schema,
 } from '../../dataViews/hostedDataViewActionsV1.js';
 import { homeDomainActionRow, homeDomainApprovalField } from './homeDomainRow.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
@@ -17,6 +19,20 @@ const pluginOnlySurfaces = { ui: false, voice: false, agent: false, mcp: false,
   cli: false, rpc: false } as const;
 
 export const HOSTED_DATA_VIEW_ACTION_SPECS = lazyActionSpecArray(() => Object.freeze([
+  { ...homeDomainActionRow({
+    id: HOSTED_DATA_VIEW_PREPARE_DELIVERY_ACTION_ID_V1,
+    title: 'Prepare hosted Data View delivery',
+    description: 'Read the revisions of the chosen Channels destination and consented delivery credential.',
+    safety: 'safe', sideEffectClass: 'read',
+    approval: { result: 'none' },
+    cliPath: ['data-views', 'hosted', 'delivery', 'prepare'],
+    method: 'POST', path: HOSTED_DATA_VIEW_PREPARE_DELIVERY_PATH_V1,
+    inputSchema: HostedDataViewPrepareDeliveryInputV1Schema,
+    outputSchema: HostedDataViewPrepareDeliveryResultV1Schema,
+    outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }],
+    projectObservationInput: redactObservationInputPaths('destination', 'credentialResourceId'),
+    projectObservationOutput: () => ({ redacted: true }),
+  }), requiredAuthority: 'present_user', surfaces: { ...pluginOnlySurfaces, ui: true } },
   homeDomainActionRow({
     id: HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1,
     title: 'Remove hosted Data View',

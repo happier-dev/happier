@@ -9,5 +9,6 @@ export const HostedDatabaseViewDefinitionSchema = z.strictObject({
     parameters: z.array(z.strictObject({ name: z.string().check(z.minLength(1)),
         defaultValue: z.optional(asProtocolZod(DatabaseValueV1Schema)) })),
     series: z.optional(asProtocolZod(AnalyticsViewSeriesMappingV1Schema)),
+    reportTable: z.optional(z.literal(true)),
 });
 export type HostedDatabaseViewDefinition = z.output<typeof HostedDatabaseViewDefinitionSchema>;

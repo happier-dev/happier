@@ -418,6 +418,19 @@ matching. Choose an increase, a decrease, or a change in either direction. A
 period with a zero or unavailable baseline cannot trigger a percentage alert.
 The same minimum changes, cooldown, and 30-day backtest apply.
 
+In 0.3 development builds with hosted Data Views enabled, use an installed
+client to add an **On a schedule** trigger, choose **Happier Cloud**, and select
+the saved View. **Send an alert** can check a threshold, a percentage change,
+or a change outside the recent normal range. **Backtest last 30 days** shows
+what would have matched in the available history. **Check now** evaluates the
+latest complete period without sending a message. **Send a digest** includes
+only fields displayed in the saved View.
+
+For hosted Telegram delivery, choose the destination and an approved delivery
+credential. Consent lasts until you withdraw it or the connection, destination,
+or credential revision changes. Withdrawal applies when the next Run is
+admitted. Review the new destination or credential before resuming delivery.
+
 The same Workflow can own no automatic triggers, one trigger, or several.
 Every enabled trigger is independent: if any one of them fires, the recipe
 runs. There is no ordering or requirement that several triggers fire together.

@@ -613,6 +613,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"secrets.shared.repair","path":["secrets","shared","repair"],"visibility":"canonical","pattern":["secrets","shared","repair"]},
   {"actionId":"secrets.shared.disclosures.list","path":["secrets","shared","disclosures","list"],"visibility":"canonical","pattern":["secrets","shared","disclosures","list"]},
   {"actionId":"secrets.shared.recipients.list","path":["secrets","shared","recipients","list"],"visibility":"canonical","pattern":["secrets","shared","recipients","list"]},
+  {"actionId":"dataViews.hosted.delivery.prepare","path":["data-views","hosted","delivery","prepare"],"visibility":"canonical","pattern":["data-views","hosted","delivery","prepare"]},
   {"actionId":"dataViews.hosted.remove","path":["data-views","hosted","remove"],"visibility":"canonical","pattern":["data-views","hosted","remove"]},
   {"actionId":"dataViews.hosted.result.read","path":["data-views","hosted","result","read"],"visibility":"canonical","pattern":["data-views","hosted","result","read"]},
   {"actionId":"connectedServices.accounts.revoke","path":["mcp","servers","sign-out"],"visibility":"canonical","pattern":["mcp","servers","sign-out"]},

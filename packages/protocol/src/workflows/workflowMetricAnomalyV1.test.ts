@@ -1,6 +1,8 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'vitest';
-import { evaluateMetricAnomaly } from './workflowMetricAnomalyV1';
+import { AutomationObservationOnlyDraftV1Schema } from '../automations/automationWorkflowRecipeSchemaV2.js';
+import { WorkflowAnomalyBacktestInputV1Schema } from './workflowAnomalyBacktestV1.js';
+import { backtestMetricAnomaly, evaluateMetricAnomaly } from './workflowMetricAnomalyV1';
 
 const day = 86_400_000;
 const periods = (values) => values.map((value, index) => ({ period: { from: index * day, to: (index + 1) * day }, value }));
@@ -29,6 +31,22 @@ test('incomplete current period is skipped and weekday history is compared separ
 test('a trailing partial period does not hide the latest complete observation', () => {
   assert.equal(evaluateMetricAnomaly(periods([10, 10, 10, 10, 10, 10, 40]), policy,
     { from: 7 * day, to: 8 * day }).kind, 'anomaly');
+});
+
+test('hosted threshold rules compare the latest complete period and preview without a baseline', () => {
+  const threshold = { kind: 'threshold', direction: 'above', threshold: 10, seasonality: 'none' } as const;
+  const draft = AutomationObservationOnlyDraftV1Schema.parse({ kind: 'observationOnly', hostedDataViewAlert: {
+    destination: {}, condition: { ...threshold, cooldownMs: day,
+      series: { kind: 'result', producer: { blockId: 'data-view' }, path: [] } },
+  } });
+  const input = WorkflowAnomalyBacktestInputV1Schema.parse({ ...threshold, viewRef: {}, previewTo: 3 * day, granularity: 'day' });
+  const condition = draft.hostedDataViewAlert!.condition;
+  assert.equal(evaluateMetricAnomaly(periods([11]), condition).kind, 'anomaly');
+  assert.equal(evaluateMetricAnomaly(periods([10]), condition).kind, 'normal');
+  assert.equal(evaluateMetricAnomaly(periods([9]), { ...threshold, direction: 'below' }).kind, 'anomaly');
+  assert.equal(evaluateMetricAnomaly([], condition, { from: 0, to: day }).kind, 'incomplete');
+  assert.deepEqual(backtestMetricAnomaly(periods([11, 10, 9]), input, { from: day, to: 3 * day })
+    .map(point => point.evaluation.kind), ['normal', 'normal']);
 });
 
 test('backtest previews each complete period against prior data only', async () => {
@@ -64,5 +82,15 @@ test('series request covers six seasonal comparisons for the earliest preview pe
   });
   assert.deepEqual(deriveMetricSeriesRange(anchor, 'hour', 'hour'), {
     from: (80 - 30) * day - 6 * day, to: anchor,
+  });
+});
+
+test('a native five-minute backtest uses the source bucket for its six comparison slots', async () => {
+  const { deriveMetricSeriesRange } = await import('./workflowMetricAnomalyV1');
+  const bucketMs = 5 * 60_000;
+  const previewTo = 80 * day;
+  const input = WorkflowAnomalyBacktestInputV1Schema.parse({ ...policy, viewRef: {}, previewTo, granularity: bucketMs });
+  assert.deepEqual(deriveMetricSeriesRange(input.previewTo, input.granularity, input.seasonality), {
+    from: previewTo - 30 * day - 6 * bucketMs, to: previewTo,
   });
 });

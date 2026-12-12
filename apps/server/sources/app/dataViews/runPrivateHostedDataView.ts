@@ -10,11 +10,15 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { readScheduledHostedAnalyticsAdmission } from './hostedAnalyticsViewAdmission';
 import { sealHostedDataViewRunProjection } from './hostedDataViewRunProjection';
 import { PrivateBrokerDataViewResultSchema } from './privateBrokerDataViewResult';
+import { HostedDatabaseViewDefinitionSchema } from './hostedDatabaseViewDefinition';
+import type { HostedReportDisplay } from './hostedDataViewReport';
 
-export async function runPrivateHostedDataView(view: DataView, claim: CloudDataViewClaim, env: NodeJS.ProcessEnv, signal: AbortSignal) {
+export async function runPrivateHostedDataView(view: DataView, claim: CloudDataViewClaim, env: NodeJS.ProcessEnv, signal: AbortSignal,
+    digest = false) {
     const refuse = (code: string, cleanupCode?: string) => ({ ok: false as const, code, cleanupCode });
     const homeId = await readCurrentServerIdentityId(env);
     let databaseDefinition: unknown;
+    let display: HostedReportDisplay | undefined;
     let analyticsAddress: PrivateBrokerDataViewRunV1['analyticsAddress'];
     let analyticsPartitionAccountId: PrivateBrokerDataViewRunV1['analyticsPartitionAccountId'];
     if (view.sourceKind === 'database_query') {
@@ -25,11 +29,20 @@ export async function runPrivateHostedDataView(view: DataView, claim: CloudDataV
         } catch {
             return refuse('data_view_source_unavailable');
         }
+        if (digest) {
+            const definition = HostedDatabaseViewDefinitionSchema.safeParse(databaseDefinition);
+            if (!definition.success) return refuse('data_view_rearm_required');
+            const { series, reportTable } = definition.data;
+            if (reportTable === true && !series) display = { kind: 'table' };
+            else if (series && reportTable === undefined) display = { kind: 'chart', series };
+            else return refuse('data_view_rearm_required');
+        }
     } else if (view.sourceKind === 'analytics_view') {
-        const admitted = await readScheduledHostedAnalyticsAdmission(view, claim.requesterAccountId, env);
+        const admitted = await readScheduledHostedAnalyticsAdmission(view, claim.requesterAccountId, env, digest);
         if (!admitted.ok) return refuse(admitted.code);
         analyticsAddress = admitted.address;
         analyticsPartitionAccountId = admitted.partitionAccountId;
+        if (admitted.display) display = { kind: 'analytics', definition: admitted.display };
     }
     const input = PrivateBrokerDataViewRunV1Schema.safeParse({
         homeId, accountId: claim.requesterAccountId, automationId: claim.automationId, triggerId: claim.triggerId,
@@ -51,5 +64,5 @@ export async function runPrivateHostedDataView(view: DataView, claim: CloudDataV
         return refuse('data_view_output_limit_exceeded', result.cleanupCode);
     }
     return { ok: true as const, projectionCiphertext, rowCount: result.rowCount,
-        metricSeries: result.metricSeries, cleanupCode: result.cleanupCode };
+        metricSeries: result.metricSeries, display, cleanupCode: result.cleanupCode };
 }

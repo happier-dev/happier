@@ -14,7 +14,16 @@ export type WorkflowDiagnosticsActionInputById = {
         seasonality: 'hour' | 'none' | 'weekday' | 'weekday_hour';
         viewRef: unknown;
         previewTo: number;
-        granularity: 'day' | 'hour' | 'week';
+        granularity: 'day' | 'hour' | 'week' | number;
+        machineId?: string | undefined;
+    } | {
+        kind: 'threshold';
+        direction: 'above' | 'below';
+        threshold: number;
+        seasonality: 'none';
+        viewRef: unknown;
+        previewTo: number;
+        granularity: 'day' | 'hour' | 'week' | number;
         machineId?: string | undefined;
     } | {
         robustScoreThreshold: number;
@@ -23,7 +32,7 @@ export type WorkflowDiagnosticsActionInputById = {
         seasonality: 'hour' | 'none' | 'weekday' | 'weekday_hour';
         viewRef: unknown;
         previewTo: number;
-        granularity: 'day' | 'hour' | 'week';
+        granularity: 'day' | 'hour' | 'week' | number;
         machineId?: string | undefined;
     };
     readonly "workflow.trigger.test": {

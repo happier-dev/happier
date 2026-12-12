@@ -1,4 +1,4 @@
-import type { AutomationArmingGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { createHostedChannelsArmingSigningInputV1, type AutomationArmingGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import {
     ArmedWorkflowRunMaterialV1Schema,
     prepareAutomationArmingGrantV1,
@@ -61,10 +61,11 @@ type DeviceController = Pick<DeviceArm['installation'], 'machineId' | 'installat
 export type ScopedAutomationArmingGrantInput =
     | (Omit<DeviceArm, AccountCustodyFacts | 'kind' | 'installation' | 'controllerAccountMlDsa65Pk' | 'requestAttestation'>
         & Readonly<{ kind: 'device'; controller: DeviceController }>)
-    | Omit<Extract<PrepareAutomationArmingGrantV1Input, { kind: 'hosted-workflow' }>, AccountCustodyFacts>;
+    | Omit<Extract<PrepareAutomationArmingGrantV1Input, { kind: 'hosted-workflow' }>, AccountCustodyFacts>
+    | Extract<PrepareAutomationArmingGrantV1Input, { kind: 'hosted-channels' }>;
 
 type PreparedScopedAutomationArmingGrant = Readonly<{
-    kind: DeviceArm['kind'] | 'hosted-workflow';
+    kind: DeviceArm['kind'] | 'hosted-workflow' | 'hosted-channels';
     grant: AutomationArmingGrantV1;
 }>;
 
@@ -271,8 +272,23 @@ export async function prepareScopedAutomationArmingGrant(
     }>,
 ): Promise<PreparedScopedAutomationArmingGrant | null> {
     const admitted = readInstalledAccountSigningAuthority(authority);
+    if (!admitted) return null;
+    const readOwnRecipient = () => custody.readOwnRecipient().catch(error => {
+        if (error instanceof AccountRecipientKeyUnavailableError) return null;
+        throw error;
+    });
+    if (input.kind === 'hosted-channels') {
+        if (input.scope.homeId !== admitted.homeId) return null;
+        const grant = await prepareAutomationArmingGrantV1(input);
+        if (!grant || grant.issuerMode !== 'hosted_escrow' || !grant.hostedDelivery) return null;
+        const own = await readOwnRecipient();
+        if (!own || !authority.isCurrent()) return null;
+        const signature = await signInstalledPrivateBrokerProof(authority, own.signedXWingRecipient.binding.mlDsa65Pk,
+            createHostedChannelsArmingSigningInputV1(admitted.accountId, grant));
+        return signature ? { kind: input.kind, grant: { ...grant, accountSignature: signature } } : null;
+    }
     const material = ArmedWorkflowRunMaterialV1Schema.safeParse(input.material);
-    if (!admitted || !material.success || material.data.scope.homeId !== admitted.homeId
+    if (!material.success || material.data.scope.homeId !== admitted.homeId
         || material.data.scope.accountId !== admitted.accountId) return null;
     const resources: RestrictedArmingDelegationScopeV1['resources'] = [];
     for (const resource of input.resources) {
@@ -280,10 +296,7 @@ export async function prepareScopedAutomationArmingGrant(
         if (!parsed.success) return null;
         resources.push(parsed.data);
     }
-    const own = await custody.readOwnRecipient().catch(error => {
-        if (error instanceof AccountRecipientKeyUnavailableError) return null;
-        throw error;
-    });
+    const own = await readOwnRecipient();
     if (!own || !authority.isCurrent()) return null;
 
     const requesterBinding = own.signedXWingRecipient;

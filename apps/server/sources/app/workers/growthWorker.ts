@@ -260,7 +260,8 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     return;
                 }
                 const { runPrivateHostedDataView } = await import('@/app/dataViews/runPrivateHostedDataView');
-                const result = await runPrivateHostedDataView(view, claim, env, signal);
+                const result = await runPrivateHostedDataView(view, claim, env, signal,
+                    delivery.kind === 'ready' && delivery.intent === 'digest');
                 if (signal.aborted) return;
                 const cleanupCode = result.cleanupCode;
                 if (cleanupCode) {
@@ -281,7 +282,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         import('@/app/dataViews/hostedDataViewReport'),
                         import('./hostedWorkerExecution'),
                     ]);
-                    const report = freezeHostedDataViewReport(view, claim.causeScheduledFor, new Uint8Array(result.projectionCiphertext), result.metricSeries);
+                    const report = freezeHostedDataViewReport(view, claim.causeScheduledFor, new Uint8Array(result.projectionCiphertext), result.display);
                     if (report) {
                         projection = { ciphertext: report.ciphertext, rowCount: result.rowCount };
                         outcome = await runArmedHostedDataViewDigest({ claim, workerId, digest: delivery, report: report.snapshot, signal });

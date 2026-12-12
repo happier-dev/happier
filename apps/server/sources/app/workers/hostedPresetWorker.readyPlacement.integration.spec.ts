@@ -374,6 +374,24 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             registerAutomationV3Routes(app);
             registerHostedDataViewRoutes(app);
         }, async app => {
+            const prepare = (selected: unknown, credentialResourceId = resourceId) => app.inject({
+                method: 'POST', url: '/v3/data-views/hosted/delivery/prepare',
+                headers: { 'x-test-user-id': accountId }, payload: { destination: selected, credentialResourceId },
+            });
+            const prepared = await prepare(destination);
+            expect(prepared.statusCode, prepared.body).toBe(200);
+            const { binding: preparedBinding, connectionContract } = prepared.json();
+            expect(preparedBinding).toEqual({ connectionId, connectionRevision: connectionRow.revision,
+                destinationDigest, credentialResourceId: resourceId, credentialRevision: resource.value.revision });
+            expect(connectionContract).toEqual({ pluginId: contract.pluginId, collectionId: contract.collectionId,
+                schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest });
+            expect(prepared.body).not.toContain('test-only-login');
+            const unavailable = await prepare({ ...destination, connectionId: randomUUID() });
+            expect(unavailable.statusCode, unavailable.body).toBe(409);
+            expect(unavailable.json()).toEqual({ ok: false, code: 'offline_delivery_destination_mismatch' });
+            const unconsented = await prepare(destination, randomUUID());
+            expect(unconsented.statusCode, unconsented.body).toBe(409);
+            expect(unconsented.json()).toEqual({ ok: false, code: 'offline_delivery_requires_home_custody' });
             const triggerId = randomUUID();
             const arm = (dataViewId = view.id, grant: HostedChannelsArmingRequestV1 | undefined = restrictedArmingGrant) => app.inject({ method: 'POST', url: '/v3/automations',
                 headers: { 'x-test-user-id': accountId }, payload: {
@@ -386,8 +404,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     ...(grant === undefined ? {} : { restrictedArmingGrant: grant }),
                 } });
             const consent = (digest: string) => db.dataView.update({ where: { id: view.id }, data: {
-                sourceRef: { kind: 'analytics_view', deliveryBinding: { connectionId, connectionRevision: connectionRow.revision,
-                    destinationDigest: digest, credentialResourceId: resourceId, credentialRevision: resource.value.revision } },
+                sourceRef: { kind: 'analytics_view', deliveryBinding: { ...preparedBinding, destinationDigest: digest } },
             } });
             {
                 const absent = await arm();
@@ -574,8 +591,12 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 return Response.json({ ok: true, result: { message_id: 123 } });
             };
             if (mode === 'plain') {
-                const bucketMs = 60_000;
-                const due = Math.floor((Date.now() - 1_000) / bucketMs) * bucketMs;
+                const bucketMs = 86_400_000;
+                const due = Date.now() - 1_000;
+                const seasonalCondition = {
+                    kind: 'anomaly', series: condition.series, cooldownMs: condition.cooldownMs,
+                    robustScoreThreshold: 3, minAbsoluteChange: 1, minPercentChange: 0, seasonality: 'weekday',
+                } as const;
                 const viewSource = await inTx(tx => createProjectSourceInTx(tx, accountId, {
                     serverId: homeId, requestKey: randomUUID(), name: 'Alert analytics source', audience: [],
                 }));
@@ -591,7 +612,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     createdByAccountId: accountId, controllerMachineId: machine.id, purpose: 'standard', protection: 'nonProduction',
                     deployerMode: 'managers', telemetryEventsEnabled: true,
                 } });
-                const until = due;
+                const until = Math.floor(due / bucketMs) * bucketMs;
                 const since = until - 2 * bucketMs;
                 const definition = { operation: 'trend' as const, measure: 'events' as const,
                     input: { serverId: homeId, environmentId: environment.id, since, until, bucketMs } };
@@ -650,6 +671,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         })));
                     } })) as typeof http.request);
                 let analyticsReads = 0;
+                const undisplayedActorCount = 998_877;
                 vi.stubGlobal('fetch', async (url: URL | RequestInfo, init?: RequestInit) => {
                     const address = new URL(String(url));
                     if (address.origin === brokerOrigin && broker) {
@@ -663,10 +685,15 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
                     expect(sql).toContain('grouping(bucket)');
                     analyticsReads++;
+                    const requestedSince = Number(address.searchParams.get('param_since'));
+                    const weeklyBaseline = Array.from({ length: 6 }, (_, index) => ({
+                        isTotal: 0, bucket: until - (1 + 7 * (6 - index)) * bucketMs, events: 10, actors: 0,
+                    })).filter(row => row.bucket >= requestedSince);
                     return new Response([
-                        { isTotal: 1, bucket: 0, events: 30, actors: 0 },
-                        { isTotal: 0, bucket: since, events: 10, actors: 0 },
-                        { isTotal: 0, bucket: since + bucketMs, events: 20, actors: 0 },
+                        { isTotal: 1, bucket: 0, events: 30 + weeklyBaseline.length * 10, actors: 0 },
+                        ...weeklyBaseline,
+                        { isTotal: 0, bucket: since, events: 10, actors: undisplayedActorCount },
+                        { isTotal: 0, bucket: since + bucketMs, events: 20, actors: undisplayedActorCount },
                     ].map(row => JSON.stringify(row)).join('\n'));
                 });
                 const dispatch = startGrowthWorker({ env: { ...process.env, HAPPIER_GROWTH_WORKER_CONCURRENCY: '1' } });
@@ -678,19 +705,23 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     broker = await createPrivateDeploymentBroker({ databaseUrl: brokerStorage.url, brokerId: brokerBinding.brokerId,
                         submissionTokens: [{ homeId, token: submissionToken }], key: { keyId: 'test-view-key', publicKey, privateKey },
                         analyticsEnv: process.env });
-                    await vi.waitFor(() => expect(crawlEntered).toBe(true));
+                    await vi.waitFor(async () => {
+                        const held = await db.automationRun.findUniqueOrThrow({ where: { id: crawlRun.id },
+                            select: { state: true, errorCode: true, attempt: true } });
+                        expect(crawlEntered, JSON.stringify(held)).toBe(true);
+                    });
                     // Use a fresh schedule so the earlier direct claim used for custody checks stays independent.
                     const dispatchedId = randomUUID();
                     const scheduled = await app.inject({ method: 'POST', url: '/v3/automations',
                         headers: { 'x-test-user-id': accountId }, payload: {
                             automationId: dispatchedId, name: 'Dispatched alert', enabled: true,
                             cloudDataView: { dataViewId: view.id, revision: view.revision },
-                            observationOnly: { kind: 'observationOnly', templateVersion: 1, hostedDataViewAlert: { destination, condition } },
+                            observationOnly: { kind: 'observationOnly', templateVersion: 1, hostedDataViewAlert: { destination, condition: seasonalCondition } },
                             triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
                                 schedule: { kind: 'once', scheduledAt: due } } }],
                         } });
                     expect(scheduled.statusCode, scheduled.body).toBe(200);
-                    await enrollSchedule(dispatchedId, view.id, { kind: 'alert', seasonality: condition.seasonality });
+                    await enrollSchedule(dispatchedId, view.id, { kind: 'alert', seasonality: seasonalCondition.seasonality });
                     expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
                     const run = await db.automationRun.findFirstOrThrow({ where: { automationId: dispatchedId } });
                     await new Promise(resolve => setTimeout(resolve, 100));
@@ -717,7 +748,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         return current;
                     }, { timeout: 5_000 });
                     expect(settled).toMatchObject({ state: 'succeeded', errorCode: null, attempt: 2,
-                        hostedDataViewDeliveryOutcome: 'delivered', dataViewResultRowCount: 2,
+                        hostedDataViewDeliveryOutcome: 'delivered', dataViewResultRowCount: 8,
                     });
                     expect((await db.automationRun.findUniqueOrThrow({ where: { id: crawlRun.id } })).state).toBe('succeeded');
                     await runAutomationScheduleWorkerPass({ now: new Date() });
@@ -790,7 +821,10 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     expect(await settledIngress() - startingIngress).toBe(1);
                     const document = documentRequests[0]?.get('document');
                     expect(document).toBeInstanceOf(Blob);
-                    expect(await (document as Blob).text()).toContain('data:image/png;base64,');
+                    const html = await (document as Blob).text();
+                    expect(html).toContain('data:image/png;base64,');
+                    expect(html).not.toContain('Unique actors');
+                    expect(html).not.toContain(String(undisplayedActorCount));
 
                     const intervalId = randomUUID();
                     const intervalSchedule = { kind: 'interval', everyMs: 15 * 60_000, scheduleExpr: null, timezone: null } as const;

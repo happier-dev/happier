@@ -113,6 +113,16 @@ export function isDatabaseQueryAnalyticsViewV1<View extends AnalyticsViewDefinit
     return view.source.kind === 'database-query';
 }
 
+/** Pin the exact displayed data at SQL publication and when signing or renewing delivery. */
+export function resolveHostedDatabaseViewDeliveryProjectionV1(
+    view: Extract<SavedAnalyticsViewV1, { source: { kind: 'database-query' } }>,
+    intent: 'alert' | 'digest' | undefined,
+) {
+    const { presentation } = view;
+    if (intent === 'digest' && presentation.kind === 'table') return { reportTable: true as const };
+    return intent !== undefined && presentation.series ? { series: presentation.series } : {};
+}
+
 const ViewArtifactBodyV1Schema = analyticsViewSchema({
     v: defineProtocolLiteral(1),
     hostedDataViewId: id.optional(),
@@ -181,6 +191,7 @@ const brokerDatabaseSource = defineProtocolObject({
         statement: DatabaseStatementV1Schema,
         parameters: defineProtocolArray(defineProtocolObject({ name: id, defaultValue: DatabaseValueV1Schema.optional() }, closed)),
         series: AnalyticsViewSeriesMappingV1Schema.optional(),
+        reportTable: defineProtocolLiteral(true).optional(),
     }, closed),
 }, closed);
 

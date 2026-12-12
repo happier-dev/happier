@@ -24,10 +24,18 @@ export const workflowPercentChangePolicyShape = {
   percentThreshold: z.number().check(z.nonnegative()),
 };
 
+export const workflowThresholdPolicyShape = {
+  kind: z.literal('threshold'),
+  direction: z.enum(['above', 'below']),
+  threshold: z.number(),
+  seasonality: z.literal('none'),
+};
+
 type PolicyValues<T extends Record<string, z.ZodMiniType>> = Readonly<{ [Key in keyof T]: z.infer<T[Key]> }>;
 export type MetricAnomalyPolicy = PolicyValues<typeof workflowMetricAnomalyPolicyShape>;
 type MetricPercentChangePolicy = PolicyValues<typeof workflowPercentChangePolicyShape>;
-type MetricPolicy = MetricAnomalyPolicy | MetricPercentChangePolicy;
+type MetricThresholdPolicy = PolicyValues<typeof workflowThresholdPolicyShape>;
+type MetricPolicy = MetricAnomalyPolicy | MetricPercentChangePolicy | MetricThresholdPolicy;
 
 export function isWorkflowPercentChangePolicy(policy: MetricPolicy): policy is MetricPercentChangePolicy {
   return 'kind' in policy && policy.kind === 'percent_change';
@@ -46,16 +54,31 @@ const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const WEEK_MS = 7 * DAY_MS;
 
+function comparableHistoryMs(periodMs: number, seasonality: MetricAnomalyPolicy['seasonality']): number {
+  const recurrenceMs = seasonality === 'weekday' || seasonality === 'weekday_hour' ? WEEK_MS
+    : seasonality === 'hour' && periodMs <= HOUR_MS ? DAY_MS : periodMs;
+  return 6 * Math.max(periodMs, recurrenceMs);
+}
+
 /** Request the preview plus six complete comparison slots before its earliest point. */
 export function deriveMetricSeriesRange(
   anchorMs: number,
-  granularity: 'hour' | 'day' | 'week',
+  granularity: 'hour' | 'day' | 'week' | number,
   seasonality: MetricAnomalyPolicy['seasonality'],
 ): Readonly<{ from: number; to: number }> {
-  const periodMs = granularity === 'hour' ? HOUR_MS : granularity === 'day' ? DAY_MS : WEEK_MS;
-  const recurrenceMs = seasonality === 'weekday' || seasonality === 'weekday_hour' ? WEEK_MS
-    : seasonality === 'hour' && granularity === 'hour' ? DAY_MS : periodMs;
-  return { from: anchorMs - 30 * DAY_MS - 6 * Math.max(periodMs, recurrenceMs), to: anchorMs };
+  const periodMs = typeof granularity === 'number' ? granularity
+    : granularity === 'hour' ? HOUR_MS : granularity === 'day' ? DAY_MS : WEEK_MS;
+  return { from: anchorMs - 30 * DAY_MS - comparableHistoryMs(periodMs, seasonality), to: anchorMs };
+}
+
+/** Request the latest complete observation and its six comparison slots for live delivery. */
+export function deriveLiveMetricSeriesRange(
+  anchorMs: number,
+  periodMs: number,
+  seasonality: MetricAnomalyPolicy['seasonality'],
+): Readonly<{ from: number; to: number }> {
+  const completeTo = Math.floor(anchorMs / periodMs) * periodMs;
+  return { from: Math.max(0, completeTo - periodMs - comparableHistoryMs(periodMs, seasonality)), to: completeTo };
 }
 
 function medianFromSorted(sorted: readonly number[]): number {
@@ -124,7 +147,7 @@ function insertSorted(sorted: number[], value: number): void {
   sorted.splice(lo, 0, value);
 }
 
-function passesMinimumChange(absolute: number, percent: number, policy: MetricPolicy): boolean {
+function passesMinimumChange(absolute: number, percent: number, policy: MetricAnomalyPolicy | MetricPercentChangePolicy): boolean {
   return absolute > 0 && absolute >= policy.minAbsoluteChange && percent >= policy.minPercentChange;
 }
 
@@ -167,6 +190,15 @@ function evaluatePercentChange(
   };
 }
 
+function isThresholdPolicy(policy: MetricPolicy): policy is MetricThresholdPolicy {
+  return 'kind' in policy && policy.kind === 'threshold';
+}
+
+function evaluateThreshold(value: number, policy: MetricThresholdPolicy): MetricAnomalyEvaluation {
+  const beyondThreshold = policy.direction === 'above' ? value > policy.threshold : value < policy.threshold;
+  return { kind: beyondThreshold ? 'anomaly' : 'normal' };
+}
+
 export function evaluateMetricAnomaly(
   periods: readonly CompleteMetricPeriod[],
   policy: MetricPolicy,
@@ -176,6 +208,7 @@ export function evaluateMetricAnomaly(
   if (lastIndex < 0) return { kind: incompleteCurrentPeriod ? 'incomplete'
     : isWorkflowPercentChangePolicy(policy) ? 'no_comparable_baseline' : 'insufficient_history' };
   const current = periods[lastIndex]!;
+  if (isThresholdPolicy(policy)) return evaluateThreshold(current.value, policy);
   if (isWorkflowPercentChangePolicy(policy)) {
     const key = comparablePeriodKey(current.period, policy);
     for (let index = lastIndex - 1; index >= 0; index -= 1) {
@@ -253,6 +286,14 @@ export function backtestMetricAnomaly(
   period: CompleteMetricPeriod['period']; evaluation: MetricAnomalyEvaluation;
 }>[] {
   const results: Array<Readonly<{ period: CompleteMetricPeriod['period']; evaluation: MetricAnomalyEvaluation }>> = [];
+  if (isThresholdPolicy(policy)) {
+    for (const { period, value } of periods) {
+      if (period.from >= previewRange.from && period.to <= previewRange.to) {
+        results.push({ period, evaluation: evaluateThreshold(value, policy) });
+      }
+    }
+    return results;
+  }
   if (isWorkflowPercentChangePolicy(policy)) {
     const previousByKey = new Map<string, number>();
     for (const point of periods) {

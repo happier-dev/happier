@@ -15,6 +15,7 @@ import { AutomationAuthoredPullRequestTriggerSchema, AutomationTriggerDefinition
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '../../automations/automationTriggerIdentity.js';
 import { OPAQUE_CURSOR_SCHEMA } from '../../automations/automationActionSpecsV1.js';
 import { HostedTermsAcceptanceSchema } from '../../auth/hostedTermsAcceptance.js';
+import { HostedDataViewDeliverySelectionV1Schema } from '../../dataViews/hostedDataViewActionsV1.js';
 import { AutomationEventSourceStatusV1Schema } from '../../automations/automationEventSourceStatusV1.js';
 import { AutomationHealthCheckSubjectV1Schema } from '../../automations/automationSubjectV1.js';
 import { AutomationTriggerReferenceV1Schema } from '../../automations/automationTriggerIdentity.js';
@@ -372,6 +373,7 @@ export const WorkflowTriggerAddRequestV1Schema: z.ZodMiniUnion<readonly [
     z.ZodMiniObject<{
         observationOnly: typeof AutomationObservationOnlyDraftV1Schema;
         cloudDataView: z.ZodMiniOptional<typeof AutomationCloudDataViewTargetSchema>;
+        hostedDeliverySelection: z.ZodMiniOptional<typeof HostedDataViewDeliverySelectionV1Schema>;
         includeEventDefinition: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
         name: z.ZodMiniOptional<z.ZodMiniString<string>>;
         trigger: typeof AutomationTriggerDefinitionInputSchema;
@@ -387,13 +389,20 @@ export const WorkflowTriggerAddRequestV1Schema: z.ZodMiniUnion<readonly [
     observationOnly: AutomationObservationOnlyDraftV1Schema,
     ...triggerArmingFields(),
     cloudDataView: z.optional(AutomationCloudDataViewTargetSchema),
+    hostedDeliverySelection: z.optional(HostedDataViewDeliverySelectionV1Schema),
     /** Return the retained private Event definition, including when enrollment rejoins an existing source. */
     includeEventDefinition: z.optional(z.literal(true)),
     name: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
     trigger: AutomationTriggerDefinitionInputSchema,
     workflow: z.optional(z.never()), target: z.optional(z.never()), project: z.optional(z.never()),
-  }).check(z.refine(value => value.cloudDataView !== undefined || value.trigger.kind === 'pluginEvent',
-    'Observation-only definitions require an Event source or a hosted Data View')),
+  }).check(
+    z.refine(value => value.cloudDataView !== undefined || value.trigger.kind === 'pluginEvent',
+      'Observation-only definitions require an Event source or a hosted Data View'),
+    z.refine(value => value.hostedDeliverySelection === undefined || (value.armingCustody === 'hosted'
+      && value.cloudDataView !== undefined && value.trigger.kind === 'schedule'
+      && (value.observationOnly.hostedDataViewAlert !== undefined || value.observationOnly.hostedDataViewDigest !== undefined)),
+    'A Channels selection requires a hosted Data View delivery schedule'),
+  ),
 ]));
 export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strictObject({
   automationId: asProtocolZod(AutomationIdV1Schema),

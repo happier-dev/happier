@@ -29,6 +29,7 @@ import { resolveInheritedApprovalProfileIdV1 } from '../approvalProfiles.js';
 import { ActionRefusalDiagnosticV1Schema } from '../actionRefusalDiagnostic.js';
 import { resolveWorkflowRunVisibleTeamV1 } from '../../workflows/workflowRunVisibilityV1.js';
 import { deriveWorkflowObservationTriggerIdentityV1 } from '../../workflows/workflowInvocationIdentityV1.js';
+import type { HostedDataViewDeliverySelectionV1 } from '../../dataViews/hostedDataViewActionsV1.js';
 import {
   WorkflowTriggerAddRequestV1Schema, WorkflowTriggerListRequestV1Schema,
   WorkflowSubjectsListRequestV1Schema, type WorkflowSubjectsListRequestV1, type WorkflowSubjectsListResultV1,
@@ -160,7 +161,8 @@ export type WorkflowTriggerArmInput = Readonly<{
   context: WorkflowTriggerContextV1;
   presetTarget: NonNullable<AutomationStoredWorkflowDefinitionRecipeV2['presetTarget']>;
 }> | Readonly<{
-  context: Readonly<{ observationOnly: AutomationObservationOnlyDefinitionV1; cloudDataView: AutomationCloudDataViewTarget }>;
+  context: Readonly<{ observationOnly: AutomationObservationOnlyDefinitionV1; cloudDataView: AutomationCloudDataViewTarget;
+    hostedDeliverySelection?: HostedDataViewDeliverySelectionV1 }>;
   presetTarget: undefined;
 }>);
 
@@ -786,6 +788,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     identity: Pick<WorkflowTriggerArmInput, 'automationId' | 'templateVersion'>,
     context: WorkflowTriggerContextV1 | Readonly<{
       observationOnly: AutomationObservationOnlyDefinitionV1; cloudDataView?: AutomationCloudDataViewTarget;
+      hostedDeliverySelection?: HostedDataViewDeliverySelectionV1;
     }>, signal?: AbortSignal): Promise<Pick<AutomationDefinitionCreateRequest, 'restrictedArmingGrant' | 'termsAcceptance'>> => {
     const { armingCustody, termsAcceptance } = input;
     const terms = termsAcceptance === undefined ? {} : { termsAcceptance };
@@ -1519,11 +1522,13 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         const automationId = identity?.automationId ?? deps.newId('automation');
         const triggerId = AutomationTriggerIdSchema.parse(identity?.triggerId ?? deps.newId('trigger'));
         const observationOnly = { ...input.observationOnly, templateVersion: 1 };
+        const { hostedDeliverySelection } = input;
         const arming = await prepareArming(input, { automationId, templateVersion: 1 },
-          { observationOnly, cloudDataView: input.cloudDataView }, caller?.signal);
+          { observationOnly, cloudDataView: input.cloudDataView, hostedDeliverySelection }, caller?.signal);
+        const { hostedDataViewAlert: _alert, hostedDataViewDigest: _digest, ...publicObservation } = observationOnly;
         const row = await deps.automations.create({ automationId,
           name: input.name ?? 'Event observation',
-          description: null, enabled: true, observationOnly,
+          description: null, enabled: true, observationOnly: hostedDeliverySelection ? publicObservation : observationOnly,
           ...(input.cloudDataView === undefined ? {} : { cloudDataView: input.cloudDataView }),
           assignments: [], triggers: [{ triggerId, trigger: input.trigger }], ...arming }, undefined, caller?.signal);
         return writeResult(row, row.triggers[0]?.id ?? triggerId, input.includeEventDefinition === true);

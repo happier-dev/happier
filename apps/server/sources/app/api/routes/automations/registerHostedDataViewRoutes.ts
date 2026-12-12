@@ -5,6 +5,8 @@ import { SavedDatabaseQueryRefV1Schema } from '@happier-dev/plugin-sdk/database'
 import { asProtocolZod } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
 import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewPublishInputV1Schema,
     HostedDataViewPublishSuccessV1Schema, HostedDataViewPublishFailureV1Schema,
+    HOSTED_DATA_VIEW_PREPARE_DELIVERY_PATH_V1, HostedDataViewPrepareDeliveryInputV1Schema,
+    HostedDataViewPrepareDeliverySuccessV1Schema, HostedDataViewPrepareDeliveryFailureV1Schema,
     HOSTED_DATA_VIEW_RESULT_PATH_V1, HostedDataViewReadResultInputV1Schema, HostedDataViewReadResultSuccessV1Schema,
     HostedDataViewReadResultFailureV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import type { Fastify } from '../../types';
@@ -20,6 +22,7 @@ import {
     PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, PrivateBrokerDataViewArmResultV1Schema, SignedPrivateBrokerDataViewArmV1Schema,
 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { submitPrivateBrokerOperation } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { prepareHostedDataViewDelivery } from '@/app/automations/automationArmingGrant';
 
 const positiveInt = z.number().check(z.int(), z.positive());
 const nonempty = z.string().check(z.minLength(1));
@@ -97,6 +100,17 @@ export function registerHostedDataViewRoutes(app: Fastify, env = process.env): v
         }
         const result = await readHostedDataViewRunResult({ actorAccountId: request.userId, runId: request.params.runId });
         return reply.code(result.ok ? 200 : result.code === 'data_view_result_not_found' ? 404 : 409).send(result);
+    });
+    app.post(HOSTED_DATA_VIEW_PREPARE_DELIVERY_PATH_V1, {
+        preHandler: [app.authenticate, requirePresentUser],
+        schema: { body: HostedDataViewPrepareDeliveryInputV1Schema, response: {
+            200: HostedDataViewPrepareDeliverySuccessV1Schema, 403: PresentUserRequiredResponseSchema,
+            409: HostedDataViewPrepareDeliveryFailureV1Schema,
+        } },
+    }, async (request, reply) => {
+        reply.header('Cache-Control', 'no-store');
+        const result = await prepareHostedDataViewDelivery(request.userId, request.body);
+        return reply.code(result.ok ? 200 : 409).send(result);
     });
     // Granting Cloud read of SQL and a database login is a person's decision, like its withdrawal.
     app.post(HOSTED_DATA_VIEW_PUBLISH_PATH_V1, {

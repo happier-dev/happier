@@ -19,7 +19,7 @@ import { SessionPlacementSelectionV1Schema } from '../sessions/creation/sessionP
 import { AutomationTriggerIdSchema } from './automationTriggerIdentity.js';
 import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';
 import { StrictJsonValueSchema, isJsonObject } from '../json/strictJsonValue.js';
-import { WorkflowSeriesConditionV1Schema } from '../workflows/workflowReferenceV1.js';
+import { WorkflowHostedSeriesConditionV1Schema } from '../workflows/workflowReferenceV1.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import {
   addAutomationStoredEnvelopeUtf8LimitIssue,
@@ -50,7 +50,7 @@ const observationFields = () => ({
   kind: z.literal('observationOnly'),
   deploymentEnvironment: z.optional(DeploymentEnvironmentRefV1Schema),
   hostedDataViewAlert: z.optional(z.strictObject({
-    condition: WorkflowSeriesConditionV1Schema,
+    condition: WorkflowHostedSeriesConditionV1Schema,
     // The Channels owner parses its registered destination on receipt at Home.
     destination: StrictJsonValueSchema.check(z.refine(isJsonObject)),
   })),

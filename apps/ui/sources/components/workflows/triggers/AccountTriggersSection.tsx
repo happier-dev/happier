@@ -41,7 +41,7 @@ import {
     type WorkflowTriggerWriteResult,
 } from '@/sync/domains/workflows/workflowTriggerActions';
 import { readWorkflowTriggerWebhookRefusal, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
-import { newHostedDataViewAutomationDraft, saveHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
+import { newHostedDataViewAutomationDraft, prepareHostedDataViewDelivery, saveHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -54,6 +54,7 @@ import { DeploymentPushTriggerFields, showDeploymentPushDeliveryResult } from '.
 import { buildDeploymentPushFilter, readDeploymentPushManagedRepositoryId } from './deploymentPushSetup';
 import { TriggerRunsOnRow } from './TriggerRunsOnRow';
 import { HostedDataViewPicker, type HostedDataViewSelection } from './HostedDataViewPicker';
+import { HostedDataViewScheduleFields, initialHostedScheduleDelivery, type HostedScheduleDeliveryDraft } from './HostedDataViewScheduleFields';
 import { buildTriggerExecutionTarget, readWorkflowTriggerSetForm, type TriggerWhenValue } from './sessionTriggerForm';
 import { useTriggerThenOptions } from './useTriggerThenOptions';
 import { useOpenTriggerAsWorkflow } from './useOpenTriggerAsWorkflow';
@@ -535,6 +536,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
     const [project, setProject] = React.useState<WorkflowProjectTargetV1 | null>(() => props.initialProject ?? null);
     const [cloud, setCloud] = React.useState(false);
     const [view, setView] = React.useState<HostedDataViewSelection | null>(null);
+    const [delivery, setDelivery] = React.useState<HostedScheduleDeliveryDraft>(initialHostedScheduleDelivery);
     const cloudDraft = React.useRef<ReturnType<typeof newHostedDataViewAutomationDraft> | null>(null);
     const refusedWebhookWrite = React.useRef<WorkflowTriggerWriteResult | null>(null);
     const finish = (saved: WorkflowTriggerWriteResult) => {
@@ -545,11 +547,14 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
         }
         fireAndForget(sync.refreshAutomations());
     };
+    const cloudLifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
     return (
         <TriggerPopover
             testID="workflows-column-new-trigger-popover"
             newTitle={t(props.scheduleOnly ? 'workflows.triggers.hosted.newSchedule' : 'workflows.triggers.editor.title')}
-            submitLabel={t(props.onAddWorkflowSchedule && !cloud ? 'common.add' : 'common.create')}
+            submitLabel={t(cloud && delivery.outcome === 'alert' ? 'workflows.bi.scheduledCreateAlert'
+                : cloud && delivery.outcome === 'digest' ? 'workflows.bi.scheduledCreateDigest'
+                : props.onAddWorkflowSchedule && !cloud ? 'common.add' : 'common.create')}
             anchorRef={props.anchorRef}
             onRequestClose={props.onRequestClose}
             whenKinds={props.scheduleOnly ? ['schedule'] : ['schedule', 'pluginEvent']}
@@ -565,7 +570,10 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
             directory={project?.directory ?? null}
             showThen={!cloud && props.onAddWorkflowSchedule === undefined}
             recurringScheduleTimezone={cloud ? 'UTC' : undefined}
-            hostComplete={cloud ? view !== null : props.onAddWorkflowSchedule !== undefined || project !== null}
+            hostComplete={cloud ? view !== null && (delivery.outcome === 'read'
+                || (delivery.destination !== null && delivery.credential !== null
+                    && (delivery.outcome === 'digest' || delivery.condition !== null)))
+                : props.onAddWorkflowSchedule !== undefined || project !== null}
             setRows={(when) => <>
                 <TriggerRunsOnRow
                     testID="workflows-column-new-trigger-runs-on"
@@ -580,12 +588,24 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                         cloudDraft.current = null;
                         setView(selection);
                     }} />}
+                {cloud && view && when.kind === 'schedule' ? <HostedDataViewScheduleFields
+                    lifetime={cloudLifetime} artifactId={view.artifactId} draft={delivery} onChange={next => {
+                        cloudDraft.current = null;
+                        setDelivery(next);
+                    }} /> : null}
             </>}
             onSubmit={async (value, write) => {
                 if (cloud) {
                     if (write.trigger?.kind !== 'schedule' || view === null) return false;
                     const lifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
                     if (!lifetime?.isCurrent()) return false;
+                    if (!cloudDraft.current && delivery.outcome !== 'read') {
+                        const { destination, credential, condition, outcome } = delivery;
+                        if (!destination || !credential || (outcome === 'alert' && !condition)) return false;
+                        const selection = await prepareHostedDataViewDelivery(destination, credential, lifetime);
+                        cloudDraft.current = newHostedDataViewAutomationDraft(view.artifactId, condition && outcome === 'alert'
+                            ? { kind: 'alert', condition, destination, selection } : { kind: 'digest', destination, selection });
+                    }
                     cloudDraft.current ??= newHostedDataViewAutomationDraft(view.artifactId);
                     if (!await saveHostedDataViewAutomation(cloudDraft.current, write.trigger, lifetime)) return false;
                     fireAndForget(sync.refreshAutomations());

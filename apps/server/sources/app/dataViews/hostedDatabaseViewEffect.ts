@@ -23,7 +23,6 @@ type HostedDatabaseViewEffectInput = Readonly<{
     signal: AbortSignal;
     leaseExpiresAt: Date;
     alertSeries?: HostedViewAlertSeriesRequest;
-    digestScheduledFor?: number;
     /** Deployment-owned network policy and TLS trust, independent of signed query and login. */
     networkPolicy?: OutboundNetworkPolicy & Readonly<{ allowedPorts: readonly number[] }>;
     tls?: DatabaseTls;
@@ -41,10 +40,9 @@ export async function runHostedDatabaseViewEffect(input: HostedDatabaseViewEffec
     let statement = source.statement;
     let projectionInput: Omit<Parameters<typeof projectAnalyticsViewSeries>[0], 'result'> | undefined;
     if (input.alertSeries && !series) return refuse(409, 'period_measure_mapping_required');
-    const scheduledFor = input.alertSeries?.scheduledFor ?? input.digestScheduledFor;
-    if (scheduledFor !== undefined && series) {
+    if (input.alertSeries && series) {
         if (!input.queryRef) return refuse(409, 'data_view_source_unavailable');
-        const range = deriveMetricSeriesRange(scheduledFor, series.granularity, input.alertSeries?.seasonality ?? 'none');
+        const range = deriveMetricSeriesRange(input.alertSeries.scheduledFor, series.granularity, input.alertSeries.seasonality);
         try {
             const rebound = bindSavedDatabaseQueryParametersV1({ range, parameters: statement.parameters },
                 { connectionRef, sql: statement.sql, parameters: source.parameters });

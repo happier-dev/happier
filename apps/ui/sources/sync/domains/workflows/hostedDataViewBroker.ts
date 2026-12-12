@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import { bindSavedDatabaseQueryParametersV1, computeSavedDatabaseQueryContentDigestV1, isDatabaseQueryAnalyticsViewV1,
+    resolveHostedDatabaseViewDeliveryProjectionV1,
     type AnalyticsViewHostedConsentResultV1Schema, type SavedAnalyticsViewV1,
     type SavedDatabaseQueryReadResultV1 } from '@happier-dev/database-protocol/v1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -89,17 +90,17 @@ export function bindHostedDataViewBrokerSource(view: SavedAnalyticsViewV1, enrol
             || !areServerProfileIdentifiersEquivalent(query.input.serverId, binding.homeId) || query.input.environmentId !== target.environmentId) {
             brokerRefusal('broker_scope_mismatch');
         }
-        const measure = (query.operation === 'funnel' || (query.operation === 'trend' && series?.kind === 'alert'))
+        const measure = (query.operation === 'funnel' || (query.operation === 'trend' && series !== undefined))
             && 'measure' in view.presentation ? { measure: view.presentation.measure } : {};
         const parsed = PrivateBrokerAnalyticsViewDefinitionV1Schema.safeParse({ ...query,
             input: { ...query.input, serverId: binding.homeId }, ...measure });
         if (!parsed.success) brokerRefusal('data_view_rearm_required');
         return { kind: 'analytics_view', definition: parsed.data, ownerAccountId: target.ownerAccountId };
     }
-    if (target.kind !== 'database_query' || !exactMatch(view.source.savedQuery, target.savedQuery)) {
+    if (!isDatabaseQueryAnalyticsViewV1(view) || target.kind !== 'database_query' || !exactMatch(view.source.savedQuery, target.savedQuery)) {
         brokerRefusal('broker_scope_mismatch');
     }
-    const mapping = series?.kind === 'alert' && isDatabaseQueryAnalyticsViewV1(view) ? view.presentation.series : undefined;
+    const projection = resolveHostedDatabaseViewDeliveryProjectionV1(view, series?.kind);
     let query;
     if (savedQuery) {
         const { ownerAccountId, rowId, revision, connectionRef, sql, parameters, status, contentDigest } = savedQuery;
@@ -110,7 +111,8 @@ export function bindHostedDataViewBrokerSource(view: SavedAnalyticsViewV1, enrol
     } else {
         if (!receipt || !exactMatch(receipt.savedQuery, target.savedQuery)
             || receipt.engine !== target.engine || receipt.credentialResourceId !== binding.resourceId
-            || receipt.credentialRevision !== binding.resourceRevision || !exactMatch(receipt.definition.series ?? null, mapping ?? null)) {
+            || receipt.credentialRevision !== binding.resourceRevision || !exactMatch(receipt.definition.series ?? null, projection.series ?? null)
+            || receipt.definition.reportTable !== projection.reportTable) {
             brokerRefusal('broker_scope_mismatch');
         }
         const { statement, connectionRef, parameters } = receipt.definition;
@@ -124,7 +126,7 @@ export function bindHostedDataViewBrokerSource(view: SavedAnalyticsViewV1, enrol
     const bound = bindSavedDatabaseQueryParametersV1({ parameters: view.parameters ?? [] }, query);
     if (receipt && !exactMatch(receipt.definition.statement, bound.statement)) brokerRefusal('broker_scope_mismatch');
     return { kind: 'database_query', engine: target.engine, connectionRef, savedQuery: target.savedQuery,
-        contentDigest: computePrivateBrokerDataViewSourceDigestV1({ ...bound, parameters, ...(mapping ? { series: mapping } : {}) }) };
+        contentDigest: computePrivateBrokerDataViewSourceDigestV1({ ...bound, parameters, ...projection }) };
 }
 
 type BrokerIntent = AuthoredArm | (TriggerPin & { operation: 'dataView.disarm' })
@@ -200,6 +202,12 @@ export async function resolvePlainHostedDataViewBrokerPublicKey(operation: Opera
     } finally {
         account.dispose();
     }
+}
+
+export async function requiresHostedDataViewDeliveryArm(operation: Operation): Promise<boolean> {
+    const { account, plainSignerKey } = await captureInstalledBrokerAccount(operation);
+    account.dispose();
+    return plainSignerKey === null;
 }
 
 export async function assertHostedDataViewBrokerAccount(enrollment: Enrollment, operation: Operation) {

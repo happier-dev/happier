@@ -3,6 +3,9 @@ import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { createHostedChannelsArmingSigningInputV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import {
     attestTeamControllerArmingKeyV1, verifyRestrictedArmingDelegationV1,
@@ -140,6 +143,33 @@ async function capturedArm(scenario = 'hosted') {
 }
 
 describe('scoped Account Automation arm preparation', () => {
+    it('signs the chosen Home Channels delivery and rejects a different Home before disclosure', async () => {
+        const { account, requesterBinding } = await capturedArm('hosted-channels');
+        const input = {
+            kind: 'hosted-channels' as const,
+            scope: { homeId, automationId: 'schedule', templateVersion: 1,
+                armingGrantId: '39a83d13-855f-48ae-be88-d67404f2f47d' },
+            resources: [{ kind: 'savedSecret' as const, ownerAccountId: accountId, resourceId: 'credential', resourceRevision: 3 }],
+            delivery: { dataViewId: 'view', dataViewRevision: 5, connectionId: 'connection', connectionRevision: 3,
+                destinationDigest: 'a'.repeat(64) },
+            material: { kind: 'scheduled-digest' },
+        };
+        try {
+            await expect(account.prepareAutomationArmingGrant({ ...input, scope: { ...input.scope, homeId: 'srv_other' } })).resolves.toBeNull();
+            const prepared = await account.prepareAutomationArmingGrant(input);
+            const grant = prepared?.grant;
+            if (!grant || !('hostedDelivery' in grant) || !grant.hostedDelivery || !grant.accountSignature) {
+                throw new Error('Expected the chosen Home delivery to be signed by the installed Account');
+            }
+            const key = decodeCanonicalBase64UrlFixedLength(requesterBinding.binding.mlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
+            const signature = decodeCanonicalBase64UrlFixedLength(grant.accountSignature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
+            if (!key || !signature) throw new Error('Expected canonical Account signing bytes');
+            await expect(verifyAccountMlDsa65(createHostedChannelsArmingSigningInputV1(accountId, grant), signature, key)).resolves.toBe(true);
+            const changed = { ...grant, hostedDelivery: { ...grant.hostedDelivery, destinationDigest: 'b'.repeat(64) } };
+            await expect(verifyAccountMlDsa65(createHostedChannelsArmingSigningInputV1(accountId, changed), signature, key)).resolves.toBe(false);
+        } finally { account.dispose(); }
+    });
+
     it('uses the captured Account proof and refuses a Home-selected key in its place', async () => {
         const { account, authoring, requesterBinding, publishProof } = await capturedArm();
         const input = {

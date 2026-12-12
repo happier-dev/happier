@@ -2058,6 +2058,20 @@ describe('Account Workflow Library and settings', () => {
             await act(async () => view()?.props.onOpenChange(true));
             await waitForHomeGovernance(() => expect(view()?.props.items).toMatchObject([{ id: `view:${id}` }]));
             await act(async () => view()?.props.onSelect(`view:${id}`));
+            const result = () => menu('workflows-column-new-trigger-result');
+            expect(result()?.props.items).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: 'read' }), expect.objectContaining({ id: 'alert' }),
+                expect.objectContaining({ id: 'digest' }),
+            ]));
+            await act(async () => result()?.props.onSelect('alert'));
+            const condition = menu('workflows-column-new-trigger-condition');
+            expect(condition?.props.items).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: 'threshold' }), expect.objectContaining({ id: 'percent_change' }),
+                expect.objectContaining({ id: 'anomaly' }),
+            ]));
+            expect(screen.findByTestId('workflows-column-new-trigger-destination')).not.toBeNull();
+            expect(screen.findByTestId(submit)?.props.disabled).toBe(true);
+            await act(async () => result()?.props.onSelect('read'));
             await screen.pressByTestIdAsync(submit);
             const scheduleWrites = () => home.requests.filter(request => request.method === 'POST' && request.path === '/v3/automations');
             expect(scheduleWrites()).toEqual([]);

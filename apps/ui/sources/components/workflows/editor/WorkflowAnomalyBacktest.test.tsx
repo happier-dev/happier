@@ -28,7 +28,10 @@ const { WorkflowInspector } = await import('./WorkflowInspector');
 
 afterEach(async () => { standardCleanup(); await account.reset(); });
 
-it('backtests the selected exact View from the Workflow editor through its Machine series Action', async () => {
+it.each([
+    { kind: 'anomaly', robustScoreThreshold: 3 },
+    { kind: 'percent_change', direction: 'increase', percentThreshold: 45 },
+] as const)('backtests $kind from the Workflow editor through its Machine series Action', async (policy) => {
     const action = WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1;
     const machineId = 'editor-series-machine';
     const occurrenceId = 'editor-series-occurrence';
@@ -77,9 +80,9 @@ it('backtests the selected exact View from the Workflow editor through its Machi
     })]);
 
     const condition = {
-        kind: 'anomaly', series: { kind: 'result', producer: { blockId: 'series', scope: { kind: 'current' } }, path: [] },
-        robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none', cooldownMs: 0,
-    } satisfies Extract<WorkflowCondition, { kind: 'anomaly' }>;
+        ...policy, series: { kind: 'result', producer: { blockId: 'series', scope: { kind: 'current' } }, path: [] },
+        minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none', cooldownMs: 0,
+    } satisfies WorkflowCondition;
     const draft = buildWorkflowEditorDraftFromDefinition({
         draftId: 'backtest', name: 'Metric alert', definition: createWorkflowDefinitionFixture({ blocks: [{
             kind: 'action', id: 'series', actionId: formatQualifiedPluginActionId(action), input: {
@@ -97,8 +100,9 @@ it('backtests the selected exact View from the Workflow editor through its Machi
     await screen.pressByTestIdAsync('inspector-condition-preview-anomaly');
     await vi.waitFor(() => {
         const outcome = screen.root.findAll(node => typeof node.props.children === 'string'
-            && /anomalies across|Backtest unavailable|Couldn’t run the backtest/.test(node.props.children)).map(node => node.props.children);
-        expect(outcome).toContainEqual(expect.stringMatching(/1 anomalies across \d+ evaluated periods/));
+            && /anomalies across|matching changes across|Backtest unavailable|Couldn’t run the backtest/.test(node.props.children)).map(node => node.props.children);
+        expect(outcome).toContainEqual(expect.stringMatching(policy.kind === 'percent_change'
+            ? /1 matching changes across \d+ evaluated periods/ : /1 anomalies across \d+ evaluated periods/));
     });
     expect(executeSeries).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action,
         input: { viewRef, range: { from: expect.any(Number), to: expect.any(Number) } },

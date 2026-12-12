@@ -1,6 +1,6 @@
 import {
-    bindSavedDatabaseQueryParametersV1, resolveAnalyticsViewHostedSourceV1,
-    type AnalyticsViewSeriesMappingV1, type DatabaseConnectionSavedSecretReadResultV1Schema, type SavedDatabaseQueryReadResultV1, type SavedDatabaseQueryRefV1,
+    bindSavedDatabaseQueryParametersV1, resolveAnalyticsViewHostedSourceV1, resolveHostedDatabaseViewDeliveryProjectionV1,
+    type DatabaseConnectionSavedSecretReadResultV1Schema, type SavedDatabaseQueryReadResultV1, type SavedDatabaseQueryRefV1,
 } from '@happier-dev/database-protocol/v1';
 import type { PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { DatabaseValueV1 } from '@happier-dev/plugin-sdk/database';
@@ -105,8 +105,7 @@ export async function consentToHostedAnalyticsView(
     }
     const source = resolveAnalyticsViewHostedSourceV1(current.source);
     if (source.kind === 'machine_only') throw new PluginError({ code: source.code });
-    if (brokerPublication && (deliveryIntent !== undefined || consent.deliveryBinding !== undefined
-        || (source.kind === 'database_query') !== (brokerPublication.credential !== undefined)
+    if (brokerPublication && ((source.kind === 'database_query') !== (brokerPublication.credential !== undefined)
         || (current.hostedDataViewId !== undefined && current.hostedDataViewId !== brokerPublication.id))) {
         throw new PluginError({ code: 'data_view_invalid_request' });
     }
@@ -114,17 +113,18 @@ export async function consentToHostedAnalyticsView(
         throw new PluginError({ code: 'data_view_consent_required' });
     }
     const databaseView = isDatabaseQueryAnalyticsViewV1(current);
-    const series = deliveryIntent === 'alert' && databaseView ? current.presentation.series : undefined;
+    const projection = databaseView ? resolveHostedDatabaseViewDeliveryProjectionV1(current, deliveryIntent) : {};
     const publication = source.kind === 'database_query'
         ? { source: await readHostedDatabaseQuerySource(context, source.savedQuery, current.parameters ?? [],
-            queryReadAction, connectionReadAction, series, brokerPublication?.credential), consent }
-        : { source: (source.definition.operation === 'funnel' || (deliveryIntent === 'alert' && source.definition.operation === 'trend')) && !databaseView
+            queryReadAction, connectionReadAction, projection, brokerPublication?.credential), consent }
+        : { source: (source.definition.operation === 'funnel' || deliveryIntent === 'digest'
+            || (deliveryIntent === 'alert' && source.definition.operation === 'trend')) && !databaseView
             ? { ...source, definition: { ...source.definition, measure: current.presentation.measure } } : source,
             consent: { cloudMayReadSource: true,
                 ...(consent.deliveryBinding === undefined ? {} : { deliveryBinding: consent.deliveryBinding }) } };
 
     const hostedDataViewId = current.hostedDataViewId ?? brokerPublication?.id ?? crypto.randomUUID();
-    const isBoundPublication = deliveryIntent === (consent.deliveryBinding === undefined ? undefined : 'alert');
+    const isBoundPublication = (deliveryIntent === undefined) === (consent.deliveryBinding === undefined);
     // Keep the publication identity stable if Home accepts the View and its response is lost.
     const viewRef = current.hostedDataViewId === undefined && isBoundPublication
         ? await writeAnalyticsView(context, artifactId, revision, { ...current, hostedDataViewId })
@@ -153,7 +153,7 @@ async function readHostedDatabaseQuerySource(
     parameters: readonly DatabaseValueV1[],
     queryReadAction: PluginContributionRef,
     connectionReadAction: PluginContributionRef,
-    series: AnalyticsViewSeriesMappingV1 | undefined,
+    projection: Pick<HostedDatabaseQuerySource['definition'], 'series' | 'reportTable'>,
     brokerCredential: NonNullable<AnalyticsViewHostedConsentInputV1['brokerPublication']>['credential'],
 ) {
     const { actions } = context.services;
@@ -186,7 +186,7 @@ async function readHostedDatabaseQuerySource(
     if (engine !== 'postgresql' && engine !== 'mysql') throw new PluginError({ code: 'data_view_invalid_request' });
     const executable: Omit<HostedDatabaseQuerySource, 'credentialResourceId' | 'credentialRevision'> = {
         kind: 'database_query', savedQuery, contentDigest: definition.contentDigest,
-        engine, definition: { statement, connectionRef, parameters: definition.parameters, ...(series ? { series } : {}) },
+        engine, definition: { statement, connectionRef, parameters: definition.parameters, ...projection },
     };
     if (brokerCredential) return { ...executable, credentialResourceId: brokerCredential.resourceId, credentialRevision: brokerCredential.revision };
 

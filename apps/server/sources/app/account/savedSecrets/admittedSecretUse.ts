@@ -374,13 +374,12 @@ export async function acquireHostedChannelsDelivery(
     const [
         { ConversationNotificationDestinationV1Schema },
         { createCanonicalJsonSigningInput },
-        { computeSha256HexDigest },
         { CHANNEL_STATE_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 },
         { TELEGRAM_CHANNEL_PLUGIN_ID },
         channels,
         { createHostedChannelsDeliveryCollection, readHostedChannelsLogicalRowInTx },
         { readActiveCloudDataViewLeaseInTx },
-        { readCurrentHostedChannelsArmInTx, readCurrentHostedChannelsConnectionPinInTx },
+        { computeHostedChannelsDestinationDigest, readCurrentHostedChannelsArmInTx, readCurrentHostedChannelsConnectionPinInTx },
         { readHostedDataViewDeliveryBindingInTx },
         { acquireAccountEncryptionTransitionFenceInTx },
         { acquireWorkflowPublicationLocksInTx },
@@ -389,7 +388,6 @@ export async function acquireHostedChannelsDelivery(
     ] = await Promise.all([
         import('@happier-dev/channels-protocol/v1'),
         import('@happier-dev/protocol/crypto/canonicalJson'),
-        import('@happier-dev/protocol/crypto/canonicalDigest'),
         import('@happier-dev/protocol/actions/channelManagementActionIdsV1'),
         import('@happier-dev/plugins-channel-telegram/hosted'),
         import('@happier-dev/plugins-channels'),
@@ -405,7 +403,7 @@ export async function acquireHostedChannelsDelivery(
     const parsed = ConversationNotificationDestinationV1Schema.safeParse(request.destination);
     if (!parsed.success) return hostedChannelsDestinationMismatch;
     const destination = parsed.data;
-    const destinationDigest = computeSha256HexDigest(createCanonicalJsonSigningInput(destination));
+    const destinationDigest = computeHostedChannelsDestinationDigest(destination);
     const source = { kind: 'automationResult', resultDelivery: 'finalResult', automationRunId: runId, automationId, resultId } as const;
     const selectCustodyRow = (routingIdentityKey: string, connectionId: string) =>
         channels.deriveConversationOutwardDeliveryCustodyId({ routingIdentityKey, obligation: { connectionId, source } });
@@ -482,9 +480,9 @@ export async function acquireHostedChannelsDelivery(
     }>) =>
         obligation.bindingId === undefined && obligation.replyContext === undefined && obligation.newThread === undefined
         && createCanonicalJsonSigningInput(obligation.source) === createCanonicalJsonSigningInput(source)
-        && computeSha256HexDigest(createCanonicalJsonSigningInput({
+        && computeHostedChannelsDestinationDigest({
             connectionId: obligation.connectionId, endpoint: obligation.endpoint,
-        })) === destinationDigest;
+        }) === destinationDigest;
 
     const store = channels.createConversationOutwardDeliveryCollectionStore({
         selectedConnection: { connectionId, routingIdentityKey, accepts: matchesDestination },

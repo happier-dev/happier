@@ -1,7 +1,9 @@
 import { z } from '../zodRuntimePolicy.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
-import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { PluginCollectionContractRefV1Schema } from '../plugins/data/collectionContractRefV1.js';
+import { PluginIdSchema } from '../plugins/pluginId.js';
 
 const id = z.string().check(z.minLength(1));
 const positiveInt = z.number().check(z.int(), z.positive());
@@ -15,6 +17,31 @@ export const HostedDataViewDeliveryBindingV1Schema = z.strictObject({
 });
 export const HostedDataViewDeliveryBindingV1ProtocolSchema = projectZodProtocolSchema(HostedDataViewDeliveryBindingV1Schema);
 export type HostedDataViewDeliveryBindingV1 = z.infer<typeof HostedDataViewDeliveryBindingV1Schema>;
+
+export const HostedDataViewDeliverySelectionV1Schema = z.strictObject({
+  binding: HostedDataViewDeliveryBindingV1Schema,
+  connectionContract: PluginCollectionContractRefV1Schema,
+  providerPluginId: asProtocolZod(PluginIdSchema),
+});
+export type HostedDataViewDeliverySelectionV1 = z.infer<typeof HostedDataViewDeliverySelectionV1Schema>;
+
+export const HOSTED_DATA_VIEW_PREPARE_DELIVERY_PATH_V1 = '/v3/data-views/hosted/delivery/prepare' as const;
+export const HostedDataViewPrepareDeliveryInputV1Schema = z.strictObject({
+  destination: StrictJsonValueSchema,
+  credentialResourceId: id,
+});
+export const HostedDataViewPrepareDeliverySuccessV1Schema = z.strictObject({
+  ok: z.literal(true), ...HostedDataViewDeliverySelectionV1Schema.shape,
+});
+export const HostedDataViewPrepareDeliveryFailureV1Schema = z.strictObject({
+  ok: z.literal(false),
+  code: z.enum(['offline_delivery_destination_mismatch', 'offline_delivery_requires_home_custody']),
+});
+export const HostedDataViewPrepareDeliveryResultV1Schema = z.discriminatedUnion('ok', [
+  HostedDataViewPrepareDeliverySuccessV1Schema, HostedDataViewPrepareDeliveryFailureV1Schema,
+]);
+export type HostedDataViewPrepareDeliveryInputV1 = z.infer<typeof HostedDataViewPrepareDeliveryInputV1Schema>;
+export type HostedDataViewPrepareDeliveryResultV1 = z.infer<typeof HostedDataViewPrepareDeliveryResultV1Schema>;
 
 export const HOSTED_DATA_VIEW_PUBLISH_PATH_V1 = '/v3/data-views/hosted' as const;
 export const HOSTED_DATA_VIEW_INVALIDATE_PATH_V1 = '/v3/data-views/hosted/invalidate' as const;

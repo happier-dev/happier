@@ -117,6 +117,47 @@ it('accepts authored dispatch settings on trigger creation and clears the cap on
   }).patch).toEqual({ priority: 'normal', maxActiveRuns: null });
 });
 
+it('sends an E2EE scheduled digest destination only in the signed hosted arm', async () => {
+  const { deps } = fixture();
+  const cloudDataView = { dataViewId: 'published-view', revision: 4 };
+  const deliveryBinding = { connectionId: 'connection', connectionRevision: 7, destinationDigest: 'a'.repeat(64),
+    credentialResourceId: 'credential', credentialRevision: 3 };
+  const destination = { connectionId: deliveryBinding.connectionId, endpoint: { id: 'chat' } };
+  const hostedDeliverySelection = {
+    binding: deliveryBinding,
+    connectionContract: { pluginId: 'test.channels', collectionId: 'channel-state', schemaVersion: 1, contractDigest: 'A'.repeat(43) },
+    providerPluginId: 'test.channel-provider',
+  };
+  const create = vi.fn(deps.automations.create);
+  const actions = createWorkflowTriggerActions({ ...deps,
+    automations: { ...deps.automations, create },
+    prepareArm: async input => {
+      if (input.presetTarget || !input.context.hostedDeliverySelection || !input.context.observationOnly.hostedDataViewDigest) return null;
+      const { connectionId, connectionRevision, destinationDigest, credentialResourceId, credentialRevision }
+        = input.context.hostedDeliverySelection.binding;
+      return {
+        v: 1, issuerMode: 'hosted_escrow', homeId: 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z',
+        automationId: input.automationId, templateVersion: input.templateVersion,
+        armingGrantId: '39a83d13-855f-48ae-be88-d67404f2f47d',
+        resources: [{ kind: 'savedSecret', ownerAccountId: 'requester', resourceId: credentialResourceId,
+          resourceRevision: credentialRevision }],
+        accountSignature: 'account-proof',
+        hostedDelivery: { dataViewId: input.context.cloudDataView.dataViewId, dataViewRevision: input.context.cloudDataView.revision,
+          connectionId, connectionRevision, destinationDigest },
+        hostedMaterial: { destination: input.context.observationOnly.hostedDataViewDigest.destination },
+      };
+    },
+  });
+  const draft = { observationOnly: { kind: 'observationOnly' as const, hostedDataViewDigest: { destination } },
+    trigger, cloudDataView, armingCustody: 'hosted' as const, hostedDeliverySelection };
+  await expect(actions.add(draft, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } })).resolves.toMatchObject({
+    set: { observationOnly: { kind: 'observationOnly' } },
+  });
+  const written = create.mock.calls[0]?.[0];
+  expect(written?.observationOnly).toEqual({ kind: 'observationOnly', templateVersion: 1 });
+  expect(written?.restrictedArmingGrant).toMatchObject({ accountSignature: 'account-proof', hostedMaterial: { destination } });
+});
+
 it('prepares an arm from the final preset context only after present-user admission', async () => {
   const f = fixture();
   const create = vi.fn(f.deps.automations.create);

@@ -2,8 +2,13 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
+import type { ActionDtoShape_0209542ace379966, ActionDtoShape_c8ae8fee9e947472 } from './pluginActionDtoShapes.generated.js';
 
 export type HostedDataViewsActionInputById = {
+    readonly "dataViews.hosted.delivery.prepare": {
+        destination: unknown;
+        credentialResourceId: string;
+    };
     readonly "dataViews.hosted.remove": {
         viewArtifactId: string;
     };
@@ -18,13 +23,7 @@ export type HostedDataViewsActionInputById = {
         consent: {
             cloudMayReadSource: boolean;
             cloudMayReadDatabaseLogin?: boolean | undefined;
-            deliveryBinding?: undefined | {
-                connectionId: string;
-                connectionRevision: number;
-                destinationDigest: string;
-                credentialResourceId: string;
-                credentialRevision: number;
-            };
+            deliveryBinding?: undefined | ActionDtoShape_c8ae8fee9e947472;
         };
         expectedRevision?: number | undefined;
         visibleTeamId?: null | string | undefined;
@@ -39,6 +38,15 @@ export type HostedDataViewsActionInputById = {
     };
 };
 export type HostedDataViewsActionResultById = {
+    readonly "dataViews.hosted.delivery.prepare": {
+        binding: ActionDtoShape_c8ae8fee9e947472;
+        connectionContract: ActionDtoShape_0209542ace379966;
+        providerPluginId: string;
+        ok: true;
+    } | {
+        ok: false;
+        code: 'offline_delivery_destination_mismatch' | 'offline_delivery_requires_home_custody';
+    };
     readonly "dataViews.hosted.remove": {
         ok: false;
         code: 'data_view_not_found';

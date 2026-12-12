@@ -1,8 +1,10 @@
 import type { z } from 'zod/mini';
 import type { PrivateBrokerAnalyticsViewDefinitionV1Schema } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
+import { deriveLiveMetricSeriesRange } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { createClickHouseAnalyticsStore } from '@happier-dev/plugins-telemetry/analytics';
 import { projectNativeAnalyticsConversionSeries, projectNativeAnalyticsTrendSeries } from '@happier-dev/plugins-analytics-views/view-series';
 import { createHostedAnalyticsPartitionReads } from '@/app/deployments/hostedAnalyticsPartitionReads';
+import { hostedAnalyticsDigestRange } from './hostedAnalyticsViewDefinition';
 import { hostedDataViewProjectionBytes, refuseHostedDataViewEffect as refuse, validHostedDataViewEffectLimits,
     type HostedDataViewEffectLimits, type HostedDataViewEffectRefusal, type HostedDataViewEffectResult, type HostedViewAlertSeriesRequest } from './hostedDataViewEffect';
 
@@ -66,12 +68,13 @@ export async function runHostedAnalyticsViewEffect(input: HostedAnalyticsViewEff
     if (input.alertSeries && !measure) return refuse(409, 'period_measure_mapping_required');
     const scheduledFor = input.alertSeries?.scheduledFor ?? input.digestScheduledFor;
     if (scheduledFor !== undefined && (source.operation === 'trend' || source.operation === 'funnel') && source.measure) {
-        const { bucketMs, since, until } = source.input;
-        const to = scheduledFor;
-        const from = Math.max(0, to - (until - since));
-        if (bucketMs === undefined || from >= to) return refuse(409, 'data_view_source_unavailable');
+        const { bucketMs } = source.input;
+        if (bucketMs === undefined) return refuse(409, 'data_view_source_unavailable');
+        const range = input.alertSeries ? deriveLiveMetricSeriesRange(scheduledFor, bucketMs, input.alertSeries.seasonality)
+            : hostedAnalyticsDigestRange(scheduledFor, source.input);
+        if (range.from >= range.to) return refuse(409, 'data_view_source_unavailable');
         projectionInput = { viewRef: { dataViewId: view.id, revision: view.revision },
-            bucketMs, range: { from, to } };
+            bucketMs, range };
     }
 
     const url = input.env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL?.trim();
@@ -103,9 +106,9 @@ export async function runHostedAnalyticsViewEffect(input: HostedAnalyticsViewEff
     if (hostedDataViewProjectionBytes({ sourceKind: 'analytics_view', projection }) > view.outputBytesLimit) {
         return refuse(413, 'data_view_output_limit_exceeded');
     }
-    const metricSeries = projectionInput && read.operation === 'funnel'
+    const metricSeries = input.alertSeries && projectionInput && read.operation === 'funnel'
         ? projectNativeAnalyticsConversionSeries({ ...projectionInput, result: read.projection })
-        : projectionInput && read.operation === 'trend' && (measure === 'events' || measure === 'uniqueActors')
+        : input.alertSeries && projectionInput && read.operation === 'trend' && (measure === 'events' || measure === 'uniqueActors')
             ? projectNativeAnalyticsTrendSeries({ ...projectionInput, measure, result: read.projection })
             : undefined;
     return { status: 200, body: { ok: true, projection, rowCount, ...(metricSeries ? { metricSeries } : {}) } };

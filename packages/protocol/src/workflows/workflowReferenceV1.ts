@@ -7,7 +7,7 @@ import { z } from '../zodRuntimePolicy.js';
 
 import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { workflowMetricAnomalyPolicyShape, workflowPercentChangePolicyShape } from './workflowMetricAnomalyV1.js';
+import { workflowMetricAnomalyPolicyShape, workflowPercentChangePolicyShape, workflowThresholdPolicyShape } from './workflowMetricAnomalyV1.js';
 import { WorkflowBlockIdProtocolSchema } from './workflowBlockIdProtocol.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 
@@ -222,6 +222,11 @@ export const WorkflowSeriesConditionV1Schema = z.discriminatedUnion('kind', [
   WorkflowMetricAnomalyConditionV1Schema, WorkflowPercentChangeConditionV1Schema,
 ]);
 export type WorkflowSeriesCondition = Readonly<z.infer<typeof WorkflowSeriesConditionV1Schema>>;
+export const WorkflowHostedSeriesConditionV1Schema = z.discriminatedUnion('kind', [
+  WorkflowMetricAnomalyConditionV1Schema, WorkflowPercentChangeConditionV1Schema,
+  z.strictObject({ ...workflowMetricConditionShape, ...workflowThresholdPolicyShape }),
+]);
+export type WorkflowHostedSeriesCondition = Readonly<z.infer<typeof WorkflowHostedSeriesConditionV1Schema>>;
 export function isWorkflowSeriesCondition(condition: WorkflowCondition | undefined): condition is WorkflowSeriesCondition {
   return condition?.kind === 'anomaly' || condition?.kind === 'percent_change';
 }

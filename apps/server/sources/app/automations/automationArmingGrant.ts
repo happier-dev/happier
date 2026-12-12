@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { CHANNEL_STATE_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
-import { WorkflowConditionSchema, isWorkflowSeriesCondition } from '@happier-dev/protocol/workflows';
+import { WorkflowHostedSeriesConditionV1Schema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import type { HostedDataViewPrepareDeliveryInputV1, HostedDataViewPrepareDeliveryResultV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { ConversationNotificationDestinationV1Schema, type ConversationNotificationDestinationV1 } from '@happier-dev/channels-protocol/v1';
-import { HostedTelegramDeliveryMaterialV1Schema } from '@happier-dev/plugins-channel-telegram/hosted';
+import { HostedTelegramDeliveryMaterialV1Schema, TELEGRAM_CHANNEL_PLUGIN_ID } from '@happier-dev/plugins-channel-telegram/hosted';
 import { sameAutomationAccountContentIdentityV1, type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -94,12 +95,16 @@ type HostedDeliveryPin = NonNullable<HostedEscrowArm['hostedDelivery']>;
 type HostedColdArm = Extract<HostedEscrowArm, { armingDelegation: unknown }>;
 type HostedDataViewPin = Readonly<{ dataViewId: string; revision: number }>;
 
+export function computeHostedChannelsDestinationDigest(destination: ConversationNotificationDestinationV1): string {
+    return computeSha256HexDigest(createCanonicalJsonSigningInput(destination));
+}
+
 function matchesHostedDeliveryDestination(
     destination: ConversationNotificationDestinationV1,
     pin: Readonly<{ connectionId: string; destinationDigest: string }>,
 ): boolean {
     return destination.newThread === undefined && destination.connectionId === pin.connectionId
-        && computeSha256HexDigest(createCanonicalJsonSigningInput(destination)) === pin.destinationDigest;
+        && computeHostedChannelsDestinationDigest(destination) === pin.destinationDigest;
 }
 
 type HostedDataViewDeliverySubject =
@@ -178,11 +183,43 @@ export async function readCurrentHostedChannelsConnectionPinInTx(tx: Tx, account
     connectionId: string;
     connectionRevision: number;
 }>) {
+    return await readHostedChannelsConnectionInTx(tx, accountId, binding.connectionId, binding.connectionRevision);
+}
+
+async function readHostedChannelsConnectionInTx(tx: Tx, accountId: string, connectionId: string, revision?: number) {
     return await tx.pluginCollectionRow.findFirst({ where: {
         accountId, pluginId: CONVERSATION_CORE_PLUGIN_ID_V1,
-        collectionId: CHANNEL_STATE_COLLECTION_ID, rowId: binding.connectionId,
-        revision: binding.connectionRevision, deletedAt: null,
-    }, select: { contractDigest: true, schemaVersion: true } });
+        collectionId: CHANNEL_STATE_COLLECTION_ID, rowId: connectionId,
+        ...(revision === undefined ? {} : { revision }), deletedAt: null,
+    }, select: { contractDigest: true, schemaVersion: true, revision: true } });
+}
+
+/** Prepare pins for the present person's selected destination and separately consented credential. */
+export async function prepareHostedDataViewDelivery(accountId: string, input: HostedDataViewPrepareDeliveryInputV1): Promise<HostedDataViewPrepareDeliveryResultV1> {
+    const parsed = ConversationNotificationDestinationV1Schema.safeParse(input.destination);
+    const destinationMismatch = { ok: false, code: 'offline_delivery_destination_mismatch' } as const;
+    if (!parsed.success || parsed.data.newThread !== undefined) return destinationMismatch;
+    const { connectionId } = parsed.data;
+    return await inReadSnapshot(async tx => {
+        const connection = await readHostedChannelsConnectionInTx(tx, accountId, connectionId);
+        if (!connection) return destinationMismatch;
+        const credential = await readOwnedHostedCredentialPinInTx(tx, {
+            requesterAccountId: accountId, resourceId: input.credentialResourceId, purpose: 'telegram_automation_result',
+        });
+        if (!credential.ok) return { ok: false, code: 'offline_delivery_requires_home_custody' };
+        return { ok: true,
+            binding: {
+                connectionId, connectionRevision: connection.revision,
+                destinationDigest: computeHostedChannelsDestinationDigest(parsed.data),
+                credentialResourceId: credential.value.resourceId, credentialRevision: credential.value.revision,
+            },
+            connectionContract: {
+                pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, collectionId: CHANNEL_STATE_COLLECTION_ID,
+                schemaVersion: connection.schemaVersion, contractDigest: connection.contractDigest,
+            },
+            providerPluginId: TELEGRAM_CHANNEL_PLUGIN_ID,
+        };
+    });
 }
 
 function hostedEscrowStoragePath(fields: Omit<HostedEscrowArm, 'sealedContent'>): string[] {
@@ -215,8 +252,8 @@ function readHostedDeliveryMaterial(plaintext: Uint8Array, pin: HostedDeliveryPi
         if (!material.success || material.data.connection.connectionId !== pin.connectionId
             || !matchesHostedDeliveryDestination(material.data.destination, pin)) return null;
         if ('intent' in material.data) return material.data;
-        const condition = WorkflowConditionSchema.safeParse(material.data.condition);
-        if (!condition.success || !isWorkflowSeriesCondition(condition.data)) return null;
+        const condition = WorkflowHostedSeriesConditionV1Schema.safeParse(material.data.condition);
+        if (!condition.success) return null;
         return { ...material.data, intent: 'alert' as const, condition: condition.data };
     } catch {
         return null;

@@ -7,6 +7,9 @@ import { manageSessionPullRequestWatchForInvocation, observeSessionPullRequestWa
 import { SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1, readSessionPullRequestRelationsForInvocation,
     observeSessionPullRequestRelationsAction } from './sessionPullRequestRelations.js';
 
+export { projectHostedChannelsDeliveryConnection } from './reconciliation.js';
+export { projectHostedChannelsConnectionCustody } from './outwardDelivery.js';
+
 /** Retained relationships and Watch Actions use admitted Account state on every client. */
 export function activate(api: PluginAccountApi): void {
     api.actions.register(DISCUSSION_REPLY_DESTINATION_ACTION_ID_V1, readConversationDiscussionReplyDestinationForInvocation);
