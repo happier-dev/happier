@@ -492,7 +492,7 @@ export async function markAccountsChanged(
             wakeEntityId: params.wakeEntityIdForAccount ? params.wakeEntityIdForAccount(accountId) : params.wakeEntityId,
             currentViewSessionId: params.currentViewForAccount?.(accountId) ? entityId : undefined,
         })]));
-        return markAccountProjectionChanges(tx, kind, new Map([[entityId, accountIds]]), undefined,
+        return markAccountProjectionChanges(tx, kind, new Map([[entityId, accountIds]]), undefined, undefined,
             { changes: sessionChanges, rowWrittenInTx: params.sessionRowWrittenInTx });
     }
 
