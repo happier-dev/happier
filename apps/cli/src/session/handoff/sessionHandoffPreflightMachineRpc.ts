@@ -8,10 +8,11 @@ import { createRpcCallError, isRpcMethodNotAvailableError, isRpcMethodNotFoundEr
 import { prepareExternalActionHandoffPreflightAuthorization, type ExternalActionHandoffAuthorizationRefusalReason,
   type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
+import type { StoredCredentials } from '@/persistence';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { sessionControlUnavailable } from '@/session/shared/sessionControlFailure';
+import { prepareSessionHandoffRequesterBootstrap } from './prepareSessionHandoffRequesterBootstrap';
 
 type Failure = Readonly<{ ok: false; errorCode: string; error: string }>;
 type MachineCall = typeof callMachineRpc;
@@ -50,14 +51,24 @@ export function createSessionHandoffPreflightMachineRpc(deps: Readonly<{
       if (requester && !await requester.isCurrent()) return sessionControlUnavailable('session.handoff.preflight.requester');
       const root = input.context?.externalActionExecutionAuthorization;
       if (input.context?.callerInputAuthorization && !root) return sessionControlUnavailable('session.handoff.preflight.authorization');
-      const requesterBootstrap = { v: 1, disposition: 'ordinary_requester', credentials: encodeRequesterCredentials(input.credentials) } as const;
-      const request = input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3
-        ? SessionRequesterHandoffPreflightBootstrapRpcRequestV1Schema.parse({
-            kind: 'requester_session_handoff_preflight_bootstrap_v1', input: input.request, requesterBootstrap,
-          }) : input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3
-          ? SessionRequesterHandoffWorkspaceCaptureRpcRequestV1Schema.parse({
-              kind: 'requester_session_handoff_workspace_capture_v1', input: input.request, requesterBootstrap,
-            }) : input.request;
+      const bootstrapContext = { credentials: input.credentials, context: input.context, signal,
+        serverHttpBaseUrl: deps.authorization?.serverHttpBaseUrl };
+      let request: unknown = input.request;
+      if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3) {
+        const prepared = prepareSessionHandoffRequesterBootstrap({
+          ...bootstrapContext, request: { kind: 'requester_session_handoff_preflight_bootstrap_v1', input: input.request },
+        });
+        request = SessionRequesterHandoffPreflightBootstrapRpcRequestV1Schema.parse(
+          prepared instanceof Promise ? await prepared : prepared,
+        );
+      } else if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3) {
+        const prepared = prepareSessionHandoffRequesterBootstrap({
+          ...bootstrapContext, request: { kind: 'requester_session_handoff_workspace_capture_v1', input: input.request },
+        });
+        request = SessionRequesterHandoffWorkspaceCaptureRpcRequestV1Schema.parse(
+          prepared instanceof Promise ? await prepared : prepared,
+        );
+      }
       let externalAction: Parameters<MachineCall>[0]['externalAction'];
       if (root) {
         const boundary = deps.authorization;

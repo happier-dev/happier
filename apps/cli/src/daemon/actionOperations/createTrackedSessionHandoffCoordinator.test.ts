@@ -54,6 +54,12 @@ import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machin
 import { assertResolvedHomeTargetIdentity, resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { openSessionRequesterHandoffBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { encrypt } from '@/api/encryption';
 
 const { socketIo } = vi.hoisted(() => ({ socketIo: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io: socketIo }));
@@ -118,6 +124,101 @@ function createSandboxHandoffTarget(activeServerDir: string) {
 }
 
 describe('createTrackedSessionHandoffCoordinator', () => {
+  it('moves a Session between its Account’s Machines with rotated credentials', async () => {
+    await withTempDir('handoff-own-rotated-', async activeServerDir => {
+      const sessionId = `c${'h'.repeat(24)}`;
+      const serverUrl = 'https://rotated-handoff-home.test';
+      const accountId = 'owner';
+      const contentRoot = new Uint8Array(32).fill(37);
+      const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+        encryption: { type: 'rotatedContent' as const, contentRoot, recoveryLocator: new Uint8Array(32).fill(42) } };
+      const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', accountScopedWriteV2At: 1,
+        rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(contentRoot)) });
+      const sessionKey = await createResourceDataKey({ credentials, suite: 'self', purpose: 'session', mode: 'e2ee' });
+      if (sessionKey.mode !== 'e2ee') throw new Error('Expected an encrypted Session fixture');
+      const sourceKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(16));
+      const targetKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+      const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-root', binding: {
+        accountId, accountEncryptionMode: 'e2ee', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'srv_rotated',
+        custodianAccountId: accountId, machineId: 'source', installationId: 'source-installation', actionId: 'session.handoff',
+        requestId: 'own-handoff', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'source' },
+        handoffAdmission: { sessionId, sourceMachineId: 'source', targetMachineId: 'target',
+          sourceInstallationId: 'source-installation', targetInstallationId: 'target-installation' },
+      } });
+      const targetInstallation = { homeId: root.binding.serverIdentityId, accountId, machineId: 'target',
+        installationId: 'target-installation', installationPublicKey: targetKeys.publicKey };
+      const targetBinding = sealMachineInstallationKeySelfBindingV1({ target: targetInstallation, contentRoot, randomBytes: nacl.randomBytes });
+      vi.spyOn(axios, 'get').mockImplementation(async url => {
+        switch (new URL(String(url)).pathname) {
+          case '/v1/account/encryption/currentness': return { status: 200, data: currentness };
+          case `/v2/sessions/${sessionId}`: return { status: 200, data: { session: createSessionRecordFixture({ id: sessionId,
+            encryptionMode: 'e2ee', share: null, dataEncryptionKey: sessionKey.dataEncryptionKey,
+            metadata: Buffer.from(encrypt(sessionKey.dataKey, 'dataKey', { machineId: 'source', path: '/source' })).toString('base64'),
+          }) } };
+          case '/v1/machines/target': return { status: 200, data: { machine: { id: 'target', active: true, kind: 'persistent',
+            revokedAt: null, replacedByMachineId: null, managedMachineRef: null, installationId: targetInstallation.installationId,
+            installationPublicKey: Buffer.from(targetKeys.publicKey).toString('base64'), installationKeySelfBindingV1: targetBinding,
+            access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' },
+          } } };
+          default: throw new Error(`Unexpected Home read ${url}`);
+        }
+      });
+      vi.spyOn(axios, 'request').mockImplementation(async config => await axios.get(String(config.url), config));
+      vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        const binding = { ...root.binding, machineId: 'target', installationId: 'target-installation',
+          target: request.envelope.target, actionId: decodeURIComponent(new URL(String(url)).pathname.split('/')[3]!),
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) };
+        const parent = { rootRequestId: root.binding.requestId, rootRequestEnvelopeDigest: root.binding.requestEnvelopeDigest };
+        return { status: 200, data: { v: 1, token: 'home-issued-target', binding: { ...binding,
+          ...(request.handoffPreflight ? { handoffPreflight: parent }
+            : { handoffContinuation: { ...parent, handoffId: 'own-handoff', holdTarget: true } }),
+        } } };
+      });
+      const store = createSessionHandoffSourceExportStore({ activeServerDir });
+      const status = { handoffId: 'own-handoff', sessionId, sourceMachineId: 'source', targetMachineId: 'target',
+        transportStrategy: 'direct_peer' as const, recoveryActions: [] };
+      const coordinate = createTrackedSessionHandoffCoordinator({ expectedAccountServerId: 'server-1', readCredentials: async () => credentials,
+        handoffAuthorization: { sourceExportStore: store, serverHttpBaseUrl: serverUrl,
+          readSourceInstallation: () => ({ machineId: 'source', installationId: 'source-installation', privateKey: sourceKeys.secretKey }) },
+        workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync: {} as never,
+          bootstrap: async () => { throw new Error('Unexpected workspace bootstrap'); } }),
+        callMachine: async ({ method, request }) => {
+          if (method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET) {
+            expect(request).not.toHaveProperty('requesterBootstrap');
+            return transferCapability;
+          }
+          if (method === RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3) {
+            const opened = openSessionRequesterHandoffBootstrapRpcRequestV1({ request, machineId: 'target',
+              installationId: 'target-installation', installationPrivateKey: targetKeys.secretKey });
+            expect(opened?.requesterBootstrap.credentials.rotatedContent).toEqual({ contentRoot: Buffer.from(contentRoot).toString('base64'),
+              recoveryLocator: Buffer.from(credentials.encryption.recoveryLocator).toString('base64') });
+            return { handoffId: status.handoffId, status: { ...status, status: 'ready_for_cutover', phase: 'staging_target' },
+              remoteSessionId: 'native-session', directSource: { kind: 'claudeConfig', configDir: null, projectId: null },
+              resume: { directory: '/target', agent: 'claude', resume: 'native-session', transcriptStorage: 'persisted',
+                approvedNewDirectoryCreation: true, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } };
+          }
+          if (method === RPC_METHODS.SPAWN_HAPPY_SESSION) return { type: 'success', sessionIdStatus: 'pending' };
+          if (method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE) return { status: 'success', sessionId };
+          if (method === RPC_METHODS.DAEMON_SESSION_HANDOFF_COMMIT_V3) return { handoffId: status.handoffId,
+            status: { ...status, status: 'completed', phase: 'finalizing' } };
+          throw new Error(`Unexpected Machine method ${method}`);
+        },
+      });
+      const result = runWithServerHttpBaseUrl(serverUrl, () => coordinate({ operationId: root.binding.requestId,
+        actionInput: { sessionId, targetMachineId: 'target', targetPath: '/target' }, context: { externalActionExecutionAuthorization: root },
+        start: async () => {
+          await store.save({ ...status, exportedAtMs: 1, acceptedHandoffAuthorization: root });
+          return { ok: true, result: { handoffId: status.handoffId, targetPath: '/target', endpointCandidates: [],
+            status: { ...status, status: 'in_progress', phase: 'preparing' } } };
+        },
+        settleSource: async () => ({ handoffId: status.handoffId, status: { ...status, status: 'completed', phase: 'finalizing' } }),
+        signal: new AbortController().signal, publishOwnerUpdate: () => undefined,
+      }));
+      await expect(result).resolves.toMatchObject({ ok: true, result: { status: { status: 'completed' } } });
+    });
+  });
+
   it('lets the source start again after Home refuses target preparation before admitting effects', async () => {
     await withTempDir('handoff-admission-refusal-', async activeServerDir => {
       const sessionId = `c${'d'.repeat(24)}`;

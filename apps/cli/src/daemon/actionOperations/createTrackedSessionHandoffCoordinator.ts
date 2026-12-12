@@ -9,14 +9,16 @@ import { resolveWorkspaceSyncEndpoint } from '@happier-dev/protocol/workspaces/w
 import type { ActionExecuteResult, SessionHandoffPrepareTargetResponse, SessionHandoffStorageMode } from '@happier-dev/protocol';
 import { SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { SessionHandoffCapabilityV3Schema, SessionHandoffPrepareTargetObservationV3Schema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
+import { SessionHandoffCapabilityV3Schema, SessionHandoffPrepareTargetObservationV3Schema,
+  SessionHandoffPrepareTargetPrivateRequestV1Schema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { SessionHandoffWorkspaceCaptureResultV3Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sessionControlUnavailable } from '@/session/shared/sessionControlFailure';
 
-import { encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
+import type { StoredCredentials } from '@/persistence';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { prepareExternalActionHandoffContinuationAuthorization, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import type { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
@@ -41,6 +43,7 @@ import { coordinateTrackedSessionHandoff } from './sessionHandoffCoordinator';
 import { resolveSessionHandoffWorkspaceContext } from './sessionHandoffWorkspaceContext';
 import { buildTrackedSessionHandoffMachineCall } from './trackedSessionHandoffMachineCall';
 import { createSessionHandoffPreflightMachineRpc } from '@/session/handoff/sessionHandoffPreflightMachineRpc';
+import { prepareSessionHandoffRequesterBootstrap } from '@/session/handoff/prepareSessionHandoffRequesterBootstrap';
 import type { WorkspaceSyncHandoffAdapter, PrepareWorkspaceSyncHandoffInput } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
 
 type SourceContext =
@@ -645,15 +648,22 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
       } : {}),
       start: async () => await hostInput.start(privateStartInput),
       resolveSource: async () => source,
-      prepareTarget: async (request, signal) => await rpc(
-        targetMachineId,
-        RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3,
-        requester || hostInput.context?.externalActionExecutionAuthorization ? {
-          kind: 'requester_session_handoff_bootstrap_v1', input: { ...request, sessionId },
-          requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: encodeRequesterCredentials(credentials) },
-        } : request,
-        signal,
-      ),
+      prepareTarget: async (request, signal) => {
+        let transportRequest: unknown = request;
+        if (requester || root) {
+          try {
+            transportRequest = await prepareSessionHandoffRequesterBootstrap({
+              credentials, context: hostInput.context, signal, serverHttpBaseUrl: deps.handoffAuthorization?.serverHttpBaseUrl,
+              request: { kind: 'requester_session_handoff_bootstrap_v1',
+                input: SessionHandoffPrepareTargetPrivateRequestV1Schema.parse({ ...request, sessionId }) },
+            });
+          } catch (error) {
+            signal?.throwIfAborted();
+            return { ok: false, ...normalizeActionExecutorThrownError(error, 'session.handoff.requester_bootstrap'), effectAttempted: false };
+          }
+        }
+        return await rpc(targetMachineId, RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3, transportRequest, signal);
+      },
       observePreparedTarget: async ({ handoffId, after: initialStatus }, signal, onStatus) => {
         let after = initialStatus;
         const readRequest = () => ({ handoffId, observe: after ? { after } : {} });
