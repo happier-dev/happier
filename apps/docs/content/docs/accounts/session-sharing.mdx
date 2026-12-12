@@ -99,9 +99,13 @@ In unreleased 0.3 development builds, **This Home** is the default place to host
 
 ### Export a Design image (0.3 development)
 
-In unreleased 0.3 development builds, use **Export / Code → Download** to save the selected frame as a 2× PNG or JPEG. The transparent PNG omits the frame background. **frame.zip** contains a PNG at each available viewport for the current frame. Choose **all-frames.zip** to include every frame and its available viewports across the design’s pages. Image downloads work from an open Studio without a connected Machine. PDF export requires a connected Machine with managed Chromium.
+In unreleased 0.3 development builds, open **Export / Code → Image** in Studio. Choose 1×, 2× or 3× and set the JPEG quality. The PNG and JPEG previews show the rendered dimensions and the size of the encoded file. A transparent PNG omits the frame background.
 
-Choose **Save as image** to keep a PNG as an Artifact on your Home. **Send to Social** saves the image and opens a draft in Happier Social with the attachment. Both actions check the frame for issues such as missing alternative text, low contrast and clipping. Fix any errors in Studio and try again. Composer carries the Design warnings into the draft and requires alternative text for each Design image. Review the suggested description or enter your own before publishing.
+Download the selected image or **frame.zip** for each available viewport of the current frame. Choose **all-frames.zip** to include every frame and its available viewports across the Work. Image downloads work without a connected Machine. PDF requires a connected Machine with managed Chromium. Choose **all-frames.pdf** for one page per frame in Work order.
+
+**Preflight** checks the selected frame for missing alternative text, low contrast, clipping and image resolution at the selected scale. Select a finding to jump to its layer. Edit missing alternative text in the report and use **Undo edit** to revert the change.
+
+Choose **Save as image** to keep a PNG as an Artifact on your Home. In the **Send to Social** pane, select frames and choose **Open Composer**. Studio checks the selected frames and attaches their saved PNGs in Work order to one Social draft. Composer carries the Design warnings into the draft and marks which images have ALT text. Review or edit each description and use **Preview images** to check how the attachments appear for the selected network before publishing.
 
 The Design guide lists presets for link previews, portrait posts, square slides, vertical stories and video thumbnails. The story preset includes safe-zone margins for platform controls.
 
