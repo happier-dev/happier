@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { InjectOptions } from 'fastify';
 import type { Socket } from 'socket.io';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
@@ -417,7 +418,7 @@ describe('requester Session input through the custodian Machine socket', () => {
             expect(pending.content).toMatchObject(mode === 'e2ee' ? payload(important).content : { t: 'plain', v: { meta: {
                 happierInputRequestV1: { followDeliveryV1: important } } } });
             expect(await db.sessionMessage.count({ where: { sessionId: destination.id } })).toBe(0);
-            const enqueueLate = (candidate: unknown, candidateToken = token) => app.inject({ method: 'POST',
+            const enqueueLate = (candidate: InjectOptions['payload'], candidateToken = token) => app.inject({ method: 'POST',
                 url: `/v2/sessions/${destination.id}/pending`, headers: { authorization: `Bearer ${candidateToken}` }, payload: candidate });
             const unchanged = await enqueueLate({ ...payload(important), followSources: sources });
             expect(unchanged.statusCode).toBe(200);

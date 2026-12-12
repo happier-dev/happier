@@ -1,3 +1,4 @@
+import type { InjectOptions } from "fastify";
 import {
     afterAll,
     afterEach,
@@ -347,7 +348,7 @@ describe("qualified Connected Account V4 route family (integration)", () => {
                 content: sealProviderAccountUsagePageProjectionV1({ accountMode: 'plain', projection: buildProviderAccountUsagePageProjectionV1({
                     recordId: first.recordId, range, history: { entries: [{ id: witness.id, observedAtMs: witness.observedAtMs, snapshot: first }], nextCursor: null },
                 }) }) };
-            const put = (payload: unknown = projection, putHeaders: Record<string, string> = headers) => app.inject({ method: 'PUT', url: route, headers: putHeaders, payload });
+            const put = (payload: InjectOptions["payload"] = projection, putHeaders: Record<string, string> = headers) => app.inject({ method: 'PUT', url: route, headers: putHeaders, payload });
             expect((await put(projection, {})).statusCode).toBe(401);
             expect((await put(projection, { 'x-test-user-id': stranger.id })).statusCode).toBe(404);
             const invalidCount = await put({ ...projection, observationCount: 0, frontier: null,
