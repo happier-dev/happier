@@ -1492,6 +1492,19 @@ describe('CurrentUiContextProvider', () => {
                 expect([...nativeAppState.backListeners].reverse().some(handle => handle())).toBe(true);
             });
             expect(readSheet()).toMatchObject({ height: height * 0.56 });
+
+            // A refused selection leaves the draft in place. Opening a readable Session seats it in the sheet.
+            await act(async () => {
+                expect(await controls.open({ serverId: 'another-home', sessionId: 'session-b' }))
+                    .toMatchObject({ status: 'unavailable' });
+            });
+            expect(screen.findHostByTestId('side-chat-new')).not.toBeNull();
+            await act(async () => {
+                expect(await controls.open({ serverId: home, sessionId: 'session-b' })).toEqual({ status: 'applied' });
+            });
+            expect(screen.findHostByTestId('session-in-pane:session-b')).not.toBeNull();
+            expect(screen.findHostByTestId('side-chat-new')).toBeNull();
+            expect(screen.findAllHostsByTestId('side-chat-sheet')).toHaveLength(1);
         } finally {
             await act(async () => screen.unmount());
         }

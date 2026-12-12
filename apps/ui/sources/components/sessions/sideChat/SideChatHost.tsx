@@ -282,10 +282,20 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     const launcherControl = React.useRef<FocusReturnTarget>(null);
     const registerLauncherControl = React.useCallback((target: FocusReturnTarget) => { launcherControl.current = target; }, []);
     const focusOrigin = React.useRef<FocusReturnTarget>(null);
-    const draftPresented = React.useRef(false);
     const switcherOrigin = React.useRef<{ owner: SideChatPresentation; target: FocusReturnTarget } | null>(null);
     const [switcher, setSwitcher] = React.useState<{ owner: SideChatPresentation; anchor: SwitcherAnchor } | null>(null);
     const [draft, setDraft] = React.useState<{ owner: SideChatPresentation; route: SideChatCurrentUiRouteV1; seed?: SeededDraft } | null>(null);
+    const draftPresented = React.useRef<typeof draft>(null);
+    const activeSwitcher = switcher && switcher.owner === presentation ? switcher : null;
+    const activeDraft = draft?.owner === presentation ? draft : null;
+    React.useLayoutEffect(() => { draftPresented.current = activeDraft; }, [activeDraft]);
+    // OF-5: one expanded transient overlay on a phone. While the switcher's sheet is up, the chat or draft sheet
+    // steps aside, still mounted, and comes back at the same detent when it closes.
+    const phoneSwitcherOpen = !desktop && activeSwitcher !== null;
+    const showWindows = !activeDraft || desktop;
+    const showExpandedDock = !activeDraft;
+    const isWindowPresented = useEventCallback((chat: SideChat) =>
+        showWindows && !phoneSwitcherOpen && (showExpandedDock || chat.placement !== 'docked' || chat.collapsed));
 
     const closeSwitcher = React.useCallback(() => {
         switcherOrigin.current = null;
@@ -314,7 +324,8 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         const origin = (switcherOrigin.current?.owner === presentation ? switcherOrigin.current.target : null)
             ?? (typeof document === 'undefined' ? TextInput.State?.currentlyFocusedInput?.() ?? null : readDocumentFocusReturnTarget(document));
         const isCurrent = () => lifetime.isCurrent() && isCallerCurrent();
-        const fromOutsideOverlay = !isSideChatOverlayPresented(presentation.read(), draftPresented.current);
+        const openingDraft = draftPresented.current;
+        const fromOutsideOverlay = !isSideChatOverlayPresented(presentation.read(), openingDraft !== null);
         const result = await presentation.openExisting(address, recordRef, {
             isCurrent,
             resolve: async ({ sessionId, serverId }) => {
@@ -335,13 +346,20 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         });
         if (isSideChatOpenPresented(result)) {
             if (fromOutsideOverlay) focusOrigin.current = origin;
+            // Give the selected chat the seat if the draft hides it. Floating chats can sit beside the draft.
+            if (openingDraft) {
+                const chat = presentation.read().find(entry => entry.address.sessionId === address.sessionId);
+                if (chat && !isWindowPresented(chat)) {
+                    setDraft(current => current === openingDraft ? null : current);
+                }
+            }
             closeSwitcher();
         }
         return result;
-    }, [closeSwitcher, lifetime, presentation]);
+    }, [closeSwitcher, isWindowPresented, lifetime, presentation]);
     const openNew = React.useCallback((recordRef?: CurrentUiContextRecordRef) => {
         if (!presentation || !lifetime?.isCurrent()) return;
-        if (!isSideChatOverlayPresented(presentation.read(), draftPresented.current)) {
+        if (!isSideChatOverlayPresented(presentation.read(), draftPresented.current !== null)) {
             focusOrigin.current = switcherOrigin.current?.target ?? null;
         }
         setDraft({ owner: presentation, route: captureSideChatCurrentUiRoute(recordRef) });
@@ -349,7 +367,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     }, [closeSwitcher, lifetime, presentation]);
     const openDraft = React.useCallback((scope: ServerAccountScope, seed: SeededDraft) => {
         if (!presentation || !lifetime?.isCurrent() || !areServerAccountScopesEqual(scope, lifetime.scope)) return false;
-        if (!isSideChatOverlayPresented(presentation.read(), draftPresented.current)) {
+        if (!isSideChatOverlayPresented(presentation.read(), draftPresented.current !== null)) {
             focusOrigin.current = typeof document === 'undefined'
                 ? TextInput.State?.currentlyFocusedInput?.() ?? null : readDocumentFocusReturnTarget(document);
         }
@@ -388,16 +406,6 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     const value = React.useMemo(() => lifetime && presentation ? {
         serverId: lifetime.scope.serverId, presentation, open, openDraft, toggleSwitcher,
     } : null, [lifetime, presentation, open, openDraft, toggleSwitcher]);
-    const activeSwitcher = switcher && switcher.owner === presentation ? switcher : null;
-    const activeDraft = draft?.owner === presentation ? draft : null;
-    React.useLayoutEffect(() => { draftPresented.current = activeDraft !== null; }, [activeDraft]);
-    // OF-5: one expanded transient overlay on a phone. While the switcher's sheet is up, the chat or draft sheet
-    // steps aside, still mounted, and comes back at the same detent when it closes.
-    const phoneSwitcherOpen = !desktop && activeSwitcher !== null;
-    const showWindows = !activeDraft || desktop;
-    const showExpandedDock = !activeDraft;
-    const isWindowPresented = useEventCallback((chat: SideChat) =>
-        showWindows && !phoneSwitcherOpen && (showExpandedDock || chat.placement !== 'docked' || chat.collapsed));
     const openActionDraft = React.useCallback((options: Readonly<{ draftId: string; prompt?: string }>) => (
         lifetime ? openDraft(lifetime.scope, {
             params: {
