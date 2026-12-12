@@ -1046,6 +1046,14 @@ export default {
           '<code>happier home backup</code> writes a verified archive, <code>happier home restore</code> rolls back if anything fails, and <code>happier home relocate</code> moves your Home to a new server. Personal Home local data can stay unencrypted on disk for local search; for encrypted off-site backups with customer-held recovery material, see <a href="/plans#addons">Backup Vault</a>.',
         ],
         [
+          'Can I move a light stack to the full server?',
+          'The experimental hstack migration copies chat data from a PGlite light stack to PostgreSQL. It preserves Session IDs and refuses Team-linked Sessions. Follow the <a href="https://docs.happier.dev/hstack/server-flavors#migrating-between-flavors-light--full">migration guide</a> and back up the matching keys with the database so you can <a href="https://docs.happier.dev/self-hosting/encryption">restore encrypted data</a>.',
+        ],
+        [
+          'Where can I see what my Home costs to run?',
+          'On a Home with paid plans enabled, the owner can open Economics in the Home console to review revenue and costs, including fixed costs and metered usage. Use Plans to manage what the Home offers.',
+        ],
+        [
           'Which sign-in providers work?',
           'Any OpenID Connect provider, such as Okta, Entra ID, Auth0, or Keycloak, plus GitHub, WorkOS, and client certificates checked by your proxy. Directory sync keeps Teams current through WorkOS or a GitHub organization. Happier doesn’t offer its own SCIM endpoint.',
         ],

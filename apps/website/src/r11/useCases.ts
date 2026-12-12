@@ -1182,6 +1182,10 @@ export const USE_CASES: UseCaseRecord[] = [
                 a: 'Yes. The Home is MIT licensed, runs with one command, and ships Kubernetes manifests for larger deployments.',
             },
             {
+                q: 'Can I start with a light stack and move to PostgreSQL?',
+                a: 'Yes, if your light stack uses PGlite and has no Team-linked Sessions. The experimental hstack migration preserves Session IDs. Keep the matching keys with your database backup so you can recover encrypted data.',
+            },
+            {
                 q: 'What can the Home see?',
                 a: 'In an end-to-end encrypted Account it stores encrypted content and the routing metadata it needs, never your code, prompts or tool output.',
             },
@@ -2037,7 +2041,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Choose Happier Voice or your own Voice setup',
-                detail: 'Use Happier Voice, included in plans with nothing to install, or your own Voice setup: speech on your own machine or with your own provider keys. Each one can see and steer your sessions.',
+                detail: 'Use Happier Voice with Pro or a paid Team plan, or run Voice on your own Machine or provider keys. Plans shows your remaining hosted minutes and offers prepaid packs when available.',
                 featureSlug: '/features/voice',
                 featureLabel: 'Voice',
                 shot: {
