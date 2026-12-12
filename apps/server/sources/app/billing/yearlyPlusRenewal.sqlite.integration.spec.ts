@@ -1,0 +1,111 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+
+import { createSmtpAuthEmailDelivery, type AuthEmailSmtpEnvelope } from '@/app/auth/email/authEmailAdapters';
+import { DEFAULT_PLAN_RETURN_URL } from '@/app/plans/planReturnUrl';
+import { db } from '@/storage/db';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+
+import { startBillingReconciliationWorker } from './billingReconciliationWorker';
+import { createPolarClient } from './polarClient';
+import { reconcileBillingForRef } from './reconcileBilling';
+
+const dayMs = 86_400_000;
+const yearlyProduct = '11111111-1111-4111-8111-111111111101';
+const monthlyProduct = '11111111-1111-4111-8111-111111111102';
+const env = { POLAR_ACCESS_TOKEN: 'sandbox-fixture', POLAR_SERVER: 'sandbox', HAPPIER_PLANS__CONFIG: JSON.stringify({
+    v: 1, graceDays: 0, supporter: null, teams: null,
+    plans: [{ id: 'plus', name: 'Plus', limits: { sessionRetentionDays: null, subagentRetentionDays: null,
+        toolOutputRetentionDays: null, pinnedSessions: null, artifactStorageBytes: null }, prices: [
+        { interval: 'month', amountMinor: 699, currency: 'usd', polarProductId: monthlyProduct },
+    ] }],
+}) };
+
+let harness: LightSqliteHarness;
+beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-yearly-renewal-' }); }, 120_000);
+afterAll(async () => { await harness?.close(); });
+
+it('sends and retries annual notices on the existing daily billing sweep and skips non-yearly renewals', async () => {
+    const accounts = await Promise.all(['yearly', 'cancelled', 'switching', 'monthly', 'too-late'].map(async kind => ({
+        kind, account: await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } }),
+    })));
+    const subscriptions = new Map(accounts.map(({ kind, account }) => [account.id, {
+        id: `subscription-${kind}`, status: 'active', product_id: kind === 'monthly' ? monthlyProduct : yearlyProduct,
+        recurring_interval: kind === 'monthly' ? 'month' : 'year', recurring_interval_count: 1,
+        current_period_end: kind === 'too-late' ? '2027-01-14T00:00:00.000Z' : '2027-01-31T00:00:00.000Z',
+        cancel_at_period_end: false,
+        product: { metadata: { happier_kind: 'plus', happier_interval: kind === 'monthly' ? 'month' : 'year' } },
+        customer: { external_id: account.id, email: `${kind}@example.test` },
+        amount: 6900, currency: 'usd', pending_update: null as { product_id: string } | null,
+    }]));
+    const subscriptionReads: string[] = [];
+    const fetchImpl: typeof fetch = async input => {
+        const url = new URL(String(input));
+        const accountId = url.searchParams.get('metadata[reference_id]') ?? '';
+        const subscription = subscriptions.get(accountId);
+        if (url.pathname === '/v1/subscriptions/') subscriptionReads.push(accountId);
+        const items = url.pathname === '/v1/subscriptions/' && subscription ? [subscription] : [];
+        return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
+    };
+    const polar = createPolarClient({ accessToken: 'sandbox-fixture', webhookSecret: null, baseUrl: 'https://sandbox-api.polar.sh' }, fetchImpl);
+    const mails: AuthEmailSmtpEnvelope[] = [];
+    let deliveryFails = true;
+    const mailDelivery = createSmtpAuthEmailDelivery({
+        config: { host: 'smtp.example.test', port: 587, secure: false, username: null, password: null,
+            fromAddress: 'sender@example.test', fromName: 'Happier' },
+        transport: { send: async mail => {
+            if (deliveryFails) throw new Error('SMTP boundary unavailable');
+            mails.push(mail);
+        } },
+    });
+    const dailyPass = async (now: string) => {
+        vi.setSystemTime(new Date(now));
+        const tomorrow = new Date(Date.parse(now) + dayMs);
+        const workerInput = { env, fetchImpl, mailDelivery };
+        const worker = startBillingReconciliationWorker(workerInput);
+        try {
+            await vi.waitFor(async () => {
+                const lock = await db.globalLock.findUnique({ where: { key: 'server.billing.daily-reconciliation' } });
+                expect(lock?.expiresAt).toEqual(tomorrow);
+            });
+        } finally {
+            await worker.stop();
+        }
+    };
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-30T00:00:00.000Z'));
+    try {
+        for (const { account } of accounts) await reconcileBillingForRef(account.id, { env, polar });
+        const [yearly, cancelled, switching] = [...subscriptions.values()];
+        cancelled.cancel_at_period_end = true;
+        switching.pending_update = { product_id: monthlyProduct };
+        subscriptionReads.length = 0;
+        await dailyPass('2026-12-31T00:00:00.000Z');
+        expect(subscriptionReads).toEqual([]);
+        await dailyPass('2027-01-01T00:00:00.000Z');
+        expect(mails).toEqual([]);
+
+        deliveryFails = false;
+        subscriptionReads.length = 0;
+        await dailyPass('2027-01-02T00:00:00.000Z');
+        expect(mails.map(mail => mail.to)).toEqual(['yearly@example.test']);
+        expect(subscriptionReads).toEqual([accounts[0].account.id]);
+        expect(mails[0].text).toContain('$69.00');
+        expect(mails[0].text).toContain('31 January 2027');
+        expect(mails[0].html).toContain(DEFAULT_PLAN_RETURN_URL);
+
+        subscriptionReads.length = 0;
+        await dailyPass('2027-01-03T00:00:00.000Z');
+        expect(subscriptionReads).toEqual([]);
+        expect(mails).toHaveLength(1);
+
+        yearly.current_period_end = '2028-01-31T00:00:00.000Z';
+        vi.setSystemTime(new Date('2027-01-31T00:00:00.000Z'));
+        await reconcileBillingForRef(accounts[0].account.id, { env, polar });
+        await dailyPass('2028-01-01T00:00:00.000Z');
+        expect(mails.map(mail => mail.to)).toEqual(['yearly@example.test', 'yearly@example.test']);
+        expect(mails[1].text).toContain('31 January 2028');
+    } finally {
+        vi.useRealTimers();
+    }
+});

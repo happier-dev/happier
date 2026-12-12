@@ -8,6 +8,8 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { billingRoutes } from './registerBillingRoutes';
 
 const productId = '11111111-1111-4111-8111-111111111101';
+const yearlyProductId = '11111111-1111-4111-8111-111111111102';
+const plusProductId = '11111111-1111-4111-8111-111111111103';
 const env = {
     POLAR_ACCESS_TOKEN: 'polar_oat_referral_test',
     POLAR_WEBHOOK_SECRET: 'whsec_referral_test',
@@ -17,7 +19,11 @@ const env = {
             presets: { monthly: [500], once: [500] }, polarProductIds: { once: productId } },
         plans: [{ id: 'pro', name: 'Pro', limits: { sessionRetentionDays: 90, subagentRetentionDays: 30,
             toolOutputRetentionDays: 30, pinnedSessions: 100, artifactStorageBytes: 1_000_000_000 },
-        prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd', polarProductId: productId }] }],
+        prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd', polarProductId: productId }] },
+        { id: 'plus', name: 'Plus', limits: { sessionRetentionDays: 90, subagentRetentionDays: 30,
+            toolOutputRetentionDays: 30, pinnedSessions: 100, artifactStorageBytes: 1_000_000_000 },
+        prices: [{ interval: 'month', amountMinor: 699, currency: 'usd', polarProductId: plusProductId },
+            { interval: 'year', amountMinor: 6900, currency: 'usd', polarProductId: yearlyProductId }] }],
     }),
 };
 
@@ -39,7 +45,7 @@ describe('first-touch web subscription referral attribution', () => {
             }
             if (path !== '/v1/checkouts/') return new Response('{}', { status: 404 });
             checkouts.push(JSON.parse(String(init?.body)));
-            return Response.json({ url: 'https://buy.polar.sh/referral-session' });
+                return Response.json({ url: 'https://buy.polar.sh/referral-session' });
         });
         const app = createAuthenticatedTestApp();
         billingRoutes(app, { env, fetchImpl });
@@ -86,6 +92,15 @@ describe('first-touch web subscription referral attribution', () => {
             await setClaimAge(91);
             expect((await checkout('plan:pro:month')).status).toBe(200);
             expect(checkouts[4]?.metadata).toEqual({ reference_id: account.id });
+
+            await setClaimAge(1);
+            expect((await checkout('plan:plus:month')).status).toBe(200);
+            expect((await checkout('plan:plus:year')).status).toBe(200);
+            const verifiedAttribution = { reference_id: account.id, affonso_referral: 'verified-first-touch-id' };
+            expect(checkouts.slice(5)).toEqual([plusProductId, yearlyProductId].map(id => ({
+                products: [id], external_customer_id: account.id, success_url: 'https://app.happier.dev/settings/plan',
+                metadata: verifiedAttribution, allow_discount_codes: false,
+            })));
         } finally {
             await app.close();
         }

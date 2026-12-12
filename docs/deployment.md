@@ -6319,9 +6319,14 @@ That metadata lets the Home recognize paid terms after the offer binding is
 removed. Leave the entry out to keep the offer and checkout off. Included
 allowances still reset monthly. Store mappings remain monthly.
 
-Polar handles refunds and renewal reminders. Before enabling the binding for
-customers, confirm the Polar organization's renewal reminder setting and verify
-its timing against the applicable renewal obligations.
+Polar handles refunds. In unreleased 0.3, the daily billing worker sends the
+yearly Plus renewal notice through Home transactional mail around 30 days before
+the annual charge. It finds due subscriptions using the stored period end and
+confirms the renewal with Polar before sending. A failed submission retries on
+the daily sweep while at least 15 days remain. Before enabling yearly Plus for
+customers, verify Home SMTP delivery within California's 15–45 day window and
+confirm the yearly product's Affonso rule described below.
+[California Attorney General renewal notice guidance](https://www.oag.ca.gov/news/press-releases/attorney-general-bonta-issues-consumer-alert-california%E2%80%99s-automatic-renewal-law)
 
 ### Removing the former Lite offer
 
@@ -6348,6 +6353,12 @@ Affonso program owns the commission rate, duration, and payment. Before
 enabling commissions, compare the program configuration with the approved 20%
 for the first 12 months of core and Team subscriptions, the $8 fixed override
 for each Max or Ultra invoice, and the $0 pack and add-on exclusions.
+For yearly Plus, apply the same percentage as monthly Plus to the first annual
+payment only, with no additional reward. Both checkouts send the same verified
+`affonso_referral` metadata. Confirm the yearly product matches the intended
+Affonso rule before enabling it. Polar sandbox sales do not appear in Affonso.
+[Affonso checkout integration](https://affonso.io/help/integrations/polar/polar-checkout-api),
+[Affonso incentive rules](https://affonso.io/help/commissions/what-are-incentives-and-rewards)
 
 `HAPPIER_BILLING__NATIVE_REFERRAL_OFFERS` is a private restart-time JSON catalog.
 With `v: 1`, set these fields for the monthly product identifiers already

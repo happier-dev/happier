@@ -9,6 +9,7 @@ import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portab
 
 import type { DerivedPlanFacts } from "./reconcileBilling";
 import { writeSubscriberTermsInTx, type SubscriberTerm } from "./subscriberIntake";
+import { isYearlyPlusRenewalNoticeDue, yearlyPlusRenewalReceiptKey } from "./yearlyPlusRenewal";
 
 export const providerPlanCandidatesKeyPrefix = "billing.provider-plan-candidates.v1:";
 const keyFor = (accountId: string) => `${providerPlanCandidatesKeyPrefix}${accountId}`;
@@ -89,7 +90,7 @@ export async function readNextLocalPlanGrantBoundary(now: Date): Promise<number 
     return Number.isFinite(next) ? next : null;
 }
 
-async function readDueAccountBillingPage(afterId: string | undefined, nowMs: number) {
+async function readDueAccountBillingPage(afterId: string | undefined, nowMs: number, canVerifyPolar: boolean) {
     const accounts = await db.account.findMany({
         where: {
             ...(afterId ? { id: { gt: afterId } } : {}),
@@ -111,17 +112,35 @@ async function readDueAccountBillingPage(afterId: string | undefined, nowMs: num
         select: { key: true, value: true },
     });
     const byKey = new Map(rows.map(row => [row.key, row.value]));
-    const accountIds = accounts.filter(({ id, planSource, planEndsAt, planRenews, customerReferralRewards }) => {
-        if (planRenews && (planSource === "polar" || planSource === "play") && customerReferralRewards.length) return true;
+    const upcomingRenewals = new Map<string, number>();
+    const accountIds = new Set(accounts.filter(({ id, planSource, planEndsAt, planRenews, customerReferralRewards }) => {
         const snapshot = parseProviderPlanSnapshot(byKey.get(keyFor(id)));
+        if (canVerifyPolar && snapshot?.verified) {
+            const yearly = snapshot.candidates.find(candidate => candidate.source === "polar" && candidate.interval === "year"
+                && candidate.renews && candidate.nextInterval !== "month");
+            if (yearly?.endsAtMs != null && isYearlyPlusRenewalNoticeDue(yearly.endsAtMs, nowMs)) {
+                upcomingRenewals.set(id, yearly.endsAtMs);
+            }
+        }
+        if (planRenews && (planSource === "polar" || planSource === "play") && customerReferralRewards.length) return true;
         if (!snapshot?.verified || !snapshot.subscriberOccupancyVerified) return true;
         // An expired manual overlay can hide a still-current provider plan.
         if (planSource === "manual" && planEndsAt !== null && planEndsAt.getTime() <= nowMs
             && snapshot.candidates.length > 0) return true;
         return snapshot.candidates.some(candidate => candidate.endsAtMs !== null && candidate.endsAtMs <= nowMs);
-    }).map(({ id }) => id);
+    }).map(({ id }) => id));
+    if (upcomingRenewals.size > 0) {
+        const receipts = await db.simpleCache.findMany({
+            where: { key: { in: Array.from(upcomingRenewals.keys(), yearlyPlusRenewalReceiptKey) } },
+            select: { key: true, value: true },
+        });
+        const sentPeriods = new Map(receipts.map(({ key, value }) => [key, value]));
+        for (const [id, endsAtMs] of upcomingRenewals) {
+            if (sentPeriods.get(yearlyPlusRenewalReceiptKey(id)) !== String(endsAtMs)) accountIds.add(id);
+        }
+    }
     return {
-        accountIds,
+        accountIds: [...accountIds],
         nextAfterId: accounts.length === BILLING_RECONCILE_PAGE_SIZE ? accounts.at(-1)?.id : undefined,
     };
 }
@@ -165,7 +184,7 @@ export async function* readDueAccountBillingIds(
     let afterId: string | undefined;
     const nowMs = now.getTime();
     do {
-        const page = await readDueAccountBillingPage(afterId, nowMs);
+        const page = await readDueAccountBillingPage(afterId, nowMs, canVerifyPolar);
         for (const id of page.accountIds) {
             if (visitedAccountIds.has(id)) continue;
             if (discoverPaidVaultAccounts) visitedAccountIds.add(id);
@@ -268,7 +287,7 @@ export async function readProviderPlanCandidatesInTx(
 
 export async function clearProviderPlanCandidatesInTx(tx: Tx, accountId: string): Promise<void> {
     await writeSubscriberTermsInTx(tx, "account", accountId, []);
-    await tx.simpleCache.deleteMany({ where: { key: { in: [keyFor(accountId), teamGraceKeyFor(accountId)] } } });
+    await tx.simpleCache.deleteMany({ where: { key: { in: [keyFor(accountId), teamGraceKeyFor(accountId), yearlyPlusRenewalReceiptKey(accountId)] } } });
 }
 
 const TeamGraceSchema = z.object({ planId: z.string(), endsAtMs: z.number(), voiceBillingBlocked: z.boolean() });

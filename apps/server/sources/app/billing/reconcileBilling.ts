@@ -114,6 +114,7 @@ type ReconcileBillingDeps = Readonly<{
     /** Grant writes and start/expiry sweeps use verified persisted facts, without provider HTTP. */
     localOnly?: boolean;
     recoverAlwaysOnAddOns?: (snapshot: ObservedAlwaysOnAddOnChanges) => Promise<void>;
+    onVerifiedYearlyRenewalReadback?: (accountId: string, subscriptions: readonly PolarSubscription[], config: PlansConfigV1) => Promise<void>;
 }>;
 
 /** `ref` is what a purchase carries: an Account id on Cloud, a supporter code otherwise. */
@@ -479,6 +480,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             }
             let changed = movedFrom !== null;
             let checkoutReceipt: BillingCheckoutReceiptV1 | undefined;
+            let verifiedPolarSubscriptions: readonly PolarSubscription[] | undefined;
             const alwaysOnPlanId = table.config?.alwaysOn?.planId ?? null;
             for (const { id, facts, providerPlans, subscriberTerms, queue, addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber, checkoutOrder } of freshEntries) {
                 const account = isAccountIdForStorageKey(id)
@@ -493,6 +495,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 });
                 changed ||= supporter.changed;
                 if (!account) continue;
+                if (deps.onVerifiedYearlyRenewalReadback && account.id === destination.id) verifiedPolarSubscriptions = subscriptions;
                 if (account.planSource === "team" && account.plan && account.planEndsAt) {
                     await rememberTeamGraceInTx(tx, account.id, { planId: account.plan, endsAt: account.planEndsAt,
                         voiceBillingBlocked: false });
@@ -573,10 +576,13 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 }
                 changed ||= plan.changed || addOnsChanged || backupVaultChanged || voicePacksChanged;
             }
-            return { changed, recovery, checkoutReceipt };
+            return { changed, recovery, checkoutReceipt, verifiedPolarSubscriptions };
         }, { isolationLevel: "Serializable" });
         const polar = deps.polar;
         const config = table.config;
+        if (polar && config && result.verifiedPolarSubscriptions?.length) {
+            await deps.onVerifiedYearlyRenewalReadback?.(destination.id, result.verifiedPolarSubscriptions, config);
+        }
         if (config && polar) await schedulePolarReferralCreditsForRenewal(polar, config, referralCreditReferrers, deps.env);
         if (config && deps.revenueCat) await schedulePlayReferralCredits(deps.revenueCat, config, playCreditReferrers, now);
         if (polar) {

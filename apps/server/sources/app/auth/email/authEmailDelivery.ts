@@ -86,7 +86,17 @@ export type BackupVaultLapseNoticeV1 = Readonly<{
     deletionAt: Date;
 }>;
 
+export type YearlyPlusRenewalNoticeV1 = Readonly<{
+    kind: "yearly_plus_renewal_notice";
+    to: AuthEmailRecipient;
+    renewsAt: Date;
+    amountMinor: number;
+    currency: string;
+    manageUrl: string;
+}>;
+
 export type AuthEmailMessage =
+    | YearlyPlusRenewalNoticeV1
     | BackupVaultLapseNoticeV1
     | MailDeliveryTestV1
     | InvitationEmailV1

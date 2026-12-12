@@ -110,6 +110,23 @@ function renderDocument(params: Readonly<{
 
 export async function renderAuthEmailV1(message: AuthEmailMessage): Promise<RenderedAuthEmailV1> {
     switch (message.kind) {
+        case "yearly_plus_renewal_notice": {
+            const heading = "Your yearly Happier Plus subscription is renewing";
+            const currency = new Intl.NumberFormat("en-US", { style: "currency", currency: message.currency });
+            const minorDigits = currency.resolvedOptions().maximumFractionDigits;
+            const price = currency.format(message.amountMinor / 10 ** (minorDigits ?? 2));
+            const document = renderDocument({
+                heading,
+                paragraphs: [
+                    `Your Happier Plus subscription will automatically renew for another year on ${formatAuthEmailUtcTimestampV1(message.renewsAt)} unless you cancel before then.`,
+                    `Your current yearly price is ${price}, charged once a year. You can review your billing details in the portal.`,
+                    "To stop the renewal, open Manage billing in Happier and cancel your subscription in the billing portal.",
+                ],
+                action: { label: "Open your plan", url: message.manageUrl },
+                closing: ["For help with Happier billing, email hello@happier.dev."],
+            });
+            return { subject: heading, ...document };
+        }
         case "backup_vault_lapse_notice": {
             const heading = message.phase === "read_only"
                 ? "Your Backup Vault is now read-only"

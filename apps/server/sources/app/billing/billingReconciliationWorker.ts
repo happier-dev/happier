@@ -1,4 +1,6 @@
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
+import type { AuthEmailDelivery } from "@/app/auth/email/authEmailDelivery";
+import { createHomeAuthEmailDelivery } from "@/app/auth/email/homeAuthEmailDelivery";
 import { listBackupVaultPolarProductIds, readBackupVaultConfig } from "@/app/plans/backupVaultConfig";
 import { readHostedTeamOffer } from "@/app/teams/memberships/teamGrowth";
 import { subscribeHomeWorkerWake } from "@/app/workers/homeWorkerWake";
@@ -17,6 +19,7 @@ import { reconcileBillingForRef, reconcileLocalBillingInTx } from "./reconcileBi
 import { reconcileTeamBilling } from "./reconcileTeamBilling";
 import { createRevenueCatClient } from "./revenueCatClient";
 import { drainTeamBillingCancellationOutbox } from "./teamBillingCancellation";
+import { deliverYearlyPlusRenewalNotice } from "./yearlyPlusRenewal";
 
 const UTC_DAY_MS = 86_400_000;
 const BILLING_SWEEP_LOCK_KEY = "server.billing.daily-reconciliation";
@@ -30,10 +33,12 @@ export function startBillingReconciliationWorker(input: Readonly<{
     env?: NodeJS.ProcessEnv;
     fetchImpl?: typeof fetch;
     redisEnabled?: boolean;
+    mailDelivery?: AuthEmailDelivery;
 }> = {}): { stop: () => Promise<void> } {
     const { polar: polarConfig, revenueCat: revenueCatConfig } = readBillingConfig(input.env ?? process.env);
     const polar = polarConfig ? createPolarClient(polarConfig, input.fetchImpl) : null;
     const revenueCat = revenueCatConfig ? createRevenueCatClient(revenueCatConfig.secret, input.fetchImpl) : null;
+    const mailDelivery = input.mailDelivery ?? createHomeAuthEmailDelivery();
 
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -127,6 +132,15 @@ export function startBillingReconciliationWorker(input: Readonly<{
             await apply("account", id, () => reconcileBillingForRef(id, {
                 env, polar, revenueCat,
                 recoverAlwaysOnAddOns: polar ? snapshot => recoverPendingPolarAddOnChanges(snapshot, { env, polar }) : undefined,
+                onVerifiedYearlyRenewalReadback: async (accountId, subscriptions, config) => {
+                    if (shouldStop()) return;
+                    try {
+                        await deliverYearlyPlusRenewalNotice({ accountId, subscriptions, config, env, mailDelivery });
+                    } catch (error) {
+                        log({ module: 'billing', level: 'warn' }, 'Yearly Plus renewal notice deferred',
+                            error instanceof Error ? error.name : 'Error');
+                    }
+                },
             }));
         }
 
