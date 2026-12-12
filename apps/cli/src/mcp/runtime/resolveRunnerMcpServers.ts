@@ -446,7 +446,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
   if (accountCredentials && !managedMcpExplicitlyEmpty) {
     const startup = readMcpServersSettingsForStartup({ snapshot: accountSnapshot, settings: accountSettings });
     if (startup.status === 'ready') mcpSettings = startup.settings;
-    else await publishCapabilityNotice([{ kind: 'mcp_server', name: 'MCP servers', code: startup.error.code, detail: startup.error.reason }]);
+    else await publishCapabilityNotice([{ kind: 'mcp_server', name: 'Saved MCP servers', code: startup.error.code, detail: startup.error.reason }]);
   }
   recordStartupPhase('catalog_admission');
   const mcpCatalog = accountSnapshot?.mcpServerCatalog;

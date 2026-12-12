@@ -1321,7 +1321,7 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       expect(Object.keys(result.mcpServers)).toEqual(includeHappierMcpServer ? ['happier'] : []);
       expect(events).toHaveLength(1);
       expect(readSessionCapabilityNoticeV1(events[0])).toEqual({ v: 1, items: [{
-        kind: 'mcp_server', name: 'MCP servers', code: 'mcp_catalog_unavailable', detail: 'unreachable',
+        kind: 'mcp_server', name: 'Saved MCP servers', code: 'mcp_catalog_unavailable', detail: 'unreachable',
       }] });
     } finally { await result.happierMcpServer.stop(); }
   });
@@ -1342,7 +1342,9 @@ describe('resolveRunnerMcpServers catalog admission', () => {
     let connection: Awaited<ReturnType<typeof connectSessionMcpClient>> | undefined;
     const httpClient = new Client({ name: 'optional-mcp-startup', version: '1' });
     try {
-      expect(readSessionCapabilityNoticeV1(events[0])?.items[0]).toMatchObject({ code: 'mcp_catalog_unavailable', detail: 'catalog-unobserved' });
+      expect(readSessionCapabilityNoticeV1(events[0])?.items[0]).toMatchObject({
+        name: 'Saved MCP servers', code: 'mcp_catalog_unavailable', detail: 'catalog-unobserved',
+      });
       if (result.sessionMcpContext) connection = await connectSessionMcpClient(result.sessionMcpContext);
       else await httpClient.connect(new StreamableHTTPClientTransport(new URL(result.happierMcpServer.url)));
       const client = connection?.client ?? httpClient;
