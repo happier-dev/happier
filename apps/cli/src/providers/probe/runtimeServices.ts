@@ -277,10 +277,10 @@ export type ResolveContributedProviderCatalogParsers = (
 ) => Promise<ContributedProviderCatalogParserBinding | null>;
 
 async function acquireContributedProviderCatalogParsers(
-  happyHomeDir: string,
+  acquireRuntimeLease: () => Promise<PluginRuntimeRegistryLease>,
   identity: Readonly<{ pluginId: string; localId: string }>,
 ): Promise<ContributedProviderCatalogParserBinding | null> {
-  const lease = await acquireAuthoritativePluginRuntimeRegistryLease({ happyHomeDir });
+  const lease = await acquireRuntimeLease();
   try {
     const acquired = await lease.registry.acquireProviderCatalogParsers?.(identity);
     // Acquisition admits the parser once. A finite probe keeps its captured
@@ -408,6 +408,8 @@ export function createRuntimeProviderServices(input: RuntimeProviderServicesInpu
 
 export function composeRuntimeProviderServices(input: RuntimeProviderServicesInput) {
   const happyHomeDir = input.happyHomeDir ?? configuration.happyHomeDir;
+  const acquireRuntimeLease = input.acquireRuntimeLease
+    ?? (() => acquireAuthoritativePluginRuntimeRegistryLease({ happyHomeDir }));
   const resolveRegistry = input.resolveRegistry ?? (input.registry
     ? () => input.registry!
     : async () => {
@@ -427,7 +429,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
       });
   const resolveContributedCatalogParsers = input.resolveContributedCatalogParsers
     ?? ((identity: Readonly<{ pluginId: string; localId: string }>) =>
-      acquireContributedProviderCatalogParsers(happyHomeDir, identity));
+      acquireContributedProviderCatalogParsers(acquireRuntimeLease, identity));
   const resolveContributedUsageParsers = input.resolveContributedUsageParsers ?? (async (identity) => {
     const lease = await acquireAuthoritativePluginRuntimeRegistryLease({ happyHomeDir });
     try {
@@ -467,13 +469,18 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
       : {}),
     ...(input.openTeamDirect ? { openTeamDirect: input.openTeamDirect } : {}),
   });
+  const readManagedModelCatalogs = input.readManagedModelCatalogs;
   const catalogService = createProviderCatalogService({
     client,
     authorization,
     runtimeStore,
     createObservationId: input.createObservationId ?? randomUUID,
     ...(input.localCatalogFallback ? { localCatalogFallback: input.localCatalogFallback } : {}),
-    readManagedModelCatalogs: input.readManagedModelCatalogs,
+    readManagedModelCatalogs: readManagedModelCatalogs && (request => {
+      const { scope } = request;
+      if (!scope || scope.resolveContributedCatalogParsers) return readManagedModelCatalogs(request);
+      return readManagedModelCatalogs({ ...request, scope: { ...scope, resolveContributedCatalogParsers } });
+    }),
     managedCatalogRuntime: input.managedCatalogRuntime ?? createProviderManagedCatalogRuntimePort({
       happyHomeDir,
       ...(input.resolveSharedGateway ? { resolveSharedGateway: input.resolveSharedGateway } : {}),

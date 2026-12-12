@@ -376,6 +376,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     ...(input.registry ? { registry: input.registry } : {}),
     ...(input.secretSources ? { secretSources: input.secretSources } : {}),
     ...(input.resolveRegistry ? { resolveRegistry: input.resolveRegistry } : {}),
+    ...(input.acquireRuntimeLease ? { acquireRuntimeLease: input.acquireRuntimeLease } : {}),
     ...(input.getAccountSettingsSnapshot
       ? { getAccountSettingsSnapshot: input.getAccountSettingsSnapshot }
       : {}),

@@ -40,6 +40,7 @@ import { createConnectedAccountRequestAuthService } from '@/daemon/connectedServ
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { createAgentProviderCatalogObservationService } from './agentCatalogObservation';
 import { createProviderProbeScheduler } from './scheduler';
+import { parseProviderCatalogResponse } from './parsers';
 
 const temporaryPaths: string[] = [];
 afterEach(async () => {
@@ -149,7 +150,7 @@ describe('managed Provider catalog runtime composition', () => {
       endpointTemplates: [{ id: 'chat', protocol: 'openai-chat', baseUrl: 'https://api.example.test/v1',
         capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
       catalog: { source: 'probe', manualModelPolicy: 'catalog-only', sourceRegistryVersion: 'upstream-v1',
-        probes: [{ endpointTemplateId: 'chat', path: '/models/user', parser: 'openai-models' }] },
+        probes: [{ endpointTemplateId: 'chat', path: '/models/user', parser: 'upstream-models' }] },
     });
     const registry = {
       providersByContributionKey: new Map([[contributionKey, {
@@ -391,6 +392,10 @@ describe('managed Provider catalog runtime composition', () => {
       readPluginOccurrenceId: () => 'activation-7',
       acquireManagedProviderRuntime,
       createManagedProviderRuntimeInvocationServices,
+      acquireProviderCatalogParsers: async (identity: typeof observationIdentity) =>
+        identity.pluginId === observationIdentity.pluginId && identity.localId === observationIdentity.localId
+          ? { parsersByFormat: { 'upstream-models': (body: unknown) => parseProviderCatalogResponse('openai-models', body) } }
+          : null,
     } as unknown as ResolvedExecutablePluginRuntimeRegistry;
     const successorRegistry = {
       generation: 8,
@@ -403,14 +408,13 @@ describe('managed Provider catalog runtime composition', () => {
       createManagedProviderRuntimeInvocationServices,
     } as unknown as ResolvedExecutablePluginRuntimeRegistry;
     const releaseRegistryLease = vi.fn(async () => undefined);
-    const managedCatalogRuntimePort = createProviderManagedCatalogRuntimePort({
-      acquireRegistryLease: async () => Object.freeze({
-        registry: returnSuccessorRegistry ? successorRegistry : runtimeRegistry,
-        source: 'active' as const,
-        durableRevision: -1,
-        release: releaseRegistryLease,
-      }),
+    const acquireRegistryLease = async () => Object.freeze({
+      registry: returnSuccessorRegistry ? successorRegistry : runtimeRegistry,
+      source: 'active' as const,
+      durableRevision: -1,
+      release: releaseRegistryLease,
     });
+    const managedCatalogRuntimePort = createProviderManagedCatalogRuntimePort({ acquireRegistryLease });
     const startupAdmissions: { reads: number }[] = [];
     const managedCatalogRuntime: typeof managedCatalogRuntimePort = {
       launch: async input => {
@@ -492,7 +496,7 @@ describe('managed Provider catalog runtime composition', () => {
       resolveManagedPurposeBindingIntentSelection: bindingOwner.resolveBindingIntentSelection,
       modelSettingsMutation: unavailable,
       ...(observedOnly ? { observeConnectedAccountSourceModels: observation.observe } : {}),
-      ...(observedOnly ? { managedCatalogRuntime } : {}),
+      ...(observedOnly ? { managedCatalogRuntime, acquireRuntimeLease: acquireRegistryLease } : {}),
     });
     if (observedOnly) {
       const listing = management.models(identity);
