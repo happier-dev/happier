@@ -147,6 +147,7 @@ export type WorkflowTriggerSectionProps = Readonly<{
     draft: WorkflowTriggerDraft;
     onChangeDraft: (next: WorkflowTriggerDraft) => void;
     onEditSeedApplied?: React.ComponentProps<typeof TriggerPluginEventRows>['onEditSeedApplied'];
+    retainedEvent?: React.ComponentProps<typeof TriggerPluginEventRows>['retainedEvent'];
     status: 'loading' | 'ready' | 'failed';
     onRetry: () => void;
     /** The steps have unsaved changes, so the description adds "Save to include your changes." */
@@ -448,6 +449,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     {...placement}
                     workspaceRefId={runsOn?.workspaceRefId}
                     accountLifetime={props.accountLifetime}
+                    retainedEvent={props.retainedEvent}
                     sessionId={lifetimeSessionId}
                     sessionContext={sessionContext}
                     {...(savedSchedule ? { savedNextRunAt: props.set?.enabled ? readNextRunAt(row) : null,

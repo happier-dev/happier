@@ -2796,6 +2796,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         onRemove: (clientId: string) => { void onUndoAddedTrigger(clientId); } }),
         [triggers.incomplete, onChangeIncompleteTriggers, onUndoAddedTrigger]);
     const startContext = definitionDraftSeed?.startContext;
+    const retainedEvent = definitionDraftSeed?.retainedEvent;
     const savedDefinitionId = saved?.definitionId;
     const triggerBodyProps = React.useMemo(() => {
         if (!canManagePersonalTriggers || draftId === null || !accessResolved || contentScopeKey !== accountScopeKey) return null;
@@ -2804,6 +2805,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             accountLifetime: props.accountLifetime,
             testIDPrefix: 'workflow-editor',
             startContext,
+            retainedEvent,
             workflowDefinitionId: savedDefinitionId,
             set: triggers.set,
             draft: triggers.draft,
@@ -2856,6 +2858,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         onUndoAddedTrigger,
         projectTarget,
         props.accountLifetime,
+        retainedEvent,
         saveFromUi,
         savedDefinitionId,
         startContext,

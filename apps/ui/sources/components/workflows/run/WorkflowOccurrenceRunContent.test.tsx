@@ -1047,6 +1047,41 @@ describe('canonical Run page occurrence target', () => {
         expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(0);
     });
 
+    it('previews the edited filter against the exact retained Event without running the Workflow', async () => {
+        const { WorkflowTriggerSection } = await import('../triggers/WorkflowTriggerSection');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the active draft Account');
+        const retained = privateDetail(run({ updatedAt: 12 }));
+        const body = detail(retained, {
+            triggerEvidenceEnvelope: retained.triggerEvidenceEnvelope,
+            workflowRun: { recipeKind: 'workflow-v2', workflowRunId: retained.id },
+        });
+        if (body.cause.kind !== 'trigger' || body.cause.triggerKind !== 'pluginEvent') throw new Error('Expected Event cause');
+        const { eventRef } = body.cause.evidence;
+        const source = { eventRef, sourceInstanceId: 'repository-acme-example', sourceContractVersion: 1 };
+        harness.answer(serverId, DETAIL_PATH, { body });
+        const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="observed" set={null}
+            accountLifetime={lifetime} retainedEvent={{ ...source, automationId: body.automationId, runId: body.id,
+                occurrenceKey: body.cause.occurrenceKey }}
+            draft={{ adds: [{ clientId: 'repo', trigger: { ...source, kind: 'pluginEvent', enabled: false,
+                sourceConfig: {}, displayLabel: 'Repository', maximumObservationAgeMs: null,
+                filter: { v: 1, all: [{ field: '/issue/number', op: 'eq', value: 99 }] },
+                observationTransport: { kind: 'socket', watcherMaterializationRef: {
+                    machineId: 'machine-1', pluginId: eventRef.pluginId, materializationId: 'repo-watcher',
+                } },
+            } }], updates: {}, removes: [] }}
+            onChangeDraft={vi.fn()} status="ready" onRetry={vi.fn()} stepsUnsaved
+            whereTarget={null} whereSummary={null} inputs={[]} />);
+        expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(0);
+        await screen.pressByTestIdAsync('observed-trigger:new:repo-test');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('/issue/number'));
+        expect(screen.getTextContent()).toContain('workflows.triggers.activity.filterRejected');
+        expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(1);
+        expect(harness.requestsFor(LIST_PATH)).toHaveLength(0);
+        expect(harness.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(0);
+    });
+
     it('shows the requester’s typed failure when the occurrence never started a step', async () => {
         const row = run({ state: 'failed', errorCode: 'target_unavailable', updatedAt: 12 });
         const screen = await respond(row, {

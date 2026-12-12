@@ -10,6 +10,8 @@ import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
+import { arePluginContributionIdentitiesEqual } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
+import type { WorkflowRetainedEventDraftRef } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import type { TriggerWhenValue } from './sessionTriggerForm';
@@ -43,6 +45,7 @@ export function TriggerPluginEventRows(props: Readonly<{
     eventTitle?: string;
     eventEdit?: Readonly<{ automationId: string; triggerId: string }>;
     activityEvent?: AutomationRunPluginEventTriggerEvidenceV1;
+    retainedEvent?: WorkflowRetainedEventDraftRef;
     editing?: boolean;
     onEditingChange?: (editing: boolean) => void;
     editorMaxHeight?: number;
@@ -88,6 +91,11 @@ export function TriggerPluginEventRows(props: Readonly<{
     const sourceLabel = props.when.value?.displayLabel
         ?? (props.initialEventEditSeed ?? matchingSeedRead?.seed)?.source.displayLabel;
     const eventRef = props.when.value?.eventRef ?? props.when.eventRef;
+    const source = props.when.value;
+    const retained = props.retainedEvent;
+    const matchesRetained = source && retained && source.sourceInstanceId === retained.sourceInstanceId
+        && source.sourceContractVersion === retained.sourceContractVersion
+        && arePluginContributionIdentitiesEqual(source.eventRef, retained.eventRef);
     const readStatus = props.initialEventEditSeed ? 'ready'
         : matchingSeedRead?.status ?? 'loading';
     const renderSeedRead = () => {
@@ -117,7 +125,9 @@ export function TriggerPluginEventRows(props: Readonly<{
                 title={t(props.when.value || props.eventEdit ? 'workflows.triggers.popover.editEvent' : 'workflows.triggers.popover.configureEvent')}
                 subtitle={props.eventTitle}
                 detail={sourceLabel} onPress={() => setEditing(true)} />}
-        {props.activityEvent ? <TriggerEventDiagnostic testID={`${props.testID}-test`} kind="evidence"
+        {matchesRetained ? <TriggerEventDiagnostic testID={`${props.testID}-test`} kind="retained"
+            retainedEvent={retained} trigger={source} serverId={props.serverId} disabled={editing} />
+            : props.activityEvent ? <TriggerEventDiagnostic testID={`${props.testID}-test`} kind="evidence"
             evidence={props.activityEvent} trigger={props.when.value} serverId={props.serverId} disabled={editing} /> : null}
     </>;
 }

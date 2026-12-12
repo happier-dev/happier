@@ -201,6 +201,7 @@ export function WorkflowTriggerBlock(
     /** Borrowed by the existing PR picker and scope controls; carries no independent read or controller. */
     sessionContext?: WorkflowTriggerStartContext['session'];
     eventEdit?: Readonly<{ automationId: string; triggerId: string }>;
+    retainedEvent?: React.ComponentProps<typeof TriggerPluginEventRows>['retainedEvent'];
     initialEventSeed?: React.ComponentProps<typeof TriggerPluginEventRows>['initialEventSeed'];
     /** An exact native occurrence already owns its source. Save completes its enrollment. */
     nativeSourceName?: string;
@@ -268,6 +269,7 @@ export function WorkflowTriggerBlock(
       machineId={props.machineId}
       serverId={props.serverId}
       eventEdit={props.eventEdit}
+      retainedEvent={props.retainedEvent}
       initialEventSeed={props.initialEventSeed}
       onEditSeedApplied={props.onEditSeedApplied}
       editing={eventStep.editing}

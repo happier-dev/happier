@@ -140,7 +140,7 @@ export function readWorkflowEventDraftIntent(
 export function readWorkflowPluginEventDraftIntent(
   fact: Extract<WorkflowActivityFact, { kind: 'pluginEvent' }>,
   seed: PluginEventAutomationEditSeed,
-): Pick<WorkflowDefinitionDraftSeed, 'trigger' | 'definition' | 'project'> | null {
+): Pick<WorkflowDefinitionDraftSeed, 'trigger' | 'definition' | 'project' | 'retainedEvent'> | null {
   if (seed.automationId !== fact.automationId
     || seed.triggerId !== fact.cause.triggerId
     || seed.expectedTriggerRevision !== fact.cause.triggerRevision
@@ -161,6 +161,10 @@ export function readWorkflowPluginEventDraftIntent(
     trigger,
     ...(starter ? { definition: starter.definition } : {}),
     ...(project?.success ? { project: project.data } : {}),
+    retainedEvent: {
+      automationId: fact.automationId, runId: fact.runId, occurrenceKey: fact.cause.occurrenceKey,
+      eventRef: seed.eventRef, sourceInstanceId: seed.source.sourceInstanceId, sourceContractVersion: seed.source.sourceContractVersion,
+    },
   };
 }
 

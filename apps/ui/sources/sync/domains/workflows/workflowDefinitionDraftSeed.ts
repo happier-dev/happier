@@ -1,5 +1,6 @@
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import type { AutomationEventTestInputV1 } from '@happier-dev/protocol/automations/automationEventTestV1';
 import type { WorkflowStarterSessionTarget } from '@happier-dev/protocol/workflows/builtins/examples';
 import type { WorkflowDefinitionCaptureResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -15,6 +16,12 @@ import type { WorkflowTriggerIncomplete, WorkflowTriggerDraftSeedIntent, Workflo
 import { readWorkflowEditorDraftSeed, storeWorkflowEditorDraftSeed } from './workflowEditorDraftSeed';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
+export type WorkflowRetainedEventDraftRef = Readonly<{
+    automationId: string;
+    runId: string;
+    occurrenceKey: string;
+}> & Pick<NonNullable<AutomationEventTestInputV1['trigger']>, 'eventRef' | 'sourceInstanceId' | 'sourceContractVersion'>;
+
 /** Unsaved authoring copy only: no Artifact identity or grants. Source selection is not placement. */
 export type WorkflowDefinitionDraftSeed = Readonly<{
     name: string;
@@ -28,6 +35,8 @@ export type WorkflowDefinitionDraftSeed = Readonly<{
     triggers?: WorkflowTriggerSnapshot;
     incompleteTriggers?: WorkflowTriggerIncomplete;
     trigger?: AutomationTriggerDefinitionInput;
+    /** Exact source evidence for explicit filter preview; stays out of the saved Workflow. */
+    retainedEvent?: WorkflowRetainedEventDraftRef;
     /** Event declaration retained with its trigger for local validation and history. */
     payloadSchema?: PluginJsonSchemaV2 | null;
     /** An unconfigured source stays with the ordinary When editor until enrollment completes. */
