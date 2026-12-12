@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { designFolderTree, type DesignFolder } from './designHomeFolders.js';
+import { designFolderTree, readDesignFolderList, type DesignFolder } from './designHomeFolders.js';
+
+it('preserves the Artifact organization refusal for the Home folder list', () => {
+  expect(() => readDesignFolderList({ status: 'unavailable', reason: 'account_data_unavailable' }))
+    .toThrow('account_data_unavailable');
+});
 
 describe('designFolderTree', () => {
   it('computes nested counts, sorted children, paths, and stable empty child arrays without per-design ancestor rescans', () => {

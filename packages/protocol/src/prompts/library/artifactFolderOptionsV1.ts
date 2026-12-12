@@ -40,6 +40,27 @@ function resolveFolderComparators(): Readonly<{
   };
 }
 
+type FolderIdentity = Pick<ArtifactFolderRow, 'id' | 'name' | 'parentId'>;
+
+/** Normalize parent links and sibling order once for navigation trees and folder choices. */
+export function projectArtifactFolderTreeV1<Row extends FolderIdentity>(rows: readonly Row[]) {
+  const byId = new Map(rows.map(row => [row.id, row]));
+  const parentOf = (row: Row) => row.parentId !== null && row.parentId !== row.id && byId.has(row.parentId)
+    ? row.parentId
+    : null;
+  const children = new Map<string | null, Row[]>();
+  for (const row of rows) {
+    const parent = parentOf(row);
+    const siblings = children.get(parent);
+    if (siblings) siblings.push(row);
+    else children.set(parent, [row]);
+  }
+  const { compareName, compareId } = resolveFolderComparators();
+  const byName = (left: Row, right: Row) => compareName(left.name, right.name) || compareId(left.id, right.id);
+  for (const rows of children.values()) if (rows.length > 1) rows.sort(byName);
+  return { byId, children, byName, parentOf };
+}
+
 /**
  * The person's folder tree as one ordered choice list: parents before their children, siblings by name, each nested
  * folder naming where it lives so two same-named folders stay apart. A folder whose parent is gone stays at the top
@@ -48,30 +69,12 @@ function resolveFolderComparators(): Readonly<{
 export function projectArtifactFolderChoicesV1(
   rows: readonly ArtifactFolderRow[],
 ): ArtifactFolderChoiceV1[] {
-  const ids = new Set<string>();
-  for (let i = 0; i < rows.length; i += 1) {
-    ids.add(rows[i]!.id);
-  }
-  const children = new Map<string | null, ArtifactFolderRow[]>();
-  for (let i = 0; i < rows.length; i += 1) {
-    const row = rows[i]!;
-    const parent =
-      row.parentId !== null && ids.has(row.parentId) && row.parentId !== row.id
-        ? row.parentId
-        : null;
-    const bucket = children.get(parent);
-    if (bucket) bucket.push(row);
-    else children.set(parent, [row]);
-  }
-  const { compareName, compareId } = resolveFolderComparators();
-  const byName = (left: ArtifactFolderRow, right: ArtifactFolderRow) =>
-    compareName(left.name, right.name) || compareId(left.id, right.id);
+  const { children, byName } = projectArtifactFolderTreeV1(rows);
   const choices: ArtifactFolderChoiceV1[] = [];
   const placed = new Set<string>();
   const visit = (parent: string | null, description: string) => {
     const bucket = children.get(parent);
     if (!bucket) return;
-    if (bucket.length > 1) bucket.sort(byName);
     for (let i = 0; i < bucket.length; i += 1) {
       const row = bucket[i]!;
       if (placed.has(row.id)) continue;

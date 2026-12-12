@@ -3,7 +3,8 @@
  * `artifact.folders.list({ artifactIds })` answer projects them. Filing is the host's (the Artifact organisation
  * owner); this module only reads its answer. Pure: no React, no host calls.
  */
-import { isRecord } from '@happier-dev/plugin-sdk';
+import type { PluginUiActionResultFor } from '@happier-dev/plugin-sdk/ui';
+import { projectArtifactFolderTreeV1 } from '@happier-dev/plugin-sdk/resources';
 
 export type DesignFolder = Readonly<{
   id: string;
@@ -20,43 +21,10 @@ export type DesignFolderRead = Readonly<{
   placements: readonly DesignFolderPlacement[];
 }>;
 
-/** One `artifact.folders.list` answer; an unavailable or malformed one is a failure with the page's own words. */
-export function readDesignFolderList(
-  result: unknown,
-  failure: string,
-): DesignFolderRead {
-  if (
-    !isRecord(result) ||
-    result.status !== 'ready' ||
-    !Array.isArray(result.items)
-  )
-    throw new Error(failure);
-  const folders = result.items.flatMap((item: unknown): DesignFolder[] =>
-    isRecord(item) &&
-    typeof item.id === 'string' &&
-    typeof item.name === 'string'
-      ? [
-          {
-            id: item.id,
-            name: item.name,
-            parentId: typeof item.parentId === 'string' ? item.parentId : null,
-          },
-        ]
-      : [],
-  );
-  const placements = (
-    Array.isArray(result.placements) ? result.placements : []
-  ).flatMap((placement: unknown): DesignFolderPlacement[] =>
-    isRecord(placement) && typeof placement.artifactId === 'string'
-      ? [
-          [
-            placement.artifactId,
-            typeof placement.folderId === 'string' ? placement.folderId : null,
-          ],
-        ]
-      : [],
-  );
-  return { folders, placements };
+/** One authoritative folder-list result already admitted by the Action host. */
+export function readDesignFolderList(result: PluginUiActionResultFor<'artifact.folders.list'>): DesignFolderRead {
+  if (result.status === 'unavailable') throw new Error(result.reason);
+  return { folders: result.items, placements: (result.placements ?? []).map(({ artifactId, folderId }) => [artifactId, folderId]) };
 }
 
 /**
@@ -79,26 +47,7 @@ export function designFolderTree(
   designIds: readonly string[],
   placements: ReadonlyMap<string, string | null>,
 ): DesignFolderTree {
-  const byId = new Map<string, DesignFolder>();
-  for (const folder of folders) byId.set(folder.id, folder);
-  const parentOf = (folder: DesignFolder) =>
-    folder.parentId !== null &&
-    folder.parentId !== folder.id &&
-    byId.has(folder.parentId)
-      ? folder.parentId
-      : null;
-  const children = new Map<string | null, DesignFolder[]>();
-  for (const folder of folders) {
-    const parent = parentOf(folder);
-    let list = children.get(parent);
-    if (!list) {
-      list = [];
-      children.set(parent, list);
-    }
-    list.push(folder);
-  }
-  for (const list of children.values())
-    list.sort((left, right) => left.name.localeCompare(right.name));
+  const { byId, children, parentOf } = projectArtifactFolderTreeV1(folders);
   // Walks up from a folder; a cycle in a damaged tree stops at the first repeat.
   const ancestry = (folderId: string) => {
     const chain: DesignFolder[] = [];

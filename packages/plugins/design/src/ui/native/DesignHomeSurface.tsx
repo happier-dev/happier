@@ -248,7 +248,6 @@ function useDesignFolders(
       try {
         const answer = readDesignFolderList(
           await hostApi.executeAction('artifact.folders.list', { artifactIds: [...ids] }),
-          FOLDERS_FAILURE,
         );
         setIndex((current) => {
           const placements = new Map(current.placements);

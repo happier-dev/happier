@@ -13,15 +13,18 @@ export type DesignProjectChoice = Readonly<{
   label: string;
 }>;
 
+/** Read the Project owner's list. Consumers choose between Projects or exact checkouts. */
+export async function readDesignProjectRows(executeAction: ExecuteAction, serverId: string, signal: AbortSignal) {
+  return ProjectsListOutputV1Schema.parse(await executeAction('projects.list', { serverId }, { signal }));
+}
+
 /** The Projects a Work can be linked to: one row per Project, preferring the listing that carries its Project Source. */
 export async function listDesignProjects(
   executeAction: ExecuteAction,
   serverId: string,
   signal: AbortSignal,
 ) {
-  const page = ProjectsListOutputV1Schema.parse(
-    await executeAction('projects.list', { serverId }, { signal }),
-  );
+  const page = await readDesignProjectRows(executeAction, serverId, signal);
   const projects = new Map<string, (typeof page.items)[number]>();
   for (const item of page.items) {
     const current = projects.get(item.project.projectKey);

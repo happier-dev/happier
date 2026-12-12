@@ -868,6 +868,35 @@ it.each([
   expect(executeAction.mock.calls.some(([id]) => id === 'projects.sources.read')).toBe(false);
 });
 
+it('extracts repository evidence from the checkout selected in the Home starter', async () => {
+  const checkout = { serverId: 'home', workspaceId: 'landing-alternate', machineId: 'remote', rootPath: '/work/alternate' };
+  const makeProject = (workspaceAddress: typeof checkout, label: string) => ({
+    serverId: 'home', rootPath: workspaceAddress.rootPath, label, machineId: workspaceAddress.machineId,
+    workspaceAddress, projectKey: { serverId: 'home', id: workspaceAddress.workspaceId },
+    project: { serverId: 'home', projectKey: 'landing' }, hidden: false, pinned: false, listed: true,
+    reachable: true, worktrees: [],
+  });
+  const { root, executeAction } = await mountStudio({
+    subPath: 'systems/create',
+    projects: [
+      makeProject({ ...checkout, workspaceId: 'landing-primary', machineId: 'main', rootPath: '/work/primary' }, 'Landing primary'),
+      makeProject(checkout, 'Landing alternate'),
+    ],
+    workAction: async id => { throw new Error(id); },
+  });
+  const sourceCard = [...root.querySelectorAll('button')].find(row => row.textContent?.startsWith('Repo'));
+  expect(sourceCard).toBeDefined();
+  await act(async () => sourceCard!.click());
+  const choice = [...root.querySelectorAll('button')].find(row => row.textContent?.includes('Landing alternate'));
+  expect(choice).toBeDefined();
+  await act(async () => choice!.click());
+  await act(async () => button(root, 'Add').click());
+  await act(async () => button(root, 'Extract').click());
+  expect(executeAction).toHaveBeenCalledWith(
+    DESIGN_ACTION_IDS.extract, { kind: 'repo', checkout: { projectKey: 'landing', workspace: checkout } }, expect.anything(),
+  );
+});
+
 it('keeps Home website extraction from starting without a source Session', async () => {
   const { root, executeAction } = await mountStudio({
     subPath: 'systems/create',

@@ -14,6 +14,7 @@ import { SESSION_MEDIA_IMAGE_MIME_TYPES_V1 } from '@happier-dev/plugin-sdk/sessi
 import { DesignSystemV1Schema, type DesignSystemV1 } from '../../artifacts/designSystemV1.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DesignEvidenceV1Schema, type DesignAspectV1, type DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
+import { designProjectLabel, readDesignProjectRows } from '../designProjects.js';
 import { errorMessage } from '../designMessages.js';
 import { DesignIcon } from '../editor/designIcons.js';
 import { SourceMark, SOURCE_GLYPH } from './SourceMark.js';
@@ -114,7 +115,7 @@ export type DesignSystemCreateProps = Readonly<{
 }>;
 
 export function repoReference(projectName: string, checkout?: DesignCheckout): DesignReference {
-    return { id: `repo-${projectName}`, kind: 'repo', name: projectName, detail: 'Repo · DESIGN.md, tokens.css, Tailwind config',
+    return { id: `repo-${checkout?.workspace.workspaceId ?? projectName}`, kind: 'repo', name: projectName, detail: 'Repo · DESIGN.md, tokens.css, Tailwind config',
         input: { kind: 'repo', ...(checkout ? { checkout } : {}) } };
 }
 
@@ -125,6 +126,9 @@ function Drawer({ kind, props, onAdd, onFiles }: {
     const { executeAction, signal, phone } = props;
     const [url, setUrl] = useState('');
     const [message, setMessage] = useState<string>();
+    const [checkouts, setCheckouts] = useState<readonly { label: string; checkout: DesignCheckout }[]>();
+    const needsCheckout = kind === 'repo' && !props.checkout;
+    const projectKey = props.project?.projectKey;
     const [windows, setWindows] = useState<readonly WindowTarget[] | null>(null);
     const registry = useDesignRegistryQuery({ executeAction, signal, enabled: kind === 'registry' });
     const [picked, setPicked] = useState<string>();
@@ -143,6 +147,23 @@ function Drawer({ kind, props, onAdd, onFiles }: {
         }
     }, [kind, executeAction, signal, props.machineId]);
 
+    useEffect(() => {
+        if (!needsCheckout) return;
+        const request = new AbortController();
+        const lifetime = AbortSignal.any([signal, request.signal]);
+        void readDesignProjectRows(executeAction, props.serverId, lifetime).then(page => {
+            if (lifetime.aborted) return;
+            setCheckouts(page.items.flatMap(row => row.workspaceAddress.kind === 'managed' || (projectKey && row.project.projectKey !== projectKey) ? [] : [{
+                label: designProjectLabel(row.label ?? row.rootPath),
+                checkout: { projectKey: row.project.projectKey, workspace: row.workspaceAddress },
+            }]));
+            if (page.coverage !== 'complete' || page.truncated) setMessage('Some checkouts could not be listed.');
+        }, error => {
+            if (!lifetime.aborted) setMessage(errorMessage(error, 'The Project checkouts could not be listed.'));
+        });
+        return () => request.abort();
+    }, [executeAction, needsCheckout, projectKey, props.serverId, signal]);
+
     const addWebsite = () => {
         const parsed = readWebsiteUrl(url);
         if (!parsed) { setMessage('Enter a website address, like example.studio.'); return; }
@@ -158,8 +179,10 @@ function Drawer({ kind, props, onAdd, onFiles }: {
     const add = () => {
         if (kind === 'website') return addWebsite();
         if (kind === 'repo') {
-            if (props.project && !props.checkout) { setMessage('Open a checkout for this Project to read its Design files.'); return; }
-            return onAdd([repoReference(props.projectName ?? 'This Project', props.checkout)]);
+            if (props.checkout) return onAdd([repoReference(props.projectName ?? 'This Project', props.checkout)]);
+            const selected = checkouts?.find(row => row.checkout.workspace.workspaceId === picked);
+            if (!selected) return;
+            return onAdd([repoReference(selected.label, selected.checkout)]);
         }
         if (kind === 'window') {
             const window = windows?.find(entry => `${entry.pid}:${entry.windowId}` === picked);
@@ -175,7 +198,7 @@ function Drawer({ kind, props, onAdd, onFiles }: {
         files.current?.click();
     };
     const footnote = kind === 'website' ? 'Read in the Managed Browser: one capture of the page and its measured styles.'
-        : kind === 'repo' ? 'Reads DESIGN.md, tokens.css and the Tailwind config from this Project’s checkout.'
+        : kind === 'repo' ? 'Reads DESIGN.md, tokens.css and the Tailwind config from the selected checkout.'
             : kind === 'window' ? 'Happier sees the one window you pick. It never clicks or types in it.'
                 : kind === 'screenshot' ? 'Drop or paste images anywhere in this dialog too.' : 'Each listing is read at its pinned version.';
     return (
@@ -186,6 +209,17 @@ function Drawer({ kind, props, onAdd, onFiles }: {
                         onChange={event => setUrl(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addWebsite(); } }} />
                         {phone ? null : <span className="dss-k">↵</span>}</label>
                     {phone ? null : <button type="button" className="dce-btn secondary add" onClick={addWebsite}><DesignIcon name="plus" />Add</button>}
+                </div>
+            ) : null}
+            {needsCheckout ? (
+                <div className="dss-opt" role="group" aria-label="Project checkouts">
+                    {checkouts?.map(({ label, checkout }) => (
+                        <button key={checkout.workspace.workspaceId} type="button" aria-pressed={picked === checkout.workspace.workspaceId}
+                            onClick={() => setPicked(checkout.workspace.workspaceId)}>
+                            <DesignIcon name="repo" /><span>{label}</span><em>{checkout.workspace.rootPath}</em>
+                        </button>
+                    ))}
+                    {checkouts && !checkouts.length ? <p className="dss-dim">Open a Project checkout to read its Design files.</p> : null}
                 </div>
             ) : null}
             {kind === 'window' && windows ? (
@@ -223,7 +257,7 @@ function Drawer({ kind, props, onAdd, onFiles }: {
             <p className="ft"><DesignIcon name={SOURCE_GLYPH[kind]} /><span>{footnote}</span></p>
             {message ? <p className="dss-err" role="alert">{message}</p> : null}
             {kind !== 'website' || phone ? (
-                <button type="button" className={`dce-btn secondary${phone ? ' wide' : ''}`} style={phone ? undefined : { alignSelf: 'flex-start' }} onClick={add}>
+                <button type="button" className={`dce-btn secondary${phone ? ' wide' : ''}`} style={phone ? undefined : { alignSelf: 'flex-start' }} onClick={add} disabled={needsCheckout && !picked}>
                     <DesignIcon name="plus" />{kind === 'screenshot' ? 'Choose files' : 'Add'}
                 </button>
             ) : null}

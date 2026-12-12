@@ -681,7 +681,6 @@ export function ProjectDesignPage({
     try {
       const result = (await hostApi.executeAction(
         PROJECT_SOURCE_UPDATE_ACTION_ID_V1,
-  readProjectDesignSystemAttachmentV1,
         {
           serverId: serverId ?? '',
           sourceId: source.id,
