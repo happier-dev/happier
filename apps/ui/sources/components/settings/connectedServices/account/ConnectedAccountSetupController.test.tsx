@@ -119,6 +119,8 @@ import { buildConnectedServicesIndexModel } from '../model/buildConnectedService
 import { buildConnectedAccountSettingsRoute } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
 import { getActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
 import { HappierChoiceField } from '@happier-dev/plugin-ui/presentation';
+import { resetConnectedMetadataCatalogEngineForTests } from '@/sync/engine/settings/connectedMetadataCatalogEngine';
+import { resetConnectedMetadataCatalogSnapshotsForTests } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
 import type { PoolMemberRow } from '../pools/PoolMemberRow';
 import { QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnectedAccountGroupMemberDeleteV4Schema,
     QualifiedConnectedAccountGroupPatchV4Schema, QualifiedConnectedAccountGroupActiveAccountV4Schema,
@@ -1135,6 +1137,9 @@ describe('ConnectedAccountSetupController real ownership', () => {
     }
 
     function installAccountLabelBoundary(targetAccount: QualifiedConnectedAccountProfileV4, beforeWrite?: () => Promise<void>) {
+        // Each fixture supplies a fresh Home at revision 1 for the same Account key.
+        resetConnectedMetadataCatalogEngineForTests();
+        resetConnectedMetadataCatalogSnapshotsForTests();
         let savedProfile = { ...profileDefaults, id: 'account-a', connectedAccountsV4: [targetAccount] };
         storage.getState().applyProfile(savedProfile);
         let presentation: ConnectedPresentationRecordV1 = { v: 1, entries: [] };
@@ -2585,13 +2590,18 @@ describe('ConnectedAccountSetupController real ownership', () => {
         await vi.waitFor(() => expect(boundary.readPresentation().entries).toEqual([
             { v: 1, subject: { kind: 'account', account: targetAccount.ref }, label: label.trim() },
         ]));
+        // The Home write precedes delivery of its reply and closure of the edit sheet.
+        await vi.waitFor(() => expect(screen.findHostByTestId('qualified-account-detail:rename:input')).toBeNull());
         await screen.unmount();
         const reloaded = await focusedScreen(true);
+        // The title uses non-breaking spaces for typography. The editor keeps the exact saved value.
+        await vi.waitFor(() => expect(reloaded.getTextContent().replaceAll('\u00a0', ' ')).toContain(label.trim()));
         await reloaded.pressByTestIdAsync('qualified-account-detail:action:edit-label');
         expect(reloaded.findHostByTestId('qualified-account-detail:rename:input')?.props.value).toBe(label.trim());
         await act(async () => reloaded.changeTextByTestId('qualified-account-detail:rename:input', ''));
         await reloaded.pressByTestIdAsync('qualified-account-detail:rename:save');
         await vi.waitFor(() => expect(boundary.readPresentation().entries.some(entry => entry.label === label.trim())).toBe(false));
+        await vi.waitFor(() => expect(reloaded.findHostByTestId('qualified-account-detail:rename:input')).toBeNull());
         await reloaded.unmount();
         const reset = await focusedScreen(true);
         await reset.pressByTestIdAsync('qualified-account-detail:action:edit-label');
@@ -2887,6 +2897,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
     });
 
     it('uses the generated legacy identity only to reach fresh revisioned setup, then submits through the daemon owner', async () => {
+        platform.os = 'ios';
         const compatibility = BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID.github;
         const modeId = compatibility.authenticationModeByCredentialKind.token!;
         installDescription({ ...described, service: compatibility.service,
@@ -2897,7 +2908,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         }, 'github');
         // No machine descriptor is retained: the generated identity cannot supply an authentication mode.
         installConnectedAccountDescriptorProjection({ scopeKey: getActiveServerSnapshot().serverId,
-            status: 'ready', conflicts: [], errorReason: null, descriptors: [] });
+            status: 'ready', conflicts: [], errorReason: null, descriptors: [] }, captureActiveServerAccountScopeLifetime());
         handleAuthentication = (command) => command.operation === 'submitManual'
             ? { status: 'connected', attemptId: 'attempt-1', account: { service: compatibility.service, accountId: 'new-account' } }
             : { status: 'awaitingManual', attemptId: 'attempt-1' };
