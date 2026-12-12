@@ -430,6 +430,16 @@ describe('machine provider RPC registration', () => {
     expect(h.services.cancelModelLoad).toHaveBeenCalledWith({ connectionId: 'pc_1', machineId: 'machine-a', modelId: 'm' });
   });
 
+  it.each([['guest', 0], ['owner', 1]] as const)('reads the owner\'s connection catalog for %s %i times', async (actorAccountId, reads) => {
+    const h = harness();
+    const response = await h.handlers.get(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION)!(
+      { machineId: 'machine-a', connectionId: 'pc_1', forceRefresh: true },
+      { signal: new AbortController().signal, machineAdmission: { actorAccountId, custodianAccountId: 'owner', machineId: 'machine-a',
+        installationId: 'installation-a', role: 'use', encryptionMode: 'plain' } });
+    expect(h.services.models).toHaveBeenCalledTimes(reads);
+    expect(response).toMatchObject(reads ? { status: 'success' } : { status: 'error', error: { code: 'provider_authorization_changed' } });
+  });
+
   it('detaches an aborted RPC probe waiter while a second waiter retains the shared probe', async () => {
     const h = harness();
     const scheduler = createProviderProbeScheduler();

@@ -15,6 +15,7 @@ import type {
   ProviderModelLoadRequest,
   ProviderModelLoadResult,
 } from '@/providers/modelManagement/load';
+import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import type { RpcHandlerContext } from '../rpc/types';
 import { createProviderModelLoadRpcHandler } from '@/providers/modelManagement/rpc';
@@ -258,6 +259,10 @@ export function registerMachineProviderRpcHandlers(input: Readonly<{
       const request = DaemonProviderModelProjectionRpcRequestV1Schema.parse(raw);
       if ('connectionId' in request) {
         const result = !input.featureGate.isEnabled('providers') ? featureDisabled(request)
+          // A connection is the installed Account's own; a guest projects models only through its own sources.
+          : !hasInstalledRuntimeAccountCustody(context?.machineAdmission, context?.callerInputAuthorization,
+              context?.localActionContext?.externalActionExecutionAuthorization)
+            ? { status: 'error' as const, error: createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }) }
           : await input.services.models({ machineId: request.machineId, connectionId: request.connectionId }, context?.signal, { forceRefresh: true });
         return DaemonProviderModelsResponseV1Schema.parse(result);
       }

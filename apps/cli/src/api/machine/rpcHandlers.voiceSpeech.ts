@@ -20,6 +20,7 @@ import type { VoiceCredentialAccess } from '@happier-dev/plugin-sdk/voice';
 
 import { configuration } from '@/configuration';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
+import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import {
   createTransferRecipientKeyPair,
   parseTransferRecipientPublicKeyBase64,
@@ -181,6 +182,7 @@ function resolveSpeechCredentialAdmission(input: Readonly<{
   credentialResolver: VoiceCredentialResolver;
   readAccountSettingsSnapshot: () => ActiveAccountSettingsSnapshot | null;
   machineId: string | null;
+  machineAdmission: RpcHandlerContext['machineAdmission'];
 }>): SpeechCredentialAdmission {
   const declaration = input.contribution.credentials;
   if (!declaration) {
@@ -195,7 +197,8 @@ function resolveSpeechCredentialAdmission(input: Readonly<{
   // Account Settings owns this exact non-secret projection: selected source,
   // effective binding, SavedSecret reference, and recipient approval.
   const authority = resolveSpeechCredentialAuthority(input);
-  if (authority.selection.kind === 'none') {
+  // The selected source belongs to the installed Account; another requester has none here.
+  if (authority.selection.kind === 'none' || !hasInstalledRuntimeAccountCustody(input.machineAdmission)) {
     if (requirementActive) throw credentialUnavailable();
     return Object.freeze({
       hasSelectedSource: false,
@@ -422,6 +425,7 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
                 credentialResolver,
                 readAccountSettingsSnapshot,
                 machineId: params.machineId ?? null,
+                machineAdmission: context?.machineAdmission,
               });
               const isOperationCurrent = () => isCurrent() && admission.isAuthorityCurrent();
               const credentials = resolveSpeechCredentialAccess({

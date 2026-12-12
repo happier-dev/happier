@@ -4053,7 +4053,8 @@ can contact the Provider. Both the connection and Agent model-picker refresh
 operands use the shared dangerous-Action approval default for agents. Explicit
 approval preferences still apply. A connection without a
 supported source refresh returns typed unavailable rather than reporting success
-from its cached metadata.
+from its cached metadata. A connection belongs to the Machine owner's
+Account, so a person using a shared Machine gets `provider_authorization_changed`.
 
 In 0.3 development, a saved managed Gateway can register models from its bound
 Connected Account's observed catalog. The Gateway probe carries each observed

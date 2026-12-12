@@ -18,6 +18,7 @@ import { createConnectedAccountPurposeBindingOwner, type ConnectedAccountPurpose
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import type { RpcHandlerContext } from '@/api/rpc/types';
 // Genuine network boundary; retain Undici's real Agent and TLS adapters.
 vi.mock('undici', async importOriginal => {
   const runtime = await importOriginal<typeof import('undici')>();
@@ -240,7 +241,8 @@ function accountSnapshot(options: Readonly<{
 function manager() {
   const registrar = new RpcHandlerManager({ scopePrefix: 'machine-a', encryptionMode: 'plain', logger() {} });
   return {
-    handlers: { get: (method: string) => (raw: unknown) => registrar.invokeLocal(method, raw) },
+    handlers: { get: (method: string) => (raw: unknown, rpcContext?: Pick<RpcHandlerContext, 'machineAdmission'>) => (
+      registrar.invokeLocal(method, raw, rpcContext ? { rpcContext } : undefined)) },
     registrar,
   };
 }
@@ -485,6 +487,27 @@ describe('daemon speech host-mediated Voice Account operations', () => {
       headers: { authorization: `Bearer ${SECRET}` },
     });
     await registration.dispose();
+  });
+
+  it.each([
+    ['refuses a guest the owner\'s selected speech credential', 'guest', false],
+    ['serves the owner asking from another device', 'owner', true],
+  ] as const)('%s', async (_name, actorAccountId, served) => {
+    transportMocks.request.mockReset();
+    transportMocks.request.mockImplementation(async () => jsonResponse({ models: [] }));
+    const list = vi.fn<NonNullable<SpeechProviderRuntime['catalog']>['list']>(async (_request, context) => {
+      await context.credentials.mediated?.request({ operationId: 'list-models', parameters: {}, signal: context.signal });
+      return [];
+    });
+    const { handlers, registration } = await registerCatalog({ manifest: mediatedOnlySpeechManifest(), list });
+    try {
+      const response = await handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_CATALOG)?.({ target, catalog: 'models' }, {
+        machineAdmission: { actorAccountId, custodianAccountId: 'owner', machineId: 'machine-a',
+          installationId: 'installation-a', role: 'use', encryptionMode: 'plain' },
+      });
+      expect(response).toMatchObject(served ? { ok: true, items: [] } : { ok: false, errorCode: 'credential_unavailable' });
+      expect(transportMocks.request).toHaveBeenCalledTimes(served ? 1 : 0);
+    } finally { await registration.dispose(); }
   });
 
   it('fails closed for an undeclared operation without reaching the provider origin', async () => {

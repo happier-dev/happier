@@ -120,6 +120,7 @@ import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/prot
 import { createAccountScopedProviderModelProjectionReader, type AccountScopedProviderReadInput } from './remoteProjection';
 import { createConnectedAccountModelObserver, projectManagedConnectedAccountModelCatalogs, readManagedObservedCatalogPurposes, type InvokeConnectedAccountNativeModels, type ObserveConnectedAccountSourceModels } from './connectedAccountModelObservation';
 import { createTeamCredentialNativeSourceServices, type TeamCredentialNativeSourceContext } from './nativeProviderSource';
+import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { PrepareTeamCredentialNativeProviderSourceResult } from '@/providers/broker/teamCredentialNativeProviderSource';
 
 export type ProviderModelManagementFeatureGate = Readonly<{
@@ -547,10 +548,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     rpcContext?: RpcHandlerContext,
     sourceDelivery?: 'vendor-native',
   ): Promise<DaemonProviderModelProjectionResponseV1> => {
-    const admission = rpcContext?.machineAdmission;
-    const foreignRequester = Boolean(admission && admission.actorAccountId !== admission.custodianAccountId)
-      || [rpcContext?.callerInputAuthorization, rpcContext?.localActionContext?.externalActionExecutionAuthorization]
-        .some(authorization => authorization && authorization.binding.accountId !== authorization.binding.custodianAccountId);
+    const foreignRequester = !hasInstalledRuntimeAccountCustody(rpcContext?.machineAdmission,
+      rpcContext?.callerInputAuthorization, rpcContext?.localActionContext?.externalActionExecutionAuthorization);
     // Shared workers supply Agent compatibility, never their custodian's
     // private Provider catalog. Source selectors must not reach an earlier
     // catalog branch or silently fall back to ambient Account authority.
