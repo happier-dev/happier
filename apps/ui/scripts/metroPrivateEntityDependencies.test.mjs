@@ -43,12 +43,12 @@ for (const [consumer, request] of [
             isESMImport: false,
             mainFields: resolver.resolverMainFields,
             assetExts: new Set(resolver.assetExts),
-            disableHierarchicalLookup: true,
             nodeModulesPaths: [path.join(uiRoot, 'node_modules'), path.resolve(uiRoot, '../../node_modules')],
             resolveRequest: resolve,
             getPackage,
             getPackageForModule,
             fileSystemLookup(filename) {
+                if ([resolver.blockList].flat().some(pattern => pattern.test(filename))) return { exists: false };
                 const stat = statSync(filename, { throwIfNoEntry: false });
                 return stat ? { exists: true, type: stat.isDirectory() ? 'd' : 'f', realPath: realpathSync(filename) }
                     : { exists: false };

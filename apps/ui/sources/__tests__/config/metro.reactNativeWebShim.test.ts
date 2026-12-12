@@ -199,10 +199,7 @@ describe('metro.config.js (web)', () => {
                     )).toThrow();
                     expect(isBlocked(expected)).toBe(false);
                     expect(isBlocked(join(privateThemingRoot, 'dist/themes.js'))).toBe(false);
-                    expect(isBlocked(join(privateThemingRoot, '../theming-other/dist/themes.js'))).toBe(true);
-                    expect(isBlocked(join(privateThemingRoot, 'node_modules/react/index.js'))).toBe(true);
                     expect(isBlocked(String.raw`C:\repo\apps\ui\node_modules\@pierre\diffs\node_modules\@pierre\theming\dist\themes.js`)).toBe(false);
-                    expect(isBlocked(String.raw`C:\repo\apps\ui\node_modules\@pierre\diffs\node_modules\@pierre\theming-other\dist\themes.js`)).toBe(true);
 
                     // The bundle must reach the private dependency and its transitive hash
                     // implementation. The ordinary Protocol caller still uses its own curves.
@@ -336,7 +333,7 @@ describe('metro.config.js (web)', () => {
         }
     });
 
-    it('crawls a dependency generation tree while still pruning nested package-private copies', () => {
+    it('crawls nested package-private copies inside a dependency generation', () => {
         const uiDir = getUiDir();
         const repoRoot = resolve(uiDir, '..', '..');
         const config = loadMetroConfig(uiDir);
@@ -350,7 +347,7 @@ describe('metro.config.js (web)', () => {
         const generation = resolve(repoRoot, '.happier/deps/node_modules/g0mwkj013b-67804c41');
         expect(isBlocked(resolve(generation, 'node_modules/react/index.js'))).toBe(false);
         expect(isBlocked(resolve(generation, 'apps/ui/node_modules/expo-router/build/index.js'))).toBe(false);
-        expect(isBlocked(resolve(generation, 'node_modules/foo/node_modules/bar/index.js'))).toBe(true);
+        expect(isBlocked(resolve(generation, 'node_modules/foo/node_modules/bar/index.js'))).toBe(false);
     });
 
     it('keeps Expo default workspace watch folders in local development', () => {
@@ -381,7 +378,7 @@ describe('metro.config.js (web)', () => {
         expect(config.watchFolders).toContain(resolve(repoRoot, 'packages/protocol'));
         expect(config.watchFolders).toContain(resolve(repoRoot, 'packages/cli-common'));
         expect(config.watchFolders).toContain(resolve(repoRoot, 'packages/plugins/opencode'));
-        expect(config.resolver.disableHierarchicalLookup).toBe(true);
+        expect(config.resolver.disableHierarchicalLookup).not.toBe(true);
         expect(config.resolver.nodeModulesPaths).toContain(appNodeModules);
         expect(config.resolver.nodeModulesPaths).toContain(rootNodeModules);
     });
@@ -854,7 +851,7 @@ describe('metro.config.js (web)', () => {
         ]) expect(isBlocked(retained), retained).toBe(false);
     });
 
-    it('excludes workspace-private dependency trees at every discovered package depth while retaining bundle inputs', () => {
+    it('retains dependencies of workspace packages and excludes non-UI app installations', () => {
         const uiDir = getUiDir();
         const repoRoot = resolve(uiDir, '..', '..');
         const config = loadMetroConfig(uiDir);
@@ -862,11 +859,8 @@ describe('metro.config.js (web)', () => {
         const isBlocked = (candidate: string) => blockList.some((entry: unknown) => entry instanceof RegExp && entry.test(candidate));
         for (const packageRoot of ['packages/plugins/openai', 'packages/plugins/inspector', 'packages/protocol']) {
             const privateRoot = resolve(repoRoot, packageRoot, 'node_modules');
-            for (const candidate of [join(privateRoot, 'react', 'index.js'), privateRoot]) {
-                expect(isBlocked(candidate)).toBe(true);
-                expect(isBlocked(candidate.replaceAll('/', '\\'))).toBe(true);
-            }
-            expect(isBlocked(`C:\\repo\\${packageRoot.replaceAll('/', '\\')}\\node_modules\\react\\index.js`)).toBe(true);
+            expect(isBlocked(join(privateRoot, 'dependency', 'index.js'))).toBe(false);
+            expect(isBlocked(`C:\\repo\\${packageRoot.replaceAll('/', '\\')}\\node_modules\\dependency\\index.js`)).toBe(false);
             expect(isBlocked(resolve(repoRoot, packageRoot, 'src/index.ts'))).toBe(false);
         }
         for (const candidate of [
@@ -875,9 +869,11 @@ describe('metro.config.js (web)', () => {
             'apps/ui/node_modules/react-native/node_modules/@react-native/virtualized-lists/index.js',
             'packages/plugins/inspector/dist/happier-plugin-ui/web.bundle',
         ]) expect(isBlocked(resolve(repoRoot, candidate))).toBe(false);
+        expect(isBlocked(resolve(repoRoot, 'apps/server/node_modules/dependency/index.js'))).toBe(true);
+        expect(isBlocked(String.raw`C:\repo\apps\server\node_modules\dependency\index.js`)).toBe(true);
     });
 
-    it('blocks nested dependency node_modules trees under watched app/root node_modules', () => {
+    it('admits nested dependency node_modules trees under watched app/root node_modules', () => {
         const uiDir = getUiDir();
         const config = loadMetroConfig(uiDir);
         const blockList = Array.isArray(config.resolver.blockList)
@@ -896,7 +892,7 @@ describe('metro.config.js (web)', () => {
 
         expect(
             blockList.some((entry: unknown) => entry instanceof RegExp && entry.test(nestedNodeModulesPath)),
-        ).toBe(true);
+        ).toBe(false);
     });
 
     it('blocks package-manager executable shims from Metro file-map crawls', () => {

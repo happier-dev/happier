@@ -33,8 +33,10 @@ function addLinkedWatchRoots(candidate, roots) {
 
 exports.resolveInstalledModuleWatchRoots = function resolveInstalledModuleWatchRoots(moduleRoots) {
   const installedModuleWatchRoots = new Set();
-  for (const modulesDir of new Set(moduleRoots)) {
+  for (const modulesDir of new Set(moduleRoots.map(root => path.resolve(root)))) {
     if (!fs.existsSync(modulesDir)) continue;
+    const installedDir = fs.realpathSync(modulesDir);
+    if (installedDir !== modulesDir) installedModuleWatchRoots.add(installedDir);
     const entries = fs.readdirSync(modulesDir, { withFileTypes: true });
     for (const entry of entries) {
       if (entry.name.startsWith('.') || entry.name === '@happier-dev') continue;

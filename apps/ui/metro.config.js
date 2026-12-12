@@ -480,31 +480,10 @@ const typescriptPackageBuildCacheBlockList =
 // retaining the physical .pnpm store and ordinary package source trees.
 const packageManagerTransientBlockList =
   /[\\/]node_modules[\\/](?:\.bin|\.pnpm-workspace-state-v1\.json|\.pnpm-task-run-state-v1|packages[\\/]skia[\\/]artifacts|(?:\.pnpm[\\/])?(?:@[^\\/]+[\\/])?[^\\/]+(?:_pacquet-stage_[^\\/]+|_tmp_[0-9]+))(?:[\\/]|$)/;
-// Resolve workspace dependencies through the retained app/root trees, rather than crawling their
-// duplicate private copies. Use the discovered roots so nested plugin packages follow the same rule.
-const workspaceNodeModulesBlockList = new RegExp([
-  String.raw`[\\/]apps[\\/](?!ui[\\/])[^\\/]+[\\/]node_modules(?:[\\/]|$)`,
-  ...[...internalWorkspacePackages.values()].map((packageRoot) => {
-    const pattern = path.relative(monorepoRoot, packageRoot).replace(/\\/g, "/")
-      .split("/")
-      .map((segment) => segment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-      .join("[\\\\/]");
-    return `[\\\\/]${pattern}[\\\\/]node_modules(?:[\\\\/]|$)`;
-  }),
-].join("|"));
-// Also skip nested dependency-private `node_modules/**` trees under watched app/root `node_modules/**`.
-// Metro resolves dependencies through the top-level search paths; crawling nested package-local copies adds a lot of
-// redundant work and frequently hits transient ENOENTs in hoisted/symlinked dependency layouts. React Native's own
-// `@react-native/*` packages are an exception: Yarn intentionally keeps packages such as virtualized-lists private to
-// React Native, and narrowed Metro runs must still crawl the resolved source files.
-// Pierre also declares an ESM-only private theming package. Retain that exact
-// subtree (and its scope directory) so Metro can apply its public exports.
-// Noble's post-quantum package likewise needs its private Noble dependencies;
-// the app's older Noble packages cannot initialize the hybrid KEM.
-// A dependency generation's own tree (`.happier/deps/node_modules/<generation>/node_modules`,
-// the real path behind every linked node_modules) is a top-level tree, not a nested copy.
-const nestedDependencyNodeModulesBlockList =
-  /(?<![\\/]\.happier[\\/]deps)[\\/]node_modules[\\/](?!react-native[\\/]node_modules[\\/]@react-native[\\/]|@pierre[\\/]diffs[\\/]node_modules[\\/]@pierre(?:[\\/]theming(?:[\\/]|$)|$)|@noble[\\/]post-quantum[\\/]node_modules[\\/]@noble(?:[\\/]|$)|@expo[\\/]metro[\\/]node_modules[\\/])(?:@[^\\/]+[\\/])?[^\\/]+[\\/]node_modules[\\/]/;
+// Non-UI apps are watched by Expo for source changes. Their installations are
+// outside the UI dependency graph. Participating packages keep their nearest
+// installed dependencies in the file map, including workspace-private copies.
+const otherAppNodeModulesBlockList = /[\\/]apps[\\/](?!ui[\\/])[^\\/]+[\\/]node_modules(?:[\\/]|$)/;
 const existingBlockList = config.resolver.blockList;
 const inheritedBlockList = Array.isArray(existingBlockList) ? existingBlockList : existingBlockList ? [existingBlockList] : [];
 config.resolver.blockList = [
@@ -512,7 +491,7 @@ config.resolver.blockList = [
   testModuleBlockList, projectArtifactsBlockList, nextBuildArtifactsBlockList,
   hstackWebArtifactExportBlockList, packTransientPublicationBlockList, repositoryMetadataBlockList,
   cliRunnerSnapshotsBlockList, typescriptPackageBuildCacheBlockList, packageManagerTransientBlockList,
-  workspaceNodeModulesBlockList, nestedDependencyNodeModulesBlockList,
+  otherAppNodeModulesBlockList,
   ...internalWorkspaceDistBlockList,
 ];
 
@@ -604,6 +583,9 @@ const watchRootNodeModulesSetting = parseEnvBool(process.env.HAPPIER_UI_METRO_WA
 if (watchRootNodeModulesSetting === false) {
   config.watchFolders = config.watchFolders.filter((folder) => folder !== rootNodeModules);
 }
+const shouldNarrowWatchFolders = parseEnvBool(process.env.HAPPIER_UI_METRO_NARROW_WATCH_FOLDERS) === true;
+const shouldRestoreMinimalNodeModulesPaths =
+  shouldNarrowWatchFolders && parseEnvBool(process.env.EXPO_NO_METRO_WORKSPACE_ROOT) === true;
 
 function resolveHoistedExpoPackageWatchFolders(nodeModulesRoot) {
   const root = String(nodeModulesRoot ?? '').trim();
@@ -625,7 +607,8 @@ function resolveHoistedExpoPackageWatchFolders(nodeModulesRoot) {
 // Expo packages can be hoisted into the monorepo root `node_modules/**` and ship TypeScript entrypoints.
 // Metro needs these files in its watch set to compute SHA-1 hashes during export/build, but we still want
 // to avoid watching the entire monorepo `node_modules/**` tree.
-const shouldWatchHoistedNodeModuleChildren = !config.watchFolders.includes(rootNodeModules);
+const shouldWatchHoistedNodeModuleChildren = !config.watchFolders.includes(rootNodeModules)
+  && !(shouldRestoreMinimalNodeModulesPaths && fs.existsSync(rootNodeModules));
 const watchedHoistedNodeModuleRoots = shouldWatchHoistedNodeModuleChildren
   ? [
       path.resolve(rootNodeModules, "expo-modules-core"),
@@ -659,18 +642,12 @@ for (const folder of reactNativePrivatePackageWatchFolders) {
   }
 }
 
-const shouldNarrowWatchFolders = parseEnvBool(process.env.HAPPIER_UI_METRO_NARROW_WATCH_FOLDERS) === true;
-const shouldRestoreMinimalNodeModulesPaths =
-  shouldNarrowWatchFolders && parseEnvBool(process.env.EXPO_NO_METRO_WORKSPACE_ROOT) === true;
 if (shouldRestoreMinimalNodeModulesPaths) {
   const existingNodeModulesPaths = Array.isArray(config.resolver.nodeModulesPaths)
     ? config.resolver.nodeModulesPaths
     : [];
-  // In narrowed CI/stack web runs, keep React and other peer singletons pinned to the app/root
-  // node_modules search paths. Otherwise Metro can walk into nested package-local node_modules
-  // (for example `@react-navigation/native/node_modules/react`) and produce invalid-hook-call
-  // failures from duplicate React copies in the web bundle.
-  config.resolver.disableHierarchicalLookup = true;
+  // Narrowed runs still resolve from the importer first. Retain the app and
+  // root trees as fallbacks even though Expo's workspace root was disabled.
   config.resolver.nodeModulesPaths = [
     appNodeModules,
     reactNativePrivateNodeModules,
@@ -699,8 +676,15 @@ if (shouldNarrowWatchFolders) {
 // local and scoped packages), after narrowing, without adding live workspace
 // source roots or relying on a package-manager-specific layout/dependency list.
 const { resolveInstalledModuleWatchRoots } = require('./scripts/metroInstalledModuleWatchRoots.cjs');
-const installedModuleWatchRoots = resolveInstalledModuleWatchRoots([
-  appNodeModules, rootNodeModules, ...(config.resolver.nodeModulesPaths ?? []),
+const workspaceInstalledNodeModules = internalWorkspaceWatchFolders.map(folder => path.join(
+  dependencyGenerationRoot ? path.join(dependencyGenerationRoot, path.relative(monorepoRoot, folder)) : folder,
+  'node_modules',
+));
+const installedModuleWatchRoots = new Set([
+  ...(dependencyGenerationRoot ? workspaceInstalledNodeModules.filter(folder => fs.existsSync(folder)) : []),
+  ...resolveInstalledModuleWatchRoots([
+    appNodeModules, rootNodeModules, ...workspaceInstalledNodeModules, ...(config.resolver.nodeModulesPaths ?? []),
+  ]),
 ]);
 for (const folder of installedModuleWatchRoots) {
   const covered = [config.projectRoot, ...config.watchFolders].some(root => {
@@ -1022,27 +1006,6 @@ const resolveAppRequest = (context, moduleName, platform) => {
   // Hoisted dependencies must not introduce their own React or native renderers.
   if (/^(react|react-dom|react-native)(?:\/|$)/u.test(moduleName)) {
     context = { ...context, originModulePath: workspaceEntryPoint };
-  }
-  // Keep the installed private dependency for these importers while leaving
-  // hierarchical lookup disabled and peer singletons pinned to the app.
-  const packageName = getBarePackageName(moduleName);
-  const originModulePath = context?.originModulePath ?? "";
-  const privateDependencyOwner = packageName === "@pierre/theming"
-    ? originModulePath.match(/^(.*[\\/]node_modules[\\/]@pierre[\\/]diffs)[\\/]/u)?.[1]
-    : packageName === "entities" && context?.disableHierarchicalLookup
-      ? originModulePath.match(/^(.*[\\/]node_modules[\\/](?:parse5|htmlparser2|dom-serializer))[\\/]/u)?.[1]
-      : null;
-  if (privateDependencyOwner) {
-    context = {
-      ...context,
-      nodeModulesPaths: [path.join(privateDependencyOwner, "node_modules"), ...(context.nodeModulesPaths ?? [])],
-    };
-  }
-  // Keep the installed version of Noble's private dependency graph in narrowed
-  // builds, while React and other peers still resolve through the app roots.
-  if (context?.disableHierarchicalLookup && moduleName.startsWith("@noble/")
-    && /[\\/]node_modules[\\/]@noble[\\/]/u.test(context.originModulePath ?? "")) {
-    context = { ...context, disableHierarchicalLookup: false };
   }
   // Expo CLI normally projects this platform fact before delegating to Metro,
   // but other legitimate consumers of the canonical config (release/proof
