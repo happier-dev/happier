@@ -3863,6 +3863,8 @@ model AutomationRun {
     cloudGrowthUsageReservation Json?
     cloudDataViewId String?
     cloudDataViewRevision Int?
+    /// Settled hosted alert fact. Earlier Runs have no recorded delivery outcome.
+    hostedDataViewDeliveryOutcome HostedDataViewDeliveryOutcome?
     managedCreationId String?
     managedCreation ManagedMachine? @relation(fields: [managedCreationId], references: [id], onDelete: SetNull)
     originKind                 String   @default("automation")
