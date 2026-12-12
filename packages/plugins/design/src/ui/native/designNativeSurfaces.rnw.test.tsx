@@ -923,6 +923,24 @@ describe('Project Design tab (native)', () => {
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.listRepo)).toHaveLength(1);
   });
 
+  it('opens the exact repository Work while Account Works cannot be listed', async () => {
+    const ref = {
+      kind: 'repo', workspaceId: 'checkout', machineId: 'machine', path: '.happier/designs/launch/work.json',
+    };
+    const view = await mount(renderProject, respond({
+      'artifact.list': () => {
+        throw new PluginError({ code: 'source_unavailable', message: 'Account Works could not be reached.' });
+      },
+      [DESIGN_ACTION_IDS.listRepo]: () => ({ works: [{ ref, title: 'Launch checkout' }] }),
+    }), { target });
+
+    expect(view.text()).toContain('Account Works could not be reached.');
+    await view.pressStarting('Launch checkout');
+    expect(view.opened).toHaveLength(1);
+    expect(view.opened[0]).toMatchObject({ view: DESIGN_STUDIO_ID, input: LAUNCH });
+    expect(readDesignStudioRoute(view.opened[0]?.subPath)).toMatchObject({ ref });
+  });
+
   it('Refresh from repo re-reads a repo-made system’s checkout once and opens the save flow only when the repo changed', async () => {
     const repoSystem = {
       ...system,
