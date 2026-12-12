@@ -729,16 +729,20 @@ function PageHeaderMetaLine(props: Readonly<{
   const skeletonColor = palette?.skeleton ?? theme?.colors.control ?? 'transparent';
   // Each fact's vertical centre in the line; facts on one wrapped row share it.
   const [centres, setCentres] = useState<Readonly<Record<string, number>>>({});
+  // Each fact's own width and the room the line has, to balance a wrapped line (review N9: a Machine header left
+  // "CLI 0.3.0" alone on its second row). A fact reports only when its own size changes; nothing remounts for this.
+  const [widths, setWidths] = useState<Readonly<Record<string, number>>>({});
+  const [room, setRoom] = useState(0);
   // A fact reports its layout when its own size changes, not when a narrower line or a grown neighbour
-  // only moves it to the next row (web measures size). The line's width and its facts' words key the
-  // facts, so a new width or a fact that arrives or changes measures them all again and a separator
+  // only moves it to the next row (web measures size). The line's width (below) and its facts' words key the
+  // separated facts, so a new width or a fact that arrives or changes measures them all again and a separator
   // that now ends a line is hidden.
-  const [lineWidth, setLineWidth] = useState(0);
   const factsSignature = props.facts.map((fact) => `${fact.key}:${fact.text}`).join('|');
   const measureFact = (key: string) => (event: HappierLayoutChangeEvent) => {
-    const { y, height } = event.nativeEvent.layout;
+    const { y, height, width } = event.nativeEvent.layout;
     const centre = y + height / 2;
-    setCentres((current) => (current[key] === centre ? current : { ...current, [key]: centre }));
+    setWidths((current) => (current[key] === width ? current : { ...current, [key]: width }));
+    if (separated) setCentres((current) => (current[key] === centre ? current : { ...current, [key]: centre }));
   };
   // Facts that each carry their own glyph (a machine's presence, OS, cores, memory, uptime) read as a row of
   // instruments (machine-surfaces-1204 header): the glyph parts them, so no "·" is drawn and the gap is wider. A wrapped
@@ -747,23 +751,32 @@ function PageHeaderMetaLine(props: Readonly<{
   // Only a drawn separator needs the line's geometry; without one, flex wrap alone places the facts.
   const separated = props.facts.length > 1 && !glyphed;
   const textRole = 'meta';
+  const columnGap = glyphed ? HAPPIER_SPACE_STEPS.s16 : 6;
+  const balancedWidth = balanceWrappedLine(props.facts.map((fact) => widths[fact.key]), room, columnGap);
+  // The width the facts wrap in: a new one measures every fact again, so a separator that now ends a row is hidden.
+  const lineWidth = balancedWidth ?? room;
   const endsLine = (index: number) => {
     const here = centres[props.facts[index]!.key];
     const next = centres[props.facts[index + 1]!.key];
     return here !== undefined && next !== undefined && next - here > HAPPIER_PAGE_TEXT.meta.lineHeight / 2;
   };
   return (
+    // The line's room is read here, outside the line, so balancing it never feeds back into what it measures.
+    <View
+      style={props.centered ? { alignItems: 'center' } : undefined}
+      onLayout={props.facts.length > 1 ? (event: HappierLayoutChangeEvent) => {
+        const width = Math.round(event.nativeEvent.layout.width);
+        setRoom((current) => (current === width ? current : width));
+      } : undefined}
+    >
     <View
       testID={props.testID}
-      onLayout={separated ? (event: HappierLayoutChangeEvent) => {
-        const width = Math.round(event.nativeEvent.layout.width);
-        setLineWidth((current) => (current === width ? current : width));
-      } : undefined}
       style={[
         { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: props.centered ? 'center' : 'flex-start',
-          columnGap: glyphed ? HAPPIER_SPACE_STEPS.s16 : 6, ...(glyphed ? { rowGap: HAPPIER_SPACE_STEPS.s4 } : null),
+          columnGap, ...(glyphed ? { rowGap: HAPPIER_SPACE_STEPS.s4 } : null),
           minHeight: props.minHeight ?? HAPPIER_PAGE_TEXT[textRole].lineHeight,
           ...(props.minHeight === undefined ? null : { alignContent: 'flex-start' }) },
+        balancedWidth === undefined ? null : { maxWidth: balancedWidth },
         props.spaced ? { marginTop: HAPPIER_PAGE_METRICS.pageHeaderLineGapPx } : null,
       ]}
     >
@@ -771,7 +784,7 @@ function PageHeaderMetaLine(props: Readonly<{
         // A fact and the separator that closes it wrap as one group: the fact's words never break
         // across lines, so a line never ends on a lone "·" after half a fact.
         <View key={separated ? `${fact.key}@${lineWidth}@${factsSignature}` : fact.key} testID={fact.testID}
-          onLayout={separated ? measureFact(fact.key) : undefined} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, maxWidth: '100%' }}>
+          onLayout={props.facts.length > 1 ? measureFact(fact.key) : undefined} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, maxWidth: '100%' }}>
           {fact.pending === true ? (
             <View aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ position: 'relative', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
               {glyphed ? fact.icon : null}
@@ -814,5 +827,36 @@ function PageHeaderMetaLine(props: Readonly<{
         </View>
       ))}
     </View>
+    </View>
   );
+}
+
+/** How many rows facts of these widths fill at this line width, each row filled before the next starts. */
+function countWrappedRows(widths: readonly number[], lineWidth: number, gap: number): number {
+  let rows = 1;
+  let x = 0;
+  for (const width of widths) {
+    if (x > 0 && x + gap + width > lineWidth) { rows += 1; x = width; } else x = x > 0 ? x + gap + width : width;
+  }
+  return rows;
+}
+
+/**
+ * The narrowest width that still wraps the facts into as few rows as the full line does, so its rows come out even
+ * (text-wrap: balance for a facts line) and the last fact never stands alone. Undefined while a width is unknown or
+ * everything fits on one row.
+ */
+function balanceWrappedLine(widths: readonly (number | undefined)[], room: number, gap: number): number | undefined {
+  if (room <= 0 || widths.length < 2 || widths.some((width) => width === undefined)) return undefined;
+  const known = widths as readonly number[];
+  const rows = countWrappedRows(known, room, gap);
+  if (rows < 2) return undefined;
+  let low = Math.max(...known);
+  let high = room;
+  while (high - low > 1) {
+    const middle = Math.floor((low + high) / 2);
+    if (countWrappedRows(known, middle, gap) <= rows) high = middle; else low = middle;
+  }
+  // One pixel of slack so a fractional text width on the platform never wraps the balanced row again.
+  return Math.min(room, high + 1);
 }

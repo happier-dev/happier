@@ -19,6 +19,9 @@ vi.mock('react-native', () => ({
 import type { HappierLayoutChangeEvent } from '../portableTypes.js';
 import { HappierPageHeader } from './PageHeader.js';
 import { HAPPIER_PAGE_METRICS } from './pageMetrics.js';
+import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
+
+const HAPPIER_SPACE_STEPS_S16 = HAPPIER_SPACE_STEPS.s16;
 
 function deliverLayout(node: ReactTestInstance, width: number, height: number) {
   const event: HappierLayoutChangeEvent = { nativeEvent: { layout: { x: 0, y: 0, width, height } } };
@@ -218,14 +221,50 @@ describe('page header facts line', () => {
     onTestFinished(() => { act(() => renderer.unmount()); });
     const line = renderer.root.findAll(node => node.props.testID === 'header-meta' && typeof node.type === 'string')[0]!;
     const factNodes = () => ['presence', 'uptime', 'cores'].map(key => renderer.root.findAllByType('View').find(node => node.props.testID === `fact-${key}`)!);
-    // F facts plus their line: zero layout probes (was F + 1).
-    expect([line, ...factNodes()].filter(node => typeof node.props.onLayout === 'function')).toHaveLength(0);
+    // Each fact reports only its own width (for balancing the wrap) and the line's room is read once above it; no
+    // fact is keyed on the line's geometry, so none remounts.
+    expect([line, ...factNodes()].filter(node => typeof node.props.onLayout === 'function')).toHaveLength(3);
+    expect(typeof measuringAncestor(line).props.onLayout).toBe('function');
     expect(mounts).toBe(3);
     const before = factNodes();
     act(() => renderer.update(<HappierPageHeader testID="header" title="leeroy-mbp" meta={facts('Up 5 hours 19 minutes')} />));
     expect(mounts).toBe(3);
     expect(factNodes().every((node, index) => node === before[index])).toBe(true);
     expect(factNodes()[1]!.findAll(node => node.props.children === 'Up 5 hours 19 minutes').length).toBeGreaterThan(0);
+  });
+
+  it('balances a wrapped facts line so its last fact never stands alone (Machine header "CLI 0.3.0", review N9)', () => {
+    const keys = ['presence', 'os', 'cores', 'memory', 'cli'];
+    const widths: Record<string, number> = { presence: 100, os: 100, cores: 100, memory: 100, cli: 60 };
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(<HappierPageHeader testID="header" title="NLDW3-5-36-33"
+        meta={keys.map(key => ({ key, testID: `fact-${key}`, icon: <View />, text: key }))} />);
+    });
+    onTestFinished(() => { act(() => renderer.unmount()); });
+    const line = () => renderer.root.findAll(node => node.props.testID === 'header-meta' && typeof node.type === 'string')[0]!;
+    const maxWidth = () => [line().props.style].flat(3).reduce<number | undefined>(
+      (found, style) => (style && typeof style.maxWidth === 'number' ? style.maxWidth : found), undefined);
+    const fact = (key: string) => renderer.root.findAll(node => node.props.testID === `fact-${key}` && typeof node.type === 'string')[0]!;
+    for (const key of keys) deliverLayout(fact(key), widths[key]!, 18);
+    // Room for everything on one line: no balancing.
+    deliverLayout(measuringAncestor(line()), 900, 18);
+    expect(maxWidth()).toBeUndefined();
+    // 480 px fills four facts and leaves "cli" alone on the second line; the balanced line wraps two over three.
+    deliverLayout(measuringAncestor(line()), 480, 40);
+    const balanced = maxWidth();
+    expect(balanced).toBeDefined();
+    const gap = HAPPIER_SPACE_STEPS_S16;
+    const rows: number[] = [];
+    let x = 0;
+    for (const key of keys) {
+      const w = widths[key]!;
+      if (x > 0 && x + gap + w > balanced!) { rows.push(0); x = w; } else x = x > 0 ? x + gap + w : w;
+      if (rows.length === 0) rows.push(0);
+      rows[rows.length - 1]! += 1;
+    }
+    expect(rows).toHaveLength(2);
+    expect(rows[rows.length - 1]).toBeGreaterThanOrEqual(2);
   });
 
   it('holds a pending fact\'s place with its representative words hidden, before the facts that follow it', () => {
