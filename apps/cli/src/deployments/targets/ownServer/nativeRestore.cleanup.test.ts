@@ -444,6 +444,36 @@ describe('restore and service recovery cleanup never replaces primary result', (
         // 4. Degraded writer-1 restart is reported beside the completed snapshot.
         expect(degradedWriters).toEqual(['writer-1']);
         expect(warnLocalFile).toHaveBeenCalled();
+
+        // 5. A subsequent backup while writer-1 is STILL stopped must still report writer-1 as degraded
+        // so createBackupSettlementNotices does not overwrite the open warning with healthPhase: 'recovered'.
+        degradedWriters.length = 0;
+        const secondResult = await machineNativeEffectAdmission.run(
+            {
+                operation: { operationId: 'op-vol-backup-two-writers-2', kind: 'backup', signal: controller.signal },
+                keys: render.keys,
+                settleNative,
+            },
+            secondContext => withOwnServerNativeBackup(
+                {
+                    project: project as never,
+                    activation: activation as never,
+                    io: io as never,
+                    render: render as never,
+                    context: secondContext,
+                    execEnv: execEnv as never,
+                    runtimeImage: 'restic:latest',
+                    readAccess: () => ({ repository: 's3:test', readOnly: false } as never),
+                    readDatabaseUsername: vi.fn(),
+                    onExpectedDownServicesChanged: async services => { expectedDownHistory.push([...services]); },
+                    onWriterRestartFailed: services => { degradedWriters.push(...services); },
+                } as never,
+                [{ service: 'writer-1', volume: 'data' }],
+                ({ executeBackup }) => executeBackup({ argv: ['backup'] } as never, { kind: 'volume', service: 'writer-1', volume: 'data' }),
+            ),
+        );
+        expect(secondResult).toMatchObject({ kind: 'completed', exitCode: 0, stdout: resticOutput });
+        expect(degradedWriters).toEqual(['writer-1']);
     });
 
     it('nativeSqliteRestore.backup preserves backup result when owned.dispose rejects and still disposes owned when settleNative rejects on error', async () => {
