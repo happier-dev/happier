@@ -1252,6 +1252,18 @@ export const DeploymentEnvironmentDraft = React.memo(
       : props.projectChoice && projectSelection == null ? t('newApp.deploy.configureNeeds.project')
       : onPlatform && platformProvider === null ? platformWaitingFor : null;
     const deployFailed = handoffPhase?.phase === 'failed';
+    // A greyed Save says why (UI-FIDELITY-R2 F5b): the first thing still missing, in the order the page asks for it.
+    const saveDisabledReason = !saveAction.disabled || saving || stepReview || partialEnvironment || createOutcomeUnknown ? null
+      : configure.name.status !== 'valid' ? t('newApp.deploy.configureNeeds.name')
+      : props.projectChoice && projectSelection == null ? t('newApp.deploy.configureNeeds.project')
+      : chosen === null && !homeDeploys ? t('newApp.deploy.waitMachine')
+      : imageDraft && imageName.trim().length === 0 ? t('newApp.deploy.configureNeeds.image')
+      : imageDraft && !imagePortValid ? t('newApp.deploy.configureNeeds.port')
+      : !props.copyFrom && props.catalogApp == null && storedDefinition && definitionKind !== 'image' && definitionKind !== 'folder'
+        && composeDocument.trim().length === 0 ? t('newApp.deploy.configureNeeds.compose')
+      : railpack && railpackDraft.invalidField === 'port' ? t('newApp.deploy.configureNeeds.port')
+      : onPlatform && platformProvider === null ? platformWaitingFor : null;
+    const saveWithReason = saveDisabledReason ? { ...saveAction, disabledReason: saveDisabledReason } : saveAction;
     const openHandoffEnvironment = useEventCallback(() => {
       if (handoff) openSavedEnvironment(handoff.environmentId, handoff.projectSourceId);
     });
@@ -1432,7 +1444,7 @@ export const DeploymentEnvironmentDraft = React.memo(
               // Choose only where the copy offers a choice (PAGE-ACCEPT-176 R12-D6).
               ? copyChoices?.secrets.length || copyChoices?.data.length ? 'projects.deployments.copy.description' : 'projects.deployments.copy.descriptionNoChoice'
               : 'projects.deployments.draftDescription')}
-            {...(props.phone ? {} : { primaryAction: saveAction })}
+            {...(props.phone ? {} : { primaryAction: saveWithReason })}
             cancelAction={partialEnvironment ? {
               title: t('common.close'), onPress: props.onDiscard, testID: 'project-deployments.draft.close',
             } : prepared || stepReview ? {
@@ -2516,6 +2528,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                 testID="project-deployments.draft.save.phone"
                 title={saveAction.title}
                 disabled={saveAction.disabled}
+                {...(saveDisabledReason ? { disabledReason: saveDisabledReason } : {})}
                 loading={saveAction.loading}
                 onPress={saveAction.onPress}
               />

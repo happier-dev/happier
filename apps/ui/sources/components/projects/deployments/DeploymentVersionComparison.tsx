@@ -49,7 +49,9 @@ function StoredDefinitionHistory(props: Readonly<{
   summary: boolean;
 }>) {
   const [compare, setCompare] = React.useState(false);
-  const [documentOpen, setDocumentOpen] = React.useState(false);
+  // The receipt opens the document; the Overview's summary keeps it one press away. Both put it under its own Compose
+  // file row, so the code stands on the rows' edge and never reads as the selector row above it (UI-FIDELITY-R2 N5).
+  const [documentOpen, setDocumentOpen] = React.useState(!props.summary);
   const { source, current } = props;
   const different = current !== null && source.contentRevision !== current.contentRevision;
   const currentFiles = new Map(current?.publicFiles?.map(file => [file.path, file.content]) ?? []);
@@ -61,13 +63,10 @@ function StoredDefinitionHistory(props: Readonly<{
     action={different ? <SectionActionButton testID="project-deployments.receipt.definition.compare"
       icon="git-diff" title={t('projects.scripts.definition.compare')} onPress={() => setCompare(value => !value)} /> : undefined}>
     <DefinitionSelectors definition={source} />
-    {props.summary ? (
-      // A summary keeps the document one press away, as the Definition section's Compose file row does (R12-D10).
-      <ExpandableItem testID="project-deployments.receipt.definition.document" expanded={documentOpen} onExpandedChange={setDocumentOpen}
-        header={state => <Item {...state.headerProps} testID="project-deployments.receipt.definition.documentToggle" title={t('projects.deployments.composeFile')} />}>
-        <DeployedDocument source={source} />
-      </ExpandableItem>
-    ) : <DeployedDocument source={source} />}
+    <ExpandableItem testID="project-deployments.receipt.definition.document" expanded={documentOpen} onExpandedChange={setDocumentOpen}
+      header={state => <Item {...state.headerProps} testID="project-deployments.receipt.definition.documentToggle" title={t('projects.deployments.composeFile')} />}>
+      <DeployedDocument source={source} />
+    </ExpandableItem>
     {compare && current ? <ItemGroup title={t('projects.deployments.editors.versionCurrent')}
       description={t('projects.deployments.review.versionStored', { revision: current.contentRevision })} surface="none">
       <DefinitionSelectors definition={current} />
@@ -92,7 +91,8 @@ function DeployedDocument({ source }: Readonly<{ source: Extract<DeploymentSourc
 function DefinitionSelectors({ definition }: Readonly<{ definition: Extract<DeploymentSourceIntentV1, { kind: 'stored' }> }>) {
   return <>
     <Item title={t('projects.deployments.editors.definitionServices')} detail={definition.services.join(', ') || t('common.all')} showChevron={false} />
-    <Item title={t('projects.deployments.editors.definitionProfiles')} detail={definition.profiles.join(', ') || t('common.none')} showChevron={false} />
+    {/* No profile chosen is the Compose default, not a value to show as a dash. */}
+    {definition.profiles.length ? <Item title={t('projects.deployments.editors.definitionProfiles')} detail={definition.profiles.join(', ')} showChevron={false} /> : null}
     {definition.primaryService ? <Item title={t('projects.deployments.editors.definitionPrimaryService')} detail={definition.primaryService} showChevron={false} /> : null}
   </>;
 }

@@ -572,16 +572,8 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
         >
           {/* The checks the person saved for this Environment are listed whether or not it has deployed yet (R17-D3). */}
           <SavedCheckRows {...props} testID={section('checks-alerts')} />
-          {/* Health is what deployed services report; where nothing runs there is nothing to read yet. */}
-          {detail.runtimeTargetLink?.activeDeploymentId ? (
-            <ChecksRows {...props} testID={section('checks-alerts')} />
-          ) : (
-            <Item
-              testID={`${section('checks-alerts')}.notDeployed`}
-              title={t('projects.deployments.checksNotDeployed')}
-              mode="info"
-            />
-          )}
+          {/* Health says what the one Health owner says, deployed or not ("Not checked" until something reads it). */}
+          <ChecksRows {...props} testID={section('checks-alerts')} />
           <Item
             testID={`${section('checks-alerts')}.alerts`}
             title={t('projects.deployments.alertsRow')}
@@ -738,6 +730,7 @@ function ChecksRows(props: SectionProps) {
   return (
     <>
       <Item
+        testID={`${props.testID}.health`}
         title={t('projects.deployments.healthTitle')}
         subtitle={causeTitle ?? undefined}
         rightElement={<CorePluginUiPresentationScope>

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
+import { HappierPageRowFieldLayoutContext } from '@happier-dev/plugin-ui/presentation';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
@@ -31,6 +32,9 @@ export const SectionActionButton = React.memo(function SectionActionButton(props
     | Readonly<{ icon?: never; destination?: never }>
 )>) {
     const { theme } = useUnistyles();
+    // Dropped beneath its row's label on a narrow page, the action keeps its own width on the label's edge rather than
+    // stretching into a centred full-width button (UI-FIDELITY-R2 N3); beside the label nothing changes.
+    const stacked = React.useContext(HappierPageRowFieldLayoutContext)?.stacked === true;
     return (
         <RoundButton
             testID={props.testID}
@@ -47,8 +51,10 @@ export const SectionActionButton = React.memo(function SectionActionButton(props
             disabled={props.disabled}
             loading={props.loading}
             expanded={props.expanded}
-            style={props.style}
+            style={stacked ? [STACKED_IN_ROW, props.style] : props.style}
             onPress={props.onPress}
         />
     );
 });
+
+const STACKED_IN_ROW = { alignSelf: 'flex-start' } as const;

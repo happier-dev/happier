@@ -19,6 +19,7 @@ const routerMock = await vi.hoisted(async () => {
   return createExpoRouterMock();
 });
 vi.mock('expo-router', () => routerMock.module);
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
 const { push, replace, back } = routerMock.module.router;
 const destinationNavigation = { push, replace, back };
@@ -97,6 +98,15 @@ describe('Source availability at Environment creation', () => {
           await screen.pressByTestIdAsync('project-deployments.project.addRepository');
           const { projectSourceRoute } = await import('@/components/projects/sources/projectSourceNavigation');
           expect(routerMock.spies.push).toHaveBeenCalledWith(projectSourceRoute('source-app'));
+          // New environment is the one Deploy an app sheet with this Project chosen, never a page draft (ORCH-TOP R3 row 2).
+          const { Modal } = await import('@/modal');
+          vi.mocked(Modal.show).mockClear();
+          await screen.pressByTestIdAsync('project-deployments.project.add');
+          expect(vi.mocked(Modal.show).mock.calls.map(([config]) => {
+            const shown = config as { chrome?: { testID?: string }; props?: { projectSourceId?: string | null } };
+            return { dialog: shown.chrome?.testID, projectSourceId: shown.props?.projectSourceId };
+          })).toEqual([{ dialog: 'newApp.dialog', projectSourceId: 'source-app' }]);
+          expect(screen.findByTestId('project-deployments.draft')).toBeNull();
         }
         if (!populated) {
           await screen.update(body('compose'));

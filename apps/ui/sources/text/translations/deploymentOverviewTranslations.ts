@@ -103,6 +103,8 @@ type DeploymentOverviewTranslations = Readonly<{
   builtOn: (params: { platform: string }) => string;
   /** The receipt line's images a deploy pulled rather than built (DR4 D5). */
   pulledServices: (params: { services: string }) => string;
+  /** The settled deploy card's status line above its step strip (pfc-redesign dEnvOv: "Last deploy · 5 steps"). */
+  lastDeploySteps: (params: { count: number }) => string;
   /** The serving receipt's line for a Railpack build: what built it, then the image it made (lab siaR3 `r3-rcpt`). */
   builtWithRailpack: (params: { version: string }) => string;
   imageDigest: (params: { digest: string }) => string;
@@ -141,6 +143,7 @@ export const deploymentOverviewTranslations = {
     builtServices: ({ services }) => `Built ${services}`,
     builtOn: ({ platform }) => `Built on ${platform}`,
     pulledServices: ({ services }) => `Pulled images for ${services}`,
+    lastDeploySteps: ({ count }) => (count === 1 ? 'Last deploy · 1 step' : `Last deploy · ${count} steps`),
     builtWithRailpack: ({ version }) => `Built with Railpack ${version}`,
     imageDigest: ({ digest }) => `image ${digest}`,
     runLogWaiting: 'Waiting for more output',
@@ -260,6 +263,7 @@ export const deploymentOverviewTranslations = {
     builtServices: ({ services }) => `Construit : ${services}`,
     builtOn: ({ platform }) => `Construit sur ${platform}`,
     pulledServices: ({ services }) => `Images récupérées : ${services}`,
+    lastDeploySteps: ({ count }) => (count === 1 ? 'Dernier déploiement · 1 étape' : `Dernier déploiement · ${count} étapes`),
     builtWithRailpack: ({ version }) => `Construit avec Railpack ${version}`,
     imageDigest: ({ digest }) => `image ${digest}`,
     runLogWaiting: 'En attente de la suite',
@@ -379,6 +383,7 @@ export const deploymentOverviewTranslations = {
     builtServices: ({ services }) => `Gebaut: ${services}`,
     builtOn: ({ platform }) => `Gebaut auf ${platform}`,
     pulledServices: ({ services }) => `Images geladen: ${services}`,
+    lastDeploySteps: ({ count }) => (count === 1 ? 'Letzte Bereitstellung · 1 Schritt' : `Letzte Bereitstellung · ${count} Schritte`),
     builtWithRailpack: ({ version }) => `Mit Railpack ${version} gebaut`,
     imageDigest: ({ digest }) => `Image ${digest}`,
     runLogWaiting: 'Warte auf weitere Ausgabe',
@@ -498,6 +503,7 @@ export const deploymentOverviewTranslations = {
     builtServices: ({ services }) => `Compilado: ${services}`,
     builtOn: ({ platform }) => `Compilado en ${platform}`,
     pulledServices: ({ services }) => `Imágenes descargadas: ${services}`,
+    lastDeploySteps: ({ count }) => (count === 1 ? 'Último despliegue · 1 paso' : `Último despliegue · ${count} pasos`),
     builtWithRailpack: ({ version }) => `Compilado con Railpack ${version}`,
     imageDigest: ({ digest }) => `imagen ${digest}`,
     runLogWaiting: 'Esperando más salida',
@@ -617,6 +623,7 @@ export const deploymentOverviewTranslations = {
     builtServices: ({ services }) => `Compilato: ${services}`,
     builtOn: ({ platform }) => `Compilato su ${platform}`,
     pulledServices: ({ services }) => `Immagini scaricate: ${services}`,
+    lastDeploySteps: ({ count }) => (count === 1 ? 'Ultimo deploy · 1 passaggio' : `Ultimo deploy · ${count} passaggi`),
     builtWithRailpack: ({ version }) => `Compilato con Railpack ${version}`,
     imageDigest: ({ digest }) => `immagine ${digest}`,
     runLogWaiting: 'In attesa di altro output',
@@ -736,6 +743,7 @@ export const deploymentOverviewTranslations = {
     builtServices: ({ services }) => `Compilado: ${services}`,
     builtOn: ({ platform }) => `Compilado na ${platform}`,
     pulledServices: ({ services }) => `Imagens baixadas: ${services}`,
+    lastDeploySteps: ({ count }) => (count === 1 ? 'Última implantação · 1 etapa' : `Última implantação · ${count} etapas`),
     builtWithRailpack: ({ version }) => `Compilado com Railpack ${version}`,
     imageDigest: ({ digest }) => `imagem ${digest}`,
     runLogWaiting: 'Aguardando mais saída',
@@ -855,6 +863,7 @@ export const deploymentOverviewTranslations = {
     builtServices: ({ services }) => `Compilat: ${services}`,
     builtOn: ({ platform }) => `Compilat a ${platform}`,
     pulledServices: ({ services }) => `Imatges baixades: ${services}`,
+    lastDeploySteps: ({ count }) => (count === 1 ? 'Últim desplegament · 1 pas' : `Últim desplegament · ${count} passos`),
     builtWithRailpack: ({ version }) => `Compilat amb Railpack ${version}`,
     imageDigest: ({ digest }) => `imatge ${digest}`,
     runLogWaiting: 'Esperant més sortida',
@@ -974,6 +983,7 @@ export const deploymentOverviewTranslations = {
     builtServices: ({ services }) => `Zbudowano: ${services}`,
     builtOn: ({ platform }) => `Zbudowano w ${platform}`,
     pulledServices: ({ services }) => `Pobrane obrazy: ${services}`,
+    lastDeploySteps: ({ count }) => `Ostatnie wdrożenie · kroki: ${count}`,
     builtWithRailpack: ({ version }) => `Zbudowano za pomocą Railpack ${version}`,
     imageDigest: ({ digest }) => `obraz ${digest}`,
     runLogWaiting: 'Czekam na dalsze dane',
@@ -1093,6 +1103,7 @@ export const deploymentOverviewTranslations = {
     builtServices: ({ services }) => `Собрано: ${services}`,
     builtOn: ({ platform }) => `Собрано в ${platform}`,
     pulledServices: ({ services }) => `Загружены образы: ${services}`,
+    lastDeploySteps: ({ count }) => `Последнее развёртывание · шагов: ${count}`,
     builtWithRailpack: ({ version }) => `Собрано с Railpack ${version}`,
     imageDigest: ({ digest }) => `образ ${digest}`,
     runLogWaiting: 'Ждём новый вывод',
@@ -1212,6 +1223,7 @@ export const deploymentOverviewTranslations = {
     builtServices: ({ services }) => `ビルド済み: ${services}`,
     builtOn: ({ platform }) => `${platform} でビルド`,
     pulledServices: ({ services }) => `イメージを取得: ${services}`,
+    lastDeploySteps: ({ count }) => `前回のデプロイ · ${count} ステップ`,
     builtWithRailpack: ({ version }) => `Railpack ${version} でビルド`,
     imageDigest: ({ digest }) => `イメージ ${digest}`,
     runLogWaiting: '次の出力を待っています',
@@ -1331,6 +1343,7 @@ export const deploymentOverviewTranslations = {
     builtServices: ({ services }) => `已构建：${services}`,
     builtOn: ({ platform }) => `在 ${platform} 上构建`,
     pulledServices: ({ services }) => `已拉取镜像：${services}`,
+    lastDeploySteps: ({ count }) => `上次部署 · ${count} 个步骤`,
     builtWithRailpack: ({ version }) => `使用 Railpack ${version} 构建`,
     imageDigest: ({ digest }) => `镜像 ${digest}`,
     runLogWaiting: '等待更多输出',
@@ -1450,6 +1463,7 @@ export const deploymentOverviewTranslations = {
     builtServices: ({ services }) => `已建置：${services}`,
     builtOn: ({ platform }) => `在 ${platform} 上建置`,
     pulledServices: ({ services }) => `已拉取映像：${services}`,
+    lastDeploySteps: ({ count }) => `上次部署 · ${count} 個步驟`,
     builtWithRailpack: ({ version }) => `使用 Railpack ${version} 建置`,
     imageDigest: ({ digest }) => `映像 ${digest}`,
     runLogWaiting: '等待更多輸出',

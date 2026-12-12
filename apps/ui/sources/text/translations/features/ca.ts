@@ -800,6 +800,8 @@ const deploymentDefaultsTranslations = {
     linkSavedSecrets: 'Secrets desats',
     linkCatalogSources: 'Catàlegs d’apps',
     linkBackupStorage: 'Emmagatzematge de còpies',
+    linksTitle: 'El que fan servir els teus desplegaments',
+    linksDescription: 'Comptes, secrets, catàlegs d’apps i emmagatzematge que fan servir els entorns, cadascun a la seva pàgina.',
     },
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "ca">;
 

@@ -191,8 +191,13 @@ const stylesheet = StyleSheet.create((theme) => ({
         minWidth: 0,
         gap: theme.space.s2,
     },
+    // A step is a row: its title takes the row title role, a step under the section title it sits in (a receipt's
+    // Steps, a setup's list); an onboarding card's steps are the card's headings (UI-FIDELITY-R2 N5).
     title: {
         color: theme.colors.text.primary,
+        ...Typography.variant('label'),
+    },
+    titleOnboarding: {
         ...Typography.variant('heading'),
     },
     titleCompact: {
@@ -449,7 +454,7 @@ export const PlanChecklistRow = React.memo(function PlanChecklistRow(props: Plan
                     <View style={styles.titleColumn}>
                         <Text
                             testID={props.testID ? `${props.testID}-title` : undefined}
-                            style={[styles.title, usesCompactNestedRow ? styles.titleCompact : null]}
+                            style={[styles.title, usesOnboardingVariant ? styles.titleOnboarding : null, usesCompactNestedRow ? styles.titleCompact : null]}
                             numberOfLines={usesOnboardingVariant ? undefined : 1}
                         >
                             {props.item.title}

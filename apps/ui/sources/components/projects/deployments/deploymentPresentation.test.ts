@@ -233,11 +233,15 @@ describe('Environment attention slot (DEPLOY-COMPOSE R3): one notice, highest pr
 
     it('keeps a serving receipt quiet until health settles, including during replacement', () => {
         expect(deploymentEnvironmentAttention(calm)).toBeNull();
-        expect(deploymentHealthFact(undefined)).toEqual({ value: '—' });
+        // Never an empty value (monitoring-1115 a2): unread health is "Not checked", with Add a check where nothing
+        // watches; a saved check that has not answered yet, or a deploy still running, offers none.
+        expect(deploymentHealthFact(undefined)).toEqual({ value: 'Not checked', offerCheck: true });
         expect(deploymentHealthFact({ status: 'unknown' }))
-            .toEqual({ value: '—' });
-        expect(deploymentHealthFact(undefined, 'running')).toEqual({ value: '—' });
-        expect(deploymentHealthFact(undefined, 'queued')).toEqual({ value: '—' });
+            .toEqual({ value: 'Not checked', offerCheck: true });
+        expect(deploymentHealthFact({ status: 'unknown', primarySavedCheck: { sourceInstanceId: 's', automationId: 'a',
+            triggerId: 't', checkId: 'c', name: 'Status endpoint', status: 'unknown' } })).toEqual({ value: 'Not checked' });
+        expect(deploymentHealthFact(undefined, 'running')).toEqual({ value: 'Not checked' });
+        expect(deploymentHealthFact(undefined, 'queued')).toEqual({ value: 'Not checked' });
         const checked = { status: 'degraded' as const, n: 2, down: 0, degraded: 0,
             failingSavedChecks: [{ sourceInstanceId: 'staging-http', automationId: 'automation', triggerId: 'trigger', checkId: 'endpoint', name: 'Status endpoint', status: 'down' as const }] };
         expect(deploymentHealthFact(checked, 'queued')).toEqual({

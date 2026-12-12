@@ -796,6 +796,8 @@ const deploymentDefaultsTranslations = {
     linkSavedSecrets: 'Gespeicherte Secrets',
     linkCatalogSources: 'App-Kataloge',
     linkBackupStorage: 'Backup-Speicher',
+    linksTitle: 'Was deine Bereitstellungen nutzen',
+    linksDescription: 'Konten, Secrets, App-Kataloge und Speicher, auf die Umgebungen zugreifen, jeweils auf einer eigenen Seite verwaltet.',
     },
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "de">;
 

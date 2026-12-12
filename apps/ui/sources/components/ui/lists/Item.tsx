@@ -925,6 +925,11 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         flexDirection: 'column',
         alignItems: 'stretch',
     },
+    // A page operation that drops under its label keeps its own width on the label's edge, as the section actions beside
+    // it do ("Move…" beside "Edit"), instead of stretching into a centred full-width button (UI-FIDELITY-R2 N3).
+    rightSectionStackedOperation: {
+        alignItems: 'flex-start',
+    },
 }));
 
 function ItemRow(props: ItemProps & Readonly<{
@@ -2179,7 +2184,7 @@ function ItemRow(props: ItemProps & Readonly<{
 
             </View>
             {/* Right Section */}
-            <View style={[styles.rightSection, disabledPartFade, stackContentAccessory ? [styles.rightSectionStacked, stackedLabelEdgeStyle] : pageRowStyles?.accessoryBleed,
+            <View style={[styles.rightSection, disabledPartFade, stackContentAccessory ? [styles.rightSectionStacked, pageOperation ? styles.rightSectionStackedOperation : null, stackedLabelEdgeStyle] : pageRowStyles?.accessoryBleed,
                 // An adaptive control that measured inline already fits beside the label's column (the
                 // narrow-row and half-row rules decided that), so the box is not held to half the
                 // content width as well: that second cap clipped a 240px field in a ~490px dialog row
@@ -2601,7 +2606,7 @@ function ItemRow(props: ItemProps & Readonly<{
                             styles.rightSection,
                             disabledPartFade,
                             // A stacked page operation sits above the row's bottom padding.
-                            stackAccessory ? [styles.rightSectionStacked, containerPadding, styles.splitRightSectionStacked] : null,
+                            stackAccessory ? [styles.rightSectionStacked, pageOperation ? styles.rightSectionStackedOperation : null, containerPadding, styles.splitRightSectionStacked] : null,
                             // The same rule as the row's own right section: measured inline, not halved again.
                             !stackAccessory && (adaptiveAccessory || accessoryMaxWidth === 'row') ? styles.rightSectionField : null,
                             isMenuRow && !stackAccessory ? MENU_ROW_TRAILING : null,

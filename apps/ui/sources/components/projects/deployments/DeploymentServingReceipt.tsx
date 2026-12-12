@@ -15,20 +15,18 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
-import { DeploymentStepStrip, deploymentStepCaption } from './DeploymentStepStrip';
+import { DeploymentStepStrip } from './DeploymentStepStrip';
 import Reanimated, { FadeIn, FadeOut } from 'react-native-reanimated';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { WordCrossFade } from '@/components/ui/motion/WordCrossFade';
 import { motionTokens, resolveInPlaceMorphTiming } from '@/components/ui/motion/motionTokens';
-import { WorkStatusGlyph } from '@/components/work/status/WorkStatusGlyph';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useDeploymentReceiptBuiltOn } from './DeploymentUploadProvenance';
 import {
   deploymentDurationMs,
   deploymentReceiptAtMs,
   deploymentRevisionLabel,
-  deploymentStepWorkStatus,
 } from './deploymentPresentation';
 import type { useDeploymentReceipt } from './useDeploymentReads';
 import { GROUPED_SURFACE_RADIUS_PX, PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
@@ -384,22 +382,29 @@ export const DeploymentServingReceipt = React.memo(
                 }
               />
             </HappierPressable>
-            {built && (built.text || built.railpack || hasLog) ? (
-              // The log folded into one line (lab siaR3 `r3-rcpt`): what the deploy did, how it was built, and its log.
-              <View style={styles.receiptLine} testID="project-deployments.environment.serving.built">
-                {built.glyph ? <WorkStatusGlyph status={built.glyph} testIDSuffix="deployment-serving-built" /> : null}
-                {/* A phone wraps the line rather than cutting the builder's name (R10 D12: "Built on NLDW6-…"); there the
-                    log stands beside the wrapped words, so no separator trails them. */}
-                {built.text ? <Text variant="meta" numberOfLines={props.phone ? 2 : 1} style={styles.receiptText}>
-                  {built.image ? <>{`${built.text} · `}<Text variant="meta" style={styles.receiptIdentifier}>
-                    {!props.phone && (built.railpack || hasLog) ? `${built.image}\u00A0·` : built.image}</Text></>
-                    : !props.phone && (built.railpack || hasLog) ? `${built.text}\u00A0·` : built.text}
-                </Text> : null}
-                {built.railpack || hasLog ? <TextLinkButton testID="project-deployments.environment.serving.log" tone="quiet" size="meta"
-                  label={t(built.railpack ? 'projects.deployments.preparation.railpack.buildPlan' : 'projects.deployments.deployLog')}
-                  expanded={disclosure?.expanded} onPress={disclosure?.onPress ?? props.onOpenReceipt} /> : null}
-              </View>
-            ) : null}
+            {built && (built.steps.length > 0 || built.text || built.railpack || hasLog) ? (
+              // The last deploy as status (pfc-redesign dEnvOv: "Last deploy · 5 steps" over its strip): what it did and
+              // how it was built in one quiet line with its log, then its steps as tracks, never step names as commands.
+              <View style={styles.receiptPart} testID="project-deployments.environment.serving.built">
+                <View style={styles.receiptLine}>
+                  {/* A phone wraps the line rather than cutting the builder's name (R10 D12: "Built on NLDW6-…"); there the
+                      log stands beside the wrapped words, so no separator trails them. */}
+                  {built.text ? <Text variant="meta" numberOfLines={props.phone ? 2 : 1} style={styles.receiptText}>
+                    {built.image ? <>{`${built.text} · `}<Text variant="meta" style={styles.receiptIdentifier}>
+                      {built.image}</Text></> : built.text}
+                  </Text> : null}
+                  {built.railpack || hasLog ? <TextLinkButton testID="project-deployments.environment.serving.log" tone="quiet" size="meta"
+                    label={t(built.railpack ? 'projects.deployments.preparation.railpack.buildPlan' : 'projects.deployments.deployLog')}
+                    expanded={disclosure?.expanded} onPress={disclosure?.onPress ?? props.onOpenReceipt} /> : null}
+                </View>
+                {built.steps.length > 0 ? (
+                  <View style={styles.receiptSteps}>
+                    {/* A phone keeps a dot per step and names only the step that needs the person (machine-pick-1204). */}
+                    <DeploymentStepStrip variant={props.phone ? 'dots' : 'full'} steps={built.steps}
+                      testID="project-deployments.environment.serving.steps" />
+                  </View>
+                ) : null}
+              </View>            ) : null}
             {disclosure?.expanded ? disclosure.content : null}
           </Reanimated.View>
         )}
@@ -469,13 +474,13 @@ function RunActions(props: Readonly<{ run: DeploymentCardRun }>) {
 }
 
 /**
- * The receipt line under the serving cells: whether every step passed, then what the target built (the services a
- * machine built images for, or where a platform release was built) and the images it pulled. A receipt that recorded
- * none of these still ends in its log, so a settled card always says where its deploy is told (DR4 D5).
+ * The status line under the serving cells: the last deploy and how many steps it took (its strip beneath says how each
+ * went), then what the target built (the services a machine built images for, or where a platform release was built)
+ * and the images it pulled. A receipt that recorded none of these still ends in its log, so a settled card always says
+ * where its deploy is told (DR4 D5).
  */
 function receiptLine(receipt: DeploymentServingReceiptValue, builtOn: string | null) {
   const steps = receipt.content.steps;
-  const caption = deploymentStepCaption(steps);
   const railpack = receipt.content.ownServer?.railpackBuilds?.[0];
   const services = (pulled: boolean) => [...new Set(receipt.content.images
     .filter((image) => (image.registryReference !== undefined) === pulled).map((image) => image.service))].join(', ');
@@ -483,18 +488,19 @@ function receiptLine(receipt: DeploymentServingReceiptValue, builtOn: string | n
   const pulledServices = services(true);
   // A Railpack build says what built it, then the image it made (lab siaR3 `r3-rcpt`: "image 3f9c…0e21"); the build's
   // manifest digest is the image's (the receipt owner requires them equal), shortened the way an id is.
-  const parts = railpack ? [
-    t('projects.deployments.overviewStatus.builtWithRailpack', { version: railpack.railpackVersion }), railpack.framework,
-  ].filter(Boolean) : [
-    caption,
-    builtServices ? t('projects.deployments.overviewStatus.builtServices', { services: builtServices }) : builtOn,
-    pulledServices ? t('projects.deployments.overviewStatus.pulledServices', { services: pulledServices }) : null,
-  ].filter((part): part is string => part !== null);
-  const passed = steps.length > 0 && steps.every((step) => step.state === 'succeeded');
+  const parts = [
+    steps.length > 0 ? t('projects.deployments.overviewStatus.lastDeploySteps', { count: steps.length }) : null,
+    ...(railpack ? [
+      t('projects.deployments.overviewStatus.builtWithRailpack', { version: railpack.railpackVersion }), railpack.framework,
+    ] : [
+      builtServices ? t('projects.deployments.overviewStatus.builtServices', { services: builtServices }) : builtOn,
+      pulledServices ? t('projects.deployments.overviewStatus.pulledServices', { services: pulledServices }) : null,
+    ]),
+  ].filter((part): part is string => Boolean(part));
   return {
     text: parts.length > 0 ? parts.join(' · ') : null,
     image: railpack ? t('projects.deployments.overviewStatus.imageDigest', { digest: shortDigest(railpack.manifestDigest) }) : null,
-    glyph: passed ? deploymentStepWorkStatus(steps[steps.length - 1]!) : null,
+    steps,
     railpack: railpack !== undefined,
   };
 }
@@ -676,11 +682,12 @@ const styles = StyleSheet.create((theme) => ({
     borderBottomRightRadius: GROUPED_SURFACE_RADIUS_PX,
     overflow: 'hidden',
   },
-  receiptLine: {
-    flexDirection: 'row', alignItems: 'center', gap: theme.space.s6,
+  receiptPart: {
     marginTop: theme.space.s12, paddingTop: theme.space.s12,
     borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.subtle,
   },
+  receiptLine: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: theme.space.s8, rowGap: theme.space.s2 },
+  receiptSteps: { marginTop: theme.space.s12 },
   receiptText: { color: theme.colors.text.secondary, flexShrink: 1 },
   receiptIdentifier: { ...Typography.mono(), color: theme.colors.text.secondary },
   // Held places of what a queued deploy has not recorded yet: measured, never seen.

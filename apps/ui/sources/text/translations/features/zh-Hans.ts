@@ -792,6 +792,8 @@ const deploymentDefaultsTranslations = {
     linkSavedSecrets: '已保存的密钥',
     linkCatalogSources: '应用目录',
     linkBackupStorage: '备份存储',
+    linksTitle: '部署使用的内容',
+    linksDescription: '环境所用的账户、密钥、应用目录和存储，各自在单独的页面管理。',
     },
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "zh-Hans">;
 

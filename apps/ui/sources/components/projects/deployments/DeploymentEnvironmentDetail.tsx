@@ -1575,7 +1575,9 @@ export const DeploymentEnvironmentDetail = React.memo(
                   moves when the receipt answers (PAGE-ACCEPT-176 R12-D3, R18-D7). */}
               {activeReceipt || cardRun || (activeId && active.snapshot.status !== 'unavailable') ? (
                 <>
-                  <ItemGroup testID="project-deployments.environment.serving">
+                  {/* The one card on the page that leads (dEnvOv overlay): drawn as a card, so the facts under it read as
+                      the page's and never as a second grid of the same weight (UI-FIDELITY-R2 N2). */}
+                  <ItemGroup testID="project-deployments.environment.serving" surface="sheet">
                     <DeploymentServingReceipt receipt={activeReceipt ?? null}
                       still={attention?.kind === 'latestFailed'}
                       address={liveUrl ? {
@@ -2293,17 +2295,16 @@ function overviewFacts(detail: DeploymentEnvironmentDetailV1, serviceCount: numb
   const health = detail.healthAggregate;
   // A missing check says where one is added, while it is missing, deploying or not, so the strip keeps its height.
   const unchecked = noCheckDetail !== null && deploymentEnvironmentHealthKind(health) === 'unchecked';
-  // Nothing watches this Environment: no Machine reports its services and no saved check reads it. The strip says so and
-  // offers the check (monitoring-1115 a2: "Not checked · Add a check", never an empty value). Still deploying keeps "—".
-  const nothingWatches = health?.status === 'unknown' && health.n === 0 && !health.primarySavedCheck
-    && latestState !== 'queued' && latestState !== 'running';
+  // The one Health owner says it, never an empty value: where nothing watches it, the strip offers the check
+  // (monitoring-1115 a2: "Not checked · Add a check").
+  const { offerCheck, ...healthFact } = deploymentHealthFact(health, latestState);
   const facts: FactStripFact[] = [{
     key: 'health',
     testID: 'project-deployments.environment.facts.health',
     label: t('projects.deployments.healthTitle'),
-    ...(nothingWatches ? { value: t('projects.deployments.monitoring.notChecked') } : deploymentHealthFact(health, latestState)),
+    ...healthFact,
     ...(unchecked ? { detail: noCheckDetail }
-      : nothingWatches && onAddCheck ? { detail: <TextLinkButton testID="project-deployments.environment.facts.addCheck"
+      : offerCheck && onAddCheck ? { detail: <TextLinkButton testID="project-deployments.environment.facts.addCheck"
         tone="quiet" size="meta" label={t('projects.deployments.monitoring.addACheck')} onPress={onAddCheck} /> } : {}),
   }];
   if (serviceCount > 0) {
@@ -3009,11 +3010,14 @@ function useEnvironmentServiceRowActions(item: EnvironmentServiceItem): Collecti
   return React.useMemo(() => menuFor?.(item) ?? NO_SERVICE_ROW_ACTIONS, [menuFor, item]);
 }
 
-/** The service owner's State; a failed first deploy's service with no row on its Machine says it did not start. */
+/**
+ * The service owner's State. A service its Machine has not reported keeps the column and says so ("Not checked", never
+ * an empty cell that drops the column); a failed first deploy's service with no row on its Machine says it did not start.
+ */
 function neverStartedStateField(field: CollectionField<EnvironmentServiceItem>, neverStarted: boolean): CollectionField<EnvironmentServiceItem> {
-  if (!neverStarted) return field;
-  return { ...field, render: (item) => item.row ? field.render(item)
-    : <Text variant="meta" style={styles.cellDanger} numberOfLines={1}>{t('projects.deployments.overviewStatus.serviceDidntStart')}</Text> };
+  return { ...field, render: (item) => item.row ? field.render(item) : neverStarted
+    ? <Text variant="meta" style={styles.cellDanger} numberOfLines={1}>{t('projects.deployments.overviewStatus.serviceDidntStart')}</Text>
+    : <Text variant="meta" style={styles.cellQuiet} numberOfLines={1}>{t('projects.deployments.monitoring.notChecked')}</Text> };
 }
 
 /** A service's declared Domains and volume mounts; Environment-level edges stay on their own cards. */

@@ -797,6 +797,8 @@ const deploymentDefaultsTranslations = {
     linkSavedSecrets: '保存済みシークレット',
     linkCatalogSources: 'アプリカタログ',
     linkBackupStorage: 'バックアップ保存先',
+    linksTitle: 'デプロイが使うもの',
+    linksDescription: '環境が使うアカウント、シークレット、アプリカタログ、保存先。それぞれ専用のページで管理します。',
     },
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "ja">;
 

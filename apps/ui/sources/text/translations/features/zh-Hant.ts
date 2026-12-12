@@ -813,6 +813,8 @@ const deploymentDefaultsTranslations = {
     linkSavedSecrets: '已儲存的密鑰',
     linkCatalogSources: '應用程式目錄',
     linkBackupStorage: '備份儲存空間',
+    linksTitle: '部署使用的內容',
+    linksDescription: '環境所用的帳戶、密鑰、應用程式目錄與儲存空間，各自在獨立頁面管理。',
     },
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "zh-Hant">;
 

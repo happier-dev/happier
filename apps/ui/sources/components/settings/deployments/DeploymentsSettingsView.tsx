@@ -89,19 +89,23 @@ function DeploymentDefaultsEditor({ binding, serverId, homeLabel }: Readonly<{
             <DeploySuggestionRunnerSetting serverId={serverId} execution={execution} testIDPrefix="settings.deployments.suggestionAgent" />
         </SettingAnchor> : null}
         {/* Where deployments' Account-wide pieces live (P60 §3.5): each row opens that thing's own page. */}
-        <ItemGroup>
+        <ItemGroup title={t('projects.deployments.defaultsEditor.linksTitle')}
+            description={t('projects.deployments.defaultsEditor.linksDescription')}>
             <Item testID="deployment-defaults.connectedAccounts" title={t('projects.deployments.defaultsEditor.linkConnectedAccounts')}
                 icon={<Icon name="plug" size={18} color={theme.colors.text.secondary} />}
-                onPress={() => router.push(SETTINGS_ROUTES.connectedServices)} />
+                onPress={() => openAccountSettings(SETTINGS_ROUTES.connectedServices)} />
             <Item testID="deployment-defaults.savedSecrets" title={t('projects.deployments.defaultsEditor.linkSavedSecrets')}
                 icon={<Icon name="key" size={18} color={theme.colors.text.secondary} />}
-                onPress={() => router.push(SETTINGS_ROUTES.secrets)} />
+                onPress={() => openAccountSettings(SETTINGS_ROUTES.secrets)} />
+            {binding ? <Item testID="deployment-defaults.catalogSources" title={t('projects.deployments.defaultsEditor.linkCatalogSources')}
+                icon={<Icon name="package" size={18} color={theme.colors.text.secondary} />}
+                onPress={() => showDeploymentAppSourcesSheet(null, binding)} /> : null}
             <Item testID="deployment-defaults.backupStorage" title={t('projects.deployments.defaultsEditor.linkBackupStorage')}
                 icon={<Icon name="database" size={18} color={theme.colors.text.secondary} />}
-                onPress={() => router.push(buildPluginsHomeRoute('app', { view: 'search', query: 'backup' }))} />
+                onPress={() => openAccountSettings(buildPluginsHomeRoute('app', { view: 'search', query: 'backup' }))} />
             <Item testID="deployment-defaults.notifications" title={t('projects.deployments.defaultsEditor.alertChannels')}
                 icon={<Icon name="bell" size={18} color={theme.colors.text.secondary} />}
-                onPress={() => router.push(SETTINGS_ROUTES.notifications)} />
+                onPress={() => openAccountSettings(SETTINGS_ROUTES.notifications)} />
         </ItemGroup>
     </ItemList>;
 }

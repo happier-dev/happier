@@ -797,6 +797,8 @@ const deploymentDefaultsTranslations = {
     linkSavedSecrets: 'Zapisane sekrety',
     linkCatalogSources: 'Katalogi aplikacji',
     linkBackupStorage: 'Miejsce na kopie',
+    linksTitle: 'Z czego korzystają wdrożenia',
+    linksDescription: 'Konta, sekrety, katalogi aplikacji i magazyn, z których korzystają środowiska; każde ma własną stronę.',
     },
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "pl">;
 

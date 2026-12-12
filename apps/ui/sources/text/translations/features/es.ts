@@ -799,6 +799,8 @@ const deploymentDefaultsTranslations = {
     linkSavedSecrets: 'Secretos guardados',
     linkCatalogSources: 'Catálogos de apps',
     linkBackupStorage: 'Almacenamiento de copias',
+    linksTitle: 'Lo que usan tus despliegues',
+    linksDescription: 'Cuentas, secretos, catálogos de apps y almacenamiento que usan los entornos, cada uno en su propia página.',
     },
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "es">;
 

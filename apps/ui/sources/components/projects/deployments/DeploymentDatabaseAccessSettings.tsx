@@ -13,7 +13,6 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
-import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { DeploymentEnvironmentPeople, deployersLabel } from './DeploymentDeployerFields';
@@ -63,8 +62,10 @@ function DatabaseAccessForm({ environment, lifetime, editing, change, outcome }:
     const choosePeople = editable && mode === 'chosen';
     const source = useProjectSource(choosePeople ? lifetime : null, choosePeople ? environment.projectSourceId : null).source?.source ?? null;
     const editorLabel = deploymentDatabaseEditorsLabel;
-    const modeOptions = DeploymentEnvironmentDataEditorModeV1Schema.options.map(id => ({ id, label: editorLabel(id) }));
-    // Four long levels: the field select the workbench access sheet uses for the same choice (one concept, one control).
+    // Four long choices each: field selects, as the workbench access sheet draws the same choices (control table: more than
+    // three or long labels → select; UI-FIDELITY-R2 N12).
+    const modeItems = DeploymentEnvironmentDataEditorModeV1Schema.options.map(id => ({ id, title: editorLabel(id) }));
+    const [editorsOpen, setEditorsOpen] = React.useState(false);
     const agentItems = DatabaseAgentLevelV1Schema.options.map(id => ({ id, title: deploymentDatabaseAgentLevelLabel(id) }));
     const [agentsOpen, setAgentsOpen] = React.useState(false);
     const disabled = change.running || change.banner.pending;
@@ -84,9 +85,14 @@ function DatabaseAccessForm({ environment, lifetime, editing, change, outcome }:
         action={editable ? <SectionActionButton testID={`${testID}.save`} title={t('common.save')}
             disabled={disabled || !Object.keys(patch).length} onPress={save} /> : undefined}>
         {outcome}
-        {editable ? <SegmentedChoiceItem testIDPrefix={`${testID}.editors`} title={t(`${copy}.editors`)}
-            options={modeOptions} value={mode} disabled={disabled}
-            onChange={dataEditorMode => setDraft(previous => ({ ...previous, dataEditorMode }))} /> :
+        {editable ? <DropdownMenu testID={`${testID}.editors`} open={editorsOpen} onOpenChange={setEditorsOpen}
+            items={modeItems} selectedId={mode} search={false}
+            itemTrigger={{ title: t(`${copy}.editors`), itemProps: { disabled } }}
+            onSelect={id => {
+                setEditorsOpen(false);
+                const dataEditorMode = DeploymentEnvironmentDataEditorModeV1Schema.options.find(option => option === id);
+                if (dataEditorMode) setDraft(previous => ({ ...previous, dataEditorMode }));
+            }} /> :
             <Item title={t(`${copy}.editors`)} detail={editorLabel(mode)} mode="info" />}
         {mode === 'chosen' && lifetime ? <DeploymentEnvironmentPeople scope={lifetime.scope} lifetime={lifetime}
             source={source} owner={environment.owner} principals={editors} editable={editable && !disabled} wholeTeams

@@ -2991,9 +2991,10 @@ describe('Project deployments page', () => {
       expect(servingText.split('aaaaaaa').length - 1).toBe(1);
       // The serving receipt records the deployment outcome. It cannot diagnose the unread current health.
       expect(screen.findByTestId('project-deployments.environment.serving.notice.running_unverified')).toBeNull();
+      // Unread health is never an empty value: the one Health owner says Not checked (UI-FIDELITY-R2 N1).
       const healthFact = screen.findByTestId('project-deployments.environment.facts.health');
-      expect(healthFact?.findAll(node => typeof node.type === 'string' && node.props.children === '—').length)
-        .toBeGreaterThan(0);
+      expect(healthFact?.findAll(node => typeof node.type === 'string' && node.props.children === '—').length).toBe(0);
+      expect(healthFact?.findAll(node => node.props.children === 'Not checked').length).toBeGreaterThan(0);
     } finally { controller.retire(); }
   });
 
@@ -3598,7 +3599,7 @@ describe('Project deployments page', () => {
     }
   });
 
-  it('says health checks start after a deploy instead of reading health where nothing is deployed', async () => {
+  it('says Health through its one owner where nothing is deployed, never a claim about deploys (UI-FIDELITY-R2 N4)', async () => {
     const base = environmentDetailForHome();
     const detail = { ...base, targetLinks: base.targetLinks.map(item => ({ ...item,
       targetLink: { ...item.targetLink, activeDeploymentId: undefined } })) };
@@ -3608,7 +3609,10 @@ describe('Project deployments page', () => {
       onOpenReceipt={() => {}} />);
     try {
       await selectEnvironmentTab(screen, 'settings');
-      expect(screen.findByTestId('project-deployments.environment.settings.checks-alerts.notDeployed')).not.toBeNull();
+      await waitForContent(screen, 'project-deployments.environment.settings.checks-alerts.health');
+      const health = screen.findByTestId('project-deployments.environment.settings.checks-alerts.health');
+      expect(health?.findAll(node => node.props.label === 'Not checked').length).toBeGreaterThan(0);
+      expect(screen.getTextContent()).not.toContain('after the first deploy');
       expect(screen.findByTestId('project-deployments.environment.settings.checks-alerts.error')).toBeNull();
     } finally { await act(async () => { controller.retire(); }); }
   });
@@ -4616,6 +4620,38 @@ describe('Deployment receipt step logs', () => {
       await waitForContent(screen, 'project-deployments.environment.serving.built');
       expect(screen.findByTestId('project-deployments.environment.run')).toBeNull();
       expect(readLogs).not.toHaveBeenCalled();
+    } finally { await act(async () => { controller.retire(); }); }
+  });
+
+  it('says a settled deploy as status: "Last deploy" over its step strip, never a step name as a command (UI-FIDELITY-R2 N2)', async () => {
+    const { t } = await import('@/text');
+    const running = withStepLogs('running');
+    const receipt = createDeploymentReceiptDetailV1({ ...running,
+      deployment: createOpenedReceiptHeaderV1({ ...running.deployment, state: 'succeeded', settledAtMs: 2_000 }),
+      content: { ...running.content, steps: running.content.steps.map(step => ({ ...step, state: 'succeeded' as const })) },
+    });
+    const base = environmentDetailForHome();
+    const detail = { ...base, targetLinks: base.targetLinks.map(row => ({ ...row,
+      targetLink: { ...row.targetLink, activeDeploymentId: receipt.deployment.id } })) };
+    const { controller } = controllerFor({ detail, receipt, history: [receipt] });
+    try {
+      for (const phone of [false, true]) {
+        const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller}
+          environmentId={detail.environment.id} demand={shown} accountId={scope.accountId} serverId={scope.serverId}
+          phone={phone} deploy={null} review={noReview} onOpenReceipt={() => {}} readLogs={null} />);
+        await waitForContent(screen, 'project-deployments.environment.serving.steps');
+        const line = screen.findByTestId('project-deployments.environment.serving.built')!;
+        const textOf = (value: unknown): string => typeof value === 'string' ? value : Array.isArray(value) ? value.map(textOf).join('')
+          : React.isValidElement<{ children?: unknown }>(value) ? textOf(value.props.children) : '';
+        const words = line.findAll(node => node.props?.variant === 'meta').map(node => textOf(node.props.children)).join(' ');
+        expect(words).toContain(t('projects.deployments.overviewStatus.lastDeploySteps', { count: receipt.content.steps.length }));
+        // Each step is a track in the strip, never a word in the status line.
+        for (const step of receipt.content.steps) {
+          expect(words).not.toContain(step.label);
+          expect(screen.findByTestId(`project-deployments.environment.serving.steps.${step.id}${phone ? '.dot' : ''}`)).not.toBeNull();
+        }
+        await screen.unmount();
+      }
     } finally { await act(async () => { controller.retire(); }); }
   });
 

@@ -421,7 +421,9 @@ const ProjectDeploymentsPage = React.memo(
       setLocalDraft({ scope: draftScope, source, promoteAfterCreate });
       setSelection(DRAFTING);
     }, [draftScope, setSelection]);
-    const newEnvironment = () => startDraft(null);
+    // New environment is the one Deploy an app sheet with this Project's code chosen (deploy-flow-final f-c1/f-d1; ORCH-TOP
+    // R3 row 2), as the empty state's Deploy an app is. The page draft stays for Duplicate and for the routes that seed it.
+    const newEnvironment = () => openNewApp(null, null, { projectSourceId: props.sourceId, projectSourceServerId: props.serverId });
     usePublishPageCreateAction(canCreate && props.workspaceRef == null ? { label: t('projects.deployments.newEnvironment'), testID: 'project-deployments.project.add', onPress: newEnvironment } : null);
     const openDefaults = React.useCallback(() => setSelection({ ...NOTHING_SELECTED, defaults: true }), [setSelection]);
     // Delete environment, Link and Unlink target run through one owner hook in the detail; the page holds their Actions.
@@ -811,7 +813,7 @@ const ProjectDeploymentsPage = React.memo(
                 stale={stale}
                 drafting={selection.drafting === true}
                 lifetime={props.lifetime}
-                onAdd={canCreate ? () => startDraft(null) : null}
+                onAdd={canCreate ? newEnvironment : null}
                 onSettings={openDefaults}
                 paging={{ hasPrevious: collection.hasPreviousPage, hasNext: collection.hasNextPage,
                   previous: collection.previousPage, next: collection.nextPage }}

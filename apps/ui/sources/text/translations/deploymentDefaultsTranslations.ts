@@ -4,7 +4,8 @@ export type Copy = Readonly<{ accountDescription: string; projectDescription: st
     sectionDeploys: string; resetBuiltin: string; resetAccount: string;
     retention: string; clearToInherit: string; projectTitle: string; alertChannels: string; accountLink: string;
     triggersTitle: string; triggersDescription: string; askedAtSetup: string;
-    linkConnectedAccounts: string; linkSavedSecrets: string; linkCatalogSources: string; linkBackupStorage: string }>;
+    linkConnectedAccounts: string; linkSavedSecrets: string; linkCatalogSources: string; linkBackupStorage: string;
+    linksTitle: string; linksDescription: string }>;
 export const deploymentDefaultsTranslations = {
     en: {
         accountDescription: 'Defaults for new environments in your Account-owned projects. Team projects use their shared project defaults.',
@@ -17,5 +18,7 @@ export const deploymentDefaultsTranslations = {
         linkSavedSecrets: 'Saved Secrets',
         linkCatalogSources: 'App catalogs',
         linkBackupStorage: 'Backup storage',
+        linksTitle: 'What your deploys use',
+        linksDescription: 'Accounts, secrets, app catalogs and storage that environments draw on, each managed on its own page.',
     },
 } satisfies Pick<Record<SupportedLanguage, Copy>, 'en'>;

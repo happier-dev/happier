@@ -420,7 +420,7 @@ export function deploymentSettledStateLabel(state: ReceiptState): string {
 }
 
 type HealthAggregate = NonNullable<DeploymentEnvironmentDetailV1['healthAggregate']>;
-type HealthEvidence = Pick<HealthAggregate, 'status'> & Partial<Pick<HealthAggregate, 'members'>>;
+type HealthEvidence = Pick<HealthAggregate, 'status'> & Partial<Pick<HealthAggregate, 'members' | 'primarySavedCheck'>>;
 
 /** Only current native evidence can confirm that a running service lacks a check. */
 export function deploymentEnvironmentHealthKind(
@@ -576,16 +576,22 @@ export function deploymentDeployAvailability(
 }
 
 /**
- * One word for the Environment's health. The separate attention presentation names the leading cause.
+ * One word for the Environment's health, never an empty value (monitoring-1115 a2). Unread health is "Not checked";
+ * `offerCheck` says nothing watches it yet, so the place that shows the fact offers Add a check. A deploy still
+ * running, or a saved check that has not answered, offers none. The separate attention presentation names the
+ * leading cause.
  */
 export function deploymentHealthFact(
   health: HealthEvidence | null | undefined,
   latestState?: ReceiptState,
-): Readonly<{ value: string; tone?: 'danger' | 'attention' }> {
+): Readonly<{ value: string; tone?: 'danger' | 'attention'; offerCheck?: true }> {
   const kind = deploymentEnvironmentHealthKind(health);
-  if (kind === 'unchecked') return { value: latestState === 'queued' || latestState === 'running' ? '—'
-    : t('projects.deployments.review.noHealthCheck') };
-  if (!health || kind === 'unknown') return { value: '—' };
+  const deploying = latestState === 'queued' || latestState === 'running';
+  if (kind === 'unchecked' && !deploying) return { value: t('projects.deployments.review.noHealthCheck') };
+  if (!health || kind === 'unknown' || kind === 'unchecked') {
+    return { value: t('projects.deployments.monitoring.notChecked'),
+      ...(deploying || health?.primarySavedCheck ? {} : { offerCheck: true as const }) };
+  }
   if (kind === 'up') return { value: t('projects.deployments.healthUp') };
   return kind === 'down'
     ? { value: t('projects.deployments.healthDown'), tone: 'danger' }

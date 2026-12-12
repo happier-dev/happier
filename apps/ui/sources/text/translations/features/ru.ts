@@ -806,6 +806,8 @@ const deploymentDefaultsTranslations = {
     linkSavedSecrets: 'Сохранённые секреты',
     linkCatalogSources: 'Каталоги приложений',
     linkBackupStorage: 'Хранилище резервных копий',
+    linksTitle: 'Что используют развёртывания',
+    linksDescription: 'Аккаунты, секреты, каталоги приложений и хранилище, которые используют окружения; у каждого своя страница.',
     },
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "ru">;
 

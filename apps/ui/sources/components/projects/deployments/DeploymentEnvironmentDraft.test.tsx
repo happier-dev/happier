@@ -1114,11 +1114,15 @@ describe('Environment draft Machine Home', () => {
       await act(async () => header().props.titleEditor.onChangeText('Web'));
       await waitForTestEvent(screen.subscribe, () => screen.findByTestId('project-deployments.draft.composeDocument'), node => node !== null);
       expect(save().disabled, 'a stored definition needs the person’s Compose document').toBe(true);
+      // A greyed Save says why (UI-FIDELITY-R2 F5b): the first thing still missing, on desktop and phone alike.
+      const { t } = await import('@/text');
+      expect(save().disabledReason).toBe(t('newApp.deploy.configureNeeds.compose'));
       expect(screen.findByTestId('project-deployments.draft.ref')).toBeNull();
       const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
       const field = () => screen.findAllByType(FieldTextInput).find(node => node.props.testID === 'project-deployments.draft.composeDocument')!;
       await act(async () => field().props.onChangeText(document));
       expect(save().disabled).toBe(false);
+      expect(save().disabledReason).toBeUndefined();
       await act(async () => save().onPress());
       await waitForTestEvent(homes.subscribe, () => authored, value => value !== undefined);
       expect(authored).toMatchObject({ name: 'Web', definition: { from: 'compose', document, profiles: [], services: [] },
