@@ -289,8 +289,10 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                 select: { enabled: true, deletedAt: true, cloudSiteId: true, cloudJobKind: true,
                     cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGrowthTarget: true,
                     cloudDataViewId: true, cloudDataViewRevision: true } });
-            const trigger = run.cloudJobKind !== 'social_publish' && scheduledCause && await tx.automationTrigger.findFirst({ where: { id: scheduledCause.triggerId,
-                automationId: run.automationId }, select: { revision: true, enabled: true, deletedAt: true } });
+            const trigger = run.cloudJobKind !== 'social_publish' && scheduledCause
+                ? await tx.automationTrigger.findFirst({ where: { id: scheduledCause.triggerId,
+                    automationId: run.automationId }, select: { revision: true, enabled: true, deletedAt: true } })
+                : null;
             const handoffs = StoredCloudMediaHandoffsSchema.safeParse(run.cloudMediaHandoffs ?? []);
             const gscTarget = run.cloudJobKind === 'gsc_sync'
                 ? AutomationCloudGscTargetSchema.safeParse(run.cloudGrowthTarget) : null;
