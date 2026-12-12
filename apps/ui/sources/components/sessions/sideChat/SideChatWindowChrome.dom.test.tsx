@@ -40,6 +40,41 @@ it('names Home in an unpinned draft when there is no scoped record context', asy
   }
 });
 
+it('keeps the minimized bar current from the shell Session row while the transcript is absent', async () => {
+  const serverId = 'side-chat-chrome-status-home';
+  const address = { serverId, sessionId: 'live-side-chat' };
+  const previous = storage.getState();
+  const setWorking = (thinking: boolean) => {
+    const now = Date.now();
+    storage.setState({
+      profileScope: { serverId, accountId: 'account' },
+      sessionListRowsByServerId: {
+        [serverId]: {
+          [address.sessionId]: createSessionListRenderableSessionFixture({
+            id: address.sessionId, active: true, activeAt: now, thinking, thinkingAt: now,
+          }),
+        },
+      },
+    });
+  };
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    setWorking(true);
+    await act(async () => root.render(<SideChatWindowTitle address={address} compact title="Live Side Chat" />));
+    const workLabel = t('status.working');
+    expect(container.textContent).toContain(workLabel);
+    await act(async () => setWorking(false));
+    expect(container.textContent).not.toContain(workLabel);
+    expect(container.textContent).toContain('Live Side Chat');
+  } finally {
+    await act(async () => root.unmount());
+    storage.setState(previous);
+    container.remove();
+  }
+});
+
 it('lets a tap or assistive technology step the phone sheet between its detents', async () => {
   const container = document.createElement('div');
   document.body.append(container);

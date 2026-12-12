@@ -7,6 +7,7 @@ import { useOptionalCurrentUiContextReader } from '@/components/appShell/current
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { useCurrentRoutePathnameSelector } from '@/components/appShell/workspace/currentRouteLocation';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { Icon } from '@/components/ui/icons/Icon';
 import { FLOATING_OVERLAY_METRICS } from '@/components/ui/overlays/floatingOverlayMetrics';
@@ -26,7 +27,7 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import type { StorageState } from '@/sync/store/types';
 import { t } from '@/text';
-import { getSessionName, getSessionWorkContextParts } from '@/utils/sessions/sessionUtils';
+import { getSessionName, getSessionWorkContextParts, useSessionStatus } from '@/utils/sessions/sessionUtils';
 
 import {
   resolveSideChatSheetDetent,
@@ -355,9 +356,26 @@ export const SideChatWindowTitle = React.memo(function SideChatWindowTitle(
           </Text>
         ) : null}
       </View>
+      {props.compact && props.address ? <SideChatMinimizedStatus address={props.address} /> : null}
     </View>
   );
 });
+
+function SideChatMinimizedStatus({ address }: Readonly<{ address: SessionAddress }>) {
+  const session = useStorage(state => readSessionListRowForServerId(
+    state.sessionListRowsByServerId, address.serverId, address.sessionId,
+  ));
+  const status = useSessionStatus(session, { subscribeToSession: false, subscribeToTranscript: false });
+  if (!status?.shouldShowStatus) return null;
+  return (
+    <View style={styles.minimizedStatus} accessibilityLiveRegion="polite">
+      {status.isPulsing ? <ActivitySpinner size={12} color={status.statusDotColor} accessible={false} /> : null}
+      <Text variant="meta" style={[styles.detail, styles.minimizedStatusText]} numberOfLines={1}>
+        {status.statusText}
+      </Text>
+    </View>
+  );
+}
 
 export const SideChatContextChip = React.memo(function SideChatContextChip(props: Readonly<{
   scope: ServerAccountScope;
@@ -451,6 +469,8 @@ const styles = StyleSheet.create((theme) => ({
   // Text has no default colour: the title takes the theme's ink, or a dark surface shows the browser's black.
   title: { color: theme.colors.text.primary },
   detail: { color: theme.colors.text.secondary },
+  minimizedStatus: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, flexShrink: 1, minWidth: 0 },
+  minimizedStatusText: { flexShrink: 1 },
   contextRow: { flexDirection: 'row', columnGap: theme.space.s8, paddingHorizontal: theme.space.s12, paddingBottom: theme.space.s8 },
   contextChip: {
     flexDirection: 'row', alignItems: 'center', gap: theme.space.s6,

@@ -47,12 +47,13 @@ vi.mock('@/components/sessions/panes/SessionInPane', () => ({
   SessionInPane: ({ sessionId }: { sessionId: string }) => <div data-testid={`transcript-${sessionId}`} />,
 }));
 vi.mock('@/components/sessions/presentation/sessionComposerPresentationTargets', () => ({ useSideChatBodyTakenOver: () => false }));
-vi.mock('@/sync/store/hooks', () => {
+vi.mock('@/sync/store/hooks', async importOriginal => {
   const lifetime = {
     scope: { serverId: 'home', accountId: 'acct-1' },
     isCurrent: () => true,
   };
   return {
+    ...await importOriginal<typeof import('@/sync/store/hooks')>(),
     useActiveServerAccountScopeLifetime: () => lifetime,
     useSessionDisplayNameSource: () => null,
     useSessionSelector: () => undefined,
