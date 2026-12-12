@@ -72,6 +72,16 @@ test('latest production native sources paginate past OTA/APK-only runs and retai
   assert.ok(!boundary.requests.some(args => args[2]?.includes('page=3')));
 });
 
+// GitHub stops listing the seven-day native archives, while status and job proof last for months.
+test('native sources stay discoverable after the native archives expire', async () => {
+  const both = origin(30, ['android', 'ios']);
+  both.artifacts = both.artifacts.filter(artifact => !artifact.name.startsWith('ui-mobile-'));
+  const boundary = github([[origin(40, [], { expoAction: 'ota' }), both]]);
+  assert.deepEqual(await resume.resolveLatestProductionNativeBuildSources({ repository, capture: boundary.capture }), {
+    android: { sourceSha: both.sourceSha, runId: 30 }, ios: { sourceSha: both.sourceSha, runId: 30 },
+  });
+});
+
 test('successful run and native artifact cannot replace failed native job proof', async () => {
   const boundary = github([[origin(30, ['android', 'ios'], { failedPlatform: 'ios' })]]);
   await assert.rejects(() => resume.resolveLatestProductionNativeBuildSources({ repository, capture: boundary.capture }),

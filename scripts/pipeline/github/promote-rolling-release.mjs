@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { buildRollingAssetPlan } from './rolling-release-asset-plan.mjs';
-import { downloadReleaseAssetWithRetry, isUploadHostConnectionError, resolveRollingUploadRetryPolicy } from './lib/release-asset-transfer.mjs';
+import { downloadReleaseAssetWithRetry, isTransientReleaseTransportError, resolveRollingUploadRetryPolicy } from './lib/release-asset-transfer.mjs';
 import { inspectImmutableReleaseCandidate } from '../release/lib/immutable-release-candidate.mjs';
 import { releaseControlNodeArgs } from '../release/lib/release-script-arguments.mjs';
 
@@ -288,7 +288,7 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.trunc(ms));
 }
 
-// Retries only upload-host connectivity failures; any other failure, or an upload
+// Retries only transient transport failures; any other failure, or an upload
 // GitHub reports but the asset listing does not show, stays fatal.
 function uploadReleaseAssetWithRetry({ repo, releaseId, name, sourcePath, env, policy = resolveRollingUploadRetryPolicy() }) {
   for (let attempt = 1; attempt <= policy.retries; attempt += 1) {
@@ -307,7 +307,7 @@ function uploadReleaseAssetWithRetry({ repo, releaseId, name, sourcePath, env, p
     }
     if (readReleaseAssetRows({ repo, releaseId, env, dryRun: false }).some((entry) => entry.name === name)) return;
     if (!uploadError) fail(`GitHub did not upload staging asset ${name}.`);
-    if (!isUploadHostConnectionError(uploadError) || attempt === policy.retries) throw uploadError;
+    if (!isTransientReleaseTransportError(uploadError) || attempt === policy.retries) throw uploadError;
     console.warn(`[pipeline] GitHub asset upload connection failed; retrying ${name} (${attempt + 1}/${policy.retries})`);
     sleepSync(Math.min(policy.retryDelayMs * (2 ** (attempt - 1)), policy.maxRetryDelayMs));
   }

@@ -199,7 +199,7 @@ if [ "$1" = "api" ]; then
         exit 1
       fi
       if [ "\${HAPPIER_TEST_TRANSIENT_UPLOAD_NUMBER:-0}" = "$count" ]; then
-        echo "error connecting to api.uploads.github.com" >&2
+        echo "\${HAPPIER_TEST_TRANSIENT_UPLOAD_ERROR:-error connecting to api.uploads.github.com}" >&2
         echo "check your internet connection or https://githubstatus.com" >&2
         exit 1
       fi
@@ -866,6 +866,32 @@ test('rolling promotion retries a transient GitHub asset upload connectivity fai
         ...process.env,
         PATH: `${testFixture.bin}:${process.env.PATH ?? ''}`,
         HAPPIER_TEST_TRANSIENT_UPLOAD_NUMBER: '1',
+        HAPPIER_PIPELINE_GH_ROLLING_UPLOAD_RETRY_DELAY_MS: '1',
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, String(result.stderr));
+    const uploadCalls = readFileSync(testFixture.log, 'utf8').split('\n').filter((line) => line.includes('uploads.github.com'));
+    const uploadedNames = new Set(uploadCalls.map((line) => line.match(/assets\?name=([^ ]+)/)?.[1]));
+    assert.equal(uploadCalls.length, uploadedNames.size + 1, 'only the first asset upload retries, once');
+    // gh maps `--hostname uploads.github.com` to api.uploads.github.com; uploads use the absolute endpoint.
+    for (const line of uploadCalls) assert.match(line, /https:\/\/uploads\.github\.com\/repos\/test\/test\/releases\/77\/assets\?name=/);
+  } finally {
+    rmSync(testFixture.root, { recursive: true, force: true });
+  }
+});
+
+// Observed in release run 48819895460: one stream refusal failed the whole rolling CLI projection.
+test('rolling promotion retries an upload whose HTTP/2 stream GitHub refused', () => {
+  const testFixture = fixture();
+  try {
+    const result = spawnSync(process.execPath, args(testFixture.publicKey), {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        PATH: `${testFixture.bin}:${process.env.PATH ?? ''}`,
+        HAPPIER_TEST_TRANSIENT_UPLOAD_NUMBER: '1',
+        HAPPIER_TEST_TRANSIENT_UPLOAD_ERROR: 'http2: Transport: cannot retry err [stream error: stream ID 1; REFUSED_STREAM; received from peer] after Request.Body was written',
         HAPPIER_PIPELINE_GH_ROLLING_UPLOAD_RETRY_DELAY_MS: '1',
       },
       encoding: 'utf8',
