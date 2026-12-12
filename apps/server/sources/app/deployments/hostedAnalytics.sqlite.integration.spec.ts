@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { HostedAnalyticsQueryInputV1Schema, HostedAnalyticsQueryResultV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
+import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { db } from '@/storage/db';
@@ -1060,7 +1061,6 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } = await import('@happier-dev/protocol/artifacts/deploymentArtifactKindsV1');
         const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
         const { createSignedAccountContentBinding } = await import('@/testkit/accountEncryption');
-        const { encryptWithDataKey } = await import('../../../../cli/src/api/encryption');
         await start();
         registerDeploymentRoutes(app);
         const keys = tweetnacl.box.keyPair();
@@ -1070,8 +1070,8 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         const content = { name: 'Production', retainPreviousDeployments: 1, definition: { kind: 'repository', ref: 'private-ref' }, bindings: [] };
         const initial = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
             kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
-            header: Buffer.from(encryptWithDataKey({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' }, dataKey)),
-            body: Buffer.from(encryptWithDataKey({ body: JSON.stringify(content) }, dataKey)),
+            header: await sealSessionDataKeyBundleV0({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' }, dataKey),
+            body: await sealSessionDataKeyBundleV0({ body: JSON.stringify(content) }, dataKey),
             dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
                 recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes }),
         } });
@@ -1079,7 +1079,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             contentArtifactId: initial.id, contentHeaderVersion: initial.headerVersion, contentBodyVersion: initial.bodyVersion,
             controllerMachineId: null, telemetryEventsEnabled: false, analyticsPublicKeyHash: null,
         } });
-        const body = Buffer.from(encryptWithDataKey({ body: JSON.stringify({ ...content, telemetry: { events: true }, eventsPublicKey: f.key }) }, dataKey));
+        const body = Buffer.from(await sealSessionDataKeyBundleV0({ body: JSON.stringify({ ...content, telemetry: { events: true }, eventsPublicKey: f.key }) }, dataKey));
         const eventsPublicKeyHash = createHash('sha256').update(f.key).digest('hex');
         const save = (sealedContent?: { body: string; eventsPublicKeyHash: string }) => app.inject({
             method: 'POST', url: `/v1/deployments/environments/${f.environmentId}/telemetry`,
