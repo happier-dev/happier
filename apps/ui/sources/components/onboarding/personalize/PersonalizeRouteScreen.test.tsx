@@ -85,6 +85,8 @@ const { ToolStylePreview } = await import('@/components/settings/session/Session
 const ToolStylePreviewBody = (ToolStylePreview as React.MemoExoticComponent<React.FunctionComponent<React.ComponentProps<typeof ToolStylePreview>>>).type;
 const { usePersonalizeSetupItem } = await import('./usePersonalizeSetupItem');
 const { Modal } = await import('@/modal');
+// The app root mounts the one subscriber that paints the try-on preview (app/_layout.tsx); the route relies on it.
+const { ThemeProfileRuntimeSync } = await import('@/theme/ThemeProfileRuntimeSync');
 const { ModalCardFrame } = await import('@/modal/components/card/ModalCardFrame');
 
 // Measure the host's horizontal layout inputs, excluding tile-internal padding.
@@ -115,7 +117,7 @@ function workspace(phone: boolean): WorkspaceNavigationContextValue {
 }
 
 function route(phone: boolean) {
-    return <WorkspaceNavigationProvider value={workspace(phone)}><PersonalizeRouteScreen /></WorkspaceNavigationProvider>;
+    return <WorkspaceNavigationProvider value={workspace(phone)}><ThemeProfileRuntimeSync /><PersonalizeRouteScreen /></WorkspaceNavigationProvider>;
 }
 
 afterEach(async () => { standardCleanup();
@@ -274,10 +276,13 @@ describe('Personalize responsive route', () => {
             expect(storage.getState().localSettings.themePreference).toBe('dark');
         }
         await screen.pressByTestIdAsync('personalize-flow-config-primary');
+        // The theme commits through the declared settings Action, so the step advances once that write settles.
+        await vi.waitFor(() => expect(flow().page).toBe('style'));
         expect(flow()).toMatchObject({ page: 'style', draft: { theme: 'light' } });
         expect(storage.getState().localSettings.themePreference).toBe('light');
         expect(boundary.setTheme).toHaveBeenLastCalledWith('light');
         await screen.pressByTestIdAsync('personalize-flow-config-primary');
+        await vi.waitFor(() => expect(flow().page).toBe('conversation'));
         expect(flow()).toMatchObject({ page: 'conversation', draft: { theme: 'light' } });
         expect(storage.getState().localSettings.themePreference).toBe('light');
         expect(boundary.setTheme).toHaveBeenLastCalledWith('light');
