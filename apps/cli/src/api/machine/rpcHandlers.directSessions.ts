@@ -735,6 +735,7 @@ export function registerMachineDirectSessionsRpcHandlers(params: Readonly<{
     if (prepared.alreadyRunning) return { ok: true };
     const { linked, credentials, spawnOptions: directSpawnOptions } = prepared;
     let historyImport: 'completed' | 'failed' | undefined;
+    let historyImportError: unknown;
     const importHistory = async () => {
       control.signal.throwIfAborted();
       control.update({ phase: 'reading' });
@@ -749,6 +750,7 @@ export function registerMachineDirectSessionsRpcHandlers(params: Readonly<{
         });
       } catch (error) {
         historyImport = 'failed';
+        historyImportError = error;
         throw error;
       }
       control.update({ phase: 'starting' });
@@ -764,7 +766,11 @@ export function registerMachineDirectSessionsRpcHandlers(params: Readonly<{
       onBeforeExistingRunnerAccepted: importHistory,
     });
     control.signal.throwIfAborted();
-    if (historyImport === 'failed') return err('internal_error', 'direct_session_import_failed');
+    if (historyImport === 'failed') {
+      return historyImportError instanceof DirectSessionsProviderUnavailableError
+        ? errFromProviderFailure(historyImportError)
+        : err('internal_error', 'direct_session_import_failed');
+    }
     if (spawnResult.type !== 'success') {
       return err(
         'internal_error',

@@ -9,10 +9,17 @@ import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { ActionOperationSnapshotV1Schema, ACTION_OPERATION_RPC_METHODS_V1, type ActionOperationSnapshotV1 } from '@happier-dev/protocol';
+import { DirectSessionTakeoverPersistResponseSchema, ActionOperationSnapshotV1Schema, ACTION_OPERATION_RPC_METHODS_V1, type ActionOperationSnapshotV1 } from '@happier-dev/protocol';
 import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
 import { createActionOperationRunner } from '@/daemon/actionOperations/actionOperationRunner';
 import { registerActionOperationRpcHandlers } from '@/daemon/actionOperations/actionOperationRpcHandlers';
+
+// Isolate Codex's per-user native startup lock from the real OS account.
+const startupHome = vi.hoisted(() => ({ path: '' }));
+vi.mock('node:os', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:os')>();
+  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: startupHome.path }) };
+});
 
 // Credential storage and network are the system boundaries; provider paging, importing,
 // encryption, spawn-option resolution and the operation lifecycle remain real.
@@ -22,6 +29,7 @@ const readCredentials = vi.hoisted(() => vi.fn<() => Promise<Credentials | null>
 vi.mock('@/persistence', async (original) => ({
   ...await original<typeof import('@/persistence')>(), readCredentials,
 }));
+import { createCodexAppServerProcessEnv, writeFakeCodexAppServerThreadListScript } from '@/backends/codex/appServer/testkit/fakeCodexAppServer';
 import { registerMachineDirectSessionsRpcHandlers } from './rpcHandlers.directSessions';
 
 describe('direct-session import operation', () => {
@@ -44,6 +52,7 @@ describe('direct-session import operation', () => {
 
   beforeEach(async () => {
     root = await createTempDir('direct-import-operation-');
+    startupHome.path = root;
     vi.stubEnv('HAPPIER_HOME_DIR', root);
     vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', root);
     await mkdir(join(root, 'projects', 'project'), { recursive: true });
@@ -149,6 +158,45 @@ describe('direct-session import operation', () => {
     expect(result).toEqual({ ok: true, converted: true });
     expect(JSON.parse(session.metadata)).toMatchObject({ path: workspaceDirectory });
     expect(JSON.parse(session.metadata)).not.toHaveProperty('directSessionV1');
+  });
+
+  it.each([
+    { scenario: 'unsupported native content', nativeHistory: true,
+      error: "Codex native projection does not support user content type 'futureInput'" },
+    { scenario: 'an unavailable native history method', nativeHistory: false,
+      error: 'Codex history could not be read completely' },
+  ])('reports $scenario through both takeover entry points without importing', async ({ nativeHistory, error }) => {
+    const nativeItemsPath = join(root, 'items.json');
+    await writeFile(nativeItemsPath, JSON.stringify([{
+      turnId: 'native-turn', startedAtMs: 1, completedAtMs: 2,
+      item: { id: 'native-item', type: 'userMessage', content: [{ type: 'futureInput', data: 'private value' }] },
+    }]));
+    const codexHome = join(root, 'codex');
+    await mkdir(codexHome);
+    const server = await writeFakeCodexAppServerThreadListScript({
+      dir: root, ...(nativeHistory ? { nativeItemsPath } : {}), requestsPath: join(root, 'requests.jsonl'),
+      nonArchivedThreads: [{ id: 'thread-native', name: 'Native fixture', updatedAt: 2 }],
+    });
+    for (const [key, value] of Object.entries(createCodexAppServerProcessEnv(server, { CODEX_HOME: codexHome }))) {
+      if (value !== process.env[key]) vi.stubEnv(key, value);
+    }
+    session.metadata = JSON.stringify({ path: root, directSessionV1: {
+      v: 1, providerId: 'codex', machineId: 'm1', remoteSessionId: 'thread-native',
+      linkedAtMs: 1, source: { kind: 'codexHome', home: 'user' },
+    } });
+    const post = vi.spyOn(axios, 'post').mockResolvedValue({
+      status: 200, data: { didWrite: true, message: { id: 'msg1', seq: 1, createdAt: 1, localId: 'local1' } },
+    });
+    expect(DirectSessionTakeoverPersistResponseSchema.parse(
+      await handlers.get(RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_PERSIST)!(input),
+    )).toMatchObject({ ok: false, errorCode: 'provider_unavailable', error });
+    await start();
+    await waitFor(async () => expect(await get()).toMatchObject({
+      kind: 'found', operation: { state: 'failed', error: { errorCode: 'provider_unavailable', error } },
+    }));
+    expect(post).not.toHaveBeenCalled();
+    expect(launchRunner).not.toHaveBeenCalled();
+    expect(JSON.parse(session.metadata)).toHaveProperty('directSessionV1');
   });
 
   it('retries a cancelled import with stable message IDs, completes conversion, and disables stop once starting', async () => {
