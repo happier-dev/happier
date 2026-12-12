@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
 import { IncomingMessage } from 'node:http';
-import { Socket } from 'node:net';
+import { Socket as NetSocket } from 'node:net';
 import { createTelemetryAssignments } from '../../../../../packages/plugins/telemetry/src/telemetry/assignments';
 import { startTelemetryCollector } from '../../../../../packages/plugins/telemetry/src/telemetry/collector';
 import { createCaptureRuntime } from '../../../../../packages/plugins/telemetry/src/runtime';
@@ -8553,7 +8553,7 @@ describe('deployment children retain their controller Action authority', () => {
                 const rows = await db.deploymentEnvironment.findMany({ where: { id: environmentId, telemetryMachineId: machineId },
                     select: { id: true, telemetryTokenHash: true } });
                 collector.replace(rows.map(({ id, telemetryTokenHash }) => ({ environmentId: id, tokenHash: telemetryTokenHash })));
-                const request = new IncomingMessage(new Socket());
+                const request = new IncomingMessage(new NetSocket());
                 request.headers.authorization = `Bearer ${bearer}`;
                 expect(collector.admit(request)).toMatchObject(accepted
                     ? { accepted: true, context: { environmentId } } : { accepted: false, status: 401 });
@@ -8674,7 +8674,7 @@ describe('deployment children retain their controller Action authority', () => {
             const rows = await db.deploymentEnvironment.findMany({ where: { telemetryMachineId: machineId, id: { in: assignmentEnvironments } },
                 select: { id: true, telemetryTokenHash: true } });
             collector.replace(rows.map(({ id, telemetryTokenHash }) => ({ environmentId: id, tokenHash: telemetryTokenHash })));
-            const request = new IncomingMessage(new Socket());
+            const request = new IncomingMessage(new NetSocket());
             request.headers.authorization = `Bearer ${bearer}`;
             return collector.admit(request);
         }
