@@ -1738,7 +1738,6 @@ read_fresh_cache() {
     # Old samples and another command's prerequisites cannot prove this
     # command/cwd/runtime contract. Preserve the first 20 telemetry fields.
     cached_command_key=$(printf '%s\n' "$cached_sample" | awk '{print $NF}')
-  [ "$select_git_worker" = 0 ] || command_key="$command_key:git-tree"
     [ "$cached_command_key" = "$command_key" ] || return 1
     # Probes of other file lists share this observation; the identity floor (field 27,
     # stored as floor:identity) serves only the identity it was measured for.
@@ -1794,6 +1793,7 @@ probe_target() {
     return
   fi
   command_key=$(printf '%s\n' "$preflight_command" "$policy_requiredTools" "$runtime_build_target" "$runtime_build_components" "$required_bun_version" "$relative_cwd" | cksum | awk '{print $1}')
+  [ "$select_git_worker" = 0 ] || command_key="$command_key:git-tree"
   if [ -n "$heavyweight_placement_class" ]; then
     command_key="$command_key:$heavyweight_placement_class"
   fi
