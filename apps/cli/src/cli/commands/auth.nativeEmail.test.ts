@@ -34,6 +34,7 @@ import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { captureConsoleJsonOutput, captureConsoleText } from '@/testkit/logger/captureOutput';
 import { expandAuthSecretsFromStdin } from './auth/stdinSecrets';
 import { handleAuthCommand } from './auth';
@@ -182,7 +183,7 @@ describe('native email and recovery CLI commands', () => {
     }
   });
 
-  it('recovers the original content key during tagged Home sign-in', async () => {
+  it.each(['e2ee', 'plain'] as const)('signs in with a tagged recovery key on a %s Account', async mode => {
     const app = fastify();
     const homeId = 'srv_home';
     const accountId = 'account-1';
@@ -230,12 +231,17 @@ describe('native email and recovery CLI commands', () => {
       expect(await verifyAccountMlDsa65(proof, decodeBase64(body.signature), signingPublic)).toBe(true);
       return { success: true, token: terminalBearer };
     });
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({
+      mode, ...(mode === 'e2ee' ? { pqEnrollmentAvailable: true as const } : {}),
+    }));
+    let historyRequested = false;
     app.post(ACCOUNT_RECOVERY_HISTORY_PATH_V1, async request => {
+      historyRequested = true;
       expect(request.headers.authorization).toBe(`Bearer ${terminalBearer}`);
       expect(request.body).toEqual({ homeId, accountId, locator: binding.ed25519Pk });
       return { binding, possessionSignature, historyCapsule: field(history) };
     });
-    const restore = installNativeAuthTransport(app, 'e2ee');
+    const restore = installNativeAuthTransport(app, mode);
     const output = captureConsoleJsonOutput<unknown>();
     try {
       await handleAuthCommand(['recovery-key', 'login', '--key', formatRecoveryKey(secret, locator), '--json']);
@@ -244,6 +250,11 @@ describe('native email and recovery CLI commands', () => {
       expect(credentialFile.includes(encodeBase64(secret))).toBe(false);
       const stored = await readStoredCredentials();
       expect(stored?.token).toBe(terminalBearer);
+      expect(historyRequested).toBe(mode === 'e2ee');
+      if (mode === 'plain') {
+        expect(stored?.encryption).toBeNull();
+        return;
+      }
       const identifiers = (material: AccountScopedCryptoMaterial) => {
         const input = { accountId, material, mode: 'e2ee' as const, components: ['owner', 'é'] };
         return [

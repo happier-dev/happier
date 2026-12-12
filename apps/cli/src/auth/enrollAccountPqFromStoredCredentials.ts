@@ -1,10 +1,6 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { registerSensitiveDiagnosticValues } from '@happier-dev/protocol/bugs/reports/redaction';
 import {
-    ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
-    AccountEncryptionCurrentnessResponseSchema,
-} from '@happier-dev/protocol/account/encryptionMode';
-import {
     AccountPqEnrollmentMutationResponseV1Schema,
     enrollAccountFromRecoverySecretV1,
 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -35,30 +31,12 @@ export async function enrollAccountPqWithRecoverySecret(input: Readonly<{
     recoverySecret: Uint8Array;
     signal?: AbortSignal;
     credentialIsCurrent: () => Promise<boolean>;
-    skipIfEnrolledOrNonE2ee?: boolean;
     acquirePresentUserToken?: () => Promise<Buffer>;
 }>): Promise<void> {
     const headers = {
         ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
         Authorization: `Bearer ${input.token}`,
     };
-    if (input.skipIfEnrolledOrNonE2ee) {
-        if (!await input.credentialIsCurrent()) return;
-        const currentnessResponse = await axios.get<unknown>(
-            `${input.serverBaseUrl}${ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1}`,
-            {
-                headers,
-                signal: input.signal,
-                timeout: configuration.sessionControlHttpTimeoutMs,
-                validateStatus: () => true,
-            },
-        );
-        // Predecessor Homes can lack this route and cannot require PQ enrollment.
-        if (currentnessResponse.status === 404) return;
-        requireAccountPqHttpSuccess(currentnessResponse);
-        const currentness = AccountEncryptionCurrentnessResponseSchema.parse(currentnessResponse.data);
-        if (currentness.mode !== 'e2ee' || currentness.pqEnrollmentAvailable) return;
-    }
     const recoverySecret = new Uint8Array(input.recoverySecret);
     let enrollmentToken: Buffer | undefined;
     let lease: ReturnType<typeof registerSensitiveDiagnosticValues> | undefined;

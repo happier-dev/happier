@@ -22,7 +22,8 @@ import { decodePasswordCredentialFieldV1, encodePasswordCredentialFieldV1 } from
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { redactBugReportSensitiveText, registerSensitiveDiagnosticValues, type SensitiveDiagnosticValuesLease } from '@happier-dev/protocol/bugs/reports/redaction';
 
-import { createHttpStatusError, isAuthenticationStatus } from '@/api/client/httpStatusError';
+import { createHttpStatusError, isAuthenticationStatus, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
+import { AccountEncryptionCurrentnessUnavailableError, fetchAccountEncryptionCurrentnessFromServer } from '@/api/client/accountEncryptionCurrentness';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -76,9 +77,14 @@ class NativeEmailCommandError extends Error {
   }
 }
 
-function throwNativeResponseFailure(data: unknown, fallback = 'authentication_failed'): never {
+function throwNativeResponseFailure(data: unknown, fallback = 'authentication_failed', status?: number): never {
   const parsed = NativeEmailPasswordErrorResponseV1Schema.safeParse(data);
-  if (!parsed.success) throw new NativeEmailCommandError(fallback);
+  if (!parsed.success) {
+    if (status !== undefined) {
+      throw createHttpStatusError(status, 'The Home refused the key challenge.', readServerRefusalCode(data) ?? fallback);
+    }
+    throw new NativeEmailCommandError(fallback);
+  }
   if (parsed.data.error === 'provider-required') {
     throw new NativeEmailCommandError(
       'provider-required',
@@ -311,7 +317,7 @@ async function redeemNativePasswordChallenge(input: Readonly<{
       && 'error' in response.data && response.data.error === 'Invalid signature') {
       throw new InvalidNativeAccountProof();
     }
-    throwNativeResponseFailure(response.data);
+    throwNativeResponseFailure(response.data, 'authentication_failed', input.requireExistingAccount ? response.status : undefined);
   }
   // /v1/auth includes `success: true`; the native-email finalizer's response
   // schema is strict and only describes its own { token } endpoint.
@@ -1064,40 +1070,58 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           serverUrl: serverApiUrl, token, ...(signal ? { signal } : {}),
         }, serverIdentityId);
         const accountId = readAccountIdFromToken(token);
-        if (parsed.locator) {
-          if (!accountId) throw new NativeEmailCommandError('authentication_failed');
-          legacyContentKey = await recoverNativeOriginalContentKey({
-            captured, accountId, token, secret: parsed.bytes, locator: parsed.locator, signal,
-          });
-        } else if (accountId) {
-          // Recovery-key login persists dataKey credentials and zeroes the raw recovery secret.
-          // Enroll the Account's PQ recipient key while the incumbent secret is still in hand.
+        if (parsed.locator && !accountId) throw new NativeEmailCommandError('authentication_failed');
+        let plain = false;
+        if (accountId) {
           phase = 'account_pq_enrollment';
-          const { enrollAccountPqWithRecoverySecret } = await import('@/auth/enrollAccountPqFromStoredCredentials');
-          await enrollAccountPqWithRecoverySecret({
-            accountId,
-            homeId: serverIdentityId,
+          const stored = await readStoredCredentialCustodyForServerId(serverId);
+          const pendingCredentials = stored && readAccountIdFromToken(stored.token) === accountId
+            ? stored : { token, encryption: null };
+          const currentness = await fetchAccountEncryptionCurrentnessFromServer({
             serverBaseUrl: serverApiUrl,
             token,
-            recoverySecret: parsed.bytes,
+            credentials: pendingCredentials,
+            allowCredentialRecovery: false,
+            timeoutMs: configuration.sessionControlHttpTimeoutMs,
             ...(signal ? { signal } : {}),
-            credentialIsCurrent: async () => {
-              if (signal?.aborted) return false;
-              assertStillCaptured(captured);
-              return true;
-            },
-            skipIfEnrolledOrNonE2ee: true,
-            acquirePresentUserToken: async () => {
-              const challenge = await issueExistingAccountRecoveryChallenge({ captured, expectedAccountId: accountId, signal });
-              return Buffer.from(await redeemNativePasswordChallenge({
-                captured, challenge, expectedAccountId: accountId, credentialKind: 'account', secret: parsed.bytes, signal,
-              }), 'utf8');
-            },
+          }).catch(error => {
+            // Predecessor Homes can lack currentness and cannot require PQ enrollment.
+            if (error instanceof AccountEncryptionCurrentnessUnavailableError && readHttpStatus(error.cause) === 404) return null;
+            throw error;
           });
+          plain = currentness?.mode === 'plain';
+          if (!plain && parsed.locator) {
+            legacyContentKey = await recoverNativeOriginalContentKey({
+              captured, accountId, token, secret: parsed.bytes, locator: parsed.locator, signal,
+            });
+          } else if (!parsed.locator && currentness?.mode === 'e2ee' && !currentness.pqEnrollmentAvailable) {
+            // Enroll while the incumbent secret is still available.
+            const { enrollAccountPqWithRecoverySecret } = await import('@/auth/enrollAccountPqFromStoredCredentials');
+            await enrollAccountPqWithRecoverySecret({
+              accountId,
+              homeId: serverIdentityId,
+              serverBaseUrl: serverApiUrl,
+              token,
+              recoverySecret: parsed.bytes,
+              ...(signal ? { signal } : {}),
+              credentialIsCurrent: async () => {
+                if (signal?.aborted) return false;
+                assertStillCaptured(captured);
+                return true;
+              },
+              acquirePresentUserToken: async () => {
+                const challenge = await issueExistingAccountRecoveryChallenge({ captured, expectedAccountId: accountId, signal });
+                return Buffer.from(await redeemNativePasswordChallenge({
+                  captured, challenge, expectedAccountId: accountId, credentialKind: 'account', secret: parsed.bytes, signal,
+                }), 'utf8');
+              },
+            });
+          }
         }
         assertStillCaptured(captured);
-        const credentials = { token, encryption: { type: 'legacy' as const, secret: parsed.bytes,
-          recoveryLocator: parsed.locator, legacyContentKey } };
+        const credentials = { token, encryption: plain ? null : {
+          type: 'legacy' as const, secret: parsed.bytes, recoveryLocator: parsed.locator, legacyContentKey,
+        } };
         phase = 'machine_registration';
         const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
         const registration = await registerMachineWithAuthenticatedHomeRuntime({
@@ -1120,11 +1144,15 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           signal?.throwIfAborted();
           assertStillCaptured(captured);
         }
-        legacyContentKey ??= deriveAccountMachineKeyFromRecoverySecret(parsed.bytes);
-        contentRoot = deriveAccountContentRootV2(parsed.bytes);
-        await writeCredentialsDataKey({ token, machineKey: legacyContentKey, contentRoot,
-          publicKey: tweetnacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey });
-        if (rePair) {
+        if (plain) {
+          await writeCredentialsTokenOnly({ token });
+        } else {
+          legacyContentKey ??= deriveAccountMachineKeyFromRecoverySecret(parsed.bytes);
+          contentRoot = deriveAccountContentRootV2(parsed.bytes);
+          await writeCredentialsDataKey({ token, machineKey: legacyContentKey, contentRoot,
+            publicKey: tweetnacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey });
+        }
+        if (rePair && !plain) {
           phase = 'machine_content_root_acknowledgment';
           const [{ readCurrentMachineInstallation }, { upgradeOwnMachineContentRoot }] = await Promise.all([
             import('@/daemon/identity/currentMachineInstallation'),
@@ -1165,6 +1193,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
     const diagnostic = projectSafeAuthError(error);
     const code = redactBugReportSensitiveText(String(diagnostic.code ?? `recovery_key_${phase}_failed`));
     const message = error instanceof NativeEmailCommandError || error instanceof RestrictedMachineRecoveryKeySignInError
+      || error instanceof CliAccountModeDowngradeUnverifiedError
       ? error.message
       : `Recovery-key login failed during ${phase} (${code}).`;
     // Only describe the real error's text and actionable fields. Never hand

@@ -174,69 +174,93 @@ describe('CLI recovery-key login PQ enrollment', () => {
     expect(stdout).toHaveBeenCalled();
   });
 
-  it('skips PQ enrollment when the Account is already enrolled or plain', async () => {
-    for (const mode of ['e2ee', 'plain'] as const) {
-      const secret = randomBytes(32);
-      const accountId = `acc-recovery-${mode}`;
-      const homeId = `srv_recovery_${mode}`;
-      const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.sig`;
-      const serverUrl = configuration.serverUrl;
-      const origin = new URL(serverUrl).origin;
+  it.each([
+    { mode: 'e2ee', custody: 'absent' },
+    { mode: 'plain', custody: 'absent' },
+    { mode: 'plain', custody: 'active' },
+    { mode: 'plain', custody: 'historical' },
+  ] as const)('uses the reported $mode mode with $custody custody', async ({ mode, custody }) => {
+    const secret = randomBytes(32);
+    const accountId = `acc-recovery-${mode}`;
+    const homeId = `srv_recovery_${mode}`;
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.sig`;
+    const previousToken = `${token}-previous`;
+    const serverUrl = configuration.serverUrl;
+    const origin = new URL(serverUrl).origin;
 
-      vi.spyOn(recoveryKeySignInAllowed, 'assertRecoveryKeySignInAllowed').mockResolvedValue();
-      vi.spyOn(serverFeaturesClient, 'fetchServerFeaturesSnapshot').mockResolvedValue({
-        status: 'ready',
-        features: { capabilities: { serverIdentity: { serverIdentityId: homeId } } } as never,
-      });
-      vi.spyOn(uiAuth, 'registerMachineWithAuthenticatedHomeRuntime').mockResolvedValue({ machineId: `machine-${mode}` } as never);
-      const writeDataKey = vi.spyOn(persistence, 'writeCredentialsDataKey').mockResolvedValue();
-      const modeChunks: string[] = [];
-      vi.spyOn(process.stdout, 'write').mockImplementation(((chunk, encodingOrCb, cb) => {
-        modeChunks.push(String(chunk));
-        const done = typeof encodingOrCb === 'function' ? encodingOrCb : cb;
-        done?.();
-        return true;
-      }) as typeof process.stdout.write);
-
-      const patchCalls: string[] = [];
-      axios.defaults.adapter = async config => {
-        const path = new URL(axios.getUri(config)).pathname;
-        const method = config.method?.toUpperCase();
-        const reply = (status: number, data: unknown) => ({ status, statusText: 'OK', headers: {}, config, data });
-        if (method === 'POST' && path === '/v1/auth/challenge') {
-          const now = Date.now();
-          return reply(200, {
-            challengeId: `ch-${mode}`,
-            nonce: Buffer.from(randomBytes(32)).toString('base64'),
-            issuedAt: new Date(now).toISOString(),
-            expiresAt: new Date(now + 60_000).toISOString(),
-            audience: { serverIdentityId: homeId, origin },
-          });
-        }
-        if (method === 'POST' && path === '/v1/auth') {
-          const body = JSON.parse(String(config.data)) as { proofSuite?: string };
-          if (body.proofSuite === 'ml-dsa-65') return reply(401, { error: 'Invalid signature' });
-          return reply(200, { success: true, token });
-        }
-        if (method === 'GET' && path === '/v1/account/encryption/currentness') {
-          return reply(200, createAccountEncryptionCurrentnessFixture({
-            mode,
-            ...(mode === 'e2ee' ? { pqEnrollmentAvailable: true as const } : {}),
-          }));
-        }
-        if (method === 'PATCH' && path === '/v1/account/encryption') {
-          patchCalls.push(path);
-          return reply(200, {});
-        }
-        throw new Error(`Unexpected request: ${method} ${path}`);
-      };
-
-      await handleAuthEmailNativeCommand(['recovery-key', 'login', '--key', formatRecoveryKey(secret), '--json']);
-
-      expect(process.exitCode ?? 0, modeChunks.join('')).toBe(0);
-      expect(patchCalls).toEqual([]);
-      expect(writeDataKey).toHaveBeenCalledTimes(1);
-      vi.restoreAllMocks();
+    vi.spyOn(recoveryKeySignInAllowed, 'assertRecoveryKeySignInAllowed').mockResolvedValue();
+    vi.spyOn(serverFeaturesClient, 'fetchServerFeaturesSnapshot').mockResolvedValue({
+      status: 'ready',
+      features: { capabilities: { serverIdentity: { serverIdentityId: homeId } } } as never,
+    });
+    vi.spyOn(uiAuth, 'registerMachineWithAuthenticatedHomeRuntime').mockResolvedValue({ machineId: `machine-${mode}` } as never);
+    if (custody !== 'absent') {
+      await persistence.writeCredentialsLegacy({ token: previousToken, secret });
+      if (custody === 'historical') {
+        expect(await persistence.writeAccountE2eeCustodyForServerId(configuration.activeServerId, previousToken, custody)).toBe(true);
+      }
     }
+    const modeChunks: string[] = [];
+    vi.spyOn(process.stdout, 'write').mockImplementation(((chunk, encodingOrCb, cb) => {
+      modeChunks.push(String(chunk));
+      const done = typeof encodingOrCb === 'function' ? encodingOrCb : cb;
+      done?.();
+      return true;
+    }) as typeof process.stdout.write);
+
+    const patchCalls: string[] = [];
+    axios.defaults.adapter = async config => {
+      const path = new URL(axios.getUri(config)).pathname;
+      const method = config.method?.toUpperCase();
+      const reply = (status: number, data: unknown) => ({ status, statusText: 'OK', headers: {}, config, data });
+      if (method === 'POST' && path === '/v1/auth/challenge') {
+        const now = Date.now();
+        return reply(200, {
+          challengeId: `ch-${mode}`,
+          nonce: Buffer.from(randomBytes(32)).toString('base64'),
+          issuedAt: new Date(now).toISOString(),
+          expiresAt: new Date(now + 60_000).toISOString(),
+          audience: { serverIdentityId: homeId, origin },
+        });
+      }
+      if (method === 'POST' && path === '/v1/auth') {
+        const body = JSON.parse(String(config.data)) as { proofSuite?: string };
+        if (body.proofSuite === 'ml-dsa-65') return reply(401, { error: 'Invalid signature' });
+        return reply(200, { success: true, token });
+      }
+      if (method === 'GET' && path === '/v1/account/encryption/currentness') {
+        return reply(200, createAccountEncryptionCurrentnessFixture({
+          mode,
+          ...(mode === 'e2ee' ? { pqEnrollmentAvailable: true as const } : {}),
+        }));
+      }
+      if (method === 'PATCH' && path === '/v1/account/encryption') {
+        patchCalls.push(path);
+        return reply(200, {});
+      }
+      throw new Error(`Unexpected request: ${method} ${path}`);
+    };
+
+    await handleAuthEmailNativeCommand(['recovery-key', 'login', '--key', formatRecoveryKey(secret), '--json']);
+
+    expect(patchCalls).toEqual([]);
+    const stored = await persistence.readStoredCredentialCustodyForServerId(configuration.activeServerId);
+    if (custody === 'active') {
+      expect(JSON.parse(modeChunks.join(''))).toMatchObject({
+        ok: false, error: { code: 'account_mode_downgrade_unverified' },
+      });
+      expect(stored?.token === previousToken).toBe(true);
+      expect(stored?.encryption?.type).toBe('legacy');
+      expect(stored?.encryption?.type === 'legacy' && secret.equals(stored.encryption.secret)).toBe(true);
+      return;
+    }
+    expect(process.exitCode ?? 0, modeChunks.join('')).toBe(0);
+    expect(stored?.token === token).toBe(true);
+    if (custody === 'historical') {
+      expect(stored && persistence.readAccountE2eeCustody(stored)).toBe('historical');
+      expect(stored?.encryption?.type === 'legacy' && secret.equals(stored.encryption.secret)).toBe(true);
+      return;
+    }
+    expect(stored?.encryption?.type ?? null).toBe(mode === 'plain' ? null : 'dataKey');
   });
 });

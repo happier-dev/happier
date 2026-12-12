@@ -87,6 +87,66 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
     });
   }, 240_000);
 
+  it('signs a keyed Plain Account into a terminal with its recovery key', async () => {
+    const testDir = run.testDir('auth-recovery-key-plain');
+    server = await startServerLight({
+      testDir,
+      extraEnv: {
+        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
+        HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '0',
+      },
+    });
+    const { baseUrl } = server;
+    const auth = await createTestAuth(baseUrl, { allowPlain: true });
+    const currentness = await fetchJson<unknown>(`${baseUrl}/v1/account/encryption/currentness`, {
+      headers: { Authorization: `Bearer ${auth.token}` },
+    });
+    expect(currentness.status).toBe(200);
+    expect(AccountEncryptionCurrentnessResponseSchema.parse(currentness.data)).toMatchObject({ mode: 'plain' });
+
+    const env = {
+      ...process.env,
+      CI: '1',
+      HAPPIER_HOME_DIR: join(testDir, 'cli'),
+      HAPPIER_ACTIVE_SERVER_ID: 'plain-recovery-test',
+      HAPPIER_SERVER_URL: baseUrl,
+      HAPPIER_LOCAL_SERVER_URL: baseUrl,
+      HAPPIER_PUBLIC_SERVER_URL: baseUrl,
+      HAPPIER_WEBAPP_URL: baseUrl,
+      HAPPIER_TOKEN: undefined,
+    };
+    const cli = await resolveCliTestLaunchSpec({ testDir, env }, {
+      snapshotDir: join(testDir, 'cli-source'), preferSourceEntrypoint: true,
+    });
+    try {
+      const runCli = (args: string[], stdin?: string) => new Promise<unknown>((resolve, reject) => {
+        const child = execFile(cli.command, [...cli.args, ...args, '--json'], {
+          cwd: cli.cwd ?? testDir, env: { ...env, ...cli.env }, timeout: 60_000,
+        }, (error, stdout) => {
+          try { resolve(JSON.parse(stdout)); } catch {
+            reject(new Error(`CLI printed no JSON envelope (exit ${error?.code ?? 0})`));
+          }
+        });
+        child.stdin?.end(stdin);
+      });
+      const login = (seed: Uint8Array) => runCli(['auth', 'recovery-key', 'login', '--secrets-json-stdin'],
+        JSON.stringify({ v: 1, secrets: { recoveryKey: formatRecoveryKey(seed) } }));
+
+      expect(await login(randomBytes(32))).toMatchObject({
+        ok: false, error: { code: 'account-not-found', status: 401, phase: 'challenge_redemption' },
+      });
+      expect(await login(auth.accountSigningSeed)).toMatchObject({
+        ok: true, data: { accountId: expect.any(String), machineId: expect.any(String) },
+      });
+      expect(await runCli(['auth', 'status'])).toMatchObject({
+        ok: true, data: { authenticated: true, encryption: { type: 'none' }, machineRegistered: true },
+      });
+    } finally {
+      await cli.cleanup?.();
+    }
+  }, 300_000);
+
   it('uses an Account challenge for PQ enrollment and only persists terminal authority', async () => {
     const testDir = run.testDir('auth-recovery-key-pq-enrollment');
     server = await startServerLight({

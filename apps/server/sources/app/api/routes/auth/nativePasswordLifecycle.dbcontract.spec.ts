@@ -31,6 +31,8 @@ import type { AuthEmailDelivery } from "@/app/auth/email/authEmailDelivery";
 import { emailPasswordAuthMethodModule } from "@/app/auth/methods/modules/emailPasswordAuthMethodModule";
 import { createTeamInvitationForActorInTx } from "@/app/teams/invitations/invitationService";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
+import { enableErrorHandlers } from "@/app/api/utils/enableErrorHandlers";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
 import { registerAccountSecurityRoutes } from "./registerAccountSecurityRoutes";
 import { registerKeyChallengeAuthRoute } from "./registerKeyChallengeAuthRoute";
@@ -174,6 +176,55 @@ describe("native password public-owner provider contract", () => {
     afterAll(async () => {
         if (connected) await shutdownDbClient();
         env.restore();
+    });
+
+    providerIt("signs a Plain Account into the terminal by recovery key without installing content keys", async () => {
+        const signing = tweetnacl.sign.keyPair();
+        const publicKey = new Uint8Array(signing.publicKey);
+        const account = await db.account.create({ data: {
+            encryptionMode: "plain", publicKey: privacyKit.encodeHex(publicKey),
+        } });
+        createdAccountIds.add(account.id);
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        enableSchemaValidation(app);
+        enableErrorHandlers(app);
+        enableAuthentication(app);
+        registerKeyChallengeAuthRoute(app);
+        try {
+            async function redeem(key: tweetnacl.SignKeyPair) {
+                const issued = await app.inject({ method: "POST", url: "/v1/auth/challenge", payload: {} });
+                expect(issued.statusCode, issued.body).toBe(200);
+                const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.json());
+                const locator = new Uint8Array(key.publicKey);
+                const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
+                const contentPublicKeySig = signAccountContentKeyBindingV1({ accountSigningSecretKey: key.secretKey, contentPublicKey });
+                const signature = new Uint8Array(tweetnacl.sign.detached(createKeyChallengeProofSigningInputV3({
+                    purpose: "account", credentialKind: "terminal", proofSuite: "ed25519", locator,
+                    challenge: { ...challenge, requireExistingAccount: true },
+                }), key.secretKey));
+                return await app.inject({ method: "POST", url: "/v1/auth", payload: {
+                    challengeId: challenge.challengeId, credentialKind: "terminal", proofSuite: "ed25519",
+                    requireExistingAccount: true, publicKey: privacyKit.encodeBase64(locator),
+                    signature: privacyKit.encodeBase64(signature),
+                    contentPublicKey: privacyKit.encodeBase64(contentPublicKey),
+                    contentPublicKeySig: privacyKit.encodeBase64(contentPublicKeySig),
+                } });
+            }
+
+            const wrong = await redeem(tweetnacl.sign.keyPair());
+            expect(wrong.statusCode, wrong.statusCode === 200 ? undefined : wrong.body).toBe(401);
+            expect(wrong.json()).toEqual({ error: "account-not-found" });
+            const response = await redeem(signing);
+            expect(response.statusCode, response.statusCode === 200 ? undefined : response.body).toBe(200);
+            const { token } = response.json<{ token: string }>();
+            const principal = await auth.verifyTokenForRoute(token);
+            expect(principal).toMatchObject({ userId: account.id, authTokenKind: "terminal" });
+            await expect(db.account.findUniqueOrThrow({ where: { id: account.id } })).resolves.toMatchObject({
+                encryptionMode: "plain", contentPublicKey: null, contentPublicKeySig: null, pqSigningPublicKey: null,
+            });
+        } finally {
+            await app.close();
+        }
     });
 
     providerIt("decides password reset and enrollment from one locked Account snapshot each", async () => {

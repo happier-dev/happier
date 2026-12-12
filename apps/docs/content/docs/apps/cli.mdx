@@ -207,6 +207,9 @@ for browser or mobile approval. Close the stdin writer after sending the documen
 Use the Home's canonical address for `--server-url`; when reaching it through
 a local endpoint, pass that endpoint as `--local-server-url`. An address or Home
 identity mismatch refuses sign-in before sending the signed recovery proof.
+If you have the recovery key for a Plain Account, the same command signs you
+in. If this computer still holds active encryption keys for that Account, first
+run `happier auth keep-encryption-keys` to keep them for your encrypted history.
 On a Restricted Machine, the development CLI refuses recovery-key sign-in.
 Use a personal device or a Full Machine to recover your Account.
 

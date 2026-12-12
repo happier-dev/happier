@@ -299,10 +299,10 @@ function registerKeyChallengeAuthRoutesForPurpose(
         }
         // Signature bytes are checked once. A different enrolled verifier or
         // locator cannot inherit the result while the request waits for the fence.
-        async function claimAccountProofInTx(tx: Tx, accountId: string): Promise<void> {
+        async function claimAccountProofInTx(tx: Tx, accountId: string) {
             const current = await tx.account.findUnique({
                 where: { id: accountId },
-                select: { publicKey: true, pqSigningPublicKey: true },
+                select: { publicKey: true, pqSigningPublicKey: true, encryptionMode: true },
             });
             if (current?.publicKey !== publicKeyHex
                 || (verifiedPqSigningKey === null
@@ -311,6 +311,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
                 || (v2ChallengeId && !await consumeLoginKeyChallengeV2(tx, v2ChallengeId))) {
                 throw new InvalidAccountKeyChallengeProof();
             }
+            return current;
         }
 
         const requiredExistingAccount =
@@ -670,8 +671,9 @@ function registerKeyChallengeAuthRoutesForPurpose(
                         actionId: "login",
                         mode: "keyed",
                     })) return null;
-                    await claimAccountProofInTx(tx, existingAccount.id);
-                    if (contentKeyBinding) {
+                    const claimed = await claimAccountProofInTx(tx, existingAccount.id);
+                    // Legacy recovery clients also send this binding for Plain signers.
+                    if (contentKeyBinding && claimed.encryptionMode === "e2ee") {
                         const admission = await admitAccountContentKey(tx, {
                             accountId: existingAccount.id,
                             contentPublicKey: contentKeyBinding.contentPublicKey,
