@@ -358,7 +358,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     const cwd = process.cwd();
     const env = { ...process.env, GIT_LITERAL_PATHSPECS: '1', GIT_INDEX_FILE: path.join(scratch, 'reconcile.index') };
     const commit = gitAt(cwd, env)('rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`).trim();
-    reconcilePublishedCheckout(cwd, env, commit);
+    const exactPreimage = process.env.P03_CP_EXACT_PREIMAGE === '1';
+    reconcilePublishedCheckout(cwd, env, commit, exactPreimage);
   } else {
     const options = { paths: [] };
     for (let i = 0; i < args.length; i += 1) {

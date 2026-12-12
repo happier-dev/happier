@@ -353,6 +353,45 @@ test('the shell writer rejects board files in patches and whole-file entries', t
   }
 });
 
+test('the authorized partial writer reconciles exact dependency preimages and preserves foreign work', t => {
+  const clean = 'patches/retired.patch';
+  const dirty = 'patches/active.patch';
+  const stagedOnly = 'patches/staged.patch';
+  const cleanBytes = 'retired dependency patch\n';
+  const dirtyBytes = 'active dependency patch\n';
+  const stagedOnlyBytes = 'staged dependency patch\n';
+  const { repo, git, base } = fixture(t, {
+    [clean]: cleanBytes,
+    [dirty]: dirtyBytes,
+    [stagedOnly]: stagedOnlyBytes,
+  });
+  const paths = [clean, dirty, stagedOnly];
+  for (const name of paths) rmSync(join(repo, name));
+  const packet = git('diff', '--full-index', '--binary', base, '--', ...paths);
+  writeFileSync(join(repo, 'packet'), packet + '\n');
+  writeFileSync(join(repo, 'message'), 'fix: remove retired dependency patches\n');
+  writeFileSync(join(repo, clean), cleanBytes);
+  writeFileSync(join(repo, dirty), dirtyBytes + 'foreign disk change\n');
+  writeFileSync(join(repo, stagedOnly), 'foreign staged patch\n');
+  git('add', '--', stagedOnly);
+  const staged = git('ls-files', '--stage', '--', stagedOnly);
+  writeFileSync(join(repo, stagedOnly), stagedOnlyBytes);
+
+  const result = spawnSync('bash', [wrapper, 'message', '-', 'packet'], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: { ...process.env, P03_CP_EXACT_PREIMAGE: '1', P03_COMMIT_KICK: 'true' },
+  });
+
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(git('ls-tree', 'HEAD', '--', ...paths), '');
+  assert.equal(existsSync(join(repo, clean)), false);
+  assert.equal(readFileSync(join(repo, dirty), 'utf8'), dirtyBytes + 'foreign disk change\n');
+  assert.equal(readFileSync(join(repo, stagedOnly), 'utf8'), stagedOnlyBytes);
+  assert.equal(git('ls-files', '--stage', '--', stagedOnly), staged);
+  assert.match(result.stderr, /unproven-preimage/);
+});
+
 test('an exclusive holder is visible and a blocked writer reports its wait once', {
   timeout: 10_000, skip: process.platform === 'win32' || spawnSync('flock', ['--version']).status !== 0,
 }, async t => {
