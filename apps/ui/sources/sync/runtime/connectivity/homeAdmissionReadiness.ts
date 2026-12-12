@@ -11,6 +11,7 @@ import { OperationUpdateRequiredV1Schema, type OperationUpdateRequiredV1 } from 
 import type { AccountEncryptionCurrentnessErrorResponse } from '@happier-dev/protocol/account/encryptionMode';
 
 import { HappyError } from '@/utils/errors/errors';
+import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFailure';
 import { retireLocalAccountPresentation } from '@/sync/domains/scope/activeServerAccountScope';
 import { retireHomeHubLayoutWarmCache } from '@/sync/domains/state/warmCachePersistence';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
@@ -49,9 +50,11 @@ export function homeAdmissionCarrierVerdict(selection: AcquiredHomeCarrier): Hom
         return { kind: 'selected', carrier: selection.kind };
     }
     const error = selection.error;
-    const code = error instanceof HomeCarrierPolicyError || error instanceof IrohError
+    const carrierCode = error instanceof HomeCarrierPolicyError || error instanceof IrohError
         ? error.code
         : error instanceof CredentialRequestRedirectError ? error.code : selection.kind;
+    // Another Home answering where this one was expected is the sign-in's own refusal.
+    const code = carrierCode === 'identity_mismatch' ? HOME_IDENTITY_MISMATCH_AUTH_CODE : carrierCode;
     return selection.kind === 'fail_closed'
         ? { kind: selection.kind, code, fallbackAllowed: selection.fallbackAllowed, retryable: false }
         : { kind: selection.kind, code, retryable: true,

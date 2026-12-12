@@ -23,6 +23,7 @@ import {
     subscribeAppliedActiveServerRuntimeAvailability,
 } from '@/sync/runtime/orchestration/connectionManager';
 import { t } from '@/text';
+import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFailure';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { storage, useStorage } from '@/sync/domains/state/storage';
 import type { HomeAdmissionSnapshot } from '@/sync/store/domains/realtime';
@@ -290,7 +291,9 @@ function HomeAdmissionRecoveryCard(props: Readonly<{
         case 'fail_closed':
         case 'refused':
             return <SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable"
-                title={t('connectionStatus.summary.unavailable')} diagnosticCode={verdict.code} />;
+                title={t('connectionStatus.summary.unavailable')} diagnosticCode={verdict.code}
+                reason={verdict.code === HOME_IDENTITY_MISMATCH_AUTH_CODE
+                    ? t('errors.homeIdentityMismatch', { home: props.home }) : undefined} />;
     }
 }
 

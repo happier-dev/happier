@@ -1,12 +1,17 @@
 import type { ActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { getSavedHomeConnectionSnapshot, getServerProfileById, listServerProfiles } from '@/sync/domains/server/serverProfiles';
+import { getSavedHomeConnectionSnapshot, getServerProfileById, listServerProfiles, resolveHomeCarrierDescriptor } from '@/sync/domains/server/serverProfiles';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 
-/** Descriptor-backed Homes require a policy publication, including HTTPS. */
+function resolveSelectedHomeCarrierDescriptor(serverId: string) {
+    const profile = getServerProfileById(serverId);
+    return profile ? resolveHomeCarrierDescriptor(profile) : null;
+}
+
+/** Homes whose carrier is selected by policy (see `resolveHomeCarrierDescriptor`) require its publication, including HTTPS. */
 export function isServerRuntimeTransportPublished(snapshot: Pick<ActiveServerSnapshot, 'serverId' | 'carrier'>): boolean {
     return snapshot.carrier !== undefined
-        || !getServerProfileById(snapshot.serverId)?.homeConnectionDescriptor;
+        || !resolveSelectedHomeCarrierDescriptor(snapshot.serverId);
 }
 
 /**
@@ -15,7 +20,7 @@ export function isServerRuntimeTransportPublished(snapshot: Pick<ActiveServerSna
  */
 export function doesHomeUrlRequireSelectedTransport(serverUrl: string): boolean {
     const canonical = canonicalizeServerUrl(serverUrl);
-    return !!canonical && listServerProfiles().some((profile) => !!profile.homeConnectionDescriptor
+    return !!canonical && listServerProfiles().some((profile) => !!resolveHomeCarrierDescriptor(profile)
         && [profile.serverUrl, profile.canonicalServerUrl].some((url) => !!url && canonicalizeServerUrl(url) === canonical));
 }
 

@@ -2,6 +2,7 @@
 import { it } from 'vitest';
 
 import { expectColdHomeLaunch } from './coldHomeLaunchTestHarness';
+import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFailure';
 
 it('creates no pool entry and sends no bearer while carrier verification holds across online, recheck, Retry and unmount', async () => {
     await expectColdHomeLaunch('home', { title: 'held-carrier', carrier: { code: 'unavailable', held: true },
@@ -14,11 +15,12 @@ it('ignores a prior idle URL/token pool entry while carrier verification is held
 });
 
 it.each([
-    { code: 'unavailable', action: 'retry' },
-    { code: 'identity_mismatch', action: 'none' },
-] as const)('shows the typed carrier result when the carrier answers $code', async fixture => {
-    await expectColdHomeLaunch('home', { title: fixture.code.replaceAll('_', '-'),
-        carrier: { code: fixture.code }, ...fixture });
+    { carrierCode: 'unavailable', code: 'unavailable', action: 'retry' },
+    // Another Home answering is the sign-in's own refusal.
+    { carrierCode: 'identity_mismatch', code: HOME_IDENTITY_MISMATCH_AUTH_CODE, action: 'none' },
+] as const)('shows the typed carrier result when the carrier answers $carrierCode', async ({ carrierCode, ...fixture }) => {
+    await expectColdHomeLaunch('home', { title: carrierCode.replaceAll('_', '-'),
+        carrier: { code: carrierCode }, ...fixture });
 });
 
 it('sends the first authenticated encryption identity read only over the selected Iroh carrier', async () => {

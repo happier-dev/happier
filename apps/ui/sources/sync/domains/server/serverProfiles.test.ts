@@ -192,7 +192,9 @@ describe('serverProfiles', () => {
                 v: 1, homeServerIdentityId: 'srv_entry_qa', canonicalServerUrl: selectedUrl, revision: 1,
                 endpoints: [{ kind: 'https', url: 'https://historical-qa.example.test:9443' }],
             } });
-        expect(profiles.getActiveServerSnapshot()).toMatchObject({ serverUrl: selectedUrl, runtimeOrigin: selectedUrl });
+        // A plain-HTTP address of a Home saved with its identity waits for the carrier policy's check.
+        expect(profiles.getActiveServerSnapshot()).toMatchObject({ serverUrl: selectedUrl });
+        expect(profiles.getActiveServerSnapshot().runtimeOrigin).toBeUndefined();
         expect(profiles.getSavedHomeConnectionSnapshot({ serverIdentityId: 'srv_entry_qa', canonicalServerUrl: selectedUrl }))
             .toMatchObject({ runtimeOrigin: selectedUrl });
         const other = await profiles.upsertServerProfile({ serverUrl: 'https://other-home.example.test', source: 'manual' });

@@ -3,7 +3,7 @@ import { retireLocalAccountPresentation } from '@/sync/domains/scope/activeServe
 import { TokenStorage, areCredentialsEqual, homeAccountCredentialScope, subscribeHomeCredentialMutations, type AuthCredentials, type HomeCredentialMutationEvent } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveHomeCarrierDescriptor } from '@/sync/domains/server/serverProfiles';
 import {
     captureActiveServerRuntimeTarget,
     getActiveServerHomeCarrier,
@@ -137,16 +137,16 @@ function recoverFailedApplyWhenHomeAnswers(
     stopFailedApplyRecovery = null;
     const token = credentials?.token?.trim();
     if (!token || isAppliedActiveServerRuntimeAvailable() || !capturePublicationTargetForSnapshot(snapshot)) return;
-    // The bearer goes only to an address the carrier policy selected. A descriptor-backed
-    // Home whose apply published no carrier (unavailable or fail-closed) has none, so no
-    // authenticated probe runs; its carrier owner's recovery signal and Retry remain.
-    if (!isServerRuntimeTransportPublished(snapshot)) return;
+    // The bearer goes only to an address the carrier policy selected. A Home whose apply
+    // published no carrier (unavailable) is watched through its public health instead; once it
+    // answers, Retry runs the carrier policy, which checks the Home before any sign-in leaves.
+    const probeToken = isServerRuntimeTransportPublished(snapshot) ? token : null;
     let subscribed = false;
     const stop = (): void => {
         if (stopFailedApplyRecovery === stop) stopFailedApplyRecovery = null;
         unsubscribe();
         unsubscribeFocus();
-        fireAndForget(stopServerReachabilitySupervisor(snapshot.serverUrl, credentials?.token ?? null), {
+        fireAndForget(stopServerReachabilitySupervisor(snapshot.serverUrl, probeToken), {
             tag: 'connectionManager.failedApplyRecovery.stop',
         });
     };
@@ -157,7 +157,7 @@ function recoverFailedApplyWhenHomeAnswers(
         fireAndForget(retryActiveServerConnection(), {
             tag: 'connectionManager.failedApplyRecovery.retry',
         });
-    }, credentials?.token ?? null);
+    }, probeToken);
     const unsubscribeFocus = subscribeActiveServer(() => {
         if (!capturePublicationTargetForSnapshot(snapshot)) stop();
     });
@@ -165,7 +165,7 @@ function recoverFailedApplyWhenHomeAnswers(
     stopFailedApplyRecovery = stop;
     fireAndForget(startServerReachabilitySupervisor({
         serverUrl: snapshot.serverUrl,
-        token: credentials?.token ?? null,
+        token: probeToken,
         ...(snapshot.runtimeOrigin ? { runtimeOrigin: snapshot.runtimeOrigin } : {}),
         homeCarrier: getActiveServerHomeCarrier(),
     }), { tag: 'connectionManager.failedApplyRecovery.start' });
@@ -237,7 +237,7 @@ export async function resolveCredentialsForActiveServer(
     });
     if (!stored || (!('secret' in stored) && !stored.refreshCredential)) return stored;
     const profile = getServerProfileById(snapshot.serverId);
-    const descriptor = profile?.homeConnectionDescriptor;
+    const descriptor = profile ? resolveHomeCarrierDescriptor(profile) : null;
     try {
         const { refreshStoredCredentialsForServer, tokenExpiresSoon } = await import('@/auth/storage/refreshStoredCredentials');
         if (!tokenExpiresSoon(stored.token)) return stored;
@@ -402,7 +402,7 @@ async function ensureIrohHomeTunnelForActiveSwitch(
 ): Promise<void> {
     const token = credentials?.token?.trim() ?? '';
     const profile = getServerProfileById(snapshot.serverId);
-    const descriptor = profile?.homeConnectionDescriptor;
+    const descriptor = profile ? resolveHomeCarrierDescriptor(profile) : null;
     // A prior focused-Home carrier never survives a switch or a credential loss:
     // the publication below is the only thing that may reinstate one.
     await releaseActiveBrowserHomeCarriers();

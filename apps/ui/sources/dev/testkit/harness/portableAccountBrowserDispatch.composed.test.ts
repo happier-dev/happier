@@ -26,6 +26,7 @@ import { createHomeHubArtifactHttpBoundary } from './homeHubArtifactHttpBoundary
 import { createExternalActionAccountHttpBoundary } from './externalActionAccountHttpBoundary';
 import { installPortableAccountPluginReleaseForTest } from './portableAccountPlugin';
 import { restoreServerAccountForTest } from './serverAccountConnectionHarness';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installSessionOpsNetworkBoundary } from './sessionOpsNetworkBoundary';
 import { buildDeferredDaemonProjectionSections, PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
@@ -86,6 +87,8 @@ inputSchema:defineProtocolObject({note:defineProtocolString()},{policy:'closed'}
             request: async (url, init) => {
                 const parsedUrl = new URL(String(url));
                 httpPaths.push(parsedUrl.pathname);
+                // The Home answers its public features, which a plain-HTTP Home is checked against first.
+                if (parsedUrl.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
                 if (parsedUrl.pathname === '/v1/actions/action.invoke') {
                     const body: unknown = JSON.parse(String(init?.body));
                     const authorized = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);

@@ -1709,7 +1709,8 @@ function buildActiveSnapshotFromState(
             && activeRuntimeOriginLease.target.generation === activeRuntimeTargetGeneration
             ? activeRuntimeOriginLease
             : null;
-        const declaresIroh = selected.homeConnectionDescriptor?.endpoints.some((endpoint) => endpoint.kind === 'iroh') === true;
+        const provesAddress = selected.homeConnectionDescriptor?.endpoints.some((endpoint) => endpoint.kind === 'iroh') === true
+            || reachesSavedIdentityOverPlainHttp(selected, entryOrigin);
         return {
             serverId: resolveServerProfileScopeId(selected),
             serverUrl: selected.canonicalServerUrl ?? selected.serverUrl,
@@ -1722,12 +1723,13 @@ function buildActiveSnapshotFromState(
             ...(selected.homeConnectionDescriptor === undefined
                 ? {}
                 : { connectionDescriptorRevision: selected.homeConnectionDescriptor.revision }),
-            // An address the person kept or entered through is only a candidate for a Home that declares
-            // Iroh: its carrier policy proves the Home there first, then publishes it through the lease.
-            ...(entryOrigin && !declaresIroh ? { runtimeOrigin: entryOrigin, carrier: 'https' as const } : runtimeLease ? {
+            // An address is only a candidate for a Home that declares Iroh, or that was saved with its
+            // identity and is reached over plain HTTP: its carrier policy checks the Home there first,
+            // then publishes it through the lease.
+            ...(entryOrigin && !provesAddress ? { runtimeOrigin: entryOrigin, carrier: 'https' as const } : runtimeLease ? {
                 ...(runtimeLease.runtimeOrigin ? { runtimeOrigin: runtimeLease.runtimeOrigin } : {}),
                 carrier: runtimeLease.carrier,
-            } : declaresIroh ? {} : projectHomeRuntimeOrigin(selected, null)),
+            } : provesAddress ? {} : projectHomeRuntimeOrigin(selected, null)),
             generation: activeServerGeneration,
         };
     }
@@ -1999,8 +2001,9 @@ export function getSavedHomeConnectionSnapshot(target: SavedHomeConnectionTarget
     personalHomeBootstrapCompleted?: true;
 }> | null {
     const profile = resolveSavedHomeConnectionProfile(target);
+    const homeConnectionDescriptor = profile ? resolveHomeCarrierDescriptor(profile) : null;
     return profile ? {
-        homeConnectionDescriptor: profile.homeConnectionDescriptor,
+        ...(homeConnectionDescriptor ? { homeConnectionDescriptor } : {}),
         ...projectHomeRuntimeOrigin(profile),
         ...(isServerProfilePersonalHomeBootstrapCompleted(profile) && profile.serverIdentityId === target.serverIdentityId
             ? { personalHomeBootstrapCompleted: true as const }
@@ -2070,6 +2073,33 @@ export function setAccountServiceEndpoint(endpoint: AccountServiceEndpointV1): P
         writePersistedState({ ...state, accountServiceEndpoint: parsed });
         notifyIndependentListeners(accountServiceEndpointListeners, [parsed], 'account_service_endpoint_changed');
     });
+}
+
+/**
+ * Plain HTTP has no certificate to trust, so a Home saved with its public identity and reached
+ * that way is compared with that identity before the sign-in leaves. It catches a different Home,
+ * not an impostor. A Home saved without an identity (older profiles) keeps its address as before.
+ */
+function reachesSavedIdentityOverPlainHttp(profile: ServerProfile, entryOrigin = resolveWebServerEntryOrigin(profile)): boolean {
+    if (!profile.serverIdentityId) return false;
+    try {
+        return new URL(entryOrigin ?? resolveHomeConnectionAddress(profile)).protocol === 'http:';
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * What this Home's carrier is selected with: its saved descriptor or, for a Home saved with only
+ * its identity and reached over plain HTTP, that identity and address. Null: the saved address is
+ * used as it is.
+ */
+export function resolveHomeCarrierDescriptor(profile: ServerProfile): HomeConnectionDescriptorV1 | null {
+    if (profile.homeConnectionDescriptor) return profile.homeConnectionDescriptor;
+    if (!profile.serverIdentityId || !reachesSavedIdentityOverPlainHttp(profile)) return null;
+    const canonicalServerUrl = profile.canonicalServerUrl ?? profile.serverUrl;
+    return { v: 1, homeServerIdentityId: profile.serverIdentityId, canonicalServerUrl, revision: 1,
+        endpoints: [{ kind: 'https', url: canonicalServerUrl }] };
 }
 
 /**

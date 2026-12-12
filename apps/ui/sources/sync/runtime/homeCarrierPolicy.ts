@@ -1,7 +1,9 @@
 import {
     acquireHomeCarrierByPolicy,
     createOwnedHomeCarrierRelease,
+    HomeCarrierPolicyError,
     drainRetainedHomeCarrierReleases,
+    resolveDescriptorApplicationOrigin,
     resolveHomeCarrierPreferredTransport,
     type HomeApplicationCarrierEligibility,
 } from '@happier-dev/cli-common/homeEnrollment';
@@ -71,6 +73,14 @@ function browserRequestFor(input: HomeCarrierAcquisitionInput): BrowserIrohHomeC
         };
 }
 
+function isPlainHttpOrigin(origin: string): boolean {
+    try {
+        return new URL(origin).protocol === 'http:';
+    } catch {
+        return false;
+    }
+}
+
 /** UI platform adapter for the one owner-neutral carrier selection/recovery policy. */
 export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionInput): Promise<AcquiredHomeCarrier> {
     const selected = getSavedHomeConnectionSnapshot({ serverIdentityId: input.descriptor.homeServerIdentityId,
@@ -78,7 +88,9 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
     const browserHost = resolveBrowserIrohHostDecision();
     const browser = browserHost.eligible || browserHost.reason === 'shared_worker_unsupported';
     const preferredTransport = resolveHomeCarrierPreferredTransport(input.descriptor);
-    if (selected?.runtimeOrigin && preferredTransport !== 'iroh') return { kind: 'https', runtimeOrigin: selected.runtimeOrigin };
+    if (selected?.runtimeOrigin && preferredTransport !== 'iroh' && !isPlainHttpOrigin(selected.runtimeOrigin)) {
+        return { kind: 'https', runtimeOrigin: selected.runtimeOrigin };
+    }
     let verifiedApplicationOrigin: string | null = null;
     let verifiedLease: ServerReachabilityLease | null = null;
     let verifiedLeaseOrigin: string | null = null;
@@ -109,13 +121,17 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
                 if (previous) void previous.release().catch(() => {});
             },
         } : undefined);
-        if (!result.ok) throw new Error(`${IROH_HOME_TUNNEL_PROBE_FAILED_ERROR}:${result.reason}`);
+        const message = `${IROH_HOME_TUNNEL_PROBE_FAILED_ERROR}:${result.reason}`;
+        if (!result.ok) {
+            throw result.reason === 'identity-mismatch' ? new HomeCarrierPolicyError('identity_mismatch', message) : new Error(message);
+        }
         verifiedApplicationOrigin = runtimeOrigin;
     };
-    // HTTPS is the same Home only once this origin proves it. A Home with no Iroh
-    // endpoint is an ordinary Standard Home and has no pinned identity to preserve.
+    // HTTPS is the same Home only once this origin proves it. A Home with no Iroh endpoint
+    // keeps the certificate trust model over HTTPS; over plain HTTP, which has none, its saved
+    // public identity is compared first. That catches a different Home, not an impostor.
     const admitApplicationOrigin = async (runtimeOrigin: string): Promise<AcquiredHomeCarrier> => {
-        if (preferredTransport === 'iroh' && runtimeOrigin !== verifiedApplicationOrigin) {
+        if ((preferredTransport === 'iroh' || isPlainHttpOrigin(runtimeOrigin)) && runtimeOrigin !== verifiedApplicationOrigin) {
             try {
                 await verifyApplicationOrigin(runtimeOrigin);
             } catch (error) {
@@ -130,6 +146,12 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
     try {
     // The address the person kept or entered through is the chosen route, not proof of the Home.
     if (selected?.runtimeOrigin) return await admitApplicationOrigin(selected.runtimeOrigin);
+    // A Home saved at its plain-HTTP address declares no origin the policy may carry; that address is its route.
+    const canonicalServerUrl = input.descriptor.canonicalServerUrl;
+    if (preferredTransport !== 'iroh' && isPlainHttpOrigin(canonicalServerUrl)
+        && !resolveDescriptorApplicationOrigin(input.descriptor)) {
+        return await admitApplicationOrigin(canonicalServerUrl.replace(/\/+$/, ''));
+    }
     // The device's managed Home receipt admits this local candidate without publishing
     // a loopback address in the descriptor other devices use. Check the current listener's
     // public Home identity before using it, just as we do for an independently declared

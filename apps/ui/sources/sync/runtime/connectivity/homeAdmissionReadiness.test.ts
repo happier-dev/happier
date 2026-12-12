@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { resolveHomeAdmissionConnectionSummary } from '@/components/navigation/connectionStatus/resolveHomeConnectionSummary';
 
 import { homeAdmissionCarrierVerdict } from './homeAdmissionReadiness';
+import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFailure';
 
 describe('cold Home carrier refusal', () => {
     it('keeps the policy owner’s invalid preference as a refusal without Retry', async () => {
@@ -28,7 +29,7 @@ describe('cold Home carrier refusal', () => {
             kind: 'fail_closed', fallbackAllowed,
             error: new HomeCarrierPolicyError('identity_mismatch', 'Details belong to the transport owner'),
         });
-        expect(verdict).toEqual({ kind: 'fail_closed', code: 'identity_mismatch', fallbackAllowed, retryable: false });
+        expect(verdict).toEqual({ kind: 'fail_closed', code: HOME_IDENTITY_MISMATCH_AUTH_CODE, fallbackAllowed, retryable: false });
         expect(resolveHomeAdmissionConnectionSummary(verdict)?.action).toBe('none');
     });
 });

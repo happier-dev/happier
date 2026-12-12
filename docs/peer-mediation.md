@@ -181,7 +181,13 @@ origin proves the descriptor's Home from public `/v1/features` before any creden
 sent to it: the daemon and CLI enrollment owner on each HTTPS outcome, and the UI on each
 HTTPS outcome from a descriptor that declares Iroh. HTTPS trust is WebPKI plus the
 descriptor, so this stops misdelivery to a different Home on that hostname, not an
-attacker who holds its certificate. A failure without
+attacker who holds its certificate. A Home without Iroh that the UI reaches over plain
+`http://` and that was saved with its `serverIdentityId` gets the same public
+`/v1/features` comparison first (`resolveHomeCarrierDescriptor`); a different Home, or an
+answer that is not a Happier Home, is refused as `home-identity-mismatch` with no
+credential sent, and a Home that does not answer settles as unreachable. The identity is
+public, so this catches a different Home, not an impostor. HTTPS Homes without Iroh and
+Homes saved without an identity keep their address unchanged. A failure without
 an eligible origin settles as typed unavailable. The finite enrollment helper supplies
 the Home's declared relay URLs when creating its Account endpoint, so native direct-only
 configuration does not accidentally discard those relay hints. Acquisition failures

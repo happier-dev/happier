@@ -64,6 +64,22 @@ export function createSessionSystemRecordHttpFixture(params: Readonly<{
 type ConfigureSocketBoundary = (socket: Socket, serverUrl: string | undefined) => void;
 
 /** The reachable authenticated Home probes shared by real connection fixtures. */
+/**
+ * A real Home reports the identity it was saved with on its public features. A fixture's features
+ * answer without an identity gets that identity; an explicit identity (another Home), a failed
+ * answer and no answer are kept as given.
+ */
+async function answerWithSavedIdentity(answer: Response | null, serverIdentityId: string): Promise<Response | null> {
+    if (!answer?.ok) return answer;
+    const body: unknown = await answer.clone().json().catch(() => null);
+    if (!body || typeof body !== 'object') return answer;
+    const features = body as { capabilities?: { serverIdentity?: { serverIdentityId?: unknown } } };
+    if (features.capabilities?.serverIdentity?.serverIdentityId) return answer;
+    return Response.json({ ...features, capabilities: { ...features.capabilities,
+        serverIdentity: { ...features.capabilities?.serverIdentity, serverIdentityId } } },
+    { status: answer.status, headers: answer.headers });
+}
+
 export function createServerAccountConnectionProbeHttpResponse(pathname: string): Response | null {
     return pathname === '/health' || pathname === '/v1/auth/ping' ? new Response('{}', { status: 200 }) : null;
 }
@@ -299,6 +315,14 @@ export async function restoreServerAccountForTest(params: Readonly<{
     /** Unclaimed domain routes return null and remain HTTP 404, not network failures. */
     request?: (...args: Parameters<NonNullable<Parameters<typeof import('@/utils/system/runtimeFetch').setRuntimeFetch>[0]>>) => Promise<Response | null>;
 }>) {
+    const savedIdentity = params.serverIdentityId;
+    const request = params.request;
+    if (savedIdentity) {
+        params = { ...params, request: async (url, init) => {
+            const answer = await request?.(url, init) ?? null;
+            return new URL(String(url)).pathname === '/v1/features' ? await answerWithSavedIdentity(answer, savedIdentity) : answer;
+        } };
+    }
     // Match the app entry: the real implementation publishes the public Sync
     // singleton before connection restoration can hydrate or switch its Home.
     await import('@/sync/syncEngine');
