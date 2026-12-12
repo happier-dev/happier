@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 
-import { runForegroundChild } from './foreground_child.mjs';
+import { releaseChildFromLauncher, runForegroundChild, spawnChildWithLauncherLifeline } from './foreground_child.mjs';
 
 test('foreground child forwarding keeps the wrapper alive until delegated cleanup closes', async () => {
   let signalHandler;
@@ -131,6 +132,38 @@ await runForegroundChild({ command: process.execPath, args: [${JSON.stringify(pa
   process.kill(child.pid, 'SIGKILL');
   await Promise.race([seen('HANGUP'), new Promise((_, reject) => setTimeout(
     () => reject(new Error('payload outlived its killed launcher without a hangup')), 10_000).unref())]);
+});
+
+test('a Node background runner starts after a release buffered before the lifeline loads', { timeout: 15_000 }, async t => {
+  const preload = `data:text/javascript,${encodeURIComponent(`
+    import { once } from 'node:events';
+    process.channel.ref();
+    process.send('preload-ready');
+    // The marker arrives over the same IPC channel while the public message
+    // has no listener. It is handled separately by Node and orders the fixture.
+    await once(process, 'internalMessage');
+  `)}`;
+  const child = spawnChildWithLauncherLifeline(process.execPath, ['--input-type=module', '-e', `
+    import { once } from 'node:events';
+    if (process.connected) await once(process, 'disconnect');
+    console.log('RUNNER_STARTED');
+  `], {
+    env: { ...process.env, NODE_OPTIONS: `--import=${preload}` },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(() => child.kill());
+  const closed = once(child, 'close');
+  let output = '';
+  let stderr = '';
+  child.stdout.on('data', chunk => { output += chunk; });
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  child.once('message', message => {
+    assert.equal(message, 'preload-ready');
+    releaseChildFromLauncher(child);
+    child.send({ cmd: 'NODE_HAPPIER_TEST_PRELOAD_RESUME' });
+  });
+  assert.deepEqual(await closed, [0, null], stderr);
+  assert.equal(output.trim(), 'RUNNER_STARTED');
 });
 
 for (const { scenario, release, remote = false } of [

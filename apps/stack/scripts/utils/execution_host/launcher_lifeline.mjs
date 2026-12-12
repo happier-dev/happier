@@ -18,7 +18,10 @@ if (process.channel) {
     if (message !== LAUNCHER_RELEASE) return;
     process.off('disconnect', onDisconnect);
     process.off('message', onRelease);
-    if (process.connected) process.disconnect();
+    // Node still uses the channel after delivering a buffered release.
+    process.nextTick(() => {
+      if (process.connected) process.disconnect();
+    });
   };
   const onDisconnect = async () => {
     for (const result of await Promise.allSettled([...disconnectCleanup].map(cleanup => cleanup()))) {
