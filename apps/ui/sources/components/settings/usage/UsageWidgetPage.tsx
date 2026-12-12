@@ -8,7 +8,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   flattenWidgetLayoutWidgetsV1,
 } from '@happier-dev/protocol/widgets';
-import { HAPPIER_PAGE_METRICS, HAPPIER_PAGE_TEXT } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_FRESHNESS_LINE_METRICS, HAPPIER_PAGE_METRICS, HAPPIER_PAGE_TEXT } from '@happier-dev/plugin-ui/presentation';
 import { HomeReachabilityGate, useActiveHomeUnavailable } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -17,6 +17,8 @@ import {
   PageHeader,
   type PageHeaderMetaFact,
 } from '@/components/ui/layout/PageHeader';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { SurfaceFreshnessLine, SurfaceFreshnessOnSheetProvider } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -708,7 +710,10 @@ function readUsagePageFacts(
     filterFallback: needsFilterFallback ? slices : null,
     agentIds: readUsageChartAgentIds(slices),
     facts: { ...reading, workCauses: readUsagePageWorkCauses(slices),
-      coverageIncomplete: slices.some(slice => readUsageCoverageGaps(slice, ['accounting']).length > 0) },
+      // A read in flight is not a gap, and neither is one a card never asks for (Limits reads only allowances): the
+      // filter's amber dot waits for an answer that is short, and keeps it while that answer is read again (USAGE-DESIGN-326 D7).
+      coverageIncomplete: reading.historyReasons.length > 0 || slices.some(slice => readUsageCoverageGaps(slice, ['accounting'])
+        .some(gap => gap.status !== 'pending' && gap.status !== 'not_loaded' && gap.status !== 'unsupported')) },
   };
 }
 
@@ -955,7 +960,6 @@ function UsagePageHeader(
         return `${title}: ${reason}`;
       }),
     ].filter((line): line is string => !!line) : [];
-    const reason = [lead, ...details].join('\n');
     // A plain line under the purpose, on the title's edge: the page header is not a surface to band. It is drawn as
     // tall as the facts line it replaces, its Retry right after the sentence, so no view's header is taller (R139).
     return (
@@ -965,16 +969,20 @@ function UsagePageHeader(
         {showFreshness && <SurfaceFreshnessLine
           // A phone's notice is a line, never an ellipsis: its date (and "older reading") and the words share one
           // line when they fit and stack when they do not, so nothing is cut before Details and Retry (#9, 11-21 #17).
-          presentation={phone || expanded ? 'line' : 'inline'}
+          presentation={phone ? 'line' : 'inline'}
           glyph={resolved?.tone === 'warning' ? 'warning' : 'clock'}
           testID={testID}
           asOf={(props.sharedReading ?? props.facts).failure?.retainedQuotaAsOfMs ?? observedAtMs}
-          reason={reason}
+          reason={lead}
           tone={resolved?.tone}
           {...(resolved?.busy ? { busy: true } : {})}
           {...(detail ? { actions: resolved?.action ? [detail, resolved.action] : [detail] }
             : resolved?.action ? { action: resolved.action } : {})}
         />}
+        {/* Opened, each reason is its own line under the words it explains; the line above and its actions stay put. */}
+        {details.length > 0 && <View testID={`${testID}.reasons`} style={styles.headerReasons}>
+          {details.map((line, index) => <Text key={`${index}:${line}`} style={styles.headerReason}>{line}</Text>)}
+        </View>}
         </View>
       </SurfaceFreshnessOnSheetProvider>
     );
@@ -992,7 +1000,8 @@ function UsagePageHeader(
       <PageHeader
         title={props.sessionId ? sessionTitle ?? t('usage.sessionUsage') : t('usage.board.page.title')}
         description={subtitle}
-        details={notice ?? undefined}
+        // Before the first read answers there is nothing to say yet; its line's room is held, so the page never steps down.
+        details={notice ?? (facts.length === 0 ? heldHeaderLine : undefined)}
         meta={notice || hideReading ? undefined : facts}
         alwaysShowTitle
         // This view already sits in the page's wide column: a second, narrower column would inset the title from the cards.
@@ -1008,6 +1017,8 @@ const styles = StyleSheet.create((theme) => ({
   screen: { flex: 1 },
   // The notice holds the facts line's height (the page meta step), so switching it in never moves the page.
   headerLine: { minHeight: HAPPIER_PAGE_TEXT.meta.lineHeight, justifyContent: 'center' },
+  headerReasons: { gap: theme.space.s2, paddingTop: theme.space.s4, paddingStart: HAPPIER_FRESHNESS_LINE_METRICS.glyphPx + HAPPIER_FRESHNESS_LINE_METRICS.gapPx },
+  headerReason: { ...Typography.default(), ...HAPPIER_FRESHNESS_LINE_METRICS.text, color: theme.colors.text.secondary },
   content: { paddingBottom: theme.space.s32 },
   column: {
     alignSelf: 'center',
@@ -1020,3 +1031,6 @@ const styles = StyleSheet.create((theme) => ({
   cardsWithdrawn: { display: 'none' },
   textLine: { marginHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx - HAPPIER_PAGE_METRICS.sheetInsetPx },
 }));
+
+/** One element, so a held line never redraws the header. */
+const heldHeaderLine = <View style={styles.headerLine} />;

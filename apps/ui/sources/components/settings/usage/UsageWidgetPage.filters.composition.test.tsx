@@ -98,6 +98,12 @@ import type { Socket } from 'socket.io-client';
 import { currentUiContextCommandClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 
+/** The reasons the page header's Details opened, one entry per line. */
+function openedHeaderReasons(screen: Pick<Awaited<ReturnType<typeof renderScreen>>, 'findAll'>): readonly string[] {
+    return screen.findAll(node => typeof node.type === 'string' && /^usage-page\.header\..+\.reasons$/.test(node.props.testID ?? ''))
+        .flatMap(node => node.findAllByType(Text).map(line => String(line.props.children)));
+}
+
 const currentRoute = vi.hoisted(() => ({ segments: ['(app)', 'settings', 'usage'], params: {} as Record<string, string>, reset: () => {} }));
 
 const usageBodyPlatform = vi.hoisted(() => ({
@@ -1061,9 +1067,9 @@ describe('mounted Usage page scope commands', () => {
             const models = frames.find(frame => frame.props.title === t('usage.board.page.dimensionModel'));
             const sessionValue = frames.find(frame => frame.props.title === t('usage.widgets.usage_session_value'));
             expect(models?.props.source).toBe(periodCaption);
-            const summary = sessionValue?.findAllByType(HappierDataMetric).find(metric => metric.props.label?.startsWith(scope));
+            const summary = sessionValue?.findAllByType(HappierDataMetric).find(metric => metric.props.label?.endsWith(` · ${periodCaption}`));
+            // The figure leads with its unit, then the scope it covers.
             expect(summary).toBeDefined();
-            expect(summary?.props.label).toBe(periodCaption);
         });
         expect(accountingReads.some(read => read.filters?.sessionIds?.[0] === sessionId
             && (typeof read.dateRange?.startMs === 'number') === Boolean(period))).toBe(true);
@@ -1393,6 +1399,8 @@ describe('mounted Usage page scope commands', () => {
         await waitForHomeGovernance(() => expect(screen.findAllByTestId(widgetTestId).length).toBeGreaterThan(0));
         await flushHookEffects({ cycles: 20 });
         expect(screen.findByType(UsageFilterBar).props.costBasisPending).toBe(true);
+        // A read in flight is not a gap: the amber coverage dot waits for an answer.
+        expect(screen.findByType(UsageFilterBar).props.coverageIncomplete).toBe(false);
     });
 
     it.each([
@@ -1547,7 +1555,7 @@ describe('mounted Usage page scope commands', () => {
             });
             expect(retries()).toEqual(['usage-page.header.retry']);
             await openDetails();
-            const expanded = notice()?.props.reason;
+            const expanded = openedHeaderReasons(screen).join('\n');
             const missingTurn = t('usage.board.work.reason_missing_turn');
             expect(expanded?.split(missingTurn)).toHaveLength(2);
             for (const count of [1, 2]) {
@@ -1595,7 +1603,7 @@ describe('mounted Usage page scope commands', () => {
             expect(screen.getTextContent()).not.toContain(missingTurn);
             await openDetails();
             expect(screen.getTextContent()).toContain(dependency);
-            expect(notice()?.props.reason?.split('\n')).toContain(`${t('usage.widgets.usage_project_ledger')}: ${missingTurn}`);
+            expect(openedHeaderReasons(screen)).toContain(`${t('usage.widgets.usage_project_ledger')}: ${missingTurn}`);
             expect(screen.getTextContent()).toContain(t('usage.board.work.workUnreadOther', { count: 1, formattedCount: '1' }));
             return;
         }
@@ -2141,7 +2149,7 @@ describe('mounted Usage page scope commands', () => {
             const details = notice()?.props.actions?.find((action: SurfaceFreshnessAction) => action.testID?.endsWith('.detail')) as SurfaceFreshnessAction | undefined;
             expect(details).toBeDefined();
             await act(async () => { details!.onPress(); });
-            expect(notice()?.props.reason).toContain(usageSourceTitle('quota'));
+            expect(openedHeaderReasons(screen).join('\n')).toContain(usageSourceTitle('quota'));
         }
         failed = false;
         await screen.pressByTestIdAsync(pageRetry);
@@ -2800,7 +2808,7 @@ describe('mounted Usage page scope commands', () => {
         await waitForHomeGovernance(() => {
             expect(frame(models)?.props.source).toBe(t('usage.board.page.thisSession'));
             const summary = frame(sessionValue)?.findAllByType(HappierDataMetric)
-                .find(metric => metric.props.label?.startsWith(t('usage.board.page.thisSession')));
+                .find(metric => metric.props.label?.endsWith(` · ${t('usage.board.page.thisSession')}`));
             expect(summary).toBeDefined();
         });
         // The group also contains the Models source. Read each card's own slot by its full ID.

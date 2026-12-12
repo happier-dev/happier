@@ -22,6 +22,13 @@ import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessio
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { Text } from '@/components/ui/text/Text';
+
+/** The reasons the page header's Details opened, one entry per line. */
+function openedHeaderReasons(screen: Pick<Awaited<ReturnType<typeof renderScreen>>, 'findAll'>): readonly string[] {
+  return screen.findAll(node => typeof node.type === 'string' && /^usage-page\.header\..+\.reasons$/.test(node.props.testID ?? ''))
+    .flatMap(node => node.findAllByType(Text).map(line => String(line.props.children)));
+}
 
 // The window's measured size and the device's pointer are the boundaries; the phone classification stays real.
 const viewport = vi.hoisted(() => ({
@@ -648,8 +655,7 @@ it('shows offline Work in the Usage header without Retry', async () => {
   await act(async () => { details.onPress(); });
   const { readWidgetDescriptor } = await import('@/components/widgets/widgetCatalog');
   const outcomesTitle = readWidgetDescriptor(null, { kind: 'builtin', id: 'usage_outcomes' })!.title;
-  expect(header()?.props.reason).toContain(`${outcomesTitle}: ${dependency}`);
-  expect(header()?.props.reason.split(dependency)).toHaveLength(2);
+  expect(openedHeaderReasons(phone)).toContain(`${outcomesTitle}: ${dependency}`);
   expect(phone.getTextContent().split(dependency)).toHaveLength(2);
 });
 
@@ -708,8 +714,9 @@ it('dates the header by the read and shows the older source date in Details', as
   expect(details).toBeDefined();
   await act(async () => { details!.onPress(); });
   expect(line()!.props.asOf).toBe(readAt);
-  expect(line()!.props.reason).toContain(usageSourceTitle('claude-sdk-result', undefined, 'coverage'));
-  expect(line()!.props.reason).toContain(formatUsageObservedAt(sourceAt));
+  const opened = openedHeaderReasons(phone).join('\n');
+  expect(opened).toContain(usageSourceTitle('claude-sdk-result', undefined, 'coverage'));
+  expect(opened).toContain(formatUsageObservedAt(sourceAt));
 });
 
 const hour = Date.UTC(2026, 10, 15, 14);
@@ -789,7 +796,7 @@ it('keeps the typed cause with the mounted Score hour through settlement', async
   if (notice.props.actions?.length) {
     await act(async () => notice.props.actions[0].onPress());
   }
-  expect(screen.findAllByType(SurfaceFreshnessLine).find(line => line.props.testID === 'usage-page.header.partial')!.props.reason)
+  expect(openedHeaderReasons(screen).join('\n'))
     .toMatch(/some sessions.+activity|showing what arrived|not every session/i);
 
   const page = screen.findAllByType(UsageScoreBody)[0]!.props;

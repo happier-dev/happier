@@ -62,7 +62,7 @@ async function readFilter(id: string): Promise<React.ComponentProps<typeof Selec
             { field: 'sources', title: 'Sources', selected: [], options: [{ id: 'runtime', label: 'Happier sessions' }], select: () => true },
             { field: 'agents', title: 'Agents', selected: [], options: [{ id: USAGE_SCOPE_FILTER_ALL, label: 'All agents' }, { id: 'claude', label: 'Claude' }], select: () => true },
         ]}
-        costBasisOptions={['auto']}
+        costBasisOptions={[]}
         costBasisPending={false}
         onPeriodChange={async () => true}
         onCostBasisChange={async () => true}

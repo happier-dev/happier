@@ -308,7 +308,7 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
               theme={theme}
               size={leadsPage ? 'hero' : 'stat'}
               showLabel
-              label={usagePeriodPhrase(props.query, { viewerOwn })}
+              label={`${metricLabel} · ${usagePeriodPhrase(props.query, { viewerOwn })}`}
               // Unknown is never the headline: a quiet dash, with the reason in the caption.
               value={amount ?? '—'}
               valueFormatter={value => metric === 'cost'

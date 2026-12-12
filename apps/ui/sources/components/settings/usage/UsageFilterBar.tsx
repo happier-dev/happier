@@ -175,14 +175,16 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
       }),
     [props.scopeFilters, props.testID, coverageIncomplete, agentColor, theme, linkScopeRecovery, openScopeFilter, onScopeFilterOpenChange],
   );
-  // The chip appears once its owner reports more than one basis: shown while the read is outstanding, a chip that a
-  // one-basis answer then removes moves the toolbar twice (USAGE-DESIGN-PASS-57 #7). A basis the person chose was one
-  // of several, so while the read is outstanding it stays in view as its only known choice.
+  // The chip holds its place from the first paint of any view that reads accounting, and opens once there is a choice.
+  // Arriving with the answer it added a toolbar line and moved Tokens/Cost under the pointer; leaving on a one-basis
+  // answer it moved them again (USAGE-DESIGN-326 D7). A basis the person chose was one of several, so it stays its own
+  // choice while the read is outstanding.
   const chosenWhilePending = props.costBasisPending && props.costBasis !== 'auto';
   const costBasisChoices = props.costBasisPending ? (chosenWhilePending ? [props.costBasis] : []) : props.costBasisOptions;
+  const costBasisShown = props.costBasisPending || props.costBasisOptions.length > 0;
   const costFilter = React.useMemo(
     (): SelectionListFilter | null =>
-      costBasisChoices.length < 2 && !chosenWhilePending
+      !costBasisShown
         ? null
         : {
             id: 'costBasis',
@@ -193,12 +195,14 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
               label: t(COST_BASIS_TITLE[option]),
             })),
             selectedId: props.costBasis,
+            disabled: costBasisChoices.length < 2 && !chosenWhilePending,
+            muted: costBasisChoices.length < 2 && !chosenWhilePending,
             onChange: (id: string, callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => {
               return props.onCostBasisChange(id as UsageWidgetPageScope['costBasis'], callerContext, invocation);
             },
             testID: `${props.testID}.costBasis`,
           },
-    [props.costBasis, props.resolvedCostBasisLabel, costBasisChoices, chosenWhilePending, props.onCostBasisChange, props.testID],
+    [props.costBasis, props.resolvedCostBasisLabel, costBasisChoices, costBasisShown, chosenWhilePending, props.onCostBasisChange, props.testID],
   );
   const metricTabs = React.useMemo(
     () => props.metricOptions.map((option) => ({ ...option, disabled: props.metricPending })),
@@ -355,7 +359,7 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
       <View style={phone ? styles.phoneControls : styles.lens}>
         {period}
         {phone ? chipsRow : null}
-        {props.onMetricChange || costFilter ? <View testID={`${props.testID}.trailing`} style={phone ? styles.phoneTrailing : styles.trailing}>
+        {props.onMetricChange || costFilter ? <View testID={`${props.testID}.trailing`} style={phone ? [styles.phoneTrailing, costFilter ? styles.phoneTrailingLine : null] : styles.trailing}>
           {trailing}
         </View> : null}
       </View>
@@ -499,5 +503,8 @@ const styles = StyleSheet.create((theme) => ({
   swatch: { width: 8, height: 8, borderRadius: 2 },
   phone: { gap: theme.space.s10 },
   phoneControls: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s6 },
+  // With the basis chip the pair never fits beside the choosers: it takes its own line, Tokens/Cost leading, so a
+  // longer basis name grows into free room instead of moving the toggle.
+  phoneTrailingLine: { width: '100%', justifyContent: 'flex-start', gap: theme.space.s4 },
   phoneTrailing: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: theme.space.s6, marginLeft: 'auto' },
 }));

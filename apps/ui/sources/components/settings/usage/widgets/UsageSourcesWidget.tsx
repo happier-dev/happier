@@ -152,7 +152,10 @@ export function UsageSourcesMachines(
     .map(machine => [machine.id, machine])), [machines]);
   // The Account read takes the selected scope once. Presence only chooses which
   // rows replace disconnected Machine RPCs, so a reconnect does not query again.
-  const importCoverage = useOfflineUsageImports(offlineCount && !props.compact ? props.lifetime : null, props.input, props.executor);
+  const readsImports = offlineCount > 0 && !props.compact;
+  const importCoverage = useOfflineUsageImports(readsImports ? props.lifetime : null, props.input, props.executor);
+  // Their imported records are this card's rows too: until they answer the card holds its room like any other read.
+  const importsLooking = readsImports && importCoverage === null;
   const [widthPx, setWidthPx] = React.useState<number | null>(null);
   // Below the row-stack width a source's status moves beneath its folder (phones recompose). Before the body measures
   // itself the frame's width decides, or else the window's (the body is never wider), so a phone draws stacked rows
@@ -186,7 +189,7 @@ export function UsageSourcesMachines(
   // remembers its height. A machine inventory still loading is not an empty fleet: settling on it recorded a 104 px
   // room that the next cold load held before growing by the whole list (#6).
   const inventoryLoading = props.machines.length === 0 && inventoryStatus === 'loading';
-  useReportUsageBodySettled(!inventoryLoading && (online.length === 0 || states !== null && countIn('looking') === 0));
+  useReportUsageBodySettled(!inventoryLoading && !importsLooking && (online.length === 0 || states !== null && countIn('looking') === 0));
   const unreadable = online.filter(machine => states?.get(machine.id)?.state === 'unreadable');
   // The server disclosure is said once for the page, beside the sources it governs.
   const consentable = online.some(machine => states?.get(machine.id)?.consentable === true);
@@ -247,6 +250,7 @@ export function UsageSourcesMachines(
           />
         ))}
       </OutsideBrowsePage>}
+      {importsLooking ? <ItemLoadStateRows state={{ kind: 'loading' }} rows={3} lines={2} testID={`${props.testID}.importsLoading`} /> : null}
       {importCoverage === 'unavailable'
         ? <SurfaceFreshnessLine testID={`${props.testID}.importCoverageUnavailable`} tone="warning"
             reason={t('usage.board.sources.importCoverageUnavailable')} />
@@ -256,7 +260,7 @@ export function UsageSourcesMachines(
           const label = t('usage.board.sources.importedRecords', {
             count: formatWithCachedNumberFormatter(row.recordCount, getPreferredLanguage()), records: row.recordCount,
           });
-          return <View key={JSON.stringify([row.machineId, row.agentId])} style={styles.source}>
+          return <View key={JSON.stringify([row.machineId, row.agentId])} style={[styles.source, styles.imported]}>
             <View style={styles.sourceMark}><UsageAgentMark agentId={row.agentId} serverId={props.serverId} /></View>
             <View style={styles.sourceBody}>
               <Text style={[styles.sourceTitle, text.title]}>{usageAgentTitle(row.agentId)} · {machine.name}</Text>
@@ -967,6 +971,10 @@ const styles = StyleSheet.create((theme) => ({
   machineDivided: {
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: theme.colors.border.default,
+  },
+  // Two-line facts under each name: room between sources keeps a source's own lines together.
+  imported: {
+    paddingVertical: theme.space.s4,
   },
   machineBody: {
     gap: theme.space.s12,

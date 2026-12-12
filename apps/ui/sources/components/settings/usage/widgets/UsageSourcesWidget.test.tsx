@@ -784,7 +784,9 @@ describe('Usage Sources body', () => {
 
   it('shows accepted import coverage on a cold mount with the Machine offline', async () => {
     const dateRange = { startMs: Date.UTC(2026, 2, 2, 12), endMs: Date.UTC(2026, 11, 3, 12) };
-    const homeDomainAction = vi.fn<NonNullable<ActionExecutorDeps['homeDomainAction']>>(async () => ({ imports: [
+    let releaseCoverage = () => {};
+    const answered = new Promise<void>(resolve => { releaseCoverage = resolve; });
+    const homeDomainAction = vi.fn<NonNullable<ActionExecutorDeps['homeDomainAction']>>(async () => (await answered, { imports: [
       { machineId: 'mac', agentId: 'claude', recordCount: 4000, firstObservedAtMs: dateRange.startMs,
         lastObservedAtMs: dateRange.endMs, lastReceivedAtMs: dateRange.endMs },
     ] }));
@@ -795,7 +797,11 @@ describe('Usage Sources body', () => {
     const screen = await renderScreen(<UsageSourcesMachines lifetime={lifetime}
       serverId="home" executor={executor} testID="offline-imports"
       input={{ agents: ['claude'], machines: [], sources: [] }} machines={disconnected} />);
+    // The read holds its rows' room, so the cards below stay put when the records land (USAGE-DESIGN-326 D14).
+    expect(screen.findByTestId('offline-imports.importsLoading')).toBeTruthy();
+    releaseCoverage();
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('usage.board.sources.importedRecords 4,000 Mar 2 – Dec 3'));
+    expect(screen.findByTestId('offline-imports.importsLoading')).toBeFalsy();
     expect(screen.getTextContent()).toContain('MacBook Pro');
     expect(homeDomainAction).toHaveBeenCalledTimes(1);
     expect(usageSourceAction).not.toHaveBeenCalled();

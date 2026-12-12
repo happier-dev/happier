@@ -68,7 +68,7 @@ function barProps(selections: string[]): Bar {
         ],
       ),
     ],
-    costBasisOptions: ['auto'],
+    costBasisOptions: [],
     costBasisPending: false,
     onPeriodChange: async () => true,
     onCostBasisChange: async () => true,
@@ -283,22 +283,30 @@ describe('UsageFilterBar', () => {
     await screen.unmount();
   });
 
-  it('shows the cost basis chip only once its owner reports more than one basis, keeping a chosen basis while it reads (USAGE-DESIGN-PASS-57 #7)', async () => {
+  it('holds the cost basis chip from the first paint and opens it once there is a choice (USAGE-DESIGN-326 D7)', async () => {
     Object.assign(viewport, { width: 1280, height: 900 });
     vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (X11; Linux x86_64)', maxTouchPoints: 0 });
     const pending = await renderBar([], { costBasisPending: true, metric: null });
-    // The default basis while the read is outstanding: nothing to choose yet, so no chip that a settled read removes.
-    expect(pending.findAllByType(SelectionListFilterChip).map((chip) => chip.props.filter.id)).not.toContain('costBasis');
+    const basis = (screen: typeof pending) => screen.findAllByType(SelectionListFilterChip).map((chip) => chip.props.filter)
+      .find((chip) => chip.id === 'costBasis');
+    // The choices are still being read: the chip holds its place and cannot be opened, so no control moves when they arrive.
+    expect(basis(pending)).toMatchObject({ disabled: true });
     await pending.unmount();
     // A basis the person chose stays in force and in view while the read is outstanding.
     const chosen = await renderBar([], { costBasisPending: true, costBasis: 'reported', metric: null });
-    expect(chosen.findAllByType(SelectionListFilterChip).map((chip) => chip.props.filter)
-      .find((chip) => chip.id === 'costBasis')?.options.map((option: { id: string }) => option.id)).toEqual(['reported']);
+    expect(basis(chosen)).toMatchObject({ disabled: false, options: [{ id: 'reported' }] });
     await chosen.unmount();
-    // Answered with one basis only: nothing to choose, so the chip is gone.
-    const settled = await renderBar([]);
-    expect(settled.findAllByType(SelectionListFilterChip).map((chip) => chip.props.filter.id)).not.toContain('costBasis');
+    // Answered with no cost to choose a basis for: the chip keeps the room it held.
+    const settled = await renderBar([], { costBasisOptions: ['auto'] });
+    expect(basis(settled)).toMatchObject({ disabled: true });
     await settled.unmount();
+    const answered = await renderBar([], { costBasisOptions: ['auto', 'reported'] });
+    expect(basis(answered)).toMatchObject({ disabled: false });
+    await answered.unmount();
+    // A view that reads no accounting has no basis at all.
+    const none = await renderBar([], { costBasisOptions: [] });
+    expect(basis(none)).toBeUndefined();
+    await none.unmount();
   });
 
   // HUNT-UI-STATE C2: the bar recomposes at the phone breakpoint without remounting the cost basis chip, so a chooser

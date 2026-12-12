@@ -1846,11 +1846,11 @@ describe('Work and Coach widget bodies', () => {
     const screen = await renderScreen(<UsageSessionValueWidget {...props} query={sessionQuery} slice={cumulativeSlice}
       id="usage_session_value" testID="value" />);
     const metrics = screen.findAllByType(HappierDataMetric);
-    const totalLabel = metric === 'cost' ? usagePeriodPhrase(sessionQuery) : t('usage.cost');
+    const totalLabel = metric === 'cost' ? `${t('usage.cost')} · ${usagePeriodPhrase(sessionQuery)}` : t('usage.cost');
     const total = metrics.find(node => node.props.label === totalLabel);
     expect(total?.props.value).toBe(0.0013284);
     expect(total?.props.valueFormatter(total.props.value)).toContain('$0.0013');
-    if (metric === 'tokens') expect(metrics.find(node => node.props.label === usagePeriodPhrase(sessionQuery))?.props.value).toBe(3309);
+    if (metric === 'tokens') expect(metrics.find(node => node.props.label === `${t('usage.tokens')} · ${usagePeriodPhrase(sessionQuery)}`)?.props.value).toBe(3309);
     // A word never stands in a figure's slot: an unknown count is a quiet dash with its reason under it, and the
     // outcome line says the state itself (USAGE-DESIGN-PASS-57 #18).
     const turnsFact = metrics.find(node => node.props.label === t('usage.board.work.turns'));
@@ -1999,7 +1999,7 @@ describe('Work and Coach widget bodies', () => {
         work: allocateFixtureWork({ contributions: rows, evidence: [] }) })}
       id="usage_session_value" testID="value" />;
     const screen = await renderScreen(body([reported]));
-    const summary = screen.findAllByType(ChartDatum).find(node => node.props.datum.label === usagePeriodPhrase(sessionQuery));
+    const summary = screen.findAllByType(ChartDatum).find(node => node.props.datum.label === `${t('usage.cost')} · ${usagePeriodPhrase(sessionQuery)}`);
     expect.soft(summary?.props.datum).toMatchObject({ value: expect.stringMatching(/^€1\.23 \(1\.2346\)$/), subtitle: expect.stringContaining('€1.23') });
     expect(screen.getTextContent()).toContain('€1.23');
     await screen.update(body([reported, estimated]));
@@ -2025,7 +2025,7 @@ describe('Work and Coach widget bodies', () => {
       id="usage_session_value" testID="value" />);
     const text = screen.getTextContent();
     // Said once, as the basis chip Period summary also shows (D308-10): one chip, on the total, and no caption words.
-    const hero = screen.findAllByType(HappierDataMetric).find(node => node.props.label === usagePeriodPhrase(sessionQuery));
+    const hero = screen.findAllByType(HappierDataMetric).find(node => node.props.label === `${t('usage.cost')} · ${usagePeriodPhrase(sessionQuery)}`);
     expect(hero?.props.basis).toBeTruthy();
     expect(hero?.props.caption).toBeUndefined();
     expect(screen.findAllHostsByTestId('value.autopsy.cost.basis')).toHaveLength(1);
@@ -2056,7 +2056,7 @@ describe('Work and Coach widget bodies', () => {
         accounting: { ...slice.accounting!, totals: { ...slice.accounting!.totals, eventCount: 2, tokens: total }, contributions: rows } })}
       id="usage_session_value" testID="value" />);
     const qualifier = t('usage.board.page.tokensFromParts');
-    const hero = screen.findAllByType(HappierDataMetric).find(node => node.props.label === usagePeriodPhrase(sessionQuery));
+    const hero = screen.findAllByType(HappierDataMetric).find(node => node.props.label === `${t('usage.tokens')} · ${usagePeriodPhrase(sessionQuery)}`);
     expect(hero?.props.value).toBe(17);
     expect(hero?.props.caption).toBeUndefined();
     const table = screen.findAllByType(HappierDataRows).find(node => node.props.testID === 'value.autopsy.turns')!;
@@ -3199,7 +3199,7 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
       ...(sourceCode ? { errorCode: sourceCode } : {}),
     });
     expect(usageWorkLinksNotice(result).cause).toBe(
-      "1 session is on a Machine that can't be reached; its links are read when that Machine can be reached again");
+      "1 session is on a machine that can't be reached; its links are read when that machine can be reached again");
   });
 
   it('formats larger Russian Work counts separately from plural selection', async () => {
