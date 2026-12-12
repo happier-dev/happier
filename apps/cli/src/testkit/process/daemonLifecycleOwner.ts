@@ -7,7 +7,7 @@ export function withCurrentProcessAsDaemonLifecycleOwner(
 ): DaemonDoctorModule {
   return {
     ...actual,
-    classifyDaemonLifecycleProcessByPid: async (pid: number) => pid === process.pid
+    classifyDaemonLifecycleProcessByPid: async (pid, record) => pid === process.pid
       ? {
           kind: 'daemon' as const,
           process: {
@@ -16,7 +16,7 @@ export function withCurrentProcessAsDaemonLifecycleOwner(
             type: 'dev-daemon',
           },
         }
-      : await actual.classifyDaemonLifecycleProcessByPid(pid),
+      : await actual.classifyDaemonLifecycleProcessByPid(pid, record),
   };
 }
 

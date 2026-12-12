@@ -21,6 +21,28 @@ test('readProcessInstanceFingerprintSync reads the Linux proc start-time field',
   );
 });
 
+test('readProcessInstanceFingerprintSync reads the same ps start time from any caller environment on request', { skip: process.platform === 'win32' && 'requires ps' }, () => {
+  // The real POSIX probe for this process: `ps` prints the start time in the caller's time zone.
+  const callerTimeZone = process.env.TZ;
+  const readFrom = (timeZone, options) => {
+    process.env.TZ = timeZone;
+    return readProcessInstanceFingerprintSync(process.pid, { platform: 'darwin', ...options });
+  };
+  try {
+    const fixed = readFrom('Pacific/Kiritimati', { fixedPsEnvironment: true });
+    assert.match(String(fixed), /^darwin-ps:/);
+    assert.equal(readFrom('Pacific/Pago_Pago', { fixedPsEnvironment: true }), fixed);
+
+    // Fingerprints that released versions already stored must keep matching, so the default is unchanged.
+    const released = readFrom('Pacific/Pago_Pago');
+    const ps = spawnSync('ps', ['-o', 'lstart=', '-p', String(process.pid)], { encoding: 'utf8' });
+    assert.equal(released, `darwin-ps:${ps.stdout.trim()}`);
+  } finally {
+    if (callerTimeZone === undefined) delete process.env.TZ;
+    else process.env.TZ = callerTimeZone;
+  }
+});
+
 test('readProcessInstanceFingerprintSync reads a Windows CIM creation timestamp', () => {
   const calls = [];
   const fingerprint = readProcessInstanceFingerprintSync(456, {

@@ -12,6 +12,7 @@ import { readFile, readlink } from 'node:fs/promises';
 import { PUBLIC_RELEASE_RING_IDS, resolveFirstPartyComponentPublicReleaseVariant } from '@happier-dev/cli-common/firstPartyRuntime';
 import { listProcessSnapshot } from './processSnapshotCache';
 import { posixPsEnvironment } from './posixPs';
+import { isDaemonProcessInstanceReplaced, type DaemonProcessInstanceRecord } from './ownership/daemonProcessInstance';
 import { logger } from '@/ui/logger';
 
 const SAFE_RESPAWN_ENVIRONMENT_VARIABLE_KEYS = ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'CODEX_SQLITE_HOME'] as const;
@@ -498,13 +499,19 @@ export async function classifyProcessByPid(pid: number): Promise<ProcessByPidCla
  * Classify whether a PID can own the daemon lifecycle without collapsing a verified unrelated
  * process into the same result as an unreadable process. Lifecycle callers may reclaim the former
  * but must keep the latter fail-closed unless an authenticated control probe proves ownership.
+ *
+ * `record` is what the daemon that published this PID recorded about its own process. A live process
+ * that is provably another one is `not_daemon` for that publication, even when its command line is
+ * another daemon's or cannot be read.
  */
 export async function classifyDaemonLifecycleProcessByPid(
   pid: number,
+  record: DaemonProcessInstanceRecord = {},
 ): Promise<DaemonLifecycleProcessByPidClassification> {
   const classified = await classifyProcessByPid(pid);
-  if (classified.kind === 'unknown') return classified;
   if (classified.kind === 'not_happy') return { kind: 'not_daemon' };
+  if (isDaemonProcessInstanceReplaced(pid, record)) return { kind: 'not_daemon' };
+  if (classified.kind === 'unknown') return classified;
   return classified.process.type === 'daemon' || classified.process.type === 'dev-daemon'
     ? { kind: 'daemon', process: classified.process }
     : { kind: 'not_daemon' };
