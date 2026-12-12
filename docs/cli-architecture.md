@@ -620,7 +620,11 @@ holders remain alive and return `daemon_stop_incomplete`; stale live owners whos
 identity cannot be read also remain incomplete, while startup/health diagnostics retain their
 stale-ignore policy. Graceful stop waits for process exit, and forced stop requires daemon process classification and confirmed death after the
 existing TERM/KILL waits. The shared process signal probe treats access denial and unknown
-probe failures as inconclusive, preserving live ownership. For a PID hidden by a namespace,
+probe failures as inconclusive, preserving live ownership. A live PID that classification
+verifies is not a daemon was reused, so health inspection and forced stop report it not running
+without signalling it. When the signal probe is denied, both accept this only for state last
+written before the current boot; forced stop applies the same limit to a lock without state.
+For a PID hidden by a namespace,
 the existing authenticated control probe establishes publication presence. Its transport failures
 remain unverified. After observing a hidden owner through authenticated ping or an accepted
 authenticated stop, confirmed stop requires the matching lifecycle lock to release after control ceases, because control closes before final cleanup; without an

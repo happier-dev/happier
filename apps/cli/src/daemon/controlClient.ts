@@ -7,6 +7,7 @@ import { logger } from '@/ui/logger';
 import { readDaemonState, reclaimDeadDaemonPublication } from '@/persistence';
 import { Metadata } from '@/api/types';
 import { existsSync, readFileSync, statSync } from 'fs';
+import { uptime } from 'os';
 import { configuration } from '@/configuration';
 import { inspectDaemonPublicationPresence, probeDaemonAuthenticatedControl, type DaemonPublicationPresenceInspection } from './controlLiveness';
 import type { SpawnDaemonSessionRequest } from '@/rpc/handlers/spawnSessionOptionsContract';
@@ -128,6 +129,11 @@ function resolveDaemonStateAgeMs(state: unknown): number | null {
   }
 
   return null;
+}
+
+/** Processes do not survive a reboot: state or a lock last written before the current boot names a daemon that is gone. */
+function isWrittenBeforeCurrentBoot(ageMs: number | null): boolean {
+  return ageMs !== null && ageMs > uptime() * 1000;
 }
 
 function resolveDaemonLockMtimeMs(lockFile = configuration.daemonLockFile): number | null {
@@ -308,6 +314,16 @@ export async function inspectDaemonRunningStateAndCleanupStaleState(): Promise<D
     }
 
     const ageMs = resolveDaemonStateAgeMs(state);
+    // Access denied: only state from before this boot lets a non-daemon process prove PID reuse.
+    if (isWrittenBeforeCurrentBoot(ageMs)) {
+      const ownerProcess = await classifyDaemonLifecycleProcessByPid(state.pid)
+        .catch(() => ({ kind: 'unknown' as const }));
+      if (ownerProcess.kind === 'not_daemon') {
+        logger.debug('[DAEMON RUN] Daemon state predates this boot and its PID belongs to an unrelated process this user cannot signal, leaving state for startup replacement');
+        return { status: 'not-running' };
+      }
+    }
+
     if (ageMs !== null && ageMs < DAEMON_STATE_FRESHNESS_GRACE_MS) {
       logger.debug('[DAEMON RUN] Daemon PID liveness is inconclusive and state heartbeat is fresh, keeping state as startup in progress');
       return { status: 'starting', state };
@@ -1100,8 +1116,13 @@ export function isDaemonStopIncompleteError(error: unknown): error is DaemonStop
       && (error as { code?: unknown }).code === 'daemon_stop_incomplete');
 }
 
-async function forceKillKnownDaemonPid(pid: number, observation?: PublishedDaemonOwnerObservation): Promise<DaemonStopResult> {
-  if (!isPidAliveBySignal(pid)) {
+async function forceKillKnownDaemonPid(
+  pid: number,
+  observation?: PublishedDaemonOwnerObservation,
+  recordAgeMs: number | null = null,
+): Promise<DaemonStopResult> {
+  let accessDenied = false;
+  if (!isPidAliveBySignal(pid, () => { accessDenied = true; })) {
     if (observation && await observation.isPresent()) {
       throw new DaemonStopIncompleteError({ reason: 'process_identity_unverified', pid });
     }
@@ -1114,6 +1135,12 @@ async function forceKillKnownDaemonPid(pid: number, observation?: PublishedDaemo
   }
   const ownerProcess = await classifyDaemonLifecycleProcessByPid(pid)
     .catch(() => ({ kind: 'unknown' as const }));
+  // A verified unrelated process means the PID was reused: the daemon is gone, and that process
+  // must not be signalled. Access denied: only a record from before this boot proves the reuse.
+  if (ownerProcess.kind === 'not_daemon' && (!accessDenied || isWrittenBeforeCurrentBoot(recordAgeMs))) {
+    logger.debug('[CONTROL CLIENT] Daemon PID now belongs to an unrelated process; the daemon is not running');
+    return { status: 'not_running' };
+  }
   if (ownerProcess.kind !== 'daemon') {
     throw new DaemonStopIncompleteError({ reason: 'process_identity_unverified', pid });
   }
@@ -1155,7 +1182,9 @@ export async function stopDaemon(params: { stopSessions?: boolean } = {}): Promi
         });
       }
       const lockPid = readDaemonLockPid();
-      return lockPid ? await forceKillKnownDaemonPid(lockPid) : { status: 'not_running' };
+      return lockPid
+        ? await forceKillKnownDaemonPid(lockPid, undefined, resolveDaemonLockAgeMs())
+        : { status: 'not_running' };
     }
     const observation = observePublishedDaemonOwner(state);
     if (!await observation.isPresent()) {
@@ -1172,7 +1201,7 @@ export async function stopDaemon(params: { stopSessions?: boolean } = {}): Promi
     } catch (error) {
       logger.debug('[CONTROL CLIENT] HTTP stop failed; checking verified force stop', error);
     }
-    return await forceKillKnownDaemonPid(state.pid, observation);
+    return await forceKillKnownDaemonPid(state.pid, observation, resolveDaemonStateAgeMs(state));
   } catch (error) {
     if (isDaemonStopIncompleteError(error)) throw error;
     logger.debug('[CONTROL CLIENT] Error stopping daemon', error);
