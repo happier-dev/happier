@@ -76,11 +76,17 @@ describe('Pierre unified old/new gutter', () => {
         const renderer = new DiffHunksRenderer({ diffStyle: 'unified', theme: 'pierre-light', disableFileHeader: true });
         try {
             const rendered = await renderer.asyncRender(patch);
-            const rows = rendered.unifiedGutterAST?.filter((node) => node.type === 'element' && node.properties?.['data-column-number'] != null);
-            expect(rows?.map((row) => row.type === 'element' ? [row.properties['data-column-number'], row.properties['data-old-line-number'], row.properties['data-new-line-number']] : [])).toEqual([
-                [9, 4, 9], [5, 5, undefined], [10, undefined, 10], [11, 6, 11],
-            ]);
             const html = renderer.renderFullHTML(rendered);
+            const output = document.createElement('template');
+            output.innerHTML = html;
+            const rows = output.content.querySelectorAll('[data-unified] [data-gutter] [data-column-number]');
+            expect(Array.from(rows, (row) => [
+                row.getAttribute('data-column-number'),
+                row.getAttribute('data-old-line-number'),
+                row.getAttribute('data-new-line-number'),
+            ])).toEqual([
+                ['9', '4', '9'], ['5', '5', null], ['10', null, '10'], ['11', '6', '11'],
+            ]);
             expect(html).not.toContain('data-line-number-side');
             expect(html).not.toContain('data-old-line-number="undefined"');
             expect(html).not.toContain('data-new-line-number="undefined"');

@@ -106,7 +106,7 @@ test('a descriptor-only export preserves the typed unavailable revision archive 
   { code: 'HAPPIER_SOURCE_REVISION_DEPENDENCIES_MISMATCH', phase: 'source-producer', sourceStack: 'producer' });
 });
 
-test('a clean source tree provides the installed Pierre worker and WASM to Expo public export', async t => {
+test('a clean source tree provides the installed portable Pierre worker to Expo public export', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-web-pierre-worker-' });
   const repoDir = fixture.path('repo');
   await prepareFiniteSourceWebFixture({ sourceRepo: fileURLToPath(new URL('../../../../', import.meta.url)), repoDir });
@@ -124,21 +124,19 @@ test('a clean source tree provides the installed Pierre worker and WASM to Expo 
   await mkdir(dist, { recursive: true });
   await writeFile(join(scope, 'diffs/package.json'), JSON.stringify({ name: '@pierre/diffs', version,
     main: 'dist/worker/worker-portable.js' }));
-  await writeFile(join(dist, 'worker-portable.js'), 'import("./wasm-package.js");\n');
-  const wasmContents = 'export const packageWasm = true;\n';
-  await writeFile(join(dist, 'wasm-package.js'), wasmContents);
+  const workerContents = 'self.onmessage = () => {};\n';
+  await writeFile(join(dist, 'worker-portable.js'), workerContents);
   const publicDir = join(uiDir, 'public');
   for (const name of await readdir(publicDir)) {
     if (name.startsWith('pierre-diff-worker')) await rm(join(publicDir, name));
   }
 
   const worker = `pierre-diff-worker.${version}.js`;
-  const wasm = `pierre-diff-worker-wasm.${version}.js`;
   await withSourceWebUiInputs({ repoDir, baseDir: fixture.path('state'),
     tree: { dir: repoDir, revision: { revision: 'a'.repeat(40) } } }, async ({ uiProjectDir }) => {
     const expoPublicDir = join(uiProjectDir, 'public');
-    assert.ok((await readFile(join(expoPublicDir, worker), 'utf8')).includes(`import("./${wasm}")`));
-    assert.equal(await readFile(join(expoPublicDir, wasm), 'utf8'), wasmContents);
+    assert.equal((await readFile(join(expoPublicDir, worker), 'utf8')).trimEnd(), workerContents.trimEnd());
+    assert.deepEqual((await readdir(expoPublicDir)).filter(name => name.startsWith('pierre-diff-worker')), [worker]);
   });
   await assert.rejects(access(join(publicDir, worker)), { code: 'ENOENT' });
 });

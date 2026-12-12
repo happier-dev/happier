@@ -100,9 +100,7 @@ overrides:
   "@elevenlabs/client": 1.18.0
   "@expo/metro-config": 58.0.26
   "@legendapp/list": 3.3.3
-  "@pierre/diffs": 1.5.2
   "@pierre/diffs>shiki": 4.5.0
-  "@pierre/diffs>@shikijs/transformers": 4.5.0
   expo: 58.1.2
   expo-crypto: 58.0.9
   expo-notifications: 58.1.11
@@ -123,7 +121,7 @@ overrides:
   react-native-worklets: 0.13.0
   "@prisma/client": 7.10.1
 packageExtensions:
-  "@pierre/theming@1.0.1":
+  "@pierre/theming@1.0.2":
     dependencies:
       shiki: 4.5.0
       "@shikijs/themes": 4.5.0
@@ -168,7 +166,7 @@ patchedDependencies:
   "@expo/metro-config@58.0.26": patches/@expo__metro-config@58.0.26.patch
   "@legendapp/list@3.3.3": patches/@legendapp__list@3.3.3.patch
   "@more-tech/react-native-libsodium@1.5.6": patches/@more-tech__react-native-libsodium@1.5.6.patch
-  "@pierre/diffs@1.5.2": patches/@pierre__diffs@1.5.2.patch
+  "@pierre/diffs@1.7.3": patches/@pierre__diffs@1.7.3.patch
   "@react-navigation/core@7.25.1": patches/@react-navigation__core@7.25.1.patch
   "@react-navigation/elements@2.9.17": patches/@react-navigation__elements@2.9.17.patch
   "@socket.io/redis-streams-adapter@0.3.1": patches/@socket.io__redis-streams-adapter@0.3.1.patch

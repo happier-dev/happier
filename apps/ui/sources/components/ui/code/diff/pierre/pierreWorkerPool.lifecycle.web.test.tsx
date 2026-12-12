@@ -7,10 +7,11 @@ import { storage } from "@/sync/domains/state/storageStore";
 import { BrowserWorker } from "./pierreWorkerTestHelpers";
 import { PierreDiffViewer } from "./PierreDiffViewer.web";
 import { usePierreDiffRendererPreload } from "./pierreRendererLoader.web";
-import { AttachedLanguages, AttachedThemes, isHighlighterLoaded, ResolvedLanguages } from "@pierre/diffs";
+import { AttachedLanguages, hasResolvedThemes, isHighlighterLoaded, ResolvedLanguages } from "@pierre/diffs";
+import { HAPPIER_PIERRE_THEME_IDS } from "./pierreThemeRegistry.web";
 import { getPierreDiffWorkerPool, getPierreDiffWorkerPoolFailed } from "./pierreWorkerPool.web";
 
-vi.mock("react-native", async () => (await import("@/dev/testkit/mocks/reactNative")).createReactNativeWebMock());
+vi.mock("react-native", async () => vi.importActual("react-native-web"));
 vi.mock("react-native-unistyles", async () => (await import("@/dev/testkit/mocks/unistyles")).createUnistylesMock());
 vi.mock("@/text", async () => (await import("@/dev/testkit/mocks/text")).createTextModuleMock());
 
@@ -222,6 +223,10 @@ describe("Pierre worker pool consumer-driven lifecycle teardown", () => {
             ).toBe(true);
             expect(isHighlighterLoaded()).toBe(true);
 
+            const resolvedThemes = Object.values(HAPPIER_PIERRE_THEME_IDS)
+                .filter(name => hasResolvedThemes([name], "shiki-js"));
+            expect(resolvedThemes.length).toBeGreaterThan(0);
+
             // Unmounting the final viewer must dispose @pierre/diffs main-thread shared highlighter & resolved caches.
             await React.act(async () => {
                 root.render(null);
@@ -231,7 +236,8 @@ describe("Pierre worker pool consumer-driven lifecycle teardown", () => {
             });
             expect(ResolvedLanguages.size, "resolved languages cache must clear on idle").toBe(0);
             expect(AttachedLanguages.size, "attached languages cache must clear on idle").toBe(0);
-            expect(AttachedThemes.size, "attached themes cache must clear on idle").toBe(0);
+            expect(resolvedThemes.filter(name => hasResolvedThemes([name], "shiki-js")),
+                "the resolved theme cache must clear on idle").toEqual([]);
 
             // Immediately remounting after idle disposal must cleanly recreate a healthy pool and highlighter.
             await React.act(async () => {

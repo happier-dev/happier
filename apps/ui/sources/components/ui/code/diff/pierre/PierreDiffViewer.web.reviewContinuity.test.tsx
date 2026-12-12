@@ -14,7 +14,12 @@ import { useDiffHunkNavigation } from '../hunks/useDiffHunkNavigation';
 import { renderDiffHunkRow } from '../hunks/DiffHunkRow';
 import { DiffReviewCommentsViewer } from '../reviewComments/DiffReviewCommentsViewer';
 
-vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native', async () => vi.importActual('react-native-web'));
+vi.mock('react-native-reanimated', async () => {
+    const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
+    const { View, ScrollView, Text } = await vi.importActual<typeof import('react-native-web')>('react-native-web');
+    return createReanimatedModuleMock({ hostComponents: { View, ScrollView, Text } });
+});
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 // Vitest's generic extension resolution needs the actual web projection used by Metro.
@@ -44,8 +49,8 @@ it.each(['comment', 'range'] as const)('opens the existing Review composer from 
     // Plain-text language keeps syntax-worker transport outside this gesture contract.
     const patch = ['diff --git a/review-2000.txt b/review-2000.txt', 'new file mode 100644', '--- /dev/null', '+++ b/review-2000.txt',
         '@@ -0,0 +1,2000 @@', ...Array.from({ length: 2000 }, (_, index) => `+export const needle_${index + 1} = ${index + 1};`), ''].join('\n');
-    const dispatch = (target: EventTarget, type: string) => {
-        const event = new MouseEvent(type, { bubbles: true, composed: true, button: 0, buttons: type === 'pointerup' ? 0 : 1 });
+    const dispatch = (target: EventTarget, type: string, buttons: number) => {
+        const event = new MouseEvent(type, { bubbles: true, composed: true, button: 0, buttons });
         Object.defineProperties(event, { pointerId: { value: 1 }, pointerType: { value: 'mouse' }, isPrimary: { value: true } });
         target.dispatchEvent(event);
     };
@@ -58,9 +63,13 @@ it.each(['comment', 'range'] as const)('opens the existing Review composer from 
         const first = shadow.querySelector('[data-column-number="1991"]')!;
         const last = shadow.querySelector('[data-column-number="1993"]')!;
         if (gesture === 'range') {
-            await act(async () => { dispatch(first, 'pointerdown'); dispatch(last, 'pointermove'); dispatch(last, 'pointerup'); });
+            await act(async () => {
+                dispatch(first, 'pointerdown', 1);
+                dispatch(last, 'pointermove', 1);
+                dispatch(last, 'pointerup', 0);
+            });
         } else {
-            await act(async () => dispatch(first, 'pointermove'));
+            await act(async () => dispatch(first, 'pointermove', 0));
             const button = host.querySelector<HTMLButtonElement>('[data-testid="review-comment-line-affordance"]');
             expect(button).not.toBeNull();
             await act(async () => button!.click());
@@ -101,7 +110,7 @@ it.each([{ width: 1440, height: 180 }, { width: 390, height: 241 }])(
             if (this === container) return new DOMRect(0, 0, width, height);
             if (this.getAttribute('slot') === 'annotation-additions-0') return new DOMRect(0, -container.scrollTop, width, 330);
             if (this.getAttribute('slot') === 'annotation-additions-101') return new DOMRect(0, 2560 - container.scrollTop, width, 330);
-            if (/^diff-hunk-row-\d+$/.test(this.getAttribute('testid') ?? '')) {
+            if (/^diff-hunk-row-\d+$/.test(this.getAttribute('data-testid') ?? '')) {
                 const slot = this.closest<HTMLElement>('[slot]')!;
                 return new DOMRect(0, slot.getBoundingClientRect().top, width, 30);
             }
@@ -138,7 +147,7 @@ it.each([{ width: 1440, height: 180 }, { width: 390, height: 241 }])(
             await act(async () => root.render(<Review />));
             await vi.waitFor(async () => {
                 await flush();
-                expect(container.querySelector('[testid="diff-hunk-row-0"]')).toBeTruthy();
+                expect(container.querySelector('[data-testid="diff-hunk-row-0"]')).toBeTruthy();
                 expect(container.querySelector('diffs-container')?.shadowRoot?.querySelector('[data-line]')).toBeTruthy();
             });
             const host = container.querySelector('diffs-container')!;
@@ -146,7 +155,7 @@ it.each([{ width: 1440, height: 180 }, { width: 390, height: 241 }])(
             const first = host.querySelector<HTMLElement>('[slot="annotation-additions-0"]')!;
             const second = host.querySelector<HTMLElement>('[slot="annotation-additions-101"]')!;
             const visible = (row: HTMLElement) => {
-                const rect = row.querySelector<HTMLElement>('[testid="diff-hunk-row-0"], [testid="diff-hunk-row-1"]')!.getBoundingClientRect();
+                const rect = row.querySelector<HTMLElement>('[data-testid="diff-hunk-row-0"], [data-testid="diff-hunk-row-1"]')!.getBoundingClientRect();
                 expect(rect.top).toBeGreaterThanOrEqual(0);
                 expect(rect.bottom).toBeLessThanOrEqual(height);
             };

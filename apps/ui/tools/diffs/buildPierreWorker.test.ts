@@ -13,7 +13,7 @@ afterEach(() => {
     for (const root of fixtureRoots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
-function fixture({ worker = 'const wasm = import("./wasm-example.js");\n//# sourceMappingURL=worker.js.map', version = '1.5.2' } = {}) {
+function fixture({ worker = 'self.onmessage = () => {};\n//# sourceMappingURL=worker.js.map', version = '1.7.3' } = {}) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-pierre-worker-'));
     fixtureRoots.push(root);
     const expoAppDir = path.join(root, 'apps/ui');
@@ -23,16 +23,16 @@ function fixture({ worker = 'const wasm = import("./wasm-example.js");\n//# sour
     fs.mkdirSync(path.join(expoAppDir, 'public'), { recursive: true });
     fs.writeFileSync(path.join(packageDir, 'package.json'), JSON.stringify({ version }));
     fs.writeFileSync(path.join(workerDistDir, 'worker-portable.js'), worker);
-    fs.writeFileSync(path.join(workerDistDir, 'wasm-example.js'), 'export const wasm = true;');
     return { repoRootDir: root, expoAppDir, workerDistDir };
 }
 
-test('publishes a matching versioned worker and helper, removing only previous Pierre worker artifacts', () => {
+test('publishes the versioned portable worker and removes only previous Pierre worker artifacts', () => {
     const inputs = fixture();
     const publicDir = path.join(inputs.expoAppDir, 'public');
     const oldArtifacts = [
         'pierre-diff-worker.js', 'pierre-diff-worker-wasm.js',
         'pierre-diff-worker.1.1.0-beta.13.js', 'pierre-diff-worker-wasm.1.1.0-beta.13.js',
+        'pierre-diff-worker-wasm.1.7.3.js',
     ];
     for (const name of [...oldArtifacts, 'pierre-diff-worker-notes.js', 'other-worker.js']) {
         fs.writeFileSync(path.join(publicDir, name), 'old');
@@ -40,17 +40,15 @@ test('publishes a matching versioned worker and helper, removing only previous P
 
     const result = buildPierreWorkerAssets(inputs);
 
-    assert.equal(path.basename(result.outWorkerPath), 'pierre-diff-worker.1.5.2.js');
-    assert.equal(path.basename(result.outWasmPath), 'pierre-diff-worker-wasm.1.5.2.js');
-    assert.equal(fs.readFileSync(result.outWorkerPath, 'utf8'), 'const wasm = import("./pierre-diff-worker-wasm.1.5.2.js");\n');
-    assert.equal(fs.readFileSync(result.outWasmPath, 'utf8'), 'export const wasm = true;');
+    assert.equal(path.basename(result.outWorkerPath), 'pierre-diff-worker.1.7.3.js');
+    assert.equal(fs.readFileSync(result.outWorkerPath, 'utf8'), 'self.onmessage = () => {};\n');
     for (const name of oldArtifacts) assert.equal(fs.existsSync(path.join(publicDir, name)), false, name);
     assert.equal(fs.readFileSync(path.join(publicDir, 'pierre-diff-worker-notes.js'), 'utf8'), 'old');
     assert.equal(fs.readFileSync(path.join(publicDir, 'other-worker.js'), 'utf8'), 'old');
     assert.equal(buildPierreWorkerAssets(inputs).wroteWorker, false);
 });
 
-test('rewrites the real installed portable worker to its emitted helper', () => {
+test('publishes the installed portable worker as the only versioned Pierre asset', () => {
     // The workspace installs hoisted; read the copy the builder itself resolves.
     const installedWorkerDir = resolveWorkerDistDir({
         repoRootDir: fileURLToPath(new URL('../../../..', import.meta.url)),
@@ -64,6 +62,8 @@ test('rewrites the real installed portable worker to its emitted helper', () => 
     const result = buildPierreWorkerAssets(inputs);
 
     assert.equal(path.basename(result.outWorkerPath), `pierre-diff-worker.${installedPackage.version}.js`);
-    assert.ok(fs.readFileSync(result.outWorkerPath, 'utf8').includes(`import("./${path.basename(result.outWasmPath)}")`));
-    assert.equal(fs.readFileSync(result.outWasmPath, 'utf8'), fs.readFileSync(path.join(installedWorkerDir, result.wasmSourceFileName), 'utf8'));
+    assert.deepEqual(fs.readdirSync(path.dirname(result.outWorkerPath)), [path.basename(result.outWorkerPath)]);
+    const raw = fs.readFileSync(path.join(installedWorkerDir, 'worker-portable.js'), 'utf8');
+    assert.doesNotMatch(raw, /\bimport\(\s*["']\.\//);
+    assert.equal(fs.readFileSync(result.outWorkerPath, 'utf8'), raw.replace(/\n?\/\/# sourceMappingURL=.*?\n?$/m, '\n'));
 });

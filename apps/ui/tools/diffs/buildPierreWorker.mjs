@@ -19,11 +19,6 @@ function writeIfChanged(filePath, contents) {
     return true;
 }
 
-function copyFile(src, dst) {
-    fs.mkdirSync(path.dirname(dst), { recursive: true });
-    fs.cpSync(src, dst, { force: true });
-}
-
 /** The installed worker dist: app-local first, then the hoisted workspace root. */
 export function resolveWorkerDistDir({ repoRootDir, expoAppDir }) {
     const candidates = [
@@ -40,34 +35,14 @@ export function buildPierreWorkerAssets({ repoRootDir, expoAppDir }) {
     }
     const { version } = JSON.parse(readUtf8(path.resolve(workerDistDir, '..', '..', 'package.json')));
 
-    const portableWorkerPath = path.resolve(workerDistDir, 'worker-portable.js');
-    const rawWorker = readUtf8(portableWorkerPath);
-
-    const wasmImportMatch = rawWorker.match(/import\(\s*["']\.\/(wasm-[^"']+\.js)["']\s*\)/);
-    if (!wasmImportMatch) {
-        throw new Error('Could not find wasm import in pierre worker-portable.js');
-    }
-    const wasmSourceFileName = wasmImportMatch[1];
-    const wasmSourcePath = path.resolve(workerDistDir, wasmSourceFileName);
-    if (!fs.existsSync(wasmSourcePath)) {
-        throw new Error(`Pierre wasm helper not found at ${wasmSourcePath}`);
-    }
-
     const publicDir = path.resolve(expoAppDir, 'public');
     const workerFileName = `pierre-diff-worker.${version}.js`;
-    const wasmFileName = `pierre-diff-worker-wasm.${version}.js`;
     const outWorkerPath = path.resolve(publicDir, workerFileName);
-    const outWasmPath = path.resolve(publicDir, wasmFileName);
-
-    const rewrittenWorker = stripSourceMapComment(rawWorker).replace(
-        wasmImportMatch[0],
-        `import("./${wasmFileName}")`,
-    );
-
-    const wroteWorker = writeIfChanged(outWorkerPath, rewrittenWorker);
-    copyFile(wasmSourcePath, outWasmPath);
+    // The portable worker includes its WASM runtime.
+    const worker = readUtf8(path.resolve(workerDistDir, 'worker-portable.js'));
+    const wroteWorker = writeIfChanged(outWorkerPath, stripSourceMapComment(worker));
     for (const entry of fs.readdirSync(publicDir, { withFileTypes: true })) {
-        if (!entry.isFile() || entry.name === workerFileName || entry.name === wasmFileName) continue;
+        if (!entry.isFile() || entry.name === workerFileName) continue;
         if (isPierreWorkerAssetFile(entry.name)) {
             fs.unlinkSync(path.resolve(publicDir, entry.name));
         }
@@ -75,10 +50,8 @@ export function buildPierreWorkerAssets({ repoRootDir, expoAppDir }) {
 
     return {
         workerDistDir,
-        wasmSourceFileName,
         wroteWorker,
         outWorkerPath,
-        outWasmPath,
     };
 }
 

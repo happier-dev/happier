@@ -1,0 +1,109 @@
+diff --git a/dist/layout/DiffLayout.js b/dist/layout/DiffLayout.js
+--- a/dist/layout/DiffLayout.js
++++ b/dist/layout/DiffLayout.js
+@@ -209,6 +209,7 @@
+ 				collapsedLines: collapsedBefore,
+ 				rangeSize: Math.max(hunk?.collapsedBefore ?? 0, 0),
+ 				hunkSpecs: hunk?.hunkSpecs,
++				hunkContext: hunk?.hunkContext,
+ 				isFirstHunk: hunkIndex === 0,
+ 				isLastHunk: false,
+ 				isExpandable: isExpandableDiff
+@@ -238,6 +239,11 @@
+ 					deletionLineIndex: deletionLine?.lineIndex
+ 				});
+ 				const lineIndexText = `${unifiedLineIndex},${splitLineIndex}`;
++				const gutterProperties = {
++					...decoration.gutterProperties,
++					"data-old-line-number": deletionLine?.lineNumber,
++					"data-new-line-number": additionLine?.lineNumber
++				};
+ 				this.#pushLineRow(input, columns.unified, additionLine != null ? {
+ 					column: "unified",
+ 					key: lineKey,
+@@ -249,7 +255,7 @@
+ 					altLineNumber: type === "change" ? void 0 : deletionLine?.lineNumber,
+ 					lineIndexText,
+ 					gutterLineType: decoration.gutterLineType,
+-					gutterProperties: decoration.gutterProperties
++					gutterProperties
+ 				} : {
+ 					column: "unified",
+ 					key: lineKey,
+@@ -261,7 +267,7 @@
+ 					altLineNumber: void 0,
+ 					lineIndexText,
+ 					gutterLineType: decoration.gutterLineType,
+-					gutterProperties: decoration.gutterProperties
++					gutterProperties
+ 				});
+ 				const span = getUnifiedAnnotationSpan(input, deletionLine?.lineNumber, additionLine?.lineNumber, hunkIndex, lineIndex);
+ 				if (span != null) {
+@@ -437,7 +443,7 @@
+ 		};
+ 		return result;
+ 	}
+-	#pushSeparator(column, type, { hunkIndex, collapsedLines, rangeSize, hunkSpecs, isFirstHunk, isLastHunk, isExpandable }, hunkSeparators, expansionLineCount, hunkData) {
++	#pushSeparator(column, type, { hunkIndex, collapsedLines, rangeSize, hunkSpecs, hunkContext, isFirstHunk, isLastHunk, isExpandable }, hunkSeparators, expansionLineCount, hunkData) {
+ 		if (typeof collapsedLines === "number" && collapsedLines <= 0) return false;
+ 		if (hunkSeparators === "metadata") {
+ 			if (hunkSpecs == null) return false;
+@@ -473,13 +479,14 @@
+ 		const separator = () => createSeparator({
+ 			type: hunkSeparators,
+ 			content,
++			hunkContext,
+ 			expandIndex,
+ 			chunked,
+ 			slotName,
+ 			isFirstHunk,
+ 			isLastHunk
+ 		});
+-		this.#cells.fixedRow(column, `sep:${slotName}`, `${hunkSeparators}|${content}|${expandIndex}|${chunked}|${isFirstHunk}|${isLastHunk}`, () => ({
++		this.#cells.fixedRow(column, `sep:${slotName}`, `${hunkSeparators}|${content}|${expandIndex}|${chunked}|${isFirstHunk}|${isLastHunk}|${hunkContext ?? ""}`, () => ({
+ 			gutter: separator(),
+ 			content: readOnly(separator())
+ 		}));
+diff --git a/dist/utils/createSeparator.js b/dist/utils/createSeparator.js
+--- a/dist/utils/createSeparator.js
++++ b/dist/utils/createSeparator.js
+@@ -17,7 +17,7 @@
+ 		}
+ 	});
+ }
+-function createSeparator({ type, content, expandIndex, chunked = false, slotName, isFirstHunk, isLastHunk }) {
++function createSeparator({ type, content, hunkContext, expandIndex, chunked = false, slotName, isFirstHunk, isLastHunk }) {
+ 	let buttonCount = 0;
+ 	const children = [];
+ 	if (type === "metadata" && content != null) children.push(createHastElement({
+@@ -48,7 +48,11 @@
+ 				tagName: "span",
+ 				children: [createTextNodeElement(content)],
+ 				properties: { "data-unmodified-lines": "" }
+-			})],
++			}), ...(type === "line-info" && hunkContext ? [createHastElement({
++				tagName: "span",
++				children: [createTextNodeElement(hunkContext)],
++				properties: { "data-hunk-context": "" }
++			})] : [])],
+ 			properties: { "data-separator-content": "" }
+ 		}));
+ 		if (chunked && expandIndex != null) contentChildren.push(createHastElement({
+diff --git a/dist/worker/WorkerPoolManager.js b/dist/worker/WorkerPoolManager.js
+--- a/dist/worker/WorkerPoolManager.js
++++ b/dist/worker/WorkerPoolManager.js
+@@ -438,9 +438,11 @@
+ 	}
+ 	async startWorkerAttempt(slot, startup) {
+ 		const timeoutMs = this.options.workerInitializationTimeout ?? DEFAULT_WORKER_INITIALIZATION_TIMEOUT;
+-		startup.timeout = setTimeout(() => {
+-			this.failWorkerAttempt(slot, startup, new WorkerPoolWorkerError(`WorkerPoolManager: worker initialization timed out after ${timeoutMs}ms`));
+-		}, timeoutMs);
++		if (timeoutMs !== 0) {
++			startup.timeout = setTimeout(() => {
++				this.failWorkerAttempt(slot, startup, new WorkerPoolWorkerError(`WorkerPoolManager: worker initialization timed out after ${timeoutMs}ms`));
++			}, timeoutMs);
++		}
+ 		try {
+ 			const worker = this.options.workerFactory();
+ 			const managedWorker = {

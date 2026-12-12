@@ -409,8 +409,7 @@ describe('uiWebExport (cache clearing)', () => {
       const outputDir = resolveOutputDirFromArgs(params.args);
       await mkdir(outputDir, { recursive: true });
       await mkdir(resolve(outputDir, 'monaco'), { recursive: true });
-      await writeFile(resolve(outputDir, 'pierre-diff-worker.js'), 'worker', 'utf8');
-      await writeFile(resolve(outputDir, 'pierre-diff-worker-wasm.js'), 'worker-wasm', 'utf8');
+      await writeFile(resolve(outputDir, 'pierre-diff-worker.1.7.3.js'), 'worker', 'utf8');
       await writeFile(
         params.stdoutPath,
         ['Expo Autolinking module resolution enabled', 'Starting Metro Bundler'].join('\n'),
@@ -535,8 +534,7 @@ describe('uiWebExport (cache clearing)', () => {
       await mkdir(monacoDir, { recursive: true });
       await writeFile(resolve(outputDir, 'index.html'), '<!doctype html><html><body>ok</body></html>', 'utf8');
       await writeFile(resolve(outputDir, 'metadata.json'), JSON.stringify({ version: 1 }), 'utf8');
-      await writeFile(resolve(outputDir, 'pierre-diff-worker.js'), 'worker', 'utf8');
-      await writeFile(resolve(outputDir, 'pierre-diff-worker-wasm.js'), 'worker-wasm', 'utf8');
+      await writeFile(resolve(outputDir, 'pierre-diff-worker.1.7.3.js'), 'worker', 'utf8');
       await writeFile(
         params.stdoutPath,
         ['Expo Autolinking module resolution enabled', 'Starting Metro Bundler'].join('\n'),
@@ -601,8 +599,7 @@ describe('uiWebExport (cache clearing)', () => {
       await mkdir(outputDir, { recursive: true });
       await writeFile(resolve(outputDir, 'index.html'), '<!doctype html><html><body>ok</body></html>', 'utf8');
       await writeFile(resolve(outputDir, 'metadata.json'), JSON.stringify({ version: 1 }), 'utf8');
-      await writeFile(resolve(outputDir, 'pierre-diff-worker.js'), 'worker', 'utf8');
-      await writeFile(resolve(outputDir, 'pierre-diff-worker-wasm.js'), 'worker-wasm', 'utf8');
+      await writeFile(resolve(outputDir, 'pierre-diff-worker.1.7.3.js'), 'worker', 'utf8');
       await writeFile(
         params.stdoutPath,
         ['Expo Autolinking module resolution enabled', 'Starting Metro Bundler'].join('\n'),
