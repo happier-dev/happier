@@ -199,11 +199,13 @@ async function resolveAgentTarget(
   if (!requestedTarget && !selectedAgentId) {
     invalidSessionCreateArgument('the default Agent is unavailable.');
   }
-  const requestedTargetKey = buildBackendTargetKeyV2(requestedTarget);
-  if (requestedTarget?.kind === 'agent' && request.backendTargetKey === requestedTargetKey) {
-    // An exact identity needs no local alias lookup. The selected Machine
-    // supplies its declaration when the authored request is prepared.
-    return { agentTarget: requestedTarget, backendTargetKey: requestedTargetKey };
+  if (requestedTarget?.kind === 'agent') {
+    const requestedTargetKey = buildBackendTargetKeyV2(requestedTarget);
+    if (request.backendTargetKey === requestedTargetKey) {
+      // An exact identity needs no local alias lookup. The selected Machine
+      // supplies its declaration when the authored request is prepared.
+      return { agentTarget: requestedTarget, backendTargetKey: requestedTargetKey };
+    }
   }
   const catalog = await deps.readAgentDefinitions();
   const isCatalog = isSpawnAgentCatalog(catalog);
