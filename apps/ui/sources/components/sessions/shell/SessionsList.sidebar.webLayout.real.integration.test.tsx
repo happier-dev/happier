@@ -6,13 +6,20 @@ import { createRoot } from 'react-dom/client';
 import { Pressable, Text } from 'react-native';
 import { expect, it, vi } from 'vitest';
 import { HAPPIER_COLLECTION_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { createWorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPlainAccountReadHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createCompactSessionListRowFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { installClampedWebScrollGeometry } from '@/dev/testkit/legend/webScrollGeometry';
 import { buildSessionListIndexNodeId } from '@/sync/domains/sessionList/sessionListIndex';
 
 const home = createHomeGovernanceHarness();
@@ -20,6 +27,12 @@ installHomeGovernanceBoundaries(home);
 installDisconnectedServerSocketBoundary();
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
+vi.mock('react-native-reanimated', async () => {
+    const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
+    const { View, ScrollView, Text } = await vi.importActual<typeof import('react-native-web')>('react-native-web');
+    return createReanimatedModuleMock({ hostComponents: { View, ScrollView, Text } });
+});
+vi.unmock('@/components/ui/icons/Icon');
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 
@@ -37,9 +50,7 @@ const { CommandPaletteProvider } = await import('@/components/appShell/commandPa
 const viewport = { width: 1440, height: 540 };
 const ignore = () => {};
 const leading = (botFacesLayout?: 'grid') => <>
-    <ColumnDestinationRows column="sessions" leadingRows={[{
-        id: 'board', testID: 'pinned-board', title: 'Pinned board', icon: 'squares-four', selected: false, onPress: ignore,
-    }]} />
+    <ColumnDestinationRows column="sessions" />
     <HomeBotFacesRowView presentation="column" layout={botFacesLayout} visible names={['Build bot']} onOpenBot={ignore} onOpenRoster={ignore}
         bots={Array.from({ length: 13 }, (_, index) => ({
             key: `build-bot-${index}`, serverId: 'home', sessionId: `build-bot-${index}`,
@@ -56,6 +67,10 @@ function CurrentList({ interactive, botFacesLayout }: { interactive: boolean; bo
 
 it('fits rows to content and scrolls boards, Bots and windowed sessions together under the pinned heading', async () => {
     installWebLayoutBridge();
+    const scrollDescriptors = Object.getOwnPropertyDescriptors(HTMLElement.prototype);
+    // jsdom omits browser scrolling; Legend consumes the canonical measured-scroll boundary.
+    Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, writable: true, value() {} });
+    installClampedWebScrollGeometry();
     const { SESSION_ROW_LAYOUT_SLOTS } = await import('@happier-dev/protocol/account/settings/accountSettings');
     const { storage } = await import('@/sync/domains/state/storage');
     const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
@@ -77,13 +92,31 @@ it('fits rows to content and scrolls boards, Bots and windowed sessions together
         hideInactiveSessions: false,
         collectionDisplayPreferencesV1: { sessionWork: { rowLayout } },
     } as const;
+    // Board summaries and rows follow their real owners; only the Home's Artifact HTTP storage is seeded.
+    const board = { ...createWorkBoardV1({ id: '22222222-2222-4222-8222-222222222240', name: 'Pinned board' }), pinnedInSessions: true };
+    const boardHeader = buildWorkBoardArtifactHeaderV1(board);
+    const boardTestId = `sessions-column:pinned-board:${board.id}`;
+    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'u1', encryptionMode: 'plain' });
+    artifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+        id: board.id, title: board.name, header: { ...boardHeader, title: board.name }, rawHeader: boardHeader,
+        body: JSON.stringify(board), isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    }, 'u1'));
     const account = await restoreServerAccountForTest({
         serverUrl, accountId: 'u1', request: async (input, init) => {
-            const path = new URL(String(input)).pathname;
+            const url = new URL(String(input));
+            const path = url.pathname;
+            const admission = createPlainAccountReadHttpResponse(path, init);
+            if (admission) return admission;
+            if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: 'u1' }));
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: settings }, version: 1 });
             if (['/v2/sessions', '/v2/sessions/active', '/v2/sessions/attention'].includes(path)) {
-                return Response.json({ sessions: [], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false });
+                const sessions = Object.values(storage.getState().sessions)
+                    .filter(session => session.serverId === serverId && (path !== '/v2/sessions/active' || session.active))
+                    .map(session => createCompactSessionListRowFixture(createPlainSessionByIdResponseFixture(session).session));
+                return Response.json({ sessions, nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false });
             }
+            const artifactResponse = artifacts.handle(`${path}${url.search}`, init);
+            if (artifactResponse) return await artifactResponse;
             return createEmptyAccountBootstrapHttpResponse(path, init);
         },
     });
@@ -111,6 +144,8 @@ it('fits rows to content and scrolls boards, Bots and windowed sessions together
         type: 'session', serverId, sessionId: sessions[index]!.id,
     })}`;
     try {
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        expect(captureActiveServerAccountScopeLifetime()?.scope).toEqual({ serverId, accountId: 'u1' });
         await storage.getState().activateSettingsScope({ serverId, accountId: 'u1' });
         storage.getState().applySettingsLocal(settings);
         storage.getState().applySessions(sessions);
@@ -121,7 +156,9 @@ it('fits rows to content and scrolls boards, Bots and windowed sessions together
         const layout = await measureWebLayout(container, { viewport, settle: act, texts: ['second-line'] });
         const titleOnlyPressHeight = layout.rect(rowId(0)).height;
         const detailPressHeight = layout.rect(rowId(1)).height;
-        expect.soft(layout.rect('pinned-board').height).toBe(titleOnlyPressHeight);
+        expect.soft(layout.rect(boardTestId).height).toBe(titleOnlyPressHeight);
+        expect.soft(layout.rect(boardTestId).top).toBeGreaterThan(layout.rect('session-list-header:pinned-v1').top);
+        expect.soft(layout.rect(boardTestId).top).toBeLessThan(layout.rect(rowId(0)).top);
         expect.soft(detailPressHeight).toBeGreaterThan(titleOnlyPressHeight);
         expect.soft(layout.textRects('second-line')).not.toHaveLength(0);
         expect.soft(layout.rects.get('happier-list-row-rule') ?? []).toHaveLength(0);
@@ -136,7 +173,7 @@ it('fits rows to content and scrolls boards, Bots and windowed sessions together
         });
         expect(scrollOwners).toHaveLength(1);
         const scroller = scrollOwners[0]!;
-        expect.soft(scroller.querySelector('[data-testid="pinned-board"]')).not.toBeNull();
+        expect.soft(scroller.querySelector(`[data-testid="${boardTestId}"]`)).not.toBeNull();
         expect.soft(scroller.querySelector('[data-testid="home-bot-faces"]')).not.toBeNull();
         const mounted = scroller.querySelectorAll('[data-testid^="session-list-item-"]').length;
         expect(mounted).toBeGreaterThan(1);
@@ -146,7 +183,6 @@ it('fits rows to content and scrolls boards, Bots and windowed sessions together
             .sort((left, right) => layout.rect(right).top - layout.rect(left).top)[0]!;
         expect(layout.rect(focusTarget).bottom).toBeGreaterThan(viewport.height);
         const scrolled = await measureWebLayout(container, { viewport, focusedTestId: focusTarget });
-        expect.soft(scrolled.rect('pinned-board').top).toBeLessThan(layout.rect('pinned-board').top);
         expect.soft(scrolled.rect('home-bot-faces').top).toBeLessThan(layout.rect('home-bot-faces').top);
         expect(scrolled.rect('session-list-search-chrome').top).toBe(layout.rect('session-list-search-chrome').top);
         const findFirstSession = () => Array.from(scroller.querySelectorAll<HTMLElement>('[data-testid^="session-list-item-"]'))
@@ -172,6 +208,12 @@ it('fits rows to content and scrolls boards, Bots and windowed sessions together
         await account.dispose();
         storage.setState(previous, true);
         await home.reset();
+        vi.restoreAllMocks();
+        for (const key of ['scrollTo', 'scrollBy'] as const) {
+            const descriptor = scrollDescriptors[key];
+            if (descriptor) Object.defineProperty(HTMLElement.prototype, key, descriptor);
+            else Reflect.deleteProperty(HTMLElement.prototype, key);
+        }
     }
 });
 

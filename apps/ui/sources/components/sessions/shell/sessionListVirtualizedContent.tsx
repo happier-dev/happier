@@ -122,6 +122,7 @@ export type SessionListRowDensity = 'default' | 'compact' | 'minimal';
  */
 function getSessionListNodeType(node: SessionListVirtualizedNode, rowDensity: SessionListRowDensity): string {
     if (node.kind === 'supporting_sections') return 'supporting_sections';
+    if (node.kind === 'pinned_board') return 'pinned_board';
     if (node.kind === 'workflow_run') {
         return `workflow_run:${rowDensity}:${node.isGroupTail === true ? 'tail' : 'body'}`;
     }
@@ -294,6 +295,7 @@ export const SessionListVirtualizedContent = React.memo(function SessionListVirt
             ? <View {...{ dataSet: { sessionListFlight: params.item.id } }}>{rendered}</View>
             : rendered;
         return params.item.kind === 'header' && params.item.headerKind !== 'attention' && params.item.headerKind !== 'working'
+            && params.item.headerKind !== 'pinned'
             ? <SessionListLeadingGroupScope>{row}</SessionListLeadingGroupScope>
             : row;
     };

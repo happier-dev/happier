@@ -26,9 +26,9 @@ const NO_PINNED: PinnedBoardRows = Object.freeze({ boards: Object.freeze([]), ro
 export type PinnedBoardRows = Readonly<{ boards: readonly WorkBoardArtifactSummaryV1[]; rows: readonly ColumnLeadingRow[] }>;
 
 /**
- * Boards whose "Show in the Sessions list" is on (off by default), as rows at the top of the Sessions
- * column (lab `boards-B6`), each with its needs-you count from the board's own membership, and the
- * boards themselves so the column mounts one Inbox boundary for them. Selecting one opens it in Boards.
+ * Boards whose "Show in the Sessions list" is on (off by default), as rows in its Pinned section,
+ * each with its needs-you count from the board's own membership, and the boards themselves so the
+ * list mounts one Inbox boundary for them. Selecting one opens it in Boards.
  */
 export function usePinnedBoardRows(enabled: boolean): PinnedBoardRows {
     const router = useRouter();

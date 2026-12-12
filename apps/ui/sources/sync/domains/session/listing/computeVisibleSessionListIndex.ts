@@ -48,7 +48,7 @@ import { normalizeTrimmedStringArrayWithSharedEmpty } from './normalizeTrimmedSt
 import { encodeSessionPairKey } from '../sessionAddress';
 import { normalizeSessionListKeyParts } from './sessionListKeyNormalization';
 import { normalizeTrimmedString } from './normalizeTrimmedString';
-import { isSessionListFolderOrderItemKey } from './sessionListOrderingStateV1';
+import { isSessionListFolderOrderItemKey, PINNED_GROUP_KEY_V1 } from './sessionListOrderingStateV1';
 import type { SessionListRenderableSession } from './sessionListRenderable';
 import { createSessionProjectKeyResolverV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
@@ -516,8 +516,6 @@ function projectWorkMembership(params: ComputeVisibleSessionListIndexParams): Se
         querySectionIdsByServerId: params.querySectionIdsByServerId, workflowRunUnderSessionId: params.workflowRunUnderSessionId,
         sessions, runs, sessionPredicates, runPredicate, runFactsUnavailable };
 }
-
-const PINNED_GROUP_KEY_V1 = 'pinned-v1';
 
 function sessionListRowMatchesCorpus(row: SessionListRenderableSession, corpusStorage: ComputeVisibleSessionListIndexParams['corpusStorage']): boolean {
     return corpusStorage === 'archived' ? row.archivedAt != null : row.archivedAt == null || row.archiving === true;

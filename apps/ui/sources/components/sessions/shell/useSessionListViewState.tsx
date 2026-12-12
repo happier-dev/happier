@@ -7,7 +7,11 @@ import {
     type SessionAddress,
 } from '@/sync/domains/session/sessionAddress';
 import * as React from 'react';
+import { ColumnRow } from '@/components/appShell/destinations/ColumnDestinationRows';
+import { usePinnedBoardRows } from '@/components/boards/usePinnedBoardRows';
+import { PINNED_GROUP_KEY_V1 } from '@/sync/domains/session/listing/sessionListOrderingStateV1';
 import { SessionListOlderSessionsRow } from './SessionListOlderSessionsRow';
+import { sessionListStyles } from './sessionListStyles';
 import { resolveSessionListTreeLevel } from './sessionListTreeLevel';
 import { useSessionListSurfaceDataActiveSignal } from './surface/sessionListSurfaceDataActive';
 import { usePaneRegionFocusBoundary } from '@/components/appShell/panes/paneRegion';
@@ -17,7 +21,7 @@ import { readSessionTurnCompletedAt } from '@/sync/domains/session/sessionLifecy
 import { normalizeSessionListActiveColorMode } from './row/sessionRowTitleColorRole';
 import { buildSessionListCollapseContextKey, buildSessionListCollapseKey, readSessionListCollapsedGroups } from '@/sync/domains/session/listing/sessionListCollapseState';
 import { collapsedGroupsState, useCollapsedGroupKeys } from '@/sync/domains/state/disclosureUiState';
-import { Platform, type ViewToken } from 'react-native';
+import { Platform, View, type ViewToken } from 'react-native';
 import { usePathname } from '@/components/appShell/workspace/destinationRoute';
 import { EXTERNAL_SESSION_STATUS_DEMAND_MAX_ENTRIES_V1 } from '@happier-dev/protocol/sessions/external/statusDemandV1';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -2098,9 +2102,6 @@ export function useSessionListViewStateFromPaneState(
     });
 
     const collapsedKeys = normalizedShellState.collapsedGroupKeys;
-    // Agents and Voice fold the groups this list draws through the same writer as the chevron (P5 U3).
-    useSessionListFoldCommands({ items: renderedListItems, collapsedKeys, projectHeaderViewModelByGroupKey,
-        collapseContextKey, active: surfaceOwnership.dataActive });
     // A Runs-only list holds no place a Session could start: its group headers carry no "+".
     const newSessionEnabled = filterController.displayFilters.show !== 'runs';
     const renderHeaderItem = React.useCallback((item: Extract<SessionListIndexItem, { type: 'header' }>, first: boolean, firstInSection: boolean) => (
@@ -2308,10 +2309,16 @@ export function useSessionListViewStateFromPaneState(
             activeColorMode={normalizeSessionListActiveColorMode(sessionListActiveColorMode)} />
     ), [rowViewport, selectedWorkflowRunPathname, sessionListActiveColorMode, sessionListStatusWords]);
 
+    const pinnedBoards = usePinnedBoardRows(isSidebar);
     const virtualizedProjection = useSessionListVirtualizedProjection({
         renderedListItems, olderRows, expandedOlderGroups, isSidebar,
         showSessionSections: filterController.corpusStorage === 'active' && filterController.displayFilters.show !== 'runs',
+        pinnedBoardRows: pinnedBoards.rows,
+        pinnedCollapsed: Boolean(collapsedKeys[PINNED_GROUP_KEY_V1]),
     });
+    // Agents and Voice fold the groups this list draws through the same writer as the chevron (P5 U3).
+    useSessionListFoldCommands({ items: virtualizedProjection.navigationItems, collapsedKeys, projectHeaderViewModelByGroupKey,
+        collapseContextKey, active: surfaceOwnership.dataActive });
     const virtualizedNodes = virtualizedProjection.nodes;
     const virtualizedNodesRef = React.useRef(virtualizedNodes);
     virtualizedNodesRef.current = virtualizedNodes;
@@ -2449,8 +2456,8 @@ export function useSessionListViewStateFromPaneState(
         }
         rowViewportOwner.publishViewableKeys(nextKeys);
     });
-    const listItemsRef = React.useRef(renderedListItems);
-    listItemsRef.current = renderedListItems;
+    const listItemsRef = React.useRef(virtualizedProjection.navigationItems);
+    listItemsRef.current = virtualizedProjection.navigationItems;
     const { firstInSectionHeaders, rowHomeIds } = React.useMemo(() => {
         const headers = new Set<SessionListIndexItem>();
         const homes = new Set<string>();
@@ -2567,12 +2574,16 @@ export function useSessionListViewStateFromPaneState(
 
     const renderVirtualizedItem = React.useCallback((params: { item: SessionListVirtualizedNode; index: number }) => {
         if (params.item.kind === 'supporting_sections') return null;
+        const boardRow = params.item.pinnedBoardRow;
+        if (boardRow) return <View style={sessionListStyles.groupSheetInset}><ColumnRow {...boardRow} href={boardRow.href ?? null} /></View>;
         const older = params.item.olderSessions;
         if (older) return <SessionListOlderSessionsRow groupKey={older.groupKey} count={older.count}
             expanded={older.expanded} onToggle={toggleOlderGroup} />;
-        const item = nodeByIdRef.current.get(params.item.id) ?? null;
+        const item = nodeByIdRef.current.get(params.item.id) ?? params.item.headerItem ?? null;
         if (!item) return null;
-        if (item.type === 'header') return renderHeaderItemRef.current(item, item === listItemsRef.current[0], firstInSectionHeadersRef.current.has(item));
+        if (item.type === 'header') return renderHeaderItemRef.current(item,
+            params.item.id === (listItemsRef.current[0] ? buildSessionListIndexNodeId(listItemsRef.current[0]) : null),
+            firstInSectionHeadersRef.current.has(item));
         const row = item.type === 'workflow_run' ? renderWorkflowRunItemRef.current(item) : renderSessionItemRef.current(item);
         if (isSidebar) return row;
         const followed = params.item.followed === true;
@@ -2649,6 +2660,7 @@ export function useSessionListViewStateFromPaneState(
         setSessionAppearance,
         sectionDraftController,
         nodes: virtualizedNodes,
+        pinnedBoards: pinnedBoards.boards,
         nodeIds,
         visibleEntityCount: virtualizedProjection.visibleEntityCount,
         rowHeight,

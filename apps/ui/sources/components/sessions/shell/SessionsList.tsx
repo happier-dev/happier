@@ -59,6 +59,7 @@ import {
     setRetainedSessionListPaneReferenceCorpusActive,
 } from './sessionListPaneRetention';
 import { SessionListRowFactsProvider } from './sessionListRowFacts';
+import { BoardsInboxBoundary } from '@/components/boards/BoardsInboxBoundary';
 import { SessionListSurfaceDataActiveProvider } from './surface/sessionListSurfaceDataActive';
 import type { SessionListViewContext } from './search/sessionListViewFilters';
 import type { SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -148,7 +149,7 @@ export function SessionsListViewWithFilterController(props: Readonly<{
     pathname?: string;
     surfaceOwnership?: Partial<SessionListSurfaceOwnership>;
     releaseRetentionOnRouteRemoval?: boolean;
-    /** The column's own rows (pinned boards, its destinations): under the list's title, above its sessions. */
+    /** The column's destinations and Bots: under the list's title, above its grouped work. */
     leading?: React.ReactNode;
     /**
      * A first-run body that stands in for the rows (owner 1208 #08): the list keeps its title row and the column's
@@ -658,6 +659,7 @@ function VisibleSessionsListViewContent(
                 {scrollsLeading ? null : <>{props.leading}{reachabilityLine}</>}
                 <SessionListSurfaceDataActiveProvider dataActive={surfaceOwnership.dataActive}>
                 <SessionListRowFactsProvider value={viewState.rowFacts}>
+                <BoardsInboxBoundary boards={viewState.pinnedBoards}>
                 <SyncPerformanceReactProfiler id="sessions.list.virtualized">
                     <SessionListVirtualizedContent
                         listRef={viewState.virtualizedListRef}
@@ -692,6 +694,7 @@ function VisibleSessionsListViewContent(
                         layout={layout}
                     />
                 </SyncPerformanceReactProfiler>
+                </BoardsInboxBoundary>
                 </SessionListRowFactsProvider>
                 </SessionListSurfaceDataActiveProvider>
                 <SessionListDropOverlay
