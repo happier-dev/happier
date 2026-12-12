@@ -21,11 +21,7 @@ import type { Prisma } from "@prisma/client";
 
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
-import {
-    resolveWorkflowOverlapAdmissionV1,
-    type WorkflowActiveRunSnapshotV1,
-} from "@/app/workflows/workflowPreflightAndDedupe";
-import { AUTOMATION_RUN_TERMINAL_STATES } from "./automationTypes";
+import { resolveWorkflowOverlapAdmissionV1 } from "@/app/workflows/workflowPreflightAndDedupe";
 import { type DeclarationIntentIdentity } from "@/app/plugins/availability/declarationReadRows";
 import {
     validateCurrentPluginWebhookInvocationReferenceTxV1,
@@ -37,6 +33,7 @@ import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity
 import { inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
+import { readActiveAutomationRunsByTriggerId } from "./automationActiveRuns";
 import { matchesAutomationAccountContentIdentityAtFence } from "./automationAccountCurrentness";
 import {
     assertCurrentAutomationEventCallerMaterializationTx,
@@ -61,6 +58,7 @@ import {
 } from "./automationStoredContentRead";
 import {
     admitAutomationRunsTx,
+    toPreloadedAdmissionTrigger,
     matchesAutomationRunOccurrenceEvidenceEquality,
     type AutomationRunAdmissionIneligibleReason,
     type AutomationRunAdmissionResult,
@@ -305,6 +303,18 @@ function occurrenceLookupKey(automationId: string, occurrenceKey: string): strin
     return JSON.stringify([automationId, occurrenceKey]);
 }
 
+function indexExistingOccurrenceRows(rows: readonly Prisma.AutomationRunGetPayload<{
+    select: typeof existingEventOccurrenceSelect;
+}>[]): ReadonlyMap<string, ExistingOccurrenceRow> {
+    return new Map(rows.map((row) => {
+        if (row.automationId === null || row.causeKind === null) {
+            throw new Error("Stored Automation occurrence has invalid origin correspondence");
+        }
+        const occurrence = { ...row, automationId: row.automationId, causeKind: row.causeKind };
+        return [occurrenceLookupKey(occurrence.automationId, occurrence.occurrenceKey!), occurrence] as const;
+    }));
+}
+
 function blocked(reason: Extract<AutomationEventAdmitItemResultV1, { kind: 'blocked' }>['reason']):
     AutomationEventAdmitItemResultV1 {
     return { kind: "blocked", reason, checkpointSafe: false };
@@ -422,8 +432,6 @@ export function groupEncryptedDefinitionsForAdmission(
     }
     return { groups, conflicting };
 }
-
-const groupEncryptedDefinitions = groupEncryptedDefinitionsForAdmission;
 
 function stoppedContinuation(
     reason: "accountUnavailable",
@@ -677,7 +685,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
         const results: Array<AutomationEventAdmitItemResultV1 | undefined> = Array<AutomationEventAdmitItemResultV1 | undefined>(
             params.hostEvidence.definitions.length,
         ).fill(undefined);
-        const { groups, conflicting } = groupEncryptedDefinitions(params.hostEvidence.definitions);
+        const { groups, conflicting } = groupEncryptedDefinitionsForAdmission(params.hostEvidence.definitions);
         for (const group of conflicting) {
             assignGroupResult(results, group, blocked("occurrenceConflict"));
         }
@@ -690,13 +698,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             })),
             select: existingEventOccurrenceSelect,
         });
-        const existingByOccurrence = new Map(existingOccurrences.map((row) => {
-            if (row.automationId === null || row.causeKind === null) {
-                throw new Error("Stored Automation occurrence has invalid origin correspondence");
-            }
-            const occurrence = { ...row, automationId: row.automationId, causeKind: row.causeKind };
-            return [occurrenceLookupKey(occurrence.automationId, occurrence.occurrenceKey!), occurrence] as const;
-        }));
+        const existingByOccurrence = indexExistingOccurrenceRows(existingOccurrences);
         const missing: DefinitionGroup<EncryptedDefinition>[] = [];
         for (const group of groups) {
             const definition = group.definition;
@@ -966,28 +968,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 .filter((candidate) => candidate.workflowSubject?.subjectKey && candidate.overlapPolicy !== "allow_concurrent")
                 .map((candidate) => candidate.triggerId),
         )];
-        const activeRunsByTriggerId = new Map<string, WorkflowActiveRunSnapshotV1[]>();
-        if (overlapTriggerIds.length > 0) {
-            for (const ids of portableQueryChunks({
-                values: overlapTriggerIds,
-                bindingsPerValue: 1,
-                fixedBindings: AUTOMATION_RUN_TERMINAL_STATES.length,
-            })) {
-                const activeRows = await tx.automationRun.findMany({
-                    where: {
-                        triggerId: { in: [...ids] },
-                        state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
-                    },
-                    select: { id: true, triggerId: true, subjectKey: true },
-                });
-                for (const row of activeRows) {
-                    if (!row.triggerId) continue;
-                    const list = activeRunsByTriggerId.get(row.triggerId) ?? [];
-                    list.push({ runId: row.id, subjectKey: row.subjectKey });
-                    activeRunsByTriggerId.set(row.triggerId, list);
-                }
-            }
-        }
+        const activeRunsByTriggerId = await readActiveAutomationRunsByTriggerId(tx, overlapTriggerIds);
         const settledCandidates: EncryptedCandidate[] = candidates.map((candidate) => {
             const subjectKey = candidate.workflowSubject?.subjectKey ?? null;
             if (!subjectKey) return candidate;
@@ -1007,15 +988,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             settledCandidates.flatMap((candidate) => {
                 const trigger = currentTriggers.get(candidate.triggerId);
                 if (!trigger) return [];
-                return [[trigger.id, {
-                    id: trigger.id,
-                    automationId: trigger.automationId,
-                    enabled: trigger.enabled,
-                    revision: trigger.revision,
-                    kind: trigger.kind,
-                    scheduleKind: trigger.scheduleKind,
-                    scopeSessionId: trigger.automation.scopeSessionId,
-                }] as const];
+                return [[trigger.id, toPreloadedAdmissionTrigger(trigger)] as const];
             }),
         );
         const admissions = await admitAutomationRunsTx({
@@ -1233,13 +1206,7 @@ async function admitVerifiedWebhookIngressEventInTx(params: Readonly<{
         })),
         select: existingEventOccurrenceSelect,
     });
-    const existingByOccurrence = new Map(existingOccurrences.map((row) => {
-        if (row.automationId === null || row.causeKind === null) {
-            throw new Error("Stored Automation occurrence has invalid origin correspondence");
-        }
-        const occurrence = { ...row, automationId: row.automationId, causeKind: row.causeKind };
-        return [occurrenceLookupKey(occurrence.automationId, occurrence.occurrenceKey!), occurrence] as const;
-    }));
+    const existingByOccurrence = indexExistingOccurrenceRows(existingOccurrences);
 
     const runIds: string[] = [];
     const missing: typeof prepared = [];
@@ -1278,15 +1245,7 @@ async function admitVerifiedWebhookIngressEventInTx(params: Readonly<{
             return { kind: "refused", reason: "accountUnavailable" };
         }
         const now = delivery.receivedAt;
-        const preloadedTriggers = new Map(missing.map((item) => [item.trigger.id, {
-            id: item.trigger.id,
-            automationId: item.trigger.automationId,
-            enabled: item.trigger.enabled,
-            revision: item.trigger.revision,
-            kind: item.trigger.kind,
-            scheduleKind: item.trigger.scheduleKind,
-            scopeSessionId: item.trigger.automation.scopeSessionId,
-        }] as const));
+        const preloadedTriggers = new Map(missing.map((item) => [item.trigger.id, toPreloadedAdmissionTrigger(item.trigger)] as const));
         const admissions = await admitAutomationRunsTx({
             tx,
             accountId,
@@ -1437,13 +1396,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
         })),
         select: existingEventOccurrenceSelect,
     });
-    const existingByOccurrence = new Map(existingOccurrences.map((row) => {
-        if (row.automationId === null || row.causeKind === null) {
-            throw new Error("Stored Automation occurrence has invalid origin correspondence");
-        }
-        const occurrence = { ...row, automationId: row.automationId, causeKind: row.causeKind };
-        return [occurrenceLookupKey(occurrence.automationId, occurrence.occurrenceKey!), occurrence] as const;
-    }));
+    const existingByOccurrence = indexExistingOccurrenceRows(existingOccurrences);
 
     const runIds: string[] = [];
     let firstOccurrenceKey: AutomationOccurrenceKeyV1 | null = null;
@@ -1567,28 +1520,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             .filter((candidate) => candidate.overlapPolicy !== undefined && candidate.overlapPolicy !== "allow_concurrent")
             .map((candidate) => candidate.item.triggerId),
     )];
-    const activeRunsByTriggerId = new Map<string, WorkflowActiveRunSnapshotV1[]>();
-    if (overlapTriggerIds.length > 0) {
-        for (const ids of portableQueryChunks({
-            values: overlapTriggerIds,
-            bindingsPerValue: 1,
-            fixedBindings: AUTOMATION_RUN_TERMINAL_STATES.length,
-        })) {
-            const activeRows = await tx.automationRun.findMany({
-                where: {
-                    triggerId: { in: [...ids] },
-                    state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
-                },
-                select: { id: true, triggerId: true, subjectKey: true },
-            });
-            for (const row of activeRows) {
-                if (!row.triggerId) continue;
-                const list = activeRunsByTriggerId.get(row.triggerId) ?? [];
-                list.push({ runId: row.id, subjectKey: row.subjectKey });
-                activeRunsByTriggerId.set(row.triggerId, list);
-            }
-        }
-    }
+    const activeRunsByTriggerId = await readActiveAutomationRunsByTriggerId(tx, overlapTriggerIds);
 
     const admissibleCandidates: SepCandidate[] = [];
     for (const candidate of candidates) {
@@ -1613,15 +1545,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             automationIds: admissibleCandidates.map((candidate) => candidate.item.trigger.automationId),
         }, { intent: "exclusive" });
         const now = new Date(event.observationReceivedAt);
-        const preloadedTriggers = new Map(admissibleCandidates.map((candidate) => [candidate.item.trigger.id, {
-            id: candidate.item.trigger.id,
-            automationId: candidate.item.trigger.automationId,
-            enabled: candidate.item.trigger.enabled,
-            revision: candidate.item.trigger.revision,
-            kind: candidate.item.trigger.kind,
-            scheduleKind: candidate.item.trigger.scheduleKind,
-            scopeSessionId: candidate.item.trigger.automation.scopeSessionId,
-        }] as const));
+        const preloadedTriggers = new Map(admissibleCandidates.map((candidate) => [candidate.item.trigger.id, toPreloadedAdmissionTrigger(candidate.item.trigger)] as const));
         const admissions = await admitAutomationRunsTx({
             tx,
             accountId,
@@ -1850,13 +1774,7 @@ export async function admitAutomationEventV1(
             })),
             select: existingEventOccurrenceSelect,
         });
-        const existingByOccurrence = new Map(existingOccurrences.map((row) => {
-            if (row.automationId === null || row.causeKind === null) {
-                throw new Error("Stored Automation occurrence has invalid origin correspondence");
-            }
-            const occurrence = { ...row, automationId: row.automationId, causeKind: row.causeKind };
-            return [occurrenceLookupKey(occurrence.automationId, occurrence.occurrenceKey!), occurrence] as const;
-        }));
+        const existingByOccurrence = indexExistingOccurrenceRows(existingOccurrences);
         for (const group of groups) {
             const { evidence, occurrenceKey } = occurrenceByGroupKey.get(group.key)!;
             const existing = existingByOccurrence.get(occurrenceLookupKey(
@@ -2217,28 +2135,7 @@ export async function admitAutomationEventV1(
                 .filter((candidate) => candidate.overlapPolicy !== "allow_concurrent")
                 .map((candidate) => candidate.triggerId),
         )];
-        const activeRunsByTriggerId = new Map<string, WorkflowActiveRunSnapshotV1[]>();
-        if (overlapTriggerIds.length > 0) {
-            for (const ids of portableQueryChunks({
-                values: overlapTriggerIds,
-                bindingsPerValue: 1,
-                fixedBindings: AUTOMATION_RUN_TERMINAL_STATES.length,
-            })) {
-                const activeRows = await tx.automationRun.findMany({
-                    where: {
-                        triggerId: { in: [...ids] },
-                        state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
-                    },
-                    select: { id: true, triggerId: true, subjectKey: true },
-                });
-                for (const row of activeRows) {
-                    if (!row.triggerId) continue;
-                    const list = activeRunsByTriggerId.get(row.triggerId) ?? [];
-                    list.push({ runId: row.id, subjectKey: row.subjectKey });
-                    activeRunsByTriggerId.set(row.triggerId, list);
-                }
-            }
-        }
+        const activeRunsByTriggerId = await readActiveAutomationRunsByTriggerId(tx, overlapTriggerIds);
         const admissibleCandidates: Candidate[] = [];
         for (const candidate of candidates) {
             const overlap = resolveWorkflowOverlapAdmissionV1({
@@ -2260,15 +2157,7 @@ export async function admitAutomationEventV1(
             admissibleCandidates.flatMap((candidate) => {
                 const trigger = currentTriggers.get(candidate.triggerId);
                 if (!trigger) return [];
-                return [[trigger.id, {
-                    id: trigger.id,
-                    automationId: trigger.automationId,
-                    enabled: trigger.enabled,
-                    revision: trigger.revision,
-                    kind: trigger.kind,
-                    scheduleKind: trigger.scheduleKind,
-                    scopeSessionId: trigger.automation.scopeSessionId,
-                }] as const];
+                return [[trigger.id, toPreloadedAdmissionTrigger(trigger)] as const];
             }),
         );
         const admissions = admissibleCandidates.length === 0 ? [] : await admitAutomationRunsTx({

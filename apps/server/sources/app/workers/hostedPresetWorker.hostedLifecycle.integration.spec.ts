@@ -133,7 +133,6 @@ async function admitRunForPreset(accountId: string, presetId: string) {
         manualIdempotencyKey: randomUUID(),
         triggerEvidenceEnvelope: null,
         now,
-        recipeFeaturePolicy: { workflowsEnabled: true },
     }));
     expect(admitted.kind).toBe('admitted');
     if (admitted.kind !== 'admitted') throw new Error('Expected admitted run');

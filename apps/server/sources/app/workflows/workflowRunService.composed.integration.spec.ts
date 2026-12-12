@@ -575,7 +575,7 @@ describe("workflowRunService (integration)", () => {
         } });
         await retainLegacyMachineShape(seeded.machineId, shape);
         await expect(inTx(tx => admitAutomationRunTx({ tx, accountId: seeded.accountId, automationId: automation.id,
-            now: new Date(), cause: { kind: 'manual', invokedAt: Date.now() }, recipeFeaturePolicy: { workflowsEnabled: true },
+            now: new Date(), cause: { kind: 'manual', invokedAt: Date.now() },
         }))).resolves.toMatchObject({ kind: 'admitted', run: { accountId: seeded.accountId } });
     });
 
@@ -614,7 +614,7 @@ describe("workflowRunService (integration)", () => {
                 policy: { kind: 'everyMatch' } } });
         const admit = (lifecycle: boolean) => inTx(tx => admitAutomationRunTx({ tx, accountId: seeded.accountId,
             automationId: automation.id, now: new Date(), cause: lifecycle ? cause : { kind: 'manual', invokedAt: Date.now() },
-            recipeFeaturePolicy: { workflowsEnabled: true } }));
+            }));
         expect(await admit(false)).toMatchObject({ kind: 'ineligible', reason: 'noEnabledAssignment' });
         expect(await admit(true)).toMatchObject({ kind: 'admitted' });
     });
@@ -656,7 +656,7 @@ describe("workflowRunService (integration)", () => {
                 const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: automation.triggers[0]!.revision,
                     triggerKind: 'schedule', occurrenceKey: 'A'.repeat(43), occurredAt: now.getTime(), evidence: { scheduledFor: now.getTime() } });
                 const occurrence = await inTx(tx => admitAutomationRunTx({ tx, accountId: guest.accountId, automationId: automation.id,
-                    now, cause, recipeFeaturePolicy: { workflowsEnabled: true } }));
+                    now, cause, }));
                 expect(occurrence).toMatchObject({ kind: 'admitted' });
                 if (occurrence.kind !== 'admitted') throw new Error('Expected schedule occurrence admission');
                 await expect(getWorkflowRun({ accountId: guest.accountId, runId: occurrence.run.id }))
@@ -805,7 +805,7 @@ describe("workflowRunService (integration)", () => {
             cause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: scheduled.triggers[0]!.revision,
                 triggerKind: 'schedule', occurrenceKey: Buffer.alloc(32, seed).toString('base64url'),
                 occurredAt: at, evidence: { scheduledFor: at } }),
-            recipeFeaturePolicy: { workflowsEnabled: true } }));
+            }));
         const occurrence = await admitOccurrence(Date.now() - 1000, 1);
         if (occurrence.kind !== 'admitted') throw new Error(JSON.stringify(occurrence));
         await inTx(tx => setMachineAccessGrantInTx(tx, { ...grant, level: 'view' }));
@@ -912,7 +912,7 @@ describe("workflowRunService (integration)", () => {
             input: { automationId: randomUUID(), name: "Shared scheduled Workflow", enabled: true, executionRecipe: recipe,
                 assignments: [{ machineId: custodian.machineId, enabled: true, priority: 0 }], triggers: [] } });
         const occurrence = await inTx(tx => admitAutomationRunTx({ tx, accountId: guest.accountId, automationId: automation.id,
-            now: new Date(), cause: { kind: "manual", invokedAt: Date.now() }, recipeFeaturePolicy: { workflowsEnabled: true } }));
+            now: new Date(), cause: { kind: "manual", invokedAt: Date.now() }, }));
         expect(occurrence.kind).toBe("admitted");
         await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: custodian.accountId, machineId: custodian.machineId,
             principal: { kind: "account", accountId: guest.accountId } }));
@@ -922,7 +922,7 @@ describe("workflowRunService (integration)", () => {
             .rejects.toMatchObject({ code: "target_unavailable" });
         expect(await db.automationRun.count({ where: { id: nextRunId } })).toBe(0);
         const nextOccurrence = await inTx(tx => admitAutomationRunTx({ tx, accountId: guest.accountId, automationId: automation.id,
-            now: new Date(), cause: { kind: "manual", invokedAt: Date.now() + 1 }, recipeFeaturePolicy: { workflowsEnabled: true } }));
+            now: new Date(), cause: { kind: "manual", invokedAt: Date.now() + 1 }, }));
         expect(nextOccurrence).toEqual({ kind: "ineligible", reason: "target_unavailable" });
         const claimed = await claimAutomationRun({ accountId: guest.accountId, machineId: custodian.machineId,
             leaseDurationMs: 30_000, scope: "workflow", recipeFeaturePolicy: { workflowsEnabled: true },
@@ -1424,7 +1424,7 @@ describe("workflowRunService (integration)", () => {
             evidence: { event: "parentTurnCompleted", sourceSessionId: seeded.sessionId, sourceTurnId: "retained-turn", policy: { kind: "everyMatch" } } });
         const admit = (manual: boolean) => inTx(tx => admitAutomationRunTx({ tx, accountId: seeded.accountId,
             automationId: automation.id, now: new Date(), cause: manual ? { kind: "manual", invokedAt: Date.now() } : cause,
-            recipeFeaturePolicy: { workflowsEnabled: true } }));
+            }));
         const triggered = await admit(false);
         const manual = await admit(true);
         if (triggered.kind !== "admitted" || manual.kind !== "admitted") throw new Error("Expected real Automation admission");
@@ -1489,7 +1489,7 @@ describe("workflowRunService (integration)", () => {
             triggerId: trigger.id, triggerRevision: 1, occurrenceKey: "A".repeat(43), occurredAt: Date.now(),
             evidence: { event: "parentTurnCompleted", sourceSessionId: source.id, sourceTurnId: "observed-turn", policy: { kind: "everyMatch" } } });
         const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId: seeded.accountId,
-            automationId: automation.id, now: new Date(), cause, recipeFeaturePolicy: { workflowsEnabled: true } }));
+            automationId: automation.id, now: new Date(), cause, }));
         if (admitted.kind !== "admitted") throw new Error("Expected real lifecycle admission");
         const runId = admitted.run.id;
         const claimed = await claimAutomationRun({ accountId: seeded.accountId, machineId: seeded.machineId,
@@ -1531,7 +1531,7 @@ describe("workflowRunService (integration)", () => {
             assignments: [{ machineId: seeded.machineId, enabled: true, priority: 0 }], triggers: [] } });
         const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId: seeded.accountId,
             automationId: automation.id, now: new Date(), cause: { kind: "manual", invokedAt: Date.now() },
-            recipeFeaturePolicy: { workflowsEnabled: true } }));
+            }));
         if (admitted.kind !== "admitted") throw new Error("Expected real Automation admission");
         const runId = admitted.run.id;
         const claimed = await claimAutomationRun({ accountId: seeded.accountId, machineId: seeded.machineId,

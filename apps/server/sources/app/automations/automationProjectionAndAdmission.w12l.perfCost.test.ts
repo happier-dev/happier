@@ -191,6 +191,7 @@ describe('W12-L Automations projection & batch admission cost contracts', () => 
             workflowDefinitionId: null,
             cloudSiteId: null,
             cloudJobKind: null,
+            cloudDataViewId: null,
             cloudScheduledPostId: null,
             cloudTeamId: null,
             cloudMediaHandoffs: null,
@@ -340,7 +341,6 @@ describe('W12-L Automations projection & batch admission cost contracts', () => 
             tx,
             accountId,
             knownAbsentOccurrences: true,
-            recipeFeaturePolicy: { workflowsEnabled: true },
             admissions: automations.map((automation, index) => ({
                 automationId: automation.id,
                 cause: { kind: 'manual' as const, invokedAt: now.getTime() },

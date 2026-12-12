@@ -591,7 +591,7 @@ describe('Environment-owned Automation controller assignment', () => {
         const before = await getAutomation({ accountId: owner.id, automationId: linked.id });
         expect(before?.assignments.map(row => row.machineId)).toEqual([first.id]);
         const running = await runAutomationNow({ accountId: owner.id, automationId: linked.id,
-            recipeFeaturePolicy: { workflowsEnabled: true } });
+            });
         if (!running) throw new Error('Expected admitted Workflow Run');
         const frozen = await db.automationRun.findUniqueOrThrow({ where: { id: running.id } });
         const frozenAssignments = await db.automationRunAssignment.findMany({ where: { runId: running.id } });
@@ -635,7 +635,7 @@ describe('Environment-owned Automation controller assignment', () => {
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: running.id } })).toEqual(frozen);
         expect(await db.automationRunAssignment.findMany({ where: { runId: running.id } })).toEqual(frozenAssignments);
         const nextRun = await runAutomationNow({ accountId: owner.id, automationId: linked.id,
-            recipeFeaturePolicy: { workflowsEnabled: true } });
+            });
         if (!nextRun) throw new Error('Expected future Workflow Run');
         expect((await db.automationRunAssignment.findMany({ where: { runId: nextRun.id } })).map(row => row.machineId)).toEqual([next.id]);
         expect((await updateAutomation({ accountId: owner.id, automationId: ordinary.id,
@@ -741,7 +741,7 @@ describe('Environment-owned Automation controller assignment', () => {
         await expect(updateAutomation({ accountId: creator.id, authentication, automationId: automation.id,
             input: { name: 'Creator cannot keep authoring' } })).rejects.toBeInstanceOf(AutomationValidationError);
         await expect(runAutomationNow({ accountId: creator.id, automationId: automation.id,
-            recipeFeaturePolicy: { workflowsEnabled: true } })).rejects.toBeInstanceOf(AutomationValidationError);
+            })).rejects.toBeInstanceOf(AutomationValidationError);
         await expect(createAutomationTrigger({ accountId: creator.id, authentication, automationId: automation.id,
             triggerId: crypto.randomUUID(), trigger: { kind: 'schedule', enabled: true,
                 schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } } }))

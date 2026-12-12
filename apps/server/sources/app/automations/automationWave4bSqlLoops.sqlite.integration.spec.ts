@@ -719,7 +719,6 @@ describe('Wave 4B server SQL batching contracts (SQLite real DB)', () => {
             inTx(tx => admitAutomationRunsTx({
                 tx,
                 accountId: account.id,
-                recipeFeaturePolicy: { workflowsEnabled: true },
                 admissions: [{
                     automationId: automation.id,
                     now: admitAt,

@@ -79,7 +79,8 @@ vi.mock("@/app/serverIdentity/serverIdentity", () => ({
     readCurrentServerIdentityId: vi.fn(() => "srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
 }));
 
-vi.mock("@/app/changes/markAccountChanged", () => ({
+vi.mock("@/app/changes/markAccountChanged", async (importOriginal) => ({
+    ...await importOriginal<typeof import("@/app/changes/markAccountChanged")>(),
     markAccountChanged: vi.fn(async () => ({ resolveCursor: () => 1 })),
     acquireAccountChangePublicationLocksInTx: vi.fn(async () => {}),
     flushAccountChangesInTx: vi.fn(async () => {}),
@@ -205,6 +206,7 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
         mockState.acquireAccountEncryptionTransitionFenceInTx.mockResolvedValue({
             status: "ready",
             account: { currentness: { encryptionMode: "plain" }, version: 1, contentKeyFingerprint: null },
+            assertOwner: vi.fn(),
         });
     });
 
@@ -276,6 +278,9 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
                         scopeSessionId: null,
                         workflowDefinitionId: null,
                         targetType: null,
+                        cloudJobKind: null,
+                        cloudSiteId: null,
+                        cloudDataViewId: null,
                         templateVersion: 1,
                         templateCiphertext,
                         assignments: [{
@@ -464,6 +469,9 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
                 }),
             },
             automationTrigger: {
+                updateManyAndReturn: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
+                    lifecycleRows.filter(({ id }) => where.id.in.includes(id)).map(({ id }) => ({ id })),
+                ),
                 updateMany: vi.fn(async (args: { data?: { revision?: { increment: number } } }) => {
                     if (args.data && "revision" in args.data) {
                         scopedLockUpdateManyCalls += 1;
@@ -502,12 +510,12 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
                 findMany: vi.fn(async () => [
                     {
                         id: "auto-s1", enabled: true, scopeSessionId: "sess-1", workflowDefinitionId: null,
-                        targetType: null, templateVersion: 1, templateCiphertext,
+                        targetType: null, cloudJobKind: null, cloudSiteId: null, cloudDataViewId: null, templateVersion: 1, templateCiphertext,
                         assignments: [{ machineId: "machine-one", priority: 0, machine: { accountId: "acc-1", installationId: null, revokedAt: null, replacedByMachineId: null, active: true, presenceTransitions: [] } }],
                     },
                     {
                         id: "auto-s2", enabled: true, scopeSessionId: "sess-1", workflowDefinitionId: null,
-                        targetType: null, templateVersion: 1, templateCiphertext,
+                        targetType: null, cloudJobKind: null, cloudSiteId: null, cloudDataViewId: null, templateVersion: 1, templateCiphertext,
                         assignments: [{ machineId: "machine-one", priority: 0, machine: { accountId: "acc-1", installationId: null, revokedAt: null, replacedByMachineId: null, active: true, presenceTransitions: [] } }],
                     },
                 ]),
@@ -672,6 +680,8 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
         let runCounter = 0;
 
         const tx = {
+            homeSettings: { findUnique: async () => null },
+            homeGovernancePolicy: { findUnique: async () => null },
             machine: machineBoundary.db.machine,
             automation: {
                 findMany: vi.fn(async () => [{
@@ -680,6 +690,9 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
                     scopeSessionId: null,
                     workflowDefinitionId: null,
                     targetType: null,
+                    cloudJobKind: null,
+                    cloudSiteId: null,
+                    cloudDataViewId: null,
                     templateVersion: 1,
                     templateCiphertext,
                     assignments: [{
@@ -723,7 +736,6 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
             const results = await inTx((activeTx) => admitAutomationRunsTx({
                 tx: activeTx,
                 accountId: "acc-1",
-                recipeFeaturePolicy: { workflowsEnabled: true },
                 admissions: [
                     { automationId: "auto-wf-1", now: new Date(1000), cause: { kind: "manual", invokedAt: 1000 }, manualIdempotencyKey: "k1" },
                     { automationId: "auto-wf-1", now: new Date(1000), cause: { kind: "manual", invokedAt: 1000 }, manualIdempotencyKey: "k2" },
@@ -773,7 +785,6 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
         await expect(inTx((activeTx) => admitAutomationRunsTx({
             tx: activeTx,
             accountId: "acc-1",
-            recipeFeaturePolicy: { workflowsEnabled: true },
             admissions: [{
                 automationId: "auto-wf-1",
                 now: new Date(1000),

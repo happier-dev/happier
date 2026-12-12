@@ -59,7 +59,6 @@ import {
     deleteAutomationTrigger,
     getAutomation,
     listAutomationDefinitionsPage,
-    listAutomations,
     migrateAutomationAccountEncryptionInTx,
     reconcileAutomationDefinition,
     runAutomationNow,
@@ -1181,17 +1180,16 @@ describe("automationCrudService (integration)", () => {
                 executionRecipe: workflowRecipe(1, machineId), assignments: [{ machineId }], triggers: [],
             },
         });
+        harness.resetEnv({ HAPPIER_FEATURE_WORKFLOWS__ENABLED: "0" });
         const workflowAdmission = await inTx(async (tx) => await admitAutomationRunTx({
                 tx, accountId: account.id, automationId: workflow.id, now: new Date(),
                 cause: { kind: "manual", invokedAt: Date.now() },
-                recipeFeaturePolicy: { workflowsEnabled: false },
             }));
 
         expect(workflowAdmission).toEqual({ kind: "ineligible", reason: "featureDisabled" });
         await expect(runAutomationNow({
             accountId: account.id,
             automationId: workflow.id,
-            recipeFeaturePolicy: { workflowsEnabled: false },
         })).rejects.toThrow(/featureDisabled/);
         await expect(db.automationRun.count({ where: { automationId: workflow.id } })).resolves.toBe(0);
     });
@@ -1370,7 +1368,7 @@ describe("automationCrudService (integration)", () => {
             select: { id: true },
         });
 
-        const listed = await listAutomations({ accountId: account.id });
+        const { automations: listed } = await listAutomationDefinitionsPage({ accountId: account.id, details: true });
         const listedAutomation = listed.find((row) => row.id === automation.id);
         expect(listedAutomation).toBeDefined();
         const listedEventTrigger = listedAutomation!.triggers.find((trigger) => trigger.kind === "pluginEvent");
@@ -1846,7 +1844,7 @@ describe("automationCrudService (integration)", () => {
         await expect(deleteAutomation({
             accountId: account.id, automationId: created.id,
         })).resolves.toEqual({ removedRevision: created.templateVersion });
-        await expect(listAutomations({ accountId: account.id })).resolves.toEqual([]);
+        await expect(listAutomationDefinitionsPage({ accountId: account.id })).resolves.toMatchObject({ automations: [] });
         await expect(db.automationRun.findUniqueOrThrow({
             where: { id: admitted.id },
             select: {

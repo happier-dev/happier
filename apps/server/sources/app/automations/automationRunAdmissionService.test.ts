@@ -40,6 +40,8 @@ function fixture(change: 'missing' | 'disabled' | 'scope' | 'kind' | 'selector' 
   // committed after Conversation preflight and before canonical admission's locked reread.
   const tx = {
     machine: createMachineAdmissionPersistenceBoundary('account-one').db.machine,
+    homeSettings: { findUnique: async () => null },
+    homeGovernancePolicy: { findUnique: async () => null },
     automationTrigger: {
       findMany: async (input: { select: { kind?: boolean } }) => input.select.kind
         ? row() ? [row()] : [] : [{ id: triggerId }],
@@ -50,9 +52,11 @@ function fixture(change: 'missing' | 'disabled' | 'scope' | 'kind' | 'selector' 
     account: { findUnique: async () => ({ encryptionMode: change === 'encryptedRevision' ? 'e2ee' : 'plain' }) },
     automation: { findMany: async () => [{ id: 'automation-one', enabled: true, scopeSessionId: scopedTrigger.sessionId,
       targetType: null, templateVersion: 1, templateCiphertext: definition.serialized,
+      cloudJobKind: null, cloudSiteId: null, cloudDataViewId: null,
       assignments: [{ machineId: 'machine-one', priority: 0,
         machine: { accountId: 'account-one', revokedAt: null, replacedByMachineId: null } }] }] },
     automationRun: { findMany: async () => [] },
+    session: { findMany: async () => [] },
   };
   // Narrow synthetic persistent database adapter: the real admission, locking and selector codec run.
   return tx as unknown as Tx;
@@ -64,7 +68,7 @@ describe('canonical scoped Conversation run admission', () => {
     ['kind', 'triggerKindMismatch'], ['selector', 'triggerKindMismatch'], ['encryptedRevision', 'triggerKindMismatch'],
   ] as const)('rereads %s trigger state after the existing lock', async (change, reason) => {
     const result = await admitAutomationRunTx({ tx: fixture(change), accountId: 'account-one', automationId: 'automation-one',
-      now: new Date(100), recipeFeaturePolicy: { workflowsEnabled: true }, scopedConversationTrigger: scopedTrigger,
+      now: new Date(100), scopedConversationTrigger: scopedTrigger,
       cause: { kind: 'conversation', triggerId, occurrenceKey: deriveAutomationManualOccurrenceKeyV1({
         automationId: 'automation-one', idempotencyKey: 'occurrence-one' }), occurredAt: 100 },
       triggerEvidenceEnvelope: JSON.stringify({ t: 'plain', v: { text: 'PR changed' } }),

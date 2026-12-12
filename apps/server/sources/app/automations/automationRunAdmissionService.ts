@@ -374,6 +374,16 @@ export type PreloadedAutomationAdmissionTrigger = AutomationAdmissionTrigger & R
     scopeSessionId: string | null;
 }>;
 
+export function toPreloadedAdmissionTrigger(
+    trigger: Omit<AutomationAdmissionTrigger, "definitionEnvelope"> & Readonly<{
+        automation: { scopeSessionId: string | null };
+    }>,
+): PreloadedAutomationAdmissionTrigger {
+    const { id, automationId, enabled, revision, kind, scheduleKind } = trigger;
+    return { id, automationId, enabled, revision, kind, scheduleKind, definitionEnvelope: null,
+        scopeSessionId: trigger.automation.scopeSessionId };
+}
+
 type ParsedAutomationTemplate =
     | Readonly<{
         kind: "workflow";
@@ -967,7 +977,6 @@ export async function admitAutomationRunsTx(params: Readonly<{
     presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
     /** Action matching uses current trigger routing only for occurrences that have no retained Run. */
     qualifyNew?: QualifyNewAutomationRuns;
-    recipeFeaturePolicy?: AutomationRecipeFeaturePolicy;
     /** Triggers already read inside this transaction; unscoped rows skip redundant trigger queries. */
     preloadedTriggers?: ReadonlyMap<string, PreloadedAutomationAdmissionTrigger>;
     /** Caller already verified all occurrence keys are absent in this transaction (trusted only when no new scoped lock wait occurs). */
@@ -1154,14 +1163,8 @@ export async function admitAutomationRunsTx(params: Readonly<{
     if (eligibleAdmissions.length === 0) return results;
 
     const automationIds = [...new Set(eligibleAdmissions.map(({ request }) => request.automationId))];
-    let initialHomeEffectiveEnv: NodeJS.ProcessEnv | undefined;
-    let recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
-    if (params.recipeFeaturePolicy) {
-        recipeFeaturePolicy = params.recipeFeaturePolicy;
-    } else {
-        initialHomeEffectiveEnv = await readHomeEffectiveEnv({ tx: params.tx });
-        recipeFeaturePolicy = await resolveAutomationRecipeFeaturePolicy({ env: initialHomeEffectiveEnv });
-    }
+    const homeEffectiveEnv = await readHomeEffectiveEnv({ tx: params.tx });
+    const recipeFeaturePolicy = await resolveAutomationRecipeFeaturePolicy({ env: homeEffectiveEnv });
     const automations = await collectTxChunks(
         automationPortableQueryChunks({
             values: automationIds,
@@ -1358,7 +1361,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
     }
     const batchCache: AutomationRunBatchAdmissionCache = {
         ...(params.accountFence ? { accountFence: params.accountFence } : {}),
-        ...(initialHomeEffectiveEnv ? { homeEffectiveEnv: initialHomeEffectiveEnv } : {}),
+        homeEffectiveEnv,
     };
     for (const [index, result] of prepared.entries()) {
         if (params.shouldStop?.()) break;
@@ -1425,7 +1428,6 @@ export async function admitAutomationRunsTx(params: Readonly<{
 export async function admitAutomationRunTx(params: Readonly<{
     tx: Tx;
     accountId: string;
-    recipeFeaturePolicy?: AutomationRecipeFeaturePolicy;
     knownAbsentOccurrences?: boolean;
     presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
     accountFence?: ReadyAccountEncryptionTransitionFence;
@@ -1434,7 +1436,6 @@ export async function admitAutomationRunTx(params: Readonly<{
         tx: params.tx,
         accountId: params.accountId,
         admissions: [params],
-        ...(params.recipeFeaturePolicy ? { recipeFeaturePolicy: params.recipeFeaturePolicy } : {}),
         ...(params.knownAbsentOccurrences !== undefined ? { knownAbsentOccurrences: params.knownAbsentOccurrences } : {}),
         ...(params.presetPoolSelections ? { presetPoolSelections: params.presetPoolSelections } : {}),
         ...(params.accountFence ? { accountFence: params.accountFence } : {}),

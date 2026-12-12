@@ -191,7 +191,7 @@ describe('Consent Run admission (real database)', () => {
             const now = new Date();
             const result = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id,
                 automationId: automation.id, runTargetMachineId: machine.id, now,
-                recipeFeaturePolicy: { workflowsEnabled: true }, cause: { kind: 'manual', invokedAt: now.getTime() } }));
+                cause: { kind: 'manual', invokedAt: now.getTime() } }));
             expect(result.kind).toBe('admitted');
             if (result.kind !== 'admitted') throw new Error(JSON.stringify(result));
             expect(await db.automationRunAssignment.findMany({ where: { runId: result.run.id },
@@ -206,7 +206,7 @@ describe('Consent Run admission (real database)', () => {
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
         const now = new Date();
         expect(await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id, automationId: automation.id,
-            runTargetMachineId: foreignMachine.id, now, recipeFeaturePolicy: { workflowsEnabled: true },
+            runTargetMachineId: foreignMachine.id, now,
             cause: { kind: 'manual', invokedAt: now.getTime() } })))
             .toEqual({ kind: 'ineligible', reason: 'noEnabledAssignment' });
     });

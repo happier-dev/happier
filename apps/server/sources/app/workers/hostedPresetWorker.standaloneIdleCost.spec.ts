@@ -137,7 +137,6 @@ describe('hostedPresetWorker standalone all / no-Redis idle cost contract', () =
                 manualIdempotencyKey: randomUUID(),
                 triggerEvidenceEnvelope: null,
                 now,
-                recipeFeaturePolicy: { workflowsEnabled: true },
             }));
             expect(admitted.kind).toBe('admitted');
             await worker.settled();

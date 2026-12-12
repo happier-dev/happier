@@ -8,7 +8,7 @@ import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actio
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
-import { createAutomation, deleteAutomation, getAutomation, listAutomations, listAutomationDefinitionsPage,
+import { createAutomation, deleteAutomation, getAutomation, listAutomationDefinitionsPage,
     reconcileAutomationDefinition, runAutomationNow, updateAutomation } from './automationCrudService';
 import { toAutomationDefinitionDetailApiDto, toAutomationDefinitionListItemApiDto } from './automationApiProjection';
 
@@ -33,8 +33,11 @@ describe('Workflow trigger removal through the Action and retained SQLite owners
                     return { automations: page.automations.map(row => toAutomationDefinitionDetailApiDto(row, witness, null)),
                         nextCursor: page.nextCursor };
                 },
-                list: async () => ({ automations: (await listAutomations({ accountId }))
-                    .map(row => toAutomationDefinitionListItemApiDto(row, null)), nextCursor: null }),
+                list: async (input) => {
+                    const page = await listAutomationDefinitionsPage({ accountId, ...input });
+                    return { automations: page.automations.map(row => toAutomationDefinitionListItemApiDto(row, null)),
+                        nextCursor: page.nextCursor };
+                },
                 get: async (automationId) => {
                     const row = await getAutomation({ accountId, automationId });
                     return row ? toAutomationDefinitionDetailApiDto(row, witness, null) : null;
@@ -104,7 +107,7 @@ describe('Workflow trigger removal through the Action and retained SQLite owners
         expect(await executor(f.accountId).execute('workflow.trigger.remove', { automationId: f.automationId }, human))
             .toEqual({ ok: true, result: { automationId: f.automationId, deleted: true, removedRevision: live!.templateVersion } });
         expect(await getAutomation({ accountId: f.accountId, automationId: f.automationId })).toBeNull();
-        expect(await listAutomations({ accountId: f.accountId })).toEqual([]);
+        await expect(listAutomationDefinitionsPage({ accountId: f.accountId })).resolves.toMatchObject({ automations: [] });
         expect(await db.automation.findUniqueOrThrow({ where: { id: f.automationId } }))
             .toMatchObject({ enabled: false, deletedAt: expect.any(Date) });
         expect(await db.automationAssignment.count({ where: { automationId: f.automationId } })).toBe(0);

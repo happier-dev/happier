@@ -6,7 +6,6 @@ import type { Prisma } from '@prisma/client';
 import {
     decodeScheduleTriggerPolicyEnvelopeV1,
     resolveWorkflowOverlapAdmissionV1,
-    type WorkflowActiveRunSnapshotV1,
 } from "@/app/workflows/workflowPreflightAndDedupe";
 import { resolveReadableWorkflowRunIdsInTx } from "@/app/workflows/workflowRunAccess";
 import { db } from "@/storage/db";
@@ -18,8 +17,9 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import {
     admitAutomationRunsTx,
     type AutomationRunAdmissionRequest,
-    type PreloadedAutomationAdmissionTrigger,
+    toPreloadedAdmissionTrigger,
 } from "./automationRunAdmissionService";
+import { readActiveAutomationRunsByTriggerId } from "./automationActiveRuns";
 import { computeNextDueAtForAutomation } from "./automationSchedulingService";
 import type { AutomationListItem, AutomationRunItem, AutomationScheduleKind } from "./automationTypes";
 import { AUTOMATION_RUN_TERMINAL_STATES, isTerminalAutomationRunState } from "./automationTypes";
@@ -301,37 +301,17 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
         const overlapCheckTriggerIds = [...new Set(matched.flatMap((item) => (
             item.oneOpen || item.overlapPolicy !== undefined ? [item.trigger.id] : []
         )))];
-        const openRuns = overlapCheckTriggerIds.length === 0
-            ? []
-            : (await Promise.all(portableQueryChunks({
-                values: overlapCheckTriggerIds,
-                bindingsPerValue: 1,
-                fixedBindings: 1 + AUTOMATION_RUN_TERMINAL_STATES.length,
-            }).map((ids) => params.tx.automationRun.findMany({
-                where: openScheduleOccurrencesWhere({ in: [...ids] }),
-                select: { id: true, triggerId: true, automationId: true, occurrenceKey: true, subjectKey: true },
-            })))).flat();
-        const openRunsByKey = new Map<string, Array<{ id: string; occurrenceKey: string | null; subjectKey: string | null }>>();
-        for (const run of openRuns) {
-            if (run.triggerId === null || run.automationId === null) continue;
-            const key = `${run.triggerId}\u0000${run.automationId}`;
-            const list = openRunsByKey.get(key) ?? [];
-            list.push({ id: run.id, occurrenceKey: run.occurrenceKey, subjectKey: run.subjectKey });
-            openRunsByKey.set(key, list);
-        }
+        const openRunsByTriggerId = await readActiveAutomationRunsByTriggerId(
+            params.tx, overlapCheckTriggerIds, "schedule",
+        );
 
         const eligible = matched.flatMap<(typeof matched)[number] & {
             terminalSkippedReason?: "overlap_coalesced";
         }>((item) => {
             if (!item.oneOpen && item.overlapPolicy === undefined) return [item];
-            const openForTrigger = openRunsByKey.get(`${item.trigger.id}\u0000${item.trigger.automationId}`);
-            if (!openForTrigger || openForTrigger.length === 0) return [item];
-            const activeRuns: WorkflowActiveRunSnapshotV1[] = [];
-            for (const run of openForTrigger) {
-                if (run.occurrenceKey !== item.occurrenceKey) {
-                    activeRuns.push({ runId: run.id, subjectKey: run.subjectKey });
-                }
-            }
+            const activeRuns = (openRunsByTriggerId.get(item.trigger.id) ?? []).filter(
+                (run) => run.automationId === item.trigger.automationId && run.occurrenceKey !== item.occurrenceKey,
+            );
             if (activeRuns.length === 0) return [item];
             const overlap = resolveWorkflowOverlapAdmissionV1({
                 triggerKind: "schedule",
@@ -362,18 +342,9 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                 },
                 ...(item.terminalSkippedReason ? { terminalSkippedReason: item.terminalSkippedReason } : {}),
             }));
-            const preloadedTriggers = new Map<string, PreloadedAutomationAdmissionTrigger>(
-                eligible.map((item) => [item.trigger.id, {
-                    id: item.trigger.id,
-                    automationId: item.trigger.automationId,
-                    enabled: true,
-                    revision: item.trigger.revision,
-                    kind: "schedule",
-                    scheduleKind: item.trigger.scheduleKind,
-                    definitionEnvelope: null,
-                    scopeSessionId: item.trigger.automation.scopeSessionId,
-                }] as const),
-            );
+            const preloadedTriggers = new Map(eligible.map(({ trigger }) => [
+                trigger.id, toPreloadedAdmissionTrigger({ ...trigger, enabled: true, kind: "schedule" }),
+            ] as const));
             const results = await admitAutomationRunsTx({
                 tx: params.tx,
                 accountId,

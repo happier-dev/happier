@@ -158,7 +158,7 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
         const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id,
             automationId: automation.id, cause: { kind: 'manual', invokedAt: now.getTime() },
             manualIdempotencyKey: randomUUID(), triggerEvidenceEnvelope: null, now,
-            recipeFeaturePolicy: { workflowsEnabled: true } }));
+            }));
         expect(admitted.kind).toBe('admitted');
         if (admitted.kind !== 'admitted') throw new Error('Run admission failed');
         await vi.waitFor(async () => {
@@ -349,7 +349,7 @@ it('drains past an older non-hosted window and a full page of failed hosted jobs
     })) });
     const eligible = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id, automationId: hosted.id,
         cause: { kind: 'manual', invokedAt: Date.now() }, manualIdempotencyKey: randomUUID(),
-        triggerEvidenceEnvelope: null, now: new Date(), recipeFeaturePolicy: { workflowsEnabled: true } }));
+        triggerEvidenceEnvelope: null, now: new Date(), }));
     if (eligible.kind !== 'admitted') throw new Error(`Fixture not admitted: ${eligible.kind}`);
     const rejected = Array.from({ length: 32 }, () => randomUUID());
     await db.automationRun.createMany({ data: rejected.map(id => ({
@@ -362,7 +362,7 @@ it('drains past an older non-hosted window and a full page of failed hosted jobs
     } });
     const afterEdit = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id, automationId: hosted.id,
         cause: { kind: 'manual', invokedAt: Date.now() }, manualIdempotencyKey: randomUUID(),
-        triggerEvidenceEnvelope: null, now: new Date(), recipeFeaturePolicy: { workflowsEnabled: true } }));
+        triggerEvidenceEnvelope: null, now: new Date(), }));
     if (afterEdit.kind !== 'admitted') throw new Error(`Fixture not admitted: ${afterEdit.kind}`);
     await db.managedMachinePreset.delete({ where: { id: retiredPresetId } });
     const requested: string[] = [];
@@ -456,7 +456,7 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
         const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id,
             automationId: automation.id, cause: { kind: 'manual', invokedAt: now.getTime() },
             manualIdempotencyKey: randomUUID(), triggerEvidenceEnvelope: null, now,
-            recipeFeaturePolicy: { workflowsEnabled: true } }));
+            }));
         expect(admitted.kind).toBe('admitted');
         if (admitted.kind !== 'admitted') throw new Error('Run admission failed');
         const checkHostedTerms = scenario === 'terms-required' || scenario === 'terms-consented';
@@ -898,7 +898,7 @@ it.each(['complete', 'missing-project', 'silent'] as const)('provisions Vercel f
     const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id,
         automationId: automation.id, cause: { kind: 'manual', invokedAt: now.getTime() },
         manualIdempotencyKey: randomUUID(), triggerEvidenceEnvelope: null, now,
-        recipeFeaturePolicy: { workflowsEnabled: true } }));
+        }));
     expect(admitted.kind).toBe('admitted');
     const keys = tweetnacl.sign.keyPair();
     const calls: string[] = [];
@@ -1166,7 +1166,7 @@ it('reaps a confirmed-absent may-exist orphan without acquiring again or looping
     const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id,
         automationId: automation.id, cause: { kind: 'manual', invokedAt: now.getTime() },
         manualIdempotencyKey: randomUUID(), triggerEvidenceEnvelope: null, now,
-        recipeFeaturePolicy: { workflowsEnabled: true } }));
+        }));
     expect(admitted.kind).toBe('admitted');
     if (admitted.kind !== 'admitted') throw new Error('Run admission failed');
     const job = await transactions.inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {

@@ -1234,7 +1234,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 return admitAutomationRunTx({
                     tx, accountId: account.accountId, automationId,
                     cause: { kind: 'manual', invokedAt: now.getTime() }, triggerEvidenceEnvelope: null,
-                    manualIdempotencyKey: randomUUID(), now, recipeFeaturePolicy: { workflowsEnabled: true },
+                    manualIdempotencyKey: randomUUID(), now,
                 });
             });
             const queued = await queueRun();
@@ -1855,7 +1855,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 const admission = await admitAutomationRunTx({
                     tx, accountId: account.accountId, automationId: targetAutomationId, runTargetMachineId,
                     cause: { kind: 'manual', invokedAt: now.getTime() }, triggerEvidenceEnvelope: null,
-                    manualIdempotencyKey: randomUUID(), now, recipeFeaturePolicy: { workflowsEnabled: true },
+                    manualIdempotencyKey: randomUUID(), now,
                 });
                 if (admission.kind !== 'admitted') throw new Error('Expected admitted Workflow Run');
                 return admission.run.id;
@@ -1982,7 +1982,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             const run = await inTx(tx => admitAutomationRunTx({
                 tx, accountId: account.accountId, automationId,
                 cause: { kind: 'manual', invokedAt: now.getTime() }, triggerEvidenceEnvelope: null,
-                manualIdempotencyKey: randomUUID(), now, recipeFeaturePolicy: { workflowsEnabled: true },
+                manualIdempotencyKey: randomUUID(), now,
             }));
             expect(run.kind).toBe('admitted');
             if (run.kind !== 'admitted') throw new Error('Expected admitted cold Workflow Run');
@@ -2071,7 +2071,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 const admitted = await inTx(tx => admitAutomationRunTx({
                     tx, accountId: account.accountId, automationId,
                     cause: { kind: 'manual', invokedAt: now.getTime() }, triggerEvidenceEnvelope: null,
-                    manualIdempotencyKey: randomUUID(), now, recipeFeaturePolicy: { workflowsEnabled: true },
+                    manualIdempotencyKey: randomUUID(), now,
                 }));
                 if (admitted.kind !== 'admitted') throw new Error('Expected re-armed Run');
                 const guestId = randomUUID();
@@ -2328,7 +2328,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             manualIdempotencyKey: randomUUID(),
             triggerEvidenceEnvelope: null,
             now,
-            recipeFeaturePolicy: { workflowsEnabled: true },
         }));
         expect(admitted.kind).toBe('admitted');
         if (admitted.kind !== 'admitted') throw new Error('Expected admitted run');
@@ -2427,7 +2426,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             manualIdempotencyKey: randomUUID(),
             triggerEvidenceEnvelope: null,
             now,
-            recipeFeaturePolicy: { workflowsEnabled: true },
         }));
         expect(admitted.kind).toBe('admitted');
         if (admitted.kind !== 'admitted') throw new Error('Expected admitted run');
@@ -2523,7 +2521,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             manualIdempotencyKey: randomUUID(),
             triggerEvidenceEnvelope: null,
             now,
-            recipeFeaturePolicy: { workflowsEnabled: true },
         }));
         expect(secondAdmitted.kind).toBe('admitted');
         if (secondAdmitted.kind !== 'admitted') throw new Error('Expected admitted second run');
@@ -2711,7 +2708,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             manualIdempotencyKey: randomUUID(),
             triggerEvidenceEnvelope: null,
             now,
-            recipeFeaturePolicy: { workflowsEnabled: true },
         }));
         expect(admittedRun.kind).toBe('admitted');
         if (admittedRun.kind !== 'admitted') throw new Error('Expected admitted run');
@@ -2977,7 +2973,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             manualIdempotencyKey: randomUUID(),
             triggerEvidenceEnvelope: null,
             now,
-            recipeFeaturePolicy: { workflowsEnabled: true },
         }));
         expect(secondAdmitted.kind).toBe('admitted');
         if (secondAdmitted.kind !== 'admitted') throw new Error('Expected admitted second run');
@@ -3067,7 +3062,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             manualIdempotencyKey: randomUUID(),
             triggerEvidenceEnvelope: null,
             now,
-            recipeFeaturePolicy: { workflowsEnabled: true },
         }));
         expect(admitted.kind).toBe('admitted');
         if (admitted.kind !== 'admitted') throw new Error('Expected admitted run');
@@ -3165,7 +3159,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             manualIdempotencyKey: randomUUID(),
             triggerEvidenceEnvelope: null,
             now,
-            recipeFeaturePolicy: { workflowsEnabled: true },
         }));
         expect(admitted.kind).toBe('admitted');
         if (admitted.kind !== 'admitted') throw new Error('Expected admitted run');

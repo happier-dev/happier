@@ -365,7 +365,6 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
             manualIdempotencyKey: `a2-trigger-${randomUUID()}`,
             triggerEvidenceEnvelope: null,
             now,
-            recipeFeaturePolicy: { workflowsEnabled: true },
         }));
         expect(admitted.kind).toBe('admitted');
         if (admitted.kind !== 'admitted') throw new Error('Expected admitted run');

@@ -278,7 +278,6 @@ describe("automationClaimService (integration)", () => {
             input: { priority: "high", maxConcurrentRuns: 1 } });
         const admit = async (rule: typeof normal, now: Date) => {
             const result = await inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: rule.id, now,
-                recipeFeaturePolicy: { workflowsEnabled: true },
                 cause: AutomationRunCauseSchema.parse({ kind: "trigger", triggerId: rule.triggerId, triggerRevision: 0,
                     triggerKind: "schedule", occurredAt: now.getTime(),
                     occurrenceKey: createHash("sha256").update(randomUUID()).digest("base64url"),
@@ -318,7 +317,6 @@ describe("automationClaimService (integration)", () => {
         const admit = async () => {
             const now = new Date();
             const result = await inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: rule.id, now,
-                recipeFeaturePolicy: { workflowsEnabled: true },
                 cause: AutomationRunCauseSchema.parse({ kind: "trigger", triggerId: rule.triggerId, triggerRevision: 0,
                     triggerKind: "schedule", occurredAt: now.getTime(),
                     occurrenceKey: createHash("sha256").update(randomUUID()).digest("base64url"),
@@ -439,7 +437,7 @@ describe("automationClaimService (integration)", () => {
         await db.automationTrigger.update({ where: { id: automation.triggerId }, data: { nextRunAt: now } });
         expect.soft((await listDaemonAssignments({ accountId, machineId }))[0]?.nextClaimAt).toBeNull();
         const admit = () => inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: automation.id, now,
-            recipeFeaturePolicy: { workflowsEnabled: true }, cause: AutomationRunCauseSchema.parse({
+            cause: AutomationRunCauseSchema.parse({
                 kind: 'trigger', triggerId: automation.triggerId, triggerRevision: 0, triggerKind: 'schedule',
                 occurredAt: now.getTime(), occurrenceKey: createHash('sha256').update(randomUUID()).digest('base64url'),
                 evidence: { scheduledFor: now.getTime() },
@@ -739,7 +737,7 @@ describe("automationClaimService (integration)", () => {
                 eventRef, sourceSelectorId, occurrenceId: randomUUID(), occurredAt: now.getTime(), payload: {},
             });
             return inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: automation.id, now,
-                recipeFeaturePolicy: { workflowsEnabled: true }, triggerEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
+                triggerEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
                 terminalSkippedReason,
                 cause: AutomationRunCauseSchema.parse({
                     kind: 'trigger', triggerId, triggerRevision: 0, triggerKind: 'pluginEvent',

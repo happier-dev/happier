@@ -258,7 +258,7 @@ describe('Review read Actions through authenticated HTTP', () => {
                     sourceInstanceId: 'selected-pr-source', sourceContractVersion: 1, observationReceivedAt: Date.now(),
                     filter: { version: null, result: 'matched' } }) });
                 const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId: owner.id, automationId: automation.id,
-                    now: new Date(), recipeFeaturePolicy: { workflowsEnabled: true }, triggerEvidenceEnvelope: frozen,
+                    now: new Date(), triggerEvidenceEnvelope: frozen,
                     executionTriggerEvidenceEnvelope: frozen, cause: { kind: 'trigger', triggerId, triggerRevision: 0,
                         triggerKind: 'pluginEvent', occurredAt: evidence.occurredAt,
                         occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }), evidence: { eventRef: event, sourceSelectorId } } }));
@@ -372,7 +372,7 @@ describe('Review read Actions through authenticated HTTP', () => {
             expect(source.prepareInputs).toHaveLength(2);
             expect(await db.reviewMetadata.count({ where: { artifact: { accountId: owner.id } } })).toBe(2);
             const manual = await runAutomationNow({ accountId: owner.id, automationId: automation.id, idempotencyKey: randomUUID(),
-                recipeFeaturePolicy: { workflowsEnabled: true } });
+                });
             if (!manual) throw new Error('Missing manual occurrence');
             const manualResult = await coordinate(await claim(manual.id)).catch(error => {
                 throw new Error('Manual PR template start failed', { cause: error });

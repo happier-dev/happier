@@ -20,7 +20,7 @@ import {
     AutomationEventSourceStatusReportError,
     reportAutomationEventSourceStatusV1,
 } from "./automationEventSourceStatusService";
-import { getAutomation, listAutomations } from "./automationCrudService";
+import { getAutomation, listAutomationDefinitionsPage } from "./automationCrudService";
 import { toAutomationDefinitionListItemApiDto } from "./automationApiProjection";
 import { loadAutomationEventStatusProjections } from "./automationEventStatusProjection";
 import { createRouteTestBuilder } from '@/app/api/testkit/routeTestBuilder';
@@ -411,7 +411,7 @@ describe("Automation Event source status", () => {
         await seed();
         await db.automation.update({ where: { id: AUTOMATION_ID }, data: { enabled: false } });
         await db.automationTrigger.update({ where: { id: TRIGGER_ID }, data: { enabled: false } });
-        const automations = await listAutomations({ accountId: ACCOUNT_ID });
+        const { automations } = await listAutomationDefinitionsPage({ accountId: ACCOUNT_ID, details: true });
         const summary = await loadAutomationEventStatusProjections({ automations });
         expect(summary.get(TRIGGER_ID)).not.toHaveProperty('payloadSchema');
         const editor = await loadAutomationEventStatusProjections({ automations, includePayloadSchemas: true });
@@ -479,7 +479,7 @@ describe("Automation Event source status", () => {
         });
         await report("backingOff", failureCode);
 
-        const automations = await listAutomations({ accountId: ACCOUNT_ID });
+        const { automations } = await listAutomationDefinitionsPage({ accountId: ACCOUNT_ID, details: true });
         const statuses = await loadAutomationEventStatusProjections({ automations });
         const listed = toAutomationDefinitionListItemApiDto(automations[0]!, null, statuses);
         const explanation = failureCode === "historyGap" ? undefined : {

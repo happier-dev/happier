@@ -359,7 +359,6 @@ describe('managed preset acquisition for unattended automation runs (real storag
             manualIdempotencyKey: idempotencyKey,
             triggerEvidenceEnvelope: null,
             now,
-            recipeFeaturePolicy: { workflowsEnabled: true },
         }));
         expect(first.kind).toBe('admitted');
         if (first.kind !== 'admitted') throw new Error('Expected admitted run');
@@ -374,7 +373,6 @@ describe('managed preset acquisition for unattended automation runs (real storag
             manualIdempotencyKey: idempotencyKey,
             triggerEvidenceEnvelope: null,
             now,
-            recipeFeaturePolicy: { workflowsEnabled: true },
         }));
         expect(duplicate.kind).toBe('rejoined');
         if (duplicate.kind !== 'rejoined') throw new Error('Expected rejoined run');
@@ -519,7 +517,6 @@ describe('managed preset acquisition for unattended automation runs (real storag
             cause: { kind: 'manual', invokedAt: now.getTime() },
             triggerEvidenceEnvelope: null,
             now,
-            recipeFeaturePolicy: { workflowsEnabled: true },
         }));
         expect(wrongHomeResult).toEqual({ kind: 'ineligible', reason: 'target_unavailable' });
 
@@ -544,7 +541,6 @@ describe('managed preset acquisition for unattended automation runs (real storag
             cause: { kind: 'manual', invokedAt: now.getTime() },
             triggerEvidenceEnvelope: null,
             now,
-            recipeFeaturePolicy: { workflowsEnabled: true },
         }));
         expect(noGrantResult).toEqual({ kind: 'ineligible', reason: 'target_unavailable' });
 
@@ -562,7 +558,6 @@ describe('managed preset acquisition for unattended automation runs (real storag
             cause: { kind: 'manual', invokedAt: now.getTime() },
             triggerEvidenceEnvelope: null,
             now,
-            recipeFeaturePolicy: { workflowsEnabled: true },
         }));
         expect(useOnlyResult).toEqual({ kind: 'ineligible', reason: 'target_unavailable' });
 
@@ -580,7 +575,6 @@ describe('managed preset acquisition for unattended automation runs (real storag
             cause: { kind: 'manual', invokedAt: now.getTime() },
             triggerEvidenceEnvelope: null,
             now,
-            recipeFeaturePolicy: { workflowsEnabled: true },
         }));
         expect(managedResult.kind).toBe('admitted');
         if (managedResult.kind !== 'admitted') throw new Error('Expected admitted cross-account run');

@@ -111,7 +111,6 @@ import type { StoredCloudMediaHandoff } from './automationCloudMediaHandoffs';
 import { invalidateCloudAutomationRunsInTx } from './automationCloudClaimService';
 import { publishHomeMonitorWake } from '@/app/workers/homeMonitorWake';
 import { isHomeMonitorTransitionEventV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
-import type { AutomationRecipeFeaturePolicy } from "./automationRecipeFeaturePolicy";
 import { validateExistingSessionAutomationTargetTx } from "./automationExistingSessionValidation";
 import { fetchAutomationAccountCurrentnessWitnessTx, projectAutomationAccountCurrentnessWitnessFromFence } from "./automationAccountCurrentness";
 import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -5050,23 +5049,6 @@ export function emitAutomationAssignmentMutationAfterTx(params: Readonly<{
     });
 }
 
-export async function listAutomations(params: {
-    accountId: string;
-
-}): Promise<AutomationListItem[]> {
-    const rows = await db.automation.findMany({
-        where: {
-            accountId: params.accountId,
-            deletedAt: null,
-        },
-        // The response projector uses stored envelopes to validate display carriers.
-        select: automationDefinitionListItemSelect,
-        orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
-    });
-
-    return (rows as AutomationListItem[]).map(projectAutomationPullRequestWatches);
-}
-
 const AUTOMATION_DEFINITION_LIST_CURSOR_PREFIX = "automation-definition-v1";
 
 function encodeAutomationDefinitionListCursor(
@@ -7572,8 +7554,6 @@ export async function runAutomationNow(params: {
     expectedCloudSeoTarget?: NonNullable<ReturnType<typeof readCloudSeoCrawlTarget>>;
     io?: MachineDaemonPresenceSocketServer;
     forwardRpcForUser?: Parameters<typeof resolveAutomationPresetPoolSelections>[0]['forwardRpcForUser'];
-
-    recipeFeaturePolicy?: AutomationRecipeFeaturePolicy;
 }): Promise<AutomationRunItem | null> {
     const idempotencyKey = params.idempotencyKey?.trim();
     if (params.idempotencyKey !== undefined && !idempotencyKey) {
@@ -7610,7 +7590,6 @@ export async function runAutomationNow(params: {
             expectedCloudSeoTarget: params.expectedCloudSeoTarget,
             ...(idempotencyKey ? { manualIdempotencyKey: idempotencyKey } : {}),
             ...(presetPoolSelections ? { presetPoolSelections } : {}),
-            ...(params.recipeFeaturePolicy ? { recipeFeaturePolicy: params.recipeFeaturePolicy } : {}),
         });
         if (admitted.kind === "ineligible") {
             if (admitted.writePolicyRefusal) throw new AccountScopedWritePolicyChangedError(admitted.writePolicyRefusal.currentness);
