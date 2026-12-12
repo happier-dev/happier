@@ -356,7 +356,7 @@ export function SeoSiteSurface(
   const critical = issues.filter((issue) => issue.severity === 'Critical');
   const counts = issueCounts(issues);
   const diff = diffRead.kind === 'ready' && diffRead.value.crawlId === diffCrawlId ? diffRead.value : null;
-  const actionError = [sync.execution, remove.execution, enrichAudit.execution].find(
+  const actionError = [crawl.execution, sync.execution, remove.execution, enrichAudit.execution].find(
     outcome => outcome.status === 'error' || outcome.status === 'outcomeUnknown');
   async function onSiteAction(id: string) {
     if (id === 'edit' || id === 'add') setSiteForm(id);

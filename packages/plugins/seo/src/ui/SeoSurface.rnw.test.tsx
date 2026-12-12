@@ -299,6 +299,28 @@ describe('the site surface', () => {
       (call.action as { localId: string }).localId === SEO_ACTION_IDS.audit)).toHaveLength(3);
   });
 
+  it('shows the crawl refusal when a site has no crawl history', async () => {
+    const boundary = handlers(false, []);
+    const cause = new PluginError({
+      code: 'seo_history_machine_unavailable',
+      message: 'The site history Machine is unavailable',
+    });
+    mounted = await mountSeo(
+      () => <SeoSiteSurface siteId="site-fathom" now={NOW} />,
+      {
+        ...boundary,
+        readResource: () => ({ ...history, bytes: new TextEncoder().encode(JSON.stringify({ items: [], searchSyncedAt: NOW })) }),
+        executeAction: (call) => {
+          if (typeof call.action === 'object' && call.action.localId === SEO_ACTION_IDS.crawlRun) throw cause;
+          return boundary.executeAction(call);
+        },
+      },
+    );
+    await mounted.pressByName('Crawl now');
+    await settle(mounted, cause.message);
+    expect(mounted.text()).toContain(cause.message);
+  });
+
   it('refreshes the SEO reads only for the published crawl facts they use', async () => {
     const boundary = handlers(false, []);
     let content = history;
