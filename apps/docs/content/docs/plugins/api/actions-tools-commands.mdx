@@ -102,6 +102,31 @@ Action signal; a running effect may retain an uncertain outcome. Workflow
 recipes continue through their existing coordinator. This is an unreleased
 0.3 development API; the Workflow editor remains a Workflow authoring surface.
 
+### Check-first Workflows (0.3 development source)
+
+Use `workflow.starters.list` to discover a Check first starter and
+`workflow.starters.resolve` to get its editable definition. For example, resolve
+`check-first-ci-failure` for the GitHub checks-completed starter. The resolved
+starter is unsaved.
+
+When adapting a starter, keep its `observationFingerprint` bound to the check
+step's output. If your Code step has ID `check` and returns a `fingerprint`
+field, the definition's reference is:
+
+```json
+{
+  "kind": "result",
+  "producer": { "blockId": "check", "scope": { "kind": "current" } },
+  "path": ["fingerprint"]
+}
+```
+
+Validate with `workflow.validate` and save with `workflow.definition.create` or
+`workflow.definition.update`. Configure a trigger separately with
+`workflow.trigger.add`, using the Event declaration and source selected for
+the Workflow. Calls from Code use the admitted requester's context and the
+ordinary Action and MCP approval policy.
+
 ### Work Item transitions (0.3 development source)
 
 When a `workItems` contribution names a `transitionAction`, declare that Action
