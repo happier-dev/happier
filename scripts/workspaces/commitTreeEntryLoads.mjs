@@ -10,6 +10,7 @@ import { isPublicRuntimeImportDiagnostic, isRuntimeImportProgressLine, probeRunt
 import { readProcessJobScopeOomCount } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { withJsonOwnerFileLock } from '../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
 import { actionDtoPathsTouched, sdkApiPathsTouched, TEST_OR_DOC, SDK_API_CENSUS, SDK_ROOT, SDK_TOOLCHAIN_OUTPUT, PROTOCOL_POLICY_INPUTS } from './actionDtoCommitInputs.mjs';
+import { BUNDLED_MANIFEST_ASSET, selectBundledManifestChecks } from './commitPluginManifests.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
 import { BUNDLED_MANIFEST_GRAPH, ENTRY_GRAPHS } from '../../apps/stack/scripts/perf/entry-graphs.mjs';
@@ -638,48 +639,28 @@ export function sameBundledManifestDrift(left, right) {
     && (!left.digest || !right.digest || left.digest === right.digest);
 }
 
-function selectBundledManifestChecks(paths) {
-  const changedPaths = paths.filter(path => !TEST_OR_DOC.test(path));
-  const selected = new Set(changedPaths.flatMap(path => {
-    const id = /^packages\/plugins\/([a-z0-9-]+)\//u.exec(path)?.[1]
-      ?? /^apps\/cli\/assets\/bundled-plugin-manifests\/([a-z0-9-]+)\.json$/u.exec(path)?.[1];
-    return id ? [`plugins-${id}`] : [];
-  }));
-  const protocolChanged = changedPaths.some(path =>
-    /^packages\/protocol\/(?:src\/|scripts\/|package\.json$)/u.test(path)
-    || path.startsWith('.github/feature-policy/'));
-  return { selected, protocolChanged };
-}
-
-async function prepareBundledManifestCheck({ repo, git = gitAt(repo), tree, paths, env = process.env, recordInputs,
-  reportCandidateInputs }) {
-  const { selected, protocolChanged } = selectBundledManifestChecks(paths);
-  if (!selected.size && !protocolChanged) {
-    reportCandidateInputs?.();
-    return;
-  }
+export async function planBundledManifestCheck({ repo, git = gitAt(repo), tree, paths, includeOutputChanges }) {
+  const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(paths, { includeOutputChanges });
+  if (!selected.size && !sharedRoots.size && !generatorChanged) return;
   const graph = BUNDLED_MANIFEST_GRAPH;
   const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
   const workspaces = treeWorkspacePackages(git, tree);
-  if (protocolChanged) {
+  if (generatorChanged || sharedRoots.size) {
     const { bundledPluginPackageName } = await import(new URL('apps/cli/scripts/build-owned/bundledPluginMembership.ts', tooling).href);
-    const protocol = [...workspaces].find(([, { root }]) => root === 'packages/protocol')?.[0];
-    const cli = [...workspaces].find(([, { root }]) => root === graph.preparationComponent)?.[0];
-    // The CLI writer normalizes declarations through Protocol. Plugins can
-    // also reach the changed source through the SDK.
-    const normalizedByProtocol = protocol && cli && workspaceSourcePackageClosure(workspaces, [cli]).has(protocol);
-    if (protocol) for (const [name, { root, manifest }] of workspaces) {
+    const generatorRoots = [...workspaces].filter(([, { root }]) =>
+      !root.startsWith('packages/plugins/') && graph.commitInputs.workspaceRoots.test(root)).map(([name]) => name);
+    const reachesChangedSource = roots => [...workspaceSourcePackageClosure(workspaces, roots)]
+      .some(name => sharedRoots.has(workspaces.get(name)?.root));
+    const regenerateAll = generatorChanged || reachesChangedSource(generatorRoots);
+    for (const [name, { root, manifest }] of workspaces) {
       const id = /^packages\/plugins\/([^/]+)$/u.exec(root)?.[1];
       if (id && bundledPluginPackageName(id, manifest)
-        && (normalizedByProtocol || workspaceSourcePackageClosure(workspaces, [name]).has(protocol))) {
+        && (regenerateAll || reachesChangedSource([name]))) {
         selected.add(name.replace(/^@happier-dev\//u, ''));
       }
     }
   }
-  if (!selected.size) {
-    reportCandidateInputs?.();
-    return;
-  }
+  if (!selected.size) return;
   const selectedRoots = [...workspaces.keys()].filter(name => selected.has(name.replace(/^@happier-dev\//u, '')));
   const selectedClosure = workspaceSourcePackageClosure(workspaces, selectedRoots);
   // Capture the generator's CLI dependencies and the selected plugins' dependencies.
@@ -690,14 +671,24 @@ async function prepareBundledManifestCheck({ repo, git = gitAt(repo), tree, path
     || root === graph.preparationComponent).map(([name]) => name);
   const capturePaths = [...workspaceSourcePackageClosure(packages, roots)].map(name => packages.get(name).root);
   const harnessPaths = ['apps/stack/scripts', 'scripts', '.github/feature-policy',
-    'package.json', 'pnpm-workspace.yaml', '.npmrc', 'tsconfig.json'];
+    'package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml', '.npmrc', 'tsconfig.json', 'patches'];
   const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...harnessPaths]).toString().split('\0').filter(Boolean);
   for (const path of harnessPaths) {
     if (tracked.some(file => file === path || file.startsWith(`${path}/`))) capturePaths.push(path);
   }
 
-  recordInputs?.([...capturePaths, ...harnessPaths, ...(protocolChanged ? ['packages/plugins'] : [])]);
+  return { capturePaths, selected, inputs: [...capturePaths, ...harnessPaths,
+    ...(generatorChanged || sharedRoots.size ? ['packages/plugins'] : [])] };
+}
+
+async function prepareBundledManifestCheck({ repo, git = gitAt(repo), tree, paths, env = process.env, recordInputs,
+  reportCandidateInputs, includeOutputChanges }) {
+  const candidate = await planBundledManifestCheck({ repo, git, tree, paths, includeOutputChanges });
+  recordInputs?.(candidate?.inputs ?? []);
   reportCandidateInputs?.();
+  if (!candidate) return;
+  const { capturePaths, selected } = candidate;
+  const graph = BUNDLED_MANIFEST_GRAPH;
   const args = [...graph.args, ...[...selected].sort().flatMap(name => ['--workspace', name])];
   const run = async dir => {
     const result = await probeRuntimeImport({ entrypoint: join(dir, graph.entry),
@@ -715,7 +706,34 @@ async function prepareBundledManifestCheck({ repo, git = gitAt(repo), tree, path
     });
     throw new Error(`manifest writer did not complete (${result.signal ?? result.exitCode}): ${detail}`);
   };
-  return { paths: capturePaths, graph, args, run };
+  return { paths: capturePaths, graph, args, run, selected };
+}
+
+export async function renderBundledManifestPublication({ repo, tree, paths, env, installDir = repo }) {
+  const git = gitAt(repo);
+  const graph = BUNDLED_MANIFEST_GRAPH;
+  if (!git(['ls-tree', '--name-only', tree, '--', graph.entry]).length) return;
+  let inputs;
+  const candidate = await prepareBundledManifestCheck({
+    repo, git, tree, env, paths, includeOutputChanges: false,
+    recordInputs: captured => { inputs = captured; },
+  });
+  if (!candidate) return;
+  const { bundledPluginPackageName } = await import(new URL('apps/cli/scripts/build-owned/bundledPluginMembership.ts', tooling).href);
+  const outputs = [...treeWorkspacePackages(git, tree)].flatMap(([name, { root, manifest }]) => {
+    const id = /^packages\/plugins\/([a-z0-9-]+)$/u.exec(root)?.[1];
+    return id && candidate.selected.has(name.replace(/^@happier-dev\//u, '')) && bundledPluginPackageName(id, manifest)
+      ? [`apps/cli/assets/bundled-plugin-manifests/${id}.json`] : [];
+  });
+  if (!outputs.length) return;
+  const entries = await regenerateCommitOutputs({
+    repo, tree, outputs, env, installDir, capturePaths: candidate.paths, recordInputs() {},
+  });
+  const files = entries.map(([path, entry]) => {
+    if (!entry) throw new Error(`Bundled manifest generator did not produce ${path}`);
+    return [path, git(['cat-file', 'blob', entry.blob]).toString('base64')];
+  });
+  return { inputs, files };
 }
 
 async function prepareManifestInputs(dir, repo, env) {
@@ -738,7 +756,7 @@ export async function readBundledManifestDrift({ repo, git = gitAt(repo), tree, 
     : await run();
 }
 
-const BUNDLED_MANIFEST_ASSET = /^apps\/cli\/assets\/bundled-plugin-manifests\/[a-z0-9-]+\.json$/u;
+export const BUNDLED_MANIFEST_PUBLICATION_RESULT = 'HAPPIER_BUNDLED_MANIFEST_PUBLICATION ';
 
 function isBundledManifestVerdict(rows) {
   return Array.isArray(rows) && rows.every(row => row && BUNDLED_MANIFEST_ASSET.test(row.path)
@@ -875,7 +893,7 @@ function verifyRendererWrites(before, after, owns) {
 
 /** Render only the families the frozen packet carries. The caller publishes
  * only the named, producer-owned files from this disposable source capture. */
-export async function regenerateCommitOutputs({ repo, tree, outputs, env, recordInputs }) {
+export async function regenerateCommitOutputs({ repo, tree, outputs, env, recordInputs, installDir = repo, capturePaths }) {
   const git = gitAt(repo);
   const families = new Set(outputs.map(generatedOutputProducer));
   const website = families.has('website');
@@ -890,7 +908,7 @@ export async function regenerateCommitOutputs({ repo, tree, outputs, env, record
     ...(cli ? [...workspaces].filter(([, { root }]) => root === 'apps/cli'
       || BUNDLED_MANIFEST_GRAPH.commitInputs.workspaceRoots.test(root)).map(([name]) => name) : [])];
   const closure = [...workspaceSourcePackageClosure(workspaces, roots)].map(name => workspaces.get(name).root);
-  const inputs = [...new Set([...closure, ...PROTOCOL_POLICY_INPUTS, ...outputs,
+  const inputs = capturePaths ?? [...new Set([...closure, ...PROTOCOL_POLICY_INPUTS, ...outputs,
     'packages/cli-common/registerSourceRuntime.mjs', 'package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml',
     'tsconfig.json', 'patches',
     ...(sdkApi ? generatedOutputInputs(git, tree, { api: true }) : []),
@@ -899,7 +917,7 @@ export async function regenerateCommitOutputs({ repo, tree, outputs, env, record
     ...(cli ? ['apps/stack/scripts', 'scripts', 'packages/plugins'] : [])])];
   recordInputs(inputs);
   const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...inputs]).toString().split('\0').filter(Boolean);
-  return await withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(), env, timings: {},
+  return await withMountedCommitTree({ repo, tree, installDir, root: defaultRoot(), env, timings: {},
     waitForDependencies: false, paths: inputs.filter(path => tracked.some(file => file === path || file.startsWith(`${path}/`))),
   }, async ({ dir }) => {
     const run = async (entry, args, { cwd = dir, runnerEnv = treeEnvironment(dir, env) } = {}) => {
@@ -1647,6 +1665,24 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
       const { selected } = await selectCommitTreeEntryGraphs({ repo, base, tree });
       if (selected.length) console.log(selected.join('\n'));
       process.exit(0);
+    }
+    if (args.includes('--render-bundled-manifests')) {
+      try {
+        const paths = JSON.parse(readFileSync(process.env.HAPPIER_GIT_WORKER_REQUEST, 'utf8'));
+        if (!Array.isArray(paths) || !paths.every(path => typeof path === 'string')) {
+          throw new Error('Expected the publication packet’s changed paths');
+        }
+        const packet = await renderBundledManifestPublication({ repo, tree, paths, env: process.env,
+          installDir: resolve(option('install-dir') ?? repo) });
+        await new Promise((resolve, reject) => {
+          process.stdout.write(BUNDLED_MANIFEST_PUBLICATION_RESULT + JSON.stringify(packet ?? null) + '\n',
+            error => error ? reject(error) : resolve());
+        });
+      } catch (error) {
+        console.error(`bundled manifest generation unavailable: ${error.message}`);
+        process.exitCode = 75;
+      }
+      process.exit(process.exitCode ?? 0);
     }
     const ledger = option('ledger') ?? defaultCommitTreeLedger(repo);
     const label = option('label') ?? 'manual';

@@ -6,15 +6,38 @@
 import { existsSync, mkdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { BUNDLED_MANIFEST_GRAPH } from '../../apps/stack/scripts/perf/entry-graphs.mjs';
+import { TEST_OR_DOC } from './actionDtoCommitInputs.mjs';
 import { gitIn } from './commitProducerClosure.mjs';
 
 const MANIFESTS = 'apps/cli/assets/bundled-plugin-manifests/';
+export const BUNDLED_MANIFEST_ASSET = /^apps\/cli\/assets\/bundled-plugin-manifests\/[a-z0-9-]+\.json$/u;
 const INDEXED_DECLARATION_READER = 'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 const PARSER_ENTRIES = ['packages/protocol/src/plugins/manifest/ingest.ts', 'packages/plugin-sdk/src/manifest.ts'];
 // Paths whose change can change any manifest's verdict: the parsers themselves and the manifest build owners.
 const ALL_MANIFEST_INPUT = /^(apps\/cli\/src\/plugins\/projection\/registry\/builtIn\/declarationAssetFormat\.mjs$|packages\/(protocol|plugin-sdk)\/src\/|apps\/cli\/scripts\/build-owned\/)/;
 /** Paths that can change some manifest verdict; a recheck whose landed commits touch none keeps the prior verdict. */
 export const PLUGIN_MANIFEST_INPUT = /^(apps\/cli\/src\/plugins\/projection\/registry\/builtIn\/declarationAssetFormat\.mjs$|packages\/(protocol|plugin-sdk)\/src\/|apps\/cli\/scripts\/build-owned\/|apps\/cli\/assets\/bundled-plugin-manifests\/|packages\/plugins\/)/;
+
+export function selectBundledManifestChecks(paths, { includeOutputChanges = true } = {}) {
+  const changedPaths = paths.filter(path => !TEST_OR_DOC.test(path));
+  const selected = new Set(changedPaths.flatMap(path => {
+    const plugin = /^packages\/plugins\/([a-z0-9-]+)\//u.exec(path)?.[1];
+    if (plugin) return [`plugins-${plugin}`];
+    if (includeOutputChanges && BUNDLED_MANIFEST_ASSET.test(path)) {
+      return [`plugins-${path.slice(MANIFESTS.length, -5)}`];
+    }
+    return [];
+  }));
+  const sharedRoots = new Set(changedPaths.flatMap(path => {
+    const root = /^(packages\/[^/]+)\/(?:src\/|scripts\/|package\.json$)/u.exec(path)?.[1];
+    return root && root !== 'packages/plugins' ? [root] : [];
+  }));
+  const generatorChanged = changedPaths.some(path =>
+    !path.startsWith('packages/') && !BUNDLED_MANIFEST_ASSET.test(path)
+    && BUNDLED_MANIFEST_GRAPH.commitInputs.paths.some(matches => matches.test(path)));
+  return { selected, sharedRoots, generatorChanged };
+}
 
 async function indexedDecoder(git, tree) {
   if (!git(['ls-tree', '--name-only', tree, '--', INDEXED_DECLARATION_READER]).trim()) return null;

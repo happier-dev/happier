@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { commitLane } from '../board/postBoardEntry.mjs';
 import { sdkApiPathsTouched, SDK_API_CENSUS, SDK_ROOT } from './actionDtoCommitInputs.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
-import { changedBundledManifestFindings, commitPluginManifests } from './commitPluginManifests.mjs';
+import { BUNDLED_MANIFEST_ASSET, changedBundledManifestFindings, commitPluginManifests,
+  selectBundledManifestChecks } from './commitPluginManifests.mjs';
 import { COMMIT_SOURCE_PATH, commitChangedPaths, commitLocalImportClosure,
   commitProducerClosure, createRevisionViewReader, gitIn } from './commitProducerClosure.mjs';
 import { commitSourceSyntax } from './commitSourceSyntax.mjs';
@@ -167,8 +168,8 @@ export async function finalizeFrozenCommit({
   const originalTree = git(['rev-parse', `${candidate}^{tree}`]).trim();
   const gate = await runCommitGate({ repo, base, tree: originalTree });
   if (gate.verdict !== 'pass') return { gate };
-  const sdkApi = !mergeParents.length
-    && sdkApiPathsTouched(commitChangedPaths({ repo, base, tree: originalTree }).map(({ path }) => path));
+  const changedPaths = commitChangedPaths({ repo, base, tree: originalTree }).map(({ path }) => path);
+  const sdkApi = !mergeParents.length && sdkApiPathsTouched(changedPaths);
   const sdkApiEntry = `${SDK_ROOT}/scripts/apiSurfaceCli.mjs`;
   const hasSdkApiWriter = tree => Boolean(git(['ls-tree', '--name-only', tree, '--', sdkApiEntry]).trim())
     && git(['show', `${tree}:${sdkApiEntry}`]).includes('--write-source-api');
@@ -184,11 +185,33 @@ export async function finalizeFrozenCommit({
     return { output, inputs };
   };
   const sdkApiPacket = sdkApi && hasSdkApiWriter(originalTree) ? await renderSdkApi(originalTree) : undefined;
+  const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(changedPaths, { includeOutputChanges: false });
+  const renderManifests = !mergeParents.length && (selected.size > 0 || sharedRoots.size > 0 || generatorChanged);
+  const renderManifestPacket = async tree => {
+    const request = { repo, tree, paths: changedPaths, env: process.env };
+    let packet;
+    if (targetRef === 'refs/heads/v0.3') {
+      // The exact worker uses committed tooling. A moving checkout can
+      // load this caller before the worker implementation is published.
+      const tooling = git(['show', 'HEAD:scripts/workspaces/commitPackageTypecheck.mjs']);
+      if (tooling.includes('export async function workerBundledManifestPublication(')) {
+        const { planBundledManifestCheck } = await import('./commitTreeEntryLoads.mjs');
+        if (await planBundledManifestCheck({ ...request, includeOutputChanges: false })) {
+          packet = await (await import('./commitPackageTypecheck.mjs')).workerBundledManifestPublication(request);
+        }
+      }
+    } else {
+      packet = await (await import('./commitTreeEntryLoads.mjs')).renderBundledManifestPublication(request);
+    }
+    return { tree, packet };
+  };
+  let manifests = renderManifests ? await renderManifestPacket(originalTree) : undefined;
   let scratch;
   let syncIndex = false;
   const replayDelta = regenerateSdkApi => git(['diff', '--binary', '--full-index', '--no-renames',
     '--no-ext-diff', '--no-textconv', '-U3', base, candidate, '--',
-    ...(regenerateSdkApi ? [`:(exclude)${SDK_API_CENSUS}`] : [])], { encoding: 'buffer' });
+    ...(regenerateSdkApi ? [`:(exclude)${SDK_API_CENSUS}`] : []),
+    ...(manifests?.packet?.files.map(([path]) => `:(exclude)${path}`) ?? [])], { encoding: 'buffer' });
 
   const publish = async () => {
     const head = git(['rev-parse', '--verify', targetRef]).trim();
@@ -220,6 +243,13 @@ export async function finalizeFrozenCommit({
       const replayGate = await runCommitGate({ repo, base: head, tree });
       if (replayGate.verdict !== 'pass') return { gate: replayGate };
     }
+    if (manifests?.packet && tree !== manifests.tree) {
+      const { inputs, files } = manifests.packet;
+      if (git(['diff', '--name-only', manifests.tree, tree, '--', ...inputs,
+        ...files.map(([path]) => `:(exclude)${path}`)]).trim()) {
+        return { renderManifestTree: tree };
+      }
+    }
     if (regenerateSdkApi) {
       const inputsMoved = !sdkApiPacket || (tree !== originalTree
         && Boolean(git(['diff', '--name-only', originalTree, tree, '--', ...sdkApiPacket.inputs]).trim()));
@@ -230,6 +260,31 @@ export async function finalizeFrozenCommit({
         git(['update-index', '--add', '--cacheinfo', mode, blob, SDK_API_CENSUS], { env });
         tree = git(['write-tree'], { env }).trim();
       }
+    }
+    const manifestFiles = manifests?.packet?.files ?? [];
+    const existing = new Map(manifestFiles.length ? git(['ls-tree', '-z', tree, '--', ...manifestFiles.map(([path]) => path)])
+      .split('\0').filter(Boolean).map(row => {
+        const [entry, path] = row.split('\t');
+        return [path, entry.split(' ')[2]];
+      }) : []);
+    const updates = [];
+    const updatedPaths = [];
+    for (const [path, content] of manifestFiles) {
+      if (!BUNDLED_MANIFEST_ASSET.test(path)) {
+        throw new Error(`Unexpected bundled manifest output: ${path}`);
+      }
+      const blob = git(['hash-object', '-w', '--stdin'], { input: Buffer.from(content, 'base64') }).trim();
+      if (blob !== existing.get(path)) {
+        updates.push(`100644 ${blob}\t${path}\n`);
+        updatedPaths.push({ path, status: 'M' });
+      }
+    }
+    if (updates.length) {
+      git(['read-tree', tree], { env });
+      git(['update-index', '--index-info'], { env, input: updates.join('') });
+      tree = git(['write-tree'], { env }).trim();
+      const findings = await changedBundledManifestFindings({ repo, tree, paths: updatedPaths });
+      if (findings.length) return { gate: refusal('bundled manifest generation', findings) };
     }
     if (head !== base || tree !== originalTree) {
       if (tree === git(['rev-parse', `${head}^{tree}`]).trim()) return stale('Patch is already present in HEAD.');
@@ -263,6 +318,11 @@ export async function finalizeFrozenCommit({
   const removeScratch = registerCommitIndexScratch(scratch);
   try {
     result = dry ? await publish() : await withPublicationLock({ repo, lane }, publish);
+    while (result.renderManifestTree) {
+      // Re-render outside the writer lock so unrelated packets can keep publishing.
+      manifests = await renderManifestPacket(result.renderManifestTree);
+      result = dry ? await publish() : await withPublicationLock({ repo, lane }, publish);
+    }
   } finally {
     removeScratch();
   }

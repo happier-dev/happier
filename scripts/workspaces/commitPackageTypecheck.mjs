@@ -49,7 +49,8 @@ import { BOARD_PATH, commitLane } from '../board/postBoardEntry.mjs';
 import packageExportMatch from '../../packages/cli-common/packageExportMatch.cjs';
 import { packageNameOfSpecifier, resolveWorkspaceSource, workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { generatedOutputDriftRepair, affectsBundledPluginCompile, defaultCommitTreeLedger, locateBundledManifestDrift, readCommitTreeWorkspacePackages,
-  selectCommitTreeEntryGraphs, ROLLING_ENTRY_LOAD_RESULT, reportRollingEntryLoadDiskRefusal } from './commitTreeEntryLoads.mjs';
+  selectCommitTreeEntryGraphs, ROLLING_ENTRY_LOAD_RESULT, BUNDLED_MANIFEST_PUBLICATION_RESULT,
+  reportRollingEntryLoadDiskRefusal } from './commitTreeEntryLoads.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../packages/cli-common/fileChangeObserver.mjs';
@@ -72,6 +73,7 @@ const COMPILER_INPUT = /\.(?:[cm]?[jt]sx?|json)$/u;
 export const ROLLING_APP_SCOPES = Object.freeze(['apps/server', 'apps/cli', 'apps/ui']);
 const BROAD_SCOPE = 'broad';
 const RUNTIME_ENTRY_LANE = 'entryloads';
+const LINUX_ENTRY_LOAD_WORKERS = ['nl1', 'windows2-linux', 'mac3-linux', 'nl3'];
 const CHANGED_TESTS_LANE = 'changed-tests';
 const COHERENCE_LANE = 'coherence';
 const EXACT_TURN_LANES = new Set([RUNTIME_ENTRY_LANE, COHERENCE_LANE]);
@@ -2202,7 +2204,8 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
           : /^\[preferred-execution\] heavyweight admission refused \((HSTACK_[A-Z0-9_]+)(?=[:)])/u.exec(detail)?.[1]
             ?? (/^ssh: (?:connect to host |Could not resolve hostname )/u.test(detail) ? 'worker-unreachable' : undefined);
         if (code) refusal ??= { code, detail: redactFailureDiagnostic(detail, env) };
-        if (workerRuntimeEntries && (code || detail.startsWith('commit tree entry loads unavailable:'))) {
+        if (workerRuntimeEntries && (code || detail.startsWith('commit tree entry loads unavailable:')
+          || detail.startsWith('bundled manifest generation unavailable:'))) {
           diagnostic ??= redactFailureDiagnostic(detail, env);
         }
       });
@@ -2768,6 +2771,24 @@ export async function workerCommitEntryLoads({ repo, base, tree, selected, phase
   return await runtimeEntryLoadWorker({ repo, state, env, log: console.error, phase, workers: ['nl3'], signal })(base, tree, selected);
 }
 
+export async function workerBundledManifestPublication({ repo, tree, paths, env, toolingTree }) {
+  const state = commitPackageTypecheckStateDir(repo, env);
+  mkdirSync(state, { recursive: true });
+  const workers = (env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? LINUX_ENTRY_LOAD_WORKERS)
+    .filter(worker => LINUX_ENTRY_LOAD_WORKERS.includes(worker));
+  const dispatch = gitTreeWorker({ repo, state, env, log: console.error, workers, lane: RUNTIME_ENTRY_LANE,
+    entry: 'scripts/workspaces/commitPackageTypecheck.mjs', resourceClass: 'gate-entry-loads' });
+  const run = await dispatch([tree], {
+    label: `bundled manifest generation ${tree}`, unavailable: code => code, request: paths, toolingTree,
+    args: ['--worker-runtime-entry-loads', '--render-bundled-manifests', `--base=${tree}`, `--tree=${tree}`, '--graphs=[]'],
+  });
+  const line = run?.stdout?.split('\n').find(row => row.startsWith(BUNDLED_MANIFEST_PUBLICATION_RESULT));
+  if (run?.status !== 0 || !line) {
+    throw new Error(`Bundled manifest generation did not complete for tree ${tree} (${run?.diagnostic ?? run?.status ?? run})`);
+  }
+  return JSON.parse(line.slice(BUNDLED_MANIFEST_PUBLICATION_RESULT.length));
+}
+
 // Keep the first slot's existing warm checkout and lock. Older workers can
 // finish on it while the remaining slots start under the same worker broker.
 export async function withExactGateWorktree(state, run) {
@@ -2818,9 +2839,8 @@ async function prepareExactGateWorktree({ repo, state, ref, tree, entry }) {
 function runtimeEntryLoadWorker({ repo, state, env, log, toolingTree, transport, phase = 'commit', workers: selectedWorkers, signal }) {
   const git = gitAt(repo);
   // These execution targets can run the entry-load payload under Linux's job scope.
-  const compatible = ['nl1', 'windows2-linux', 'mac3-linux', 'nl3'];
-  const preferred = selectedWorkers ?? env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? compatible;
-  const workers = [...new Set(preferred)].filter(worker => compatible.includes(worker));
+  const preferred = selectedWorkers ?? env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? LINUX_ENTRY_LOAD_WORKERS;
+  const workers = [...new Set(preferred)].filter(worker => LINUX_ENTRY_LOAD_WORKERS.includes(worker));
   return async (base, head, forcedGraphs) => {
     mkdirSync(state, { recursive: true });
     const plan = await selectCommitTreeEntryGraphs({ repo, base, tree: head, phase,
@@ -2874,6 +2894,7 @@ async function workerRuntimeEntryLoads(argv, entry) {
   const tree = option('tree');
   const controllerTree = option('tooling-tree');
   const graphs = option('graphs');
+  const renderManifests = argv.includes('--render-bundled-manifests');
   const phase = option('phase') ?? 'commit';
   if (!['commit', 'deferred', 'report'].includes(phase) || !slug || !/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..' || !acceptsExactWorkerRef(ref, RUNTIME_ENTRY_LANE)
     || !graphs || ![base, tree, controllerTree].every(value => /^[a-f0-9]{40,64}$/u.test(value ?? ''))) return 75;
@@ -2906,9 +2927,12 @@ async function workerRuntimeEntryLoads(argv, entry) {
     if (readFileSync(join(state, 'worktree-tree'), 'utf8') !== controllerTree) {
       moveWorktree({ repo, state, worktreeRev: ref, log: console.error }, controllerTree);
     }
-    const child = spawn(process.execPath, [join(worktree, 'scripts/workspaces/commitTreeEntryLoads.mjs'),
-      '--rolling-runtime', '--phase', phase, '--repo', repo, '--base', base, '--tree', tree, '--graphs', graphs, '--install-dir', worktree],
-    { cwd: worktree, stdio: 'inherit' });
+    const payload = [process.execPath, join(worktree, 'scripts/workspaces/commitTreeEntryLoads.mjs'),
+      '--repo', repo, '--base', base, '--tree', tree, '--install-dir', worktree];
+    const command = renderManifests
+      ? admittedCommand(worktree, [...payload, '--render-bundled-manifests'], false, undefined, 'gate-entry-loads')
+      : [...payload, '--rolling-runtime', '--phase', phase, '--graphs', graphs];
+    const child = spawn(command[0], command.slice(1), { cwd: worktree, stdio: 'inherit' });
     const [status] = await once(child, 'close');
     return status ?? 75;
   }, { lockPath: join(state, 'worktree.lock'), timeoutMs: null });

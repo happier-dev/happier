@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFileSync, fork, spawn, spawnSync } from 'node:child_process';
+import childProcess, { execFileSync, fork, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
@@ -157,6 +158,68 @@ for (const alreadySupportsWrite of [true, false]) {
     assert.equal(readFileSync(join(repo, output), 'utf8'), 'local uncommitted content\n');
   });
 }
+
+test('publication refreshes a bundled manifest from replayed transitive workspace inputs', async t => {
+  // The tiny committed fixture exercises Git and generation, independent of
+  // the developer worker's production scratch-space admission threshold.
+  const nativeSpawnSync = childProcess.spawnSync;
+  const disk = t.mock.method(childProcess, 'spawnSync', (command, args, options) => command === 'df'
+    ? { status: 0, stdout: 'fixture 67108864 0 67108864 0% /\n' }
+    : nativeSpawnSync(command, args, options));
+  syncBuiltinESMExports();
+  t.after(() => { disk.mock.restore(); syncBuiltinESMExports(); });
+  const input = 'packages/database-protocol/src/actionIds.ts';
+  const companion = 'packages/protocol/src/actionNames.ts';
+  const asset = 'apps/cli/assets/bundled-plugin-manifests/klipy.json';
+  const codec = 'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+  const failureWriter = new URL('./bundledPluginPublicationFailure.mjs', import.meta.url).href;
+  const render = id => renderIndexedBundledDeclaration({
+    summary: { v: 1, manifest: {}, inputHintsByActionId: {},
+      declarationDigest: id, canonicalDeclarationDigest: id },
+    inputSchema: { valuesByActionId: {} }, resultSchema: { valuesByActionId: {} },
+  });
+  const { repo, git, base, commit } = fixture(t, {
+    'apps/cli/package.json': '{"name":"@fixture/cli","dependencies":{"@happier-dev/protocol":"workspace:*"}}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/database-protocol/package.json': '{"name":"@happier-dev/database-protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+    'packages/plugins/klipy/package.json': '{"name":"@happier-dev/plugins-klipy","dependencies":{"@happier-dev/database-protocol":"workspace:*"}}',
+    'packages/plugins/klipy/src/manifest.ts': 'export {};',
+    [codec]: readFileSync(new URL('../../' + codec, import.meta.url)),
+    [input]: 'export const id = "old";\n',
+    [companion]: 'export const name = "initial";\n',
+    [asset]: render('old-initial'),
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
+      import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+      import { dirname, join } from 'node:path';
+      import { writeBundledPluginPublicationFailures } from ${JSON.stringify(failureWriter)};
+      const output = process.argv[process.argv.indexOf('--daemon-output-root') + 1];
+      const read = path => readFileSync(path, 'utf8').split('"')[1];
+      const id = read(${JSON.stringify(input)}) + '-' + read(${JSON.stringify(companion)});
+      const asset = join(output, ${JSON.stringify(asset)});
+      mkdirSync(dirname(asset), { recursive: true });
+      writeFileSync(asset, ${JSON.stringify({
+        'revised-initial': render('revised-initial'),
+        'revised-newer': render('revised-newer'),
+      })}[id]);
+      writeBundledPluginPublicationFailures(output, []);
+    `,
+  });
+  const candidate = commit(input, 'export const id = "revised";\n');
+  git('read-tree', base);
+  const winner = commit(companion, 'export const name = "newer";\n');
+  writeFileSync(join(repo, input), 'export const id = "dirty";\n');
+  const result = await finalizeFrozenCommit({ repo, candidate }, undefined, async (_, publish) => {
+    if (git('rev-parse', 'HEAD') === base) git('update-ref', 'HEAD', winner, base);
+    return await publish();
+  });
+  assert.ok(result.commit, JSON.stringify(result));
+  assert.equal(git('rev-parse', 'HEAD^'), winner);
+  assert.equal(git('show', `HEAD:${asset}`), render('revised-newer').trim());
+  assert.equal(readFileSync(join(repo, input), 'utf8'), 'export const id = "dirty";\n');
+});
 
 test('Action DTO input movement during publication', async t => {
   const schema = 'packages/protocol/src/execution/runs/responseSchemas.ts';
