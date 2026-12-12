@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import {
@@ -35,6 +36,7 @@ import {
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import {
   USAGE_NATIVE_EVENT_INGEST_BATCH_PATH,
+  UsageAnalyticsQueryResponseSchema,
   UsageNativeEventIngestBatchResponseSchema,
 } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import tweetnacl from 'tweetnacl';
@@ -351,4 +353,39 @@ export async function writeUsageEvent(params: Readonly<{
   if (res.status !== 200 || res.data?.success !== true) {
     throw new Error(`Failed to seed usage event (status=${res.status})`);
   }
+}
+
+/** A direct Session grant allows the filter, while personal accounting stays with its Account. */
+export async function assertSharedSessionUsage(params: Readonly<{
+  baseUrl: string;
+  sessionId: string;
+  ownerToken: string;
+  viewerToken: string;
+  outsiderToken: string;
+}>): Promise<void> {
+  const { baseUrl, sessionId, ownerToken, viewerToken, outsiderToken } = params;
+  const observedAt = Date.now();
+  await writeUsageEvent({ baseUrl, token: ownerToken, request: {
+    sessionId, observedAt, agentId: 'claude', source: 'claude_sdk', scope: 'turn_delta',
+    externalKey: 'owner-private-accounting', isCumulative: false,
+    tokens: { input: 24, output: 13, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 37 },
+    cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD', costSource: 'none' },
+  } });
+  const currentHeaders = buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION);
+  const query = (token: string) => fetchJson<unknown>(`${baseUrl}/v2/usage/query`, {
+    method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...currentHeaders },
+    body: JSON.stringify({ filters: { sessionIds: [sessionId] } }),
+  });
+
+  const owner = await query(ownerToken);
+  assert.equal(owner.status, 200, 'The owner can read their usage in the shared Session');
+  assert.equal(UsageAnalyticsQueryResponseSchema.parse(owner.data).totals.tokens.total, 37);
+
+  const viewer = await query(viewerToken);
+  assert.equal(viewer.status, 200, 'The viewer grant admits the Session filter');
+  assert.equal(UsageAnalyticsQueryResponseSchema.parse(viewer.data).totals.eventCount, 0, 'The viewer cannot read the owner accounting');
+
+  const outsider = await query(outsiderToken);
+  assert.equal(outsider.status, 404, 'The outsider cannot use the Session filter');
+  assert.deepEqual(outsider.data, { error: 'Session not found' });
 }

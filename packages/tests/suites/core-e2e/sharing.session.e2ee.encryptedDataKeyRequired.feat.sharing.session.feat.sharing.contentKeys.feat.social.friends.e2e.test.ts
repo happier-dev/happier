@@ -19,6 +19,7 @@ import { createTestAuth } from '../../src/testkit/auth';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { addFriend, fetchAccountId, setUsername } from '../../src/testkit/socialFriends';
 import { decryptDataKeyBase64, encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
+import { assertSharedSessionUsage } from '../../src/testkit/usageAnalytics';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -95,7 +96,7 @@ describe('core e2e: e2ee direct share requires encryptedDataKey', () => {
     });
     expect(create.status).toBe(200);
     const sessionId = create.data?.session?.id;
-    expect(typeof sessionId).toBe('string');
+    if (typeof sessionId !== 'string') throw new Error('Missing fixture Session');
     expect(create.data?.session?.encryptionMode).toBe('e2ee');
 
     // The canonical grant route: a ready recipient of an E2EE Session needs its envelope.
@@ -149,5 +150,13 @@ describe('core e2e: e2ee direct share requires encryptedDataKey', () => {
       envelope: Buffer.from(ownerDataKey, 'base64'),
       recipientSecretKeyOrSeed: recipient.accountMachineKey,
     })).toBeNull();
+
+    await assertSharedSessionUsage({
+      baseUrl: server.baseUrl,
+      sessionId,
+      ownerToken: owner.token,
+      viewerToken: recipient.token,
+      outsiderToken: (await createTestAuth(server.baseUrl)).token,
+    });
   }, 180_000);
 });
