@@ -266,7 +266,7 @@ export async function materializePrepublicationAuthorWorkspacePackages(params: R
             });
           }
         },
-        signal ? { signal } : undefined,
+        { sourceRuntimeRoot: params.sourceRuntimeRoot, ...(signal ? { signal } : {}) },
       );
       throwIfPluginAuthorAborted(signal);
     }

@@ -5,6 +5,7 @@ import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cl
 import {
   collectExternalRuntimeDependencies,
   collectInternalRuntimeWorkspaceDepNames,
+  parsePackageNameSegments,
   resolveInstalledRuntimeDependency,
   resolveInstalledRuntimePackage,
 } from '@happier-dev/cli-common/workspaceRuntimeDependencies';
@@ -20,7 +21,7 @@ export async function emitSourceAuthorDeclarations(
     workingDirectory: string,
     options?: Readonly<{ signal?: AbortSignal }>,
   ) => Promise<void>,
-  options: Readonly<{ signal?: AbortSignal }> = {},
+  options: Readonly<{ signal?: AbortSignal; sourceRuntimeRoot?: string }> = {},
 ): Promise<void> {
   const signal = options.signal;
   throwIfPluginAuthorAborted(signal);
@@ -73,6 +74,19 @@ export async function emitSourceAuthorDeclarations(
       if (existsSync(capturedModules)) {
         await rename(capturedModules, join(workingDirectory, 'node_modules'));
       }
+      const project: { compilerOptions: Record<string, unknown>; happierTypePackages?: Record<string, unknown> } =
+        JSON.parse(await readFile(projectPath, 'utf8'));
+      const { happierTypePackages, ...compilerConfig } = project;
+      for (const [packageName, id] of Object.entries(happierTypePackages ?? {})) {
+        if (!options.sourceRuntimeRoot || typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) {
+          throw new Error(`Invalid captured type package ${packageName}`);
+        }
+        const segments = parsePackageNameSegments(packageName);
+        const source = join(options.sourceRuntimeRoot, 'authoring', 'types', id, 'node_modules', ...segments);
+        const destination = join(workingDirectory, 'node_modules', ...segments);
+        await mkdir(dirname(destination), { recursive: true });
+        await symlink(source, destination, process.platform === 'win32' ? 'junction' : 'dir');
+      }
       for (const [packageName, dependencyRoot] of dependencies) {
         throwIfPluginAuthorAborted(signal);
         const destination = join(workingDirectory, 'node_modules', packageName);
@@ -82,10 +96,9 @@ export async function emitSourceAuthorDeclarations(
         await symlink(dependencyRoot, destination, process.platform === 'win32' ? 'junction' : 'dir');
       }
       const compilerProject = join(compilerInputs, 'tsconfig.json');
-      const project: { compilerOptions: Record<string, unknown> } = JSON.parse(await readFile(projectPath, 'utf8'));
-      project.compilerOptions.outDir = join(packageRoot, 'dist');
-      project.compilerOptions.typeRoots = ['../../node_modules/@types'];
-      await writeFile(compilerProject, JSON.stringify(project));
+      compilerConfig.compilerOptions.outDir = join(packageRoot, 'dist');
+      compilerConfig.compilerOptions.typeRoots = ['../../node_modules/@types'];
+      await writeFile(compilerProject, JSON.stringify(compilerConfig));
       throwIfPluginAuthorAborted(signal);
       await compile(compilerProject, workingDirectory, signal ? { signal } : undefined);
       throwIfPluginAuthorAborted(signal);

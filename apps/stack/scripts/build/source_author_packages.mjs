@@ -1,13 +1,17 @@
-import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, realpathSync } from 'node:fs';
 import { cp, lstat, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
+import { isBuiltin } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { packageNameOfSpecifier, SOURCE_CONDITION, workspaceSourceCompilerPaths } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
+import { resolveInstalledRuntimePackage } from '../../../../packages/cli-common/workspaceRuntimeDependencies.mjs';
 import { appendBoundedTail, redactFailureDiagnostic } from '../utils/proc/proc.mjs';
 import { WorkspacePackageBuildError } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { readWorkspacePackageInputFingerprint } from '../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
+import { readSourceRuntimeDependencyIdentity } from './source_author_inputs.mjs';
 import { cloneTree } from './source_revision_install.mjs';
 
 async function reuseSealedAuthorPackage({ retainedPackage, destDir, packageName, signal }) {
@@ -66,6 +70,7 @@ export async function emitSourceAuthorPackages({ repoDir, sourceRepoDir, project
     const closure = new Set(owner.resolveInternalWorkspacePackageNameClosure({repoRoot:repoDir,
       packageNames:[...roots.map(bundle => bundle.packageName), ...bundledAuthorPackages]}));
     const authorRoot = join(runtimeDir, 'authoring/node_modules');
+    const typeRoot = join(runtimeDir, 'authoring/types');
     const codeFiles = [];
     const visit = async directory => {
       const entries = await readdir(directory, {withFileTypes:true});
@@ -90,6 +95,8 @@ export async function emitSourceAuthorPackages({ repoDir, sourceRepoDir, project
       fileURLToPath(import.meta.resolve('typescript/package.json')),
     ].filter(path => existsSync(path));
     const inputIdentities = {};
+    const installedTypeIdentities = new Map();
+    const dereferenceRootDir = realpathSync(authorDependencies.dereferenceRootDir);
     let javascriptEmissions = 0;
     // Host bundle membership is current even when the compiled public closure
     // is unchanged. These manifests are inventory, not compiler output.
@@ -109,36 +116,91 @@ export async function emitSourceAuthorPackages({ repoDir, sourceRepoDir, project
       signal?.throwIfAborted();
       const dependencyNames = owner.resolveInternalWorkspacePackageNameClosure({repoRoot:repoDir,
         packageNames:[bundle.packageName]}).filter(name => name !== bundle.packageName && closure.has(name));
-      const inputIdentity = readWorkspacePackageInputFingerprint({packageDir:bundle.srcDir,
+      const workspaceIdentity = readWorkspacePackageInputFingerprint({packageDir:bundle.srcDir,
         dependencyDirs:dependencyNames.map(name => join(authorRoot, ...name.split('/'))),
         dependencyIdentityPathFor:path => join(sourceRepoDir,
           relative(repoDir, workspacePackages.get(relative(authorRoot, path).split(sep).join('/')).root)),
         identitySourceRepoDir:repoDir, identityRepoDir:sourceRepoDir, installedDependencyRepoDir:sourceRepoDir,
         includeShippedFiles:true, additionalInputPaths:additionalInputPaths.map(path => relative(bundle.srcDir, path)), env});
+      const compilerDir = join(workDir, ...bundle.packageName.split('/'));
+      await mkdir(compilerDir, {recursive:true});
+      const args = await withDistProjectCompilerArgs([], {projectPath:join(bundle.srcDir,'tsconfig.json'),
+        workDir:compilerDir,compilerOptions:{customConditions:[SOURCE_CONDITION],paths:sourcePaths}});
+      const projectPath = args[args.indexOf('--project') + 1];
+      const parsed = ts.getParsedCommandLineOfConfigFile(projectPath, {}, {
+        ...ts.sys, onUnRecoverableConfigFileDiagnostic(diagnostic) {
+          throw new Error(ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'));
+        },
+      });
+      if (parsed.errors.length) throw new Error(ts.formatDiagnostics(parsed.errors, {
+        getCanonicalFileName:path=>path,getCurrentDirectory:()=>repoDir,getNewLine:()=> '\n',
+      }));
+      const resolveFromPackageJsonPath = authorDependencies.resolveFromPackageJsonPath(bundle);
+      const sourceDir = join(bundle.srcDir, 'src');
+      const inputFiles = parsed.fileNames.filter(path => path.startsWith(sourceDir + sep));
+      const inputs = new Map(await Promise.all(inputFiles.map(async path => [path, await readSourceInput(path)])));
+      // The author CLI uses TypeScript 7. The TypeScript 5 API used here
+      // enumerates every hoisted @types package when types is unspecified.
+      const typeOptions = { ...parsed.options, types: parsed.options.types ?? [] };
+      const typeNames = typeOptions.types.includes('*')
+        ? [...typeOptions.types.filter(name => name !== '*'), ...ts.getAutomaticTypeDirectiveNames({ ...typeOptions, types: undefined }, ts.sys)]
+        : typeOptions.types;
+      const requestedTypePackages = new Set();
+      const recordTypeReference = (name, containingFile) => {
+        const directive = ts.resolveTypeReferenceDirective(name, containingFile, typeOptions, ts.sys).resolvedTypeReferenceDirective;
+        if (directive?.packageId) requestedTypePackages.add(directive.packageId.name);
+      };
+      for (const name of typeNames) recordTypeReference(name, resolveFromPackageJsonPath);
+      const resolutionCache = ts.createModuleResolutionCache(dirname(resolveFromPackageJsonPath), ts.sys.realpath, typeOptions);
+      for (const [path, contents] of inputs) {
+        const containingFile = join(dirname(resolveFromPackageJsonPath), relative(bundle.srcDir, path));
+        const text = contents.toString();
+        const source = ts.preProcessFile(text, true);
+        for (const { fileName } of source.typeReferenceDirectives) recordTypeReference(fileName, containingFile);
+        const imports = new Set(source.importedFiles.map(({ fileName }) => fileName));
+        if (text.includes('export') && text.includes('*')) {
+          // The lightweight preprocessor skips namespace re-exports.
+          const parsedSource = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, false);
+          for (const statement of parsedSource.statements) {
+            if (ts.isExportDeclaration(statement) && statement.moduleSpecifier && ts.isStringLiteralLike(statement.moduleSpecifier)) {
+              imports.add(statement.moduleSpecifier.text);
+            }
+          }
+        }
+        const jsxImportSource = /\.tsx$/.test(path) && (text.match(/@jsxImportSource\s+(\S+)/)?.[1] ?? typeOptions.jsxImportSource);
+        if (/\.tsx$/.test(path) && (jsxImportSource || [ts.JsxEmit.ReactJSX, ts.JsxEmit.ReactJSXDev].includes(typeOptions.jsx))) {
+          imports.add(`${jsxImportSource || 'react'}/${typeOptions.jsx === ts.JsxEmit.ReactJSXDev ? 'jsx-dev-runtime' : 'jsx-runtime'}`);
+        }
+        for (const specifier of imports) {
+          if (specifier.startsWith('.') || specifier.startsWith('/') || isBuiltin(specifier)
+            || workspacePackages.has(packageNameOfSpecifier(specifier))) continue;
+          const resolved = ts.resolveModuleName(specifier, containingFile, typeOptions, ts.sys, resolutionCache).resolvedModule;
+          const name = resolved?.packageId?.name;
+          if (name?.startsWith('@types/')) requestedTypePackages.add(name);
+        }
+      }
+      // Capture each resolved provider once. The declaration closure also
+      // invalidates packages whose ambient inputs changed without a source edit.
+      const typePackages = new Map();
+      for (const packageName of [...requestedTypePackages].sort()) {
+        const installed = resolveInstalledRuntimePackage({ packageName, resolveFromPackageJsonPath, dereferenceRootDir });
+        const physical = realpathSync(installed.packageDir);
+        let id = installedTypeIdentities.get(physical);
+        if (!id) {
+          const entrypoint = join(physical, 'package.json');
+          id = readSourceRuntimeDependencyIdentity({ imports: [{ path: entrypoint, resolveFrom: entrypoint }],
+            declarationsOnly: true, signal });
+          installedTypeIdentities.set(physical, id);
+        }
+        typePackages.set(packageName, id);
+      }
+      const inputIdentity = createHash('sha256').update(JSON.stringify([workspaceIdentity, [...typePackages]])).digest('hex');
       inputIdentities[bundle.packageName] = inputIdentity;
       const retainedPackage = retainedRoot && join(retainedRoot, ...bundle.packageName.split('/'));
       if (retainedRuntime?.authorPackageInputIdentities?.[bundle.packageName] === inputIdentity && existsSync(retainedPackage)) {
         await reuseSealedAuthorPackage({ retainedPackage, destDir, packageName: bundle.packageName, signal });
       } else {
-        const compilerDir = join(workDir, ...bundle.packageName.split('/'));
-        await mkdir(compilerDir, {recursive:true});
         const outputDir = join(compilerDir, 'emitted');
-        const args = await withDistProjectCompilerArgs([], {projectPath:join(bundle.srcDir,'tsconfig.json'),
-          workDir:compilerDir,compilerOptions:{customConditions:[SOURCE_CONDITION],paths:sourcePaths}});
-        const projectPath = args[args.indexOf('--project') + 1];
-        const parsed = ts.getParsedCommandLineOfConfigFile(projectPath, {}, {
-          ...ts.sys, onUnRecoverableConfigFileDiagnostic(diagnostic) {
-            throw new Error(ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'));
-          },
-        });
-        if (parsed.errors.length) throw new Error(ts.formatDiagnostics(parsed.errors, {
-          getCanonicalFileName:path=>path,getCurrentDirectory:()=>repoDir,getNewLine:()=> '\n',
-        }));
-        const sourceDir = join(bundle.srcDir, 'src');
-        const inputFiles = parsed.fileNames.filter(path => path.startsWith(sourceDir + sep));
-        const inputs = new Map();
-        const readResults = await Promise.all(inputFiles.map(async path => [path, await readSourceInput(path)]));
-        for (const [path, contents] of readResults) inputs.set(path, contents);
         const compilerStarted = performance.now();
         const emission = await build({entryPoints:inputFiles.filter(path => !/\.d\.[cm]?ts$/.test(path)),
           outbase:sourceDir,outdir:outputDir,bundle:false,platform:'node',format:'esm',
@@ -169,7 +231,6 @@ export async function emitSourceAuthorPackages({ repoDir, sourceRepoDir, project
         }
         console.error(`[source-author] phase=javascript package=${bundle.packageName} elapsedMs=${Math.round(performance.now()-compilerStarted)}`);
         javascriptEmissions++;
-        const resolveFromPackageJsonPath = authorDependencies.resolveFromPackageJsonPath(bundle);
         owner.bundleWorkspacePackageWithRuntimeDependencies({...bundle,destDir,
           // Resolve external author dependencies from the runtime's captured
           // installation. Source package node_modules may point at the retained
@@ -202,16 +263,6 @@ export async function emitSourceAuthorPackages({ repoDir, sourceRepoDir, project
             .filter(path=>path.startsWith(sourceDir+sep));
           if (ownTargets.length) ownPaths[specifier] = ownTargets.map(path => '../../src/'+relative(sourceDir,path).split(sep).join('/'));
         }
-        // The captured project's type roots link into the same installation
-        // that supplies the author package's external dependencies.
-        for (const name of ts.getAutomaticTypeDirectiveNames(parsed.options, ts.sys)) {
-          const resolved = ts.resolveTypeReferenceDirective(name, projectPath, parsed.options, ts.sys)
-            .resolvedTypeReferenceDirective;
-          if (!resolved?.packageId) continue;
-          owner.bundleInstalledPackageWithRuntimeDependencies({packageName:resolved.packageId.name,
-            resolveFromPackageJsonPath,destNodeModulesDir:join(declarationSource,'node_modules'),
-            dereferenceRootDir:authorDependencies.dereferenceRootDir});
-        }
         const compilerOptions = {...config.compilerOptions,rootDir:'../../src',outDir:'..',
           declaration:true,declarationMap:false,emitDeclarationOnly:true,noEmit:false,noCheck:true,
           incremental:false,composite:false,paths:ownPaths,customConditions:[],
@@ -219,7 +270,19 @@ export async function emitSourceAuthorPackages({ repoDir, sourceRepoDir, project
         delete compilerOptions.baseUrl;
         delete compilerOptions.tsBuildInfoFile;
         await writeFile(join(declarationSource,'tsconfig.json'),JSON.stringify({compilerOptions,
+          happierTypePackages: Object.fromEntries(typePackages),
           files:[...inputs.keys()].map(path=>'../../src/'+relative(sourceDir,path).split(sep).join('/'))}));
+      }
+      for (const [packageName, id] of typePackages) {
+        const destDir = join(typeRoot, id);
+        if (existsSync(destDir)) continue;
+        const retainedType = retainedRuntime && join(retainedRuntime.runtimeDir, 'authoring/types', id);
+        if (retainedType && existsSync(retainedType)) {
+          await reuseSealedAuthorPackage({ retainedPackage: retainedType, destDir, packageName, signal });
+        } else {
+          owner.bundleInstalledPackageWithRuntimeDependencies({ packageName, resolveFromPackageJsonPath,
+            destNodeModulesDir: join(destDir, 'node_modules'), dereferenceRootDir });
+        }
       }
       await visit(destDir);
       const cpu = process.cpuUsage(packageCpu);
@@ -238,6 +301,7 @@ export async function emitSourceAuthorPackages({ repoDir, sourceRepoDir, project
           + (excerpt.length < diagnostic.length ? '\n[later diagnostics omitted]' : '')));
       }
     }
+    if (existsSync(typeRoot)) await visit(typeRoot);
     const settled = Object.values(sourceInputDigests).every(digest => digest !== null);
     console.error(`[source-author] phase=closure status=${javascriptEmissions ? 'emitted' : 'reused'} elapsedMs=${Math.round(performance.now()-started)} compilers=0 javascriptEmissions=${javascriptEmissions} files=${codeFiles.length}`);
     // Explicit author commands resolve their compiler and physical bundler

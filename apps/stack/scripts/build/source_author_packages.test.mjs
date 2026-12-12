@@ -136,7 +136,22 @@ test('source author runtime emits the 18-package closure without native declarat
   await mkdir(ambientPackage, { recursive: true });
   await writeFile(join(ambientPackage, 'package.json'), JSON.stringify({ name: '@types/author-ambient', version: '1.0.0', types: 'index.d.ts' }));
   await writeFile(join(ambientPackage, 'index.d.ts'), ambientDeclaration);
+  for (const [name, declaration] of Object.entries({
+    'author-import': 'export declare const imported: "captured import";\n',
+    'author-unused': 'declare const unusedAmbient: "unused";\n',
+  })) {
+    const root = join(installation, 'node_modules/@types', name);
+    await mkdir(root, { recursive: true });
+    await writeFile(join(root, 'package.json'), JSON.stringify({ name: `@types/${name}`, version: '1.0.0', types: 'index.d.ts' }));
+    await writeFile(join(root, 'index.d.ts'), declaration);
+  }
   await symlink(join(installation, 'node_modules/@types'), join(repoDir, 'node_modules/@types'), 'junction');
+  const privateConfig = join(privateDirectory, 'tsconfig.json');
+  const privateProject = JSON.parse(await readFile(privateConfig, 'utf8'));
+  privateProject.compilerOptions.types = ['author-ambient'];
+  await writeFile(privateConfig, JSON.stringify(privateProject));
+  await writeFile(join(repoDir, 'packages/plugin-sdk/src/index.ts'),
+    '/// <reference types="author-ambient" />\nimport type { imported } from "author-import";\nexport { value } from "@happier-dev/author-16";\nexport const readRevisionAmbient = () => revisionAmbient;\nexport const readImported = (value: typeof imported) => value;\n');
   const revisionResult = await emitSourceAuthorPackages({ repoDir, sourceRepoDir: movingCheckout, projectDir, runtimeDir: revisionRuntime,
     workspacePackages: await readWorkspacePackages(repoDir), build, sourceInputDigests: {},
     readSourceInput: path => readFile(path), env: process.env,
@@ -146,8 +161,12 @@ test('source author runtime emits the 18-package closure without native declarat
   assert.ok(revisionResult.runtimeImports.every(item => item.resolveFrom.startsWith(installation)));
   assert.equal(await readFile(join(revisionRuntime, 'authoring/node_modules/@happier-dev/plugin-sdk/node_modules/author-external/index.js'), 'utf8'),
     'export const external = "captured-external";\n');
-  assert.equal(await readFile(join(revisionRuntime, 'authoring/node_modules/@happier-dev/plugin-sdk/dist/.happier-source/node_modules/@types/author-ambient/index.d.ts'), 'utf8'),
-    ambientDeclaration);
+  const ambientDeclarations = revisionResult.codeFiles.filter(path => path.endsWith(join('@types', 'author-ambient', 'index.d.ts')));
+  assert.equal(ambientDeclarations.length, 1, 'author packages share one captured copy of the same installed type package');
+  assert.equal(await readFile(ambientDeclarations[0], 'utf8'), ambientDeclaration);
+  assert.ok(revisionResult.codeFiles.some(path => path.endsWith(join('@types', 'author-import', 'index.d.ts'))));
+  assert.ok(!revisionResult.codeFiles.some(path => path.endsWith(join('@types', 'author-unused', 'index.d.ts'))),
+    'unlisted packages outside the compiler inputs are absent');
   assert.match(await readFile(join(sdk, 'dist/.happier-source/src/index.ts'), 'utf8'), /author-16/);
   assert.ok((await readdir(join(sdk, 'dist/.happier-source'))).includes('tsconfig.json'),
     'the existing author materializer can produce declarations later from captured inputs');
@@ -158,14 +177,14 @@ test('source author runtime emits the 18-package closure without native declarat
   const materializationRoot = fixture.path('materialized');
   const packageNames = [...Array.from({ length: 18 }, (_, index) => index === 17 ? '@happier-dev/plugin-sdk' : `@happier-dev/author-${index}`),
     '@happier-dev/author-private'];
-  await setBundleReadOnly(runtimeDir, true);
+  await setBundleReadOnly(revisionRuntime, true);
   try {
     materializePrepublicationWorkspacePackageRoots({ rootPackageNames: ['@happier-dev/plugin-sdk'],
       bundles: packageNames.map(packageName => ({ packageName,
-        srcDir: join(runtimeDir, 'authoring/node_modules', packageName),
+        srcDir: join(revisionRuntime, 'authoring/node_modules', packageName),
         destDir: join(materializationRoot, 'node_modules', packageName) })) });
   } finally {
-    await setBundleReadOnly(runtimeDir, false);
+    await setBundleReadOnly(revisionRuntime, false);
   }
   const materializedSdk = join(materializationRoot, 'node_modules/@happier-dev/plugin-sdk');
   await rm(join(repoDir, 'packages'), { recursive: true, force: true });
@@ -186,9 +205,12 @@ test('source author runtime emits the 18-package closure without native declarat
     const args = ['-p', projectPath];
     await runCapture(process.execPath, [compilerPath, ...args], { cwd: workingDirectory, env: process.env });
     authorCompilers++;
-  });
+  }, { sourceRuntimeRoot: revisionRuntime });
   assert.equal(authorCompilers, 18, 'an explicit author preparation emits each captured package once, dependency first');
-  assert.match(await readFile(join(materializedSdk, 'dist/index.d.ts'), 'utf8'), /author-16/);
+  const sdkDeclaration = await readFile(join(materializedSdk, 'dist/index.d.ts'), 'utf8');
+  assert.match(sdkDeclaration, /author-16/);
+  assert.match(sdkDeclaration, /readRevisionAmbient: \(\) => "captured revision"/);
+  assert.match(sdkDeclaration, /readImported: \(value: typeof imported\) => "captured import"/);
   const materializedLeaf = resolveInstalledRuntimePackage({
     packageName: '@happier-dev/author-0', resolveFromPackageJsonPath: join(materializedSdk, 'package.json'),
   }).packageDir;
