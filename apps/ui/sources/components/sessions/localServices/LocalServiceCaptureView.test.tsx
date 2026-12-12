@@ -1,6 +1,7 @@
 import { Profiler, type ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
 
 vi.mock('react-native', async () =>
@@ -409,7 +410,7 @@ describe('LocalServiceCaptureView', () => {
       await settle();
       expect(screen.findByTestId('telemetry.capture.endpoint.GET /invoices/:id')).not.toBeNull();
       expect(screen.findByTestId('capture-off')).toBeNull();
-      expect(screen.getTextContent()).toContain('Recording off · retained data');
+      expect(screen.getTextContent()).toContain('Recording is off. What was recorded is still here.');
       await screen.pressByTestIdAsync('capture-menu');
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 60)); });
       expect(screen.findByTestId('capture-menu.clear')).not.toBeNull();
@@ -759,6 +760,20 @@ describe('LocalServiceCaptureView', () => {
         expect(screen.getTextContent()).toContain('Error: Cannot find module ./config/billing.json');
         await screen.pressByTestIdAsync('capture-fault-restart');
         expect(run).toHaveBeenCalledOnce();
+      } finally { await screen.unmount(); }
+    });
+
+    it('keeps one failed server\'s failure mark in a phone column instead of drawing the whole-surface failure scene', async () => {
+      const { invoke } = emptyCapture();
+      const screen = await renderScreen(
+        <SurfaceStateSizeProvider size="phone">
+          {view(invoke, 'logs', undefined, true, undefined, undefined, fault('failed'))}
+        </SurfaceStateSizeProvider>,
+      );
+      try {
+        await settle();
+        expect(screen.findByTestId('capture-fault')).not.toBeNull();
+        expect(screen.findAllHostsByTestId('scene-planet')).toHaveLength(0);
       } finally { await screen.unmount(); }
     });
 

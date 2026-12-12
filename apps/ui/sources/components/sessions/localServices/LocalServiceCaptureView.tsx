@@ -22,6 +22,7 @@ import { SelectionListFilterChips } from '@/components/ui/selectionList/Selectio
 import { useTelemetryCaptureLogFilters } from '@/components/projects/deployments/useTelemetryCaptureLogFilters';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { Text } from '@/components/ui/text/Text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -392,6 +393,9 @@ export function LocalServiceCaptureView(
             })}
       />
     ) : bodyKind === 'fault' && fault ? (
+      // One server's fault inside a Logs page is a local failure, not a whole surface that could not open: it keeps its
+      // failure mark in a sized phone or pane column instead of taking that column's failure scene.
+      <SurfaceStateSizeProvider size={undefined}>
       <SurfaceStateCard
         testID={`${testID}-fault`}
         kind={fault.state === 'failed' ? 'error' : 'warning'}
@@ -409,6 +413,7 @@ export function LocalServiceCaptureView(
           testID: `${testID}-fault-restart`,
         } } : {})}
       />
+      </SurfaceStateSizeProvider>
     ) : bodyKind === 'waiting' ? (
       <SurfaceStateCard
         testID={`${testID}-waiting`}
