@@ -398,7 +398,7 @@ of the sheet inside the page slot, so it follows the column's drawn width (drag,
 collapse) through ordinary layout. A peeked column floats in a body overlay right after the rail.
 Settings and Home console columns use the same plane.
 
-The device-local `navigationPresentation` setting (`rail` default, `sidebarTop`, `sidebarBottom`; anchor
+The device-local `navigationPresentation` setting (`sidebarTop` default, `rail`, `sidebarBottom`; anchor
 `appearance.navigationPresentation`, set from Appearance tiles, agents via `settings.get/set`) chooses where the
 app's destinations stand on desktop and tablet; phones keep their tab bar. `SidebarNavigator` alone resolves it:
 `rail` draws `AppRail`; the two sidebar placements draw no rail and keep the navigation column standing (a
@@ -412,6 +412,8 @@ Updates, Settings, Account) in both sidebar placements and, for `sidebarBottom`,
 fitted to the column's width with the rest in More. Popovers open away from the edge they stand on
 (`appRailPopoverSide.ts`). Collapsing the column hides the destinations with it; the title strip's column toggle
 and `shell.column.toggle` bring it back.
+
+In 0.3 development, `sidebarCollapsed: null` follows first-use behavior: sidebar placements start open; the rail list starts closed until a session exists and the next page change occurs. Explicit open/close choices persist as booleans and always win, including choices stored by 0.2. The Account inventory decides session existence; the shell selects only that boolean.
 
 The device-local `rightPanelPlacement` setting (`separate` default, `line`, `shadow`; anchor
 `appearance.rightPanelPlacement`, set from Appearance tiles and the Look panel, agents via `settings.get/set`)
