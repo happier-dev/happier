@@ -576,6 +576,27 @@ describe('runner Agent session runtime source', () => {
         }
     });
 
+    it('keeps an interrupted admitted Project read retryable', async () => {
+        const source = await createRunnerAgentSessionRuntimeSource({
+            happyHomeDir: '/tmp/happier-runner-source',
+            publicReleaseRing: 'stable',
+            authorityFilePath: '/tmp/happier-runner-source/authority.json',
+        });
+        const interrupted = 'native_agent_privileged_effect_outcome_unknown';
+        mocks.dispatch.mockResolvedValueOnce({ ok: false, error: {
+            code: interrupted, message: 'Daemon connection interrupted',
+            failureCause: { phase: 'agent_runtime.daemon_response', errorClass: 'Error',
+                errorCode: 'ECONNRESET', httpStatus: null },
+        } });
+        try {
+            await expect(
+                source!.daemonTurnContributionsBridge!.readAdmittedFacts!({ kind: 'session_project_prompt' }),
+            ).rejects.toMatchObject({ code: interrupted, retryable: true });
+        } finally {
+            await source!.retire?.();
+        }
+    });
+
     it('loads only the retained factory leaf and keeps one local runtime across daemon authority rotation', async () => {
         const runtime = { sessions: { open: vi.fn() } };
         const reported: string[] = [];

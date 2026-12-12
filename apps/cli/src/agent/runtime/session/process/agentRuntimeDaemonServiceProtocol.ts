@@ -177,12 +177,15 @@ const AgentRuntimeDaemonServiceRequestContextV1Schema = z.strictObject({
 // The request's operations are grouped into named tuples so its declaration
 // stays within the compiler's serialization limit (TS7056): the exported schema
 // is annotated with `AgentRuntimeDaemonServiceRequestV1`, which names each group.
-const AdmittedFactsDemandSchema = z.strictObject({ kind: z.literal('session_home') });
-const AdmittedFactsSchema = z.strictObject({
-  kind: z.literal('session_home'),
-  homeServerIdentityId: OpaqueIdSchema,
-  serverHttpBaseUrl: CanonicalOriginSchema,
-});
+const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('session_home') }),
+  z.strictObject({ kind: z.literal('session_project_prompt') }),
+]);
+const AdmittedFactsSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('session_home'), homeServerIdentityId: OpaqueIdSchema, serverHttpBaseUrl: CanonicalOriginSchema }),
+  z.strictObject({ kind: z.literal('session_project_prompt'), blocks: z.array(z.string()),
+    designPrompt: z.nullable(z.string()) }),
+]);
 export type RunnerAdmittedFactsDemand = z.infer<typeof AdmittedFactsDemandSchema>;
 export type RunnerAdmittedFacts = z.infer<typeof AdmittedFactsSchema>;
 

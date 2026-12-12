@@ -14,6 +14,7 @@ import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRi
 import type { AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { ComposerAttachmentMessageAcceptedV1Schema, ComposerAttachmentResolveRequestV1Schema } from '@happier-dev/protocol/plugins/contributions/composerAttachmentRuntimeV1';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import type {
@@ -1234,8 +1235,11 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                         signal: signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal,
                     });
                     if (!response.ok) {
-                        throw new PluginError({ code: response.error.code, message: response.error.message,
-                            ...(response.error.failureCause ? { failureCause: response.error.failureCause } : {}) });
+                        const { code, message, failureCause } = response.error;
+                        const retryable = response.error.retryable ?? classifyServerEndpointError({
+                            code: failureCause?.errorCode, status: failureCause?.httpStatus,
+                        }, { featureAbsentStatusCodes: [501] }).retryable;
+                        throw new PluginError({ code, message, retryable, ...(failureCause ? { failureCause } : {}) });
                     }
                     if (response.result.kind !== 'admitted_facts' || response.result.facts.kind !== demand.kind) {
                         throw new Error('requester_admitted_facts_unavailable');

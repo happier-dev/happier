@@ -13,19 +13,20 @@ import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/
 import { resolveProjectContextSourceV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
-import { classifyHomeReadPreparationError } from '@/agent/prompts/library/homeReadPreparationError';
+import { classifyHomeReadPreparationError, HomeReadPreparationError } from '@/agent/prompts/library/homeReadPreparationError';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 
 export type { SessionProjectPromptStackInput } from '@/workspaces/resolveSessionProjectKey';
 
-type SessionProjectPromptStackResult = Readonly<{
-  entries: readonly PromptStackEntryV1[]; projectKey: string | null; skillMigration: ProjectStackSkillMigrationResult;
+type SessionProjectPromptContext = Readonly<{
+  entries: readonly PromptStackEntryV1[]; projectKey: string | null;
   workspaceRef?: WorkspaceRefV1 | null;
   designSystem?: NonNullable<ReturnType<typeof projectSourceContextV1>['designSystem']> & Readonly<{ projectSourceId: string }>;
   designBreakpoints?: ReturnType<typeof projectSourceContextV1>['designBreakpoints'];
 }>;
+type SessionProjectPromptStackResult = SessionProjectPromptContext & Readonly<{ skillMigration: ProjectStackSkillMigrationResult }>;
 export function throwSessionProjectPreparationPending(
-  reason: 'project_association_unavailable' | 'project_source_unavailable',
+  reason: 'project_association_unavailable' | 'project_source_unavailable' | 'project_prompt_entry_unavailable',
   retryable = false,
 ): never {
   throw Object.assign(new Error(reason), {
@@ -68,7 +69,8 @@ export function createSessionProjectPromptStackPreparation(binding: Readonly<{
     const key = JSON.stringify([resolved.projectKey, resolved.workspaceRef.source ?? null]);
     let context = contexts.get(key);
     if (!context) {
-      context = readResolvedSessionProjectPromptStack(input, resolved, serverHttpBaseUrl);
+      context = readResolvedSessionProjectPromptContext(input, resolved, serverHttpBaseUrl)
+        .then(value => withProjectPromptSkillMigration(input, value, serverHttpBaseUrl));
       contexts.set(key, context);
     }
     const result = await context;
@@ -102,12 +104,29 @@ export async function readCliProjectPromptStackContext(input: Readonly<{
 }
 
 export async function resolveSessionProjectPromptStack(input: SessionProjectPromptStackInput): Promise<SessionProjectPromptStackResult> {
+  const serverHttpBaseUrl = input.operationContext?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
+  const project = await readSessionProjectPromptContext(input);
+  return withProjectPromptSkillMigration(input, project, serverHttpBaseUrl);
+}
+
+/** Read the Session's Project prompt sources without invoking the skills migration. */
+export async function readSessionProjectPromptContext(input: SessionProjectPromptStackInput): Promise<SessionProjectPromptContext> {
   input.signal?.throwIfAborted();
   const serverHttpBaseUrl = input.operationContext?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
   const resolved = await resolveSessionProjectKey(input);
-  if (resolved.kind === 'none') return { entries: [], projectKey: null, skillMigration: { status: 'ready' } };
+  if (resolved.kind === 'none') return { entries: [], projectKey: null };
   if (resolved.kind === 'pending') return throwSessionProjectPreparationPending(resolved.reason);
-  return readResolvedSessionProjectPromptStack(input, resolved, serverHttpBaseUrl);
+  return readResolvedSessionProjectPromptContext(input, resolved, serverHttpBaseUrl);
+}
+
+async function withProjectPromptSkillMigration(input: SessionProjectPromptStackInput,
+  project: SessionProjectPromptContext, serverHttpBaseUrl: string): Promise<SessionProjectPromptStackResult> {
+  const { projectKey, entries } = project;
+  const serverId = input.serverId ?? input.credentials.requesterSessionCredentialScope?.serverId ?? configuration.activeServerId;
+  const skillMigration = projectKey === null ? { status: 'ready' as const }
+    : await migrateProjectPromptStackSkillRules({ credentials: input.credentials, serverId, serverHttpBaseUrl,
+        projectKey, entries, signal: input.signal, operationContext: input.operationContext });
+  return { ...project, skillMigration };
 }
 
 export async function readSessionProjectDesignPrompt(input: Readonly<{
@@ -127,19 +146,20 @@ export async function readSessionProjectDesignPrompt(input: Readonly<{
     const text = projectDesignPromptText(opened.artifact.body, opened.bytes, input.designBreakpoints);
     if (text === null) throw unavailable();
     return text;
-  } catch {
+  } catch (error) {
     input.signal?.throwIfAborted();
+    if (error instanceof Error && error.cause instanceof HomeReadPreparationError && error.cause.classification.retryable) throw error;
     throw unavailable();
   }
 }
 
-async function readResolvedSessionProjectPromptStack(input: SessionProjectPromptStackInput,
-  resolved: Extract<SessionProjectKeyResolution, { kind: 'resolved' }>, serverHttpBaseUrl: string): Promise<SessionProjectPromptStackResult> {
+async function readResolvedSessionProjectPromptContext(input: SessionProjectPromptStackInput,
+  resolved: Extract<SessionProjectKeyResolution, { kind: 'resolved' }>, serverHttpBaseUrl: string): Promise<SessionProjectPromptContext> {
   const serverId = input.serverId ?? input.credentials.requesterSessionCredentialScope?.serverId ?? configuration.activeServerId;
   const workspaceRef = resolved.workspaceRef;
   let entries: readonly PromptStackEntryV1[];
-  let designSystem: SessionProjectPromptStackResult['designSystem'];
-  let designBreakpoints: SessionProjectPromptStackResult['designBreakpoints'];
+  let designSystem: SessionProjectPromptContext['designSystem'];
+  let designBreakpoints: SessionProjectPromptContext['designBreakpoints'];
   if (workspaceRef.source) {
     const sourceOwner = createCliProjectSourceActionDeps({
       serverHttpBaseUrl,
@@ -173,9 +193,7 @@ async function readResolvedSessionProjectPromptStack(input: SessionProjectPrompt
     }
   }
   input.signal?.throwIfAborted();
-  const skillMigration = await migrateProjectPromptStackSkillRules({ credentials: input.credentials, serverId, serverHttpBaseUrl,
-    projectKey: resolved.projectKey, entries, signal: input.signal, operationContext: input.operationContext });
-  return { entries, projectKey: resolved.projectKey, skillMigration, workspaceRef,
+  return { entries, projectKey: resolved.projectKey, workspaceRef,
     ...(designSystem ? { designSystem, designBreakpoints } : {}),
   };
 }

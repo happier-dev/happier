@@ -42,6 +42,8 @@ export type PromptStackSystemAppendInputV1 = Readonly<{
   accountEntries?: readonly PromptStackEntryV1[];
   profileEntries?: readonly PromptStackEntryV1[];
   projectEntries?: readonly PromptStackEntryV1[];
+  /** Text rendered by the Session's admitted Project prompt reader. */
+  admittedProjectBlocks?: readonly string[];
   sessionEntries?: readonly PromptStackEntryV1[];
   memoryEnabled?: boolean;
   disabledInheritedEntryIds?: readonly string[];
@@ -87,8 +89,9 @@ function omittedByMemoryPolicy(ref: PromptArtifactRefV1, header: Readonly<Record
 export async function resolvePromptStackSystemAppendBlocksV1(args: PromptStackSystemAppendInputV1): Promise<PromptStackSystemAppendResultV1> {
   const entries = selectPromptStackSystemAppendEntriesV1(args);
   const out: string[] = [];
+  const sessionBlocks: string[] = [];
   const admittedEntries: PromptStackAdmittedEntryV1[] = [];
-  if (entries.length === 0) return { blocks: out, admittedEntries };
+  if (entries.length === 0) return { blocks: [...(args.admittedProjectBlocks ?? [])], admittedEntries };
   args.signal?.throwIfAborted();
   let resolvedScope = args.scope;
   if (resolvedScope === undefined && args.readScope) {
@@ -199,7 +202,8 @@ export async function resolvePromptStackSystemAppendBlocksV1(args: PromptStackSy
       admittedEntries.push({ ...preparing, outcome: trimmed ? 'ready' : 'valid-empty', revision: observedRevision,
         ...(memory ? { memory } : {}) });
       if (!trimmed) continue;
-      out.push(memoryDocument !== null
+      const blocks = args.admittedProjectBlocks?.length && layer === 'session' ? sessionBlocks : out;
+      blocks.push(memoryDocument !== null
         ? `Memory: ${JSON.stringify({ document: memoryDocument, layer, ref })}\n${trimmed}`
         : entry.maxChars !== undefined ? trimmed.slice(0, entry.maxChars) : trimmed);
     } catch (error) {
@@ -213,5 +217,5 @@ export async function resolvePromptStackSystemAppendBlocksV1(args: PromptStackSy
         error.cause === undefined ? {} : { cause: error.cause });
     }
   }
-  return { blocks: out, admittedEntries };
+  return { blocks: args.admittedProjectBlocks?.length ? [...out, ...args.admittedProjectBlocks, ...sessionBlocks] : out, admittedEntries };
 }

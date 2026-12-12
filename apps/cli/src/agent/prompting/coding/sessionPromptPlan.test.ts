@@ -7,6 +7,8 @@ import { artifactReadResponse, artifactListResponse } from '@/testkit/http/artif
 import { BUILT_IN_ROLES_V1, accountSettingsParse } from '@happier-dev/protocol';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import type { DaemonAgentRuntimeTurnContributionsBridge } from '@/agent/runtime/session/process/agentRuntimeDaemonTurnContributionsBridge';
+import { bindRequesterSessionCredentialScope } from '@/persistence';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 
 import { createSessionPromptPlanResolver } from './sessionPromptPlan';
 import { readReadOnlySkillContentV1 } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
@@ -89,6 +91,46 @@ async function countFunctionCalls(functionName: string, run: () => void): Promis
 }
 
 describe('session prompt-plan producer', () => {
+  it('uses the admitted Project prompt and distinguishes omission from a retry or required refusal', async () => {
+    const sessionId = 'protected-project-session';
+    const workspaceId = 'accepted-workspace';
+    const enqueue = vi.fn(async () => ({ persisted: true as const, delivered: false as const }));
+    const readProject = vi.fn<NonNullable<DaemonAgentRuntimeTurnContributionsBridge['readAdmittedFacts']>>();
+    const resolve = createSessionPromptPlanResolver({
+      opts: {
+        credentials: bindRequesterSessionCredentialScope({ token: 'rootless-project-test', encryption: null }, {
+          serverId: 'home', serverHttpBaseUrl: 'https://home.invalid',
+          requesterSession: { sessionId, attribution: {
+            accountId: 'owner', serverId: 'home', machineId: 'test-machine', installationId: 'test-installation',
+          } },
+        }),
+        accountSettingsContext: {
+          source: 'network', sessionHostLaunchOnly: true, settings: accountSettingsParse({}),
+          settingsVersion: 0, loadedAtMs: 0, settingsSecretsReadKeys: [], whenRefreshed: null,
+        },
+      },
+      session: { ...createApiSessionClientFixture(), sessionId,
+        getMetadataSnapshot: () => createTestMetadata({ workspaceId }),
+        getProjectKey: () => 'accepted-project', enqueueSessionEventCommitted: enqueue },
+      agentId: 'codex', machineId: 'test-machine', directory: '/tmp/project', memoryRecallGuidanceEnabled: false,
+      readNativeSessionId: () => 'native',
+      daemonBridge: { ...daemonBridge, readAdmittedFacts: readProject },
+    });
+    readProject.mockResolvedValueOnce({ kind: 'session_project_prompt', blocks: ['Use the Project fixtures.'], designPrompt: null });
+    expect(await resolve()).toContain('Use the Project fixtures.');
+
+    readProject.mockRejectedValueOnce(new PluginError({ code: 'project_association_unavailable', retryable: false }));
+    expect(await resolve()).not.toContain('Use the Project fixtures.');
+    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ capabilityNoticeV1: {
+      v: 1, items: [expect.objectContaining({ code: 'project_prompt_unavailable' })],
+    } }), undefined, { awaitDelivery: false });
+
+    readProject.mockRejectedValueOnce(new PluginError({ code: 'preparation_pending', retryable: true }));
+    await expect(resolve()).rejects.toMatchObject({ code: 'preparation_pending', retryable: true });
+    readProject.mockRejectedValueOnce(new PluginError({ code: 'project_prompt_entry_unavailable', retryable: false }));
+    await expect(resolve()).rejects.toMatchObject({ code: 'project_prompt_entry_unavailable', retryable: false });
+  });
+
   it.each(['codex', 'claude', 'gemini', 'opencode', 'pi', 'auggie'])('delivers admitted built-in instructions inline for %s without a skill-file read', async agentId => {
     const deploy = readReadOnlySkillContentV1('happier:deploy')!;
     const item = { skillId: 'happier:deploy', name: deploy.frontmatter.name, digest: deploy.digest,

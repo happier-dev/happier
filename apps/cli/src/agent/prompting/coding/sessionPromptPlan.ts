@@ -18,6 +18,7 @@ import { resolvePluginPromptAssetBlocks, resolvePluginToolPromptContributions } 
 import { resolveEffectiveCodingPromptPlan } from './resolveEffectiveCodingPrompt';
 import { resolveSessionProjectComputeGuidance } from './resolveProjectComputeGuidance';
 import { prepareSessionPromptStackInputs } from './sessionPromptStack';
+import { throwSessionProjectPreparationPending } from './sessionProjectPromptStack';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, isActiveAccountSettingsSnapshotLifetimeCurrent, readAccountProfilePromptStackSources } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { PromptStackAdmittedEntryV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { createPromptCompositionScope, type PromptPlanComposition } from '../promptComposition';
@@ -149,6 +150,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
   let resolvedText: string | null = null;
   let projectDesignPrompt: string | null | undefined;
   let optionalLibraryUnavailable = false;
+  let optionalProjectUnavailable = false;
   let revision = params.opts.agentSessionStartupInstructionsV1?.revision ?? 1;
   let startupInstructions: AgentSessionStartupInstructionsV1 | null = null;
   const compositionScope = createPromptCompositionScope();
@@ -200,8 +202,30 @@ export function createSessionPromptPlanResolver(params: Readonly<{
     // fences rather than serializing these reads or reusing an older plan.
     const sessionMetadata = params.session.getMetadataSnapshot();
     const admittedProjectKey = params.session.getProjectKey?.();
+    const protectedProjectRead = params.opts.accountSettingsContext?.sessionHostLaunchOnly === true
+      && params.opts.credentials.requesterSessionCredentialScope?.requesterSession?.sessionId === scope.sessionId;
     const shouldResolveComputeGuidance = admittedProjectKey !== null
       && toolDelivery !== 'unsupported' && isSessionHappierToolsEnabled(sessionMetadata);
+    const admittedProjectPrompt = protectedProjectRead && admittedProjectKey !== null
+      ? (async () => {
+          try {
+            const facts = await params.daemonBridge?.readAdmittedFacts?.({ kind: 'session_project_prompt' }, signal);
+            return facts?.kind === 'session_project_prompt' ? facts : null;
+          } catch (error) {
+            signal.throwIfAborted();
+            if (!(error instanceof Error) || !('code' in error)) throw error;
+            if ('retryable' in error && error.retryable === true) {
+              return throwSessionProjectPreparationPending('project_source_unavailable', true);
+            }
+            if (error.code === 'project_prompt_entry_unavailable') {
+              return throwSessionProjectPreparationPending(error.code);
+            }
+            if (error.code !== 'project_association_unavailable' && error.code !== 'project_source_unavailable'
+              && error.code !== 'requester_admitted_facts_unavailable') throw error;
+            return null;
+          }
+        })()
+      : undefined;
     const knownMetadataWorkspaceId = typeof sessionMetadata?.workspaceId === 'string' && sessionMetadata.workspaceId.trim().length > 0
       ? sessionMetadata.workspaceId.trim()
       : null;
@@ -216,7 +240,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
           signal,
         }).catch(() => null)
       : null;
-    const [promptPreparation, stackPreparation] = await Promise.allSettled([
+    const [promptPreparation, stackPreparation, projectPreparation] = await Promise.allSettled([
       (async () => params.daemonBridge
         ? await params.daemonBridge.resolvePrompt(scope)
         : {
@@ -232,7 +256,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
           credentials: params.opts.credentials, metadata: sessionMetadata, sessionId: params.session.sessionId,
           machineId: params.machineId, directory: params.directory, signal, serverId,
           operationContext, admittedProjectKey,
-          includeProjectDesign: true, projectDesignPrompt,
+          ...(protectedProjectRead ? { projectEntries: [] } : { includeProjectDesign: true, projectDesignPrompt }),
           accountContext: { ...accountContext, settings: params.opts.accountSettingsContext?.settings ?? null },
         });
         const computeGuidance = !shouldResolveComputeGuidance
@@ -250,10 +274,13 @@ export function createSessionPromptPlanResolver(params: Readonly<{
               }).catch(() => null);
         return { prepared, computeGuidance };
       })(),
+      admittedProjectPrompt,
     ]);
     // Do not leave an independent source read running after a failed IPC reply.
     if (promptPreparation.status === 'rejected') throw promptPreparation.reason;
     if (stackPreparation.status === 'rejected') throw stackPreparation.reason;
+    if (projectPreparation.status === 'rejected') throw projectPreparation.reason;
+    const projectPrompt = projectPreparation.value;
     const promptContributions = promptPreparation.value;
     const { prepared: preparedStack, computeGuidance: projectComputeGuidance } = stackPreparation.value;
     const { accountSnapshot: currentAccount, assertCurrentAccount, workspaceRef: _workspaceRef, ...stackInputs } = preparedStack;
@@ -282,6 +309,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
     const homeFeatures = params.session.getServerFeaturesSnapshot?.();
     const plan = await resolveEffectiveCodingPromptPlan({
       ...stackInputs,
+      ...(projectPrompt ? { admittedProjectBlocks: projectPrompt.blocks, projectDesignPrompt: projectPrompt.designPrompt } : {}),
       sessionMetadata,
       sessionTitled: readPlanTitleBasis(sessionMetadata),
       compositionScope,
@@ -320,13 +348,20 @@ export function createSessionPromptPlanResolver(params: Readonly<{
     }
     const unavailable = promptContributions.optionalPromptAssetsUnavailable === true
       || plan.admittedEntries.some(entry => entry.outcome === 'unavailable' && entry.reason === 'not_found');
-    if (unavailable && !optionalLibraryUnavailable) {
+    const projectUnavailable = projectPrompt === null;
+    const libraryNotice = unavailable && !optionalLibraryUnavailable;
+    const projectNotice = projectUnavailable && !optionalProjectUnavailable;
+    if (libraryNotice || projectNotice) {
       const notice = SessionCapabilityNoticeV1Schema.parse({ v: 1, items: [
-        { kind: 'prompt_library', name: 'Prompt library', code: 'prompt_library_unavailable' },
+        ...(libraryNotice ? [{ kind: 'prompt_library', name: 'Prompt library', code: 'prompt_library_unavailable' }] : []),
+        ...(projectNotice ? [{ kind: 'prompt_library', name: 'Project prompt', code: 'project_prompt_unavailable' }] : []),
       ] });
       // Optional context preparation needs durable notice admission, not its Home ACK.
       await params.session.enqueueSessionEventCommitted({ type: 'message',
-        message: 'Prompt library unavailable. Continuing without optional prompts.',
+        message: [
+          ...(libraryNotice ? ['Prompt library unavailable. Continuing without optional prompts.'] : []),
+          ...(projectNotice ? ['Project prompt unavailable. Continuing without Project instructions.'] : []),
+        ].join(' '),
         [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: notice,
       }, undefined, { awaitDelivery: false }).catch(() => logger.warn('[prompts] Session capability notice could not be committed'));
       signal.throwIfAborted();
@@ -336,6 +371,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
       }
     }
     optionalLibraryUnavailable = unavailable;
+    optionalProjectUnavailable = projectUnavailable;
     const text = plan.text.trim().normalize('NFC');
     preparedBehavior = { accountSnapshot: currentAccount, settings, profileId, behavior: plan.codingPromptBehavior, operationContext,
       activeAccountSnapshot: operationContext ? activeAccountSnapshot : getActiveAccountSettingsSnapshot() };

@@ -93,6 +93,20 @@ describe('Agent runtime daemon-owned session facets protocol', () => {
     }).success).toBe(false);
   });
 
+  it('admits only rendered prompt text for the tracked Session Project', () => {
+    const operation = { kind: 'admitted_facts.read', demand: { kind: 'session_project_prompt' } };
+    expect(AgentRuntimeDaemonServiceRequestV1Schema.parse(request(operation)).operation).toEqual(operation);
+    expect(AgentRuntimeDaemonServiceRequestV1Schema.safeParse(request({ ...operation,
+      demand: { ...operation.demand, projectKey: 'other-project' },
+    })).success).toBe(false);
+    const facts = { kind: 'session_project_prompt', blocks: ['Project prompt'], designPrompt: null };
+    const response = { ok: true, result: { kind: 'admitted_facts', facts } };
+    expect(AgentRuntimeDaemonServiceResponseV1Schema.parse(response)).toEqual(response);
+    expect(AgentRuntimeDaemonServiceResponseV1Schema.safeParse({ ...response, result: { ...response.result,
+      facts: { ...facts, rows: [] },
+    } }).success).toBe(false);
+  });
+
   it('admits one strict runner-owned session-open attestation', () => {
     expect(AgentRuntimeDaemonServiceRequestV1Schema.parse(request({
       kind: 'session.open.attest',
