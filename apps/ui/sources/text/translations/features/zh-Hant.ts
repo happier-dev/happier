@@ -808,11 +808,11 @@ const deploymentDefaultsTranslations = {
         clearToInherit: '清空以繼承預設值', projectTitle: '部署設定', alertChannels: '通知管道', accountLink: '你的帳號部署預設設定',
         triggersTitle: "觸發器", triggersDescription: "每個環境執行自己的觸發器。開啟一個環境即可查看或新增。",
     askedAtSetup: "在設定每個環境時選擇",
-    },
     linkConnectedAccounts: '已連結的帳戶',
     linkSavedSecrets: '已儲存的密鑰',
     linkCatalogSources: '應用程式目錄',
     linkBackupStorage: '備份儲存空間',
+    },
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "zh-Hant">;
 
 return { deploymentDefaultsTranslations };
@@ -998,12 +998,12 @@ const deploymentSettingsTranslations = {
     scheduleOff: '關閉 · 每晚 02:00 備份、驗證每個副本並依你的數量保留',
     scheduleOn: '開啟 · 每晚 02:00',
     scheduleTurnOn: '開啟',
+    scheduleReadFailed: '無法讀取備份排程',
     setupNoDestination: '備份需要一個存放副本的地方。請先從商店新增備份儲存。',
     setupDestinationsUnavailable: '目前無法讀取備份儲存選項。請稍後再試。',
     setupOpenStore: '開啟商店',
     setupRoleRequired: "必要的已儲存密鑰",
     setupRoleOptional: '選用 · 僅當你的儲存需要時',
-    scheduleReadFailed: '無法讀取備份排程',
     setupNeedsSource: "請先選擇要備份的內容。",
     setupNeedsDestination: "請先填寫備份位置。",
     setupNeedsCredential: ({ credential }) => `${credential}：請先選擇已儲存的密鑰。`,

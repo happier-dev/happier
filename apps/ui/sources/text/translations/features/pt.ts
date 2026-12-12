@@ -795,11 +795,11 @@ const deploymentDefaultsTranslations = {
         clearToInherit: 'Limpe para herdar o padrão', projectTitle: 'Configurações de implantação', alertChannels: 'Canais de notificação', accountLink: 'Padrões de implantação da sua conta',
         triggersTitle: "Gatilhos", triggersDescription: "Cada ambiente executa os próprios gatilhos. Abra um para vê-los ou adicioná-los.",
     askedAtSetup: "Escolhido ao configurar cada ambiente",
-    },
     linkConnectedAccounts: 'Contas ligadas',
     linkSavedSecrets: 'Segredos guardados',
     linkCatalogSources: 'Catálogos de apps',
     linkBackupStorage: 'Armazenamento de cópias',
+    },
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "pt">;
 
 return { deploymentDefaultsTranslations };
@@ -992,12 +992,12 @@ const deploymentSettingsTranslations = {
     scheduleOff: 'Desativados · todas as noites às 02:00 copia, verifica e mantém as suas contagens',
     scheduleOn: 'Ativados · todas as noites às 02:00',
     scheduleTurnOn: 'Ativar',
+    scheduleReadFailed: 'Não foi possível ler o agendamento das cópias',
     setupNoDestination: 'Os backups precisam de um sítio onde ficar. Adicione primeiro armazenamento na Loja.',
     setupDestinationsUnavailable: 'Não foi possível ler agora as opções de armazenamento de backups. Tente novamente daqui a pouco.',
     setupOpenStore: 'Abrir Loja',
     setupRoleRequired: "Segredo guardado obrigatório",
     setupRoleOptional: 'Opcional · só se o seu armazenamento o usar',
-    scheduleReadFailed: 'Não foi possível ler o agendamento das cópias',
     setupNeedsSource: "Escolha primeiro o que fazer backup.",
     setupNeedsDestination: "Preencha primeiro para onde vão os backups.",
     setupNeedsCredential: ({ credential }) => `${credential}: escolha primeiro um segredo guardado.`,

@@ -794,11 +794,11 @@ const deploymentDefaultsTranslations = {
         clearToInherit: 'Borra para heredar el valor', projectTitle: 'Configuración de despliegues', alertChannels: 'Canales de notificaciones', accountLink: 'Valores de despliegue de tu cuenta',
         triggersTitle: "Disparadores", triggersDescription: "Cada entorno ejecuta sus propios disparadores. Abre uno para verlos o añadirlos.",
     askedAtSetup: "Se elige al configurar cada entorno",
-    },
     linkConnectedAccounts: 'Cuentas conectadas',
     linkSavedSecrets: 'Secretos guardados',
     linkCatalogSources: 'Catálogos de apps',
     linkBackupStorage: 'Almacenamiento de copias',
+    },
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "es">;
 
 return { deploymentDefaultsTranslations };
@@ -989,12 +989,12 @@ const deploymentSettingsTranslations = {
     scheduleOff: 'Desactivadas · cada noche a las 02:00 copia, comprueba y conserva tus cifras',
     scheduleOn: 'Activadas · cada noche a las 02:00',
     scheduleTurnOn: 'Activar',
+    scheduleReadFailed: 'No se pudo leer la programación de copias',
     setupNoDestination: 'Las copias necesitan un lugar donde guardarse. Añade primero un almacenamiento desde la Tienda.',
     setupDestinationsUnavailable: 'Ahora mismo no se pudieron leer las opciones de almacenamiento de copias. Inténtalo de nuevo en un momento.',
     setupOpenStore: 'Abrir Tienda',
     setupRoleRequired: "Secreto guardado obligatorio",
     setupRoleOptional: 'Opcional · solo si tu almacenamiento lo usa',
-    scheduleReadFailed: 'No se pudo leer la programación de copias',
     setupNeedsSource: "Primero elige qué respaldar.",
     setupNeedsDestination: "Primero indica adónde van las copias.",
     setupNeedsCredential: ({ credential }) => `${credential}: primero elige un secreto guardado.`,

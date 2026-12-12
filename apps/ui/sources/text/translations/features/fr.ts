@@ -814,11 +814,11 @@ const deploymentDefaultsTranslations = {
         clearToInherit: 'Effacer pour hériter de la valeur', projectTitle: 'Réglages des déploiements', alertChannels: 'Canaux de notification', accountLink: 'Valeurs de déploiement de ton compte',
         triggersTitle: "Déclencheurs", triggersDescription: "Chaque environnement a ses propres déclencheurs. Ouvrez-en un pour les voir ou en ajouter.",
     askedAtSetup: "Choisi lors de la configuration de chaque environnement",
-    },
     linkConnectedAccounts: 'Comptes connectés',
     linkSavedSecrets: 'Secrets enregistrés',
     linkCatalogSources: 'Catalogues d’apps',
     linkBackupStorage: 'Stockage des sauvegardes',
+    },
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "fr">;
 
 return { deploymentDefaultsTranslations };
@@ -1011,12 +1011,12 @@ const deploymentSettingsTranslations = {
     scheduleOff: 'Désactivées · chaque nuit à 02:00, sauvegarde, vérifie et conserve vos nombres',
     scheduleOn: 'Activées · chaque nuit à 02:00',
     scheduleTurnOn: 'Activer',
+    scheduleReadFailed: 'Impossible de lire la planification des sauvegardes',
     setupNoDestination: 'Les sauvegardes ont besoin d’un endroit où être gardées. Ajoutez d’abord un stockage depuis la Boutique.',
     setupDestinationsUnavailable: 'Les options de stockage des sauvegardes n’ont pas pu être lues pour l’instant. Réessayez dans un moment.',
     setupOpenStore: 'Ouvrir la Boutique',
     setupRoleRequired: "Secret enregistré requis",
     setupRoleOptional: 'Facultatif · seulement si votre stockage l’utilise',
-    scheduleReadFailed: 'Impossible de lire la planification des sauvegardes',
     setupNeedsSource: "Choisissez d’abord quoi sauvegarder.",
     setupNeedsDestination: "Indiquez d’abord où vont les sauvegardes.",
     setupNeedsCredential: ({ credential }) => `${credential} : choisissez d’abord un secret enregistré.`,

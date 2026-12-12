@@ -792,11 +792,11 @@ const deploymentDefaultsTranslations = {
         clearToInherit: '空にすると既定値を継承します', projectTitle: 'デプロイ設定', alertChannels: '通知チャンネル', accountLink: 'アカウントのデプロイ既定値',
         triggersTitle: "トリガー", triggersDescription: "トリガーは環境ごとに動きます。環境を開いて確認・追加できます。",
     askedAtSetup: "各環境の設定時に選択します",
-    },
     linkConnectedAccounts: '接続済みアカウント',
     linkSavedSecrets: '保存済みシークレット',
     linkCatalogSources: 'アプリカタログ',
     linkBackupStorage: 'バックアップ保存先',
+    },
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "ja">;
 
 return { deploymentDefaultsTranslations };
@@ -984,12 +984,12 @@ const deploymentSettingsTranslations = {
     scheduleOff: 'オフ · 毎晩 02:00 にバックアップし、各コピーを確認して保持数を守ります',
     scheduleOn: 'オン · 毎晩 02:00',
     scheduleTurnOn: 'オンにする',
+    scheduleReadFailed: 'バックアップのスケジュールを読み込めませんでした',
     setupNoDestination: 'バックアップにはコピーの保存先が必要です。まずストアからバックアップストレージを追加してください。',
     setupDestinationsUnavailable: 'バックアップ保存先の選択肢を今は読み込めませんでした。しばらくしてからもう一度お試しください。',
     setupOpenStore: 'ストアを開く',
     setupRoleRequired: "必須の保存済みシークレット",
     setupRoleOptional: '任意 · ストレージが使う場合のみ',
-    scheduleReadFailed: 'バックアップのスケジュールを読み込めませんでした',
     setupNeedsSource: "先にバックアップする対象を選んでください。",
     setupNeedsDestination: "先にバックアップ先を入力してください。",
     setupNeedsCredential: ({ credential }) => `${credential}: 先に保存済みシークレットを選んでください。`,

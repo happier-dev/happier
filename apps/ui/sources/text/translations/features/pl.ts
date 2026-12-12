@@ -792,11 +792,11 @@ const deploymentDefaultsTranslations = {
         clearToInherit: 'Wyczyść, aby odziedziczyć ustawienie', projectTitle: 'Ustawienia wdrożeń', alertChannels: 'Kanały powiadomień', accountLink: 'Domyślne ustawienia wdrożeń konta',
         triggersTitle: "Wyzwalacze", triggersDescription: "Każde środowisko ma własne wyzwalacze. Otwórz je, aby je zobaczyć lub dodać.",
     askedAtSetup: "Wybierane przy konfigurowaniu każdego środowiska",
-    },
     linkConnectedAccounts: 'Połączone konta',
     linkSavedSecrets: 'Zapisane sekrety',
     linkCatalogSources: 'Katalogi aplikacji',
     linkBackupStorage: 'Miejsce na kopie',
+    },
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "pl">;
 
 return { deploymentDefaultsTranslations };
@@ -984,12 +984,12 @@ const deploymentSettingsTranslations = {
     scheduleOff: 'Wyłączone · co noc o 02:00 kopiuje, sprawdza i zachowuje Twoje liczby',
     scheduleOn: 'Włączone · co noc o 02:00',
     scheduleTurnOn: 'Włącz',
+    scheduleReadFailed: 'Nie udało się odczytać harmonogramu kopii',
     setupNoDestination: 'Kopie potrzebują miejsca. Najpierw dodaj magazyn kopii ze Sklepu.',
     setupDestinationsUnavailable: 'Nie udało się teraz odczytać opcji magazynu kopii. Spróbuj ponownie za chwilę.',
     setupOpenStore: 'Otwórz Sklep',
     setupRoleRequired: "Wymagany zapisany sekret",
     setupRoleOptional: 'Opcjonalne · tylko jeśli magazyn go używa',
-    scheduleReadFailed: 'Nie udało się odczytać harmonogramu kopii',
     setupNeedsSource: "Najpierw wybierz, co kopiować.",
     setupNeedsDestination: "Najpierw podaj, gdzie trafiają kopie.",
     setupNeedsCredential: ({ credential }) => `${credential}: najpierw wybierz zapisany sekret.`,

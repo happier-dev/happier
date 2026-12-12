@@ -787,11 +787,11 @@ const deploymentDefaultsTranslations = {
         clearToInherit: '清空以继承默认值', projectTitle: '部署设置', alertChannels: '通知渠道', accountLink: '你的账号部署默认设置',
         triggersTitle: "触发器", triggersDescription: "每个环境运行自己的触发器。打开一个环境即可查看或添加。",
     askedAtSetup: "在设置每个环境时选择",
-    },
     linkConnectedAccounts: '已连接的账户',
     linkSavedSecrets: '已保存的密钥',
     linkCatalogSources: '应用目录',
     linkBackupStorage: '备份存储',
+    },
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "zh-Hans">;
 
 return { deploymentDefaultsTranslations };
@@ -977,12 +977,12 @@ const deploymentSettingsTranslations = {
     scheduleOff: '关闭 · 每晚 02:00 备份、校验每个副本并按你的数量保留',
     scheduleOn: '开启 · 每晚 02:00',
     scheduleTurnOn: '开启',
+    scheduleReadFailed: '无法读取备份计划',
     setupNoDestination: '备份需要一个存放副本的地方。请先从商店添加备份存储。',
     setupDestinationsUnavailable: '目前无法读取备份存储选项。请稍后再试。',
     setupOpenStore: '打开商店',
     setupRoleRequired: "必需的已保存密钥",
     setupRoleOptional: '可选 · 仅当你的存储需要时',
-    scheduleReadFailed: '无法读取备份计划',
     setupNeedsSource: "请先选择要备份的内容。",
     setupNeedsDestination: "请先填写备份位置。",
     setupNeedsCredential: ({ credential }) => `${credential}：请先选择已保存的密钥。`,

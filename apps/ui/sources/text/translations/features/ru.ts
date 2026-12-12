@@ -801,11 +801,11 @@ const deploymentDefaultsTranslations = {
         clearToInherit: 'Очистите, чтобы наследовать настройку', projectTitle: 'Настройки развёртывания', alertChannels: 'Каналы уведомлений', accountLink: 'Настройки развёртывания вашего аккаунта',
         triggersTitle: "Триггеры", triggersDescription: "У каждого окружения свои триггеры. Откройте окружение, чтобы посмотреть или добавить их.",
     askedAtSetup: "Выбирается при настройке каждого окружения",
-    },
     linkConnectedAccounts: 'Подключённые аккаунты',
     linkSavedSecrets: 'Сохранённые секреты',
     linkCatalogSources: 'Каталоги приложений',
     linkBackupStorage: 'Хранилище резервных копий',
+    },
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "ru">;
 
 return { deploymentDefaultsTranslations };
@@ -994,12 +994,12 @@ const deploymentSettingsTranslations = {
     scheduleOff: 'Выключено · каждую ночь в 02:00 копирует, проверяет и хранит заданное число',
     scheduleOn: 'Включено · каждую ночь в 02:00',
     scheduleTurnOn: 'Включить',
+    scheduleReadFailed: 'Не удалось прочитать расписание резервных копий',
     setupNoDestination: 'Копиям нужно место для хранения. Сначала добавьте хранилище в Магазине.',
     setupDestinationsUnavailable: 'Сейчас не удалось прочитать варианты хранилища копий. Попробуйте ещё раз чуть позже.',
     setupOpenStore: 'Открыть Магазин',
     setupRoleRequired: "Обязательный сохранённый секрет",
     setupRoleOptional: 'Необязательно · только если хранилище его использует',
-    scheduleReadFailed: 'Не удалось прочитать расписание резервных копий',
     setupNeedsSource: "Сначала выберите, что копировать.",
     setupNeedsDestination: "Сначала укажите, куда сохранять копии.",
     setupNeedsCredential: ({ credential }) => `${credential}: сначала выберите сохранённый секрет.`,

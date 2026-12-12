@@ -795,11 +795,11 @@ const deploymentDefaultsTranslations = {
         clearToInherit: 'Buida-ho per heretar el valor', projectTitle: 'Configuració dels desplegaments', alertChannels: 'Canals de notificacions', accountLink: 'Valors de desplegament del teu compte',
         triggersTitle: "Activadors", triggersDescription: "Cada entorn executa els seus propis activadors. Obre’n un per veure’ls o afegir-ne.",
     askedAtSetup: "Es tria en configurar cada entorn",
-    },
     linkConnectedAccounts: 'Comptes connectats',
     linkSavedSecrets: 'Secrets desats',
     linkCatalogSources: 'Catàlegs d’apps',
     linkBackupStorage: 'Emmagatzematge de còpies',
+    },
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "ca">;
 
 return { deploymentDefaultsTranslations };
@@ -991,12 +991,12 @@ const deploymentSettingsTranslations = {
     scheduleOff: 'Desactivades · cada nit a les 02:00 copia, comprova i conserva les teves xifres',
     scheduleOn: 'Activades · cada nit a les 02:00',
     scheduleTurnOn: 'Activa',
+    scheduleReadFailed: 'No s’ha pogut llegir la programació de còpies',
     setupNoDestination: 'Les còpies necessiten un lloc on guardar-se. Afegeix primer un emmagatzematge des de la Botiga.',
     setupDestinationsUnavailable: 'Ara mateix no s’han pogut llegir les opcions d’emmagatzematge de còpies. Torna-ho a provar d’aquí a una estona.',
     setupOpenStore: 'Obre la Botiga',
     setupRoleRequired: "Secret desat obligatori",
     setupRoleOptional: 'Opcional · només si el teu emmagatzematge el fa servir',
-    scheduleReadFailed: 'No s’ha pogut llegir la programació de còpies',
     setupNeedsSource: "Primer tria què vols copiar.",
     setupNeedsDestination: "Primer indica on van les còpies.",
     setupNeedsCredential: ({ credential }) => `${credential}: primer tria un secret desat.`,

@@ -309,11 +309,11 @@ export type DeploymentSettingsTranslations = Readonly<{
   scheduleOff: string;
   scheduleOn: string;
   scheduleTurnOn: string;
+  scheduleReadFailed: string;
   setupNoDestination: string;
   setupDestinationsUnavailable: string;
   setupOpenStore: string;
   setupRoleRequired: string;
-  scheduleReadFailed: string;
   setupRoleOptional: string;
   setupNeedsSource: string;
   setupNeedsDestination: string;
@@ -467,6 +467,7 @@ export const deploymentSettingsTranslations = {
     scheduleOff: 'Off · backs up every night at 02:00, checks each copy and keeps your counts',
     scheduleOn: 'On · every night at 02:00',
     scheduleTurnOn: 'Turn on',
+    scheduleReadFailed: 'Couldn’t read the backup schedule',
     setupNoDestination: 'Backups need somewhere to keep the copies. Add backup storage from the Store first.',
     setupDestinationsUnavailable: 'Backup storage options couldn’t be read right now. Try again in a moment.',
     setupOpenStore: 'Open Store',
@@ -475,7 +476,6 @@ export const deploymentSettingsTranslations = {
     setupNeedsSource: "Choose what to back up first.",
     setupNeedsDestination: "Fill in where backups go first.",
     setupNeedsCredential: ({ credential }: { credential: string }) => `${credential}: choose a saved secret first.`,
-    scheduleReadFailed: 'Couldn’t read the backup schedule',
     setupInitializeAndSave: "Create repository and save",
     setupCreatingRepository: "Creating the repository…",
     setupAnotherMachine: "Another Machine",

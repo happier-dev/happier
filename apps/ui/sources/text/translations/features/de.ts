@@ -791,11 +791,11 @@ const deploymentDefaultsTranslations = {
         clearToInherit: 'Leeren, um die Vorgabe zu übernehmen', projectTitle: 'Bereitstellungseinstellungen', alertChannels: 'Benachrichtigungskanäle', accountLink: 'Bereitstellungsvorgaben deines Kontos',
         triggersTitle: "Auslöser", triggersDescription: "Jede Umgebung hat ihre eigenen Auslöser. Öffne eine, um sie zu sehen oder hinzuzufügen.",
     askedAtSetup: "Wird beim Einrichten jeder Umgebung gewählt",
-    },
     linkConnectedAccounts: 'Verbundene Konten',
     linkSavedSecrets: 'Gespeicherte Secrets',
     linkCatalogSources: 'App-Kataloge',
     linkBackupStorage: 'Backup-Speicher',
+    },
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "de">;
 
 return { deploymentDefaultsTranslations };
@@ -987,12 +987,12 @@ const deploymentSettingsTranslations = {
     scheduleOff: 'Aus · sichert jede Nacht um 02:00, prüft jede Kopie und behält Ihre Anzahl',
     scheduleOn: 'An · jede Nacht um 02:00',
     scheduleTurnOn: 'Einschalten',
+    scheduleReadFailed: 'Der Backup-Zeitplan konnte nicht gelesen werden',
     setupNoDestination: 'Backups brauchen einen Ort für die Kopien. Fügen Sie zuerst Backup-Speicher aus dem Store hinzu.',
     setupDestinationsUnavailable: 'Die Optionen für Backup-Speicher konnten gerade nicht gelesen werden. Versuchen Sie es gleich noch einmal.',
     setupOpenStore: 'Store öffnen',
     setupRoleRequired: "Erforderliches gespeichertes Geheimnis",
     setupRoleOptional: 'Optional · nur wenn Ihr Speicher es nutzt',
-    scheduleReadFailed: 'Der Backup-Zeitplan konnte nicht gelesen werden',
     setupNeedsSource: "Wähle zuerst, was gesichert wird.",
     setupNeedsDestination: "Gib zuerst an, wohin die Backups gehen.",
     setupNeedsCredential: ({ credential }) => `${credential}: wähle zuerst ein gespeichertes Geheimnis.`,

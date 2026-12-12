@@ -1157,6 +1157,11 @@ export const DeploymentEnvironmentDraft = React.memo(
       return facts?.status === 'observed' ? facts.observation.rootFiles.compose : 'unknown';
     }, [composeRepository, whereScope, whereProjectRefs]);
 
+    // The recommender's own reason (P60 R3) stands on the place it recommends, in place of that place's generic line;
+    // a more specific fact about this draft (a catalog's or image's Compose, Railpack, no root Compose) still leads.
+    // Unstepped, the Where section's description already says it.
+    const recommendedReason = stepped ? deploymentRecommendationReason(recommendation) : null;
+    const reasonFor = (id: string) => recommendedReason !== null && recommendation.target?.id === id ? recommendedReason : null;
     const targetTiles: Array<SelectionTile<string>> = [
       { id: OWN_SERVER_TARGET, icon: 'hard-drives', title: t('projects.deployments.platformLink.onMachine'),
         subtitle: catalogProvidesCompose ? t('newApp.deploy.whereCatalogCompose')
@@ -1193,11 +1198,6 @@ export const DeploymentEnvironmentDraft = React.memo(
       : deploymentActionRefusalRemedy(DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION, definition, repositoryOnlyPlatforms.length);
     const chooseTarget = (next: string | null) => {
       if (next === null || next === LOADING_TILE) return;
-    // The recommender's own reason (P60 R3) stands on the place it recommends, in place of that place's generic line;
-    // a more specific fact about this draft (a catalog's or image's Compose, Railpack, no root Compose) still leads.
-    // Unstepped, the Where section's description already says it.
-    const recommendedReason = stepped ? deploymentRecommendationReason(recommendation) : null;
-    const reasonFor = (id: string) => recommendedReason !== null && recommendation.target?.id === id ? recommendedReason : null;
       if (next === RETRY_TILE) { platforms.retry(); return; }
       setTargetKey(next);
     };

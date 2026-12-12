@@ -793,11 +793,11 @@ const deploymentDefaultsTranslations = {
         clearToInherit: 'Svuota per ereditare il valore', projectTitle: 'Impostazioni dei deployment', alertChannels: 'Canali di notifica', accountLink: 'Valori di deployment del tuo account',
         triggersTitle: "Trigger", triggersDescription: "Ogni ambiente esegue i propri trigger. Aprine uno per vederli o aggiungerli.",
     askedAtSetup: "Scelto quando configuri ogni ambiente",
-    },
     linkConnectedAccounts: 'Account collegati',
     linkSavedSecrets: 'Segreti salvati',
     linkCatalogSources: 'Cataloghi di app',
     linkBackupStorage: 'Spazio per i backup',
+    },
 } as const satisfies Pick<Record<deploymentDefaultsTranslations__SupportedLanguage, Shared_deploymentDefaultsTranslations.Copy>, "it">;
 
 return { deploymentDefaultsTranslations };
@@ -989,12 +989,12 @@ const deploymentSettingsTranslations = {
     scheduleOff: 'Disattivati · ogni notte alle 02:00 copia, verifica e conserva i tuoi numeri',
     scheduleOn: 'Attivi · ogni notte alle 02:00',
     scheduleTurnOn: 'Attiva',
+    scheduleReadFailed: 'Impossibile leggere la pianificazione dei backup',
     setupNoDestination: 'I backup hanno bisogno di un posto dove stare. Aggiungi prima uno storage dallo Store.',
     setupDestinationsUnavailable: 'Al momento non è stato possibile leggere le opzioni di storage per i backup. Riprova tra poco.',
     setupOpenStore: 'Apri lo Store',
     setupRoleRequired: "Segreto salvato obbligatorio",
     setupRoleOptional: 'Facoltativo · solo se il tuo storage lo usa',
-    scheduleReadFailed: 'Impossibile leggere la pianificazione dei backup',
     setupNeedsSource: "Scegli prima cosa salvare.",
     setupNeedsDestination: "Indica prima dove vanno i backup.",
     setupNeedsCredential: ({ credential }) => `${credential}: scegli prima un segreto salvato.`,
