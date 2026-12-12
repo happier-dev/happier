@@ -30,8 +30,17 @@ describe('normalizeProxyUrl', () => {
     expect(normalizeProxyUrl('http://al%ice:p%40ss@proxy.local:3128')).toBe('http://al%25ice:p%40ss@proxy.local:3128');
   });
 
-  it('keeps an escape that is not UTF-8 encoded once', () => {
-    expect(normalizeProxyUrl('http://alice:p%FFss@proxy.local:3128')).toBe('http://alice:p%FFss@proxy.local:3128');
+  it('keeps an escape that is not UTF-8 as literal text the proxy agent can decode', () => {
+    const normalized = normalizeProxyUrl('http://alice:p%FFss@proxy.local:3128');
+    expect(normalized).toBe('http://alice:p%25FFss@proxy.local:3128');
+    // https-proxy-agent decodes the credentials again before building Proxy-Authorization.
+    expect(decodeURIComponent(new URL(normalized!).password)).toBe('p%FFss');
+  });
+
+  it('decodes valid escapes next to an escape that is not UTF-8', () => {
+    const normalized = normalizeProxyUrl('http://alice:p@%FF%C3%A9@proxy.local:3128');
+    expect(normalized).toBe('http://alice:p%40%25FF%C3%A9@proxy.local:3128');
+    expect(decodeURIComponent(new URL(normalized!).password)).toBe('p@%FF\u00e9');
   });
 
   it('keeps an IPv6 proxy host bracketed once', () => {
