@@ -54,12 +54,15 @@ export function readWorkflowRunTook(
   return Number.isFinite(ms) && ms >= 0 ? formatElapsedDuration(ms) : null;
 }
 
+/** The one word a Run's result reads as (a quiet outcome, else its status, else its filtered result): null when it has none. */
+const readRunResultLabel = (row: WorkflowRunCollectionRow): string | null => row.quietOutcome ?? row.status?.word ?? row.result;
+
 /** The Result cell owns the run's state: glyph and word, coloured only for needs you and failed (review 10). */
 export const WorkflowRunResult = React.memo(function WorkflowRunResult(
   props: Readonly<{ row: WorkflowRunCollectionRow; testID?: string }>,
 ) {
-  const { status, result, quietOutcome } = props.row;
-  const label = quietOutcome ?? status?.word ?? result;
+  const { status } = props.row;
+  const label = readRunResultLabel(props.row);
   if (label === null) return null;
   const variant = WORK_STATUS_PILL_VARIANT[status?.tone ?? 'neutral'];
   return (
@@ -282,16 +285,14 @@ export function WorkflowRunsPage(props: Readonly<{
           runDetails.startedBy ? row.startedBy : null,
           runDetails.took ? readWorkflowRunTook(row) : null,
         ].filter(Boolean).join(' · ') || null : undefined,
-        bylineLead: (row) => {
-          const { status } = row;
-          return row.quietOutcome === null && (status === null || (status.tone === 'neutral' && status.bucket !== 'working'))
-            ? null : <WorkflowRunResult row={row} />;
-        },
+        // The list row has no State column, so its result leads line 2 for every Run that has one: a failure the person
+        // has seen turns quiet, never silent (RN-1). The Result cell colours only needs you and failed.
+        bylineLead: (row) => readRunResultLabel(row) === null ? null : <WorkflowRunResult row={row} />,
         listFact: (row) =>
           row.createdAt === undefined ? null : formatTime(row.createdAt),
         fields,
         accessibilityLabel: (row) => {
-          const label = row.quietOutcome ?? row.status?.word ?? row.result;
+          const label = readRunResultLabel(row);
           return [row.title, row.setUpBy, label].filter(Boolean).join(', ');
         },
         testID: (row) => `workflow-runs:row:${row.key}`,

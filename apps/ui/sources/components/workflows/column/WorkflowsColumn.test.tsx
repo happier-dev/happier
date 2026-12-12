@@ -1198,6 +1198,39 @@ describe('WorkflowsColumn', () => {
         expect(executeMock.mock.calls.some(([id]) => id === 'workflow.run.get')).toBe(false);
     });
 
+    it('names a seen failed Run and a completed Run apart on the list row', async () => {
+        const seenFailed = createWorkflowRunSummaryFixture({ id: 'run-seen-failed', state: 'failed', failureUnseen: false,
+            ownerAccountId: 'account-a' });
+        const completed = createWorkflowRunSummaryFixture({ id: 'run-completed', state: 'succeeded', ownerAccountId: 'account-a' });
+        executeMock.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            if (actionId === 'workflow.trigger.list') return { ok: true, result: { sets: [] } };
+            if (actionId !== 'workflow.run.list') return { ok: false, error: 'unexpected', errorCode: 'unexpected' };
+            return { ok: true, result: { runs: [seenFailed, completed], metadataByRunId: {
+                [seenFailed.id]: { kind: 'available', value: { title: 'Nightly build' } },
+                [completed.id]: { kind: 'available', value: { title: 'Release notes' } },
+            } } };
+        });
+        routeState.pathname = '/workflows/runs';
+        const screen = await renderScreen(<AppShellColumnContext.Provider value={{ present: true, columnVisible: true }}>
+            <WorkflowsRunsRoute />
+        </AppShellColumnContext.Provider>, { wrapper: TestAuth });
+        const { HostCollection } = await import('@happier-dev/plugin-ui');
+        const table = () => screen.findAllByType(HostCollection)
+            .find(node => node.props.testID === 'workflow-runs:collection')?.props as CollectionProps<WorkflowRunCollectionRow> | undefined;
+        const rows = () => table()?.model.sections.flatMap(section => section.items) ?? [];
+        await vi.waitFor(() => expect(rows().some(row => row.key === seenFailed.id) && rows().some(row => row.key === completed.id)).toBe(true));
+        const anatomy = table()!.anatomy;
+        const readLead = async (key: string) => (await renderScreen(<>{anatomy.bylineLead?.(rows().find(row => row.key === key)!)}</>,
+            { wrapper: TestAuth })).getTextContent();
+        const failedLead = await readLead(seenFailed.id);
+        const completedLead = await readLead(completed.id);
+        // A phone row has no State column: the seen failure keeps its word on line 2, in the quiet colour, so it never
+        // reads as a completed Run.
+        expect(failedLead).not.toBe('');
+        expect(failedLead).not.toBe(completedLead);
+    });
+
     it('leads the Runs table with the runs that need you and the fleet slots (lab queue:A:live)', async () => {
         answerLists();
         routeState.pathname = '/workflows/runs';
