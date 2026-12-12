@@ -107,10 +107,7 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
     if (providerSessionId === null) {
       return;
     }
-    const previousPath = lastPublishedNativeIdentity?.providerSessionId === providerSessionId
-      ? lastPublishedNativeIdentity.nativeSessionLogPath
-      : null;
-    const nativeSessionLogPath = (typeof rawNativeSessionLogPath === 'string' && rawNativeSessionLogPath.trim()) || previousPath;
+    const nativeSessionLogPath = (typeof rawNativeSessionLogPath === 'string' && rawNativeSessionLogPath.trim()) || null;
     const nativeExternalTranscriptSource = params.publishOwnerMetadata === false ? undefined
       : params.runtime.describeExternalTranscriptSource?.({ providerSessionId, nativeSessionLogPath });
     const nativeIdentityKey = { providerSessionId, nativeSessionLogPath, nativeExternalTranscriptSource };
