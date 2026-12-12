@@ -2,7 +2,8 @@ import * as React from 'react';
 import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { MarketplaceCatalogReferenceV1 } from '@happier-dev/protocol/marketplace';
-import { isWave2CommunityArtifactKindV1, type RegistryItemV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
+import { CommunityIndexEngagementV1Schema, isWave2CommunityArtifactKindV1, type CommunityIndexEngagementV1,
+    type RegistryItemV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { CapabilityAddDetailAction, type CapabilityListingConfig } from '@/components/capabilities/add/CapabilityAddModal';
 import { CapabilityDetailHeader } from '@/components/capabilities/detail/CapabilityDetailHeader';
@@ -34,6 +35,7 @@ import { storeKindWord } from './catalog/storeKindCopy';
 import { storeCommunityFacts } from './catalog/storeCommunityFacts';
 import { presentBrowserExtensionInstallForm } from './submitBrowserExtensionMutation';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { presentActionExecutionResult } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { Modal } from '@/modal';
@@ -61,50 +63,86 @@ function storeListingFacts(summary: RegistryItemV1['summary'], kindWord: string)
     return [...creator, kindWord, ...counts];
 }
 
+type StoreListingEngagementMutation =
+    | Readonly<{ kind: 'like'; actionId: typeof COMMUNITY_INDEX_ACTION_IDS_V1.like; input: Readonly<{ slug: string; liked: boolean }> }>
+    | Readonly<{ kind: 'follow'; actionId: typeof COMMUNITY_INDEX_ACTION_IDS_V1.follow; input: Readonly<{ accountId: string; following: boolean }> }>;
+
+type StoreListingEngagement = Readonly<{ identity: string; value: CommunityIndexEngagementV1 }>;
+
 /**
  * Store detail invokes the Index's typed actions only through the Account whose
- * Home actually serves this listing. The public summary has no viewer state, so
- * these are deliberate one-way admissions rather than an invented checked toggle.
+ * Home actually serves this listing. The checked state comes from that same
+ * Home's private read rather than the public Registry representation.
  */
 function useStoreListingEngagementMenu(
-    scope: ReturnType<typeof useCommunityReportScope>,
+    scope: ServerAccountScope | null,
     summary: RegistryItemV1['summary'] | null | undefined,
 ): readonly PageHeaderMenuAction[] {
-    const { executeForPresentation, ready } = useMountedActionExecution(scope);
-    const [busy, setBusy] = React.useState<'like' | 'follow' | null>(null);
+    const { executeForPresentation, executeValue, ready } = useMountedActionExecution(scope);
+    const engagementIdentity = React.useMemo(() => scope && summary
+        ? JSON.stringify([scope.serverId, scope.accountId, summary.itemId, summary.publisher?.accountId ?? null])
+        : null, [scope, summary]);
+    const [busy, setBusy] = React.useState<Readonly<{ kind: 'like' | 'follow'; identity: string }> | null>(null);
+    const [engagement, setEngagement] = React.useState<StoreListingEngagement | null>(null);
+    const engagementIdentityRef = React.useRef(engagementIdentity);
+    engagementIdentityRef.current = engagementIdentity;
     const likeId = COMMUNITY_INDEX_ACTION_IDS_V1.like;
     const followId = COMMUNITY_INDEX_ACTION_IDS_V1.follow;
-    const run = React.useCallback(async (
-        kind: NonNullable<typeof busy>,
-        actionId: typeof likeId | typeof followId,
-        input: unknown,
-    ) => {
-        if (!ready) return;
-        setBusy(kind);
+    const engagementReadId = COMMUNITY_INDEX_ACTION_IDS_V1.engagementRead;
+    const readEngagement = React.useCallback(async () => {
+        if (!scope || !summary || !ready) return null;
+        return CommunityIndexEngagementV1Schema.parse(await executeValue(engagementReadId, { slug: summary.itemId }));
+    }, [engagementReadId, executeValue, ready, scope, summary]);
+    React.useEffect(() => {
+        let active = true;
+        const identity = engagementIdentity;
+        setEngagement(null);
+        void readEngagement().then(
+            next => { if (active) setEngagement(next && identity ? { identity, value: next } : null); },
+            () => { if (active) setEngagement(null); },
+        );
+        return () => { active = false; };
+    }, [readEngagement]);
+    const run = React.useCallback(async (mutation: StoreListingEngagementMutation) => {
+        if (!ready || !engagementIdentity) return;
+        const pending = { kind: mutation.kind, identity: engagementIdentity } as const;
+        setBusy(pending);
         try {
-            const result = await executeForPresentation(actionId, input);
-            if (result) presentActionExecutionResult(result);
+            const result = await executeForPresentation(mutation.actionId, mutation.input);
+            if (result && engagementIdentityRef.current === pending.identity) {
+                presentActionExecutionResult(result);
+                if (result.ok) setEngagement(current => current?.identity === pending.identity ? {
+                    ...current,
+                    value: mutation.kind === 'like'
+                        ? { ...current.value, liked: mutation.input.liked }
+                        : { ...current.value, following: mutation.input.following },
+                } : current);
+            }
         } catch (error) {
-            Modal.alert(t('common.error'), error instanceof Error ? error.message : t('common.unknown'));
+            if (engagementIdentityRef.current === pending.identity) {
+                Modal.alert(t('common.error'), error instanceof Error ? error.message : t('common.unknown'));
+            }
         } finally {
-            setBusy(null);
+            setBusy(current => current === pending ? null : current);
         }
-    }, [executeForPresentation, ready]);
+    }, [engagementIdentity, executeForPresentation, ready]);
     return React.useMemo(() => {
-        if (!scope || !summary) return [];
+        if (!scope || !summary || !engagement || engagement.identity !== engagementIdentity) return [];
+        const value = engagement.value;
         const menu: PageHeaderMenuAction[] = [{
             id: 'like', title: getActionSpec(likeId).title, testID: 'store.listing.like',
-            disabled: !ready, loading: busy === 'like',
-            onSelect: () => run('like', likeId, { slug: summary.itemId, liked: true }),
+            checked: value.liked, disabled: !ready, loading: busy?.identity === engagementIdentity && busy.kind === 'like',
+            onSelect: () => run({ kind: 'like', actionId: likeId, input: { slug: summary.itemId, liked: !value.liked } }),
         }];
         const creatorAccountId = summary.publisher?.accountId;
         if (creatorAccountId && creatorAccountId !== scope.accountId) menu.push({
-            id: 'follow', title: getActionSpec(followId).title, testID: 'store.listing.follow',
-            disabled: !ready, loading: busy === 'follow',
-            onSelect: () => run('follow', followId, { accountId: creatorAccountId, following: true }),
+            id: 'follow', title: value.following ? t('session.follow.unfollow') : getActionSpec(followId).title,
+            testID: 'store.listing.follow',
+            disabled: !ready, loading: busy?.identity === engagementIdentity && busy.kind === 'follow',
+            onSelect: () => run({ kind: 'follow', actionId: followId, input: { accountId: creatorAccountId, following: !value.following } }),
         });
         return menu;
-    }, [busy, followId, likeId, ready, run, scope, summary]);
+    }, [busy, engagement, engagementIdentity, followId, likeId, ready, run, scope, summary]);
 }
 
 /** Catalog selection and presentation only; the existing browser Action owns acquisition, review and restart. */
