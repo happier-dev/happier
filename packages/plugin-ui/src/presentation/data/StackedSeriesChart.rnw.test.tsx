@@ -774,7 +774,7 @@ describe('neutral series dataset', () => {
       width={200} viewportHeight={100} plotInset={0} variant="area" size="full" showScaleValues valuesLabel="Show values" testID="network" {...options} />);
     try {
       expect([...mount.container.querySelectorAll('svg path')].map((path) => path.getAttribute('d'))).toEqual([
-        'M0 0 L200 33.33 L200 66.67 L0 66.67 Z', 'M0 83.33 L200 100 L200 66.67 L0 66.67 Z',
+        'M0 0 L200 31 L200 62 L0 62 Z', 'M0 77.5 L200 93 L200 62 L0 62 Z',
       ]);
       expect(find(mount.container, 'network').getAttribute('aria-label')).toContain('Up 2');
       expect(find(mount.container, 'network').getAttribute('aria-label')).not.toContain('Up -');
@@ -945,7 +945,7 @@ describe('neutral series dataset', () => {
       expect(fade).toBeTruthy();
       expect(fade.style.opacity).toBe('0');
       expect(fade.querySelector('svg')?.getAttribute('width')).toBe('160');
-      expect(fade.querySelector('path')?.getAttribute('d')).toBe('M0 4 L160 4 L160 146 L0 146 Z');
+      expect(fade.querySelector('path')?.getAttribute('d')).toBe('M0 4 L160 4 L160 143 L0 143 Z');
       expect(fade.contains(find(mount.container, 'water-bucket-a'))).toBe(false);
       expect(mount.container.textContent).toContain('100%');
       act(() => find(mount.container, 'water-bucket-a').click());
@@ -1360,8 +1360,23 @@ describe('the value scale beside the plot', () => {
       const lineHeight = resolveHappierTypeRoleStyle('micro', theme, null).lineHeight ?? theme.typography.caption.lineHeight;
       const centers = labels.map(label => parseFloat(label.style.top) + lineHeight / 2);
       const grid = [...mount.container.querySelectorAll<HTMLElement>('div')].filter(node => node.style.borderTopWidth === '1px');
-      expect(grid.map(line => parseFloat(line.style.top))).toEqual(centers.map(center => expect.closeTo(center, 3)));
+      expect(grid.map(line => parseFloat(line.style.top) + parseFloat(line.parentElement!.style.top))).toEqual(centers.map(center => expect.closeTo(center, 3)));
       expect(Math.abs((centers[0]! - centers[1]!) - (centers[1]! - centers[2]!))).toBeLessThanOrEqual(1);
+    } finally { mount.unmount(); }
+  });
+
+  it('keeps the top scale label inside the frame when a bar reaches the top gridline', () => {
+    const series = [{ id: 'tokens', label: 'Tokens', points: [{ id: 'a', x: 0, y: 12000 }] }];
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Daily usage" width={326} viewportHeight={90}
+      size="tile" variant="bar" series={series} showGrid showScaleValues scaleGutter={44} testID="daily" />);
+    try {
+      const topLabel = find(mount.container, 'daily-scale-2');
+      const lineHeight = parseFloat(topLabel.style.lineHeight);
+      const top = parseFloat(topLabel.style.top);
+      const grid = [...mount.container.querySelectorAll<HTMLElement>('div')].filter(node => node.style.borderTopWidth === '1px');
+      const topLine = grid[2]!;
+      expect(top).toBeGreaterThanOrEqual(0);
+      expect(top + lineHeight / 2).toBeCloseTo(parseFloat(topLine.style.top) + parseFloat(topLine.parentElement!.style.top), 3);
     } finally { mount.unmount(); }
   });
 });
