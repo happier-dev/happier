@@ -59,10 +59,6 @@ export type LocalServiceInventoryRegistry = Readonly<{
         updatedAt: number;
     }>): LocalServiceInventoryLabelPatchResult;
     subscribe(subscriber: LocalServiceInventorySubscriber): () => void;
-    /** Project Session-attributed background programs & correlated listening localhost ports. */
-    projectSessionBackgroundPrograms(
-        input: Omit<ProjectSessionBackgroundProgramsInput, 'snapshot'>,
-    ): readonly SessionBackgroundProgramV1[];
 }>;
 
 export type ProjectSessionBackgroundProgramsInput = Readonly<{
@@ -73,14 +69,6 @@ export type ProjectSessionBackgroundProgramsInput = Readonly<{
     processBirthClock?: Readonly<{ platform: NodeJS.Platform; bootTimeMs?: number }>;
     processRoleCatalog?: ProcessRoleCatalog;
     processes: ReadonlyMap<number, LocalServiceProcessFact>;
-    now?: number;
-}>;
-
-export type InspectSessionBackgroundProgramsInput = Readonly<{
-    sessionId: string;
-    terminalRegistry: TerminalProcessRegistry;
-    inventoryRegistry: Pick<LocalServiceInventoryRegistry, 'projectSessionBackgroundPrograms'>;
-    readProcesses: () => Promise<ReadonlyMap<number, LocalServiceProcessFact>> | ReadonlyMap<number, LocalServiceProcessFact>;
     now?: number;
 }>;
 
@@ -366,9 +354,6 @@ export function createLocalServiceInventoryRegistry(
                 subscribers.delete(subscriber);
             };
         },
-        projectSessionBackgroundPrograms(input) {
-            return projectSessionBackgroundPrograms({ ...input, snapshot });
-        },
     };
 }
 
@@ -479,24 +464,6 @@ export function projectSessionBackgroundPrograms(
         const bPort = b.ports[0]?.port ?? Number.MAX_SAFE_INTEGER;
         return aPort - bPort || a.pid - b.pid;
     });
-}
-
-/**
- * Zero-idle-cost on-demand inspector: skips reading the host process table entirely when the
- * Session has no active PTYs registered in TerminalProcessRegistry.
- */
-export async function inspectSessionBackgroundPrograms(
-    input: InspectSessionBackgroundProgramsInput,
-): Promise<readonly SessionBackgroundProgramV1[]> {
-    if (!input.terminalRegistry.hasActiveSessionTerminals(input.sessionId)) {
-        return [];
-    }
-    const processes = await input.readProcesses();
-    return input.inventoryRegistry.projectSessionBackgroundPrograms({
-        terminalRegistry: input.terminalRegistry,
-        processes,
-        ...(input.now !== undefined ? { now: input.now } : {}),
-    }).filter(program => program.sessionId === input.sessionId);
 }
 
 /** Terminate the inventory-admitted occurrence, including a proven survivor of an ended PTY. */

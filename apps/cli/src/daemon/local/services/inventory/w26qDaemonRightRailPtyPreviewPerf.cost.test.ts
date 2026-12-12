@@ -6,7 +6,7 @@ import { createUtf8StreamDecoder } from '@/terminal/pty/decode';
 import { connectBrowserSidecarCdpTransport } from '@/daemon/browser/sidecar/cdpTransport';
 import { createLocalPageTitleEnricher, extractLocalPageTitle } from '@/daemon/local/services/inventory/pageTitle';
 import { parseLinuxProcNetTcpListeners } from '@/daemon/local/services/inventory/platform/linux';
-import { createLocalServiceInventoryRegistry, inspectSessionBackgroundPrograms } from '@/daemon/local/services/inventory/registry';
+import { createLocalServicesDaemonRuntime } from '@/daemon/local/services/runtime';
 import { createTerminalProcessRegistry } from '@/daemon/local/services/inventory/terminalRegistry';
 import { readAndroidSimulatorInventory } from '@/daemon/devices/simulator/operations/inventory';
 
@@ -158,19 +158,30 @@ describe('W26-Q daemon PTY / browser CDP / local-services / simulator cost contr
         }]);
     });
 
-    it('Session background-program inspection performs 0 process-table scans when no Session PTYs are active', async () => {
+    it('observes Session PTY lifecycle without scanning an idle or passively viewed Machine', async () => {
+        vi.useFakeTimers();
         const terminalRegistry = createTerminalProcessRegistry();
-        const inventoryRegistry = createLocalServiceInventoryRegistry();
-        const readProcesses = vi.fn(async () => new Map());
-
-        const programs = await inspectSessionBackgroundPrograms({
-            sessionId: 'session-idle',
-            terminalRegistry,
-            inventoryRegistry,
-            readProcesses,
+        const scan = vi.fn(async () => ({ listeners: [], processes: new Map(), workspaces: [], diagnostics: [] }));
+        const runtime = createLocalServicesDaemonRuntime({
+            machineId: 'machine-idle', terminalRegistry, scan, inventoryEnabled: () => true, refreshIntervalMs: 1_000,
         });
-
-        expect(programs).toEqual([]);
-        expect(readProcesses).toHaveBeenCalledTimes(0);
+        const unsubscribe = runtime.subscribeSummary(() => {});
+        const terminal = { terminalKey: 'session:shell', terminalId: 'run-1', sessionId: 'session-idle',
+            workspacePath: '/repo/app', pids: [5555] };
+        try {
+            await vi.advanceTimersByTimeAsync(3_000);
+            expect(scan).not.toHaveBeenCalled();
+            terminalRegistry.registerTerminalProcesses(terminal);
+            await vi.advanceTimersByTimeAsync(3_000);
+            expect(scan).toHaveBeenCalledTimes(1);
+            terminalRegistry.unregister(terminal);
+            await vi.advanceTimersByTimeAsync(3_000);
+            expect(scan).toHaveBeenCalledTimes(2);
+            expect(runtime.inventoryRoutes.watcherCount()).toBe(0);
+        } finally {
+            unsubscribe();
+            await runtime.stop();
+            vi.useRealTimers();
+        }
     });
 });

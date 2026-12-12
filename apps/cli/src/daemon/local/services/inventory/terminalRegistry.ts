@@ -63,8 +63,6 @@ export type TerminalProcessRegistry = Readonly<{
     unregister(input: UnregisterTerminalInput): void;
     lookupByPid(pid: number): TerminalProcessRegistration | null;
     listProcesses(): readonly Readonly<TerminalProcessRegistration & { pid: number }>[];
-    /** True when at least one active Session PTY (optionally matching sessionId) has live root PIDs. */
-    hasActiveSessionTerminals(sessionId?: string): boolean;
     /** Active Session-attributed terminal registrations (optionally filtered by sessionId). */
     listSessionTerminals(sessionId?: string): readonly TerminalSessionRecord[];
 }>;
@@ -139,15 +137,6 @@ export function createTerminalProcessRegistry(): TerminalProcessRegistry {
                 ...(record.sessionId ? { sessionId: record.sessionId } : {}),
                 terminalId: record.terminalId,
             };
-        },
-        hasActiveSessionTerminals(sessionId) {
-            for (const record of recordsByKey.values()) {
-                if (!record.sessionId || record.pids.size === 0) continue;
-                if (sessionId === undefined || record.sessionId === sessionId) {
-                    return true;
-                }
-            }
-            return false;
         },
         listSessionTerminals(sessionId) {
             const out: TerminalSessionRecord[] = [];

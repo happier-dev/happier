@@ -1,55 +1,15 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { configuration } from '@/configuration';
 import { formatProcessOwnerTag } from '@/processes/ownerTag';
 
 import {
     createLocalServiceInventoryRegistry,
-    inspectSessionBackgroundPrograms,
     projectSessionBackgroundPrograms,
 } from './registry';
 import type { LocalServiceProcessFact } from './provenance';
 import { createTerminalProcessRegistry } from './terminalRegistry';
 
 describe('Session-attributed background programs & listening TCP ports (U4)', () => {
-    it('returns empty with 0 process-table scans when no Session PTYs are active', async () => {
-        const terminalRegistry = createTerminalProcessRegistry();
-        const inventoryRegistry = createLocalServiceInventoryRegistry();
-        const readProcesses = vi.fn(async () => new Map<number, LocalServiceProcessFact>());
-
-        expect(terminalRegistry.hasActiveSessionTerminals()).toBe(false);
-        expect(terminalRegistry.hasActiveSessionTerminals('session-a')).toBe(false);
-
-        const idleResult = await inspectSessionBackgroundPrograms({
-            sessionId: 'session-a',
-            terminalRegistry,
-            inventoryRegistry,
-            readProcesses,
-            now: 10_000,
-        });
-
-        expect(idleResult).toEqual([]);
-        expect(readProcesses).toHaveBeenCalledTimes(0);
-
-        // A non-session terminal (no sessionId) also causes 0 scans for session-a.
-        terminalRegistry.registerTerminalProcesses({
-            terminalKey: 'machine-shell',
-            terminalId: 'term-machine-1',
-            workspacePath: '/repo/app',
-            pids: [5555],
-        });
-        expect(terminalRegistry.hasActiveSessionTerminals('session-a')).toBe(false);
-
-        const stillIdle = await inspectSessionBackgroundPrograms({
-            sessionId: 'session-a',
-            terminalRegistry,
-            inventoryRegistry,
-            readProcesses,
-            now: 11_000,
-        });
-        expect(stillIdle).toEqual([]);
-        expect(readProcesses).toHaveBeenCalledTimes(0);
-    });
-
     it('isolates sessions and preserves newer terminalId on late exit of an older run', async () => {
         const terminalRegistry = createTerminalProcessRegistry();
         const inventoryRegistry = createLocalServiceInventoryRegistry();
