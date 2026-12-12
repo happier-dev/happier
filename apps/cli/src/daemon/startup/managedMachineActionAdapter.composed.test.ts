@@ -67,7 +67,7 @@ import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/ac
 import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createLocalMachineActionTransportFixture } from '@/testkit/apiMachineTransport';
 import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ApprovalRequestV2Schema, StoredApprovalRequestSchema, resolveApprovalExecutor } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -1101,6 +1101,12 @@ describe('daemon managed Machine Action factory', () => {
             return { status: 200, data: { machine, requestId: 'current-creation' } };
         });
         const handlers = new Map<string, RpcHandler>();
+        const host = createCliActionExecutorHarness({ sessionId: '', token: credentials.token, credentials,
+            serverId: configuration.activeServerId, serverHttpBaseUrl: serverUrl, mode: 'plain', ctx: null,
+            actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({
+                v: 1, actions: {},
+            }) } }, { actionAutomations: createEmptyActionAutomationPort(principal.accountId),
+            managedMachineAction: adapter(true, undefined, undefined, keys.secretKey) });
         registerExternalActionRpcHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
             machineId: 'controller', currentServerId: configuration.activeServerId, currentServerHttpBaseUrl: serverUrl,
             resolveAccountId: async () => 'account', resolveInstallationId: () => 'installation',
@@ -1108,11 +1114,7 @@ describe('daemon managed Machine Action factory', () => {
             verifyExecutionAuthorization: request => verifyExternalActionExecutionAuthorizationCurrent({ ...request,
                 privateKey: keys.secretKey, installationId: 'installation', serverHttpBaseUrl: serverUrl }),
             resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
-            executor: createCliActionExecutorFromCredentials({ credentials, serverId: configuration.activeServerId,
-                serverApiUrl: serverUrl, managedMachineAction: adapter(true, undefined, undefined, keys.secretKey),
-                pluginActionExecutionOwner: 'current_process', actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({
-                    v: 1, actions: {},
-                }) } }),
+            executor: host.executor,
         });
         const handler = handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!;
         const request = { actionId, envelope, principal, placement: { machineId: 'controller', target }, executionAuthorization: authorization };
@@ -2194,6 +2196,21 @@ describe('daemon managed Machine Action factory', () => {
         const requests: string[] = [];
         const approvalRequests: ReturnType<typeof StoredApprovalRequestSchema.parse>[] = [];
         let storedApproval: Readonly<{ id: string; dataEncryptionKey: string }> | undefined;
+        const readApprovalArtifact = (id: string) => {
+            if (!storedApproval || id !== storedApproval.id) return null;
+            // The external approver rejects the stored request. Agent Ask
+            // keeps its incumbent blocking lifecycle; no compute is approved.
+            const original = approvalRequests[0];
+            const rejected = StoredApprovalRequestSchema.parse({ ...original, status: 'rejected',
+                updatedAtMs: original.updatedAtMs + 1,
+                decision: { kind: 'reject', decidedAtMs: original.updatedAtMs + 1 } });
+            return { ...storedApproval, ownerAccountId: 'account', access: 'owner',
+                encryptionMode: 'plain', publicAudience: 'none', headerVersion: 2, bodyVersion: 2,
+                seq: 2, createdAt: original.createdAtMs, updatedAt: rejected.updatedAtMs,
+                header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(rejected,
+                    { legacyServerId: configuration.activeServerId })),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(rejected) }) };
+        };
         // Only Home HTTP is substituted. Session access, original minting,
         // Action policy, operation acceptance and managed reconciliation stay real.
         vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -2201,19 +2218,8 @@ describe('daemon managed Machine Action factory', () => {
             if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
             if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
             if (path.startsWith('/v1/artifacts/')) {
-                if (!storedApproval || path !== `/v1/artifacts/${storedApproval.id}`) return { status: 404, data: {} };
-                // The external approver rejects the stored request. Agent Ask
-                // keeps its incumbent blocking lifecycle; no compute is approved.
-                const original = approvalRequests[0];
-                const rejected = StoredApprovalRequestSchema.parse({ ...original, status: 'rejected',
-                    updatedAtMs: original.updatedAtMs + 1,
-                    decision: { kind: 'reject', decidedAtMs: original.updatedAtMs + 1 } });
-                return { status: 200, data: { ...storedApproval, ownerAccountId: 'account', access: 'owner',
-                    encryptionMode: 'plain', publicAudience: 'none', headerVersion: 2, bodyVersion: 2,
-                    seq: 2, createdAt: original.createdAtMs, updatedAt: rejected.updatedAtMs,
-                    header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(rejected,
-                        { legacyServerId: configuration.activeServerId })),
-                    body: encodePlainArtifactStoredContent({ body: JSON.stringify(rejected) }) } };
+                const artifact = readApprovalArtifact(decodeURIComponent(path.split('/').at(-1)!));
+                return artifact ? { status: 200, data: artifact } : { status: 404, data: {} };
             }
             return { status: 200, data: { session: createSessionRecordFixture({ id: 'c111111111111111111111111', share: null,
                 encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'controller', path: '/workspace', flavor: 'claude' }) }) } };
@@ -2221,6 +2227,7 @@ describe('daemon managed Machine Action factory', () => {
         vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
             const path = new URL(String(url)).pathname;
             requests.push(path);
+            if (path === '/v1/artifacts/read') return artifactReadResponse(body, readApprovalArtifact);
             if (path.endsWith('/execution-authorization')) {
                 expect(config?.headers).toMatchObject({ Authorization: `Bearer ${token}` });
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
@@ -2280,7 +2287,9 @@ describe('daemon managed Machine Action factory', () => {
                 agentStartCaller: { kind: 'session', sessionId: 'c111111111111111111111111', starterDepth: 1, turnDepth: 2 } } },
         { sessionId: 'c111111111111111111111111', isCurrent: async () => true });
         if (policy === 'foreign-controller') {
-            expect(result).toEqual({ ok: false, errorCode: 'approval_origin_unavailable', error: 'approval_origin_unavailable', requestId: 'session-acquire' });
+            expect(result).toEqual({ ok: false, errorCode: 'approval_origin_unavailable', error: 'approval_origin_unavailable', requestId: 'session-acquire',
+                failureCause: { phase: 'approval.origin.approval_input_signer', errorClass: 'Error',
+                    errorCode: 'approval_origin_unavailable', httpStatus: null } });
             expect(approvalRequests).toEqual([]);
             expect(requests).not.toContain('/v1/machines/managed/controller/admit');
             return;
@@ -2366,6 +2375,13 @@ describe('daemon managed Machine Action factory', () => {
         const persisted = new Promise<void>(resolve => { approvalCreated = resolve; });
         let approvalWaitRead!: () => void;
         const liveApprovalWait = new Promise<void>(resolve => { approvalWaitRead = resolve; });
+        const readApprovalArtifact = (id: string) => {
+            if (!artifact || id !== artifact.id) return null;
+            // The coordinator registers its live waiter before the durable read.
+            if (storedApproval().status === 'open') approvalWaitRead();
+            return { ...artifact, ownerAccountId: 'account', access: 'owner',
+                encryptionMode: 'plain', publicAudience: 'none' };
+        };
         let approved = false;
         const controllerPaths: string[] = [];
         const setupContexts: ActionExecutorContext[] = [];
@@ -2382,18 +2398,15 @@ describe('daemon managed Machine Action factory', () => {
                 encryptionMode: 'plain', nativeEmail: null,
                 password: { status: 'not_enrolled', revision: null } }) };
             if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
-            if (artifact && path === `/v1/artifacts/${artifact.id}`) {
-                // The real coordinator registers its live waiter before this
-                // initial durable read. Decide only after that boundary.
-                if (storedApproval().status === 'open') approvalWaitRead();
-                return { status: 200, data: { ...artifact,
-                    ownerAccountId: 'account', access: 'owner', encryptionMode: 'plain', publicAudience: 'none' } };
+            if (path.startsWith('/v1/artifacts/')) {
+                const row = readApprovalArtifact(decodeURIComponent(path.split('/').at(-1)!));
+                return row ? { status: 200, data: row } : { status: 404, data: {} };
             }
-            if (path.startsWith('/v1/artifacts/')) return { status: 404, data: {} };
             throw new Error(`Unexpected Voice approval GET ${path}`);
         });
         vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
             const path = new URL(String(url)).pathname;
+            if (path === '/v1/artifacts/read') return artifactReadResponse(body, readApprovalArtifact);
             if (path.endsWith('/execution-authorization')) {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 return { status: 200, data: { v: 1, token: 'voice-parent-proof', binding: { accountId: 'account',
