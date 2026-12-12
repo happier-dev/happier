@@ -160,7 +160,8 @@ import { hasCurrentExternalActionWorkflowOriginInTx, verifyExternalActionMachine
     isDeploymentNativeHttpPurpose, isDeploymentReadPreparation, readAdmittedFiniteOperationPrincipal,
     resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/externalActionExecutionAuthorization';
 import { isDeploymentPreparationHttpPurposeInTx, isDeploymentReadOperandInAdmittedScopeInTx,
-    isDeploymentEnvironmentHttpReadInAdmittedScopeInTx, readDeploymentSourceReadOperands } from './deploymentPreparationAuthorization';
+    isDeploymentEnvironmentHttpReadInAdmittedScopeInTx, readAdmittedDeploymentCandidatePublicationInTx,
+    readDeploymentSourceReadOperands } from './deploymentPreparationAuthorization';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
@@ -13098,19 +13099,56 @@ describe('deployment children retain their controller Action authority', () => {
         expect(await db.artifact.findUnique({ where: { id: otherCandidate.contentArtifactId } })).toBeNull();
     });
 
-    it.each(['plain', 'e2ee'] as const)('opens only admitted runtime history and candidate during %s builder preparation', async contentMode => {
+    it.each([
+        { contentMode: 'plain', actionId: 'deployments.deploy' },
+        { contentMode: 'e2ee', actionId: 'deployments.deploy' },
+        { contentMode: 'plain', actionId: 'deployments.environments.create' },
+        { contentMode: 'plain', actionId: 'deployments.templates.instantiate' },
+    ] as const)('opens only admitted builder preparation content for $actionId ($contentMode)', async ({ contentMode, actionId }) => {
         const currentArtifactAccount = contentMode === 'e2ee' ? await createRotatedE2eeAccount() : undefined;
-        const f = await fixture('team', 'account', { separateControllerCustodian: true, separateBuilderCustodian: true,
+        const deployRoot = actionId === 'deployments.deploy';
+        const f = await fixture(deployRoot ? 'team' : 'account', 'account', {
+            separateControllerCustodian: deployRoot, separateBuilderCustodian: deployRoot, readableEnvironment: !deployRoot,
             contentMode, currentArtifactAccount });
-        const input = { serverId, environmentId: f.environment.id, targetLinkId: f.link.id };
-        const envelope = { ...f.originalActionEnvelope, requestId: crypto.randomUUID(), input };
+        const requestKey = crypto.randomUUID();
+        const allocation = { serverId, requestKey, projectSourceId: f.environment.projectSourceId,
+            protection: 'nonProduction' as const, purpose: 'standard' as const, deployerMode: 'managers' as const,
+            controllerMachineId: f.controller.id, buildMachineId: f.builder.id };
+        const rootInput = actionId === 'deployments.environments.create'
+            ? { ...allocation, name: 'Catalog build', mode: 'apply' as const,
+                definition: { from: 'catalogApp' as const, templateRef: f.templateInput.templateRef } }
+            : actionId === 'deployments.templates.instantiate'
+                ? { ...f.templateInput, environment: { ...f.templateInput.environment, expectedRevision: f.environmentRevision } }
+                : { serverId, environmentId: f.environment.id, targetLinkId: f.link.id };
+        const envelope = { ...f.originalActionEnvelope, requestId: crypto.randomUUID(), input: rootInput };
         const authorization = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
             accountId: f.account.id, authentication: { kind: 'account', tokenEpoch: f.account.tokenEpoch },
-            actionId: 'deployments.deploy', machineId: f.controller.id, target: envelope.target, requestId: envelope.requestId,
-            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) }, { input });
-        const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'prepare', actionId: 'deployments.deploy', input,
+            actionId, machineId: f.controller.id, target: envelope.target, requestId: envelope.requestId,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            ...(deployRoot ? {} : { deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1(actionId, rootInput) }) }, { input: rootInput });
+        let placement = { environmentId: f.environment.id, targetLinkId: f.link.id,
+            expectedRevision: f.environmentRevision, expectedTargetLinkRevision: f.link.revision };
+        if (actionId === 'deployments.environments.create') {
+            const content = await f.content('deployment-environment.v1');
+            const firstTargetLink = { ...await f.content('deployment-target-link.v1'),
+                machines: [{ machineId: f.member.id, installationId: f.member.installationId }] };
+            const created = await inTx(tx => createDeploymentEnvironmentInTx(tx, f.account.id, { ...allocation, ...content, firstTargetLink }));
+            if (!created.ok) throw new Error(created.error);
+            const environment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: created.environmentId },
+                select: { id: true, revision: true, runtimeTargetLinkId: true } });
+            if (!environment.runtimeTargetLinkId) throw new Error('Preparation requires an allocated runtime target');
+            const target = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: environment.runtimeTargetLinkId },
+                select: { id: true, revision: true } });
+            placement = { environmentId: environment.id, targetLinkId: target.id,
+                expectedRevision: environment.revision, expectedTargetLinkRevision: target.revision };
+        }
+        const { environmentId, targetLinkId, expectedRevision, expectedTargetLinkRevision } = placement;
+        const input = { serverId, environmentId, targetLinkId };
+        const childRequestKey = actionId === 'deployments.environments.create' ? envelope.requestId : f.templateInput.deploy.requestKey;
+        const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'prepare', actionId: 'deployments.deploy',
+            input: deployRoot ? input : { ...input, requestKey: childRequestKey },
             machineId: f.builder.id, installationId: f.builder.installationId,
-            expectedRevision: f.environmentRevision, expectedTargetLinkRevision: f.link.revision });
+            expectedRevision, expectedTargetLinkRevision });
         const method = `${f.builder.id}:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`, requestId = crypto.randomUUID();
         const deploymentChildRouting = projectDeploymentChildRoutingV1(job);
         const packet = { method, requestId, params: job, originalActionEnvelope: envelope,
@@ -13120,65 +13158,72 @@ describe('deployment children retain their controller Action authority', () => {
                     effectActionId: 'deployments.deploy', target: envelope.target, installationId: f.controller.installationId,
                     method, requestId, params: job, deploymentChildRouting, event: SOCKET_RPC_EVENTS.CALL,
                     privateKey: f.controller.keys.secretKey }) } };
-        expect(await verifyExternalActionMachineRpcExecution(packet.externalActionExecution, packet)).not.toBeNull();
-        const verifyRead = (path: string, routeInput?: unknown) => verifyExternalActionDomainExecutionRequest({
-            authorizationToken: authorization.token, effectActionId: 'deployments.deploy',
-            encodedTarget: encodeExternalActionResolvedTargetV1(envelope.target), method: 'GET', path, routeInput, body: undefined,
-            deploymentChildExecution: createDeploymentChildExecutionProofV1(packet),
-            machineSignature: signExternalActionMachineRequestV1({ authorizationToken: authorization.token,
-                effectActionId: 'deployments.deploy', target: envelope.target, installationId: f.builder.installationId,
-                requestId: authorization.binding.requestId, method: 'GET', path, deploymentChildExecution: packet,
-                privateKey: f.builder.keys.secretKey }),
+        const refusals: string[] = [];
+        const verified = await verifyExternalActionMachineRpcExecution(packet.externalActionExecution, {
+            ...packet, onRefusal: (phase, failure) => { refusals.push(failure ? `${phase}: ${failure.errorCode}` : phase); },
         });
-        const candidate = authorization.binding.deploymentCandidatePublication;
-        if (!candidate) throw new Error('Preparation requires its minted candidate identity');
-        await withAuthenticatedTestApp(artifactsRoutes, async app => {
-            const read = (id: string) => {
-                const path = `/v1/artifacts/${id}`;
-                return app.inject({ method: 'GET', url: path, headers: {
-                    ...currentAccountStoredContentCompatibilityHeaders,
-                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
-                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'deployments.deploy',
-                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(envelope.target),
-                    [EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER]: encodeDeploymentChildExecutionV1(packet),
-                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
-                        authorizationToken: authorization.token, effectActionId: 'deployments.deploy', target: envelope.target,
-                        installationId: f.builder.installationId, requestId: authorization.binding.requestId,
-                        method: 'GET', path, deploymentChildExecution: packet, privateKey: f.builder.keys.secretKey }),
-                } });
-            };
-            // Candidate publication probes its exact issued identity before create,
-            // then reopens the same head for CAS on a retained invocation.
-            expect((await read(candidate.contentArtifactId)).statusCode).toBe(404);
-            const source = await inTx(tx => readArtifactForCallerInTx(tx, {
-                actorAccountId: f.account.id, artifactId: f.receipt.contentArtifactId }));
-            if (!source.ok) throw new Error(source.error);
-            const stored = source.artifact;
-            const recipient = contentMode === 'e2ee' ? (await readCurrentAccountResourceRecipientsInTx(db, [f.account.id])).get(f.account.id) : undefined;
-            const created = await createArtifact({ actorUserId: f.account.id, artifactId: candidate.contentArtifactId,
-                kind: stored.kind ?? undefined, header: stored.header, body: stored.body,
-                ...(recipient ? { expectedOwnerContentPublicKeyFingerprint: recipient.recipient.bindingFingerprint } : {}),
-                dataEncryptionKey: stored.dataEncryptionKey });
-            if (!created.ok) throw new Error(created.error);
-            const opened = await read(candidate.contentArtifactId);
-            expect(opened.statusCode, opened.body).toBe(200);
-            expect(opened.json()).toMatchObject({ id: candidate.contentArtifactId });
-            expect((await read(crypto.randomUUID())).statusCode).toBe(401);
-        }, { authentication: 'real' });
-        const list = getActionSpec('deployments.receipts.list'), get = getActionSpec('deployments.receipts.get');
-        if (!list.serverTransport || !get.serverTransport) throw new Error('Receipts require their canonical transports');
-        for (const listInput of [{ serverId, environmentId: f.environment.id },
-            { serverId, environmentId: f.environment.id, inProgressOnly: true }]) {
-            const parsed = list.inputSchema.parse(listInput);
-            const path = bindHomeDomainHttpRequestV1({ transport: list.serverTransport, inputSchema: list.inputSchema, input: parsed }).path;
-            expect(await verifyRead(path, parsed)).not.toBeNull();
-            expect(await verifyRead(path, { ...parsed, environmentId: crypto.randomUUID() })).toBeNull();
+        expect(verified, refusals.join(', ')).not.toBeNull();
+        const publication = await readAdmittedDeploymentCandidatePublicationInTx(db, authorization.binding);
+        if (!publication) throw new Error('Preparation requires its admitted candidate identity');
+        const candidate = publication.scope;
+        if (deployRoot) {
+            const verifyRead = (path: string, routeInput?: unknown) => verifyExternalActionDomainExecutionRequest({
+                authorizationToken: authorization.token, effectActionId: 'deployments.deploy',
+                encodedTarget: encodeExternalActionResolvedTargetV1(envelope.target), method: 'GET', path, routeInput, body: undefined,
+                deploymentChildExecution: createDeploymentChildExecutionProofV1(packet),
+                machineSignature: signExternalActionMachineRequestV1({ authorizationToken: authorization.token,
+                    effectActionId: 'deployments.deploy', target: envelope.target, installationId: f.builder.installationId,
+                    requestId: authorization.binding.requestId, method: 'GET', path, deploymentChildExecution: packet,
+                    privateKey: f.builder.keys.secretKey }),
+            });
+            await withAuthenticatedTestApp(artifactsRoutes, async app => {
+                const read = (id: string) => {
+                    const path = `/v1/artifacts/${id}`;
+                    return app.inject({ method: 'GET', url: path, headers: {
+                        ...currentAccountStoredContentCompatibilityHeaders,
+                        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'deployments.deploy',
+                        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(envelope.target),
+                        [EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER]: encodeDeploymentChildExecutionV1(packet),
+                        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                            authorizationToken: authorization.token, effectActionId: 'deployments.deploy', target: envelope.target,
+                            installationId: f.builder.installationId, requestId: authorization.binding.requestId,
+                            method: 'GET', path, deploymentChildExecution: packet, privateKey: f.builder.keys.secretKey }),
+                    } });
+                };
+                // Candidate publication probes its exact issued identity before create,
+                // then reopens the same head for CAS on a retained invocation.
+                expect((await read(candidate.contentArtifactId)).statusCode).toBe(404);
+                const source = await inTx(tx => readArtifactForCallerInTx(tx, {
+                    actorAccountId: f.account.id, artifactId: f.receipt.contentArtifactId }));
+                if (!source.ok) throw new Error(source.error);
+                const stored = source.artifact;
+                const recipient = contentMode === 'e2ee' ? (await readCurrentAccountResourceRecipientsInTx(db, [f.account.id])).get(f.account.id) : undefined;
+                const created = await createArtifact({ actorUserId: f.account.id, artifactId: candidate.contentArtifactId,
+                    kind: stored.kind ?? undefined, header: stored.header, body: stored.body,
+                    ...(recipient ? { expectedOwnerContentPublicKeyFingerprint: recipient.recipient.bindingFingerprint } : {}),
+                    dataEncryptionKey: stored.dataEncryptionKey });
+                if (!created.ok) throw new Error(created.error);
+                const opened = await read(candidate.contentArtifactId);
+                expect(opened.statusCode, opened.body).toBe(200);
+                expect(opened.json()).toMatchObject({ id: candidate.contentArtifactId });
+                expect((await read(crypto.randomUUID())).statusCode).toBe(401);
+            }, { authentication: 'real' });
+            const list = getActionSpec('deployments.receipts.list'), get = getActionSpec('deployments.receipts.get');
+            if (!list.serverTransport || !get.serverTransport) throw new Error('Receipts require their canonical transports');
+            for (const listInput of [{ serverId, environmentId: f.environment.id },
+                { serverId, environmentId: f.environment.id, inProgressOnly: true }]) {
+                const parsed = list.inputSchema.parse(listInput);
+                const path = bindHomeDomainHttpRequestV1({ transport: list.serverTransport, inputSchema: list.inputSchema, input: parsed }).path;
+                expect(await verifyRead(path, parsed)).not.toBeNull();
+                expect(await verifyRead(path, { ...parsed, environmentId: crypto.randomUUID() })).toBeNull();
+            }
+            const receiptInput = get.inputSchema.parse({ serverId, environmentId: f.environment.id, deploymentId: f.receipt.id });
+            const receiptPath = bindHomeDomainHttpRequestV1({ transport: get.serverTransport, inputSchema: get.inputSchema, input: receiptInput }).path;
+            expect(await verifyRead(receiptPath, receiptInput)).not.toBeNull();
+            expect(await verifyRead(`/v1/artifacts/${f.receipt.contentArtifactId}`)).not.toBeNull();
+            expect(await verifyRead(`/v1/artifacts/${crypto.randomUUID()}`)).toBeNull();
         }
-        const receiptInput = get.inputSchema.parse({ serverId, environmentId: f.environment.id, deploymentId: f.receipt.id });
-        const receiptPath = bindHomeDomainHttpRequestV1({ transport: get.serverTransport, inputSchema: get.inputSchema, input: receiptInput }).path;
-        expect(await verifyRead(receiptPath, receiptInput)).not.toBeNull();
-        expect(await verifyRead(`/v1/artifacts/${f.receipt.contentArtifactId}`)).not.toBeNull();
-        expect(await verifyRead(`/v1/artifacts/${crypto.randomUUID()}`)).toBeNull();
 
         const secretRequest = EnvironmentSecretLaunchAdmissionBodyV1Schema.parse({ ...input,
             machineId: f.builder.id, installationId: f.builder.installationId,
@@ -13215,8 +13260,10 @@ describe('deployment children retain their controller Action authority', () => {
                 { ...secretRequest, machineId: f.member.id, installationId: f.member.installationId },
             ]) expect((await read(body)).statusCode).toBe(401);
             expect((await read(secretRequest, f.controller)).statusCode).toBe(401);
-            const wrongRequester = await read(secretRequest, f.builder, f.builder.accountId);
-            expect(wrongRequester.json()).toMatchObject({ ok: false, error: 'deployment_access_denied' });
+            if (deployRoot) {
+                const wrongRequester = await read(secretRequest, f.builder, f.builder.accountId);
+                expect(wrongRequester.json()).toMatchObject({ ok: false, error: 'deployment_access_denied' });
+            }
         }, { authentication: 'real' });
         expect(await db.deployment.count({ where: { environmentId: input.environmentId } })).toBe(receiptCount);
     });
