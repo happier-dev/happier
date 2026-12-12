@@ -185,7 +185,7 @@ export function createProviderAccountUsageHistoryWitnessReader(): typeof readPro
   };
 }
 
-export async function readProviderAccountUsageHistoryWitnessV4(input: Readonly<{ recordId: ProviderAccountUsageRecordId; witness: ProviderAccountUsageHistoryWitnessV1 }>, options: ProviderAccountUsageReadOptions) {
+export async function readProviderAccountUsageHistoryWitnessV4(input: Readonly<{ recordId: ProviderAccountUsageRecordId; witness: ProviderAccountUsageHistoryWitnessV1 }>, options: ProviderAccountUsageReadOptions): Promise<ProviderAccountUsageSnapshotV1 | null> {
   await options.assertCurrent?.();
   const page = await readQualifiedProviderAccountUsageHistoryV4({ token: options.credentials.token, query: input, signal: options.signal, authorizeRequest: options.authorizeRequest,
     requestPurpose: 'connected-accounts:quota-qualification' });
