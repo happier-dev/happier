@@ -2,21 +2,22 @@ import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import * as React from 'react';
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { t } from '@/text';
-import { ShareSheet } from '@happier-dev/plugin-ui/components';
+import { ShareRowAction, ShareSheet, type SelectionListSectionDescriptor } from '@happier-dev/plugin-ui/components';
 import type { ShareSheetActions, ShareSheetModel, ShareSheetPresentation } from '../shareSheetTypes';
 import { createDocumentShareAdapter, type DocumentShareKind } from './documentShareAdapter';
 import { useDocumentShareController } from './useDocumentShareController';
 import { useDocumentPublicLinkController } from './useDocumentPublicLinkController';
 import { designRepoPreviewShareSubject, designWorkPreviewShareSubject, updateDesignPreviewLink, type DesignRepoShareIntent } from './designPreviewShareSubject';
 import { DocumentPublicLinkSection } from './DocumentPublicLinkSection';
-import { DocumentSharedFolderSection } from './DocumentSharedFolderSection';
-import { DocumentSignedInLinkSection } from './DocumentSignedInLinkSection';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useDocumentSharedFolderSections } from './DocumentSharedFolderSection';
+import { DocumentSignedInLinkDetails, useSignedInLinkOperation } from './DocumentSignedInLinkSection';
+import { Switch } from '@/components/ui/forms/Switch';
+import { useShareGrantRowPresentation } from '@/components/sharing/sharePresentationHost';
 import { ReviewedDocumentShareSheet, type ReviewedDocumentShareSelection } from './ReviewedDocumentShareSheet';
 import { useLinkedWorkflowShareOffer } from './useLinkedWorkflowShareOffer';
 import { Modal } from '@/modal';
@@ -28,7 +29,6 @@ import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 export type DocumentShareSheetProps = Readonly<{
     artifactId: string;
     kind: DocumentShareKind;
-    revision?: ArtifactRevisionV1;
     description?: string;
     /** A saved-copy handoff stays bound to the Account that acknowledged it. */
     scope?: ServerAccountScope;
@@ -41,6 +41,12 @@ export type DocumentShareSheetProps = Readonly<{
     onRequestClose?: () => void;
     testID?: string;
     reviewedSelection?: ReviewedDocumentShareSelection;
+    /** The revision being shared: a Design Work publishes its frozen guest preview at exactly this one. */
+    revision?: ArtifactRevisionV1;
+    /** The item is end-to-end encrypted (its stored data key says so): the summary says it is sealed to each person. */
+    sealed?: boolean;
+    /** The presenting card's head takes Copy link and the level meanings (see `ShareSheetProps.publishHeaderActions`). */
+    publishHeaderActions?: (actions: React.ReactNode) => void;
 }>;
 
 const DEFAULT_TEST_ID = 'document-share-editor';
@@ -99,33 +105,26 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
             },
         } : undefined;
     const workPreview = props.kind === DESIGN_WORK_ARTIFACT_KIND_V1;
-    const linkKind = workPreview ? DESIGN_PREVIEW_ARTIFACT_KIND_V1 : props.kind;
-    const audience = !workPreview && sharingPolicy.signedInLinkAllowed ? 'signed_in' : 'anonymous';
-    const publicLinkAllowed = audience === 'signed_in' || publicLinkEnabled && getArtifactKindPolicyV1(linkKind).publicLinkAllowed;
+    const anonymousKind = workPreview ? DESIGN_PREVIEW_ARTIFACT_KIND_V1 : props.kind;
+    const publicLinkAllowed = publicLinkEnabled && getArtifactKindPolicyV1(anonymousKind).publicLinkAllowed;
+    const signedInLinkAllowed = sharingPolicy.signedInLinkAllowed;
     const canManageLinks = controller.model.owner !== null && controller.model.editable
         && !controller.loading && !controller.issue && !controller.model.stale;
     const canManagePublicLink = publicLinkAllowed && canManageLinks;
-    const signedInWorkAllowed = workPreview && sharingPolicy.signedInLinkAllowed;
-    const { artifactId, scope, revision } = props;
-    const workSubject = React.useMemo(() => workPreview ? designWorkPreviewShareSubject(scope, artifactId, revision) : undefined,
-        [workPreview, scope.serverId, scope.accountId, artifactId, revision]);
-    const publicLink = useDocumentPublicLinkController({ artifactId, scope, subject: workSubject,
-        enabled: publicLinkAllowed && controller.canLoadPublicLink, canManage: canManagePublicLink, kind: linkKind, audience });
-    const signedInWork = useDocumentPublicLinkController({ artifactId, scope, kind: props.kind, audience: 'signed_in',
-        enabled: signedInWorkAllowed && controller.canLoadPublicLink, canManage: signedInWorkAllowed && canManageLinks });
-    const previewId = publicLink.publication?.subject.id;
-    const updatePreview = linkKind === DESIGN_PREVIEW_ARTIFACT_KIND_V1 && canManagePublicLink && previewId
-        ? (isCurrent: () => boolean) => updateDesignPreviewLink(scope, previewId, isCurrent) : undefined;
-    const renderSignedInLink = (link: typeof publicLink, idPrefix: string) => link.error
-        ? <SurfaceStateCard kind="error" title={t('session.collaboration.pane.linkLoadFailed')}
-            reason={link.issue?.message} diagnosticCode={link.issue?.code} diagnosticDetail={link.issue?.diagnosticDetail}
-            action={{ label: t('common.retry'), onPress: link.reload }} />
-        : link.pendingApproval ? <SurfaceStateCard kind="empty" title={t('approvals.title')}
-            action={{ label: t('common.open'), onPress: link.openPendingApproval }} />
-        : <DocumentSignedInLinkSection value={link.publication !== null} shareUrl={link.shareUrl}
-            scope={props.scope} idPrefix={idPrefix} presentFailure={link.presentFailure} disabled={!link.loaded || link.loading || link.readOnly}
-            onChange={async enabled => { if (enabled) await link.create(); else await link.remove(); }}
-            onReplace={async () => { await link.create(); }} />;
+    const signedInRow = signedInLinkAllowed && canManageLinks;
+    const { artifactId, scope } = props;
+    const workSubject = React.useMemo(() => workPreview ? designWorkPreviewShareSubject(scope, artifactId, props.revision) : undefined,
+        [workPreview, scope.serverId, scope.accountId, artifactId, props.revision]);
+    const publicLink = useDocumentPublicLinkController({ artifactId, scope, kind: anonymousKind, subject: workSubject,
+        enabled: publicLinkAllowed && controller.canLoadPublicLink, canManage: canManagePublicLink });
+    const signedInLink = useDocumentPublicLinkController({ artifactId, scope, kind: props.kind, audience: 'signed_in',
+        enabled: signedInLinkAllowed && controller.canLoadPublicLink, canManage: signedInRow });
+    const signedInOperation = useSignedInLinkOperation(!signedInLink.loaded || signedInLink.loading || signedInLink.readOnly);
+    const existingPreviewId = publicLink.publication?.subject.id;
+    const updatePreview = anonymousKind === DESIGN_PREVIEW_ARTIFACT_KIND_V1 && canManagePublicLink && existingPreviewId
+        ? (isCurrent: () => boolean) => updateDesignPreviewLink(scope, existingPreviewId, isCurrent) : undefined;
+    const folderSections = useDocumentSharedFolderSections({ scope: props.scope, artifactId: props.artifactId,
+        editable: controller.model.editable });
     const publicLinkState = publicLink.error ? t('common.error')
         : !publicLink.loaded ? t('common.loading') : t(publicLink.publication ? 'common.on' : 'common.off');
     const baseAdapter = createDocumentShareAdapter({
@@ -148,45 +147,73 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     const teamGrants = controller.model.grants.filter(row => row.principal.ref.kind !== 'account').length;
     const audienceFact = t('shareSheet.documents.audience', {
         people: (controller.model.owner ? 1 : 0) + controller.model.grants.length - teamGrants, teams: teamGrants });
+    const settled = !controller.loading && !controller.issue;
+    const shownFolderSections = settled ? folderSections : NO_SECTIONS;
     const adapter = {
         ...baseAdapter,
         ...(publishToStore ? { publishToStore } : {}),
-        // A sheet with a link to manage opens on People and Link tabs; grants apply as they are made.
-        ...(canManagePublicLink ? {
+        sections: (context: Parameters<NonNullable<typeof baseAdapter.sections>>[0]) => {
+            const base = baseAdapter.sections?.(context) ?? {};
+            const publication = signedInLink.publication !== null;
+            const signedIn: SelectionListSectionDescriptor | null = !signedInRow || context.directoryKind ? null : { kind: 'static', id: 'signed-in-link',
+                options: [{ id: 'signed-in-link', testID: `${context.idPrefix}document-share-signed-in-link-row`,
+                    label: t('shareSheet.documents.signedInLink.title'), subtitleLines: 2,
+                    // A link that could not be read says why, with its details, under the row.
+                    subtitle: signedInLink.error ? undefined
+                        : signedInLink.pendingApproval ? t('approvals.title')
+                        : t(publication ? 'shareSheet.documents.signedInLink.on' : 'shareSheet.documents.signedInLink.off'),
+                    loading: signedInOperation.pending, rightAccessoryOutsidePressable: true,
+                    rightAccessory: () => signedInLink.error
+                        ? <ShareRowAction useHost={useShareGrantRowPresentation} label={t('common.retry')} endsRow
+                            testID={`${context.idPrefix}document-share-signed-in-link-retry`} onPress={signedInLink.reload} />
+                        : signedInLink.pendingApproval
+                            ? <ShareRowAction useHost={useShareGrantRowPresentation} label={t('common.open')} endsRow
+                                testID={`${context.idPrefix}document-share-signed-in-link-approval`} onPress={signedInLink.openPendingApproval} />
+                            : <Switch testID={`${context.idPrefix}document-share-signed-in-link`} value={publication}
+                                accessibilityLabel={t('shareSheet.documents.signedInLink.title')}
+                                disabled={!signedInLink.loaded || signedInLink.loading || signedInLink.readOnly || signedInOperation.pending}
+                                onValueChange={enabled => { void signedInOperation.perform(async () => {
+                                    if (enabled) await signedInLink.create(); else await signedInLink.remove();
+                                }); }} />,
+                    ...(publication || signedInOperation.failure || signedInLink.error ? { expandedContentVisibility: 'always' as const, expandedContentInset: 'text' as const,
+                    expandedContent: () => <DocumentSignedInLinkDetails value={publication} shareUrl={signedInLink.shareUrl} issue={signedInLink.issue}
+                        scope={props.scope} idPrefix={context.idPrefix} operation={signedInOperation}
+                        note={t('botTemplates.signedInLinkKeepsAccess')}
+                        presentFailure={signedInLink.presentFailure} disabled={!signedInLink.loaded || signedInLink.loading || signedInLink.readOnly}
+                        onReplace={async () => { await signedInLink.create(); }} /> } : {}) }] };
+            return { ...base,
+                ...(signedIn ? { afterAccess: [...base.afterAccess ?? [], signedIn] } : {}),
+                ...(shownFolderSections.length && !context.directoryKind
+                    ? { trailing: [...base.trailing ?? [], ...shownFolderSections] } : {}) };
+        },
+        // A sheet with people to manage opens on the People composition (and a guest link's tab); grants apply as made.
+        ...(canManagePublicLink || signedInRow ? {
+            composition: 'people' as const,
             footnote: t('shareSheet.documents.footnote'),
             summary: [
-                ...(props.description ? [{ icon: 'info' as const, text: props.description }] : []),
-                ...(controller.loading || controller.issue ? [] : [{ icon: 'users' as const, text: audienceFact }]),
+                { icon: props.description ? 'info' as const : 'live' as const, text: props.description ?? t('shareSheet.documents.summary.live') },
+                ...(props.sealed ? [{ icon: 'lock' as const, text: t('shareSheet.documents.summary.sealed') }] : []),
+                ...(settled ? [{ icon: 'users' as const, text: audienceFact }] : []),
             ],
         } : {}),
         ...(canManagePublicLink ? { publicLink: {
             placement: 'tab' as const,
             ...(publicLink.loaded && !publicLink.error && publicLink.publication ? { tabDetail: t('common.on') } : {}),
-            ...(audience === 'signed_in' ? { label: t('botTemplates.signedInLink') } : {}),
             stateLabel: publicLinkState,
-            renderContent: (context: Parameters<NonNullable<typeof baseAdapter.sections>>[0]) => audience === 'signed_in'
-                ? renderSignedInLink(publicLink, context.idPrefix)
-                : <DocumentPublicLinkSection
+            renderContent: (context: Parameters<NonNullable<typeof baseAdapter.sections>>[0]) => <DocumentPublicLinkSection
                     key={`${publicLink.publication?.id ?? 'off'}:${publicLink.publication?.updatedAt ?? ''}`}
-                    link={publicLink} idPrefix={context.idPrefix} kind={linkKind} updatePreview={updatePreview} />,
+                    link={publicLink} idPrefix={context.idPrefix} kind={anonymousKind} updatePreview={updatePreview} />,
         } } : {}),
     };
     return <>
         {linkedWorkflows.run}
         <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions} adapter={adapter}
             presentation={props.presentation ?? 'full'} onRequestClose={props.onRequestClose} testID={props.testID ?? DEFAULT_TEST_ID}
-            // The folder it lives in is part of who can open it: it sits with the people, above the footer.
-            peopleSection={!controller.loading && !controller.issue ? (<>
-                {signedInWorkAllowed && canManageLinks ? renderSignedInLink(signedInWork, '') : null}
-                <DocumentSharedFolderSection
-                    scope={props.scope}
-                    artifactId={props.artifactId}
-                    editable={controller.model.editable}
-                />
-            </>) : null} />
+            {...(props.publishHeaderActions ? { publishHeaderActions: props.publishHeaderActions } : {})} />
     </>;
 }
 
+const NO_SECTIONS: readonly SelectionListSectionDescriptor[] = Object.freeze([]);
 const noop = () => {};
 const UNSCOPED_ACTIONS: ShareSheetActions = {
     setQuery: noop, retryDirectory: noop, loadMore: noop, addPrincipal: noop, retryMutation: noop,
@@ -224,6 +251,7 @@ function ArtifactDocumentShareSheet(props: DocumentShareSheetProps): React.React
     return <ShareSheet host={SHARE_SHEET_HOST} model={UNSCOPED_MODEL} actions={UNSCOPED_ACTIONS} adapter={adapter}
         presentation={props.presentation ?? 'full'} onRequestClose={props.onRequestClose} testID={props.testID ?? DEFAULT_TEST_ID} />;
 }
+
 
 /** Mount the exact Work or Artifact share surface. A checkout Work grants access through its repository. */
 export function DocumentShareSheet(props: DocumentShareSheetProps | RepoDocumentShareSheetProps): React.ReactElement {

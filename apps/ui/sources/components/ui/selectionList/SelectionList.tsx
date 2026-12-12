@@ -114,6 +114,15 @@ const stylesheet = StyleSheet.create((theme) => ({
         minHeight: 0,
     },
     bareSurface: { backgroundColor: 'transparent' },
+    /** `field`: the bordered field and the control beside it, on the rows' edge, above the rows. */
+    fieldRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s8,
+        paddingHorizontal: theme.space.s16,
+        paddingBottom: theme.space.s8,
+    },
+    fieldSearchField: { flex: 1, minWidth: 0, marginBottom: 0 },
     /** The search as a bordered field among a pane's scrolling content, rather than a band across its top. */
     bodySearchField: {
         borderWidth: 1,
@@ -1480,24 +1489,27 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         } : {};
 
     const seatInputInBody = props.inputPlacement === 'body';
+    const seatInputAsField = props.inputPlacement === 'field';
     // One canonical input node, positioned by `inputPlacement`. Every placement
     // renders the SAME element — same query state, ref, key handler, listbox id
     // and active-descendant wiring — so a keyboard-seated surface cannot drift
     // into a second input or a second query owner.
     // Docked at the bottom or seated in the body, nothing results-side follows the region: no line.
-    const searchRegionDivided = !seatInputInBody && props.inputPlacement !== 'bottom';
+    const searchRegionDivided = !seatInputInBody && !seatInputAsField && props.inputPlacement !== 'bottom';
     const searchHeaderZone = showSearchHeader ? (
         <View
             testID={selectionListTestId(resolvedTestId, 'headerFrame')}
             collapsable={false}
             onLayout={measureNativeHeight ? measuredPopoverHeight.onHeaderLayout : undefined}
-            style={searchRegionDivided ? styles.searchRegionDivider : undefined}
+            style={searchRegionDivided ? styles.searchRegionDivider : seatInputAsField ? styles.fieldRow : undefined}
         >
             <SelectionListSearchHeader
                 style={[
                     surface === 'none' ? styles.bareSurface : surfaceBackground,
-                    seatInputInBody ? styles.bodySearchField : styles.searchFieldWithoutDivider,
+                    seatInputInBody ? styles.bodySearchField : seatInputAsField ? [styles.bodySearchField, styles.fieldSearchField]
+                        : styles.searchFieldWithoutDivider,
                 ]}
+                leadingSearchIcon={!seatInputAsField}
                 testID={selectionListTestId(resolvedTestId, 'header')}
                 inputTestID={props.inputTestID}
                 value={inputValue}
@@ -1551,6 +1563,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
                     testID={selectionListTestId(resolvedTestId, 'filters-row')}
                 />
             ) : null}
+            {seatInputAsField ? props.inputAside ?? null : null}
             {props.inputAccessoryRow ?? null}
         </View>
     ) : null;

@@ -5,7 +5,7 @@ import type { HappierShareSheetButtonProps } from '../presentation/sharing/Share
 import type { SharePrincipalPresentation } from './shareGrantModels.js';
 import type { SelectionListStep, SelectionListPagination, SelectionListHeightBehavior } from './shareSelectionListTypes.js';
 
-export type ShareSheetTextKey = 'common.add' | 'common.details' | 'common.done' | 'common.error' | 'common.loading' | 'common.noMatches' | 'common.retry' | 'friends.findFriends' | 'session.sharing.publicLink' | 'shareSheet.addPlaceholder' | 'shareSheet.allLoaded' | 'shareSheet.browseAll' | 'shareSheet.browseGroups' | 'shareSheet.browsePeople' | 'shareSheet.browseTeams' | 'shareSheet.cantAdd' | 'shareSheet.copyLink' | 'shareSheet.copyLinkFailed' | 'shareSheet.group' | 'shareSheet.linkCopied' | 'shareSheet.membersOnlyLink' | 'shareSheet.noConnectedPeople' | 'shareSheet.owner' | 'shareSheet.remove' | 'shareSheet.sendCopy' | 'shareSheet.tabs.link' | 'shareSheet.tabs.people' | 'shareSheet.team' | 'shareSheet.whoHasAccess' | 'shareSheet.whoHasAccessStale';
+export type ShareSheetTextKey = 'common.add' | 'common.details' | 'common.done' | 'common.error' | 'common.loading' | 'common.noMatches' | 'common.retry' | 'friends.findFriends' | 'homeGovernance.person.you' | 'session.sharing.publicLink' | 'shareSheet.addPlaceholder' | 'shareSheet.allLoaded' | 'shareSheet.browseAll' | 'shareSheet.browseGroups' | 'shareSheet.browsePeople' | 'shareSheet.browseTeams' | 'shareSheet.cantAdd' | 'shareSheet.copyLink' | 'shareSheet.copyLinkFailed' | 'shareSheet.group' | 'shareSheet.invite' | 'shareSheet.linkCopied' | 'shareSheet.membersOnlyLink' | 'shareSheet.noConnectedPeople' | 'shareSheet.owner' | 'shareSheet.remove' | 'shareSheet.sendCopy' | 'shareSheet.tabs.link' | 'shareSheet.tabs.people' | 'shareSheet.team' | 'shareSheet.whoHasAccess' | 'shareSheet.whoHasAccessStale' | 'shareSheet.you';
 export type ShareSheetListRequest = Readonly<{
     rootStep: SelectionListStep; syncActiveStep?: SelectionListStep;
     onActiveStepChange(step: SelectionListStep): void;
@@ -15,7 +15,10 @@ export type ShareSheetListRequest = Readonly<{
     testID: string; inputTestID: string; autoFocusInputOnWeb: boolean; autoFocusInputOnNative: false;
     surface?: 'none'; bodyFooter?: React.ReactNode; fillAvailableSpace: boolean;
     maxHeight?: number; heightBehavior: SelectionListHeightBehavior; pagination?: SelectionListPagination;
+    /** A tabbed sheet's add field: bordered above the rows, with its Invite beside it. */
+    inputPlacement?: 'field'; inputAside?: React.ReactNode;
 }>;
+export type ShareSheetIconName = 'link' | 'copy' | 'info' | 'users' | 'plus' | 'lock' | 'live';
 /** App SDK/native bindings; directory acquisition, grants and sharing policy stay with callers. */
 export type ShareSheetHost = Readonly<{
     usePresentation(): Readonly<{ host: HappierShareHost; phone: boolean; writeClipboard(value: string): Promise<boolean> }>;
@@ -26,7 +29,16 @@ export type ShareSheetHost = Readonly<{
     noMatchingPeople(query: string): string;
     PrincipalVisual: React.ComponentType<Readonly<{ principal: SharePrincipalPresentation; testID: string; size?: number }>>;
     /** `line`: the glyph sits on a line of text (a summary fact), at that line's size rather than a row's leading mark. */
-    Icon: React.ComponentType<Readonly<{ name: 'link' | 'copy' | 'info' | 'users' | 'plus'; size?: 'line' }>>;
+    Icon: React.ComponentType<Readonly<{ name: ShareSheetIconName; size?: 'line' }>>;
+    /**
+     * The controls in the head of the card that presents the sheet: Copy link as its glyph, and the sheet's rare
+     * operations (the level meanings) behind a ⋯ menu.
+     */
+    HeaderActions: React.ComponentType<Readonly<{
+        copyLink?: Readonly<{ label: string; testID: string; onPress(): void }>;
+        menu: readonly Readonly<{ id: string; title: string; testID: string; onSelect(): void }>[];
+        menuTestID: string;
+    }>>;
     SecondaryText: React.ComponentType<Readonly<{ children: React.ReactNode }>>;
     Description: React.ComponentType<Readonly<{ children: React.ReactNode }>>;
     /** The public link's state beside its row; `opens`: the row leads to its own page, so it ends in a chevron. */

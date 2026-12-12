@@ -165,6 +165,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
     React.useEffect(() => { void reload(); }, [reload]);
 
     const create = React.useCallback(async (options: SessionPublicLinkCreateOptions = { isConsentRequired: false }) => {
+        if (!isCurrent()) throw new HappyError(t('errors.permissionDenied'), false);
         const writing = ++revision.current;
         const current = () => isCurrent() && writing === revision.current;
         const target = targetArtifactId.current ?? (subject ? await subject.prepare(request, current) : artifactId);

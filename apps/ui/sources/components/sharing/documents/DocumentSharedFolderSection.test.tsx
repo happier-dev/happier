@@ -31,8 +31,21 @@ vi.mock('@/modal', async () => {
   }).module;
 });
 
-const { DocumentSharedFolderSection } = await import('./DocumentSharedFolderSection');
+// The virtualized renderer is a third-party boundary; the section and the sheet's list stay real.
+vi.mock('@legendapp/list/react-native', async () => {
+  const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+  return createLegendListModuleMock({ renderItems: true });
+});
+
+const { useDocumentSharedFolderSections } = await import('./DocumentSharedFolderSection');
+const { SelectionList } = await import('@/components/ui/selectionList');
 const { ModalProvider } = await import('@/modal');
+
+/** The section as the share sheet draws it: rows of the sheet's own list. */
+function DocumentSharedFolderSection(props: Parameters<typeof useDocumentSharedFolderSections>[0]) {
+  const sections = useDocumentSharedFolderSections(props);
+  return <SelectionList rootStep={{ id: 'shared-folder', sections }} onSelect={() => {}} onRequestClose={() => {}} />;
+}
 
 const accountId = 'account-owner';
 let served: Awaited<ReturnType<typeof serveActionHomes>> | null = null;

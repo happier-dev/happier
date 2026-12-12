@@ -39,7 +39,7 @@ export function useSharePresentationHost(): HappierShareHost {
 }
 
 export function ShareSheetButton({ label, emphasis, leading, style, ...props }: HappierShareSheetButtonProps & Readonly<{ loading?: boolean }>) {
-    return <RoundButton {...props} title={label} size="small" display={emphasis === 'secondary' ? 'inverted' : undefined}
+    return <RoundButton {...props} title={label} size="small" display={emphasis === 'secondary' ? 'secondary' : undefined}
         leading={leading} style={style} titleNumberOfLines="complete" />;
 }
 

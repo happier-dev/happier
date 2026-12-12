@@ -227,6 +227,8 @@ export type SelectionListSearchHeaderProps = Readonly<{
      * leading slot).
      */
     inputPrefix?: React.ReactNode;
+    /** `false`: a labelled add field with no search glyph; the back chip still takes the slot on a pushed step. */
+    leadingSearchIcon?: boolean;
     /**
      * Phase 2.7: optional element inserted to the right of the input inside
      * the field (functional actions, e.g. tree-browser button).
@@ -440,13 +442,13 @@ export function SelectionListSearchHeader(props: SelectionListSearchHeaderProps)
             testID={props.testID}
             style={[styles.container, props.style, shakeStyle]}
         >
-            <SelectionListSearchHeaderLeadingSlot
+            {props.leadingSearchIcon === false && !showBack ? null : <SelectionListSearchHeaderLeadingSlot
                 rootTestID={props.testID}
                 canPop={props.canPop}
                 backLabel={props.backLabel}
                 onPopStep={props.onPopStep}
                 reducedMotion={reducedMotion}
-            />
+            />}
             {props.inputPrefix != null && !showBack ? (
                 <View
                     testID={selectionListTestId(props.testID, 'input-prefix')}

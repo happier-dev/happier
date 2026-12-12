@@ -1454,8 +1454,8 @@ describe('DocumentShareSheet', () => {
         host.publicListError = 'artifact_access_forbidden';
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="bot_template.v1" />);
         await settle();
-        await screen.pressByTestIdAsync('document-share-public-link');
-        await settle();
+        // A template has no guest link: its signed-in link sits with the people, and there is no Link tab.
+        expect(screen.findByTestId('document-share-public-link')).toBeNull();
         await openLinkFailureDetails(screen);
         expect(screen.getTextContent().includes(`${t('browserDiagnostics.host.devtools.fields.requestId')}: `)).toBe(true);
         host.publicListError = null;
@@ -1485,23 +1485,6 @@ describe('DocumentShareSheet', () => {
         await answerNativeReview();
         await settle();
         expect(host.publicShare).toBeNull();
-    });
-
-    it.each(['design_work.v1', 'design_system.v1'])('creates a signed-in link for %s and explains that joined people keep access', async kind => {
-        host.document = { header: { kind, title: 'Garden' }, body: '{}' };
-        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind={kind} />);
-        await settle();
-        await screen.pressByTestIdAsync('document-share-public-link');
-        await settle();
-        expect(screen.getTextContent()).toContain(t('botTemplates.signedInLinkKeepsAccess'));
-        const toggle = screen.find(node => node.props.testID === 'document-share-signed-in-link' && typeof node.props.onValueChange === 'function');
-        await act(async () => { await toggle.props.onValueChange(true); });
-        await settle();
-        expect(host.publicRequests.filter(request => request.method === 'POST')).toMatchObject([
-            { body: { artifactId: 'wf-1', lookupId: expect.any(String) } },
-        ]);
-        expect(host.publicShare?.audience).toBe('signed_in');
-        expect(screen.getTextContent()).toContain('/share/artifact/');
     });
 
     it('keeps Design Work signed-in access in People and offers a distinct frozen guest link', async () => {
@@ -1557,6 +1540,23 @@ describe('DocumentShareSheet', () => {
             built.dispose?.();
             await screen.unmount();
         }
+    });
+
+    it('creates a signed-in link for a Design System and explains that joined people keep access', async () => {
+        host.document = { header: { kind: 'design_system.v1', title: 'Garden' }, body: '{}' };
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="design_system.v1" />);
+        await settle();
+        // The same-Home switch sits with the people; what turning it off does is said over the live link.
+        expect(screen.getTextContent()).toContain(t('shareSheet.documents.signedInLink.off'));
+        const toggle = screen.find(node => node.props.testID === 'document-share-signed-in-link' && typeof node.props.onValueChange === 'function');
+        await act(async () => { await toggle.props.onValueChange(true); });
+        await settle();
+        expect(screen.getTextContent()).toContain(t('botTemplates.signedInLinkKeepsAccess'));
+        expect(host.publicRequests.filter(request => request.method === 'POST')).toMatchObject([
+            { body: { artifactId: 'wf-1', lookupId: expect.any(String) } },
+        ]);
+        expect(host.publicShare?.audience).toBe('signed_in');
+        expect(screen.getTextContent()).toContain('/share/artifact/');
     });
 
     it('lists a workflow\'s grants with the document labels and the Team-run rule', async () => {

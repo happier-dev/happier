@@ -10,6 +10,8 @@ export type ShareSheetTranslations = Readonly<{
     owner: string;
     you: string;
     addPlaceholder: string;
+    /** Adds the person or Team the add field names. */
+    invite: string;
     person: string;
     group: string;
     team: string;
@@ -99,6 +101,12 @@ export type ShareSheetTranslations = Readonly<{
         /** The tabbed sheet's footer line: grants apply as they are made. */
         footnote: string;
         publishDescription: string;
+        /** The People tab's same-Home link row: its name, and the state line under it. */
+        signedInLink: Readonly<{ title: string; off: string; on: string }>;
+        /** The People summary's facts: the live item, and its sealing for an end-to-end encrypted item. */
+        summary: Readonly<{ live: string; sealed: string }>;
+        /** A Design Work's Link tab before any frozen preview exists. */
+        guestPreview: Readonly<{ emptyTitle: string; emptyBody: string; publish: string }>;
         /** Who can open it, counting the owner among the people. */
         audience: (params: Readonly<{ people: number; teams: number }>) => string;
         shareMenu: string;
@@ -142,7 +150,8 @@ export const shareSheetTranslationsEnglish = { en: {
         whoHasAccessStale: 'Who has access · may be out of date',
         owner: 'Owner',
         you: 'You',
-        addPlaceholder: 'Add people or Teams',
+        addPlaceholder: 'Add people or a Team',
+        invite: 'Invite',
         person: 'Person',
         group: 'Team group',
         team: 'Team',
@@ -236,9 +245,12 @@ export const shareSheetTranslationsEnglish = { en: {
         },
         documents: {
             title: 'Sharing',
-            shareTitle: ({ name }) => `Share ${name}`,
+            shareTitle: ({ name }) => `Share “${name}”`,
             footnote: 'Changes apply as you make them.',
             publishDescription: 'A public copy anyone can find, use and remix',
+            signedInLink: { title: 'Anyone signed in with the link', off: 'Off. Only the people above can open it.', on: 'On. Anyone signed in to this Home with the link can open it.' },
+            summary: { live: 'The live copy. Changes sync for everyone with access.', sealed: 'Sealed to each person’s key. Your Home never sees the content.' },
+            guestPreview: { emptyTitle: 'No public link yet', emptyBody: 'Anyone with the link can open a frozen preview of this Work, without an account.', publish: 'Publish a frozen preview' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? 'person' : 'people'}`; const tl = `${teams} ${teams === 1 ? 'Team' : 'Teams'}`; if (teams === 0 && people <= 1) return 'Only you can open it.'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl} and ${tl} can open it.` : `${only} can open it.`; },
             shareMenu: 'Share…',
             levels: { canUse: 'Can use', canRead: 'Can read', canEdit: 'Can edit', admin: 'Admin' },

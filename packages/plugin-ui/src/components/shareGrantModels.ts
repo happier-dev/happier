@@ -25,6 +25,10 @@ export type SharePrincipalPresentation = Readonly<{
     key: string;
     displayName: string;
     secondaryLabel?: string;
+    /** The person looking at the sheet; a tabbed sheet marks them "you" beside the name. */
+    viewer?: boolean;
+    /** Their handle (`@name`), for the line under the name where the viewer's row would otherwise say "You". */
+    handle?: string;
     avatar?: ShareAvatarPresentation;
     accessibilityLabel: string;
 }>;

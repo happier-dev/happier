@@ -376,10 +376,14 @@ export type SelectionListProps = Readonly<{
      * relationship, one scroll owner — beneath the results, for keyboard-seated
      * surfaces where the field must stay directly above the software keyboard.
      * `'body'` seats it after `bodyHeader`, inside the scroll body, as a bordered
-     * field, for a pane that scrolls as one. No placement creates a second
-     * TextInput or a second query state.
+     * field, for a pane that scrolls as one. `'field'` keeps it above the rows
+     * as a bordered field on the rows' edge, with `inputAside` beside it (an
+     * add field and its Invite). No placement creates a second TextInput or a
+     * second query state.
      */
-    inputPlacement?: 'top' | 'bottom' | 'body';
+    inputPlacement?: 'top' | 'bottom' | 'body' | 'field';
+    /** With `inputPlacement: 'field'`: the one control beside the field, outside its border. */
+    inputAside?: React.ReactNode;
     /**
      * `'check'` (default): the current choice of a single-choice list carries a trailing check (the
      * picker anatomy). `'none'`: the options draw their own selection state — a list of per-group

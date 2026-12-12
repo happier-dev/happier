@@ -1,4 +1,5 @@
 import { createAnchoredSheetChrome } from '@/modal/components/card/anchoredSheetChrome';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import type * as React from 'react';
 import type { PopoverAnchor } from '@/components/ui/popover/_types';
 import { Modal } from '@/modal';
@@ -26,10 +27,13 @@ export function presentShareSheet<C extends CustomModalComponentType<any>>(param
     anchor?: ShareSheetAnchor;
     fit?: 'content';
 }>): string {
+    const chrome = createAnchoredSheetChrome(params);
     return Modal.show({
         component: params.component,
         props: params.props,
-        chrome: { ...createAnchoredSheetChrome(params), ...(params.fit === 'content' || params.anchor ? {} : { scrollHost: 'body' as const }) },
+        // A share sheet is a dialog's width (the lab's 452 popover): the add field, a roster row and its level fit it.
+        chrome: { ...chrome, dimensions: { ...chrome.dimensions, width: HAPPIER_PAGE_METRICS.dialogWidthPx.default },
+            ...(params.fit === 'content' || params.anchor ? {} : { scrollHost: 'body' as const }) },
         closeOnBackdrop: true,
     } as CustomModalShowConfig<C>);
 }

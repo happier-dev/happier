@@ -2,10 +2,10 @@ import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 import { HappierShareSheet, HappierShareSummary } from '../presentation/sharing/ShareSheet.js';
-import { buildShareSheetSelectionStep, ShareHelp, shareSheetStepId } from './buildShareSheetSelectionStep.js';
+import { buildShareSheetSelectionStep, SHARE_DIRECTORY_KINDS, ShareHelp, shareSheetStepId } from './buildShareSheetSelectionStep.js';
 import { useShareSheetHost } from './useShareSheetHost.js';
 import type { ShareSheetHost } from './shareSheetHost.js';
-import type { ShareDirectoryKind, ShareGrantRowModel, ShareSheetActions, ShareSheetModel } from './shareGrantModels.js';
+import type { ShareCandidateRowModel, ShareDirectoryKind, ShareGrantRowModel, ShareSheetActions, ShareSheetModel } from './shareGrantModels.js';
 import type { ShareSheetAdapter, ShareSheetPresentation } from './shareSheetModels.js';
 const noop = () => {};
 export type ShareSheetProps<TRow extends ShareGrantRowModel> = Readonly<{
@@ -27,9 +27,34 @@ export type ShareSheetProps<TRow extends ShareGrantRowModel> = Readonly<{
      * popover passes its height here and keeps its own surface unscrolled instead of nesting a second scroller.
      */
     maxHeight?: number;
-    /** The host's own section about where the item lives (a shared folder): it closes the people, above the summary. */
-    peopleSection?: React.ReactNode;
+    /**
+     * A presenter with its own head (the share card) receives Copy link and the sheet's rare operations there, as one
+     * element it places in the head, instead of in the footer and the rows. Called again when they change.
+     */
+    publishHeaderActions?: (actions: React.ReactNode) => void;
 }>;
+
+/**
+ * Invite adds the person or Team the typed words name: the first candidate a directory offers for them that can be
+ * added. Searchable directories answer the words themselves; fixed lists match the name.
+ */
+async function findInvitee<TRow extends ShareGrantRowModel>(model: ShareSheetModel<TRow>, query: string,
+    signal: AbortSignal): Promise<ShareCandidateRowModel | undefined> {
+    const present = new Set(model.grants.map(row => row.principal.key));
+    if (model.owner) present.add(model.owner.principal.key);
+    const needle = query.toLocaleLowerCase();
+    for (const kind of SHARE_DIRECTORY_KINDS) {
+        const source = model.directory.sections.find(section => section.kind === kind);
+        if (!source) continue;
+        const rows = source.resolveCandidates ? await source.resolveCandidates(query, signal).catch(() => [])
+            : source.candidates.filter(row => row.principal.displayName.toLocaleLowerCase().includes(needle)
+                || row.principal.secondaryLabel?.toLocaleLowerCase().includes(needle));
+        if (signal.aborted) return undefined;
+        const found = rows.find(row => row.addition.kind !== 'blocked' && !present.has(row.principal.key));
+        if (found) return found;
+    }
+    return undefined;
+}
 
 /**
  * The one share sheet. Sessions, workflows, roles and launch profiles all mount it with their own
@@ -88,16 +113,51 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
         },
     } : undefined;
     const idPrefix = testID === `${adapter.namespace}-editor` ? '' : `${testID}:`;
+    const headerHosted = props.publishHeaderActions !== undefined;
     // A tabbed sheet (People | Link): the link editor is the Link tab's body, the summary closes People and Publish to
     // Store is one row under both. Both panes stay mounted once opened, so a half-made link survives a look at People.
     const linkTab = presentation !== 'inline' && adapter.publicLink?.placement === 'tab' && adapter.publicLink.renderContent
         ? adapter.publicLink.renderContent : null;
     const [tab, setTab] = React.useState<'people' | 'link'>('people');
     const [linkOpened, setLinkOpened] = React.useState(false);
-    const rosterAdapter = React.useMemo(() => linkTab ? { ...adapter, publicLink: undefined, publishToStore: undefined, description: undefined }
-        : adapter, [adapter, linkTab]);
+    const peopleComposition = presentation !== 'inline' && (linkTab !== null || adapter.composition === 'people');
+    const rosterAdapter = React.useMemo(() => peopleComposition ? { ...adapter, publicLink: undefined, publishToStore: undefined, description: undefined }
+        : adapter, [adapter, peopleComposition]);
     const input = { host, model, actions, adapter: rosterAdapter, presentation, onExpand: setExpanded, expandedKey: expanded, idPrefix, revealSuggestions,
-        ...(copyLink ? { copyLink } : {}) };
+        tabbed: peopleComposition, headerHosted, ...(copyLink ? { copyLink } : {}) };
+    // The head's controls: Copy link, and the level meanings behind ⋯ (they open in the list, closing from their row).
+    const latest = React.useRef({ copyLink, setExpanded, expanded });
+    latest.current = { copyLink, setExpanded, expanded };
+    const helpLabel = (Object.values(adapter.levels).some(level => level.help) || adapter.notes?.length)
+        ? adapter.helpLabel ?? host.text('common.details') : null;
+    const copyLabel = host.text(copyLink?.copied ? 'shareSheet.linkCopied' : 'shareSheet.copyLink');
+    const publishHeaderActions = props.publishHeaderActions;
+    React.useEffect(() => {
+        if (!publishHeaderActions) return undefined;
+        publishHeaderActions(<host.HeaderActions menuTestID={`${idPrefix}${adapter.namespace}-more`}
+            {...(linkPath ? { copyLink: { label: copyLabel, testID: `${idPrefix}${adapter.namespace}-copy-link`,
+                onPress: () => latest.current.copyLink?.onCopy() } } : {})}
+            menu={helpLabel ? [{ id: 'access-help', title: helpLabel, testID: `${idPrefix}${adapter.namespace}-help-open`,
+                onSelect: () => latest.current.setExpanded('access-help') }] : []} />);
+        return () => publishHeaderActions(null);
+    }, [adapter.namespace, copyLabel, helpLabel, host, idPrefix, linkPath, publishHeaderActions]);
+    const [inviting, setInviting] = React.useState(false);
+    const inviteRequest = React.useRef<AbortController | null>(null);
+    React.useEffect(() => () => inviteRequest.current?.abort(), []);
+    const invite = () => {
+        const query = model.directory.query.trim();
+        // Nothing typed yet: Invite opens the suggestions, as focusing the field does.
+        if (!query) { setAddingStarted(true); return; }
+        inviteRequest.current?.abort();
+        const request = new AbortController();
+        inviteRequest.current = request;
+        setInviting(true);
+        void findInvitee(model, query, request.signal).then((found) => {
+            if (request.signal.aborted) return;
+            if (found) { actions.addPrincipal(found.principal.ref); actions.setQuery(''); }
+            else host.announce(host.noMatchingPeople(query));
+        }).finally(() => { if (inviteRequest.current === request) { inviteRequest.current = null; setInviting(false); } });
+    };
     const rootStep = buildShareSheetSelectionStep(input);
     const source = directoryKind && model.directory.sections.find((section) => section.kind === directoryKind);
     const activeStep = directoryKind ? buildShareSheetSelectionStep({ ...input, directoryKind }) : null;
@@ -114,6 +174,9 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
         selectionMark="none"
         listAccessibilityLabel={adapter.title} testID={`${testID}:list`}
         inputTestID={idPrefix ? `${testID}:${adapter.namespace}-search` : `${adapter.namespace}-search`}
+        {...(peopleComposition && model.editable ? { inputPlacement: 'field' as const, inputAside: <host.Button emphasis="secondary"
+            label={host.text('shareSheet.invite')} testID={`${idPrefix}${adapter.namespace}-invite`} onPress={invite}
+            loading={inviting} disabled={inviting} /> } : {})}
         autoFocusInputOnWeb={presentation === 'compact'} autoFocusInputOnNative={false}
         surface={presentation === 'inline' ? 'none' : undefined}
         bodyFooter={presentation === 'inline' && !directoryKind ? <ShareHelp host={host} adapter={adapter} testID={`${idPrefix}${adapter.namespace}-help`} /> : undefined}
@@ -126,22 +189,22 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
             loadingLabel: host.text('common.loading'), moreLabel: host.text('shareSheet.browseAll'), retryLabel: host.text('common.retry'),
             endReachedLabel: source.candidates.length === 0 ? '' : host.text('shareSheet.allLoaded') } : undefined} />;
     const handoffs = [
-        ...(copyLink ? [{ testID: `${idPrefix}${adapter.namespace}-copy-link`, label: host.text(copyLink.copied ? 'shareSheet.linkCopied' : 'shareSheet.copyLink'),
+        ...(copyLink && !headerHosted ? [{ testID: `${idPrefix}${adapter.namespace}-copy-link`, label: host.text(copyLink.copied ? 'shareSheet.linkCopied' : 'shareSheet.copyLink'),
             leading: <host.Icon name="link" />, onPress: copyLink.onCopy }] : []),
         ...(adapter.sendCopy ? [{ testID: `${idPrefix}${adapter.namespace}-send-copy`, label: host.text('shareSheet.sendCopy'),
             leading: <host.Icon name="copy" />, onPress: adapter.sendCopy }] : []),
         ...(adapter.publishToStore ? [{ testID: `${idPrefix}${adapter.namespace}-publish-to-store`,
             label: adapter.publishToStore.label, onPress: adapter.publishToStore.onOpen }] : []),
     ];
-    const publish = linkTab ? adapter.publishToStore : undefined;
+    const publish = peopleComposition ? adapter.publishToStore : undefined;
     // A full sheet's pane takes the room the list would; a popover's pane is as tall as what it holds.
     const paneShown = presentation === 'full' ? PANE_FILL : PANE_FIT;
     return <HappierShareSheet testID={testID} presentation={presentation} phone={phone} host={presentationHost} Button={host.Button}
-        handoffs={linkTab ? handoffs.filter(action => action.testID !== `${idPrefix}${adapter.namespace}-publish-to-store`) : handoffs}
+        handoffs={peopleComposition ? handoffs.filter(action => action.testID !== `${idPrefix}${adapter.namespace}-publish-to-store`) : handoffs}
         note={presentation === 'full' ? adapter.footnote : undefined}
         // A tabbed sheet applies each change as it is made, so finishing is its one primary.
-        primary={props.primaryAction ?? (linkTab ? done : undefined)}
-        done={linkTab && !props.primaryAction ? undefined : done}>
+        primary={props.primaryAction ?? (peopleComposition ? done : undefined)}
+        done={peopleComposition && !props.primaryAction ? undefined : done}>
         {linkTab ? <host.Tabs accessibilityLabel={adapter.title} value={tab}
             tabs={[{ key: 'people', label: host.text('shareSheet.tabs.people'), testID: `${idPrefix}${adapter.namespace}-tab:people` },
                 // The Link tab keeps the link row's id, so every entry that opened the link still opens it.
@@ -150,23 +213,22 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
             onChange={(key) => {
                 if (key === 'link') setLinkOpened(true);
                 setTab(key === 'link' ? 'link' : 'people');
-            }} /> : adapter.description ? <host.Description>{adapter.description}</host.Description> : null}
-        {linkTab ? <>
-            <View style={tab === 'people' ? paneShown : PANE_HIDDEN} testID={`${idPrefix}${adapter.namespace}-pane:people`}>
+            }} /> : adapter.description && !peopleComposition ? <host.Description>{adapter.description}</host.Description> : null}
+        {peopleComposition ? <>
+            <View style={tab === 'people' || !linkTab ? paneShown : PANE_HIDDEN} testID={`${idPrefix}${adapter.namespace}-pane:people`}>
                 {list}
-                {directoryKind ? null : props.peopleSection}
                 {!directoryKind && adapter.summary?.length ? <HappierShareSummary host={presentationHost}
                     testID={`${idPrefix}${adapter.namespace}-summary`}
                     facts={adapter.summary.map(fact => ({ text: fact.text, icon: <host.Icon name={fact.icon} size="line" /> }))} /> : null}
             </View>
             {/* The link editor stands on the rows' text edge, as the People rows and the summary do. */}
-            {linkOpened || tab === 'link' ? <ScrollView style={tab === 'link' ? paneShown : PANE_HIDDEN} contentContainerStyle={LINK_PANE_CONTENT}
+            {linkTab && (linkOpened || tab === 'link') ? <ScrollView style={tab === 'link' ? paneShown : PANE_HIDDEN} contentContainerStyle={LINK_PANE_CONTENT}
                 testID={`${idPrefix}${adapter.namespace}-pane:link`} keyboardShouldPersistTaps="handled">
                 {linkTab(sectionContext)}
             </ScrollView> : null}
             {publish ? <host.NavigationRow icon="store" title={publish.label} subtitle={publish.description}
                 testID={`${idPrefix}${adapter.namespace}-publish-to-store`} onPress={publish.onOpen} /> : null}
-        </> : <>{list}{directoryKind ? null : props.peopleSection}</>}
+        </> : list}
     </HappierShareSheet>;
 }
 

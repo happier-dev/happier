@@ -11,6 +11,8 @@ import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Item } from '@/components/ui/lists/Item';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { PageHeaderMenu } from '@/components/ui/layout/PageHeaderEntityParts';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { resolvePublicShareApplicationBaseUrl } from '@/components/sessions/sharing/publicShareApplicationUrl';
@@ -25,7 +27,19 @@ const styles = StyleSheet.create(theme => ({
     tabs: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s12 },
     // The navigation row under both panes, parted from them by the sheet's hairline.
     navigationRow: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.subtle },
+    headerActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
 }));
+/** The share card's head: Copy link as its glyph, then the sheet's rare operations behind ⋯. */
+function ShareSheetHeaderActions(props: React.ComponentProps<ShareSheetHost['HeaderActions']>) {
+    const { copyLink, menu } = props;
+    const actions = React.useMemo(() => menu.map(item => ({ id: item.id, title: item.title, testID: item.testID,
+        onSelect: item.onSelect })), [menu]);
+    return <View style={styles.headerActions}>
+        {copyLink ? <IconButton testID={copyLink.testID} iconName="link" variant="plain" accessibilityLabel={copyLink.label}
+            tooltip={copyLink.label} onPress={copyLink.onPress} /> : null}
+        {actions.length ? <PageHeaderMenu testID={props.menuTestID} actions={actions} /> : null}
+    </View>;
+}
 function ShareSheetTabs(props: React.ComponentProps<ShareSheetHost['Tabs']>) {
     return <View style={styles.tabs}>
         <SegmentedTabBar accessibilityLabel={props.accessibilityLabel} activeTabId={props.value} segmentSizing="equal"
@@ -60,7 +74,9 @@ function SharePrincipalVisual(props: Readonly<{ principal: SharePrincipalPresent
 function ShareSheetIcon(props: React.ComponentProps<ShareSheetHost['Icon']>): React.ReactElement {
     const { theme } = useUnistyles();
     const rowMark = props.name === 'users' && props.size !== 'line';
-    return <Icon name={props.name} size={rowMark ? ICON_SIZE.lg : ICON_SIZE.sm} color={theme.colors.text.secondary} />;
+    // Live: what everyone with access sees is the item itself, kept in sync.
+    return <Icon name={props.name === 'live' ? 'arrows-clockwise' : props.name} size={rowMark ? ICON_SIZE.lg : ICON_SIZE.sm}
+        color={theme.colors.text.secondary} />;
 }
 
 function SharePublicLinkState(props: Readonly<{ stateLabel: string; opens?: boolean }>): React.ReactElement {
@@ -95,6 +111,7 @@ export const SHARE_SHEET_HOST: ShareSheetHost = {
     PublicLinkState: SharePublicLinkState,
     Tabs: ShareSheetTabs,
     NavigationRow: ShareSheetNavigationRow,
+    HeaderActions: ShareSheetHeaderActions,
     Button: ShareSheetButton,
     List: ShareSheetList,
     ConnectedPeoplePrompt,

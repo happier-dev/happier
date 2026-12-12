@@ -513,14 +513,76 @@ describe('ShareSheet full presentation', () => {
         expect(publicCaret()).toEqual([false, false]);
     });
 
-    it('keeps a host\'s own section about who can open it in the People pane, not under the footer', async () => {
-        const { View } = await import('react-native');
-        const screen = await renderScreen(<ShareSheet host={SHARE_SHEET_HOST} model={model} actions={actions}
-            adapter={{ ...adapter, publicLink: { stateLabel: 'Off', placement: 'tab', renderContent: () => null } }}
-            peopleSection={<View testID="folder-section" />} onRequestClose={() => {}}
-            presentation="full" testID="document-share-editor" />);
-        const pane = screen.findByTestId('document-share-pane:people')!;
-        expect(pane.findAll(node => node.props?.testID === 'folder-section').length).toBeGreaterThan(0);
+    describe('People composition (the two-tab sheet)', () => {
+        const viewer = presentSharePrincipal({ ref: { kind: 'account', accountId: 'me' }, viewerAccountId: 'me',
+            profile: { id: 'me', name: 'Mika Tanaka', username: 'mika' } as never });
+        const ari = presentSharePrincipal({ ref: { kind: 'account', accountId: 'ari' }, name: 'Ari Novak' });
+        const team = presentSharePrincipal({ ref: { kind: 'team', teamId: 'acme' }, name: 'Acme Design' });
+        const peopleAdapter = { ...adapter, publicLink: { stateLabel: 'Off', placement: 'tab' as const, renderContent: () => null },
+            linkPath: '/artifacts/wf-1' };
+        const directory = (resolve: (query: string) => readonly typeof ari[]) => ({ query: '', sections: [{
+            kind: 'account' as const, title: 'People', status: 'idle' as const, candidates: [], cursor: null, hasMore: true, loadingMore: false,
+            resolveCandidates: async (query: string) => resolve(query).map(principal => ({ principal,
+                addition: { kind: 'allowed' as const }, operation: { kind: 'idle' as const } })),
+        }, { kind: 'team' as const, title: 'Teams', status: 'idle' as const, candidates: [{ principal: team,
+            addition: { kind: 'allowed' as const }, operation: { kind: 'idle' as const } }], cursor: null, hasMore: false, loadingMore: false }] });
+        const peopleModel: ShareSheetModel = { ...model, owner: { principal: viewer }, directory: directory(() => [ari]) };
+
+        it('opens on the add field and its Invite, the roster with no heading, the viewer marked you, and no Browse rows', async () => {
+            const screen = await renderScreen(<ShareSheet host={SHARE_SHEET_HOST} model={peopleModel} actions={actions}
+                adapter={peopleAdapter} onRequestClose={() => {}} presentation="full" testID="document-share-editor" />);
+            expect(screen.findByTestId('document-share-invite')).not.toBeNull();
+            const text = screen.getTextContent();
+            expect(text).not.toContain(t('shareSheet.whoHasAccess'));
+            expect(text).not.toContain(t('shareSheet.browsePeople'));
+            expect(text).not.toContain(t('shareSheet.browseTeams'));
+            const owner = screen.find(node => node.props?.titleQualifier === t('homeGovernance.person.you'));
+            expect(owner.props.title).toBe('Mika Tanaka');
+            expect(owner.props.subtitle).toBe('@mika');
+        });
+
+        it('invites the person the field names through the people directory, then clears the field', async () => {
+            const added: unknown[] = [];
+            const queries: string[] = [];
+            const screen = await renderScreen(<ShareSheet host={SHARE_SHEET_HOST}
+                model={{ ...peopleModel, directory: { ...directory(() => [ari]), query: 'ari' } }}
+                actions={{ ...actions, addPrincipal: ref => { added.push(ref); }, setQuery: query => { queries.push(query); } }}
+                adapter={peopleAdapter} onRequestClose={() => {}} presentation="full" testID="document-share-editor" />);
+            await screen.pressByTestIdAsync('document-share-invite');
+            await vi.waitFor(() => expect(added).toEqual([{ kind: 'account', accountId: 'ari' }]));
+            expect(queries).toEqual(['']);
+        });
+
+        it('falls through to the Teams when no person matches, and adds nobody when nothing does', async () => {
+            const added: unknown[] = [];
+            const render = (query: string) => renderScreen(<ShareSheet host={SHARE_SHEET_HOST}
+                model={{ ...peopleModel, directory: { ...directory(() => []), query } }}
+                actions={{ ...actions, addPrincipal: ref => { added.push(ref); } }}
+                adapter={peopleAdapter} onRequestClose={() => {}} presentation="full" testID="document-share-editor" />);
+            const acme = await render('acme');
+            await acme.pressByTestIdAsync('document-share-invite');
+            await vi.waitFor(() => expect(added).toEqual([{ kind: 'team', teamId: 'acme' }]));
+            await acme.unmount();
+            const none = await render('nobody');
+            await none.pressByTestIdAsync('document-share-invite');
+            await flushHookEffects();
+            expect(added).toHaveLength(1);
+        });
+
+        it('hands Copy link and the level meanings to the presenting head, not the footer or a resting row', async () => {
+            let head: React.ReactNode = null;
+            const screen = await renderScreen(<ShareSheet host={SHARE_SHEET_HOST} model={peopleModel} actions={actions}
+                adapter={peopleAdapter} onRequestClose={() => {}} presentation="full" testID="document-share-editor"
+                publishHeaderActions={actions => { head = actions; }} />);
+            expect(screen.findByTestId('document-share-help')).toBeNull();
+            expect(screen.findAll(node => node.props?.testID === 'document-share-copy-link')).toHaveLength(0);
+            const headScreen = await renderScreen(<>{head}</>);
+            expect(headScreen.findByTestId('document-share-copy-link')).not.toBeNull();
+            const menu = headScreen.find(node => Array.isArray(node.props?.actions) && node.props.testID === 'document-share-more');
+            expect(menu.props.actions.map((action: { id: string }) => action.id)).toEqual(['access-help']);
+            await act(async () => { menu.props.actions[0].onSelect(); });
+            expect(screen.findByTestId('document-share-help')).not.toBeNull();
+        });
     });
 
     it('retains an adapter before-grant disclosure when browsing a pushed directory step', async () => {

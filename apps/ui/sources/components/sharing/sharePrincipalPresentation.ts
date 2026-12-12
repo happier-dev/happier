@@ -43,7 +43,9 @@ export function presentSharePrincipal(input: Readonly<{
         : username ? displayName !== `@${username}` ? `@${username}` : undefined
             : input.name?.trim() ? undefined : person.hint ?? undefined;
     const avatarUrl = input.avatarUrl || viewerProfile?.avatarUrl || profile?.avatarUrl;
+    const handle = person.viewer && username && displayName !== `@${username}` ? `@${username}` : undefined;
     return { ref, key, displayName, ...(secondaryLabel ? { secondaryLabel } : {}),
+        ...(person.viewer ? { viewer: true, ...(handle ? { handle } : {}) } : {}),
         avatar: { id: ref.accountId, ...(avatarUrl ? { imageUrl: avatarUrl } : {}) },
         accessibilityLabel: secondaryLabel ? `${displayName}, ${secondaryLabel}` : displayName };
 }

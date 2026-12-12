@@ -57,7 +57,7 @@ export function HappierShareSheet(props: HappierShareSheetProps) {
       styles.footer, { borderTopColor: host.borderColor }, stackPhoneFooter ? styles.phoneFooter : null,
     ]}>
       <View style={[styles.handoffs, stackPhoneFooter ? styles.phoneHandoffs : null]}>
-        {props.note ? <View style={styles.footerNote}><Text tone="secondary">{props.note}</Text></View> : null}
+        {props.note ? <View style={styles.footerNote}><Text tone="secondary" variant="meta">{props.note}</Text></View> : null}
         {props.handoffs?.map((action, index) => <Button key={action.testID ?? index} {...action} emphasis="secondary"
           style={stackPhoneFooter ? styles.phoneAction : styles.action} />)}
       </View>

@@ -63,6 +63,16 @@ export type ShareSheetStepInput<TRow extends ShareGrantRowModel> = Readonly<{
      */
     revealSuggestions?: boolean;
     copyLink?: Readonly<{ copied: boolean; onCopy(): void }>;
+    /**
+     * A People tab (`publicLink.placement: 'tab'`): the add field is the way in, so the roster needs no heading, the
+     * viewer is marked "you" beside their name and the directories are browsed through the field's suggestions.
+     */
+    tabbed?: boolean;
+    /**
+     * The presenting card's head holds Copy link and opens the level meanings (`ShareSheetProps.publishHeaderActions`):
+     * neither is a row at rest, and the meanings appear only once opened from there.
+     */
+    headerHosted?: boolean;
 }>;
 
 export function shareSheetStepId(namespace: string, directoryKind?: ShareDirectoryKind): string {
@@ -82,9 +92,12 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
     const context: ShareSheetSectionContext = { idPrefix, editable: model.editable, onExpand: input.onExpand, revealSuggestions: suggestionsShown,
         ...(input.directoryKind ? { directoryKind: input.directoryKind } : {}) };
     const adapterSections = input.directoryKind && !adapter.showLeadingOnDirectorySteps ? {} : adapter.sections?.(context) ?? {};
+    // On a People tab the viewer's "you" sits beside their name, so the line under it says who they are (their handle).
+    const markViewer = (principal: SharePrincipalPresentation) => input.tabbed === true && principal.viewer === true;
     const subtitle = (principal: SharePrincipalPresentation, row?: TRow, extra?: readonly (string | undefined)[]) =>
-        [principalKindLabel(principal, host), principal.secondaryLabel, ...(adapter.principalTags?.(principal, row) ?? []), ...(extra ?? [])]
-            .filter(Boolean).join(' · ');
+        [principalKindLabel(principal, host), markViewer(principal) ? principal.handle : principal.secondaryLabel,
+            ...(adapter.principalTags?.(principal, row) ?? []), ...(extra ?? [])].filter(Boolean).join(' · ');
+    const viewerMark = (principal: SharePrincipalPresentation) => markViewer(principal) ? { titleQualifier: host.text('homeGovernance.person.you') } : {};
     const accessiblePrincipal = (principal: SharePrincipalPresentation, row?: TRow) =>
         [principal.accessibilityLabel, ...(adapter.principalTags?.(principal, row) ?? []),
             row?.operation.kind === 'error' ? row.operation.error.message : undefined].filter(Boolean).join(', ');
@@ -98,14 +111,14 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
     const singleLevel = new Set(Object.values(adapter.levels).flatMap(level => level ? [level.label] : [])).size <= 1;
     const current: SelectionListOption[] = [];
     if (model.owner) current.push({ id: model.owner.principal.key, label: model.owner.principal.displayName,
-        subtitle: subtitle(model.owner.principal), accessibilityLabel: accessiblePrincipal(model.owner.principal),
+        ...viewerMark(model.owner.principal), subtitle: subtitle(model.owner.principal), accessibilityLabel: accessiblePrincipal(model.owner.principal),
         icon: visual(model.owner.principal), rightAccessory: () => <host.SecondaryText>{host.text('shareSheet.owner')}</host.SecondaryText> });
     for (const row of model.grants) {
     const removeOnRow = singleLevel && model.editable && row.removal.kind === 'allowed' && !adapter.renderGrantDetails;
     const removeLabel = adapter.removalLabels?.(row)?.request ?? host.text('shareSheet.remove');
     current.push({
         id: row.principal.key, testID: `${idPrefix}${ns}-grant-${row.principal.key}`,
-        label: row.principal.displayName,
+        label: row.principal.displayName, ...viewerMark(row.principal),
         subtitle: subtitle(row.principal, row, [row.operation.kind === 'error' ? row.operation.error.message : undefined]),
         // A domain tag or failure on a grant is the reason it behaves differently; it wraps rather than truncates on a phone.
         subtitleLines: 2,
@@ -195,8 +208,9 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
     const roster: SelectionListSectionDescriptor[] = [];
     if (!input.directoryKind) {
         // Last-good rows stay while the owner cannot be reached, but must not read as the current answer.
-        roster.push({ kind: 'static', id: 'current',
-            title: model.stale ? host.text('shareSheet.whoHasAccessStale') : host.text('shareSheet.whoHasAccess'), options: current });
+        // Last-good rows keep their heading on a People tab too: it is the only word saying they may be out of date.
+        roster.push({ kind: 'static', id: 'current', ...(model.stale ? { title: host.text('shareSheet.whoHasAccessStale') }
+            : input.tabbed ? {} : { title: host.text('shareSheet.whoHasAccess') }), options: current });
         roster.push(...adapterSections.afterAccess ?? []);
         const publicLink = adapter.publicLink;
         if (publicLink) roster.push({ kind: 'static', id: 'public-link', options: [{
@@ -250,7 +264,7 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
         // else. A fixed people list already shown as suggestions needs Browse only for its next page.
         const browsable = !refusal && (source.resolveCandidates !== undefined || source.hasMore
             || (source.candidates.length > 0 && !(kind === 'account' && suggestionsShown)));
-        if (!input.directoryKind && browsable) controls.push({ id: `browse:${kind}`,
+        if (!input.directoryKind && !input.tabbed && browsable) controls.push({ id: `browse:${kind}`,
             label: host.text(kind === 'account' ? 'shareSheet.browsePeople' : kind === 'team' ? 'shareSheet.browseTeams' : 'shareSheet.browseGroups'),
             icon: () => <host.Icon name="users" />,
             ...(source.status === 'loading' || source.status === 'refreshing' ? { subtitle: host.text('common.loading') } : {}),
@@ -279,16 +293,18 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
 
     // Popovers and full sheets disclose the level meanings and sharing rules behind one row, so they never
     // trail the list as an orphan legend; an inline sheet inside a host's form shows them in its footer.
-    if (input.presentation !== 'inline' && (Object.values(adapter.levels).some(level => level.help) || adapter.notes?.length)) {
+    // A head that hosts them opens the meanings from its ⋯; the row then shows until it is closed again.
+    if (input.presentation !== 'inline' && (Object.values(adapter.levels).some(level => level.help) || adapter.notes?.length)
+        && (!input.headerHosted || input.expandedKey === 'access-help')) {
         // A disclosure row, not a heading: it carries its mark so it reads as something to open.
-        sections.push({ kind: 'static', id: 'help', options: [{ id: 'access-help', testID: `${idPrefix}${ns}-help`, label: host.text('common.details'),
+        sections.push({ kind: 'static', id: 'help', options: [{ id: 'access-help', testID: `${idPrefix}${ns}-help`, label: adapter.helpLabel ?? host.text('common.details'),
             icon: () => <host.Icon name="info" />, disclosure: true,
             onSelect: () => input.onExpand(input.expandedKey === 'access-help' ? null : 'access-help'), expandedContentInset: 'none',
             expandedContent: () => <ShareHelp host={host} adapter={adapter} markNote={false} testID={`${idPrefix}${ns}-help-content`} /> }] });
     }
 
     const handoffs: SelectionListOption[] = [];
-    if (input.presentation !== 'full' && input.copyLink) {
+    if (input.presentation !== 'full' && !input.headerHosted && input.copyLink) {
         const copyLink = input.copyLink;
         handoffs.push({ id: 'copy-link', testID: `${idPrefix}${ns}-copy-link`, label: host.text('shareSheet.copyLink'),
             ...(copyLink.copied ? { subtitle: host.text('shareSheet.linkCopied') } : {}),
@@ -296,6 +312,8 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
     }
     if (input.presentation !== 'full' && adapter.sendCopy) handoffs.push({ id: 'send-copy', testID: `${idPrefix}${ns}-send-copy`, label: host.text('shareSheet.sendCopy'),
         icon: () => <host.Icon name="copy" />, onSelect: adapter.sendCopy });
+    if (input.presentation !== 'full' && adapter.publishToStore) handoffs.push({ id: 'publish-to-store',
+        testID: `${idPrefix}${ns}-publish-to-store`, label: adapter.publishToStore.label, onSelect: adapter.publishToStore.onOpen });
     if (handoffs.length) sections.push({ kind: 'static', id: 'handoffs', options: handoffs });
 
     return { id: shareSheetStepId(ns), ...(model.editable ? { inputPlaceholder: adapter.searchPlaceholder ?? host.text('shareSheet.addPlaceholder') } : {}),

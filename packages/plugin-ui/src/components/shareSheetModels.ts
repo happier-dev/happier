@@ -50,10 +50,16 @@ export type ShareSheetAdapter<TRow extends ShareGrantRowModel = ShareGrantRowMod
         tabDetail?: string;
     }>;
     /**
+     * `people`: the People composition (a full or compact sheet) — the add field with Invite, the roster without a
+     * heading, the adapter's rows, then `summary` and Publish to Store. A `tab` public link implies it and adds the
+     * Link tab; a domain with no guest link (a signed-in link only) asks for it here.
+     */
+    composition?: 'people';
+    /**
      * What the people with access get, one short fact each, closing the People tab of a tabbed sheet in place of
      * the leading description. The adapter derives each fact from its own owner; the sheet only draws them.
      */
-    summary?: readonly Readonly<{ icon: 'users' | 'info' | 'link'; text: string }>[];
+    summary?: readonly Readonly<{ icon: 'users' | 'info' | 'link' | 'lock' | 'live'; text: string }>[];
     /** Hands the person a copy instead of access. */
     sendCopy?: () => void;
     /** Opens the owner's public Store publication review. */

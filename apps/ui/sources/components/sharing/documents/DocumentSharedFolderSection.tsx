@@ -1,12 +1,11 @@
 import * as React from 'react';
-import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { useUnistyles } from 'react-native-unistyles';
+import type { SelectionListOption, SelectionListSectionDescriptor } from '@happier-dev/plugin-ui/components';
 import type { ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import type { ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
 import { showSharedFolderShareSheet } from '@/components/sharing/folders/showSharedFolderShareSheet';
@@ -38,16 +37,18 @@ function accessLevelLabel(access: ResourceContributedAccessLevelV1): string {
 }
 
 /**
- * Shared-folder placement & inherited-access visibility for one Artifact (Plan B UB5):
+ * The share sheet's "Shared folder" section: placement & inherited-access visibility for one Artifact (Plan B UB5),
+ * as rows of the sheet's own list so they share its edge and rhythm:
  * - Readers see `Via <folder>` without move controls.
  * - Owners preview placement before moving, confirm named access loss when any person loses
  *   inherited access, commit changed-pair E2EE keys, and get a one-step Undo back to the prior folder.
  * - Owners make the first shared folder here, and open the folder's own share sheet ("Change on folder").
  */
-export function DocumentSharedFolderSection(
+export function useDocumentSharedFolderSections(
   props: DocumentSharedFolderSectionProps,
-): React.ReactElement | null {
+): readonly SelectionListSectionDescriptor[] {
   const { scope, artifactId, editable, projectKey } = props;
+  const { theme } = useUnistyles();
   const { serverId, accountId } = scope;
   const [loaded, setLoaded] = React.useState(false);
   const [available, setAvailable] = React.useState(true);
@@ -172,104 +173,37 @@ export function DocumentSharedFolderSection(
     });
   }, [currentFolder, scope]);
 
-  if (!loaded || !available) return null;
-  if (!editable) {
-    if (!currentFolder) return null;
-    return (
-      <ItemGroup testID="document-shared-folder.section">
-        <Item
-          testID="document-shared-folder.via"
-          title={t('shareSheet.folders.via', { name: currentFolder.name })}
-          mode="info"
-          showChevron={false}
-        />
-      </ItemGroup>
-    );
-  }
-
-  const destinations = folders.filter((folder) => folder.id !== currentFolder?.id);
-  return (
-    <ItemGroup title={t('shareSheet.folders.section')} testID="document-shared-folder.section">
-      {currentFolder ? (
-        <Item
-          testID="document-shared-folder.current"
-          title={t('shareSheet.folders.via', { name: currentFolder.name })}
-          showChevron={false}
-          rightElement={
-            <View style={styles.actions}>
-              {canManageCurrent ? (
-                <RoundButton
-                  display="inverted"
-                  size="small"
-                  title={t('shareSheet.folders.changeOnFolder')}
-                  testID="document-shared-folder.change-on-folder"
-                  disabled={busy}
-                  onPress={openCurrentFolderSharing}
-                />
-              ) : null}
-              <RoundButton
-                display="inverted"
-                size="small"
-                title={t('common.remove')}
-                testID="document-shared-folder.remove"
-                disabled={busy}
-                onPress={() => void moveTo(null)}
-              />
-            </View>
-          }
-        />
-      ) : null}
-      {destinations.map((folder) => (
-        <Item
-          key={folder.id}
-          testID={`document-shared-folder.option.${folder.id}`}
-          title={folder.name}
-          disabled={busy}
-          showChevron={false}
-          onPress={() => void moveTo(folder.id)}
-        />
-      ))}
-      <Item
-        testID="document-shared-folder.create"
-        title={t('shareSheet.folders.newFolder')}
-        showChevron={false}
-        disabled={busy}
-        onPress={() => void createFolder()}
-      />
-      {undoFolderId !== undefined ? (
-        <View style={styles.undoRow}>
-          <RoundButton
-            display="secondary"
-            size="normal"
-            title={t('common.undo')}
-            testID="document-shared-folder.undo"
-            disabled={busy}
-            onPress={() => void moveTo(undoFolderId, { skipPreview: true })}
-          />
-        </View>
-      ) : null}
-      {errorMessage ? (
-        <SurfaceStateCard
-          kind="error"
-          size="line"
-          testID="document-shared-folder.error"
-          title={errorMessage}
-        />
-      ) : null}
-    </ItemGroup>
-  );
+  const sharedFolderTitle = t('shareSheet.folders.section');
+  const folderMark = React.useCallback(() => <Icon name="folder" size={ICON_SIZE.lg} color={theme.colors.text.secondary} />,
+    [theme.colors.text.secondary]);
+  return React.useMemo((): readonly SelectionListSectionDescriptor[] => {
+    if (!loaded || !available) return NO_SECTIONS;
+    if (!editable) {
+      if (!currentFolder) return NO_SECTIONS;
+      return [{ kind: 'static', id: 'shared-folder', options: [{ id: 'shared-folder-via', testID: 'document-shared-folder.via',
+        label: t('shareSheet.folders.via', { name: currentFolder.name }), icon: folderMark, disabled: true }] }];
+    }
+    const destinations = folders.filter((folder) => folder.id !== currentFolder?.id);
+    const options: SelectionListOption[] = [
+      ...(currentFolder ? [{ id: 'shared-folder-current', testID: 'document-shared-folder.current',
+        label: t('shareSheet.folders.via', { name: currentFolder.name }), icon: folderMark, rightAccessoryOutsidePressable: true,
+        rightAccessory: () => <RoundButton display="inverted" size="small" title={t('common.remove')}
+          testID="document-shared-folder.remove" disabled={busy} onPress={() => void moveTo(null)} /> }] : []),
+      ...destinations.map((folder): SelectionListOption => ({ id: `shared-folder-option:${folder.id}`,
+        testID: `document-shared-folder.option.${folder.id}`, label: folder.name, disabled: busy, onSelect: () => void moveTo(folder.id) })),
+      { id: 'shared-folder-create', testID: 'document-shared-folder.create', label: t('shareSheet.folders.newFolder'),
+        disabled: busy, onSelect: () => void createFolder() },
+      ...(undoFolderId !== undefined ? [{ id: 'shared-folder-undo', testID: 'document-shared-folder.undo', label: t('common.undo'),
+        disabled: busy, onSelect: () => void moveTo(undoFolderId, { skipPreview: true }) }] : []),
+      ...(errorMessage ? [{ id: 'shared-folder-error', label: errorMessage, disabled: true,
+        content: <SurfaceStateCard kind="error" size="line" testID="document-shared-folder.error" title={errorMessage} /> }] : []),
+    ];
+    return [{ kind: 'static', id: 'shared-folder', title: sharedFolderTitle, options,
+      // Its own sharing opens from the section's head, the way a section names its one destination.
+      ...(currentFolder && canManageCurrent ? { action: { label: t('shareSheet.folders.changeOnFolder'),
+        testID: 'document-shared-folder.change-on-folder', onPress: () => openCurrentFolderSharing() } } : {}) }];
+  }, [available, busy, canManageCurrent, createFolder, currentFolder, editable, errorMessage, folderMark, folders, loaded, moveTo,
+    openCurrentFolderSharing, sharedFolderTitle, undoFolderId]);
 }
 
-const styles = StyleSheet.create((theme) => ({
-  actions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space.s8,
-  },
-  undoRow: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    paddingHorizontal: theme.space.s16,
-    paddingVertical: theme.space.s8,
-  },
-}));
+const NO_SECTIONS: readonly SelectionListSectionDescriptor[] = Object.freeze([]);

@@ -8,16 +8,31 @@ import { describeBoardItemCount } from '@/components/boards/model/boardCards';
 import { useBoardLiveSummary } from '@/components/boards/model/useBoardContent';
 import type { WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { presentShareSheet, type ShareSheetAnchor } from '../presentShareSheet';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { DocumentShareSheet, type DocumentShareSheetProps } from './DocumentShareSheet';
 import type { DesignRepoShareIntent } from './designPreviewShareSubject';
 import { DocumentSignedInLinkSection } from './DocumentSignedInLinkSection';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { useProjectSourceName } from '@/components/projects/sources/useProjectSources';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
 type DocumentShareModalProps = CustomModalInjectedProps & Omit<DocumentShareSheetProps, 'onRequestClose' | 'presentation'>;
 
 function DocumentShareModal(props: DocumentShareModalProps): React.ReactElement {
-    const { onClose, setChrome: _setChrome, ...sheet } = props;
-    return <DocumentShareSheet {...sheet} presentation="full" onRequestClose={onClose} />;
+    const { onClose, setChrome, ...sheet } = props;
+    // The card's head carries Copy link and the level meanings, beside the title (lab two-tab sheet). A phone sheet's
+    // head would stack them on a row of their own under the title, so there they stay in the sheet (footer and list).
+    const phone = useDeviceType() === 'phone';
+    const publishHeaderActions = React.useCallback((actions: React.ReactNode) => setChrome?.({ kind: 'card', actions }), [setChrome]);
+    return <DocumentShareSheet {...sheet} presentation="full" onRequestClose={onClose}
+        {...(setChrome && !phone ? { publishHeaderActions } : {})} />;
+}
+
+/** The Project a Source-scoped item belongs to, read through the Source name owner; nothing until it is known. */
+function ShareIdentityProject(props: Readonly<{ serverId: string; projectSourceId: string; lead: string; trail: string }>) {
+    const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
+    const project = useProjectSourceName(binding, props.projectSourceId);
+    return <>{[props.lead, project, props.trail].filter(Boolean).join(' · ')}</>;
 }
 
 function LoadedBoardShareIdentity(props: Readonly<{ board: WorkBoardV1; kindLabel: string }>): React.ReactElement {
@@ -42,14 +57,21 @@ export function showDocumentShareSheet(params: Omit<DocumentShareSheetProps, 'on
     kindLabel?: string;
     /** Context only, for example "6 steps". */
     subtitle?: string;
+    /** The Project Source the item lives in; its name joins the identity once the Source owner answers. */
+    projectSourceId?: string;
     /** The Share control (or ⋯) it came from; the sheet hangs from it on wide layouts. */
     anchor?: ShareSheetAnchor;
 }>): void {
-    const { name, kindLabel: ownerKindLabel, subtitle, anchor, ...sheet } = params;
+    const { name, kindLabel: ownerKindLabel, subtitle, anchor, projectSourceId, ...sheet } = params;
     const kind = classifyArtifactBrowserKind({ id: sheet.artifactId, header: { kind: sheet.kind } }) ?? 'document';
     const kindLabel = ownerKindLabel ?? artifactKindLabel(kind);
+    // Kind · Project · version: the facts the item has, each left out when it is not known.
+    const trail = [sheet.revision ? t('artifacts.browser.facts.version', { n: sheet.revision.bodyVersion }) : undefined, subtitle?.trim()]
+        .filter(Boolean).join(' · ');
+    const serverId = sheet.scope?.serverId;
     const identity = kind === 'board' ? <BoardShareIdentity artifactId={sheet.artifactId} kindLabel={kindLabel} />
-        : [kindLabel, subtitle?.trim()].filter(Boolean).join(' · ');
+        : projectSourceId && serverId ? <ShareIdentityProject serverId={serverId} projectSourceId={projectSourceId} lead={kindLabel} trail={trail} />
+        : [kindLabel, trail].filter(Boolean).join(' · ');
     presentShareSheet({ component: DocumentShareModal, props: sheet, testID: 'document-share-modal',
         title: t('shareSheet.documents.shareTitle', { name }), subtitle: identity, ...(anchor ? { anchor } : {}) });
 }
