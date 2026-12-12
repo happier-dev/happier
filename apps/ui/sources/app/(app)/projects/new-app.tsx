@@ -7,7 +7,8 @@ export function WorkspaceRouteBody() {
   const serverId = params.serverId ?? null;
   const machine = serverId && params.machineId ? { serverId, machineId: params.machineId } : null;
   const starterId = params.starterId ?? null;
-  return <NewAppScreen key={JSON.stringify([starterId, serverId, machine?.machineId])} starterId={starterId} serverId={serverId} machine={machine} />;
+  return <NewAppScreen key={JSON.stringify([starterId, serverId, machine?.machineId])}
+    starter={starterId ? { itemId: starterId } : null} serverId={serverId} machine={machine} />;
 }
 export default function RouteEntry() {
   return <WorkspaceRouteEntry Body={WorkspaceRouteBody} />;

@@ -102,7 +102,7 @@ it('opens Deploy an app with one registry-sources read and no Prompt Library cat
   const projectCatalog = vi.fn();
   const fixture = await starterHome('https://new-app-registry-source-demand.test', undefined, projectCatalog);
   const start = fixture.requests.length;
-  const screen = await renderScreen(<NewAppScreen onClose={() => {}} starterId="static-website" />);
+  const screen = await renderScreen(<NewAppScreen onClose={() => {}} starter={{ itemId: 'static-website' }} />);
   try {
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(false));
     await flushHookEffects({ cycles: 8 });
@@ -124,7 +124,7 @@ it('opens Deploy an app with one registry-sources read and no Prompt Library cat
 it('reads starters only when the gallery opens and keeps the deep-linked starter for configuration', async () => {
   const reads = vi.fn();
   const fixture = await starterHome('https://new-app-starter-demand.test', undefined, reads);
-  const screen = await renderScreen(<NewAppScreen onClose={() => {}} startOn="describe" starterId="static-website" />);
+  const screen = await renderScreen(<NewAppScreen onClose={() => {}} startOn="describe" starter={{ itemId: 'static-website' }} />);
   try {
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.description')).not.toBeNull());
     await flushHookEffects({ cycles: 8 });

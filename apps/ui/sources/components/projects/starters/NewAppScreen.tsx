@@ -115,7 +115,7 @@ const leadSentence = (text: string) => {
 };
 const catalogDoor = (item: RegistryCatalogItemSummary): Door => `catalog:${JSON.stringify([item.sourceId, item.itemId])}`;
 /** A starter's tile among Something new or already built, whose other tiles are doors. */
-type StarterReference = Readonly<{ itemId: string; sourceId?: string }>;
+export type StarterReference = Readonly<{ itemId: string; sourceId?: string }>;
 const starterOption = (item: RegistryCatalogItemSummary) => `starter:${JSON.stringify([item.sourceId, item.itemId])}`;
 
 /** The Action each control uses (lab s1 NOTES "actions"). */
@@ -139,7 +139,7 @@ export type NewAppScreenProps = Partial<
   Pick<CustomModalInjectedProps, 'onClose' | 'setChrome'>
 > &
   Readonly<{
-    starterId?: string | null;
+    starter?: StarterReference | null;
     /** The ways to bring code you already have; offered when the entry that opened New app has them. */
     onClone?: (() => void) | null;
     /** Deploy an app here (a Machine's Services): that Machine stays chosen through every source that places work. */
@@ -226,7 +226,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     ? props.projectCheckout
     : null;
   const hasExplicitEntry = Boolean(
-    props.starterId || props.projectSourceId || props.projectCheckout || props.startOn || props.suggestion || props.prepareRailpack,
+    props.starter || props.projectSourceId || props.projectCheckout || props.startOn || props.suggestion || props.prepareRailpack,
   );
   const initialSessionDraft = React.useMemo(
     () => (draftScopeKey && !hasExplicitEntry ? readNewAppSessionDraft(draftScopeKey) : null),
@@ -268,7 +268,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     : props.suggestion || props.startOn === 'describe' ? 'auto' : 'start');
   // Keep the selected starter available when its gallery stops reading or a search hides its tile.
   const [pickedStarter, setPickedStarter] = React.useState<StarterReference | RegistryCatalogItemSummary | null>(
-    props.starterId ? { itemId: props.starterId } : null,
+    props.starter ?? null,
   );
   const [appliedSuggestion, setAppliedSuggestion] = React.useState<NewAppAutoChosen | null>(props.suggestion ?? null);
   const resolvingSuggestedStarter = step === 'describe' && pickedStarter !== null && !('title' in pickedStarter)
@@ -295,7 +295,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const codeSourceId = codeSource?.id ?? null;
   // A Source-less Project's checkout carried in from the Project header's Publish button starts chosen in Your code.
   const [projectCheckoutSelected, setProjectCheckoutSelected] = React.useState(
-    Boolean(props.projectCheckout && !props.projectSourceId && !props.starterId),
+    Boolean(props.projectCheckout && !props.projectSourceId && !props.starter),
   );
   // Already built and From the catalog (lab f1src): a way that continues outside this dialog, chosen like the others.
   const [door, setDoor] = React.useState<Door | null>(initialSessionDraft?.door ?? null);

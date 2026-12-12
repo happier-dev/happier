@@ -83,7 +83,7 @@ export function useStoreOpenReference(): (
       };
       switch (reference.kind) {
         case 'starter':
-          openNewApp(reference.itemId);
+          openNewApp({ sourceId: reference.sourceId, itemId: reference.itemId });
           return;
         case 'mcpServer':
           openMcp({

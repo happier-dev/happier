@@ -17,6 +17,20 @@ const { useStoreOpenReference } = await import('./useStoreOpenReference');
 const { useBuiltInAgentRows } = await import('../StoreKindPage');
 const { Modal } = await import('@/modal');
 
+it('carries distinct starter sources when opening the same item from Store', async () => {
+    const hook = await renderHook(useStoreOpenReference);
+    try {
+        vi.mocked(Modal.show).mockClear();
+        const starters = ['source:one', 'source:two'].map(sourceId => ({ sourceId, itemId: 'same-starter' }));
+        await act(async () => {
+            for (const starter of starters) hook.getCurrent()({ type: 'registryItem', kind: 'starter', ...starter });
+        });
+        expect(vi.mocked(Modal.show).mock.calls.map(([modal]) => modal.props)).toEqual(
+            starters.map(starter => expect.objectContaining({ starter })),
+        );
+    } finally { await hook.unmount(); standardCleanup(); }
+});
+
 it('opens a curated Software choice through the native listing without a fabricated Machine or package', async () => {
     const { useStoreListingSelection } = await import('../StoreListing');
     const { usePluginsOpenItem } = await import('@/components/settings/plugins/model/usePluginsOpenItem');

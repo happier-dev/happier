@@ -32,7 +32,7 @@ export function StoreStarterListing({ reference, children }: Readonly<{
             mark={<StoreItemMark facts={{ kind: 'starter', title: item.summary.title }} size={40} />}
             facts={{ extra: [storeKindWord('starter')] }} testID="store.starter.header" /><CapabilityAddDetailAction /></>,
         detailFooter: item => ({ primary: { label: t('capabilities.store.add'), onPress: async () => {
-            openNewApp(item.summary.itemId);
+            openNewApp({ sourceId: item.summary.sourceId, itemId: item.summary.itemId });
             return null;
         } } }),
         testID: 'store.starter',
