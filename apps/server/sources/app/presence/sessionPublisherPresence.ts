@@ -27,6 +27,7 @@ import { inSessionWriteTx } from "@/app/session/inSessionWriteTx";
 import { blockInheritedProviderDeliveryClaims } from "@/app/session/pending/providerDeliveryClaimStaleness";
 import { applyLatestSessionTurnEndInTx, selectSessionActivityBadgeInputs } from "@/app/session/sessionWriteService";
 import { didSessionActivityBadgeContributionChange } from "@/app/activity/accountActivityBadge";
+import { isCurrentPublisherGeneration } from "./isCurrentPublisherGeneration";
 import { AsyncLock } from "@/utils/runtime/lock";
 import type { Tx } from "@/storage/inTx";
 
@@ -77,6 +78,7 @@ export type CurrentPublisherResult =
         status: "current";
         runtimeActivityProjectionRead: StoredSessionRuntimeActivityProjectionResult;
         committedFence: Date;
+        publisherGeneration: bigint;
         sessionUpdatedAt: Date;
       }
     | { status: "unregistered" }
@@ -592,9 +594,8 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
             if (session.archivedAt !== null) return { status: "rejected", reason: "archived" };
             if (
                 !session.active
-                || session.publisherGeneration !== registration.publisherGeneration
+                || !isCurrentPublisherGeneration(session, registration.publisherGeneration)
                 || session.lastActiveAt.getTime() !== registration.committedFence.getTime()
-                || session.publisherGenerationLastActiveAt?.getTime() !== registration.committedFence.getTime()
             ) {
                 return { status: "superseded" };
             }
@@ -602,6 +603,7 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
                 status: "current",
                 runtimeActivityProjectionRead: readStoredSessionRuntimeActivityProjectionResult(session),
                 committedFence: new Date(registration.committedFence.getTime()),
+                publisherGeneration: registration.publisherGeneration,
                 sessionUpdatedAt: session.updatedAt,
             };
     };

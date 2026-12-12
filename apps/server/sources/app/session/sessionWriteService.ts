@@ -54,6 +54,7 @@ import {
     parseStoredSessionTurns,
     type SessionTurnStoredRow,
 } from "./turns/parseSessionTurnState";
+import { isCurrentPublisherGeneration } from "@/app/presence/isCurrentPublisherGeneration";
 import { hasCurrentSessionScopedMachineAccessInTx } from "@/app/api/socket/sessionScopedBinding";
 import { loadSessionRollbackEligibleTurnStartsInTx } from "./turns/sessionRollbackEligibilityProjection";
 
@@ -942,17 +943,38 @@ type CreateSessionMessageParamsBase = Readonly<{
     messageRole?: unknown;
     trustedSessionEventType?: "ready";
     trustedAttentionImpact?: SessionMessageAttentionImpact;
-    /** Exact publisher-presence fence, revalidated in the same transaction as the write. */
+    /** Publisher registration resolved from the socket and checked inside the transcript write. */
     trustedPublisherFence?: Readonly<{
         accountId: string;
         machineId: string;
         sessionId: string;
-        committedFence: Date;
+        publisherGeneration: bigint;
     }>;
     /** Source chronology accepted only from an authenticated, fenced transcript-observation producer. */
     trustedSourceTimestamps?: Readonly<{ createdAt: number; updatedAt: number }>;
     trustedTranscriptObservationProvenance?: SessionTranscriptObservationProvenanceV1;
 }>;
+
+async function canWriteFromTranscriptPublisher(
+    tx: Tx,
+    actorUserId: string,
+    sessionId: string,
+    publisher: NonNullable<CreateSessionMessageParamsBase["trustedPublisherFence"]>,
+): Promise<boolean> {
+    if (
+        publisher.accountId !== actorUserId
+        || publisher.sessionId !== sessionId
+        || !await hasCurrentSessionScopedMachineAccessInTx({ tx, ...publisher })
+    ) return false;
+    const session = await tx.session.findUnique({
+        where: { id: sessionId },
+        select: { active: true, archivedAt: true, lastActiveAt: true, publisherGeneration: true, publisherGenerationLastActiveAt: true },
+    });
+    return session !== null
+        && session.active
+        && session.archivedAt === null
+        && isCurrentPublisherGeneration(session, publisher.publisherGeneration);
+}
 
 export async function createSessionMessage(
     params: CreateSessionMessageParamsBase &
@@ -1138,32 +1160,9 @@ export async function createSessionMessage(
             if (!access.ok) return { ok: false, error: access.error };
         }
         return await inSessionWriteTx(sessionId, async (tx) => {
-            if (params.trustedPublisherFence) {
-                const fence = params.trustedPublisherFence;
-                if (
-                    fence.accountId !== actorUserId
-                    || fence.sessionId !== sessionId
-                    || !await hasCurrentSessionScopedMachineAccessInTx({
-                        tx,
-                        accountId: fence.accountId,
-                        machineId: fence.machineId,
-                        sessionId: fence.sessionId,
-                    })
-                ) {
-                    return { ok: false, error: "forbidden" };
-                }
-                const currentPublisherSession = await tx.session.findUnique({
-                    where: { id: sessionId },
-                    select: { active: true, archivedAt: true, lastActiveAt: true },
-                });
-                if (
-                    !currentPublisherSession
-                    || currentPublisherSession.archivedAt !== null
-                    || !currentPublisherSession.active
-                    || currentPublisherSession.lastActiveAt.getTime() !== fence.committedFence.getTime()
-                ) {
-                    return { ok: false, error: "forbidden" };
-                }
+            if (params.trustedPublisherFence
+                && !await canWriteFromTranscriptPublisher(tx, actorUserId, sessionId, params.trustedPublisherFence)) {
+                return { ok: false, error: "forbidden" };
             }
             const access = await ensureSessionEditAccess(tx, { actorUserId, sessionId });
             if (!access.ok) {
@@ -1334,32 +1333,9 @@ export async function createSessionMessage(
             }
             try {
                 return await inSessionWriteTx(sessionId, async (tx) => {
-                    if (params.trustedPublisherFence) {
-                        const fence = params.trustedPublisherFence;
-                        if (
-                            fence.accountId !== actorUserId
-                            || fence.sessionId !== sessionId
-                            || !await hasCurrentSessionScopedMachineAccessInTx({
-                                tx,
-                                accountId: fence.accountId,
-                                machineId: fence.machineId,
-                                sessionId: fence.sessionId,
-                            })
-                        ) {
-                            return { ok: false, error: "forbidden" } as const;
-                        }
-                        const currentPublisherSession = await tx.session.findUnique({
-                            where: { id: sessionId },
-                            select: { active: true, archivedAt: true, lastActiveAt: true },
-                        });
-                        if (
-                            !currentPublisherSession
-                            || currentPublisherSession.archivedAt !== null
-                            || !currentPublisherSession.active
-                            || currentPublisherSession.lastActiveAt.getTime() !== fence.committedFence.getTime()
-                        ) {
-                            return { ok: false, error: "forbidden" } as const;
-                        }
+                    if (params.trustedPublisherFence
+                        && !await canWriteFromTranscriptPublisher(tx, actorUserId, sessionId, params.trustedPublisherFence)) {
+                        return { ok: false, error: "forbidden" } as const;
                     }
                     const access = await ensureSessionEditAccess(tx, { actorUserId, sessionId });
                     if (!access.ok) return { ok: false, error: access.error };

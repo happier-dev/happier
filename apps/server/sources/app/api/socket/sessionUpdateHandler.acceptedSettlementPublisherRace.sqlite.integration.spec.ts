@@ -32,6 +32,75 @@ describe("accepted Pending settlement publisher replacement race on SQLite", () 
     beforeEach(() => harness.resetEnv());
     afterAll(async () => await harness.close());
 
+    it.each(["heartbeat", "replacement"] as const)(
+        "keeps transcript publication tied to the publisher registration across a %s",
+        async (interleaving) => {
+            const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
+            const session = await db.session.create({
+                data: { tag: `session-${randomUUID()}`, accountId: owner.id, metadata: "{}" },
+            });
+            const machineId = `machine-${randomUUID()}`;
+            await db.machine.create({ data: { id: machineId, accountId: owner.id, metadata: "{}" } });
+            await db.accessKey.create({
+                data: { accountId: owner.id, machineId, sessionId: session.id, data: "encrypted" },
+            });
+
+            const binding = { accountId: owner.id, machineId, sessionId: session.id };
+            const socket = createFakeSocket({
+                data: {
+                    clientType: "session-scoped",
+                    sessionScopedBinding: { sessionId: session.id, machineId, proof: "machine-access-key" },
+                },
+            });
+            const presence = createSessionPublisherPresence();
+            const completeActivitySnapshot = { state: "idle", activeCount: 0 } as const;
+            await expect(presence.registerPublisher({ socket, binding, completeActivitySnapshot }))
+                .resolves.toMatchObject({ status: "registered" });
+            const connection = {
+                connectionType: "session-scoped",
+                socket: socket as unknown as Parameters<typeof sessionUpdateHandler>[1],
+                userId: owner.id,
+                sessionId: session.id,
+            } as const;
+            sessionUpdateHandler(owner.id, connection.socket, connection, {
+                binding,
+                presence: {
+                    async resolveCurrentPublisher(params) {
+                        const current = await presence.resolveCurrentPublisher(params);
+                        expect(current.status).toBe("current");
+                        if (interleaving === "heartbeat") {
+                            await expect(presence.touchPublisher({ socket })).resolves.toMatchObject({ status: "touched" });
+                        } else {
+                            await expect(presence.registerPublisher({ socket: createFakeSocket(), binding, completeActivitySnapshot }))
+                                .resolves.toMatchObject({ status: "registered" });
+                        }
+                        return current;
+                    },
+                },
+            });
+            const localId = `output-${randomUUID()}`;
+            const acknowledge = vi.fn();
+            await getSocketHandler(socket, "transcript-observation-v1")({
+                v: 1,
+                sessionId: session.id,
+                localId,
+                messageRole: "agent",
+                content: "ciphertext",
+                createdAt: 1234,
+                updatedAt: 1234,
+                provenance: { kind: "non_dependent", source: "history" },
+            }, acknowledge);
+
+            if (interleaving === "heartbeat") {
+                expect(acknowledge).toHaveBeenCalledWith(expect.objectContaining({ ok: true, localId }));
+                await expect(db.sessionMessage.count({ where: { sessionId: session.id, localId } })).resolves.toBe(1);
+            } else {
+                expect(acknowledge).toHaveBeenCalledWith({ ok: false, error: "forbidden" });
+                await expect(db.sessionMessage.count({ where: { sessionId: session.id, localId } })).resolves.toBe(0);
+            }
+        },
+    );
+
     it.each([
         { v: 1 },
         { v: 2, outcome: "handed_off" },
