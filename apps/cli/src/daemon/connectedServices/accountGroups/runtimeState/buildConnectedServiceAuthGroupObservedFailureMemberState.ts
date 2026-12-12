@@ -99,13 +99,11 @@ export function buildConnectedServiceAuthGroupObservedFailureMemberState(
                 : {}),
         };
     }
-    if (
-        input.reason === 'permission_denied'
-        && input.limitCategory === 'plan_invalid'
-    ) {
+    if (input.reason === 'plan' || (input.reason === 'permission_denied' && input.limitCategory === 'plan_invalid')) {
         return {
             ...state,
-            planUnavailableUntilMs: resolveUsageLimitRetryAtMs(input),
+            planUnavailableUntilMs:
+                (newerObservation ? state.planUnavailableUntilMs : null) ?? resolveUsageLimitRetryAtMs(input),
         };
     }
     switch (input.reason) {
@@ -136,11 +134,6 @@ export function buildConnectedServiceAuthGroupObservedFailureMemberState(
             return {
                 ...state,
                 authInvalidUntilMs: input.retryAtMs,
-            };
-        case 'plan':
-            return {
-                ...state,
-                planUnavailableUntilMs: resolveUsageLimitRetryAtMs(input),
             };
         case 'validation':
             return {

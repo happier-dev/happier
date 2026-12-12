@@ -34,6 +34,35 @@ it('retains the newer exclusion when replaying an older rejection of the same mo
   })).toEqual(newer);
 });
 
+it.each(['plan', 'permission_denied'])('preserves the newer account-wide plan deadline on older %s replay', reason => {
+  const failure = {
+    existing: {}, cooldownMs: 30_000,
+    reason,
+    limitCategory: 'plan_invalid',
+    quotaScope: 'provider',
+    retryAtMs: null,
+    planType: null,
+    observedAtMs: 20_000,
+  };
+  const newer = buildConnectedServiceAuthGroupObservedFailureMemberState(failure);
+  for (const retryAtMs of [null, 90_000]) {
+    expect(buildConnectedServiceAuthGroupObservedFailureMemberState({
+      ...failure, existing: newer, observedAtMs: 1_000, retryAtMs,
+    })).toEqual(newer);
+  }
+  expect(buildConnectedServiceAuthGroupObservedFailureMemberState({
+    ...failure, existing: newer, observedAtMs: 25_000, retryAtMs: 40_000,
+  })).toMatchObject({ lastObservedAtMs: 25_000, planUnavailableUntilMs: 40_000 });
+});
+
+it('restores a missing plan limiter without replacing a newer rate-limit observation', () => {
+    const existing = { lastFailureKind: 'rate_limit', lastObservedAtMs: 20_000, rateLimitedUntilMs: 40_000 };
+    expect(buildConnectedServiceAuthGroupObservedFailureMemberState({
+        existing, reason: 'plan', retryAtMs: 50_000, cooldownMs: 30_000,
+        planType: null, observedAtMs: 10_000,
+    })).toMatchObject({ ...existing, planUnavailableUntilMs: 50_000 });
+});
+
 describe('buildConnectedServiceAuthGroupObservedFailureMemberState', () => {
     it.each([
         ['usage_limit', 'quotaExhaustedUntilMs'],
