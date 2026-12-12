@@ -2135,6 +2135,9 @@ async function fetchAndApplyPendingMessagesV2Owned(
     })();
         return isScopeCurrent && isRefreshTokenAuthoritative();
     };
+    const isOutsideRefreshScope = (message: Pick<PendingMessage, 'recipient' | 'pendingOutboxScope'>): boolean =>
+        !isPendingMessageForRecipient(message, params.recipient)
+        || (message.pendingOutboxScope !== undefined && !isPendingOutboxProjectionInScope(message, params.outboxScope));
     try {
     const sessionEncryption = await refreshToken.sessionEncryptionAtCapture ?? null;
     if (!await isRefreshScopeCurrent()) return;
@@ -2143,12 +2146,9 @@ async function fetchAndApplyPendingMessagesV2Owned(
         if (!params.recipient) storage.getState().setPendingReadState(sessionId, 'loading');
         const response = await request(`${pendingQueuePath(sessionId, params.recipient)}?includeDiscarded=1`, { method: 'GET', cache: 'no-store' });
         if (!await isRefreshScopeCurrent()) return;
-        // A refresh that cannot answer for its scope clears only that scope's discarded history: an
-        // exact-target GET that fails (404 from a Home without the nested resource, transport error)
-        // must not wipe main and sibling-Run discarded rows it never asked about.
+        // A failed refresh clears discarded history only for its Home Account and recipient.
         const keepDiscardedOutsideRefreshScope = (): DiscardedPendingMessage[] =>
-            (storage.getState().sessionPending[sessionId]?.discarded ?? [])
-                .filter((message) => !isPendingMessageForRecipient(message, params.recipient));
+            (storage.getState().sessionPending[sessionId]?.discarded ?? []).filter(isOutsideRefreshScope);
         if (!response.ok) {
             await throwPendingAuthErrorIfNeeded(response);
             storage.getState().applyPendingSnapshot(sessionId, {
@@ -2314,23 +2314,11 @@ async function fetchAndApplyPendingMessagesV2Owned(
     }
     storage.getState().applyPendingSnapshot(sessionId, {
         messages: [
-            ...(latest?.messages ?? []).filter((message) => (
-                !isPendingMessageForRecipient(message, params.recipient)
-                || (
-                    message.pendingOutboxScope !== undefined
-                    && !isPendingOutboxProjectionInScope(message, params.outboxScope)
-                )
-            )),
+            ...(latest?.messages ?? []).filter(isOutsideRefreshScope),
             ...visible.messages,
         ],
         discarded: [
-            ...(latest?.discarded ?? []).filter((message) => (
-                !isPendingMessageForRecipient(message, params.recipient)
-                || (
-                    message.pendingOutboxScope !== undefined
-                    && !isPendingOutboxProjectionInScope(message, params.outboxScope)
-                )
-            )),
+            ...(latest?.discarded ?? []).filter(isOutsideRefreshScope),
             ...visible.discarded,
         ],
     });

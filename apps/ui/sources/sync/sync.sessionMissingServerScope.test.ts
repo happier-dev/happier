@@ -3967,7 +3967,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([original]);
     });
 
-    it.each(['queued', 'blocked', 'discarded', 'not projected'] as const)('settles Send now for %s input through its exact Home without touching the active duplicate Session', async (status) => {
+    it.each(['queued', 'blocked', 'discarded', 'not projected', 'unavailable'] as const)('settles Send now for %s input through its exact Home without touching the active duplicate Session', async (status) => {
         const sessionId = 'duplicate-send-now-session';
         const activeServer = await upsertServerProfile({ serverUrl: 'https://home-a.example', name: 'Home A' });
         const mountedServer = await upsertServerProfile({ serverUrl: 'https://home-b.example', name: 'Home B' });
@@ -3987,8 +3987,13 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             rawRecord: { role: 'user', content: { type: 'text', text: 'send from B' }, meta: {} },
             pendingOutboxScope: mountedScope,
         };
+        const activeDiscard = {
+            ...row, id: 'home-a-discard', localId: 'home-a-discard', discardedAt: 2,
+            discardedReason: 'team_credential_binding_not_current' as const,
+            pendingOutboxScope: createServerAccountScope(activeServer.id, 'account-a')!,
+        };
         storage.getState().applyPendingSnapshot(sessionId, {
-            messages: status === 'discarded' || status === 'not projected' ? [] : [{
+            messages: status === 'discarded' || status === 'not projected' || status === 'unavailable' ? [] : [{
                 ...row,
                 ...(status === 'blocked' ? {
                     pendingDeliveryStatus: 'blocked',
@@ -3997,7 +4002,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             }],
             discarded: status === 'discarded' ? [{
                 ...row, discardedAt: 2, discardedReason: 'team_credential_binding_not_current',
-            }] : [],
+            }] : status === 'unavailable' ? [activeDiscard] : [],
         });
 
         const mountedToken = buildTokenWithSub('account-b');
@@ -4007,6 +4012,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             const url = String(input);
             if (url.endsWith('/v1/features')) return currentPendingInputFeaturesResponse();
             if (new URL(url).pathname === `/v2/sessions/${sessionId}/pending`) {
+                if (status === 'unavailable') return Response.json({ error: 'session-not-found' }, { status: 404 });
                 return Response.json({ pending: [{
                     localId: row.localId,
                     content: { t: 'plain', v: row.rawRecord },
@@ -4060,6 +4066,12 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             sessionId, localId: row.localId, deliveryIntent: 'interrupt_and_send', serverId: mountedServer.id,
         }, { surface: 'ui', authority: 'present_user', serverId: mountedServer.id });
 
+        if (status === 'unavailable') {
+            expect(result).toMatchObject({ ok: false, errorCode: 'pending_message_not_loaded' });
+            expect(storage.getState().sessionPending[sessionId]?.discarded).toEqual([activeDiscard]);
+            expect(runtimeFetchMock.mock.calls.some(([, init]) => init?.method && init.method !== 'GET')).toBe(false);
+            return;
+        }
         if (status === 'discarded') {
             expect(result).toMatchObject({ ok: false, errorCode: 'action-conflict' });
             const writes = runtimeFetchMock.mock.calls.filter(([, init]) =>
