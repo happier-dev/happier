@@ -37,6 +37,7 @@ import { readDeploymentCreationDefaultInputsForHost } from '../readCreationDefau
 import { MachineVitalsSampleV1Schema } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 import { createCombinedMachineSetupActionDeps } from '@/machines/setup/composeMachineSetup';
 import { createMachineSetupPlanAction } from '@/machines/setup/machineSetupAction';
+import { machineSetupApplyTargetFromPlanV1, MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { normalizeStoredComposeDefinitionInput } from '@/workspaces/projectSetup/nativeComposeSource';
@@ -784,36 +785,36 @@ it('applies admitted Project defaults and preserves Team content audience throug
     // Account catalog to re-admit the already selected immutable payload.
     expect.soft(registrySourceReads).toBe(1);
     let workflowRequests = 0;
+    const setupTarget = { homeId: 'home', machineId: 'target' };
+    const targetPlan = createMachineSetupPlanAction({ ...setupTarget,
+        installation: { installationId: identity.installationId, privateKey: identity.privateKey }, apiMachine: {
+        resolveMachineSetupRuntime: async () => ({ serverId: 'home', machineId: 'target', accountId: 'owner',
+            credentials, serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true,
+            isCustodyCurrent: async () => true }),
+        getMachineSetupDesiredSnapshot: () => getMachineSetupDesiredV1({
+            read: async () => ({ status: 'ready', metadata: {}, metadataVersion: 0 }),
+            compareAndSwap: async () => { mutationRequests += 1; throw new Error('Review cannot write Machine metadata'); },
+        }),
+    }, appPreparation: {
+        prepareDeploymentTemplateInstantiation: deps.prepareDeploymentTemplateInstantiation,
+        deploymentAction: deps.deploymentAction,
+        readArtifact: deps.readSetupAppArtifact,
+    } });
     const setup = createCombinedMachineSetupActionDeps({
         // A routing host has no target P45 preparer; only its target Plan does.
         readDeps: createUnavailableActionTransportDeps,
         // App-root review rechecks the target Plan against persisted Machine state.
-        targetPlan: createMachineSetupPlanAction({ homeId: 'home', machineId: 'target',
-            installation: { installationId: identity.installationId, privateKey: identity.privateKey }, apiMachine: {
-            resolveMachineSetupRuntime: async () => ({ serverId: 'home', machineId: 'target', accountId: 'owner',
-                credentials, serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true,
-                isCustodyCurrent: async () => true }),
-            getMachineSetupDesiredSnapshot: () => getMachineSetupDesiredV1({
-                read: async () => ({ status: 'ready', metadata: {}, metadataVersion: 0 }),
-                compareAndSwap: async () => { mutationRequests += 1; throw new Error('Review cannot write Machine metadata'); },
-            }),
-        }, appPreparation: {
-            prepareDeploymentTemplateInstantiation: deps.prepareDeploymentTemplateInstantiation,
-            deploymentAction: deps.deploymentAction,
-            readArtifact: deps.readSetupAppArtifact,
-        } }),
+        targetPlan,
         readHostFacts: async () => ({ machines: [{ machineId: 'routing-host', online: true }, { machineId: 'target', online: true }] }),
         orchestrationDirectory: '/setup-review',
         startCombined: async () => { workflowRequests += 1; throw new Error('Review cannot start a Workflow'); },
         waitForRun: async () => { workflowRequests += 1; throw new Error('Review cannot wait for a Workflow'); },
         readInvocations: async () => { workflowRequests += 1; throw new Error('Review cannot read child results'); },
     });
-    const setupInput = MachineSetupApplyInputV1Schema.parse({ homeId: 'home', machineId: 'routing-host', targets: [{
-        homeId: 'home', machineId: 'target', desiredRevision: 0, recipePlans: [], exclusions: [],
-        sources: [{ kind: 'direct', setup: {} },
-            setupPreset], appChildren: [{ sourceIndex: 1, itemIndex: 0, actionId: 'deployments.templates.instantiate',
-            input: DeploymentTemplateInstantiateInputV1Schema.parse({ ...input, deploy: { requestKey: 'setup-app-deploy' } }) }],
-    }] });
+    const plannedSetup = MachineSetupPlanResultV1Schema.parse(await targetPlan({ input: { ...setupTarget, mode: 'effects',
+        sources: [{ kind: 'direct', setup: {} }, setupPreset] }, context: { runtimeAccountId: 'owner' } }));
+    const setupInput = MachineSetupApplyInputV1Schema.parse({ homeId: 'home', machineId: 'routing-host',
+        targets: [machineSetupApplyTargetFromPlanV1(setupTarget, plannedSetup)] });
     phase = 'setup_review';
     expect(await setup.prepareMachineSetupApply!({ input: setupInput, context: { runtimeAccountId: 'owner' } }))
         .toMatchObject({ preview: { appReviews: [{ targetIndex: 0, homeId: 'home', machineId: 'target', sourceIndex: 1,
@@ -823,7 +824,7 @@ it('applies admitted Project defaults and preserves Team content audience throug
                 capacity: [{ resource: 'memoryBytes', observedBytes: 1024, state: 'shortfall' },
                     { resource: 'freeDiskBytes', observedBytes: null, state: 'unknown' }],
             } }] } });
-    expect(sampleReads).toBe(2);
+    expect(sampleReads).toBe(3);
     expect(workflowRequests).toBe(0);
     expect(mutationRequests).toBe(0);
     expect(proposed).toHaveLength(0);
