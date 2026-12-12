@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { ArtifactReadOnlyViewerV1 } from '@happier-dev/plugin-sdk/ui';
+import { useUnistyles } from 'react-native-unistyles';
 
 import { t } from '@/text';
 
@@ -22,6 +23,7 @@ function OpenedPreview({ header, title, storedBody, binaryBytes, load, children 
     binaryBytes?: Uint8Array;
     load: () => Promise<ArtifactReadOnlyViewerV1>;
 }>>) {
+    const { theme } = useUnistyles();
     const rootRef = React.useRef<HTMLDivElement>(null);
     const [state, setState] = React.useState<'loading' | 'ready' | 'fallback'>('loading');
     React.useEffect(() => {
@@ -47,8 +49,21 @@ function OpenedPreview({ header, title, storedBody, binaryBytes, load, children 
         };
     }, [binaryBytes, header, load, storedBody, title]);
 
+    // Portable viewers read the same palette variables as the public browser shell.
+    const viewerStyle: React.CSSProperties & Record<`--${string}`, string> = {
+        '--bg': theme.colors.surface.elevated,
+        '--fill': theme.colors.surface.base,
+        '--fg': theme.colors.text.primary,
+        '--fg2': theme.colors.text.secondary,
+        '--fg3': theme.colors.text.tertiary,
+        '--line': theme.colors.border.default,
+        '--focus': theme.colors.border.focus,
+        '--btn': theme.colors.button.primary.background,
+        '--btn-fg': theme.colors.button.primary.foreground,
+        colorScheme: theme.dark ? 'dark' : 'light',
+    };
     return <>
-        <div ref={rootRef} hidden={state === 'fallback'} aria-busy={state === 'loading'} />
+        <div ref={rootRef} style={viewerStyle} hidden={state === 'fallback'} aria-busy={state === 'loading'} />
         {state === 'fallback' ? children : null}
     </>;
 }

@@ -6,13 +6,19 @@ import { expect, it, vi } from 'vitest';
 import { DESIGN_WORK_ARTIFACT_KIND_V1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { WorkflowDefinitionArtifactBodyV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { darkTheme } from '@/theme';
 
 import { ArtifactReadOnlyPreview } from './ArtifactReadOnlyPreview.web';
 import { resolveArtifactReadOnlyViewer } from './artifactReadOnlyViewer.web';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
+vi.mock('react-native-unistyles', async () => {
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    const { darkTheme } = await import('@/theme');
+    return createUnistylesMock({ theme: darkTheme });
+});
 
-it('opens an owned Design Work in the browser viewer', async () => {
+it('opens an owned Design Work with readable viewer chrome in the dark app theme', async () => {
     const load = resolveArtifactReadOnlyViewer(DESIGN_WORK_ARTIFACT_KIND_V1);
     expect(load).toBeDefined();
     await load!();
@@ -45,7 +51,11 @@ it('opens an owned Design Work in the browser viewer', async () => {
         await act(async () => root.render(
             <ArtifactReadOnlyPreview artifact={artifact}><p>Generic artifact preview</p></ArtifactReadOnlyPreview>,
         ));
-        expect(host.querySelector('[role="region"][aria-label="Design canvas"]')).not.toBeNull();
+        const canvas = host.querySelector('[role="region"][aria-label="Design canvas"]');
+        expect(canvas).not.toBeNull();
+        const viewerHost = canvas?.closest<HTMLElement>('[aria-busy]');
+        expect(viewerHost?.style.getPropertyValue('--fg')).toBe(darkTheme.colors.text.primary);
+        expect(viewerHost?.style.getPropertyValue('--fill')).toBe(darkTheme.colors.surface.base);
         expect(host.textContent).not.toContain('Generic artifact preview');
     } finally {
         await act(async () => root.unmount());
