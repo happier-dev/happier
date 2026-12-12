@@ -114,13 +114,19 @@ it('retries the site read without fetching Social history again', async () => {
   expect(socialReads).toBe(1);
 });
 
-it('adds a site from the column header and opens it', async () => {
+it('adds and opens a site with a Home Machine when Voice inventory is disabled', async () => {
   const openSurface = vi.fn();
+  const saveSite = vi.fn((input: JsonValue | undefined) => ({ site: SITES[0] }));
+  const machine = { machineId: 'machine-dev-box-2', serverId: 'server-main' };
   mounted = await mountSeoSurface(renderSurface, {
-    executeAction: ({ action }) => {
-      if (action === 'machines.list') return { items: [{ machineId: 'machine-dev-box-2', serverId: 'server-main', label: 'dev-box-2' }] };
+    executeAction: ({ action, input }) => {
+      if (action === 'machines.list') throw new PluginError({ code: 'privacy_disabled', message: 'Voice Machine inventory is disabled.' });
+      if (action === 'action.options.resolve') return {
+        actionId: null, fieldPath: null, optionsSourceId: 'host-input:machine',
+        options: [{ value: machine, label: 'dev-box-2' }],
+      };
       if (typeof action === 'object' && action.localId === SEO_ACTION_IDS.sitesList) return { items: [], nextCursor: null };
-      if (typeof action === 'object' && action.localId === SEO_ACTION_IDS.siteSave) return { site: SITES[0] };
+      if (typeof action === 'object' && action.localId === SEO_ACTION_IDS.siteSave) return saveSite(input);
       return { items: [], nextCursor: null };
     },
     openSurface,
@@ -133,6 +139,7 @@ it('adds a site from the column header and opens it', async () => {
   await mounted.pressByName('History Machine');
   await act(async () => mounted!.kit.press(await mounted!.getByRole('menuitemradio', { name: 'dev-box-2' })));
   await mounted.pressByName('Add site');
+  expect(saveSite).toHaveBeenCalledWith(expect.objectContaining({ serverId: machine.serverId, homeMachineId: machine.machineId }));
   expect(mounted.text()).toContain(SITES[0].displayName);
   expect(openSurface).toHaveBeenCalledWith(expect.objectContaining({
     view: { pluginId: SEO_PLUGIN_ID, localId: 'growth' }, input: { siteId: SITES[0].id },

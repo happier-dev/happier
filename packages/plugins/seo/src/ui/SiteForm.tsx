@@ -3,12 +3,11 @@ import { Button, ErrorState, Field, FlowSheet, LoadingState, ModalCardFooterActi
   useExecutePluginAction, usePluginHostApi } from '@happier-dev/plugin-ui';
 import { SavedSecretChoiceList, type SavedSecretChoiceSelection } from '@happier-dev/plugin-ui/components';
 import { SharedSavedSecretReferenceSelectionV1Schema } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { formatSharedSavedSecretRefV1, GROWTH_INDEXNOW_KEY_PATTERN, parseSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';
 import { gscServiceRef, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import type { Site } from '../sites.js';
 import { errorCode, errorMessage, useSeoRead } from './useSeoRead.js';
-
-type MachineChoice = { machineId: string; serverId: string; label: string };
 
 /** Where the key file must be served so IndexNow can confirm the site, or null until the URL and key read. */
 function indexNowKeyLocation(siteUrl: string, key: string): string | null {
@@ -36,9 +35,17 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
   const [directory, setDirectory] = useState(site?.workspaceTarget?.directory ?? '');
   const [indexNowKey, setIndexNowKey] = useState(site?.indexNowKey ?? '');
   const [failure, setFailure] = useState<{ code: string; message: string } | null>(null);
-  const [machines, retryMachines] = useSeoRead(site ? null : signal =>
-    host.executeAction('machines.list', { refresh: true }, { signal }) as Promise<{ items: MachineChoice[] }>, [host]);
-  const choices = machines.kind === 'ready' ? machines.value.items : [];
+  const [machines, retryMachines] = useSeoRead(site ? null : async signal => {
+    const { options } = await host.executeAction('action.options.resolve', { optionsSourceId: 'host-input:machine' }, { signal });
+    return options.map(({ value, label }) => {
+      if (typeof value !== 'object' || value === null || !('serverId' in value) || typeof value.serverId !== 'string'
+        || !('machineId' in value) || typeof value.machineId !== 'string') {
+        throw new PluginError({ code: 'invalid_action_output', message: 'The Home returned an invalid Machine choice.' });
+      }
+      return { serverId: value.serverId, machineId: value.machineId, label };
+    });
+  }, [host]);
+  const choices = machines.kind === 'ready' ? machines.value : [];
   const machine = site ?? choices.find(item => item.machineId === machineId);
   const key = indexNowKey.trim();
   const keyValid = !key || GROWTH_INDEXNOW_KEY_PATTERN.test(key);

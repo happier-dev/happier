@@ -485,7 +485,9 @@ describe('the site surface', () => {
       {
         executeAction: ({ action }) => {
           if (typeof action === 'object' && action.localId === SEO_ACTION_IDS.sitesList) return { items: [] };
-          if (action === 'machines.list') return { items: [{ machineId: 'machine-dev-box-2', serverId: 'server-main', label: 'dev-box-2' }] };
+          if (action === 'action.options.resolve') return {
+            actionId: null, fieldPath: null, optionsSourceId: 'host-input:machine', options: [],
+          };
           throw new Error(`unexpected ${JSON.stringify(action)}`);
         },
       },
