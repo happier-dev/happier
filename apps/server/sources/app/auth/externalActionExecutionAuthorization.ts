@@ -4525,6 +4525,7 @@ export function isDeploymentNativeHttpPurpose(verified: Pick<VerifiedExternalAct
         ? 'deployments.deploy' : verified.binding.actionId;
     const schema = deploymentNativeAdmissionInputSchema(root);
     if (!schema || !isDeploymentActionIdV1(root) || verified.effectActionId !== root) return false;
+    if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
     if (isReadOnlyArtifactHttpPurpose(proof)) return !recoveryEnvironment;
     const url = new URL(proof.path, 'http://home.invalid');
     if (url.hash !== '') return false;

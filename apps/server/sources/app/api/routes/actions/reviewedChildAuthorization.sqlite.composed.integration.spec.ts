@@ -9,6 +9,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND
     DeploymentTargetLinkInputV1Schema, DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentGetInputV1Schema,
     DeploymentTransitionInputV1Schema, DeploymentBindingsSetResultV1Schema,
     computeDeploymentTransitionRequestDigestV1, signMachineInstallationProof } from '@happier-dev/protocol';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { createActionExecutor, readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { computeEnvironmentSecretLaunchAdmissionDigestV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
@@ -692,6 +693,59 @@ describe('public roots through real reviewed-child packet producers', () => {
             expect(await child.invoke({ action, role, input })).toMatchObject({ ok: true });
         } finally { await f.close(); }
     });
+
+    it.each(['code only', 'backup and code'] as const)(
+        'admits account encryption currentness and owner seal reads for rollout.recovery candidate creation while refusing unrelated artifact reads (%s)',
+        async mode => {
+            const holder = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+            const f = await deploymentFixture({ machineCustodianAccountId: holder.id });
+            try {
+                const root = await f.root('deployments.deploy', f.deployInput);
+                const receiptData = { environmentId: f.environment.id, targetLinkId: f.link.id,
+                    operation: 'deploy', requestedByAccountId: f.account.id };
+                const retained = await db.deployment.create({ data: { ...receiptData, state: 'succeeded',
+                    requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(),
+                    ...await f.artifact('deployment-receipt.v1') } });
+                await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: retained.id } });
+                const failed = await db.deployment.create({ data: { ...receiptData, state: 'failed',
+                    predecessorDeploymentId: retained.id, requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(),
+                    acceptedRequestEnvelopeDigest: root.binding.requestEnvelopeDigest,
+                    acceptedControllerMachineId: f.machine.id, acceptedControllerInstallationId: f.machine.installationId!,
+                    ...await f.artifact('deployment-receipt.v1') } });
+                const unrelated = await f.artifact('deployment-receipt.v1');
+                const action = 'deployments.rollback';
+                const role = DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1;
+                const input = {
+                    serverId: f.serverId, environmentId: f.environment.id, deploymentId: retained.id,
+                    ...(mode === 'backup and code' ? { restoreBackupId: crypto.randomUUID() } : {}),
+                    requestKey: `${role}:${failed.id}`,
+                };
+                const child = createHostReviewedChildPortV1({
+                    actionId: 'deployments.deploy', input: f.deployInput,
+                    context: f.context(root), reviewAdmitted: true, plan: { children: [{ action, role }] },
+                    policies: [{ action, role, surface: 'cli' }],
+                    execute: async (_input, context) => {
+                        const authCtx = context.externalActionExecutionAuthorization!;
+                        for (const path of [ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1]) {
+                            const headers = await f.headers(authCtx, { effectActionId: action, method: 'GET', path });
+                            const res = await f.resourceApp.inject({ method: 'GET', url: path, headers });
+                            expect(res.statusCode, `${path}: ${res.body}`).toBe(200);
+                        }
+                        const unrelatedPath = `/v1/artifacts/${unrelated.contentArtifactId}`;
+                        const unrelatedHeaders = await f.headers(authCtx, { effectActionId: action, method: 'GET', path: unrelatedPath });
+                        const unrelatedRes = await f.resourceApp.inject({ method: 'GET', url: unrelatedPath, headers: unrelatedHeaders });
+                        expect(unrelatedRes.statusCode, unrelatedRes.body).toBe(401);
+                        const batchBody = { artifactIds: [unrelated.contentArtifactId] };
+                        const batchHeaders = await f.headers(authCtx, { effectActionId: action, method: 'POST', path: '/v1/artifacts/read', body: batchBody });
+                        const batchRes = await f.resourceApp.inject({ method: 'POST', url: '/v1/artifacts/read', payload: batchBody, headers: batchHeaders });
+                        expect(batchRes.statusCode, batchRes.body).toBe(401);
+                        return { ok: true, result: null };
+                    },
+                });
+                expect(await child.invoke({ action, role, input })).toMatchObject({ ok: true });
+            } finally { await f.close(); }
+        },
+    );
 
     it('refuses rollout-recovery writes when the failed rollout settles between ingress authentication and the write transaction', async () => {
         const holder = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
