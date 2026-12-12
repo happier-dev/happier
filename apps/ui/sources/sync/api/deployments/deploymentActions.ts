@@ -193,7 +193,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext):
         readEnvironmentCreateController(input: DeploymentEnvironmentCreateInputV1 | DeploymentEnvironmentCreateIntentInputV1, context: ActionExecutorContext):
             ReturnType<typeof resolveDeploymentPreviewExecutionMachineIdV1>;
         readEnvironmentController(input: Readonly<{ serverId: string; environmentId: string }>, context: ActionExecutorContext):
-            Promise<Readonly<{ ok: true; machineId: string | null }> | Readonly<{ ok: false; errorCode: string; error: string }>>;
+            Promise<Readonly<{ ok: true; machineId: string | null }> | ActionExecuteFailure>;
     }> {
     const failure = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
     async function machine(actionId: DeploymentTransportActionIdV1 | typeof DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 | typeof DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1 | 'deployments.prepare',
@@ -291,7 +291,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext):
     }
     const readEnvironmentController = async ({ serverId, environmentId }: Readonly<{ serverId: string; environmentId: string }>, context: ActionExecutorContext) => {
         const read = await storage('deployments.environments.get', { serverId, environmentId }, context);
-        if (isDeploymentActionFailure(read)) return failure(read.errorCode);
+        if (isDeploymentActionFailure(read)) return read;
         const current = DeploymentEnvironmentGetResultV1Schema.parse(read);
         return current.ok ? { ok: true as const, machineId: current.environment.controllerMachineId } : failure(current.error);
     };

@@ -1299,7 +1299,7 @@ describe('deployment record Actions retain receiving-daemon preparation', () => 
 });
 
 
-it.each(['retained child', 'cold preview', 'explicit conflict', 'prepared child'] as const)(
+it.each(['retained child', 'cold preview', 'template refusal', 'explicit conflict', 'prepared child'] as const)(
     'routes authored preview Create mint through its retained controller (%s)', async scenario => {
     const actionId = 'deployments.environments.create';
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
@@ -1318,18 +1318,20 @@ it.each(['retained child', 'cold preview', 'explicit conflict', 'prepared child'
                 templateEnvironmentId: template.id, runtimeTargetLinkId: child.previewTargetLinkId, repository,
                 pullRequestId: child.previewPullRequestId, pullRequestNumber: 7, author: { id: 'author', login: 'author' },
                 headRepository: repository } } }) });
-    homes.answer(serverId, `GET /v1/deployments/environments/${template.id}`, { body: {
-        ok: true, environment: template, targetLinks: [] } });
+    const coldPreview = scenario === 'cold preview' || scenario === 'template refusal';
+    const rollback = { error: 'database_transaction_timeout', statusCode: 503, transactionOutcome: 'rolled_back' } as const;
+    homes.answer(serverId, `GET /v1/deployments/environments/${template.id}`, scenario === 'template refusal'
+        ? { status: 503, body: rollback } : { body: { ok: true, environment: template, targetLinks: [] } });
     let pages = 0;
     homes.answer(serverId, 'GET /v1/deployments/environments', { select: (_body, request) => {
         pages++;
         const cursor = new URL(request.url).searchParams.get('cursor');
         return { body: DeploymentActionOutputSchemasV1['deployments.environments.list'].parse({ ok: true,
-            items: scenario === 'cold preview' ? [] : cursor === 'retained-page' ? [child]
+            items: coldPreview ? [] : cursor === 'retained-page' ? [child]
                 : [{ ...child, id: 'other-runtime-preview', previewTargetLinkId: 'different-runtime' }],
-            nextCursor: scenario === 'cold preview' || cursor === 'retained-page' ? null : 'retained-page', coverage: 'complete' }) };
+            nextCursor: coldPreview || cursor === 'retained-page' ? null : 'retained-page', coverage: 'complete' }) };
     } });
-    const machineId = scenario === 'cold preview' ? template.controllerMachineId : child.controllerMachineId;
+    const machineId = coldPreview ? template.controllerMachineId : child.controllerMachineId;
     const result = scenario === 'prepared child' ? { ok: true, environmentId: child.id, revision: child.revision }
         : { kind: 'preview', input: { ...input, controllerMachineId: machineId }, review: {
             creationDefaults: { values: { retainPreviousDeployments: 1 }, sources: { retainPreviousDeployments: 'builtin' } } } };
@@ -1345,11 +1347,15 @@ it.each(['retained child', 'cold preview', 'explicit conflict', 'prepared child'
         serverId, expectedAccountId: 'owner', actionRequestId: 'ui-preview-routing',
         ...(scenario === 'explicit conflict' ? { externalActionTarget: { kind: 'machine', machineId: template.controllerMachineId } as const } : {}) })
         .finally(() => syncBridge?.dispose());
-    expect(actual, actual.ok ? 'success' : `failure:${actual.errorCode}`).toMatchObject(scenario === 'explicit conflict'
-        ? { ok: false, errorCode: 'target_not_local' } : { ok: true, result });
-    expect(homes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(scenario === 'explicit conflict' ? 0 : 1);
+    if (scenario === 'template refusal') {
+        expect(actual).toMatchObject({ ok: false, errorCode: rollback.error, details: rollback });
+    } else {
+        expect(actual, actual.ok ? 'success' : `failure:${actual.errorCode}`).toMatchObject(scenario === 'explicit conflict'
+            ? { ok: false, errorCode: 'target_not_local' } : { ok: true, result });
+    }
+    expect(homes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(scenario === 'explicit conflict' || scenario === 'template refusal' ? 0 : 1);
     expect(homes.requestsFor('/v1/artifacts')).toHaveLength(0);
-    expect(pages).toBe(scenario === 'prepared child' ? 0 : scenario === 'cold preview' ? 1 : 2);
+    expect(pages).toBe(scenario === 'prepared child' ? 0 : coldPreview ? 1 : 2);
 });
 
 it.each(['historical own UI', 'web terminal Session'] as const)('consumes one approved Environment create across the receiving Machine admission (%s)', async originKind => {
