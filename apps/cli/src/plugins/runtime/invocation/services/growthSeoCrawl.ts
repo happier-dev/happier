@@ -22,10 +22,10 @@ import { getRandomBytes } from '@/api/encryption';
 import { resolveOfflineReconnectionBackoffDelayMs } from '@/api/offline/serverConnectionErrors';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createCliAutomationEncryptionResolver } from '@/session/actions/workflowTriggers';
-import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import type { GrowthPlacementAccount } from './growthPlacement';
 
 export async function runGrowthSeoCrawl(
-    requester: SavedSecretOperationContextV1,
+    requester: GrowthPlacementAccount,
     siteId: string,
     input: { baseUrl: string; maxPages: number; displayName: string },
     idempotencyKey: string,

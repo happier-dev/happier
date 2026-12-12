@@ -5282,7 +5282,16 @@ export async function resolveExecutablePluginRuntimeRegistry(
         createServices: (seed, binding) => {
             const worktreeEnvironment = bindWorktreeEnvironment(seed, binding);
             const localInference = params?.localInference;
+            const accountExecution = params?.accountExecution;
             return invocationServiceOwners.createServices({ ...seed, databaseEngines, worktreeEnvironment,
+                ...(accountExecution ? { growthPlacementAccount: {
+                    credentials: accountExecution.credentials,
+                    serverHttpBaseUrl: accountExecution.serverUrl,
+                    isCurrent: async signal => {
+                        signal?.throwIfAborted();
+                        return await accountExecution.isCredentialCurrent?.() !== false && accountExecution.isCurrent();
+                    },
+                } } : {}),
                 localInference: localInference ? {
                     status: localInference.status,
                     run: (input, options) => {

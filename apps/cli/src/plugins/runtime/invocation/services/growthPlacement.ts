@@ -3,15 +3,18 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { runGrowthSeoCrawl } from './growthSeoCrawl';
 import type { PluginInvocationServicesSeed } from './types';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { growthGscRowsV1Schema } from '@happier-dev/protocol/growth/gscRowsV1';
 import { growthIndexNowResultSchema, growthPlacementAdmissionRefusalSchema, growthPlacementRecordSchema, growthPlacementResultSchema, growthPlacementWriteResultSchema,
     growthSiteEraseResultSchema, growthSiteRowsCountSchema, growthSiteRowsPageSchema,
     type GrowthIndexNowRetryInput, type GrowthPlacementDestination, type GrowthPlacementTransfer, type GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
 
-/** Use the invocation's captured requester Home, never the daemon's installed Account. */
+export type GrowthPlacementAccount = Pick<SavedSecretOperationContextV1, 'credentials' | 'serverHttpBaseUrl' | 'isCurrent'>;
+
+/** Bind the admitted requester Home or the current Account execution Home. */
 export function bindGrowthPlacement(seed: PluginInvocationServicesSeed): PluginServices['growthPlacement'] {
-    const requester = seed.requesterAccount;
+    const requester = seed.requesterAccount ?? seed.growthPlacementAccount;
     if (!requester) return undefined;
     const captured = requester;
     async function post(siteId: string, suffix: string, body: unknown, signal: AbortSignal): Promise<unknown> {

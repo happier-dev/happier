@@ -65,6 +65,7 @@ export type PluginInvocationServicesSeed = Readonly<{
     admittedRequesterAccountId?: string | null;
     /** Account custody retained by the Session admission; never an SDK operand. */
     requesterAccount?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
+    growthPlacementAccount?: import('./growthPlacement').GrowthPlacementAccount;
     /** Exact host-admitted managed data role; no role, link, or ref reaches plugin input. */
     readDataRole?: NonNullable<PluginServices['secrets']['readDataRole']>;
     /** Captured deployment-owner attachment; no public context or credential operand. */

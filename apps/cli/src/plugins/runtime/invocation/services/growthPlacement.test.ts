@@ -36,7 +36,16 @@ describe('Home placement host binding', () => {
             });
             expect(unavailable.growthPlacement).toBeUndefined();
 
-            const available = createServices({ ...seedWithoutRequester, requesterAccount }, binding);
+            const accountHome = { credentials: { token: 'account-token', encryption: null },
+                serverHttpBaseUrl: 'https://account-home.example', isCurrent: async () => true };
+            const account = createServices({ ...seedWithoutRequester, growthPlacementAccount: accountHome }, binding);
+            await expect(account.growthPlacement?.read('site-one')).resolves.toEqual({
+                revision: 3, placement: { kind: 'cloud' },
+            });
+            expect(get).toHaveBeenLastCalledWith('https://account-home.example/v1/growth/sites/site-one/placement',
+                expect.objectContaining({ headers: { authorization: 'Bearer account-token' }, signal }));
+
+            const available = createServices({ ...seedWithoutRequester, growthPlacementAccount: accountHome, requesterAccount }, binding);
             expect(available.availability('growthPlacement')).toEqual({ status: 'available' });
             await expect(available.growthPlacement?.read('site-one')).resolves.toEqual({
                 revision: 3, placement: { kind: 'cloud' },
