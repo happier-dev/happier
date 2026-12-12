@@ -60,6 +60,7 @@ import { ComposerAttachmentFallbackRow } from '@/components/sessions/transcript/
 import { ComposerExpressionRow } from '@/components/sessions/transcript/composerAttachments/ComposerExpressionRow';
 import { useMessageComposerAttachments, useMessageComposerExpressions } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
 import { useTranscriptMotion } from '@/components/sessions/transcript/motion/TranscriptMotionContext';
+import { normalizeActivityPreviewText } from '@/activity/attention/buildActivityPreviewText';
 import { ThinkingTimelineRow } from '@/components/sessions/transcript/thinking/ThinkingTimelineRow';
 import { resolveThinkingFoldPresentation } from '@/components/sessions/transcript/thinking/thinkingFoldPresentation';
 import { PeerMessageRow } from '@/components/sessions/transcript/peer/PeerMessageRow';
@@ -1517,11 +1518,7 @@ function AgentTextBlock(props: {
     const trimmed = String(text ?? '').trim();
     if (!trimmed) return '';
     const firstLine = trimmed.split('\n').find((line) => line.trim().length > 0) ?? '';
-    const cleaned = firstLine
-      .trim()
-      .replace(/^#+\s+/, '')
-      .replace(/^[-*]\s+/, '')
-      .replace(/\s+/g, ' ');
+    const cleaned = normalizeActivityPreviewText(firstLine);
     if (cleaned.length <= 120) return cleaned;
     return cleaned.slice(0, 117) + '…';
   };

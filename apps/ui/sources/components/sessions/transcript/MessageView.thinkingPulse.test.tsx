@@ -178,7 +178,7 @@ describe('MessageView (peer deliveries)', () => {
         await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" activeThinkingMessageId={null} />);
         expect(captured.thinkingRowProps.at(-1)).toMatchObject({
             headerTestID: 'transcript-peer-message-header', label: 'sessionInfo.peerReportFrom', expandedByDefault: false,
-            summary: '**Verdict:** fixed.',
+            summary: 'Verdict: fixed.',
         });
     });
 });
