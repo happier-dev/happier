@@ -986,6 +986,59 @@ describe('canonical Run page occurrence target', () => {
         expect(harness.requestsFor(LIST_PATH)).toHaveLength(0);
     });
 
+    it('opens the ordinary editor from a selected Folder Event with its exact disabled source', async () => {
+        const { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture } =
+            await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+        const { useWorkflowEventIntents } = await import('../events/WorkflowEventDetail');
+        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+        const scope = captureActiveServerAccountScopeLifetime()?.scope;
+        if (!scope) throw new Error('Expected the active Event feed Account');
+        const automationId = 'a1';
+        const triggerId = AutomationTriggerIdSchema.parse('folder-trigger');
+        const eventRef = { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' };
+        const sourceConfig = { v: 1, machineId: 'machine-1', directoryPath: '/files/inbox' };
+        const trigger = { kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: 'folder-1',
+            sourceContractVersion: 1, sourceConfig, displayLabel: '/files/inbox', filter: null, maximumObservationAgeMs: null,
+            observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+                machineId: 'machine-1', pluginId: eventRef.pluginId, materializationId: 'materialization-1',
+            } } } as const;
+        const stored = createWorkflowAutomationTriggerDetailFixture(automationId, { triggerId, trigger }, 1);
+        if (stored.kind !== 'pluginEvent') throw new Error('Expected configured Folder source');
+        harness.answer(serverId, `/v3/automations/${automationId}`, { body: {
+            ...createWorkflowAutomationDetailFixture({ id: automationId, revision: 1 }), triggers: [stored],
+        } });
+        const occurredAt = 1234;
+        const evidence = { v: 1, kind: 'pluginEvent', eventRef, sourceSelectorId: stored.sourceSelectorId,
+            occurredAt, occurrenceId: 'receipt.pdf', payload: { relativePath: 'receipt.pdf', sizeBytes: 42 } } as const;
+        const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });
+        const presentation = {
+            fact: { kind: 'pluginEvent', key: 'observed-folder-event', coverage: 'retained', runId: 'run-1', automationId,
+                occurredAt, sourceRevision: 1, cause: { kind: 'trigger', triggerKind: 'pluginEvent', triggerId,
+                    triggerRevision: stored.revision, occurredAt, occurrenceKey, evidence: { eventRef, sourceSelectorId: stored.sourceSelectorId } } },
+            title: 'File arrived in folder', subtitle: null, glyph: 'lightning', agentId: null, rowTitle: null,
+            needsYou: false, lines: [], open: null, runsStarted: [],
+        } as const;
+        function ObservedEvent() {
+            const intents = useWorkflowEventIntents(presentation, true, { scope });
+            return intents.automatePluginEvent ? <RoundButton testID="automate-selected-event" title="Automate this event"
+                onPress={intents.automatePluginEvent} /> : null;
+        }
+        const screen = await renderScreen(<ObservedEvent />);
+        expect(harness.requestsFor(`/v3/automations/${automationId}`)).toHaveLength(0);
+        await screen.pressByTestIdAsync('automate-selected-event');
+        await waitForHomeGovernance(() => expect(routerPushSpy).toHaveBeenCalledTimes(1));
+        const route = routerPushSpy.mock.calls[0]?.[0];
+        expect(route).toMatchObject({ pathname: '/workflows/[id]', params: { id: 'new', serverId: scope.serverId } });
+        expect(readWorkflowDefinitionDraftSeed(route.params.definitionDraftSeedId, scope)).toMatchObject({
+            trigger: { ...trigger, enabled: false },
+        });
+        expect(harness.requestsFor(`/v3/automations/${automationId}`)).toHaveLength(1);
+        expect(harness.requestsFor('/v3/automations').filter(request => request.method === 'POST')).toHaveLength(0);
+        expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(0);
+    });
+
     it('shows the requester’s typed failure when the occurrence never started a step', async () => {
         const row = run({ state: 'failed', errorCode: 'target_unavailable', updatedAt: 12 });
         const screen = await respond(row, {

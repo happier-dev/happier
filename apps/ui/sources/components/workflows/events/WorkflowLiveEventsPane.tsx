@@ -244,7 +244,7 @@ const LiveEventBody = React.memo(function LiveEventBody(props: LiveEventProps & 
   const presentation = useWorkflowEventPresentation(props.fact, props.scope, props.retainedRuns, props.active, true);
   const match = useWorkflowEventMatch(presentation, props.scope, props.picked);
   if (presentation === null) return null;
-  const automatable = props.active && readWorkflowEventDraftIntent(presentation.fact) !== null;
+  const automatable = props.active && (presentation.fact.kind === 'pluginEvent' || readWorkflowEventDraftIntent(presentation.fact) !== null);
   return (
     <View testID={`${props.testID}:expanded`} style={styles.body}>
       {/* A side pane's facts take the inspector's row size, as Session Info's do: the event's own rows stay larger. */}
@@ -287,7 +287,7 @@ function LiveEventActions(props: LiveEventProps & Readonly<{
 }>) {
   const router = useRouter();
   const { presentation, onAdd, eventKey } = props;
-  const intents = useWorkflowEventIntents(presentation, props.active, { addTo: false, match: props.match.match });
+  const intents = useWorkflowEventIntents(presentation, props.active, { addTo: false, match: props.match.match, scope: props.scope });
   const seed = !props.active ? null : readWorkflowEventDraftIntent(presentation.fact, undefined, props.match.match);
   const environment = readWorkflowEventDeploymentEnvironment(presentation.fact);
   const draftSeed = seed?.nativeEvent ? { nativeEvent: seed.nativeEvent }
@@ -318,7 +318,10 @@ function LiveEventActions(props: LiveEventProps & Readonly<{
   const more = (
     <WorkflowEventMoreMenu items={menu} hint={presentation.title} anchorRef={intents.anchorRef} testID={`${props.testID}:more`} />
   );
-  const primary = !canAdd ? null : (
+  const primary = intents.automatePluginEvent ? (
+    <RoundButton testID={`${props.testID}:automate`} size={props.bar ? 'normal' : 'small'}
+      title={t('workflows.events.automatePluginEvent')} onPress={intents.automatePluginEvent} />
+  ) : !canAdd ? null : (
     <RoundButton
       testID={`${props.testID}:add`}
       size={props.bar ? 'normal' : 'small'}

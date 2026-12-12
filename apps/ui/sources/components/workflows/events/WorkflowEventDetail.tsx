@@ -18,10 +18,12 @@ import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { WorkflowSentenceBuilder } from '@/components/workflows/sentence/WorkflowSentenceBuilder';
+import { Modal } from '@/modal';
+import { sync } from '@/sync/sync';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useAccountInventoryDemand, useProjectAccountRows, useSessionListRowSelector } from '@/sync/store/hooks';
 import { projectGroupIdentityKey, readProjectBaselineRef } from '@/sync/domains/workspaces/projectGroupDisplay';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
@@ -33,13 +35,14 @@ import { ActivityEventTriggerPopover } from '@/components/workflows/triggers/Tri
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { t } from '@/text';
 
-import type { WorkflowSentenceEditorIntent } from '../authoring/workflowSentenceAuthoring';
+import { prepareWorkflowSentenceEditorEntry, type WorkflowSentenceEditorIntent } from '../authoring/workflowSentenceAuthoring';
 import {
   prepareWorkflowEventEditorEntry,
   readWorkflowEventAddsLine,
   readWorkflowEventDraftIntent,
   readWorkflowEventLinkWhen,
   readWorkflowEventStartsLine,
+  readWorkflowPluginEventDraftIntent,
   type WorkflowEventMatch,
   type WorkflowEventMatchKind,
   type WorkflowEventMatchSelection,
@@ -218,12 +221,13 @@ export function useWorkflowEventIntents(
   presentation: WorkflowEventPresentation | null,
   active: boolean,
   /** `false` where the host has no Add to a workflow… control to anchor it (the companion adds to its own draft). */
-  options?: Readonly<{ addTo?: boolean; match?: WorkflowEventMatch | null }>,
+  options?: Readonly<{ addTo?: boolean; match?: WorkflowEventMatch | null; scope?: ServerAccountScope | null }>,
 ): Readonly<{
   anchorRef: React.RefObject<View | null>;
   /** The event's header: the builder opens below it, never over the event's subtitle. */
   headerRef: React.RefObject<View | null>;
   open: (() => void) | null;
+  automatePluginEvent: (() => void) | null;
   make: (() => void) | null;
   addTo: (() => void) | null;
   addToAnchorRef: React.RefObject<View | null>;
@@ -244,6 +248,8 @@ export function useWorkflowEventIntents(
   const [linking, setLinking] = React.useState<ActiveServerAccountScopeLifetime | null>(null);
   const keyRef = React.useRef(0);
   const fact = !active || presentation === null ? null : presentation.fact;
+  const pluginEvent = fact?.kind === 'pluginEvent' ? fact : null;
+  const scope = options?.scope;
   const draftIntent = fact === null ? null : readWorkflowEventDraftIntent(fact);
   const automatable = draftIntent !== null;
   useAccountInventoryDemand(['authoringMemory'], automatable);
@@ -278,10 +284,32 @@ export function useWorkflowEventIntents(
     router.push(route as never);
     return true;
   }, [fact, title, readPlacement, router, match]);
+  const openPluginDraft = React.useCallback(async (signal?: AbortSignal) => {
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!pluginEvent || !lifetime || !areServerAccountScopesEqual(scope, lifetime.scope) || signal?.aborted) return false;
+    const [seed] = await sync.getAutomationPluginEventEditSeeds([
+      { automationId: pluginEvent.automationId, triggerId: pluginEvent.cause.triggerId },
+    ], signal) ?? [];
+    if (!seed || signal?.aborted) return false;
+    const intent = readWorkflowPluginEventDraftIntent(pluginEvent, seed);
+    const route = intent && prepareWorkflowSentenceEditorEntry({ name: title, ...intent }, lifetime);
+    if (!route) return false;
+    router.push(route as never);
+    return true;
+  }, [pluginEvent, scope, title, router]);
+  const automatePluginEvent = React.useCallback(() => {
+    void openPluginDraft().catch(() => false).then(opened => {
+      if (!opened && areServerAccountScopesEqual(scope, captureActiveServerAccountScopeLifetime()?.scope)) {
+        void Modal.alert(t('workflows.events.automatePluginEvent'), t('workflows.events.eventDraftUnavailable'));
+      }
+    });
+  }, [openPluginDraft, scope]);
   const addTo = React.useCallback(() => {
     setLinking(captureActiveServerAccountScopeLifetime());
   }, []);
-  useCurrentUiContextLocalCommands(automatable ? [
+  useCurrentUiContextLocalCommands(pluginEvent ? [
+    { key: 'automate', title: t('workflows.events.automatePluginEvent'), invoke: (_input, context) => openPluginDraft(context.signal) },
+  ] : automatable ? [
     { key: 'make-workflow', title: t('workflows.events.makeWorkflow'), invoke: make },
     ...(linkSource === null ? [] : [{ key: 'add-to-workflow', title: t('workflows.events.addToAWorkflowTitle'), invoke: addTo }]),
     { key: 'automate', title: t('workflows.events.automate'), invoke: open },
@@ -311,6 +339,7 @@ export function useWorkflowEventIntents(
   return {
     anchorRef, headerRef, addToAnchorRef, builder, addToEditor,
     open: automatable ? open : null,
+    automatePluginEvent: pluginEvent ? automatePluginEvent : null,
     make: automatable ? () => { make(); } : null,
     addTo: automatable && linkSource !== null ? addTo : null,
   };
@@ -330,7 +359,7 @@ export const WorkflowEventDetailPage = React.memo(
     const presentation = useWorkflowEventPresentation(fact, scope, feed.retained?.runs, presented, true);
     const router = useRouter();
     const picked = useWorkflowEventMatch(presentation, scope);
-    const automate = useWorkflowEventIntents(presentation, presented, { match: picked.match });
+    const automate = useWorkflowEventIntents(presentation, presented, { match: picked.match, scope });
     // A phone keeps the event's actions in a foot bar (lab events:A:selected 390): Make, and the rest behind ⋯.
     const phone = useDeviceType() === 'phone';
     // On a phone ⋯ is where Add to a workflow… and Automate this… hang from.
@@ -379,12 +408,15 @@ export const WorkflowEventDetailPage = React.memo(
       { key: 'at', text: formatAsOfTime(presentation.fact.occurredAt) },
     ];
     const openTarget = presentation.open;
+    const primaryPress = automate.automatePluginEvent ?? automate.make;
+    const primaryTitle = t(automate.automatePluginEvent ? 'workflows.events.automatePluginEvent' : 'workflows.events.makeWorkflow');
+    const primaryId = automate.automatePluginEvent ? 'workflow-events:detail:automate' : 'workflow-events:detail:make';
     const phoneMenu: WorkflowEventMenuItem[] = [
       ...(automate.addTo === null ? [] : [{ id: 'add-to', title: t('workflows.events.addToAWorkflow'), run: automate.addTo }]),
       ...(automate.open === null ? [] : [{ id: 'automate', title: t('workflows.events.automate'), run: automate.open }]),
       ...(openTarget === null ? [] : [{ id: 'open', title: openTarget.label, run: () => router.push(openTarget.href as never) }]),
     ];
-    const barred = phone && automate.make !== null;
+    const barred = phone && primaryPress !== null;
     return (
       <View style={styles.page}>
       <ItemList testID="workflow-events:detail">
@@ -400,12 +432,12 @@ export const WorkflowEventDetailPage = React.memo(
           actionsPlacement="page"
           {...(barred ? {} : { actions: (
             <View style={styles.actions}>
-              {automate.make === null ? null : (
+              {primaryPress === null ? null : (
                 <RoundButton
-                  testID="workflow-events:detail:make"
+                  testID={primaryId}
                   size="small"
-                  title={t('workflows.events.makeWorkflow')}
-                  onPress={automate.make}
+                  title={primaryTitle}
+                  onPress={primaryPress}
                 />
               )}
               {automate.addTo === null ? null : (
@@ -442,7 +474,7 @@ export const WorkflowEventDetailPage = React.memo(
         </View>
         <WorkflowEventCarries
           presentation={presentation}
-          automatable={automate.open !== null}
+          automatable={automate.open !== null || automate.automatePluginEvent !== null}
           active={presented}
           scope={scope}
           match={picked}
@@ -459,8 +491,7 @@ export const WorkflowEventDetailPage = React.memo(
           testID="workflow-events:detail:bar"
           more={<WorkflowEventMoreMenu items={phoneMenu} hint={presentation.title} anchorRef={moreAnchorRef}
             testID="workflow-events:detail:more" />}
-          primary={<RoundButton testID="workflow-events:detail:make" title={t('workflows.events.makeWorkflow')}
-            onPress={automate.make!} />}
+          primary={<RoundButton testID={primaryId} title={primaryTitle} onPress={primaryPress!} />}
         />
       ) : null}
       {automate.builder}

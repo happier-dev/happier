@@ -256,20 +256,29 @@ export function buildPluginEventAutomationTriggerInput(params: Readonly<{
     }
     const observationTransport = buildObservationTransportInput(params.draft, observerMaterializationRef, eligibleEvent.webhookEndpointSetup);
     if (!observationTransport) return null;
+    return buildConfiguredPluginEventAutomationTriggerInput({
+        ...params.draft, eventRef: eligibleEvent.event.identity, enabled: true, observationTransport,
+    });
+}
+
+/** Projects the fields shared by new setup and a reopened, already configured Event source. */
+export function buildConfiguredPluginEventAutomationTriggerInput(params: Pick<PluginEventAutomationAuthoringDraft,
+    'eventRef' | 'source' | 'filter' | 'maximumObservationAgeMs' | 'defaultApprovalProfileId'> & Readonly<{
+    enabled: boolean;
+    observationTransport: AutomationPluginEventObservationTransportInput;
+}>): (AutomationPluginEventDefinitionTrigger & Readonly<{ enabled: boolean }>) | null {
     const trigger = AutomationTriggerDefinitionInputSchema.safeParse({
-            kind: 'pluginEvent',
-            enabled: true,
-            eventRef: eligibleEvent.event.identity,
-            sourceInstanceId: params.draft.source.sourceInstanceId,
-            sourceContractVersion: params.draft.source.sourceContractVersion,
-            sourceConfig: params.draft.source.sourceConfig,
-            displayLabel: params.draft.source.displayLabel,
-            observationTransport,
-            filter: params.draft.filter,
-            maximumObservationAgeMs: params.draft.maximumObservationAgeMs,
-            ...(params.draft.defaultApprovalProfileId === undefined
-                ? {}
-                : { defaultApprovalProfileId: params.draft.defaultApprovalProfileId }),
+        kind: 'pluginEvent',
+        enabled: params.enabled,
+        eventRef: params.eventRef,
+        sourceInstanceId: params.source.sourceInstanceId,
+        sourceContractVersion: params.source.sourceContractVersion,
+        sourceConfig: params.source.sourceConfig,
+        displayLabel: params.source.displayLabel,
+        observationTransport: params.observationTransport,
+        filter: params.filter,
+        maximumObservationAgeMs: params.maximumObservationAgeMs,
+        ...(params.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: params.defaultApprovalProfileId }),
     });
     return trigger.success && trigger.data.kind === 'pluginEvent' && 'sourceInstanceId' in trigger.data ? trigger.data : null;
 }

@@ -6,6 +6,7 @@ import type { AutomationSessionLifecycleSubjectV1 } from '@happier-dev/protocol/
 import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { deriveAutomationOccurrenceKeyV1, type AutomationTriggerOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 
 import type { WorkflowActivityFact } from '@/sync/domains/workflows/workflowActivityTypes';
 import { t } from '@/text';
@@ -22,6 +23,9 @@ import {
 import { formatTriggerSummary, lowerTriggerSentenceStart, readSessionLifecycleKind } from '@/components/workflows/triggers/formatTriggerSummary';
 import { prepareWorkflowSentenceEditorEntry } from '@/components/workflows/authoring/workflowSentenceAuthoring';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
+import { arePluginContributionIdentitiesEqual } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
+import { buildConfiguredPluginEventAutomationTriggerInput } from '@/components/automations/editor/pluginEventAutomationDraft';
 
 /** The Events filter chips, in order: everything, then one chip per kind of fact the feed carries. */
 export const WORKFLOW_EVENT_FILTERS = [
@@ -129,6 +133,24 @@ export function readWorkflowEventDraftIntent(
   }
   const trigger = readWorkflowEventTrigger(fact, match);
   return trigger === null ? null : { trigger };
+}
+
+/** Use the existing source only while its retained occurrence still identifies the current configuration. */
+export function readWorkflowPluginEventDraftIntent(
+  fact: Extract<WorkflowActivityFact, { kind: 'pluginEvent' }>,
+  seed: PluginEventAutomationEditSeed,
+): Pick<WorkflowDefinitionDraftSeed, 'trigger' | 'definition'> | null {
+  if (seed.automationId !== fact.automationId
+    || seed.triggerId !== fact.cause.triggerId
+    || seed.expectedTriggerRevision !== fact.cause.triggerRevision
+    || seed.sourceSelectorId !== fact.cause.evidence.sourceSelectorId
+    || !arePluginContributionIdentitiesEqual(seed.eventRef, fact.cause.evidence.eventRef)
+    || seed.observation.kind === 'durablePush') return null;
+  const trigger = buildConfiguredPluginEventAutomationTriggerInput({ ...seed, enabled: false, observationTransport: seed.observation });
+  if (trigger === null) return null;
+  const starter = getWorkflowStarterExamplesV1().find(example => example.eventSeed !== undefined
+    && arePluginContributionIdentitiesEqual(example.eventSeed.eventRef, seed.eventRef));
+  return { trigger, ...(starter ? { definition: starter.definition } : {}) };
 }
 
 /**

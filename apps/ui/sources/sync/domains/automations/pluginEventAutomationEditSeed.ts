@@ -56,6 +56,7 @@ export type PluginEventAutomationEditSeed = Readonly<{
     automationId: string;
     triggerId: AutomationTriggerId;
     expectedTriggerRevision: AutomationTriggerRevision;
+    sourceSelectorId?: string;
     enabled: boolean;
     eventRef: Readonly<{ pluginId: string; localId: string }>;
     source: PluginEventAutomationSetupResultV1;
@@ -239,7 +240,6 @@ function readEditSeedObservation(
             kind: observation.kind,
             watcherMaterializationRef: Object.freeze({
                 machineId: watcher.machineId,
-                machineInstallationId: watcher.machineInstallationId,
                 pluginId: watcher.pluginId,
                 materializationId: watcher.materializationId,
             }),
@@ -284,6 +284,7 @@ function projectPluginEventAutomationEditSeed(
         automationId: detail.id,
         triggerId: trigger.id,
         expectedTriggerRevision: trigger.revision,
+        sourceSelectorId: trigger.sourceSelectorId,
         enabled: trigger.enabled,
         eventRef: Object.freeze({ ...trigger.eventRef }),
         source: source.data,

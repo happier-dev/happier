@@ -20,6 +20,7 @@ const {
   readWorkflowEventStartedRuns,
   readWorkflowEventDraftSeed,
   readWorkflowEventDraftIntent,
+  readWorkflowPluginEventDraftIntent,
   readWorkflowEventAddsLine,
   readWorkflowEventLinkWhen,
   prepareWorkflowEventEditorEntry,
@@ -91,6 +92,39 @@ describe('workflowEventFacts', () => {
       source: { kind: 'workflow_run', runId: 'r1' }, condition: 'terminal' });
     expect(readWorkflowEventTrigger({ ...run, event: 'needs_attention' })).toEqual({ kind: 'runLifecycle', enabled: true,
       source: { kind: 'workflow_run', runId: 'r1' }, condition: 'needs_attention' });
+  });
+
+  it('drafts a disabled start from the exact observed plugin source and refuses a revised source', () => {
+    const eventRef = { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' };
+    const sourceSelectorId = 'c0569064-d4f5-4efb-9fee-8cc23c4036ff';
+    const triggerId = 'folder-1';
+    const automationId = 'automation-1';
+    const occurredAt = 1234;
+    const cause = AutomationRunCauseSchema.parse({
+      kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 7, occurredAt,
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: {
+        v: 1, kind: 'pluginEvent', eventRef, sourceSelectorId, occurredAt, occurrenceId: 'receipt.pdf', payload: { relativePath: 'receipt.pdf' },
+      } }),
+      evidence: { eventRef, sourceSelectorId },
+    });
+    if (cause.kind !== 'trigger' || cause.triggerKind !== 'pluginEvent') throw new Error('Expected plugin Event cause');
+    const fact = { kind: 'pluginEvent', key: 'event-1', coverage: 'retained', runId: 'run-1',
+      occurredAt, automationId, sourceRevision: 1, cause } as const;
+    const sourceConfig = { v: 1, machineId: 'machine-1', directoryPath: '/files/inbox' };
+    const source = { v: 1, sourceInstanceId: 'folder:test', sourceContractVersion: 1, sourceConfig, displayLabel: '/files/inbox' } as const;
+    const watcherMaterializationRef = { machineId: 'machine-1', pluginId: eventRef.pluginId, materializationId: 'installation-1' };
+    const filter = { v: 1 as const, all: [{ field: '/sizeBytes', op: 'lt' as const, value: 100 }] };
+    const seed = { automationId, triggerId: cause.triggerId, expectedTriggerRevision: cause.triggerRevision,
+      sourceSelectorId: cause.evidence.sourceSelectorId, enabled: true, source, eventRef,
+      observation: { kind: 'checkpointedPull', watcherMaterializationRef }, filter, maximumObservationAgeMs: null } as const;
+
+    expect(readWorkflowPluginEventDraftIntent(fact, seed)).toMatchObject({
+      trigger: { kind: 'pluginEvent', enabled: false, eventRef, sourceConfig, filter,
+        observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef } },
+      definition: { blocks: [expect.objectContaining({ decisionMode: { kind: 'choice', choices: ['urgent', 'normal', 'ignore'] } }), expect.anything()] },
+    });
+    expect(readWorkflowPluginEventDraftIntent({ ...fact, cause: { ...cause, triggerRevision: 6 as typeof cause.triggerRevision } }, seed)).toBeNull();
+    expect(readWorkflowPluginEventDraftIntent({ ...fact, automationId: 'another-automation' }, seed)).toBeNull();
   });
 
   it('makes a workflow from a fact as a new editor draft that already starts on it', () => {
