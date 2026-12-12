@@ -44,6 +44,7 @@ export type PluginExecutionOriginDescriptiveSelection = Readonly<{
     candidates: readonly PluginExecutionOriginCandidateV1[];
     state: PluginMachineExecutionOriginStateV1;
     projectionTarget: MachineAdministrationTargetV1 | null;
+    selectedMachineContentPending: boolean;
     loading: boolean;
 }>;
 
@@ -497,7 +498,10 @@ export function createExecutionOriginMachineSnapshotPublication(dependencies: Pu
             serverIdentityId: spec.storedOrigin.serverIdentityId,
             machineId: getPluginMachineExecutionOriginRef(spec.storedOrigin).machineId,
         });
-        const readLoading = (state: PluginMachineExecutionOriginStateV1) => {
+        const readSelectedMachineContentPending = (state: PluginMachineExecutionOriginStateV1) => state.kind === 'selected'
+            && inventory.homes.get(state.origin.serverIdentityId)?.snapshot.executionPendingMachineIds
+                ?.includes(getPluginMachineExecutionOriginRef(state.origin).machineId) === true;
+        const readLoading = (state: PluginMachineExecutionOriginStateV1, selectedMachineContentPending: boolean) => {
             // The presence owner has settled every eligible source offline.
             // Neither Account availability nor its pending projection can
             // finish an acquisition on that Machine until presence recovers.
@@ -511,10 +515,7 @@ export function createExecutionOriginMachineSnapshotPublication(dependencies: Pu
             const projectionPending = spec.contextualTarget !== null && (state.kind === 'unavailable' || state.kind === 'selected')
                 && spec.establishingTargets?.some(target => establishingTarget ? sameTarget(target, establishingTarget)
                     : target.serverIdentityId === readinessHome) === true;
-            const selectedContentPending = state.kind === 'selected'
-                && inventory.homes.get(state.origin.serverIdentityId)?.snapshot.executionPendingMachineIds
-                    ?.includes(getPluginMachineExecutionOriginRef(state.origin).machineId) === true;
-            return spec.availabilityNotLoaded === true || selectedContentPending
+            return spec.availabilityNotLoaded === true || selectedMachineContentPending
                 || ((isInventoryPendingFor(demand, inventory, readinessHome, rememberedTarget) && state.kind !== 'selected') || projectionPending);
         };
         if (!demand.candidatePublication) {
@@ -532,12 +533,16 @@ export function createExecutionOriginMachineSnapshotPublication(dependencies: Pu
         const candidates = demand.candidatePublication.read(inventory);
         const inventoryPending = isInventoryPendingFor(demand, inventory,
             rememberedTarget?.serverIdentityId ?? spec.homeServerIdentityId, rememberedTarget);
-        const matches = (description: NonNullable<Demand['description']>) => description.key === key
-            && description.inventoryPending === inventoryPending
-            && description.value.candidates === candidates
-            && sameSelectionInputs(description.inputs, demand.inputs) && sameTarget(description.storedTarget, storedTarget)
-            && sameTarget(description.lastUsedTarget, lastUsedTarget)
-            && description.value.loading === readLoading(description.value.state);
+        const matches = (description: NonNullable<Demand['description']>) => {
+            const selectedMachineContentPending = readSelectedMachineContentPending(description.value.state);
+            return description.key === key
+                && description.inventoryPending === inventoryPending
+                && description.value.candidates === candidates
+                && sameSelectionInputs(description.inputs, demand.inputs) && sameTarget(description.storedTarget, storedTarget)
+                && sameTarget(description.lastUsedTarget, lastUsedTarget)
+                && description.value.selectedMachineContentPending === selectedMachineContentPending
+                && description.value.loading === readLoading(description.value.state, selectedMachineContentPending);
+        };
         if (!nativeToolChanged && demand.description && matches(demand.description)) return demand.description.value;
         const previous = demand.description;
         const presence = rememberedTarget ? inventory.readMachineFact(rememberedTarget).rejection
@@ -561,10 +566,12 @@ export function createExecutionOriginMachineSnapshotPublication(dependencies: Pu
             automaticTarget: previous?.value.projectionTarget });
         const projectionTarget = previous && sameTarget(previous.value.projectionTarget, proposedTarget)
             ? previous.value.projectionTarget : proposedTarget;
-        const loading = readLoading(state);
+        const selectedMachineContentPending = readSelectedMachineContentPending(state);
+        const loading = readLoading(state, selectedMachineContentPending);
         const value = previous?.value.candidates === candidates && previous.value.state === state
             && previous.value.projectionTarget === projectionTarget && previous.value.loading === loading
-            ? previous.value : Object.freeze({ candidates, state, projectionTarget, loading });
+            && previous.value.selectedMachineContentPending === selectedMachineContentPending
+            ? previous.value : Object.freeze({ candidates, state, projectionTarget, selectedMachineContentPending, loading });
         demand.description = { inputs: demand.inputs, key, eligibilityKey, inventoryPending, storedTarget, lastUsedTarget, value };
         return value;
     }

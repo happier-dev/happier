@@ -502,6 +502,7 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
         materializations, sources, readinessServerIdentityId: params.contextualTarget?.serverIdentityId, selection: descriptiveInputs,
         observeOriginsOnly: params.observeOriginsOnly });
     const machineFactsKey = semanticMachineSelection.key;
+    const selectedMachineContentPending = semanticMachineSelection.selection?.selectedMachineContentPending === true;
     const candidates = semanticMachineSelection.selection?.candidates ?? EMPTY_PLUGIN_EXECUTION_CANDIDATES;
     const state = semanticMachineSelection.selection?.state ?? EMPTY_PLUGIN_EXECUTION_STATE;
     const projectionTarget = enabled ? semanticMachineSelection.selection?.projectionTarget ?? null : null;
@@ -646,7 +647,7 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
     const readCanExecute = React.useMemo(() => {
         // Keep the existing memo's exact inputs and lifetime for repeated reads.
         let canExecute: boolean | undefined;
-        return () => canExecute ??= enabled && resolveFreshPluginMachineExecutionOrigin({
+        return () => canExecute ??= enabled && !selectedMachineContentPending && resolveFreshPluginMachineExecutionOrigin({
             pluginId: params.pluginId,
             origin: storedOrigin,
             storedTarget,
@@ -659,7 +660,8 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
             contextualTarget,
         }) !== null;
     }, [enabled, machineFactsKey, classifyRelease, params.pluginId, params.sourceCandidates, params.machineRejections,
-        contextualTarget, params.declaredDefaultOrigins, params.autoPick, params.renderedVersion, lastUsedTarget, localStatus, reader, storedOrigin, storedTarget]);
+        contextualTarget, params.declaredDefaultOrigins, params.autoPick, params.renderedVersion, lastUsedTarget, localStatus, reader,
+        selectedMachineContentPending, storedOrigin, storedTarget]);
 
     return React.useMemo(() => ({
         candidates,

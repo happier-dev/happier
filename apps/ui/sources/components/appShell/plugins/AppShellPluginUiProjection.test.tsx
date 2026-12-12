@@ -3972,7 +3972,12 @@ describe('AppShellPluginUiProjectionProvider', () => {
         await screen.unmount();
     });
 
-    it.each(['opened', 'pending', 'hydrated-pending'] as const)('retains an admitted source read through a same-key %s daemon content publication', async (publication) => {
+    it.each([
+        ['retains an admitted source read through a same-key opened daemon content publication', 'opened'],
+        ['retains an admitted source read through a same-key pending daemon content publication', 'pending'],
+        ['retains an admitted source read through a same-key hydrated-pending daemon content publication', 'hydrated-pending'],
+        ['aborts an admitted source read when the Machine content key is replaced', 'replacement-key'],
+    ] as const)('%s', async (_title, publication) => {
         const projectionOps = await import('@/sync/ops/machineContributionRegistryProjection');
         // Observe the caller signal without substituting the shared read owner.
         const readObserver = vi.spyOn(projectionOps, 'machinePluginUiTargetedContributionsRead');
@@ -3997,14 +4002,17 @@ describe('AppShellPluginUiProjectionProvider', () => {
         const { Encryption } = await import('@/sync/encryption/encryption');
         const { encodeBase64 } = await import('@/encryption/base64');
         const secret = new Uint8Array(32).fill(17);
-        const encryption = publication === 'hydrated-pending' ? await Encryption.create(secret) : null;
+        const encryption = publication === 'hydrated-pending' || publication === 'replacement-key'
+            ? await Encryption.create(secret) : null;
         encryption?.configureNativeCryptoWorker({ routing: { mode: 'off' } });
         const dataKey = new Uint8Array(32).fill(23);
         const dataEncryptionKey = encryption
-            ? encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64') : MACHINE_PLAIN_DATA_KEY_MARKER;
+            ? encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'machine' }), 'base64') : MACHINE_PLAIN_DATA_KEY_MARKER;
         if (encryption) await encryption.initializeMachines(new Map([[machineId, dataKey]]));
+        if (encryption && !machine.access) throw new Error('Encrypted Machine fixture must have Account access');
         persistentStorage.getState().applyMachines([{ ...machine, daemonState, daemonStateVersion: 2,
             storageMode: encryption ? 'e2ee' : 'plain', dataEncryptionKey,
+            ...(encryption && machine.access ? { access: { ...machine.access, resourceMode: 'e2ee' as const } } : {}),
             keyBasis: { dataEncryptionKey,
                 metadataVersion: machine.metadataVersion, daemonStateVersion: 2 },
         }], true, { sourceServerId: storageState.activeServer.serverId });
@@ -4057,6 +4065,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         const revision = (await import('@/sync/ops/machineContributionRegistryProjectionRevision'))
             .getMachineContributionRegistryProjectionRevision({ machineId, serverId: storageState.activeServer.serverId });
+        let replacementDataEncryptionKey: string | undefined;
         await act(async () => {
             const current = persistentStorage.getState().machines[machineId]!;
             if (!current.keyBasis) throw new Error('The admitted fixture lost its published basis');
@@ -4068,12 +4077,25 @@ describe('AppShellPluginUiProjectionProvider', () => {
                 getMachineEncryption: id => encryption?.getMachineEncryption(id) ?? null,
             }) : { ...current, keyBasis: { ...current.keyBasis, daemonStateVersion: 3 }, daemonStateVersion: 3 };
             if (!updated) throw new Error('The current socket publication was discarded');
-            persistentStorage.getState().applyMachines([updated], false, { sourceServerId: storageState.activeServer.serverId });
+            if (publication !== 'replacement-key') {
+                persistentStorage.getState().applyMachines([updated], false, { sourceServerId: storageState.activeServer.serverId });
+            }
             if (encryption) {
+                const replacementKey = publication === 'replacement-key' ? new Uint8Array(32).fill(42) : null;
+                if (replacementKey) {
+                    await encryption.initializeMachines(new Map([[machineId, replacementKey]]));
+                    replacementDataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(replacementKey, {
+                        suite: 'legacy', purpose: 'machine',
+                    }), 'base64');
+                }
                 const machineEncryption = encryption.getMachineEncryption(machineId)!;
                 const row = { ...current,
                     metadata: await machineEncryption.encryptMetadata(current.metadata!),
                     daemonState: await machineEncryption.encryptDaemonState(daemonState),
+                    ...(replacementDataEncryptionKey ? {
+                        dataEncryptionKey: replacementDataEncryptionKey, daemonStateVersion: 3,
+                        keyBasis: { ...current.keyBasis, dataEncryptionKey: replacementDataEncryptionKey, daemonStateVersion: 3 },
+                    } : {}),
                 };
                 await fetchAndApplyMachines({
                     credentials: { token: `header.${Buffer.from(JSON.stringify({ sub: APP_SCOPE_FIXTURE.accountId })).toString('base64url')}.signature`,
@@ -4089,6 +4111,15 @@ describe('AppShellPluginUiProjectionProvider', () => {
             }
         });
         await flushHookEffects();
+        if (publication === 'replacement-key') {
+            expect(captureActiveServerAccountScopeLifetime()).toBe(accountLifetime);
+            expect(replacementDataEncryptionKey).toEqual(expect.any(String));
+            expect(persistentStorage.getState().machines[machineId]?.dataEncryptionKey).toBe(replacementDataEncryptionKey);
+            expect(callerSignal.aborted).toBe(true);
+            expect(signals[0]!.aborted).toBe(true);
+            await screen.unmount();
+            return;
+        }
         // Fresh execution remains closed, but an un-opened same-key hint is
         // not proof that this exact plugin occurrence/custody was replaced.
         expect(captureActiveServerAccountScopeLifetime()).toBe(accountLifetime);
@@ -4103,6 +4134,13 @@ describe('AppShellPluginUiProjectionProvider', () => {
         // front door: content pending must refuse execution, not erase caller
         // provenance and misclassify it as an unmounted caller.
         if (publication !== 'opened') {
+            if (!accountLifetime) throw new Error('Pending Action requires the mounted Account lifetime');
+            // Home has no Account-owned executable for this source plugin.
+            // Settle that boundary before the Action searches for its Machine declaration.
+            await act(async () => replacePluginAccountAvailabilityProjection({
+                scope: accountLifetime.scope,
+                snapshot: { availabilityCursor: 0, intentReads: [], materializations: [], snapshots: [], inventoryComplete: true },
+            }));
             const supply = read().execution.selectedSupply;
             const mountedProjection = readCurrentAppShellPluginUiProjection();
             const controller = createBoundPluginSurfaceController({ facts: {
