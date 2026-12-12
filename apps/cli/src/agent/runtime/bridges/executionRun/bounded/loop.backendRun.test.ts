@@ -10,6 +10,7 @@ import {
 } from '@/agent/runtime/bridges/executionRun/testkit';
 
 import { executeBoundedBackendRun } from '@/agent/runtime/bridges/executionRun/bounded/loop';
+import { registerTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { buildNativeReviewOutputSchema } from '@/agent/reviews/normalize/nativeReviewOutputSchema';
 
 const mockedLogger = vi.hoisted(() => ({
@@ -650,7 +651,10 @@ describe('executeBoundedBackendRun', () => {
     );
   });
 
-  it('repairs invalid delegate output with a single JSON-only retry', async () => {
+  it.each(['repair succeeds', 'account notice repeats'] as const)('settles delegate output after a single JSON-only retry (%s)', async (mode) => {
+    const syntheticSecret = 'synthetic-provider-notice-secret';
+    const providerNotice = `This account cannot use the selected model. Reference: ${syntheticSecret}`;
+    const safeNotice = 'This account cannot use the selected model. Reference: [redacted]';
     const runId = 'run_delegate_repair_1';
     const callId = 'subagent_run_delegate_repair_1';
     const sidechainId = callId;
@@ -669,6 +673,10 @@ describe('executeBoundedBackendRun', () => {
       (_runtime, _sessionId, prompt) => {
         prompts.push(prompt);
         sendPromptCount += 1;
+        if (mode === 'account notice repeats') {
+          ctrl.buffer = providerNotice;
+          return;
+        }
         if (sendPromptCount === 1) {
           ctrl.buffer = 'I created the file pi-run-test.txt and printed its first line.';
           return;
@@ -709,31 +717,43 @@ describe('executeBoundedBackendRun', () => {
     const controllers = new Map([[runId, ctrl]]);
     const finishRun = vi.fn<FinishExecutionRun>();
 
-    await executeBoundedBackendRun({
-      runId,
-      callId,
-      sidechainId,
-      startedAtMs: 0,
-      params: {
-        sessionId: 'parent_session_delegate_repair',
-        intent: 'delegate',
-        backendTarget: { kind: 'builtInAgent', agentId: 'pi' },
-        instructions: 'do the thing',
-        permissionMode: 'read_only',
-        retentionPolicy: 'ephemeral',
-        runClass: 'bounded',
-        ioMode: 'request_response',
-      },
-      controllers,
-      sendAcp: async () => {},
-      parentProvider: 'pi',
-      getNowMs: () => 1,
-      boundedTimeoutMs: null,
-      finishRun,
-    });
+    const unregisterSecret = registerTranscriptSecret(syntheticSecret);
+    try {
+      await executeBoundedBackendRun({
+        runId,
+        callId,
+        sidechainId,
+        startedAtMs: 0,
+        params: {
+          sessionId: 'parent_session_delegate_repair',
+          intent: 'delegate',
+          backendTarget: { kind: 'builtInAgent', agentId: mode === 'account notice repeats' ? 'antigravity' : 'pi' },
+          instructions: 'do the thing',
+          permissionMode: 'read_only',
+          retentionPolicy: 'ephemeral',
+          runClass: 'bounded',
+          ioMode: 'request_response',
+        },
+        controllers,
+        sendAcp: async () => {},
+        parentProvider: 'pi',
+        getNowMs: () => 1,
+        boundedTimeoutMs: null,
+        finishRun,
+      });
+    } finally { unregisterSecret(); }
 
     expect(prompts).toHaveLength(2);
     expect(prompts[1]).toContain('Return ONLY valid JSON');
+    if (mode === 'account notice repeats') {
+      expect(finishRun).toHaveBeenCalledWith(
+        runId,
+        expect.objectContaining({ status: 'failed', summary: safeNotice, error: { code: 'invalid_output', message: safeNotice } }),
+        expect.objectContaining({ isError: true, output: expect.objectContaining({ status: 'failed', summary: safeNotice }) }),
+        undefined,
+      );
+      return;
+    }
     expect(finishRun).toHaveBeenCalledWith(
       runId,
       expect.objectContaining({ status: 'succeeded' }),

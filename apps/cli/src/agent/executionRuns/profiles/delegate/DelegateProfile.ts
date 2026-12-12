@@ -1,5 +1,7 @@
 import { z } from 'zod/mini';
 
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
+import { EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH } from '@happier-dev/protocol/execution/runs/completionInputV1';
 import { DelegateOutputV1Schema } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 import { SessionUpdatePostInputV1Schema } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol';
@@ -129,7 +131,9 @@ function normalizeDelegateBoundedCompletion(params: Readonly<{
       };
     }
 
-    const summary = 'Invalid delegate output (expected strict JSON).';
+    // ACP peers can return their only explanation as an ordinary assistant reply.
+    const summary = clampString(redactBugReportSensitiveText(redactTranscriptSecrets(trimmed)), EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH)
+      || 'Invalid delegate output (expected strict JSON).';
     return {
       status: 'failed',
       summary,
