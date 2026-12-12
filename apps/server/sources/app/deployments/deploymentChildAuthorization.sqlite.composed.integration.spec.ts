@@ -88,7 +88,8 @@ import { DEPLOYMENT_TEARDOWN_STEPS_V1 } from '@happier-dev/protocol/deployments/
 import { DeploymentDomainContentV1Schema, DeploymentDomainTransitionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { captureDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { readDeploymentDomainArtifactV1, readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
-import { DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_DOMAIN_GET_ACTION_ID_V1, DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1,
+    DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentBindingsSetStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import { computeEnvironmentSecretLaunchAdmissionDigestV1, EnvironmentSecretLaunchAdmissionBodyV1Schema, EnvironmentSecretLaunchAdmissionInputV1Schema, EnvironmentSecretClientBindingsInputV1Schema, EnvironmentSecretLaunchAdmissionResultV1Schema, MachineConnectorSecretGrantInputV1Schema, type MachineConnectorSecretGrantBodyV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { API_TOKEN_FULL_GRANT_V1, ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, sealSavedSecretResourceStoredContentV1,
@@ -1162,17 +1163,21 @@ describe('deployment children retain their controller Action authority', () => {
         } });
         const foreign = await fixture();
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
-            const read = (environmentId: string, domainId: string, root = f, key = root.controller.keys.secretKey) => {
-                const path = `/v1/deployments/environments/${environmentId}/domains/${domainId}?serverId=${serverId}`;
-                const effectActionId = 'deployments.domains.get';
-                return app.inject({ method: 'GET', url: path, headers: {
+            const read = (environmentId: string, domainId?: string, root = f, key = root.controller.keys.secretKey, home = serverId) => {
+                const effectActionId = domainId === undefined ? DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1 : DEPLOYMENT_DOMAIN_GET_ACTION_ID_V1;
+                const spec = getActionSpec(effectActionId);
+                if (!spec.serverTransport) throw new Error('Domain reads need their declared Home transport');
+                const { method, path, body } = bindHomeDomainHttpRequestV1({ transport: spec.serverTransport, inputSchema: spec.inputSchema,
+                    input: { serverId: home, environmentId, ...(domainId === undefined ? {} : { domainId }) } });
+                if (method !== 'GET' || body !== undefined) throw new Error('Expected a bodyless Domain read');
+                return app.inject({ method, url: path, headers: {
                     [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.authorization.token,
                     [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
                     [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(root.authorization.binding.target),
                     [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
                         authorizationToken: root.authorization.token, effectActionId, target: root.authorization.binding.target,
                         installationId: root.controller.installationId, requestId: root.authorization.binding.requestId,
-                        method: 'GET', path, privateKey: key }),
+                        method, path, privateKey: key }),
                 } });
             };
             const selected = await read(template.id, domain.id);
@@ -1189,17 +1194,29 @@ describe('deployment children retain their controller Action authority', () => {
             // A Domain locator cannot borrow the parent relation for a different row.
             const wrongRow = await read(template.id, childDomain.id);
             expect(wrongRow.statusCode, wrongRow.body).toBe(404);
-            for (const data of [
-                { purpose: 'standard', previewTemplateEnvironmentId: null, previewRepositoryId: null,
-                    previewPullRequestId: null, previewTargetLinkId: null },
-                { purpose: 'preview', previewTemplateEnvironmentId: foreign.environment.id,
-                    previewRepositoryId: f.environment.projectSourceId, previewPullRequestId: '17', previewTargetLinkId: runtime.id },
-            ] as const) {
-                await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data });
-                const staleParent = await read(template.id, domain.id);
-                expect(staleParent.statusCode, staleParent.body).toBe(401);
-                expect(staleParent.json()).toMatchObject({ authorizationRefusal: 'deployment_metadata_environment' });
+            await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: {
+                purpose: 'standard', previewTemplateEnvironmentId: null, previewRepositoryId: null,
+                previewPullRequestId: null, previewTargetLinkId: null,
+            } });
+            const standardDomain = await read(f.environment.id, childDomain.id);
+            expect(standardDomain.statusCode, standardDomain.body).toBe(200);
+            expect(standardDomain.json()).toMatchObject({ ok: true, domain: { id: childDomain.id } });
+            const standardList = await read(f.environment.id);
+            expect(standardList.statusCode, standardList.body).toBe(200);
+            expect(standardList.json()).toMatchObject({ ok: true, domains: [{ id: childDomain.id }] });
+            for (const response of [await read(template.id), await read(f.environment.id, undefined, f, f.controller.keys.secretKey, 'another-home')]) {
+                expect(response.statusCode, response.body).toBe(401);
             }
+            const standardParent = await read(template.id, domain.id);
+            expect(standardParent.statusCode, standardParent.body).toBe(401);
+            expect(standardParent.json()).toMatchObject({ authorizationRefusal: 'deployment_metadata_environment' });
+            await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: {
+                purpose: 'preview', previewTemplateEnvironmentId: foreign.environment.id,
+                previewRepositoryId: f.environment.projectSourceId, previewPullRequestId: '17', previewTargetLinkId: runtime.id,
+            } });
+            const staleParent = await read(template.id, domain.id);
+            expect(staleParent.statusCode, staleParent.body).toBe(401);
+            expect(staleParent.json()).toMatchObject({ authorizationRefusal: 'deployment_metadata_environment' });
         }, { authentication: 'real' });
     });
 
@@ -2996,7 +3013,28 @@ describe('deployment children retain their controller Action authority', () => {
             createExternalActionAuthorizedRequestHeaders({ authorization, effectActionId, target,
                 installationId: f.controller.installationId, privateKey: f.controller.keys.secretKey,
                 method, path, ...(body === undefined ? {} : { body }) });
+        const destinationDomain = await db.deploymentDomain.create({ data: { environmentId: f.environment.id,
+            targetLinkId: f.link.id, createdByAccountId: f.account.id, state: 'active', ...await f.content('deployment-domain.v1') } });
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            for (const effect of [DEPLOYMENT_DOMAIN_GET_ACTION_ID_V1, DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1] as const) {
+                const spec = getActionSpec(effect);
+                const transport = spec.serverTransport;
+                if (!transport) throw new Error('Domain reads need their declared Home transport');
+                const domainInput = effect === DEPLOYMENT_DOMAIN_GET_ACTION_ID_V1 ? { domainId: destinationDomain.id } : {};
+                const readDomain = (environmentId: string, home: string) => {
+                    const { method, path, body } = bindHomeDomainHttpRequestV1({ transport, inputSchema: spec.inputSchema,
+                        input: { serverId: home, environmentId, ...domainInput } });
+                    if (method !== 'GET' || body !== undefined) throw new Error('Expected a bodyless Domain read');
+                    return app.inject({ method, url: path, headers: headers(method, path, body, effect) });
+                };
+                const own = await readDomain(f.environment.id, serverId);
+                expect(own.statusCode, own.body).toBe(200);
+                expect(own.json()).toMatchObject(effect === DEPLOYMENT_DOMAIN_GET_ACTION_ID_V1
+                    ? { ok: true, domain: { id: destinationDomain.id } } : { ok: true, domains: [{ id: destinationDomain.id }] });
+                for (const response of [await readDomain(unrelatedEnvironment.id, serverId), await readDomain(f.environment.id, 'another-home')]) {
+                    expect(response.statusCode, response.body).toBe(401);
+                }
+            }
             const admissionPath = `/v1/deployments/environments/${f.environment.id}/promote`;
             const admissionInput = { ...input, actionOperationId: crypto.randomUUID() };
             const admission = await app.inject({ method: 'POST', url: admissionPath, payload: admissionInput,
