@@ -157,6 +157,7 @@ export async function recordProviderAccountUsageSnapshotForSession(input: Readon
 > {
   const tracked = findTrackedSession(input.getChildren(), input.sessionId);
   if (!tracked) return { status: 'session_not_found' };
+  const sessionId = normalizeSessionId(tracked.happySessionId);
 
   const snapshot = ProviderAccountUsageSnapshotV1Schema.parse(input.snapshot);
   if (await hasProvenProviderAccountUsageSourceMismatch({
@@ -185,7 +186,7 @@ export async function recordProviderAccountUsageSnapshotForSession(input: Readon
   const publishRecordId = (): void => {
     void Promise.resolve().then(async () => {
       await input.publishRecordId?.({
-        sessionId: input.sessionId,
+        sessionId,
         recordId: recorded.recordId,
       });
     }).catch(() => {
@@ -200,7 +201,7 @@ export async function recordProviderAccountUsageSnapshotForSession(input: Readon
       {
         ...(authorizedObservation?.sources?.length ? { sources: authorizedObservation.sources } : {}),
         // Only publish a reference after the relay has the record.
-        confirmationSessionId: input.sessionId,
+        confirmationSessionId: sessionId,
         onPersisted: publishRecordId,
       },
     ) as ProviderAccountUsagePersistenceResult;

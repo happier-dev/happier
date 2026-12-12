@@ -92,6 +92,7 @@ export type ProviderAccountUsagePersistenceScheduler = Readonly<{
   ): Promise<
     | Readonly<{ status: 'enqueued'; enqueue: 'accepted' | 'coalesced' }>
     | Readonly<{ status: 'already_persisted'; reason: string }>
+    | Readonly<{ status: 'not_persisted'; reason: string }>
   >;
   flush(timeoutMs: number): Promise<unknown>;
   dispose(): void;
@@ -314,6 +315,7 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
       let accepted = false;
       let coalesced = false;
       let lastSuppressionReason = 'unchanged';
+      let confirmedSuppressionReason: string | null = null;
       const onPersisted = options?.onPersisted;
       let confirmed = false;
       // One observation may queue a write per source; it is confirmed by the first that lands.
@@ -324,14 +326,16 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
       };
       for (const source of normalizePersistenceSources(options)) {
         const persistenceKey = `${snapshot.recordId}\u0000${sourcePersistenceKey(source)}`;
+        const previous = stateByPersistenceKey.get(persistenceKey) ?? null;
         const decision = shouldPersistProviderAccountUsageSnapshot({
-          previous: stateByPersistenceKey.get(persistenceKey) ?? null,
+          previous,
           next: materialState,
           minFreshnessMs,
           nowMs: normalizeNonNegativeInteger(params.now()),
         });
         if (!decision.persist && !(options?.forceFreshness && decision.reason === 'unchanged')) {
           lastSuppressionReason = decision.reason;
+          if (previous) confirmedSuppressionReason = decision.reason;
           continue;
         }
 
@@ -357,7 +361,9 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
       if (accepted || coalesced) {
         return { status: 'enqueued', enqueue: accepted ? 'accepted' : 'coalesced' };
       }
-      return { status: 'already_persisted', reason: lastSuppressionReason };
+      return confirmedSuppressionReason === null
+        ? { status: 'not_persisted', reason: lastSuppressionReason }
+        : { status: 'already_persisted', reason: confirmedSuppressionReason };
     },
     flush: async (timeoutMs) => await scheduler.flushAll(timeoutMs),
     dispose: () => {

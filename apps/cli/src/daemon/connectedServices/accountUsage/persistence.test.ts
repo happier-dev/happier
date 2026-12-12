@@ -375,7 +375,7 @@ describe('provider account usage persistence', () => {
     const current = { ...createSnapshot(), fetchedAtMs: 10_000, observedAtMs: 10_000 };
     try {
       await expect(scheduler.recordInBandSnapshot(future)).resolves.toEqual({
-        status: 'already_persisted',
+        status: 'not_persisted',
         reason: 'future',
       });
       await expect(scheduler.recordInBandSnapshot(current)).resolves.toEqual({
