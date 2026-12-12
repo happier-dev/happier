@@ -1528,8 +1528,6 @@
     "sources/sync/domains/machines/machineIsolationPolicy.proposal.test.ts",
     "sources/sync/domains/machines/machineOwnershipGroups.test.ts",
     "sources/sync/domains/machines/machinePresenceNegotiation.test.ts",
-    "sources/sync/domains/machines/peer/mediation/observability/store.test.ts",
-    "sources/sync/domains/machines/peer/mediation/observability/subscriptions.test.ts",
     "sources/sync/domains/machines/peer/mediation/readPeerEndpointForServerScope.test.ts",
     "sources/sync/domains/machines/peer/mediation/rpc/client.test.ts",
     "sources/sync/domains/machines/peer/mediation/rpc/fallback.test.ts",
