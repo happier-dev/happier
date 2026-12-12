@@ -80,6 +80,15 @@ function createCredentials(): DataKeyCredentials {
 }
 
 describe('resolveEffectiveCodingPromptText', () => {
+  it.each([undefined, 'Custom instructions', null])('retains the reaction guidance in a Session prompt with base %s', async baseOverride => {
+    const args = { profileId: null, settings: {}, toolDelivery: 'unsupported' as const,
+      memoryRecallGuidanceEnabled: false, baseOverride };
+    const supported = await resolveEffectiveCodingPromptPlan({ ...args, sessionReactionsEnabled: true });
+    expect(supported.plan.blocks).toContainEqual(expect.objectContaining({ id: 'session.reactions', scope: 'session' }));
+    expect(supported.text.match(/<happier_reaction /g)).toHaveLength(1);
+    expect((await resolveEffectiveCodingPromptPlan(args)).text).not.toContain('<happier_reaction ');
+  });
+
   it.each(['native_mcp', 'native_extension', 'shell_bridge'] as const)('omits unavailable built-in tool guidance through %s', async toolDelivery => {
     const result = await resolveEffectiveCodingPromptPlan({ toolDelivery, settings: {}, profileId: null,
       toolDeliverySessionId: 'restricted-session', toolDeliveryDirectory: '/repo', memoryRecallGuidanceEnabled: true,

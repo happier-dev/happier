@@ -56,6 +56,8 @@ export type ResolveEffectiveCodingPromptArgs = Omit<CliPromptStackSystemAppendIn
   roleContext?: SessionRolePromptContextV1 | null;
   startupInstructions?: AgentSessionStartupInstructionsV1;
   executionRunsFeatureEnabled?: boolean;
+  /** The Session Home's admitted reaction support. */
+  sessionReactionsEnabled?: boolean;
   memoryRecallGuidanceEnabled?: boolean;
   agentId?: string | null | undefined;
   disableTodos?: boolean;
@@ -403,6 +405,11 @@ export async function resolveEffectiveCodingPromptPlan(
     modality: 'coding',
     blocks: [
       ...basePlan.blocks,
+      ...(args.sessionReactionsEnabled === true ? [{
+        id: 'session.reactions',
+        scope: 'session' as const,
+        text: 'Reactions: `<happier_reaction emoji="…">` is the user reacting with that emoji to the quoted message of yours. Treat it as a short reply to that message: on a question or proposal, 👍 ✅ 🚀 mean yes, go ahead, and 👎 ❌ mean no. Otherwise it is an acknowledgement, and a one-line reply is enough.',
+      }] : []),
       ...promptStackBlocks,
       ...(args.projectDesignPrompt ? [{ id: 'project.design_system', scope: 'user_prompt' as const, text: args.projectDesignPrompt }] : []),
       ...providerBehaviorBlocks,

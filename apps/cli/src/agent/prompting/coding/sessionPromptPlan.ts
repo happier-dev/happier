@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { isSessionHappierToolsEnabled } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
+import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { hasSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
 import { AgentSessionStartupInstructionsV1Schema } from '@happier-dev/protocol/runtime/agentSessionStartupInstructionsV1';
 import type { AgentSessionStartupInstructionsV1, SessionRolePromptContextV1, CodingPromptBehaviorV1 } from '@happier-dev/protocol';
@@ -126,7 +127,7 @@ export type SessionPromptPlanResolver = {
 export function createSessionPromptPlanResolver(params: Readonly<{
   opts: HostSessionRuntimeRunOptions;
   session: Pick<ApiSessionClient, 'sessionId' | 'getMetadataSnapshot' | 'enqueueSessionEventCommitted'>
-    & Partial<Pick<ApiSessionClient, 'getProjectKey'>>;
+    & Partial<Pick<ApiSessionClient, 'getProjectKey' | 'getServerFeaturesSnapshot'>>;
   agentId: string;
   /** The Session's own Agent facts; absent → the current catalog. */
   agentCatalog?: Parameters<typeof resolveAgentToolsDelivery>[1];
@@ -278,6 +279,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
       ...(builtInSkillInstructions ? [{ id: 'skills.built_in', scope: 'user_prompt' as const,
         text: `The following Happier built-in skill instructions are already loaded. Use them directly; no SKILL.md file read is needed.\n\n${builtInSkillInstructions}` }] : []),
     ];
+    const homeFeatures = params.session.getServerFeaturesSnapshot?.();
     const plan = await resolveEffectiveCodingPromptPlan({
       ...stackInputs,
       sessionMetadata,
@@ -288,6 +290,8 @@ export function createSessionPromptPlanResolver(params: Readonly<{
       roleContext: await params.resolveRoleContext?.(signal),
       startupInstructions: params.opts.agentSessionStartupInstructionsV1,
       executionRunsFeatureEnabled,
+      sessionReactionsEnabled: homeFeatures?.status === 'ready'
+        && readServerEnabledBit(homeFeatures.features, 'sessions.reactions') === true,
       agentId: params.agentId,
       toolDelivery,
       codeMode: params.codeMode,

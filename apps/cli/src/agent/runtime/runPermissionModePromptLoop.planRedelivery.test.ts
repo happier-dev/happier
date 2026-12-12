@@ -221,13 +221,17 @@ describe('session prompt-plan re-delivery', () => {
   });
 
   it('keeps an accepted native plan across compaction without restarting the conversation', async () => {
+    const plan = await resolveEffectiveCodingPromptPlan({
+      toolDelivery: 'native_mcp', settings: {}, profileId: null, baseOverride: null, sessionReactionsEnabled: true,
+    });
     const nativePlans: string[] = [];
     const deliveryState = { startupInstructionsSupported: true, revisionChanges: 'resume' as const };
     expect(await dispatchPlans([
-      { text: 'first', plan: 'ROLE', deliveryState, compact: 'completed' },
-      { text: 'after compaction', plan: 'ROLE', deliveryState },
+      { text: 'first', plan: plan.text, deliveryState, compact: 'completed' },
+      { text: 'after compaction', plan: plan.text, deliveryState },
     ], nativePlans)).toEqual(['first', 'after compaction']);
-    expect(nativePlans).toEqual(['ROLE']);
+    expect(nativePlans).toEqual([plan.text]);
+    expect(nativePlans[0]).toContain('<happier_reaction');
   });
   it('keeps the full plan on the existing fallback after the opened native runtime refuses startup instructions', async () => {
     const nativePlans: string[] = [];
@@ -255,13 +259,18 @@ describe('session prompt-plan re-delivery', () => {
   });
 
   it('keeps revision changes and compaction on fallback when native resume does not apply changes', async () => {
+    const plan = await resolveEffectiveCodingPromptPlan({
+      toolDelivery: 'native_mcp', settings: {}, profileId: null, baseOverride: 'ROLE_TWO', sessionReactionsEnabled: true,
+    });
     const nativePlans: string[] = [];
     const deliveryState = { startupInstructionsSupported: true };
-    expect(await dispatchPlans([
+    const prompts = await dispatchPlans([
       { text: 'first', plan: 'ROLE_ONE', deliveryState },
-      { text: 'changed', plan: 'ROLE_TWO', deliveryState, compact: 'completed' },
-      { text: 'after compaction', plan: 'ROLE_TWO', deliveryState },
-    ], nativePlans, 'ROLE_ONE')).toEqual(['first', `${supersedingPlan('ROLE_TWO')}\n\nchanged`, `${supersedingPlan('ROLE_TWO')}\n\nafter compaction`]);
+      { text: 'changed', plan: plan.text, deliveryState, compact: 'completed' },
+      { text: 'after compaction', plan: plan.text, deliveryState },
+    ], nativePlans, 'ROLE_ONE');
+    expect(prompts).toEqual(['first', `${supersedingPlan(plan.text)}\n\nchanged`, `${supersedingPlan(plan.text)}\n\nafter compaction`]);
+    expect(prompts.at(-1)).toContain('<happier_reaction');
     expect(nativePlans).toEqual([]);
   });
 
