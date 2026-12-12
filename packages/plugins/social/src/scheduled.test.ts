@@ -32,7 +32,7 @@ it('treats a project file import as an effect while exact Artifact attachment re
     }, sha256: photo.sha256, mimeType: 'image/png', size: 3 })).toBe(true);
 });
 
-function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { id: '1' } })) {
+function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { id: '1' } }), status = () => 201) {
     const { collection: store } = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id });
     const put = vi.fn(store.put);
     let exists = true;
@@ -160,7 +160,8 @@ function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { i
         },
         http: { async request(request: HttpRequest) {
             calls.push(request);
-            return { status: 201, finalUrl: request.url, headers: {}, body: Buffer.from(JSON.stringify(await respond(request))) };
+            const body = Buffer.from(JSON.stringify(await respond(request)));
+            return { status: status(), finalUrl: request.url, headers: {}, body };
         } },
     };
     function context(at: number, automated = false, triggerRevision: number = scheduledCause.triggerRevision,
@@ -1218,6 +1219,31 @@ describe('Social scheduled publication', () => {
                 ],
             });
         } finally { await host.dispose(); }
+    });
+
+    it('settles both accounts from one compose Action when the second provider request is refused', async () => {
+        const secondAccount = { ...account, accountId: 'bob' };
+        let requests = 0;
+        const fixture = harness(
+            () => ++requests === 1 ? { data: { id: 'published-1' } } : { title: 'Bad Request' },
+            () => requests === 1 ? 201 : 400,
+        );
+        const host = await fixture.actionHost();
+        try {
+            await expect(host.invokeAction(SOCIAL_ACTIONS.publish, { targets: [
+                { account, parts: [{ text: 'First account' }] },
+                { account: secondAccount, parts: [{ text: 'Second account' }] },
+            ] }, fixture.context(1000))).resolves.toMatchObject({ targets: [
+                { account, outcome: { status: 'published', posts: [{ id: 'published-1' }] } },
+                { account: secondAccount, outcome: { status: 'failed', cause: { code: 'provider_rejected' } } },
+            ] });
+            await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledList, {}, fixture.context(1001))).resolves.toMatchObject({
+                items: [{ account, outcome: { status: 'published', posts: [{ id: 'published-1' }] } }],
+            });
+        } finally { await host.dispose(); }
+        expect(fixture.calls.map(request => JSON.parse(Buffer.from(request.body!).toString()))).toEqual([
+            { text: 'First account' }, { text: 'Second account' },
+        ]);
     });
 
     it('returns the provider receipt if saving immediate history fails', async () => {
