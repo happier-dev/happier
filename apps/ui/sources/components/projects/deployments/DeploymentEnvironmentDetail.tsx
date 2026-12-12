@@ -76,6 +76,7 @@ import { readDeploymentNativeServiceRoster } from './databasePresentation';
 import { DeploymentSecretBindingsNotice } from './DeploymentSecretBindingsNotice';
 import type { DeploymentCiInput } from './DeploymentCiToken';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
 import { Text } from '@/components/ui/text/Text';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -1592,14 +1593,14 @@ export const DeploymentEnvironmentDetail = React.memo(
                       an Environment with no receipt at all has none: no strip of dashes waiting for one that will not come. */}
                   {activeReceipt || activeId || failedFirstContent ? (
                     <ItemGroup header="none" surface="none" style={styles.factsGroup}>
-                      <View style={styles.facts}><FactStrip
+                      <BareSectionContent><FactStrip
                         testID="project-deployments.environment.facts"
                         layout="columns" narrow={props.phone}
                         facts={activeReceipt || failedFirstContent
                           ? overviewFacts(detail, services.length, activeReceipt ? activeReceipt.facts.retainedPreviousCount ?? null : 0, latest?.state,
                             deploymentNoHealthCheckDetail(runtime), addCheck)
                           : overviewPendingFacts(detail, latest?.state, deploymentNoHealthCheckDetail(runtime), addCheck)}
-                      /></View>
+                      /></BareSectionContent>
                     </ItemGroup>
                   ) : null}
                 </>
@@ -2247,7 +2248,6 @@ const styles = StyleSheet.create((theme) => ({
   // The facts strip stands a section apart from the deploy card, on the page's one rhythm (DR4 D7).
   factsGroup: { marginTop: PAGE_LIST_METRICS.sectionGapPx },
   // Plain words on the page stand with its titles, a step in from the sheets.
-  facts: { paddingHorizontal: PAGE_LIST_METRICS.headingOpticalInsetPx },
   cellQuiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
   cellDanger: { color: theme.colors.state.danger.textForeground },
   serviceByline: { minWidth: 0, maxWidth: '100%', alignSelf: 'stretch' },

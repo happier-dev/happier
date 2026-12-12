@@ -42,7 +42,6 @@ import { WorkStatusGlyph } from '@/components/work/status/WorkStatusGlyph';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Typography } from '@/constants/Typography';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -58,6 +57,7 @@ import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { Modal } from '@/modal';
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
+import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
 import { useMachineDisplayNamesById, useServerScopedMachine } from '@/sync/store/hooks';
 import { t } from '@/text';
@@ -858,9 +858,11 @@ export const DeploymentReceiptDetail = React.memo(
               serverId={props.serverId} accountId={props.accountId} testID="project-deployments.receipt.volumeRemoval" />
             {stripFacts.length > 0 ? (
               <ItemGroup surface="none" testID="project-deployments.receipt.facts">
-                <View style={styles.facts}>
-                  <FactStrip facts={stripFacts} />
-                </View>
+                <BareSectionContent>
+                  <View style={styles.facts}>
+                    <FactStrip facts={stripFacts} />
+                  </View>
+                </BareSectionContent>
               </ItemGroup>
             ) : null}
             {/* What happened comes first (lab d3d): the log and steps, then the record of what was deployed. */}
@@ -1255,11 +1257,8 @@ const styles = StyleSheet.create((theme) => ({
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
   phoneAction: { flexGrow: 1 },
   bar: { gap: theme.space.s12 },
-  // Plain words on the page stand with its titles, a step in from the sheets.
-  facts: {
-    paddingHorizontal: PAGE_LIST_METRICS.headingOpticalInsetPx,
-    paddingBottom: theme.space.s8,
-  },
+  // The section stands the words on its text edge; the strip keeps a step of air before the log.
+  facts: { paddingBottom: theme.space.s8 },
   machineOfflineLine: {
     flexDirection: 'row',
     alignItems: 'center',
