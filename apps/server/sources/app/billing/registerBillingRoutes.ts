@@ -154,7 +154,16 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
     const reconcile: BillingReconcile = async (ref, request, transferFrom) =>
         await reconcileBillingForRef(ref, { polar, revenueCat, env: deps.env ?? await readRequestHomeEnv(request) }, transferFrom);
 
-    registerPolarSessions(app, deps.env, polar);
+    registerPolarSessions(app, deps.env, polar, async (accountId, request) => {
+        try {
+            await reconcile(accountId, request);
+            return true;
+        } catch (error) {
+            if (!isProviderError(error)) throw error;
+            log({ module: "billing", level: "warn" }, "Plan change provider verification unavailable");
+            return false;
+        }
+    });
     if (polar) registerTeamBillingRoutes(app, {
         env: deps.env, polar, customerReferralPolar: polar, canVerifyCheckout: Boolean(config.polar?.webhookSecret),
     });

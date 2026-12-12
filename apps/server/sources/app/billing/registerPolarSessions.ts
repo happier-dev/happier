@@ -131,7 +131,12 @@ function makeAccountSubscriberAdmission(
     };
 }
 
-export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | undefined, polar: ReturnType<typeof createPolarClient> | null): void {
+export function registerPolarSessions(
+    app: Fastify,
+    env: NodeJS.ProcessEnv | undefined,
+    polar: ReturnType<typeof createPolarClient> | null,
+    reconcilePlanChange: (accountId: string, request: object) => Promise<boolean>,
+): void {
     app.post("/v1/billing/portal", {
         preHandler: app.authenticate,
         schema: { response: {
@@ -263,7 +268,13 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
                 case "unrecognized": return reply.code(409).send({ error: "polar_subscription_active" });
                 case "capacity_reached": return reply.code(409).send({ error: "plan_capacity_reached" });
                 case "changed":
-                case "unchanged": return reply.send({ status: result.status });
+                case "unchanged": {
+                    // Repeating the approved change can verify an already updated subscription.
+                    if (!await reconcilePlanChange(request.userId, request)) {
+                        return reply.code(503).send({ error: "provider_unavailable" });
+                    }
+                    return reply.send({ status: result.status });
+                }
             }
         } catch (error) {
             if (!(error instanceof PolarRequestError)) throw error;

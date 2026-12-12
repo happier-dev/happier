@@ -3,6 +3,7 @@ import { BILLING_PLAN_CHANGE_PATH_V1, BillingPlanChangeResultV1Schema } from "@h
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { billingRoutes } from "./registerBillingRoutes";
 import { cancelPolarAccountPlanSubscription } from "./accountPlanSubscription";
@@ -158,8 +159,13 @@ describe("authenticated billing sessions", () => {
         });
     });
 
-    it("leaves a live Polar subscription alone when asked to open checkout", async () => {
+    it.each([false, true])("reconciles an approved plan change without a webhook (provider read interrupted: %s)", async (interruptRead) => {
         const liteProductId = "897b5f06-d925-45a8-8de7-af2815372d01";
+        const periodEnd = new Date(Date.now() + 86_400_000);
+        const member = await db.account.create({ data: {
+            publicKey: `active-plan-switch-${interruptRead}`, plan: "lite", planSource: "polar", planEndsAt: periodEnd,
+        } });
+        const memberHeaders = { "x-test-user-id": member.id };
         const switchEnv = {
             POLAR_ACCESS_TOKEN: "test-token",
             HAPPIER_PLANS__CONFIG: JSON.stringify({
@@ -178,39 +184,57 @@ describe("authenticated billing sessions", () => {
                 ],
             }),
         };
+        let currentProductId = liteProductId;
+        let failOrderRead = interruptRead;
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(String(input));
             if (url.pathname === "/v1/subscriptions/" && (!init?.method || init.method === "GET")) {
                 return Response.json({
                     items: [{
-                        id: "sub-live-lite", status: "active", product_id: liteProductId, recurring_interval: "month",
-                        product: { metadata: { happier_kind: "lite" } }, metadata: { reference_id: accountId },
+                        id: "sub-live-lite", status: "active", product_id: currentProductId, recurring_interval: "month",
+                        current_period_end: periodEnd.toISOString(), metadata: { reference_id: member.id },
+                        customer: { external_id: member.id },
                     }],
                     pagination: { total_count: 1, max_page: 1 },
                 });
             }
             if (url.pathname === "/v1/subscriptions/sub-live-lite" && init?.method === "PATCH") {
+                currentProductId = productId;
                 return Response.json({ id: "sub-live-lite", status: "active", product_id: productId });
+            }
+            if (url.pathname === "/v1/orders/") {
+                if (failOrderRead) return new Response("{}", { status: 503 });
+                return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
             }
             return new Response("{}", { status: 404 });
         });
         await withAuthenticatedTestApp((app) => billingRoutes(app, { env: switchEnv, fetchImpl }), async (app) => {
             const result = await app.inject({
-                method: "POST", url: "/v1/billing/checkout", headers,
+                method: "POST", url: "/v1/billing/checkout", headers: memberHeaders,
                 payload: { product: "plan:plus:month", returnUrl: "https://app.happier.dev/settings/plan" },
             });
             expect.soft(result.statusCode, result.body).toBe(409);
             expect.soft(result.json()).toEqual({ error: "polar_subscription_active" });
             expect(fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST" || init?.method === "PATCH")).toEqual([]);
-            const change = await app.inject({
-                method: "POST", url: BILLING_PLAN_CHANGE_PATH_V1, headers, payload: { offerId: "plus" },
+            expect(await db.account.findUniqueOrThrow({ where: { id: member.id } })).toMatchObject({ plan: "lite" });
+            const changePlan = () => app.inject({
+                method: "POST", url: BILLING_PLAN_CHANGE_PATH_V1, headers: memberHeaders, payload: { offerId: "plus" },
             });
+            const first = await changePlan();
+            if (interruptRead) {
+                expect(first.statusCode, first.body).toBe(503);
+                expect(first.json()).toEqual({ error: "provider_unavailable" });
+                expect(await db.account.findUniqueOrThrow({ where: { id: member.id } })).toMatchObject({ plan: "lite" });
+                failOrderRead = false;
+            }
+            const change = interruptRead ? await changePlan() : first;
             expect(change.statusCode, change.body).toBe(200);
-            expect(BillingPlanChangeResultV1Schema.parse(change.json())).toEqual({ status: "changed" });
+            expect(BillingPlanChangeResultV1Schema.parse(change.json())).toEqual({ status: interruptRead ? "unchanged" : "changed" });
             const writes = fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST" || init?.method === "PATCH");
             expect(writes.map(([input, init]) => ({
                 path: new URL(String(input)).pathname, body: JSON.parse(String(init?.body)),
             }))).toEqual([{ path: "/v1/subscriptions/sub-live-lite", body: { product_id: productId, proration_behavior: "prorate" } }]);
+            expect(await db.account.findUniqueOrThrow({ where: { id: member.id } })).toMatchObject({ plan: "plus", planSource: "polar" });
         });
     });
 
