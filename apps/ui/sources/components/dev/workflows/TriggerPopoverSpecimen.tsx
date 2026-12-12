@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { HostedDataViewScheduleFields, initialHostedScheduleDelivery, type HostedScheduleDeliveryDraft } from '@/components/workflows/triggers/HostedDataViewScheduleFields';
 import { TriggerPopover } from '@/components/workflows/triggers/TriggerPopover';
 import { TriggerRunsOnRow } from '@/components/workflows/triggers/TriggerRunsOnRow';
 import { TriggerArmCustodyRow } from '@/components/workflows/triggers/TriggerArmCustodyRow';
@@ -16,7 +17,8 @@ const noopAsync = async () => {};
 const noop = () => {};
 
 type CustodyScene = 'custody-hosted' | 'custody-home' | 'custody-own' | 'custody-team' | 'custody-channels';
-export type TriggerPopoverSpecimenScene = 'daily' | 'hourly' | 'new' | CustodyScene;
+type DeliveryScene = 'alert' | 'digest';
+export type TriggerPopoverSpecimenScene = 'daily' | 'hourly' | 'new' | DeliveryScene | CustodyScene;
 type Scene = TriggerPopoverSpecimenScene;
 
 /** The placement each custody scene stands for; Home's shared placement check picks the custody. */
@@ -29,7 +31,7 @@ const CUSTODY_PLACEMENTS: Readonly<Record<CustodyScene, AutomationArmingPlacemen
 };
 
 export function isTriggerPopoverSpecimenScene(value: string | undefined): value is Scene {
-  return value === 'daily' || value === 'hourly' || value === 'new' || (value !== undefined && value in CUSTODY_PLACEMENTS);
+  return value === 'daily' || value === 'hourly' || value === 'new' || value === 'alert' || value === 'digest' || (value !== undefined && value in CUSTODY_PLACEMENTS);
 }
 
 const FORMS: Readonly<Record<'daily' | 'hourly', TriggerFormValue>> = {
@@ -66,7 +68,8 @@ const FORMS: Readonly<Record<'daily' | 'hourly', TriggerFormValue>> = {
 };
 
 /**
- * Dev-only: the real trigger popover on a saved Account schedule (`?scene=daily|hourly|new`), or a new trigger
+ * Dev-only: the real trigger popover on a saved Account schedule (`?scene=daily|hourly|new`), a scheduled
+ * saved View that sends an alert or a digest (`?scene=alert|digest`, lab data-views v6 and v8), or a new trigger
  * with its unattended custody row (`?scene=custody-hosted|custody-home|custody-own|custody-team|custody-channels`; `custody-home` is a self-hosted Home), anchored
  * under a button the way a Library row anchors it. Never linked from product surfaces.
  */
@@ -75,6 +78,9 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene }>) {
   const [open, setOpen] = React.useState(true);
   // The Account host's Runs on row, on this Account's real Machines (AccountTriggersSection).
   const [project, setProject] = React.useState<WorkflowProjectTargetV1 | null>(null);
+  const [delivery, setDelivery] = React.useState<HostedScheduleDeliveryDraft>(
+    { ...initialHostedScheduleDelivery, ...(props.scene === 'alert' || props.scene === 'digest' ? { outcome: props.scene } : {}) });
+  const sends = props.scene === 'alert' || props.scene === 'digest';
   const saved = props.scene === 'daily' || props.scene === 'hourly' ? FORMS[props.scene] : null;
   const placement = props.scene in CUSTODY_PLACEMENTS ? CUSTODY_PLACEMENTS[props.scene as CustodyScene] : null;
   return (
@@ -105,7 +111,10 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene }>) {
               })}
           workflowOptions={[]}
           hostComplete={project !== null}
-          setRows={
+          showThen={!sends}
+          setRows={sends ? (
+            <HostedDataViewScheduleFields lifetime={null} artifactId="dev-checkout-conversion" draft={delivery} onChange={setDelivery} />
+          ) : (
             <>
               <TriggerRunsOnRow
                 testID="trigger-popover-specimen-runs-on"
@@ -116,7 +125,7 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene }>) {
               {placement ? <TriggerArmCustodyRow testID="trigger-popover-specimen-custody" placement={placement}
                 homeServerUrl={props.scene === 'custody-home' ? 'https://home.example.test' : HAPPIER_CLOUD_ORIGIN} /> : null}
             </>
-          }
+          )}
           machineId={null}
           onSubmit={noopAsync}
         />

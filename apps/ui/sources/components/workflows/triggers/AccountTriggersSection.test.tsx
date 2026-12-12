@@ -2064,11 +2064,9 @@ describe('Account Workflow Library and settings', () => {
                 expect.objectContaining({ id: 'digest' }),
             ]));
             await act(async () => result()?.props.onSelect('alert'));
-            const condition = menu('workflows-column-new-trigger-condition');
-            expect(condition?.props.items).toEqual(expect.arrayContaining([
-                expect.objectContaining({ id: 'threshold' }), expect.objectContaining({ id: 'percent_change' }),
-                expect.objectContaining({ id: 'anomaly' }),
-            ]));
+            for (const kind of ['threshold', 'percent_change', 'anomaly']) {
+                expect(screen.findByTestId(`workflows-column-new-trigger-condition:${kind}`)).not.toBeNull();
+            }
             expect(screen.findByTestId('workflows-column-new-trigger-destination')).not.toBeNull();
             expect(screen.findByTestId(submit)?.props.disabled).toBe(true);
             await act(async () => result()?.props.onSelect('read'));

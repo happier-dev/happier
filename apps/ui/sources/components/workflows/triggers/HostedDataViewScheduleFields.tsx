@@ -5,12 +5,21 @@ import {
     WorkflowHostedSeriesConditionV1Schema,
     type WorkflowHostedSeriesCondition,
 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { HappierField, HappierFieldRow, HappierRadioChoiceList, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { presentNotificationDestinationSelection } from '@/components/plugins/actions/presentNotificationDestinationSelection';
 import { useHostedWorkerSecretChoice } from '@/components/secrets/useHostedWorkerSecretChoice';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Item } from '@/components/ui/lists/Item';
+import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readHostedDataViewBacktestInput } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { resolveUiAccountActionFallbackMachineId } from '@/sync/ops/actions/accountActionDeps';
@@ -32,6 +41,7 @@ const conditionLabels = {
     percent_change: 'workflows.condition.percentChangeAdd',
     anomaly: 'workflows.condition.anomalyAdd',
 } as const;
+const conditionKinds = ['threshold', 'percent_change', 'anomaly'] as const satisfies readonly WorkflowHostedSeriesCondition['kind'][];
 const thresholdLabels = { above: 'workflows.bi.scheduledAbove', below: 'workflows.bi.scheduledBelow' } as const;
 const TELEGRAM_DELIVERY_CONSENT = { service: 'always_on', purpose: 'telegram_automation_result' } as const;
 
@@ -78,6 +88,9 @@ export function HostedDataViewScheduleFields({ lifetime, artifactId, draft, onCh
     };
     return <>
         <FieldSelect testID={`${fieldId}-result`} title={t('workflows.bi.scheduledResult')}
+            subtitle={outcome === 'read' ? undefined : [
+                ...(outcome === 'digest' ? [t('workflows.bi.scheduledDigestDisclosure')] : []), t('workflows.bi.scheduledMeter'),
+            ].join(' ')}
             items={Object.entries(resultLabels).map(([id, label]) => ({ id, title: t(label) }))}
             selectedId={outcome} onSelect={id => {
                 if (id === 'read' || id === 'alert' || id === 'digest') onChange({ ...draft, outcome: id, condition: null });
@@ -96,13 +109,14 @@ export function HostedDataViewScheduleFields({ lifetime, artifactId, draft, onCh
                 title={t('workflows.bi.scheduledDestinationUnavailable')} /> : null}
             {lifetime && destination ? <HostedDeliveryCredential lifetime={lifetime}
                 value={draft.credential} onChange={credential => onChange({ ...draft, credential })} /> : null}
-            <Item title={t(outcome === 'digest' ? 'workflows.bi.scheduledDigestDisclosure' : 'workflows.bi.scheduledMeter')}
-                subtitle={outcome === 'digest' ? t('workflows.bi.scheduledMeter') : undefined} showChevron={false} />
         </>}
     </>;
 }
 
+/** The three rules as choice rows, the chosen one opening its own numbers in place (lab data-views v6). */
 function HostedConditionFields({ onChange }: Readonly<{ onChange: (condition: WorkflowHostedSeriesCondition | null) => void }>) {
+    const { theme } = useUnistyles();
+    const pluginTheme = usePluginUiTheme(theme);
     const [kind, setKind] = React.useState<WorkflowHostedSeriesCondition['kind']>('threshold');
     const [parameters, setParameters] = React.useState<Record<string, string>>({});
     const [direction, setDirection] = React.useState<string>('above');
@@ -119,42 +133,62 @@ function HostedConditionFields({ onChange }: Readonly<{ onChange: (condition: Wo
         });
         onChange(parsed.success ? parsed.data : null);
     };
-    const numeric = (id: string, label: string) => <Item title={label} showChevron={false}
-        rightElement={<FieldTextInput testID={`${fieldId}-condition-${id}`} value={parameters[id] ?? ''}
+    const choose = (id: WorkflowHostedSeriesCondition['kind']) => {
+        setKind(id);
+        setDirection(id === 'threshold' ? 'above' : 'increase');
+        setParameters({});
+        setSeasonality('none');
+        onChange(null);
+    };
+    const field = (id: string, label: string, hint?: string) => <HappierField label={label} hint={hint} theme={pluginTheme}>
+        <FieldTextInput testID={`${fieldId}-condition-${id}`} value={parameters[id] ?? ''}
             keyboardType="decimal-pad" accessibilityLabel={label} onChangeText={value => {
                 const next = { ...parameters, [id]: value };
                 setParameters(next);
                 change(next);
-            }} />} />;
-    const directions = kind === 'threshold' ? thresholdLabels : workflowPercentChangeDirectionLabels;
-    return <>
-        <FieldSelect testID={`${fieldId}-condition`} title={t('workflows.bi.scheduledCondition')}
-            items={Object.entries(conditionLabels).map(([id, label]) => ({ id, title: t(label) }))}
-            selectedId={kind} onSelect={id => {
-                if (id !== 'threshold' && id !== 'percent_change' && id !== 'anomaly') return;
-                setKind(id);
-                setDirection(id === 'threshold' ? 'above' : 'increase');
-                setParameters({});
-                setSeasonality('none');
-                onChange(null);
             }} />
-        {kind === 'anomaly' ? null : <FieldSelect testID={`${fieldId}-condition-direction`}
-            title={t(kind === 'threshold' ? 'workflows.bi.scheduledThreshold' : 'workflows.condition.percentChangeDirection')}
-            items={Object.entries(directions).map(([id, label]) => ({ id, title: t(label) }))}
-            selectedId={direction} onSelect={id => { setDirection(id); change(parameters, id); }} />}
-        {numeric('value', t(kind === 'threshold' ? 'workflows.bi.scheduledValue'
-            : kind === 'percent_change' ? 'workflows.condition.percentChangeThreshold' : 'workflows.condition.anomalyScore'))}
-        {kind !== 'threshold' ? <>
-            <FieldSelect testID={`${fieldId}-condition-seasonality`} title={t('workflows.condition.anomalySeasonality')}
-                items={Object.entries(metricSeriesSeasonalityLabels).map(([id, label]) => ({ id, title: t(label) }))}
-                selectedId={seasonality} onSelect={id => { setSeasonality(id); change(parameters, direction, id); }} />
-            {numeric('minAbsoluteChange', t('workflows.condition.anomalyMinAbsolute'))}
-            {numeric('minPercentChange', t('workflows.condition.anomalyMinPercent'))}
-        </> : null}
-        {numeric('cooldown', t('workflows.condition.anomalyCooldownMinutes'))}
-        <Item title={t('workflows.condition.anomalyCooldownNote')} showChevron={false} />
+    </HappierField>;
+    const labelled = (labels: Readonly<Record<string, Parameters<typeof t>[0]>>) =>
+        Object.entries(labels).map(([id, label]) => ({ id, label: t(label) }));
+    const setNextDirection = (id: string) => { setDirection(id); change(parameters, id); };
+    const detail = kind === 'threshold' ? <>
+        <View style={styles.direction}>
+            <SegmentedTabBar tabs={labelled(thresholdLabels)} activeTabId={direction} onSelectTab={setNextDirection}
+                role="radiogroup" segmentSizing="content" accessibilityLabel={t('workflows.bi.scheduledThreshold')}
+                testIDPrefix={`${fieldId}-condition-direction`} />
+        </View>
+        {field('value', t('workflows.bi.scheduledValue'))}
+    </> : <>
+        {kind === 'percent_change' ? <SegmentedChoiceItem presentation="flow" title={t('workflows.condition.percentChangeDirection')}
+            options={labelled(workflowPercentChangeDirectionLabels)} value={direction} onChange={setNextDirection}
+            testIDPrefix={`${fieldId}-condition-direction`} /> : null}
+        {field('value', t(kind === 'percent_change' ? 'workflows.condition.percentChangeThreshold' : 'workflows.condition.anomalyScore'))}
+        <SegmentedChoiceItem presentation="flow" title={t('workflows.condition.anomalySeasonality')}
+            options={labelled(metricSeriesSeasonalityLabels)} value={seasonality}
+            onChange={id => { setSeasonality(id); change(parameters, direction, id); }}
+            testIDPrefix={`${fieldId}-condition-seasonality`} />
+        <HappierFieldRow stack="narrow">
+            {field('minAbsoluteChange', t('workflows.condition.anomalyMinAbsolute'))}
+            {field('minPercentChange', t('workflows.condition.anomalyMinPercent'))}
+        </HappierFieldRow>
     </>;
+    return <CorePluginUiPresentationScope>
+        <View style={styles.condition}>
+            <Text style={styles.conditionTitle}>{t('workflows.bi.scheduledCondition')}</Text>
+            <HappierRadioChoiceList presentation="rows" theme={pluginTheme} value={kind} onChange={choose}
+                accessibilityLabel={t('workflows.bi.scheduledCondition')} testIDPrefix={`${fieldId}-condition`}
+                options={conditionKinds.map(id => ({ id, title: t(conditionLabels[id]), detail: id === kind ? detail : undefined }))} />
+            {field('cooldown', t('workflows.condition.anomalyCooldownMinutes'), t('workflows.condition.anomalyCooldownNote'))}
+        </View>
+    </CorePluginUiPresentationScope>;
 }
+
+const styles = StyleSheet.create((theme) => ({
+    // The trigger popover owns the inset its rows and this block share.
+    condition: { paddingVertical: theme.space.s8, gap: theme.space.s12 },
+    conditionTitle: { ...Typography.default(), ...happierPageTextMetrics('rowTitle'), color: theme.colors.text.primary },
+    direction: { alignItems: 'flex-start' },
+}));
 
 function HostedDeliveryCredential({ lifetime, value, onChange }: Readonly<{
     lifetime: ServerAccountScopeLifetime;
