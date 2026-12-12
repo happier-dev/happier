@@ -2900,11 +2900,9 @@ async function workerRuntimeEntryLoads(argv, entry) {
     || !graphs || ![base, tree, controllerTree].every(value => /^[a-f0-9]{40,64}$/u.test(value ?? ''))) return 75;
   const slugState = join(homedir(), WORKER_STATE, slug);
   const repo = join(slugState, 'repo.git');
-  // A pending entry load must never hold the compiler's warm worktree.
-  const state = join(slugState, `lane-${RUNTIME_ENTRY_LANE}`);
-  const worktree = join(state, 'worktree');
-  mkdirSync(state, { recursive: true });
-  return await withWorkspaceBundleLock(async () => {
+  const pool = join(slugState, `lane-${RUNTIME_ENTRY_LANE}`);
+  return await withExactGateWorktree(pool, async state => {
+    const worktree = join(state, 'worktree');
     const { assertCommitGateDisk } = await import('./commitGateScratch.mjs');
     try { assertCommitGateDisk(process.env, state); }
     catch (error) {
@@ -2935,7 +2933,7 @@ async function workerRuntimeEntryLoads(argv, entry) {
     const child = spawn(command[0], command.slice(1), { cwd: worktree, stdio: 'inherit' });
     const [status] = await once(child, 'close');
     return status ?? 75;
-  }, { lockPath: join(state, 'worktree.lock'), timeoutMs: null });
+  });
 }
 
 async function workerCoherence(argv, entry) {

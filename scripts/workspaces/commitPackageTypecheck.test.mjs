@@ -2815,6 +2815,32 @@ test('controller declaration scratch is removed on failure and after cancellatio
   }
 });
 
+test('entry-load worker uses another exact slot while the first is held', { skip: process.platform === 'win32' }, async t => {
+  const home = await mkdtemp(join(tmpdir(), 'entry-load-slots-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const worker = join(home, '.happier-stack/cache/commit-typecheck-worker/fixture');
+  const state = join(worker, 'lane-entryloads');
+  const slot = join(state, 'slot-2');
+  const worktree = join(slot, 'worktree');
+  const repo = join(worker, 'repo.git');
+  await mkdir(join(worktree, 'scripts/workspaces'), { recursive: true });
+  await mkdir(join(worktree, 'node_modules'));
+  execFileSync('git', ['init', '--quiet', '--bare', repo]);
+  const tree = execFileSync('git', ['--git-dir', repo, 'mktree'], { input: '', encoding: 'utf8' }).trim();
+  await writeFile(join(slot, 'worktree-tree'), tree);
+  await writeFile(join(slot, 'dependencies-generation'), 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+  await writeFile(join(worktree, 'scripts/workspaces/commitTreeEntryLoads.mjs'), 'console.log("entry-load slot reached");\n');
+  await withWorkspaceBundleLock(async () => {
+    const result = spawnSync(process.execPath, [
+      fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url)), '--worker-runtime-entry-loads',
+      '--slug=fixture', '--ref=rolling-entryloads', `--base=${tree}`, `--tree=${tree}`,
+      `--tooling-tree=${tree}`, '--graphs=[]',
+    ], { env: { ...process.env, HOME: home, HAPPIER_DEV_TARGET_EXECUTION: '1' }, encoding: 'utf8', timeout: 5000 });
+    assert.equal(result.status, 0, result.stderr || result.error?.message);
+    assert.match(result.stdout, /entry-load slot reached/u);
+  }, { lockPath: join(state, 'worktree.lock') });
+});
+
 test('exact gate worktree jobs can hold four distinct turns at once', async t => {
   const state = await mkdtemp(join(tmpdir(), 'exact-commit-pool-'));
   t.after(() => rm(state, { recursive: true, force: true }));
