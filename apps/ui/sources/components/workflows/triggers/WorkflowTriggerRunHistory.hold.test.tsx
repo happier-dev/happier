@@ -290,6 +290,39 @@ it('states consumption without claiming a start while the occurrence is unread',
   expect(screen.getTextContent()).not.toContain(t('workflows.runState.succeeded'));
 });
 
+it('links a paused Folder Watch warning to the observing Machine on its Home', async () => {
+  const { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture, selectWorkflowAutomationListFixture } =
+    await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+  const { createAutomationDefinitionSummary } = await import('@/sync/domains/automations/automationDefinitionProjection');
+  const { machinePageHref } = await import('@/components/machines/page/machinePageHref');
+  const eventRef = { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' };
+  const watcher = { machineId: 'files-machine', pluginId: eventRef.pluginId, materializationId: 'folder-watcher' };
+  const trigger = createWorkflowAutomationTriggerDetailFixture('hourly', { triggerId, trigger: {
+    kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: 'inbox', sourceContractVersion: 1,
+    displayLabel: '/files/inbox', sourceConfig: { v: 1, directoryPath: '/files/inbox', machineId: watcher.machineId },
+    filter: null, maximumObservationAgeMs: null,
+    observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: watcher },
+  } }, 1);
+  if (trigger.kind !== 'pluginEvent') throw new Error('Expected the Folder Watch source');
+  const fixture = { ...createWorkflowAutomationDetailFixture({ id: 'hourly', revision: 1 }), triggers: [{
+    ...trigger, sourceStatus: { automationId: 'hourly', triggerId, triggerRevision: trigger.revision, eventRef,
+      sourceSelectorId: trigger.sourceSelectorId, reporterMaterializationRef: watcher,
+      reporterSourceCustody: { kind: 'managed' as const, immutableGenerationId: 'folder-installation', installSource: 'archive' as const },
+      state: 'backingOff' as const, code: 'watcher_error', lastObservedAt: null, lastDispositionAt: null,
+      nextRetryAt: null, observedCount: 0, admittedCount: 0, skippedCount: 0, revision: 1 },
+  }] };
+  const page = selectWorkflowAutomationListFixture([fixture], {});
+  home.answer(serverId, '/v3/automations', { body: page });
+  storage.getState().applyAutomations(page.automations.map(createAutomationDefinitionSummary), null);
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  const warningId = 'session-work-trigger-history:hourly-observation';
+  await waitForHomeGovernance(() => expect(screen.findByTestId(warningId)).not.toBeNull());
+  expect(screen.getTextContent()).toContain(t('settingsPlugins.eventAutomationComposer.sourceStatusState.backingOff'));
+  expect(screen.findByTestId(`${warningId}-action`)).not.toBeNull();
+  await screen.pressByTestIdAsync(`${warningId}-action`);
+  expect(routerPush).toHaveBeenLastCalledWith(machinePageHref({ door: 'rail', target: { machineId: watcher.machineId, serverId } }));
+});
+
 it('renders compact trigger disposition rows when present and omits them when empty', async () => {
   const emptyScreen = await renderScreen(
     <WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />,

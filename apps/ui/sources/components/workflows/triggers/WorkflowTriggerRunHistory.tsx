@@ -27,6 +27,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatAutomationTriggerObservationWarning } from '@/components/automations/list/automationListFormatting';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { createWorkflowDefinitionRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { presentScheduleHold, type ScheduleHold } from './scheduleHoldPresentation';
 import { describeKnownWorkflowRunFailure, formatWorkflowRunMissedCause } from '../presentation/workflowProblemPresentation';
@@ -485,10 +486,14 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
         });
     });
 
-    const automation = useAutomation(props.automationId, { serverId: props.accountLifetime?.scope.serverId });
-    const observationWarning = formatAutomationTriggerObservationWarning(
-        automation?.triggers.find(trigger => trigger.id === props.triggerId), automation?.enabled,
-    );
+    const sourceHomeId = read.accountLifetime?.scope.serverId ?? props.accountLifetime?.scope.serverId;
+    const automation = useAutomation(props.automationId, { serverId: sourceHomeId });
+    const savedTrigger = automation?.triggers.find(trigger => trigger.id === props.triggerId);
+    const observationWarning = formatAutomationTriggerObservationWarning(savedTrigger, automation?.enabled);
+    const observation = savedTrigger?.kind === 'pluginEvent' ? savedTrigger.observation : undefined;
+    const observingMachineId = observation?.kind === 'checkpointedPull' || observation?.kind === 'socket'
+        ? observation.watcher?.machineId
+        : undefined;
     const isCurrentRoute = useEventCallback(() => read.accountLifetime?.isCurrent() === true);
     const serverId = read.serverId;
     const nextRunAt = props.nextRunAt ?? null;
@@ -531,7 +536,13 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
         {automation ? <AutomationHistoryGapRecoveryAction automation={automation} triggerId={props.triggerId}
             isCurrentRoute={isCurrentRoute} rereadAutomationStatus={sync.refreshAutomations} /> : null}
         {observationWarning ? <SurfaceFreshnessLine testID={`session-work-trigger-history:${props.automationId}-observation`}
-            tone="warning" reason={observationWarning} /> : null}
+            tone="warning" reason={observationWarning} action={observingMachineId && sourceHomeId ? {
+                label: t('workflows.triggers.activity.history.openSourceMachine'),
+                onPress: () => {
+                    if (isCurrentRoute()) router.push(machinePageHref({ door: 'rail',
+                        target: { machineId: observingMachineId, serverId: sourceHomeId } }) as never);
+                },
+            } : undefined} /> : null}
         {/* The hold says why in full: it wraps, and Open run moves beneath it when the row is narrow (R11 M8). */}
         {held ? <Item testID={`session-work-trigger-history:${props.automationId}-held`} title={held.text} mode="info"
             titleLines={0} accessoryLayout="adaptive"

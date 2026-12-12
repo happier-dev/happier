@@ -42,6 +42,7 @@ export const en = {
             filterRejected: "Filter rejected",
             noMatch: "No matching event",
             sourceUnavailable: "Source unavailable",
+            openSourceMachine: "Open observing Machine",
             failed: "Failed",
             stepSource: "Source",
             stepMatch: "Match",
