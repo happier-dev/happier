@@ -5466,6 +5466,29 @@ test('unlisted Vitest configs retain their inherited workspace-source resolver i
   }
 });
 
+test('a UI diagnostic config that keeps its source resolver and only adds setup files skips package publication', async t => {
+  const root = fileURLToPath(new URL('../../../../../', import.meta.url));
+  const fixture = await createTempFixture(t, { prefix: 'hstack-ui-diagnostic-policy-' });
+  const cwd = fixture.path('apps/ui');
+  const diagnostics = fixture.path('.project/tmp/diag');
+  await mkdir(cwd, { recursive: true });
+  await mkdir(diagnostics, { recursive: true });
+  copyFileSync(join(root, 'apps/ui/vitest.config.ts'), join(cwd, 'vitest.config.ts'));
+  const config = join(diagnostics, 'vitest.hang.config.ts');
+  const args = ['pnpm', 'exec', 'vitest', 'run', '--config', '../../.project/tmp/diag/vitest.hang.config.ts',
+    'sources/sync/runtime/orchestration/connectionManager.abortOnSwitch.test.ts'];
+  const base = `import base from '../../../apps/ui/vitest.config';
+const config = base as { plugins?: unknown[]; test?: { setupFiles?: string[] } };
+config.plugins = [{ name: 'trace' }, ...(config.plugins ?? [])];
+config.test = { ...(config.test ?? {}), setupFiles: [...(config.test?.setupFiles ?? []), './trace.ts'] };`;
+  for (const [extra, expected] of [['', 'source-test'], ['config.test = { globalSetup: pickSetup() };', 'runtime'],
+    ['config.plugins = [];', 'runtime']]) {
+    await writeFile(config, `${base}\n${extra}\nexport default base;\n`);
+    const policy = resolveRemoteCommandPolicy(args, { repoRoot: fixture.root, cwd });
+    assert.equal(policy.kind, expected, extra);
+  }
+});
+
 test('SDK resolver forwarding is source preparation across plugin defaults and dispatchers', async t => {
   const root = fileURLToPath(new URL('../../../../../', import.meta.url));
   const fixture = await createTempFixture(t, { prefix: 'hstack-sdk-source-policy-' });

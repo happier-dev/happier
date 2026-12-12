@@ -7,8 +7,8 @@ import {
 
 // The `plugins: [...]` list text with nested brackets balanced (`?? []` inside
 // an element must not end the list).
-function pluginListText(source) {
-  const start = /\bplugins\s*:\s*\[/u.exec(source);
+function pluginListText(source, declaration = /\bplugins\s*:\s*\[/u) {
+  const start = declaration.exec(source);
   if (!start) return null;
   let depth = 0;
   for (let index = start.index + start[0].length - 1; index < source.length; index += 1) {
@@ -61,6 +61,18 @@ export function readVitestSourcePreparation(repoRoot, configPath, env = {}) {
     if (!directResolver) {
       for (const match of source.matchAll(/import\s+(\w+)(?:\s*,\s*\{[^}]*\})?\s+from\s+['"]((?:\.\.?\/)[^'"]*vitest(?:\.[\w-]+)*\.config)(?:\.ts)?['"]/gu)) {
         const baseName = new RegExp(`\\bconst\\s+(\\w+)\\s*=\\s*${match[1]}(?:\\s+as\\s+[^;]+)?;`, 'u').exec(source)?.[1] ?? match[1];
+        // A diagnostic wrapper can add a tracing plugin while forwarding
+        // every base plugin and preserving the base test configuration.
+        const assignment = new RegExp(`\\b${baseName}\\.plugins\\s*=\\s*\\[`, 'u');
+        const additions = pluginListText(source, assignment);
+        if (additions !== null
+          && new RegExp(`\\bexport\\s+default\\s+${match[1]}\\s*;`, 'u').test(source)
+          && new RegExp(`\\.\\.\\.\\(${baseName}\\.plugins\\s*\\?\\?\\s*\\[\\]\\)`, 'u').test(additions)
+          && source.match(new RegExp(`\\b${baseName}\\.plugins\\s*=`, 'gu'))?.length === 1
+          && !/\bglobalSetup\b/u.test(source)) {
+          inherited = read(resolve(dirname(path), `${match[2]}.ts`));
+          if (inherited) break;
+        }
         // Forwarding the complete plugin list preserves the source resolver
         // without inheriting the base config's test/globalSetup options.
         if (new RegExp(`\\bplugins\\s*:\\s*${baseName}\\.plugins\\s*[,}]`, 'u').test(source)
