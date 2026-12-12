@@ -18150,6 +18150,7 @@ const shareSheetTranslations = { 'zh-Hans': {
             moveOut: { title: ({ name }) => `移出 ${name}？`, message: "移出后将移除文件夹授予的访问权限。", loses: "失去文件夹授予的权限", confirm: "移动并移除访问权限" },
             inside: "位于",
             topLevel: "顶层",
+            preparingKeys: ({ completed, total }) => `正在准备密钥 · ${completed}/${total}`,
             errors: { cycle: "文件夹不能移入其自身的子文件夹。", forbidden: "只有文件夹所有者或管理员可以更改此项。", notFound: "此文件夹已不可用。", subjectUnavailable: "此人员、群组或团队无法获得访问权限。", failed: "无法更新文件夹。请重试。", keysPending: "部分项目仍在为新成员封存。请重试以完成。" },
         },
         documents: {

@@ -18210,6 +18210,7 @@ const shareSheetTranslations = { es: {
             moveOut: { title: ({ name }) => `¿Sacar de ${name}?`, message: "Sacarlo quita el acceso que daba la carpeta.", loses: "Pierde lo que daba la carpeta", confirm: "Mover y quitar acceso" },
             inside: "Dentro de",
             topLevel: "Nivel superior",
+            preparingKeys: ({ completed, total }) => `Preparando claves · ${completed} de ${total}`,
             errors: { cycle: "Una carpeta no puede moverse a una de sus propias carpetas.", forbidden: "Solo el propietario de la carpeta o un admin puede cambiar esto.", notFound: "Esta carpeta ya no está disponible.", subjectUnavailable: "Esta persona, grupo o equipo no puede recibir acceso.", failed: "No se pudo actualizar la carpeta. Inténtalo de nuevo.", keysPending: "Algunos elementos aún se están sellando para las personas nuevas. Inténtalo de nuevo para terminar." },
         },
         documents: {

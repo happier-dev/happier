@@ -18260,6 +18260,7 @@ const shareSheetTranslations = { pt: {
             moveOut: { title: ({ name }) => `Tirar de ${name}?`, message: "Tirá-lo remove o acesso que a pasta dava.", loses: "Perde o que a pasta dava", confirm: "Mover e remover acesso" },
             inside: "Dentro de",
             topLevel: "Nível superior",
+            preparingKeys: ({ completed, total }) => `A preparar chaves · ${completed} de ${total}`,
             errors: { cycle: "Uma pasta não pode ser movida para uma das suas próprias pastas.", forbidden: "Só o proprietário da pasta ou um admin pode alterar isto.", notFound: "Esta pasta já não está disponível.", subjectUnavailable: "Esta pessoa, grupo ou equipa não pode receber acesso.", failed: "Não foi possível atualizar a pasta. Tenta novamente.", keysPending: "Alguns itens ainda estão a ser selados para as novas pessoas. Tenta novamente para terminar." },
         },
         documents: {

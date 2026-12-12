@@ -66,8 +66,11 @@ export type SharedFolderKeyPreparationOutcome = Readonly<{
   failedArtifactIds: readonly string[];
 }>;
 
+export type SharedFolderKeyPreparationProgress = Readonly<{ completed: number; total: number }>;
+
 export type SharedFolderKeyPreparationOptions = Readonly<{
   signal?: AbortSignal;
+  onProgress?: (progress: SharedFolderKeyPreparationProgress) => void;
   /** Optional key opener override for tests or callers with an already-opened key cache. */
   openDataKey?: (artifactId: string, encryptedDataKey: string) => Promise<Uint8Array | null>;
   openProvenanceDataKey?: (artifactId: string, encryptedProvenanceDataKey: string) => Promise<Uint8Array | null>;
@@ -184,7 +187,9 @@ export async function prepareSharedFolderArtifactKeys(
   let preparedPairs = 0;
   let skippedPlain = 0;
   const failedArtifactIds: string[] = [];
+  let completed = 0;
   try {
+    options.onProgress?.({ completed, total: byArtifact.size });
     if (options.openDataKey) {
       transport = await captureActionAccountTransport(scope, options.signal);
     } else {
@@ -259,6 +264,9 @@ export async function prepareSharedFolderArtifactKeys(
           preparedPairs += committed.appliedRecipientAccountIds.length;
         } catch {
           failedArtifactIds.push(artifactId);
+        } finally {
+          completed += 1;
+          options.onProgress?.({ completed, total: byArtifact.size });
         }
       }
     }));

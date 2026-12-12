@@ -18288,6 +18288,7 @@ const shareSheetTranslations = { ca: {
             moveOut: { title: ({ name }) => `Treure de ${name}?`, message: "Treure’l elimina l’accés que donava la carpeta.", loses: "Perd el que donava la carpeta", confirm: "Mou i treu l’accés" },
             inside: "Dins de",
             topLevel: "Nivell superior",
+            preparingKeys: ({ completed, total }) => `Preparant les claus · ${completed} de ${total}`,
             errors: { cycle: "Una carpeta no es pot moure a una de les seves pròpies carpetes.", forbidden: "Només el propietari de la carpeta o un admin pot canviar-ho.", notFound: "Aquesta carpeta ja no està disponible.", subjectUnavailable: "Aquesta persona, grup o equip no pot rebre accés.", failed: "No s’ha pogut actualitzar la carpeta. Torna-ho a provar.", keysPending: "Alguns elements encara s’estan segellant per a les persones noves. Torna-ho a provar per acabar." },
         },
         documents: {

@@ -18084,6 +18084,7 @@ const shareSheetTranslations = { de: {
             moveOut: { title: ({ name }) => `Aus ${name} verschieben?`, message: "Das Herausverschieben entfernt den Zugriff, den der Ordner gab.", loses: "Verliert, was der Ordner gab", confirm: "Verschieben und Zugriff entfernen" },
             inside: "In",
             topLevel: "Oberste Ebene",
+            preparingKeys: ({ completed, total }) => `Schlüssel werden vorbereitet · ${completed} von ${total}`,
             errors: { cycle: "Ein Ordner kann nicht in einen seiner eigenen Ordner verschoben werden.", forbidden: "Nur der Eigentümer des Ordners oder ein Admin kann das ändern.", notFound: "Dieser Ordner ist nicht mehr verfügbar.", subjectUnavailable: "Diese Person, Gruppe oder dieses Team kann keinen Zugriff erhalten.", failed: "Der Ordner konnte nicht aktualisiert werden. Versuche es erneut.", keysPending: "Einige Elemente werden noch für neue Personen versiegelt. Versuche es erneut, um abzuschließen." },
         },
         documents: {

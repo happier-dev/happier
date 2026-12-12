@@ -93,6 +93,7 @@ export type ShareSheetTranslations = Readonly<{
         moveOut: Readonly<{ title: (params: Readonly<{ name: string }>) => string; message: string; loses: string; confirm: string }>;
         inside: string;
         topLevel: string;
+        preparingKeys: (progress: { completed: number; total: number }) => string;
         errors: Readonly<{ cycle: string; forbidden: string; notFound: string; subjectUnavailable: string; failed: string; keysPending: string }>;
     }>;
     documents: Readonly<{
@@ -241,6 +242,7 @@ export const shareSheetTranslationsEnglish = { en: {
             moveOut: { title: ({ name }) => `Move out of ${name}?`, message: "Moving it out removes the access the folder gave.", loses: "Loses what the folder gave", confirm: "Move and remove access" },
             inside: "Inside",
             topLevel: "Top level",
+            preparingKeys: ({ completed, total }) => `Preparing keys · ${completed} of ${total}`,
             errors: { cycle: "A folder can’t move into one of its own folders.", forbidden: "Only the folder’s owner or an admin can change this.", notFound: "This folder is no longer available.", subjectUnavailable: "This person, group, or Team can’t receive access.", failed: "Couldn’t update the folder. Try again.", keysPending: "Some items are still being sealed for new people. Try again to finish." },
         },
         documents: {

@@ -18274,6 +18274,7 @@ const shareSheetTranslations = { it: {
             moveOut: { title: ({ name }) => `Spostare fuori da ${name}?`, message: "Spostarlo fuori rimuove l’accesso dato dalla cartella.", loses: "Perde ciò che dava la cartella", confirm: "Sposta e rimuovi accesso" },
             inside: "Dentro",
             topLevel: "Livello superiore",
+            preparingKeys: ({ completed, total }) => `Preparazione delle chiavi · ${completed} di ${total}`,
             errors: { cycle: "Una cartella non può essere spostata in una delle sue cartelle.", forbidden: "Solo il proprietario della cartella o un admin può cambiarlo.", notFound: "Questa cartella non è più disponibile.", subjectUnavailable: "Questa persona, gruppo o team non può ricevere accesso.", failed: "Impossibile aggiornare la cartella. Riprova.", keysPending: "Alcuni elementi sono ancora in fase di sigillatura per le nuove persone. Riprova per completare." },
         },
         documents: {

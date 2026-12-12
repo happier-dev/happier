@@ -18170,6 +18170,7 @@ const shareSheetTranslations = { 'zh-Hant': {
             moveOut: { title: ({ name }) => `移出 ${name}？`, message: "移出後將移除資料夾授予的存取權。", loses: "失去資料夾授予的權限", confirm: "移動並移除存取權" },
             inside: "位於",
             topLevel: "最上層",
+            preparingKeys: ({ completed, total }) => `正在準備金鑰 · ${completed}/${total}`,
             errors: { cycle: "資料夾不能移入其自身的子資料夾。", forbidden: "只有資料夾擁有者或管理員可以變更此項。", notFound: "此資料夾已無法使用。", subjectUnavailable: "此人員、群組或團隊無法取得存取權。", failed: "無法更新資料夾。請再試一次。", keysPending: "部分項目仍在為新成員封存。請再試一次以完成。" },
         },
         documents: {

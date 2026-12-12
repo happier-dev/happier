@@ -18302,6 +18302,7 @@ const shareSheetTranslations = { pl: {
             moveOut: { title: ({ name }) => `Przenieść poza ${name}?`, message: "Przeniesienie poza folder usuwa dostęp, który dawał folder.", loses: "Traci to, co dawał folder", confirm: "Przenieś i usuń dostęp" },
             inside: "W",
             topLevel: "Najwyższy poziom",
+            preparingKeys: ({ completed, total }) => `Przygotowywanie kluczy · ${completed} z ${total}`,
             errors: { cycle: "Folderu nie można przenieść do jednego z jego własnych folderów.", forbidden: "Tylko właściciel folderu lub admin może to zmienić.", notFound: "Ten folder nie jest już dostępny.", subjectUnavailable: "Ta osoba, grupa lub zespół nie może otrzymać dostępu.", failed: "Nie udało się zaktualizować folderu. Spróbuj ponownie.", keysPending: "Niektóre elementy są wciąż pieczętowane dla nowych osób. Spróbuj ponownie, aby dokończyć." },
         },
         documents: {

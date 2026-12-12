@@ -18210,6 +18210,7 @@ const shareSheetTranslations = { ja: {
             moveOut: { title: ({ name }) => `${name} から移動しますか？`, message: "移動すると、フォルダーが与えていたアクセスが削除されます。", loses: "フォルダーからのアクセスを失います", confirm: "移動してアクセスを削除" },
             inside: "場所",
             topLevel: "最上位",
+            preparingKeys: ({ completed, total }) => `鍵を準備中 · ${total} 件中 ${completed} 件`,
             errors: { cycle: "フォルダーを自身のフォルダー内に移動することはできません。", forbidden: "フォルダーの所有者または管理者のみが変更できます。", notFound: "このフォルダーは利用できなくなりました。", subjectUnavailable: "このユーザー、グループ、またはチームにはアクセスを付与できません。", failed: "フォルダーを更新できませんでした。もう一度お試しください。", keysPending: "一部の項目は新しいユーザー向けにまだ封印中です。もう一度お試しください。" },
         },
         documents: {

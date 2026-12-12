@@ -142,6 +142,7 @@ describe('apiArtifactSharedFolders', () => {
     );
     const committed: ServedHomeRequest[] = [];
     const censusReads: string[] = [];
+    const progress: Array<{ completed: number; total: number }> = [];
 
     served = await serveActionHomes({
       homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId: ownerAccountId, currentAccount: true, serverIdentityId: homeId }],
@@ -202,6 +203,7 @@ describe('apiArtifactSharedFolders', () => {
           });
         }
         if (request.path === '/v1/artifacts/art-e2ee/access/key-envelopes' && request.method === 'POST') {
+          expect(progress).toEqual([{ completed: 0, total: 1 }]);
           committed.push(request);
           return Response.json({ appliedRecipientAccountIds: ['acct-bob'], skippedRecipientAccountIds: [] });
         }
@@ -220,9 +222,10 @@ describe('apiArtifactSharedFolders', () => {
       scope,
       'folder-1',
       { principal: { kind: 'account', accountId: 'acct-bob' }, accessLevel: 'view' },
-      { openDataKey: vi.fn(async () => dataKey) },
+      { openDataKey: vi.fn(async () => dataKey), onProgress: (next: { completed: number; total: number }) => progress.push(next) },
     );
 
+    expect(progress).toEqual([{ completed: 0, total: 1 }, { completed: 1, total: 1 }]);
     expect(granted.ok).toBe(true);
     if (!granted.ok) return;
     expect(granted.value.keyPreparation).toEqual({

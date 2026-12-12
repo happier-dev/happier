@@ -18350,6 +18350,7 @@ const shareSheetTranslations = { fr: {
             moveOut: { title: ({ name }) => `Sortir de ${name} ?`, message: "Le sortir retire l’accès que le dossier donnait.", loses: "Perd ce que le dossier donnait", confirm: "Déplacer et retirer l’accès" },
             inside: "Dans",
             topLevel: "Niveau supérieur",
+            preparingKeys: ({ completed, total }) => `Préparation des clés · ${completed} sur ${total}`,
             errors: { cycle: "Un dossier ne peut pas aller dans l’un de ses propres dossiers.", forbidden: "Seul le propriétaire du dossier ou un admin peut changer cela.", notFound: "Ce dossier n’est plus disponible.", subjectUnavailable: "Cette personne, ce groupe ou cette équipe ne peut pas recevoir l’accès.", failed: "Impossible de mettre à jour le dossier. Réessaie.", keysPending: "Certains éléments sont encore en cours de scellement pour les nouvelles personnes. Réessaie pour terminer." },
         },
         documents: {

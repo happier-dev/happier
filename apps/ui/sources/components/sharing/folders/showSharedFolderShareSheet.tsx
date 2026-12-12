@@ -189,6 +189,14 @@ export function SharedFolderShareSheet(
           }
         />
       ) : null}
+      {share.preparingKeys.total > 0 ? (
+        <SurfaceStateCard
+          kind="loading"
+          size="line"
+          testID="shared-folder-share.sealing"
+          title={t('shareSheet.folders.preparingKeys', share.preparingKeys)}
+        />
+      ) : null}
       {share.notice ? (
         <SurfaceStateCard
           kind="empty"

@@ -10,6 +10,7 @@ import {
   removeArtifactSharedFolderGrant,
   setArtifactSharedFolderGrant,
   type ArtifactSharedFolderFailureCode,
+  type SharedFolderKeyPreparationProgress,
 } from '@/sync/api/artifacts/apiArtifactSharedFolders';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
@@ -103,6 +104,7 @@ export function useSharedFolderShareController(
     string | null
   >(null);
   const [notice, setNotice] = React.useState<ShareUiReason | undefined>();
+  const [keyProgress, setKeyProgress] = React.useState<Readonly<Record<string, SharedFolderKeyPreparationProgress>>>({});
   const lastIntent = React.useRef(new Map<string, Intent>());
   const mounted = React.useRef(true);
   React.useEffect(
@@ -155,11 +157,20 @@ export function useSharedFolderShareController(
         ? await setArtifactSharedFolderGrant(scope, folderId, {
             principal: intent.principal,
             accessLevel: intent.level,
+          }, {
+            onProgress: (progress) => {
+              if (mounted.current) setKeyProgress((previous) => ({ ...previous, [key]: progress }));
+            },
           })
         : await removeArtifactSharedFolderGrant(scope, folderId, {
             principal: intent.principal,
           });
       if (!mounted.current) return;
+      setKeyProgress((previous) => {
+        if (!previous[key]) return previous;
+        const { [key]: _done, ...next } = previous;
+        return next;
+      });
       if (!result.ok) {
         setOperations((previous) => ({
           ...previous,
@@ -298,8 +309,13 @@ export function useSharedFolderShareController(
     },
     explain: setNotice,
   };
+  const preparingKeys = Object.values(keyProgress).reduce(
+    (sum, batch) => ({ completed: sum.completed + batch.completed, total: sum.total + batch.total }),
+    { completed: 0, total: 0 },
+  );
   return {
     model,
+    preparingKeys,
     actions,
     folder,
     loading: load.phase === 'loading',
