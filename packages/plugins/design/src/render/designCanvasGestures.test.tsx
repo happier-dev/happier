@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+
 import { act, Profiler, useRef, useEffect, useSyncExternalStore } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -48,6 +50,12 @@ function pointer(
   });
   (init.target ?? document.body).dispatchEvent(event);
   return event;
+}
+
+function inlineStyleValue(property: string, value: string): string {
+  const { style } = document.createElement('div');
+  style.setProperty(property, value);
+  return style.getPropertyValue(property);
 }
 
 type Fixture = {
@@ -421,7 +429,7 @@ describe('design canvas gestures', () => {
         pointer('pointermove', { x: 300 - i * 2.5, y: 160 - i * 1.5, target: end });
     });
     // End now sits at the card's top centre: the angle is atan2(100, 60) ≈ 59°, any degree, no snapping to 45°.
-    expect(f.card.style.getPropertyValue('background-image')).toMatch(/^linear-gradient\(59deg, #000 13\.\d+%, #fff 63\.\d+%\)$/u);
+    expect(f.card.style.getPropertyValue('background-image')).toMatch(/^linear-gradient\(59deg, .+ 13\.\d+%, .+ 63\.\d+%\)$/u);
     expect(end.style.left).toBe('200px');
     expect(end.style.top).toBe('100px');
     expect(start.style.left).toBe('100px');
@@ -432,7 +440,10 @@ describe('design canvas gestures', () => {
     await act(async () => {
       pointer('pointerup', { x: 200, y: 100, target: end });
     });
-    expect(f.commits).toEqual([{ changes: [{ layerId: 'card', styles: { 'background-image': previewed } }] }]);
+    const committedGradient = f.commits[0]?.changes[0]?.styles['background-image'];
+    expect(committedGradient).toMatch(/^linear-gradient\(59deg, #000 13\.\d+%, #fff 63\.\d+%\)$/u);
+    expect(f.commits).toEqual([{ changes: [{ layerId: 'card', styles: { 'background-image': committedGradient } }] }]);
+    expect(inlineStyleValue('background-image', committedGradient!)).toBe(previewed);
     expect(f.card.style.getPropertyValue('background-image')).toBe('');
     await act(async () => f.root.unmount());
   });
@@ -461,24 +472,30 @@ describe('design canvas gestures', () => {
     end.setAttribute('data-design-gradient-layer', layerId);
     f.viewport.append(end);
     const rendered = f.renders.count;
+    const prior = node.style.getPropertyValue(property);
     function drag() {
       pointer('pointerdown', { x: 200, y: 180, target: end });
       for (let i = 1; i <= 20; i++) pointer('pointermove', { x: 200 + i, y: 180 + i, target: end });
     }
     await act(async () => { drag(); });
     const preview = node.style.getPropertyValue(property);
-    expect(preview).not.toBe(css);
+    expect(preview).not.toBe('');
+    expect(preview).not.toBe(prior);
     expect(f.renders.count).toBe(rendered);
     expect(f.commits).toEqual([]);
     await act(async () => { pointer('pointercancel', { x: 220, y: 200, target: end }); });
-    expect(node.style.getPropertyValue(property)).toBe(css);
+    expect(node.style.getPropertyValue(property)).toBe(prior);
     expect(f.commits).toEqual([]);
     await act(async () => {
       drag();
       pointer('pointerup', { x: 220, y: 200, target: end });
     });
+    const committedGradient = f.commits[0]?.changes[0]?.styles[property];
+    expect(committedGradient).toBeDefined();
+    expect(inlineStyleValue(property, committedGradient!)).toBe(preview);
     expect(f.commits).toEqual([{ changes: [{ layerId, styles: {
-      [property]: preview, ...(property === 'mask-image' ? { '-webkit-mask-image': preview } : {}),
+      [property]: committedGradient,
+      ...(property === 'mask-image' ? { '-webkit-mask-image': committedGradient } : {}),
     } }] }]);
     expect(f.renders.count).toBe(rendered);
     await act(async () => f.root.unmount());
@@ -532,7 +549,10 @@ describe('design canvas gestures', () => {
     // The card is 200 × 120 at (100, 100): x = 150 is a quarter along the 90° vector.
     await act(async () => { pointer('pointerdown', { x: 150, y: 160, target: line }); });
     expect(f.card.style.getPropertyValue('background-image'))
-      .toBe('linear-gradient(90deg, #000000 0%, color-mix(in srgb, #000000, #ffffff 25%) 25%, #ffffff 100%)');
+      .toBe(inlineStyleValue(
+        'background-image',
+        'linear-gradient(90deg, #000000 0%, color-mix(in srgb, #000000, #ffffff 25%) 25%, #ffffff 100%)',
+      ));
     await act(async () => { pointer('pointermove', { x: 160, y: 150, target: line }); });
     await act(async () => { pointer('pointerup', { x: 160, y: 150, target: line }); });
     expect(f.commits).toEqual([{ changes: [{ layerId: 'card', styles: {
@@ -645,11 +665,11 @@ it('snaps a move and a resize to sibling edges, with transient guides and Alt by
     await act(async () => { pointer('pointerdown', { x: 110, y: 120, target: f.card }); });
     const before = f.renders.count;
     pointer('pointermove', { x: 118, y: 120, target: f.card });
-    expect(f.card.style.translate).toBe('10px 0px');
+    expect(f.card.style.translate).toBe(inlineStyleValue('translate', '10px 0px'));
     expect(f.store.guides()).toContainEqual(expect.objectContaining({ axis: 'x', at: 310 }));
     expect(f.renders.count).toBe(before);
     pointer('pointermove', { x: 118, y: 120, target: f.card, altKey: true });
-    expect(f.card.style.translate).toBe('8px 0px');
+    expect(f.card.style.translate).toBe(inlineStyleValue('translate', '8px 0px'));
     expect(f.store.guides()).toEqual([]);
     pointer('pointerup', { x: 118, y: 120, target: f.card, altKey: true });
     expect(f.commits.at(-1)).toEqual({ changes: [{ layerId: 'card', styles: { translate: '8px 0px' } }] });
