@@ -358,8 +358,10 @@ describe('Skills Add modal through the real Account and registry owners', () => 
     ] as const)('shares %s compact counts for %i tokens without registry popularity', async (locale, count, shown) => {
         const nativeNumberFormat = Intl.NumberFormat;
         // Intl is the platform locale boundary; all presenters and formatters below remain real.
-        const numberFormat = vi.spyOn(Intl, 'NumberFormat').mockImplementation((locales, options) =>
-            new nativeNumberFormat(locales ?? locale, options));
+        // Vitest 4+ constructs a spy's implementation with `new`, so it must be a function, not an arrow.
+        const numberFormat = vi.spyOn(Intl, 'NumberFormat').mockImplementation(function (locales, options) {
+            return new nativeNumberFormat(locales ?? locale, options);
+        });
         try {
             const { sourceId, skill } = await createRegistrySourcesUiHome(`counts-${locale}-${count}`);
             const modal = await renderScreen(<SkillAddModal onClose={() => {}} params={{ sourceId, modeKey: 'link' }} />);
