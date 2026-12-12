@@ -75,6 +75,13 @@ describe('extractClaudeTerminalInitialPrompt', () => {
     });
   });
 
+  it('preserves legacy positional text after a single tool allowlist value', () => {
+    expect(extractClaudeTerminalInitialPrompt(['--allowedTools', 'Read', 'Bash'])).toEqual({
+      prompt: 'Bash',
+      claudeArgs: ['--allowedTools', 'Read'],
+    });
+  });
+
   it('preserves Claude option values before extracting the positional prompt', () => {
     expect(extractClaudeTerminalInitialPrompt([
       '--name',

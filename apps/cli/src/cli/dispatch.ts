@@ -93,7 +93,7 @@ export async function dispatchCli(params: Readonly<{
         if (subcommand) applySessionInvocationEnvironment(subcommand, args);
         const { startHappyHeadlessInTmux } = await import('@/terminal/tmux/startHappyHeadlessInTmux');
         let childArgs = tmux.args;
-        if (optionValueCount) {
+        if (initialPrompt !== undefined && optionValueCount) {
           const parsed = partitionProviderSessionArgs({
             args: inputArgs,
             providerSubcommand: subcommand,

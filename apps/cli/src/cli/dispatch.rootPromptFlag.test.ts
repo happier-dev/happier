@@ -253,6 +253,12 @@ describe('dispatchCli --prompt', () => {
     expect(runClaudeSpy).not.toHaveBeenCalled();
   });
 
+  it('keeps the existing native resume target when tmux sits between the flag and its value', async () => {
+    await dispatch(['--resume', '--tmux', 'native_session_id']);
+    const childArgv = tmuxHostCalls.spawnInTmux.mock.calls[0]?.[0] ?? [];
+    expect(hasConsecutivePair(childArgv, '--resume', 'native_session_id')).toBe(true);
+  });
+
   it('leaves --prompt with an explicit Claude command when --tmux comes first', async () => {
     await dispatch(['--tmux', 'claude', '--prompt']);
     const childArgv = tmuxHostCalls.spawnInTmux.mock.calls[0]?.[0] ?? [];

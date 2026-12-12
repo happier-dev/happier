@@ -1,6 +1,5 @@
 import {
   countClaudeCliOptionValues,
-  countClaudeTerminalOptionValues,
   isClaudePrintFlag,
 } from './flagArity';
 
@@ -22,7 +21,6 @@ export function extractClaudeTerminalInitialPrompt(
   const passthroughArgs: string[] = [];
   const promptParts: string[] = initialPrompt === undefined ? [] : [initialPrompt];
   const args = claudeArgs ?? [];
-  const optionValueCount = initialPrompt === undefined ? countClaudeTerminalOptionValues : countClaudeCliOptionValues;
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
@@ -50,7 +48,9 @@ export function extractClaudeTerminalInitialPrompt(
     }
 
     if (arg.startsWith('-')) {
-      const valueCount = optionValueCount(args, index);
+      const nativeValueCount = countClaudeCliOptionValues(args, index);
+      // The terminal's positional prompt historically follows one separated option value.
+      const valueCount = initialPrompt === undefined ? Math.min(1, nativeValueCount) : nativeValueCount;
       const end = index + 1 + valueCount;
       if (arg === '--mcp-config' && valueCount > 1) {
         // Repeated flags keep every config bound after the one-time prompt is consumed.
