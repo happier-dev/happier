@@ -1566,8 +1566,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const sourceIntent = originalRequest.sourceIntent ? structuredClone(originalRequest.sourceIntent) : undefined;
             await assertCurrent(originalRequest.context);
             const environment = observedEnvironment ?? await targetHostReaders.readEnvironment(originalRequest);
+            const controllerAdmitted = hasControllerPreparationAdmission(originalRequest.context, environment);
             // Other originating hosts cannot lend the controller's admission.
-            if (!hasControllerPreparationAdmission(originalRequest.context, environment)) {
+            if (!controllerAdmitted) {
                 requireDeploymentSecretScope(environment);
                 await admitPreview(environment, originalRequest.context, originalRequest.sha);
             }
@@ -1578,6 +1579,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             if (!selectedLink) return failure('target_mismatch');
             if (selectedLink.source.kind === 'plugin') return request.services ? failure('unsupported_action')
                 : await contributedTarget.prepareCandidate(request, environment);
+            if (!controllerAdmitted && !environment.environment.capabilities.deploy) return failure('deployment_access_denied');
             if (request.sourceMethod !== undefined) return failure('unsupported_action');
             const [machineResultsOutcome, previewDomainOutcome] = await Promise.allSettled([
                 readMemberVersions(request, environment),

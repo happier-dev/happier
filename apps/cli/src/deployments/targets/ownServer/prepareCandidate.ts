@@ -12,7 +12,7 @@ import { DEFAULT_DEPLOYMENT_ON_FAILURE_V1 } from '@happier-dev/protocol/deployme
 
 export const DEFAULT_OWN_SERVER_DEPLOYMENT_ON_FAILURE = DEFAULT_DEPLOYMENT_ON_FAILURE_V1;
 
-/** Exact-source/image preparation uses the same installed acquisition and native codec as review. */
+/** Prepare an admitted candidate with the same installed acquisition and native codec as review. */
 export async function prepareOwnServerDeploymentCandidate(input: Readonly<{
     environment: DeploymentEnvironmentDetailV1; targetLinkId: string; machineId: string;
     sourceIntent?: DeploymentSourceIntentV1;
@@ -30,7 +30,6 @@ export async function prepareOwnServerDeploymentCandidate(input: Readonly<{
     const link = environment.targetLinks.find(item => item.targetLink.id === input.targetLinkId)?.targetLink;
     if (!link) return refuse('target_mismatch');
     admitOwnServerDeploymentTargetLink(link, input.machineId, environment.environment.buildMachineId);
-    if (!environment.environment.capabilities.deploy) return refuse('deployment_access_denied');
     if (environment.environment.buildMachineId !== input.machineId) return refuse('unsupported');
     if (!input.runtime.acquireCandidate) return refuse('unsupported');
     const runtime = await input.runtime.acquireCandidate({ environmentId: environment.environment.id, targetLinkId: input.targetLinkId,

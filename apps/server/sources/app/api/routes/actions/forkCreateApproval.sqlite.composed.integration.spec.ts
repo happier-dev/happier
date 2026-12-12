@@ -1,26 +1,29 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import nacl from 'tweetnacl';
-import { $ZodError } from 'zod/v4/core';
 import { decodeBase64, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { execFileSync } from 'node:child_process';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
-import { delimiter, join } from 'node:path';
-import type { FastifyInstance } from 'fastify';
+import { basename, delimiter, dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { nativeCaddyImage, nativeCaddyProfile } from '@happier-dev/cli-common/machineSetup';
 import { withSocketTempDir } from '../../../../../../cli/src/testkit/fs/tempDir';
 import { materializeCaddyInitialConfigV1 } from '../../../../../../cli/src/deployments/targets/ownServer/caddyRouteMaterialization';
 import { afterEach, expect, it, vi } from 'vitest';
-import { DeploymentDeployAdmissionInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentEnvironmentCreateStorageInputV1Schema,
-    type ActionExecutorContext } from '@happier-dev/protocol';
+import { AutomationSourceSelectorIdV1Schema, AutomationTriggerIdSchema, DeploymentDeployAdmissionInputV1Schema,
+    DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentEnvironmentCreateStorageInputV1Schema,
+    sealAutomationTriggerDefinitionStoredEnvelopeV1, type ActionExecutorContext } from '@happier-dev/protocol';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER,
     ExternalActionDaemonDispatchRequestSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { decodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { captureDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
+import { GITHUB_BROKER_WATCHER_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DeploymentContentV1Schema, DeploymentEnvironmentContentV1Schema, DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
@@ -30,8 +33,12 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { createAutomationInTx } from '@/app/automations/automationCrudService';
+import type { Fastify } from '@/app/api/types';
+import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
+import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
+import { mutateQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
 import { projectDeploymentDomainHeader } from '@/app/deployments/deploymentDomainService';
-import { projectDeploymentReceiptHeader } from '@/app/deployments/deploymentService';
 import { withConfiguredDaemonTestHome } from '../../../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createDaemonDeploymentActionDeps } from '../../../../../../cli/src/deployments/createDaemonDeploymentActionDeps';
 import { createS0DeploymentDaemonIngress, installationBoundary, readS0ControllerCredentials, readS0Installation } from '../../../../../../cli/src/deployments/deploymentDaemonIngress.composed.testkit';
@@ -41,12 +48,16 @@ import { configuration } from '../../../../../../cli/src/configuration';
 import { runWithServerHttpBaseUrl } from '../../../../../../cli/src/api/client/serverHttpBaseUrl';
 import { createFilesystemEffectAdmission } from '../../../../../../cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
+import { updateMachineRegistration } from '../../../../../../cli/src/daemon/machineIdentity/machineRegistrationStore';
 import { resetInMemoryAccountSettingsContextForTests } from '../../../../../../cli/src/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createOwnServerDockerBoundary } from '../../../../../../cli/src/deployments/targets/ownServer/ownServerDeployment.testkit';
 import { createOwnServerDeploymentRuntimeForHost } from '../../../../../../cli/src/deployments/targets/ownServer/ownServerDeploymentHostRuntime';
 import { resolveDeploymentSourcePathForHost, resolveOwnServerDeploymentIdentityForHost, resolveOwnServerDeploymentRootForHost } from '../../../../../../cli/src/deployments/targets/ownServer/paths';
 import { createAdmittedPluginRuntimeFixture } from '../../../../../../cli/src/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '../../../../../../cli/src/plugins/runtime/reload/singleton';
+import { releaseLessRuntimeMaterializationId } from '../../../../../../cli/src/plugins/availability/releaseLessDeclarations';
+import { createActionSettingsProvider } from '../../../../../../cli/src/settings/actionsSettingsProvider';
+import * as undiciRuntime from '../../../../../../cli/src/utils/loadUndici';
 import { createProjectAccountSnapshotMutation, withdrawActiveProjectAccountRowsSnapshot } from '../../../../../../cli/src/workspaces/projectAccountRows';
 import { materializeWorkspaceRefForMachineRoot } from '../../../../../../cli/src/workspaces/workspaceRefsV1';
 import { createCredentialedAccountArtifactStore } from '../../../../../../cli/src/api/artifacts/accountArtifactStore';
@@ -61,15 +72,33 @@ afterEach(() => { vi.restoreAllMocks(); resetInMemoryAccountSettingsContextForTe
 // and create fresh Accounts without replacing that process-level identity.
 const serverId = `srv_${randomUUID().replaceAll('-', '')}`;
 
-it.each(['bare', 'retained-controller', 'planned-url', 'ordinary-planned-url'] as const)('deploys one exact reviewed preview without inherited secrets or data (%s)', async scenario => {
+async function preparePairedInstallation(home: Awaited<ReturnType<typeof createDeploymentSocketHome>>, path: string) {
+    const identity = readS0Installation(home);
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    await writeFile(path, JSON.stringify(identity), { mode: 0o600 });
+    const seed = await installationStore.readOrCreateInstallationXWingSeed(identity, path);
+    try {
+        const recipient = await createXWingDraft11Recipient(seed);
+        recipient.secretKey.fill(0);
+        await db.machine.update({ where: { id: home.machineId },
+            data: { installationXWingPublicKey: new Uint8Array(recipient.publicKey) } });
+    } finally {
+        seed.fill(0);
+    }
+}
+
+it.each(['bare', 'retained-controller', 'planned-url', 'ordinary-planned-url', 'fork-off',
+    'fork-production', 'fork-wrong-target', 'fork-wrong-author', 'fork-moved-before-replay'] as const)('enforces preview Create policy through the signed Home (%s)', async scenario => {
     const retainedController = scenario === 'retained-controller';
     const ordinaryPreview = scenario === 'ordinary-planned-url';
     const remoteBuilder = scenario === 'planned-url';
     const plannedDomain = remoteBuilder || ordinaryPreview;
+    const earlyRefusal = scenario === 'fork-off' || scenario === 'fork-production' || scenario === 'fork-wrong-target';
+    const readsGithub = !ordinaryPreview && !earlyRefusal;
     await withSocketTempDir(async caddyDirectory => {
     await withConfiguredDaemonTestHome({ prefix: 'fork-create-approval-', env: {
         HAPPIER_FEATURE_DEPLOYMENTS__ENABLED: '1', HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: 'true',
-        HAPPIER_LOG_LEVEL: 'warn',
+        HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_LOG_LEVEL: 'warn',
     } }, async () => {
         const httpActivity: Array<{ method: string; path: string; status: number; effectActionId?: string }> = [];
         const createAttempts: Array<Pick<ReturnType<typeof DeploymentEnvironmentCreateStorageInputV1Schema.parse>,
@@ -78,11 +107,16 @@ it.each(['bare', 'retained-controller', 'planned-url', 'ordinary-planned-url'] a
             reviewedChild: { actionId: string; role: string; inputDigest: string } | null; inputDigest: string }> = [];
         const dispatchObservations: Array<{ actionId: string; rootActionId?: string; bindingPresent: boolean;
             nativeKind?: string; authoredDigestPresent: boolean; inputArm: string }> = [];
-        const home = await createDeploymentSocketHome({ serverId, configureApp(app: FastifyInstance) {
+        const home = await createDeploymentSocketHome({ serverId, configureApp(app: Fastify) {
+            automationRoutes(app);
+            if (readsGithub) {
+                registerQualifiedConnectedAccountCredentialRoutesV4(app);
+            }
             app.addHook('onSend', async (request, reply, payload) => {
                 const path = request.url.split('?')[0]!;
                 if (reply.statusCode >= 400 || path.startsWith('/v1/deployments/') || path.startsWith('/v1/artifacts')
-                    || path.startsWith('/v1/projects/sources/') || path.startsWith('/v1/account/project-rows/')) {
+                    || path.startsWith('/v1/projects/sources/') || path.startsWith('/v1/account/project-rows/')
+                    || path.startsWith('/v1/machines/')) {
                     const effectActionId = request.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER];
                     httpActivity.push({ method: request.method, path, status: reply.statusCode,
                         ...(typeof effectActionId === 'string' ? { effectActionId } : {}) });
@@ -132,34 +166,50 @@ it.each(['bare', 'retained-controller', 'planned-url', 'ordinary-planned-url'] a
                 // A second already paired Machine precondition, matching the real Home
                 // fixture's publication codec and installation-key storage.
                 const keys = nacl.sign.keyPair(), installationId = randomUUID();
+                const daemonToken = await auth.createToken(home.accountId, undefined, {
+                    signIn: 'new', kind: 'terminal', authority: 'account_automation',
+                });
+                const signInId = (await auth.verifyToken(daemonToken))?.signIn?.id;
+                if (!signInId) throw new Error('Second Machine daemon credential has no sign-in');
                 const machine = await db.machine.create({ data: { id: randomUUID(), accountId: home.accountId,
-                    active: true, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+                    active: true, signInId, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
                     metadata: encodePlainMachineStoredContent({ host: 'Retained preview controller', platform: 'linux',
                         happyCliVersion: 'test', homeDir: home.baseDir, happyHomeDir: home.baseDir }),
                     dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
                 } });
-                buildHome = { ...home, machineId: machine.id, installationId, keys };
+                buildHome = { ...home, machineId: machine.id, installationId, keys, daemonToken };
                 if (retainedController) targetHome = buildHome;
                 if (remoteBuilder) {
                     const controllerHomeDir = configuration.happyHomeDir;
                     const builderHomeDir = join(controllerHomeDir, 'builder-home');
+                    const controllerIdentityPath = configuration.installationIdentityFile;
+                    const builderIdentityPath = join(builderHomeDir, basename(controllerIdentityPath));
                     builderNativeHomeDir = builderHomeDir;
-                    await mkdir(builderHomeDir, { recursive: true, mode: 0o700 });
-                    const descriptor = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir');
-                    if (!descriptor) throw new Error('The native fixture requires an explicit CLI home boundary');
+                    await preparePairedInstallation(buildHome, builderIdentityPath);
+                    const homeDescriptor = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir');
+                    const identityDescriptor = Object.getOwnPropertyDescriptor(configuration, 'installationIdentityFile');
+                    if (!homeDescriptor || !identityDescriptor) throw new Error('The native fixture requires an explicit CLI home boundary');
                     // The two genuine ingresses represent separate host filesystems.
                     // Keep their native roots distinct through the existing async installation boundary.
-                    Object.defineProperty(configuration, 'happyHomeDir', { configurable: true, enumerable: descriptor.enumerable,
+                    Object.defineProperty(configuration, 'happyHomeDir', { configurable: true, enumerable: homeDescriptor.enumerable,
                         get: () => installationBoundary.getStore()?.installationId === installationId ? builderHomeDir : controllerHomeDir });
-                    restoreMachineHome = () => { Object.defineProperty(configuration, 'happyHomeDir', descriptor); };
+                    Object.defineProperty(configuration, 'installationIdentityFile', { configurable: true, enumerable: identityDescriptor.enumerable,
+                        get: () => installationBoundary.getStore()?.installationId === installationId ? builderIdentityPath : controllerIdentityPath });
+                    restoreMachineHome = () => {
+                        Object.defineProperty(configuration, 'installationIdentityFile', identityDescriptor);
+                        Object.defineProperty(configuration, 'happyHomeDir', homeDescriptor);
+                    };
                 }
             }
+            await preparePairedInstallation(targetHome, configuration.installationIdentityFile);
             const credentials = readS0ControllerCredentials(home);
             const checkout = join(configuration.happyHomeDir, 'fork-checkout');
             await mkdir(checkout, { recursive: true });
             const caddySocket = join(caddyDirectory, 'admin.sock');
             const caddyConfigPath = join(caddyDirectory, 'initial.json');
             const publicServer = 'observed-public';
+            const caddyNetwork = 'preview-fixture';
+            const caddyId = 'c'.repeat(64);
             const caddyConfig = materializeCaddyInitialConfigV1({ adminSocket: '/run/domain-native/admin.sock',
                 originListen: [`:${nativeCaddyProfile.portRequirement.containerPort}`],
                 publicServer, publicListen: [':443'], publicHttpListen: [':80'] });
@@ -197,23 +247,26 @@ it.each(['bare', 'retained-controller', 'planned-url', 'ordinary-planned-url'] a
                 });
             }
             const docker = await createOwnServerDockerBoundary(join(configuration.happyHomeDir, 'docker'), plannedDomain ? {
-                nativeCaddy: { Id: 'c'.repeat(64), Name: '/observed-caddy', State: { Running: true },
+                nativeCaddy: { Id: caddyId, Name: '/observed-caddy', State: { Running: true },
                     Config: { Image: nativeCaddyImage, Labels: { 'dev.happier.machine-setup.recipe': 'caddy@1' },
                         Cmd: ['caddy', 'run', '--resume', '--config', '/etc/caddy/happier.json'] },
-                    HostConfig: { RestartPolicy: { Name: 'unless-stopped' }, Mounts: [
+                    HostConfig: { NetworkMode: caddyNetwork, RestartPolicy: { Name: 'unless-stopped' }, Mounts: [
                         { Type: 'bind', Source: caddyDirectory, Target: '/run/domain-native' },
                         { Type: 'bind', Source: caddyConfigPath, Target: '/etc/caddy/happier.json' },
                     ] }, NetworkSettings: { Ports: { '443/tcp': [{ HostIp: '0.0.0.0', HostPort: '443' }],
-                        '80/tcp': [{ HostIp: '0.0.0.0', HostPort: '80' }] }, Networks: {} } },
+                        '80/tcp': [{ HostIp: '0.0.0.0', HostPort: '80' }] },
+                        Networks: { [caddyNetwork]: { NetworkID: caddyNetwork, IPAddress: '172.26.0.2' } } } },
             } : { operatingSystem: 'Docker Desktop' });
+            if (plannedDomain) await docker.seedNetwork(caddyNetwork, undefined, [caddyId],
+                { subnet: '172.26.0.0/24', gateway: '172.26.0.1' });
             vi.stubEnv('PATH', `${join(configuration.happyHomeDir, 'docker')}${delimiter}${process.env.PATH ?? ''}`);
             const image = await docker.registerImage('app', 'approved-fork');
             await writeFile(join(checkout, 'compose.yaml'), JSON.stringify({ services: { app: { image: image.registryReference,
                 ...(plannedDomain ? { expose: ['8080'], environment: { PREVIEW_LABEL: '${PREVIEW_LABEL}',
                     PRIMARY_URL: '${PRIMARY_URL}', DOMAIN_URL: '${DOMAIN_URL}' } } : {}),
-            } } }));
+            } }, ...(plannedDomain ? { networks: { default: { name: caddyNetwork, external: true } } } : {}) }));
             const git = (...args: string[]) => execFileSync('git', args, { cwd: checkout, encoding: 'utf8' }).trim();
-            git('init', '--quiet'); git('config', 'user.name', 'Fork Deployment Fixture');
+            git('init', '--quiet', '--initial-branch=main'); git('config', 'user.name', 'Fork Deployment Fixture');
             git('config', 'user.email', 'fork@example.test');
             if (retainedController) await writeFile(join(checkout, 'reviewed-revision.txt'), 'previous-head\n');
             git('add', '.'); git('commit', '--quiet', '-m', 'Fork head');
@@ -224,10 +277,18 @@ it.each(['bare', 'retained-controller', 'planned-url', 'ordinary-planned-url'] a
             }
             const exactHead = git('rev-parse', 'HEAD');
             const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'owner/app' };
+            const cloneUrl = 'https://github.com/owner/app.git';
+            git('remote', 'add', 'origin', cloneUrl);
+            if (ordinaryPreview || (readsGithub && scenario !== 'fork-wrong-author' && scenario !== 'fork-moved-before-replay')) {
+                const base = join(configuration.happyHomeDir, 'base-repository.git');
+                git('clone', '--bare', '--quiet', checkout, base);
+                git('--git-dir', base, 'update-ref', 'refs/pull/17/head', exactHead);
+                git('config', `url.${pathToFileURL(base).href}.insteadOf`, cloneUrl);
+            }
             const source = await inTx(tx => createProjectSourceInTx(tx, home.accountId, { serverId: home.serverId,
                 name: 'Fork review fixture', requestKey: randomUUID(), repository: {
                     provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
-                    repository: { nameWithOwner: repository.repository, cloneUrl: 'https://github.com/owner/app.git' }, protocol: 'https',
+                    repository: { nameWithOwner: repository.repository, cloneUrl }, protocol: 'https',
                 } }));
             if (!source.ok) throw new Error(source.error);
             await runWithServerHttpBaseUrl(home.baseUrl, async () => {
@@ -268,7 +329,7 @@ it.each(['bare', 'retained-controller', 'planned-url', 'ordinary-planned-url'] a
                         persistent: true, backup: true, consistency: 'logicalDump' }] },
                 definition: { kind: 'repository', ref: 'main', compose: {
                 path: 'compose.yaml', profiles: [], services: [] } }, previewTemplate: {
-                v: 1, enabled: true, forkPreviews: 'approveEachCommit', repository, runtimeTargetLinkId: runtimeId,
+                v: 1, enabled: true, forkPreviews: scenario === 'fork-off' ? 'off' : 'approveEachCommit', repository, runtimeTargetLinkId: runtimeId,
                 domain: plannedDomain ? { domainId: templateDomainId, templateSlug: 'app', hostnamePattern: 'pr-{number}-{template-slug}' } : null, bindingBlueprints: ordinaryPreview ? safeBindings : [
                     createDeploymentSecretVariableBindingV1({ name: 'BLUEPRINT_SECRET', phase: 'runtime', resourceId: 'blueprint-secret', resourceRevision: 1 }),
                     { purpose: 'variable', phase: 'runtime', name: 'PARENT_DATABASE', source: { kind: 'reference',
@@ -280,7 +341,7 @@ it.each(['bare', 'retained-controller', 'planned-url', 'ordinary-planned-url'] a
             } });
             const template = await db.deploymentEnvironment.create({ data: { id: templateId,
                 projectSourceId: source.source.id, createdByAccountId: home.accountId,
-                protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+                protection: scenario === 'fork-production' ? 'production' : 'nonProduction', purpose: 'standard', deployerMode: 'managers',
                 controllerMachineId: home.machineId, buildMachineId: plannedDomain ? buildHome.machineId : home.machineId,
                 ...await home.createContentArtifact({ body: JSON.stringify(content) }, 'deployment-environment.v1') } });
             const templateRuntime = await db.deploymentTargetLink.create({ data: { id: runtimeId, environmentId: template.id,
@@ -325,7 +386,7 @@ it.each(['bare', 'retained-controller', 'planned-url', 'ordinary-planned-url'] a
                     definition: { ...content.definition, ref: previousHead }, previewProvenance: {
                         v: 1, templateEnvironmentId: template.id, runtimeTargetLinkId: runtimeId, repository,
                         headRepository: { ...repository, repository: 'contributor/app' }, pullRequestId: '17', pullRequestNumber: 17,
-                        author: { id: 'contributor', login: 'contributor' },
+                        author: { id: '71', login: 'contributor' },
                     } });
                 retainedChild = await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id,
                     createdByAccountId: home.accountId, protection: 'nonProduction', purpose: 'preview', deployerMode: 'managers',
@@ -342,9 +403,72 @@ it.each(['bare', 'retained-controller', 'planned-url', 'ordinary-planned-url'] a
                 } });
                 await db.deploymentEnvironment.update({ where: { id: retainedChild.id }, data: { runtimeTargetLinkId: target.id } });
             }
-            mounted = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
-                controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
+            const { service } = GITHUB_BROKER_WATCHER_V1;
+            const githubOwner = { accountId: home.accountId, serverId: home.serverId,
+                machineId: targetHome.machineId, installationId: targetHome.installationId };
+            mounted = await runWithServerHttpBaseUrl(home.baseUrl, () => createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
+                controller: pluginReloadController, runtimeOptions: {
+                    pluginIds: ['happier.scm.backend.git', ...(readsGithub ? [service.pluginId] : [])],
+                    resolveCurrentMachineId: () => targetHome.machineId,
+                    readDaemonRequesterWorkAttribution: () => githubOwner,
+                    ...(readsGithub ? { scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider() },
+                        externalActionHomeBinding: { serverId: home.serverId, serverIdentityId: home.serverId } } : {}),
+                } }));
+            const githubReads: string[] = [];
+            let currentHead = exactHead;
+            if (readsGithub) {
+                // The in-process ingress shares a CLI home. Publish the exact
+                // installation selected to read this template's enrolled Source.
+                await updateMachineRegistration(() => ({ machineId: targetHome.machineId, accountId: home.accountId, confirmedByServer: true }));
+                const manifest = mounted.registry.contributes.activationTargets.find(target => target.pluginId === service.pluginId)?.manifest;
+                if (!manifest) throw new Error('GitHub bundled declaration unavailable');
+                const declaration = createReleaseLessDeclarationV1(manifest);
+                const materializationId = releaseLessRuntimeMaterializationId(service.pluginId);
+                await db.accountPluginIntent.create({ data: { accountId: home.accountId, pluginId: service.pluginId,
+                    enabled: true, writableCollections: [], releaseLessDeclaration: declaration } });
+                await db.pluginMachineMaterialization.create({ data: { accountId: home.accountId, serverIdentityId: home.serverId,
+                    machineId: targetHome.machineId, materializationId, pluginId: service.pluginId, version: manifest.version,
+                    sourceClass: 'bundledFirstParty', portableRelease: false, archiveDigestSha256: declaration.manifestDigestSha256,
+                    uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: new Date() } });
+                await db.machine.update({ where: { id: targetHome.machineId }, data: { pluginMaterializationRevision: 1n } });
+                const credentialRef = { service, accountId: 'github-qa-fixture' };
+                const credential = await mutateQualifiedConnectedServiceCredential({ accountId: home.accountId,
+                    ref: credentialRef, authenticationModeId: 'fine-grained-pat', expectedCredentialRevision: null,
+                    content: { t: 'plain', v: { v: 1, values: { token: 'synthetic-github-preview-token' } } }, metadata: {} });
+                expect(credential).toMatchObject({ status: 'written' });
+                const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+                const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(randomUUID());
+                const eventRef = { pluginId: service.pluginId, localId: GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 };
+                const event = manifest.contributes.events.find(candidate => candidate.id === eventRef.localId);
+                const sourceContractVersion = event?.kind === 'event' ? event.automation?.source.sourceContractVersion : undefined;
+                if (!sourceContractVersion) throw new Error('GitHub Preview watcher declaration unavailable');
+                const definitionEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', binding: {
+                    v: 1, automationId: admission.id, triggerId, triggerRevision: 1, sourceSelectorId, triggerKind: 'pluginEvent', eventRef,
+                }, definition: { v: 1, sourceInstanceId: 'github:repository:41', displayLabel: 'Fork review fixture', filter: null,
+                    maximumObservationAgeMs: null, sourceConfig: { v: 1, credentialRef,
+                        repository: { v: 1, repositoryId: '41', owner: 'owner', name: 'app', nameWithOwner: 'owner/app' } } } });
+                await db.automationTrigger.create({ data: { id: triggerId, automationId: admission.id,
+                    kind: 'pluginEvent', enabled: true, revision: 1, eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId,
+                    sourceSelectorId, sourceContractVersion, observationTransport: 'checkpointedPull',
+                    watcherMachineId: targetHome.machineId, watcherMachineInstallationId: targetHome.installationId,
+                    watcherPluginId: service.pluginId, watcherMaterializationId: materializationId,
+                    definitionEnvelope: JSON.stringify(definitionEnvelope) } });
+                const undici = await undiciRuntime.loadUndici();
+                vi.spyOn(undiciRuntime, 'loadUndici').mockResolvedValue({ ...undici, async fetch(resource, init) {
+                    const url = new URL(typeof resource === 'string' || resource instanceof URL ? resource : resource.url);
+                    if (url.origin !== 'https://api.github.com') return await undici.fetch(resource, init);
+                    githubReads.push(url.pathname);
+                    if ((init?.method ?? 'GET') !== 'GET' || url.pathname !== '/repos/owner/app/pulls/17') {
+                        throw new Error(`Unexpected GitHub fixture request ${url.pathname}`);
+                    }
+                    return undici.Response.json({ id: 17, number: 17, state: 'open', author_association: 'CONTRIBUTOR',
+                        user: { id: scenario === 'fork-wrong-author' ? 72 : 71, login: 'contributor', type: 'User' },
+                        base: { ref: 'main', repo: { id: 41, full_name: 'owner/app' } },
+                        head: { sha: currentHead, ref: 'preview-branch', repo: { id: 42, full_name: 'contributor/app' } } });
+                } });
+            }
             const createIngressFor = async (ingressHome: typeof home) => {
+                const installedCredentials = readS0ControllerCredentials({ ...ingressHome, token: ingressHome.daemonToken });
                 const identity = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => home.serverId,
                     resolveHostIdentity: async () => ({ custodianAccountId: home.accountId,
                         machineId: ingressHome.machineId, installationId: ingressHome.installationId }) });
@@ -372,7 +496,7 @@ it.each(['bare', 'retained-controller', 'planned-url', 'ordinary-planned-url'] a
                                 ? 'content' in operand ? 'authored' : 'contentArtifactId' in operand ? 'prepared' : 'other' : 'other' });
                     },
                     createDeploymentActionDeps: requester => createDaemonDeploymentActionDeps({
-                        credentials: requester?.credentials ?? credentials, serverId: home.serverId,
+                        credentials: requester?.credentials ?? credentials, installedCredentials, serverId: home.serverId,
                         serverHttpBaseUrl: home.baseUrl, machineId: ingressHome.machineId, resolveRequesterIdentity,
                         ...(requester ? { savedSecretOperationContext: requester.savedSecretOperationContext } : {}), runtime,
                         acquirePluginRuntimeRegistryLease: () => pluginReloadController.acquireRuntimeRegistry(),
@@ -381,17 +505,20 @@ it.each(['bare', 'retained-controller', 'planned-url', 'ordinary-planned-url'] a
             };
             ingress = await createIngressFor(home);
             if (retainedController || remoteBuilder) secondIngress = await createIngressFor(buildHome);
-            const executorFor = (signedIn: typeof credentials) => createCliActionExecutorFromCredentials({
-                credentials: signedIn, readCredentials: async () => signedIn, machineId: home.machineId,
+            const executorFor = (signedIn: typeof credentials, machineId = home.machineId) => createCliActionExecutorFromCredentials({
+                credentials: signedIn, readCredentials: async () => signedIn, machineId,
                 serverId: home.serverId, serverIdentityId: home.serverId, serverApiUrl: home.baseUrl });
+            const requestedTargetId = scenario === 'fork-wrong-target' ? randomUUID() : runtimeId;
             const input = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ serverId: home.serverId,
                 projectSourceId: source.source.id, requestKey: randomUUID(), name: 'pr-17', mode: 'apply',
-                protection: 'nonProduction', purpose: 'preview', deployerMode: 'managers', preview: {
+                protection: 'nonProduction', purpose: 'preview',
+                deployerMode: 'managers', preview: {
                     templateEnvironmentId: template.id, expectedTemplateRevision: template.revision,
-                    runtimeTargetLinkId: runtimeId, pullRequestId: '17', headSha: exactHead, provenance: {
-                        v: 1, templateEnvironmentId: template.id, runtimeTargetLinkId: runtimeId, repository,
+                    runtimeTargetLinkId: requestedTargetId,
+                    pullRequestId: '17', headSha: exactHead, provenance: {
+                        v: 1, templateEnvironmentId: template.id, runtimeTargetLinkId: requestedTargetId, repository,
                         headRepository: ordinaryPreview ? repository : { ...repository, repository: 'contributor/app' }, pullRequestId: '17', pullRequestNumber: 17,
-                        author: { id: 'contributor', login: 'contributor' },
+                        author: { id: '71', login: 'contributor' },
                     },
                 } });
             const context = { surface: 'cli', authority: 'present_user', serverId: home.serverId,
@@ -400,10 +527,30 @@ it.each(['bare', 'retained-controller', 'planned-url', 'ordinary-planned-url'] a
                 const deploymentRoot = await resolveOwnServerDeploymentRootForHost(configuration.happyHomeDir, home.serverId);
                 await expect(readdir(deploymentRoot)).rejects.toMatchObject({ code: 'ENOENT' });
                 const environments = await db.deploymentEnvironment.count(), secrets = await db.savedSecretResource.count();
+                if (earlyRefusal || scenario === 'fork-wrong-author') {
+                    const refused = scenario === 'fork-production'
+                        ? await executorFor(credentials).execute('deployments.environments.update', { serverId: home.serverId,
+                            environmentId: template.id, expectedRevision: template.revision, contentArtifactId: template.contentArtifactId,
+                            contentHeaderVersion: template.contentHeaderVersion, contentBodyVersion: template.contentBodyVersion,
+                            mode: 'preview', previewWatcher: 'options', patch: { previewTemplate: content.previewTemplate },
+                        }, context)
+                        : await executorFor(credentials).execute('deployments.environments.create', input, context);
+                    expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false,
+                        errorCode: scenario === 'fork-wrong-author' ? 'approval_stale'
+                            : scenario === 'fork-wrong-target' ? 'source_changed' : 'deployment_access_denied',
+                        ...(scenario === 'fork-production' ? { details: { forkEligibility: { kind: 'ineligible', reason: 'production_workload' } } } : {}) });
+                    if (readsGithub) expect(githubReads).toContain('/repos/owner/app/pulls/17');
+                    expect(await db.deploymentEnvironment.count()).toBe(environments);
+                    expect(await db.deployment.count()).toBe(0);
+                    expect(await docker.readInvocations()).toEqual([]);
+                    await expect(readdir(deploymentRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+                    return;
+                }
                 const readNativeRefusals = async () => {
                     logger.flushSync();
                     return (await readFile(logger.getLogPath(), 'utf8').catch(() => ''))
-                        .split('\n').filter(line => line.includes('[Deployment] Domain native'));
+                        .split('\n').filter(line => line.includes('[Deployment] Domain native')
+                            || line.includes('[Deployment] Filesystem operation failed') || line.includes('[Deployment] Failure cause'));
                 };
                 if (ordinaryPreview) {
                     const executeReviewed = async (actionId: ActionId, actionInput: unknown) => {
@@ -411,7 +558,9 @@ it.each(['bare', 'retained-controller', 'planned-url', 'ordinary-planned-url'] a
                         const result = await executorFor(credentials).execute(actionId, actionInput,
                             { ...context, actionRequestId: randomUUID() });
                         expect(result, JSON.stringify({ actionId, result, templateEnvironmentId: template.id,
-                            createAttempts, httpFailures: httpActivity.filter(item => item.status >= 400) }))
+                            createAttempts, httpFailures: httpActivity.filter(item => item.status >= 400),
+                            ...(!result.ok ? { nativeRefusals: await readNativeRefusals(), nativeFailures: await docker.readFailures(),
+                                httpTail: httpActivity.slice(-12), nativeCommandCount: (await docker.readInvocations()).length } : {}) }))
                             .toMatchObject({ ok: true });
                         if (result.ok && result.result && typeof result.result === 'object'
                             && 'kind' in result.result && result.result.kind === 'approval_request_created'
@@ -446,7 +595,8 @@ it.each(['bare', 'retained-controller', 'planned-url', 'ordinary-planned-url'] a
                     const child = await db.deploymentEnvironment.findFirstOrThrow({ where: { previewTemplateEnvironmentId: template.id } });
                     const artifacts = createCredentialedAccountArtifactStore(credentials);
                     const childArtifact = await artifacts.read(child.contentArtifactId);
-                    expect(DeploymentEnvironmentContentV1Schema.parse(JSON.parse(childArtifact!.body!)).bindings).toEqual(safeBindings);
+                    expect(DeploymentEnvironmentContentV1Schema.parse(JSON.parse(childArtifact!.body!)).bindings)
+                        .toEqual(safeBindings.map(binding => ({ ...binding, grantRef: expect.any(String) })));
                     const domain = preparePreviewDomainForHost({ selection: content.previewTemplate!.domain!,
                         pullRequestNumber: 17, domain: templateDomainContent });
                     expect(await db.deployment.count()).toBe(0);
@@ -493,11 +643,29 @@ it.each(['bare', 'retained-controller', 'planned-url', 'ordinary-planned-url'] a
                 expect(pending, JSON.stringify(pending)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
                 if (!pending.ok || !pending.result || typeof pending.result !== 'object'
                     || !('artifactId' in pending.result) || typeof pending.result.artifactId !== 'string') throw new Error('Expected approval Artifact');
+                if (scenario === 'fork-moved-before-replay') {
+                    currentHead = exactHead.replace(/^./, first => first === 'a' ? 'b' : 'a');
+                    const decided = await executorFor(credentials).execute('approval.request.decide', {
+                        artifactId: pending.result.artifactId, decision: 'approve',
+                    }, { ...context, actionRequestId: randomUUID() });
+                    expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true });
+                    const approval = await createCliApprovalsArtifactStore({ credentials, serverId: home.serverId,
+                        serverHttpBaseUrl: home.baseUrl }).approvalsGet({ artifactId: pending.result.artifactId });
+                    expect(approval?.execution, JSON.stringify(approval?.execution)).toMatchObject({
+                        ok: false, errorCode: 'approval_stale',
+                    });
+                    expect(await db.deploymentEnvironment.count()).toBe(environments);
+                    expect(await db.deployment.count()).toBe(0);
+                    expect(await docker.readInvocations()).toEqual([]);
+                    await expect(readdir(deploymentRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+                    return;
+                }
                 const other = await db.account.create({ data: { encryptionMode: 'plain' } });
                 const token = await auth.createToken(other.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user',
                     authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
+                const otherCredentials = readS0ControllerCredentials({ ...home, accountId: other.id, token });
                 const beforeOtherDecision = httpActivity.length;
-                const refused = await executorFor({ token, encryption: null }).execute('approval.request.decide', {
+                const refused = await executorFor(otherCredentials).execute('approval.request.decide', {
                     artifactId: pending.result.artifactId, decision: 'approve',
                 }, { ...context, runtimeAccountId: other.id, actionRequestId: randomUUID() });
                 expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'approval_not_found' });
@@ -520,46 +688,12 @@ it.each(['bare', 'retained-controller', 'planned-url', 'ordinary-planned-url'] a
                 expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { ok: true } });
                 const settledApproval = await createCliApprovalsArtifactStore({ credentials, serverId: home.serverId,
                     serverHttpBaseUrl: home.baseUrl }).approvalsGet({ artifactId: pending.result.artifactId });
-                const children = await db.deploymentEnvironment.findMany({ where: { previewTemplateEnvironmentId: template.id },
-                    select: { id: true, contentArtifactId: true } });
-                const receiptArtifacts = await db.deployment.findMany({ select: { id: true, contentArtifactId: true, state: true } });
-                const receiptDiagnostics = settledApproval?.execution?.ok === false
-                    ? (await db.deployment.findMany()).map(row => {
-                        let projectionIssues: { path: PropertyKey[]; code: string }[] | undefined;
-                        try { projectDeploymentReceiptHeader(row); }
-                        catch (error) {
-                            if (error instanceof $ZodError) projectionIssues = error.issues.map(issue => ({ path: issue.path, code: issue.code }));
-                            else throw error;
-                        }
-                        return { id: row.id, state: row.state, revision: row.revision,
-                            contentHeaderVersion: row.contentHeaderVersion, contentBodyVersion: row.contentBodyVersion,
-                            actionOperationId: row.actionOperationId, requestedAtMs: row.requestedAt.getTime(),
-                            startedAtMs: row.startedAt?.getTime(), settledAtMs: row.settledAt?.getTime(), projectionIssues };
-                    }) : undefined;
-                const reviewedArgs = settledApproval && 'actionArgs' in settledApproval ? settledApproval.actionArgs : undefined;
                 const artifacts = createCredentialedAccountArtifactStore(credentials);
-                const candidateUpdate = httpActivity.findLast(item => item.method === 'POST' && item.status === 200
-                    && item.effectActionId === 'deployments.deploy' && item.path.startsWith('/v1/artifacts/'));
-                const candidateArtifact = settledApproval?.execution?.ok === false && candidateUpdate
-                    ? await artifacts.read(candidateUpdate.path.slice('/v1/artifacts/'.length)) : undefined;
-                const candidateContent = candidateArtifact?.body
-                    ? DeploymentContentV1Schema.safeParse(JSON.parse(candidateArtifact.body)) : undefined;
                 expect(settledApproval?.execution, JSON.stringify({ execution: settledApproval?.execution,
-                    nativeRefusals: settledApproval?.execution?.ok === false ? await readNativeRefusals() : undefined,
-                    caddyWrites, dispatchObservations,
-                    templateContentArtifactId: template.contentArtifactId, runtimeContentArtifactId: templateRuntime.contentArtifactId,
-                    approvalArtifactId: pending.result.artifactId, children, receiptArtifacts, receiptDiagnostics,
-                    httpFailures: httpActivity.filter(item => item.status >= 400), httpTail: httpActivity.slice(-12), createAttempts, deployAttempts,
-                    requestedCreateKey: input.requestKey, requestContextId: context.actionRequestId,
-                    nativeInvocationCount: (await docker.readInvocations()).length,
-                    nativeFailures: await docker.readFailures(),
-                    nativeCommands: (await docker.readInvocations()).slice(-12).map(call => ({ command: call.args[0],
-                        operation: call.args[0] === 'compose'
-                            ? call.args.find(arg => ['config', 'create', 'up', 'start'].includes(arg)) : call.args[1] })),
-                    candidateContent: candidateContent && (candidateContent.success ? { ok: true }
-                        : { ok: false, issues: candidateContent.error.issues.map(issue => ({ path: issue.path, code: issue.code })) }),
-                    reviewedContentArtifactId: reviewedArgs && typeof reviewedArgs === 'object' && 'contentArtifactId' in reviewedArgs
-                        ? reviewedArgs.contentArtifactId : undefined })).toMatchObject({ ok: true });
+                    ...(settledApproval?.execution?.ok !== true ? { nativeRefusals: await readNativeRefusals(),
+                        nativeFailures: await docker.readFailures(), httpTail: httpActivity.slice(-12),
+                        secondMethods: secondIngress?.readReceivedMethods(), createAttempts, deployAttempts } : {}),
+                })).toMatchObject({ ok: true });
                 expect(await db.deploymentEnvironment.count()).toBe(environments + (retainedController ? 0 : 1));
                 expect(await db.savedSecretResource.count()).toBe(secrets);
                 const child = await db.deploymentEnvironment.findFirstOrThrow({ where: { previewTemplateEnvironmentId: template.id } });
@@ -570,7 +704,8 @@ it.each(['bare', 'retained-controller', 'planned-url', 'ordinary-planned-url'] a
                 expect(receipts[0]).toMatchObject({ state: 'succeeded', operation: 'deploy' });
                 const childArtifact = await artifacts.read(child.contentArtifactId);
                 const childContent = DeploymentEnvironmentContentV1Schema.parse(JSON.parse(childArtifact!.body!));
-                if (plannedDomain) expect(childContent.bindings).toEqual(safeBindings);
+                if (plannedDomain) expect(childContent.bindings)
+                    .toEqual(safeBindings.map(binding => ({ ...binding, grantRef: expect.any(String) })));
                 else expect(childContent.bindings).toEqual([]);
                 expect(childContent.template).toBeUndefined();
                 expect(childContent.previewTemplate).toBeUndefined();
@@ -622,8 +757,23 @@ it.each(['bare', 'retained-controller', 'planned-url', 'ordinary-planned-url'] a
                     expect(receiptContent.machines).toEqual([targetHome.machineId]);
                 }
                 const afterApprovedNative = (await docker.readInvocations()).length;
+                const status = await executorFor(credentials).execute('deployments.receipts.get', { serverId: home.serverId,
+                    environmentId: child.id, deploymentId: receipts[0]!.id, projection: 'previewStatus',
+                }, { ...context, actionRequestId: randomUUID() });
+                expect(status, JSON.stringify(status)).toMatchObject({ ok: true, result: {
+                    deployment: { id: receipts[0]!.id, environmentId: child.id, targetLinkId: child.runtimeTargetLinkId },
+                    previewStatus: { deployedSha: exactHead, templateEnvironmentId: template.id, runtimeTargetLinkId: runtimeId,
+                        pullRequestId: input.preview!.pullRequestId, targetUrl: null, ...(plannedDomain ? {} : { domainless: true }) },
+                } });
+                const standaloneDeploy = await executorFor(credentials, targetHome.machineId).execute('deployments.deploy', { serverId: home.serverId,
+                    environmentId: child.id, targetLinkId: child.runtimeTargetLinkId, requestKey: randomUUID(), sha: exactHead,
+                }, { ...context, actionRequestId: randomUUID() });
+                expect(standaloneDeploy, JSON.stringify(standaloneDeploy)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+                expect(await db.deployment.count()).toBe(1);
+
+                currentHead = exactHead.replace(/^./, first => first === 'a' ? 'b' : 'a');
                 const nextHead = await executorFor(credentials).execute('deployments.environments.create', {
-                    ...input, requestKey: randomUUID(), preview: { ...input.preview!, headSha: 'b'.repeat(40) },
+                    ...input, requestKey: randomUUID(), preview: { ...input.preview!, headSha: currentHead },
                 }, { ...context, actionRequestId: randomUUID() });
                 expect(nextHead, JSON.stringify(nextHead)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
                 expect(nextHead).not.toMatchObject({ result: { artifactId: pending.result.artifactId } });
