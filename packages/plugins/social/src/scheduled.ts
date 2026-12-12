@@ -539,7 +539,45 @@ export async function reconcile(request: ReturnType<typeof reconcileInput.parse>
     return outcome;
 }
 
-export async function listScheduled({ cursor, campaign }: { cursor?: string; campaign?: string }, context: PluginInvocationContext) {
+async function countScheduledAttention(campaign: string | undefined, context: PluginInvocationContext) {
+    const { services, signal } = context;
+    let needYou = 0;
+    const unfinishedByAutomation = new Map<string, number>();
+    let cursor: string | undefined;
+    do {
+        signal.throwIfAborted();
+        const page = await readScheduledPostHistoryPage(cursor, context);
+        if (isPluginActionApprovalRequestCreated(page)) return page;
+        for (const { value } of page.rows) {
+            if (campaign !== undefined && value.campaign !== campaign) continue;
+            if (value.outcome === null) {
+                if (value.automationId !== null) {
+                    unfinishedByAutomation.set(value.automationId, (unfinishedByAutomation.get(value.automationId) ?? 0) + 1);
+                }
+                continue;
+            }
+            const { status } = asObject(value.outcome);
+            if (status === 'failed' || status === 'partial' || status === 'outcome_unknown') needYou++;
+        }
+        cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+    if (unfinishedByAutomation.size > 0) {
+        const projection = await services.actions.execute('workflow.trigger.list', { scope: 'account_inline' }, { signal });
+        if (!('sets' in projection)) return projection;
+        for (const set of projection.sets) {
+            if (set.enabled && set.missedSchedules?.length) needYou += unfinishedByAutomation.get(set.automationId) ?? 0;
+        }
+    }
+    return { needYou };
+}
+
+export async function listScheduled({ cursor, campaign, summary }: {
+    cursor?: string; campaign?: string; summary?: true;
+}, context: PluginInvocationContext) {
+    if (summary) {
+        if (cursor !== undefined) throw refusal('invalid_input');
+        return countScheduledAttention(campaign, context);
+    }
     const { signal, services } = context;
     const page = await readScheduledPostHistoryPage(cursor, context);
     if (isPluginActionApprovalRequestCreated(page)) return page;

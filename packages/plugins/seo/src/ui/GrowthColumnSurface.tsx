@@ -21,12 +21,7 @@ const SOCIAL_VIEWS = [
   { id: 'campaigns', title: 'Campaigns', icon: 'tag' },
 ] as const;
 
-type ScheduledPost = Readonly<{
-  outcome: { status: string } | null;
-  automation: { enabled: boolean; missedSchedules?: readonly unknown[] } | null;
-}>;
-
-async function readPages<T>(host: PluginUiHostApi, action: typeof sitesList | typeof keywordsList | typeof scheduledList, signal: AbortSignal) {
+async function readPages<T>(host: PluginUiHostApi, action: typeof sitesList | typeof keywordsList, signal: AbortSignal) {
   const items: T[] = [];
   let cursor: string | undefined;
   do {
@@ -39,11 +34,6 @@ async function readPages<T>(host: PluginUiHostApi, action: typeof sitesList | ty
     cursor = 'nextCursor' in page && typeof page.nextCursor === 'string' ? page.nextCursor : undefined;
   } while (cursor);
   return items;
-}
-
-function needsYou(post: ScheduledPost): boolean {
-  if (post.outcome === null) return post.automation?.enabled === true && !!post.automation.missedSchedules?.length;
-  return ['failed', 'partial', 'outcome_unknown'].includes(post.outcome.status);
 }
 
 type SitesState =
@@ -84,8 +74,11 @@ function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedI
   React.useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    void readPages<ScheduledPost>(host, scheduledList, signal).then(
-      (posts) => ({ needYou: posts.filter(needsYou).length }),
+    void host.executeAction(scheduledList, { summary: true }, { signal }).then(
+      (summary) => {
+        const count = summary && typeof summary === 'object' && 'needYou' in summary ? summary.needYou : null;
+        return { needYou: typeof count === 'number' ? count : null };
+      },
       // The history lives on a Machine that can be away; whether Social is installed does not.
       () => host.executeAction('action.spec.get', { id: SCHEDULED_LIST_ACTION_ID, includeOutputSchema: false }, { signal })
         .then(() => ({ needYou: null })),

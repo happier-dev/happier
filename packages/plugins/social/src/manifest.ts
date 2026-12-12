@@ -1,5 +1,5 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
-import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolLiteral, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { connectedAccounts } from './accounts.js';
 import { SOCIAL_ACTIONS as ids, SOCIAL_PLUGIN_ID, SOCIAL_POSTS_PAGE, SOCIAL_PURPOSE, SOCIAL_SETTINGS_PAGE } from './actionIds.js';
 import { part, parts, scheduledPosts, providerOperand, sha256, text } from './postRecords.js';
@@ -140,7 +140,8 @@ export const actions = {
     },
     [ids.scheduledList]: {
         ...safe, hostAccess: [storage], title: 'List scheduled social posts',
-        inputSchema: defineProtocolObject({ cursor: text.optional(), campaign: text.optional() }, closed), run: listScheduled,
+        inputSchema: defineProtocolObject({ cursor: text.optional(), campaign: text.optional(), summary: defineProtocolLiteral(true).optional() }, closed),
+        run: listScheduled,
     },
     [ids.scheduledReconcile]: {
         ...global, ...selected, dangerLevel: 'writesRemote' as const, hostAccess: [...selected.hostAccess, storage],

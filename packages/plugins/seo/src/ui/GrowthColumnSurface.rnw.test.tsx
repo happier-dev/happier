@@ -33,19 +33,12 @@ it('opens Sites and Posts using the Site and Social Action results', async () =>
           ? { items: [SITES[1]], nextCursor: null }
           : { items: [SITES[0]], nextCursor: 'next-site' };
       }
+      if (typeof action === 'object' && action.pluginId === SEO_PLUGIN_ID && action.localId === SEO_ACTION_IDS.keywordsList) {
+        return { items: [], nextCursor: null };
+      }
       expect(action).toEqual({ pluginId: 'happier.social', localId: 'scheduled-list' });
       socialInputs.push(input);
-      if (input && typeof input === 'object' && 'cursor' in input) return {
-        items: [
-          { outcome: null, automation: { enabled: true, missedSchedules: [{ triggerId: 'missed' }] } },
-          { outcome: null, automation: { enabled: false, missedSchedules: [{ triggerId: 'cancelled' }] } },
-        ], nextCursor: null,
-      };
-      return { items: [
-        { outcome: { status: 'failed' }, automation: null },
-        { outcome: { status: 'published' }, automation: null },
-        { outcome: null, automation: { enabled: true } },
-      ], nextCursor: 'next-post' };
+      return { needYou: 2 };
     },
     openSurface,
   }, { siteId: SITES[0].id });
@@ -58,7 +51,7 @@ it('opens Sites and Posts using the Site and Social Action results', async () =>
     { view: { pluginId: 'happier.social', localId: 'posts' }, input: { view: 'queue' } },
     { view: { pluginId: 'happier.social', localId: 'posts' }, input: { view: 'replies' } },
   ]);
-  expect(socialInputs).toEqual([{}, { cursor: 'next-post' }]);
+  expect(socialInputs).toEqual([{ summary: true }]);
 });
 
 it('keeps Site navigation available when the Social Action is unavailable', async () => {
@@ -104,7 +97,7 @@ it('retries the site read without fetching Social history again', async () => {
         return { items: SITES, nextCursor: null };
       }
       socialReads++;
-      return { items: [], nextCursor: null };
+      return { needYou: 0 };
     },
   });
   await mounted.pressByName('Retry');

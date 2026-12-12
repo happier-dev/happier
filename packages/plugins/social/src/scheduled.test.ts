@@ -190,6 +190,30 @@ async function schedulePost(fixture: ReturnType<typeof harness>, parts = [{ text
 }
 
 describe('Social scheduled publication', () => {
+    it('returns only the attention count for both Machine and Home history in one Action', async () => {
+        const fixture = harness();
+        await fixture.store.put({
+            id: 'machine-failed', account, parts: [{ text: 'Machine post body' }], scheduledAt: 2000, automationId: null,
+            outcome: { status: 'failed', posts: [], failedIndex: 0 },
+        }, { expectedRevision: 'absent' });
+        await fixture.store.put({
+            id: 'machine-cancelled', account, parts: [{ text: 'Cancelled post body' }], scheduledAt: 2001, automationId: null,
+            outcome: { status: 'cancelled' },
+        }, { expectedRevision: 'absent' });
+        const { scheduledPostId } = await social.actions['post-schedule'].run({
+            account, project, siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential,
+            parts: [{ text: 'Cloud post body' }], scheduledAt: 2000,
+        }, fixture.context(1000));
+        const saved = fixture.cloudPosts.get(scheduledPostId)!;
+        fixture.cloudPosts.set(scheduledPostId, {
+            ...saved, value: { ...saved.value, outcome: { status: 'outcome_unknown', posts: [], failedIndex: 0 } },
+        });
+
+        const host = await fixture.actionHost();
+        await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledList, { summary: true }, fixture.context(3000)))
+            .resolves.toEqual({ needYou: 2 });
+    });
+
     it('saves a Cloud post through the private Home transfer without creating a Collection row', async () => {
         const fixture = harness();
         const { scheduledPostId } = await social.actions['post-schedule'].run({ account, project,
