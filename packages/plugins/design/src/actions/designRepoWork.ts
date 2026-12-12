@@ -439,13 +439,20 @@ export async function saveDesignRepoWork(checkout: DesignRepoCheckout, input: Sa
         const { html, css } = changedFrameBytes(old, next);
         const meta = !old || !pluginJsonValuesEqual(frameMapping(next), frameMapping(old));
         if (entry && (html || css || meta)) for (const file of frameFiles(entry)) guard(file);
-        if (html) {
-            for (const assetId of changedAssetBindings(old, next)) {
+        const changedAssets = html ? changedAssetBindings(old, next) : undefined;
+        if (changedAssets) {
+            for (const assetId of changedAssets) {
                 // A reselected image supplies the exact bytes for an existing member omitted by the scene read.
                 guardExistingAsset(assetId, mediaAssetsById?.get(assetId)?.bytes);
             }
         }
-        return { next, old, entry, html, css, meta };
+        // A prefetch hint can lag an external HTML edit. Preserve it until this save changes the bindings.
+        let assetIds = entry?.assetIds;
+        if (!entry || changedAssets?.size) {
+            const boundAssets = collectDesignFrameAssetIds(next);
+            assetIds = boundAssets.length ? boundAssets : undefined;
+        }
+        return { next, old, entry, html, css, meta, assetIds };
     });
     for (const entry of Object.values(previous.frames)) {
         if (!Object.hasOwn(work.frames, entry.id)) for (const file of frameFiles(entry)) guard(file);
@@ -455,17 +462,16 @@ export async function saveDesignRepoWork(checkout: DesignRepoCheckout, input: Sa
     const frames: DesignRepoManifest['frames'] = {};
     const frameRevisions: Record<string, number> = {};
     const writes: Array<{ frame: FrameEntry; field: 'file' | 'stylesheetFile'; bytes: Uint8Array; replace: boolean }> = [];
-    for (const { next, old, entry, html, css, meta } of change) {
+    for (const { next, old, entry, html, css, meta, assetIds } of change) {
         const oldHtml = entry ? raw.get(entry.file) : undefined;
         const oldCss = entry?.stylesheetFile ? raw.get(entry.stylesheetFile) : undefined;
-        const nextAssets = collectDesignFrameAssetIds(next);
         const frame: FrameEntry = {
             ...(entry && !meta ? entry : frameMapping(next)),
             file: entry?.file ?? immutablePath('frames/frame.html'),
             ...(entry?.stylesheetFile ? { stylesheetFile: entry.stylesheetFile } : {}),
-            ...(nextAssets.length ? { assetIds: nextAssets } : {}),
+            ...(assetIds ? { assetIds } : {}),
         };
-        if (!nextAssets.length) delete frame.assetIds;
+        if (!assetIds) delete frame.assetIds;
         frames[next.frameId] = frame;
         frameRevisions[next.frameId] = old?.frameRevision ?? next.frameRevision;
         if (entry && !html && !css) continue;

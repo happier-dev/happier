@@ -185,6 +185,16 @@ it('reads one demanded batch for Studio-authored files and one exact follow-up b
         expect(writes).toEqual([]);
         expect(listings).toEqual([]);
         expect(await readFile(join(root, ref.path))).toEqual(manifestBytes);
+
+        await kit.invokeAction(DESIGN_ACTION_IDS.repoSave, {
+            ref, repoSaveBasis: withoutOldAsset.repoSaveBasis, before: withoutOldAsset.work,
+            work: edit(withoutOldAsset.work, 'Edited after Git'),
+        }, { surface: 'plugin' });
+        expect(writes).toEqual([folder + manifest.frames.Frame!.file]);
+        expect(await readFile(join(root, ref.path))).toEqual(manifestBytes);
+        const saved = await open();
+        expect(saved.work.frames.Frame?.layerTree.nodes.title).toMatchObject({ text: 'Edited after Git' });
+        expect(saved.work.frames.Frame?.layerTree.nodes.image).toMatchObject({ assetId: externallyReferenced.assetId });
     } finally {
         await kit.dispose();
     }
