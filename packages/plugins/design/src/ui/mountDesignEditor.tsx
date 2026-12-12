@@ -1141,7 +1141,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     mode: 'reset' | 'detach' | 'swap',
     swapTarget?: Readonly<{ systemId: string; blockId: string }>,
   ) {
-    let localChangesKept: number | undefined;
     return enqueue(async () => {
       const payload: Record<string, JsonValue> = {
         ...mutationBasis(),
@@ -1163,20 +1162,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!isRecord(result) || typeof result.frameRevision !== 'number') {
         throw new Error('The library block change could not be read.');
       }
-      if (typeof result.localChangesKept === 'number') {
-        localChangesKept = result.localChangesKept;
-      }
       acceptMutation(result);
       const inverse = DesignLayerEditV1Schema.array().safeParse(result.inverse);
       await reopen();
-      if (
-        inverse.success
-        && inverse.data.length
-        && committed?.frames[placement.frameId]?.frameRevision === result.frameRevision
-      ) {
-        layerHistory.record({ frameId: placement.frameId, inverse: inverse.data });
-      }
-    }).then(() => (localChangesKept === undefined ? undefined : { localChangesKept }));
+      if (committed?.frames[placement.frameId]?.frameRevision !== result.frameRevision) return;
+      const entry = inverse.success && inverse.data.length ? { frameId: placement.frameId, inverse: inverse.data } : undefined;
+      if (entry) layerHistory.record(entry);
+      if (mode === 'swap') showLibraryChange(result, 'Swapped library block.', entry);
+    });
   }
 
   function observeLibraries() {
@@ -1247,13 +1240,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!frames.every(frame => committed?.frames[frame.frameId]?.frameRevision === frame.frameRevision)) return;
       const first = frames[0];
       if (!first) return;
-      layerHistory.record(frames.length === 1 ? first : { ...first, group: frames });
-      if (!isRecord(result)) return;
-      const kept = typeof result.localChangesKept === 'number' ? result.localChangesKept : 0;
-      const dropped = Array.isArray(result.droppedSlots) ? result.droppedSlots.filter(name => typeof name === 'string') : [];
-      const summary = kept > 0 ? `${kept} local ${kept === 1 ? 'change' : 'changes'} kept.` : 'Updated library blocks.';
-      input.onStatus(dropped.length ? `${summary} Removed parameters ${dropped.join(', ')}.` : summary);
+      const entry = frames.length === 1 ? first : { ...first, group: frames };
+      layerHistory.record(entry);
+      if (isRecord(result)) showLibraryChange(result, 'Updated library blocks.', entry);
     });
+  }
+
+  function showLibraryChange(result: Record<string, unknown>, fallback: string, entry?: DesignLayerHistoryEntry) {
+    const kept = typeof result.localChangesKept === 'number' ? result.localChangesKept : 0;
+    const dropped = Array.isArray(result.droppedSlots) ? result.droppedSlots.filter(name => typeof name === 'string') : [];
+    const summary = kept > 0 ? `${kept} local ${kept === 1 ? 'change' : 'changes'} kept.` : fallback;
+    input.onStatus(dropped.length ? `${summary} Removed parameters ${dropped.join(', ')}.` : summary,
+      entry ? { label: 'Undo', run: async () => { await replay('undo', entry); } } : undefined);
   }
 
   /** The Design systems a block can be saved to, every page of them. */

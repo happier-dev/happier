@@ -585,6 +585,7 @@ describe('Studio component library', () => {
     const work = placed(base, nodeId, 2);
     const calls: Array<readonly [string, unknown]> = [];
     let bodyVersion = 1;
+    const showStatus = vi.fn<Parameters<typeof mountDesignEditor>[0]['onStatus']>();
     const { host } = await mount(
       work,
       async (id, input) => {
@@ -605,6 +606,7 @@ describe('Studio component library', () => {
             revision: { headerVersion: 1, bodyVersion },
             frameRevision: bodyVersion,
             localChangesKept: (input as { mode?: string }).mode === 'swap' ? 1 : 0,
+            droppedSlots: (input as { mode?: string }).mode === 'swap' ? ['Button image'] : [],
             inverse: [{ op: 'set_stylesheet', stylesheet: `/* undo-${(input as { mode?: string }).mode} */` }],
           };
         }
@@ -633,7 +635,7 @@ describe('Studio component library', () => {
         }
         throw new Error(id);
       },
-      { editorOptions: { initialSelection: { frameId, layerId: nodeId } } },
+      { onStatus: showStatus, editorOptions: { initialSelection: { frameId, layerId: nodeId } } },
     );
 
     const resetBtn = button(host, 'Reset overrides');
@@ -654,7 +656,15 @@ describe('Studio component library', () => {
       && (payload as { mode?: string; blockId?: string }).mode === 'swap'
       && (payload as { blockId?: string }).blockId === 'cta-alt',
     )).toBeDefined();
-    expect(host.textContent).toContain('1 local change kept');
+    const receipt = showStatus.mock.lastCall;
+    expect(receipt?.[0]).toContain('1 local change kept');
+    expect(receipt?.[0]).toContain('Button image');
+    expect(receipt?.[1]?.label).toBe('Undo');
+    await act(async () => receipt?.[1]?.run());
+    expect(calls.filter(([id]) => id === DESIGN_ACTION_IDS.edit)).toEqual([[DESIGN_ACTION_IDS.edit,
+      expect.objectContaining({ frameId, operations: [
+        { op: 'set_stylesheet', stylesheet: '/* undo-swap */' },
+      ] })]]);
 
     const detachBtn = button(host, 'Detach');
     expect(detachBtn).toBeDefined();

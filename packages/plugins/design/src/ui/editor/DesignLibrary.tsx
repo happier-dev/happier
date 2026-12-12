@@ -38,11 +38,7 @@ export type DesignLibrarySwapTarget = Readonly<{
   category?: string;
 }>;
 
-export type DesignLibraryBlockActionResult = Readonly<{
-  localChangesKept?: number;
-}>;
-
-type LibraryBlock = Readonly<{ id: string; title: string; category?: string }>;
+type LibraryBlock = Readonly<{ id: string; title: string; category?: string; preview?: ReactNode }>;
 
 export type DesignLibraryControls = Readonly<{
   insert?: Readonly<{
@@ -56,7 +52,7 @@ export type DesignLibraryControls = Readonly<{
   /** Brings these placements up to their library's latest revision; matching parameter values are kept. */
   onUpdate(placements: readonly DesignLibraryPlacement[]): Promise<void>;
   /** Resets a placed block instance's local overrides to its library defaults. */
-  onReset?(placement: DesignLibraryPlacement): Promise<DesignLibraryBlockActionResult | void>;
+  onReset?(placement: DesignLibraryPlacement): Promise<void>;
   onParameter?(placement: DesignLibraryPlacement, key: string, value: DesignParameterValue | File): Promise<void>;
   /** Detaches a placed block instance from its library while keeping its current layers. */
   onDetach?(placement: DesignLibraryPlacement): Promise<void>;
@@ -64,7 +60,7 @@ export type DesignLibraryControls = Readonly<{
   onSwap?(
     placement: DesignLibraryPlacement,
     target: Readonly<{ systemId: string; blockId: string }>,
-  ): Promise<DesignLibraryBlockActionResult | void>;
+  ): Promise<void>;
   /** Available replacement blocks for a placed instance's system (from the already-loaded library snapshot). */
   swapTargets?(systemId: string): readonly DesignLibrarySwapTarget[];
   save?: Readonly<{
@@ -509,15 +505,15 @@ export function DesignLibraryBlockSection({
   );
   const runAction = (
     kind: 'update' | 'reset' | 'detach' | 'swap',
-    task: () => Promise<DesignLibraryBlockActionResult | void>,
-    doneMessage?: (result: DesignLibraryBlockActionResult | void) => string,
+    task: () => Promise<void>,
+    doneMessage?: string,
   ) => {
     if (busy) return;
     setBusy(kind);
     setFeedback(null);
     void task().then(
-      (result) => {
-        setFeedback(doneMessage?.(result) ?? null);
+      () => {
+        setFeedback(doneMessage ?? null);
       },
       (error: unknown) => {
         setFeedback(error instanceof Error ? error.message : 'The library block could not be updated.');
@@ -549,7 +545,7 @@ export function DesignLibraryBlockSection({
             type="button"
             className="dce-btn secondary"
             disabled={busy !== null}
-            onClick={() => runAction('reset', () => library.onReset!(placement), () => 'Local overrides reset')}
+            onClick={() => runAction('reset', () => library.onReset!(placement), 'Local overrides reset')}
           >
             Reset overrides
           </button>
@@ -581,12 +577,6 @@ export function DesignLibraryBlockSection({
                     runAction(
                       'swap',
                       () => library.onSwap!(placement, { systemId: target.systemId, blockId: target.blockId }),
-                      (result) => {
-                        const kept = result?.localChangesKept ?? 0;
-                        return kept > 0
-                          ? `${plural(kept, 'local change')} kept`
-                          : `Swapped to ${target.title}`;
-                      },
                     );
                   }}
                 >
@@ -604,7 +594,7 @@ export function DesignLibraryBlockSection({
             type="button"
             className="dce-btn ghost"
             disabled={busy !== null}
-            onClick={() => runAction('detach', () => library.onDetach!(placement), () => 'Detached from library')}
+            onClick={() => runAction('detach', () => library.onDetach!(placement), 'Detached from library')}
           >
             Detach
           </button>
