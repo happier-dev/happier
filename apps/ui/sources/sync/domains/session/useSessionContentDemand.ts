@@ -21,6 +21,17 @@ function isSessionContentUnsettled(address: SessionAddress, demand: SessionListC
 }
 
 /**
+ * The same demand for Sessions a result names before it is shown (a transcript hit is titled by its Session):
+ * the ones this device has not decided are retained as displayed, read once together, and released.
+ */
+export async function demandSessionListContent(addresses: readonly SessionAddress[]): Promise<void> {
+    const undecided = addresses.filter(address => isSessionContentUnsettled(address, 'list-display'));
+    if (undecided.length === 0) return;
+    const release = retainVisibleSessionListSurfaces(undecided, 'list-display');
+    try { await sync.hydrateSessionListRows(undecided, { contentDemand: 'list-display' }); } finally { release(); }
+}
+
+/**
  * The one owner of "a surface that shows a Session demands its content". A Session shown anywhere
  * outside its own page names itself from encrypted content, and an encrypted row nobody has decided is
  * only unsettled, not locked: without this demand it reads as "Encrypted session" until some other

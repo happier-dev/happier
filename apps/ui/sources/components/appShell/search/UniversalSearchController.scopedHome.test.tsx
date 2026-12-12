@@ -126,6 +126,8 @@ const fixture = {
     inventoryFailure: false,
     inventoryHold: null as Promise<void> | null,
     inventorySignals: [] as AbortSignal[],
+    /** Session ids read one by one (the single-read route), in arrival order. */
+    sessionReads: [] as string[],
 };
 let mountedSearch: Awaited<ReturnType<typeof renderScreenWithTestkit>> | undefined;
 let SelectionList: typeof import('@/components/ui/selectionList')['SelectionList'];
@@ -224,6 +226,7 @@ async function prepareControllerFixture() {
             if (url.pathname === '/v2/sessions/archived') return Response.json({ sessions: fixture.sessionListRows.filter(row => row.serverId === serverId && row.session.archivedAt).map(row => wireSession(row.session.id, row.session.metadata, row.session.archivedAt, row.session.updatedAt)), hasNext: false, nextCursor: null });
             // A single read returns the same Session the listing did, not a generic stand-in.
             const id = decodeURIComponent(url.pathname.slice('/v2/sessions/'.length));
+            fixture.sessionReads.push(id);
             const row = fixture.sessionListRows.find(candidate => candidate.serverId === serverId && candidate.session.id === id)?.session;
             return Response.json({ session: row ? wireSession(id, row.metadata, row.archivedAt ?? null, row.updatedAt) : wireSession(id) });
         }
@@ -386,7 +389,7 @@ beforeEach(() => {
     fixture.featureEnabled = { search: true, 'memory.search': false };
     fixture.memoryMachine = null; fixture.workspaceRefs = []; fixture.sessionListRows = [];
     fixture.sessionOrganizationProjection = null; fixture.portableIdentity = false; fixture.singleHome = false;
-    fixture.scopedPluginProjections.clear(); fixture.inventoryFailure = false; fixture.inventoryHold = null; fixture.inventorySignals = [];
+    fixture.scopedPluginProjections.clear(); fixture.inventoryFailure = false; fixture.inventoryHold = null; fixture.inventorySignals = []; fixture.sessionReads = [];
     fixture.observedAmbientProjection = null;
     harness.pathname = '/'; harness.params = {};
     vi.clearAllMocks();
@@ -1355,6 +1358,10 @@ describe('UniversalSearchController exact Home scope', () => {
 
     it.each([false, true])('keeps a contextual Home B seed through query, result identity, and canonical scoped activation (workspace: %s)', async (hosted) => {
         fixture.singleHome = hosted;
+        // The open Session tab's own row is in the list, as it is for any Session a person has open. (A row landing
+        // mid-test would remount this fixture's hosted Session destination, which holds the Search under test.)
+        if (hosted) fixture.sessionListRows = [{ serverId: HOME_B, serverName: 'Home B',
+            session: { id: 'session-b', updatedAt: 1, metadata: { name: 'Past release', path: '/repo/b', machineId: 'machine-b' } } }];
         if (hosted) {
             browserRuntime = await installBrowserRuntimeForTests({ url: `https://home-b.example.test/session/session-b?serverId=${HOME_B}&bottom=terminal` });
             browserRuntime.window.sessionStorage.setItem('happier.workspace.windowIdV1', 'main');
@@ -1501,38 +1508,40 @@ describe('UniversalSearchController exact Home scope', () => {
         expect(sectionIds).not.toContain('plugin-search:acme.home-a:entries');
     });
 
-    it('uses the freshly hydrated exact Session title instead of duplicating the transcript excerpt', async () => {
-        fixture.homeSearch.mockResolvedValue({
-            v: 1,
-            ok: true,
-            hits: [{
-                sessionId: 'newly-hydrated',
-                seqFrom: 1,
-                seqTo: 1,
-                createdAtFromMs: 1,
-                createdAtToMs: 1,
-                summary: 'Matching transcript excerpt',
-                score: 1,
-            }],
+    it('titles a transcript hit for a Session outside the cached list with its real title, reading only the Sessions hit', async () => {
+        const { getVisibleSessionListSurfaces, subscribeSessionSurfaceVisibility } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+        const hits = ['newly-hydrated', 'also-hit'].map((sessionId, index) => ({
+            sessionId, seqFrom: index + 1, seqTo: index + 1, createdAtFromMs: 1, createdAtToMs: 1,
+            summary: `Matching transcript excerpt ${index}`, score: 1,
+        }));
+        fixture.homeSearch.mockResolvedValue({ v: 1, ok: true, hits });
+        const demanded = new Set<string>();
+        const unsubscribe = subscribeSessionSurfaceVisibility(() => {
+            for (const address of getVisibleSessionListSurfaces()) demanded.add(address.sessionId);
         });
-        const { UniversalSearchController } = await import('./UniversalSearchController');
-        await renderScreen(
-            <UniversalSearchController
-                commands={[]}
-                initialQuery="needle"
-                initialScope={{ accountId: 'account-1', serverId: HOME_B, sessionId: null, machineId: null, rootPath: null }}
-                activeSessionId={null}
-                presentation="modal"
-                onRequestClose={vi.fn()}
-            />,
-        );
+        try {
+            const { UniversalSearchController } = await import('./UniversalSearchController');
+            await renderScreen(
+                <UniversalSearchController
+                    commands={[]}
+                    initialQuery="needle"
+                    initialScope={{ accountId: 'account-1', serverId: HOME_B, sessionId: null, machineId: null, rootPath: null }}
+                    activeSessionId={null}
+                    presentation="modal"
+                    onRequestClose={vi.fn()}
+                />,
+            );
+            const transcript = selectionListProps()?.rootStep.sections.find((section) => section.id === 'transcript');
+            if (!transcript || transcript.kind !== 'dynamic') throw new Error('Transcript section missing');
+            const result = await transcript.resolve('needle', new AbortController().signal);
 
-        const transcript = selectionListProps()?.rootStep.sections.find((section) => section.id === 'transcript');
-        if (!transcript || transcript.kind !== 'dynamic') throw new Error('Transcript section missing');
-        const result = await transcript.resolve('needle', new AbortController().signal);
-
-        expect(result.options[0]?.label).toBe('Scoped Session');
-        expect(result.options[0]?.subtitle).toBe('Matching transcript excerpt');
+            expect(result.options.map(option => option.label)).toEqual(['Scoped Session', 'Scoped Session']);
+            expect(result.options[0]?.subtitle).toBe('Matching transcript excerpt 0');
+            // The Home lists no Session here: exactly the Sessions that were hit are demanded, and each is read once
+            // across Search's own resolve and this one.
+            expect([...demanded].sort()).toEqual(['also-hit', 'newly-hydrated']);
+            expect([...fixture.sessionReads].sort()).toEqual(['also-hit', 'newly-hydrated']);
+        } finally { unsubscribe(); }
     });
 
     it('searches the Settings catalog once per changed query, never for unrelated result renders', async () => {

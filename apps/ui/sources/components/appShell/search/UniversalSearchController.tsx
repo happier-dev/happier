@@ -12,7 +12,7 @@ import { useKeyboardShortcutAssignment } from '@/components/settings/keyboard/us
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 
-import { isMemoryDocumentSearchHitV1, isMemoryExternalTranscriptSearchHitV1, type MemorySearchCorpusV1, type MemorySearchHitV1 } from '@happier-dev/protocol/memory/memorySearch';
+import { isMemoryDocumentSearchHitV1, isMemoryExternalTranscriptSearchHitV1, isMemorySessionSearchHitV1, type MemorySearchCorpusV1, type MemorySearchHitV1 } from '@happier-dev/protocol/memory/memorySearch';
 import { normalizeMemorySearchSessionId } from '@/sync/domains/memory/applyMemorySearchSessionEligibility';
 
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -26,6 +26,7 @@ import { Modal } from '@/modal';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
+import { demandSessionListContent } from '@/sync/domains/session/useSessionContentDemand';
 import { useOptionalAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
 import { useResolvedSettingsPageCatalog } from '@/components/settings/catalog/runtime/useResolvedSettingsPageCatalog';
 import type { ResolvedSettingsPageNode } from '@/components/settings/catalog/types';
@@ -717,6 +718,15 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                     if (results.length === 0 && coverage) return { results, emptyHint: t('conversationSearch.noMessagesMatch', { query: value, coverage }), resultHint: coverage };
                     return { results, resultHint: coverage || documentHint || '' };
                 };
+                // A hit is titled by its Session, which the cached list may not hold: ask for the Sessions hit, and only those.
+                const demandHitTitles = async (response: Awaited<ReturnType<typeof searchConversationsForAccount>>) => {
+                    const visible = readSessionRecordingVisibility();
+                    const hitSessions = response.hits.flatMap(row => row.mode === 'indexed' && isMemorySessionSearchHitV1(row.hit)
+                        && visible({ serverId: canonicalScopeServerId, sessionId: normalizeMemorySearchSessionId(row.hit.sessionId) })
+                        ? [{ serverId: canonicalScopeServerId, sessionId: row.hit.sessionId }] : []);
+                    // A Session that cannot be read keeps the generic label; the hit itself still shows.
+                    await demandSessionListContent(hitSessions).catch(() => {});
+                };
                 const response = await searchConversationsForAccount({
                     query: { v: 1, query: value, scope: { type: 'global' }, mode: 'auto', corpora: [...MEMORY_SEARCH_CORPORA], maxResults: 20 },
                     accountLifetime: lifetime, providers, mode: 'indexed', signal,
@@ -726,6 +736,9 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                     ...(scope.machineScope !== 'all' && (scope.machineId || memoryProvider.daemonTarget)
                         ? { machineIds: [scope.machineId ?? memoryProvider.daemonTarget!.machineId] } : {}),
                 });
+                if (signal.aborted || !lifetime.isCurrent()) return [];
+                // Progress rows may carry the generic label; the settled result names every hit.
+                await demandHitTitles(response);
                 if (signal.aborted || !lifetime.isCurrent()) return [];
                 return project(response);
             },
