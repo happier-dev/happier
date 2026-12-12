@@ -8,6 +8,7 @@ import {
     type LocalServiceLauncherStoreKeyInput,
 } from '@/sync/domains/local/services/launch/sharedStore';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyViewed';
 
 export const useWorktreeDatabaseTargetChanges: NonNullable<HostDatabaseWorkbench['useWorktreeTargetChanges']> = (
     scope, onChanged, { replayHeldMembership = true } = {},
@@ -18,8 +19,8 @@ export const useWorktreeDatabaseTargetChanges: NonNullable<HostDatabaseWorkbench
     const { machineId, rootPath, workspaceId } = scope?.workspace ?? {};
     // Remember the last observed membership across presentation changes.
     const observation = React.useMemo(() => ({ signature: null as string | null }), [accountId, binding, machineId, rootPath, workspaceId]);
-    React.useEffect(() => {
-        if (!presented || typeof machineId !== 'string' || !machineId || !rootPath || !workspaceId || !binding?.credentialKey
+    useHostActivelyViewedEffect((hostViewed) => {
+        if (!hostViewed || !presented || typeof machineId !== 'string' || !machineId || !rootPath || !workspaceId || !binding?.credentialKey
             || binding.accountId !== accountId || !binding.isCurrent()) return;
         const key: LocalServiceLauncherStoreKeyInput = {
             serverId: binding.serverId, machineId, accountId, credentialKey: binding.credentialKey,

@@ -2,7 +2,7 @@ import type { PropsWithChildren } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { HostDatabaseWorkbench } from '@happier-dev/plugin-ui/hostApi';
 import { LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
-import { act, renderHook, standardCleanup } from '@/dev/testkit';
+import { act, reactNativeWebAppState, renderHook, standardCleanup } from '@/dev/testkit';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { removeServerProfile, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import {
@@ -13,10 +13,16 @@ import * as machineRpc from '@/sync/domains/local/services/launch/machineRpc';
 import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useWorktreeDatabaseTargetChanges } from './useWorktreeDatabaseTargetChanges';
 
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
+
 let home: Readonly<{ id: string; serverUrl: string }> | undefined;
 
 afterEach(async () => {
     await standardCleanup();
+    reactNativeWebAppState.emit('active');
     resetLocalServiceLauncherStoreForTests();
     vi.restoreAllMocks();
     if (home) {
@@ -26,7 +32,7 @@ afterEach(async () => {
     }
 });
 
-it('does not invalidate the catalogue for held membership and forwards the next service stop once', async () => {
+it('releases the workspace watch while hidden and refreshes the catalogue once for a missed membership change', async () => {
     const accountId = 'database-owner';
     home = await upsertServerProfile({ name: 'DB services', serverUrl: 'https://db-services.test' });
     const serverId = home.id;
@@ -50,9 +56,12 @@ it('does not invalidate the catalogue for held membership and forwards the next 
             confidence: 'high', state: 'available', serviceState: 'running', actions: ['manage'],
         }],
     });
-    vi.spyOn(machineRpc, 'watchLocalServiceLauncherSnapshotViaMachineRpc').mockResolvedValue({ ok: true, changed: false });
+    let currentSnapshot = snapshot;
+    const watch = vi.spyOn(machineRpc, 'watchLocalServiceLauncherSnapshotViaMachineRpc').mockImplementation(({ signal }) =>
+        new Promise(resolve => signal?.addEventListener('abort', () => resolve({ ok: true, changed: false }), { once: true })));
+    const read = vi.fn(async () => ({ ok: true as const, snapshot: currentSnapshot }));
     const release = subscribeLocalServiceLauncherStore(key, () => {}, {
-        snapshotClient: async () => ({ ok: true, snapshot }),
+        snapshotClient: read,
     });
     try {
         await vi.waitFor(() => expect(getLocalServiceLauncherState(key).targetsById.size).toBe(1));
@@ -74,6 +83,22 @@ it('does not invalidate the catalogue for held membership and forwards the next 
             expect(invalidateCatalogue).toHaveBeenCalledTimes(1);
             await act(async () => publishLocalServiceLauncherSnapshot(key, { ...snapshot, updatedAt: 3_000, targets: [] }));
             expect(invalidateCatalogue).toHaveBeenCalledTimes(1);
+
+            release();
+            await vi.waitFor(() => expect(watch).toHaveBeenCalled());
+            const activeWatches = () => watch.mock.calls.filter(([input]) => !input.signal?.aborted).length;
+            expect(activeWatches()).toBe(1);
+            const readsBeforeHide = read.mock.calls.length;
+            await act(async () => { reactNativeWebAppState.emit('background'); });
+            expect(activeWatches()).toBe(0);
+            expect(read).toHaveBeenCalledTimes(readsBeforeHide);
+            expect(invalidateCatalogue).toHaveBeenCalledTimes(1);
+
+            currentSnapshot = { ...snapshot, updatedAt: 4_000 };
+            await act(async () => { reactNativeWebAppState.emit('active'); });
+            await vi.waitFor(() => expect(invalidateCatalogue).toHaveBeenCalledTimes(2));
+            expect(read).toHaveBeenCalledTimes(readsBeforeHide + 1);
+            expect(activeWatches()).toBe(1);
         } finally { await observer.unmount(); }
     } finally { release(); await credential.unmount(); }
 });
