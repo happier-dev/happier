@@ -4,7 +4,7 @@ import tweetnacl from "tweetnacl";
 import { randomBytes } from "node:crypto";
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, signMachineInstallationProof, sealEncryptedDataKeyEnvelopeV1,
     buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol";
-import { db } from "@/storage/db";
+import { db, getActivePrismaRuntime } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
@@ -74,6 +74,26 @@ describe("machinesRoutes (contentPublicKey guard)", () => {
             expect(await db.machine.findUnique({ where: { id: "m2" } })).toBeNull();
         },
     );
+
+    it.each(["DbNull", "JsonNull"] as const)("refuses classical issuance with retained rotation history and %s proof", async (nullKind) => {
+        await db.account.update({ where: { id: accountId }, data: {
+            pqRecoveryHistoryCapsule: new Uint8Array([1]),
+            pqRecoveryRotationProofV1: getActivePrismaRuntime()[nullKind],
+            accountScopedWriteV2At: new Date(),
+        } });
+        const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({
+            purpose: "machine", suite: "legacy", dataKey: randomBytes(32),
+            recipientPublicKey: binding.contentPublicKey, randomBytes,
+        });
+        const response = await invoke({ ...proposal(), id: "m2",
+            dataEncryptionKey: Buffer.from(dataEncryptionKey).toString("base64"),
+            contentPublicKey: Buffer.from(binding.contentPublicKey).toString("base64"),
+        });
+
+        expect(response.statusCode, response.body).toBe(409);
+        expect(response.json()).toEqual({ error: "recipient_key_unavailable", reason: "encryption_inconsistent" });
+        expect(await db.machine.findUnique({ where: { id: "m2" } })).toBeNull();
+    });
 
     it("rejects encrypted machine content for a keyless plaintext account before mutation", async () => {
         await makePlain();

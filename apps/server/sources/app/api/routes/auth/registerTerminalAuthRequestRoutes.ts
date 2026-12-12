@@ -8,6 +8,7 @@ import { MachineAccessClassV1Schema } from "@happier-dev/protocol/machines/machi
 import { readCurrentAccountPqBindingInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { TerminalApprovalSuccessSchema, type TerminalApprovalSuccess } from "@happier-dev/protocol/auth/terminalApproval";
+import { AccountRecipientKeyUnavailableResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { db } from "@/storage/db";
 import { AccountSignInMissingError, auth } from "@/app/auth/auth";
 import { debug } from "@/utils/logging/log";
@@ -505,7 +506,7 @@ export function registerTerminalAuthRequestRoutes(
                 401: z.object({ error: z.enum(["Invalid public key", "invalid_token"]) }),
                 403: PresentUserRequiredResponseSchema,
                 404: z.object({ error: z.literal("Request not found") }),
-                409: z.strictObject({
+                409: z.union([z.strictObject({
                     error: z.enum([
                         "provisioning_kind_mismatch",
                         "provisioning_material_unavailable",
@@ -513,7 +514,7 @@ export function registerTerminalAuthRequestRoutes(
                         "enrollment_unavailable",
                         "installation_binding_invalid",
                     ]),
-                }),
+                }), AccountRecipientKeyUnavailableResponseSchema]),
                 426: z.strictObject({ error: z.literal("terminal_provisioning_update_required") }),
             },
         }
@@ -603,6 +604,7 @@ export function registerTerminalAuthRequestRoutes(
             if (policy.status === "rejected") {
                 return { status: "policy_rejected", reason: policy.reason } as const;
             }
+            if (policy.status === "recipient_key_unavailable") return policy;
             const verifiedBinding = submittedInstallationBinding === undefined || bindingHomeId === null
                 ? null
                 : await verifyApprovedInstallationBinding({
@@ -685,6 +687,9 @@ export function registerTerminalAuthRequestRoutes(
         }
         if (outcome.status === "material_unavailable") {
             return reply.code(409).send({ error: "provisioning_material_unavailable" });
+        }
+        if (outcome.status === "recipient_key_unavailable") {
+            return reply.code(409).send({ error: outcome.status, reason: outcome.reason });
         }
         if (outcome.status === "already_completed") {
             return reply.code(409).send({ error: "already_completed" });

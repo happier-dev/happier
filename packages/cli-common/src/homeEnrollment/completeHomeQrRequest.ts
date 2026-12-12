@@ -1,5 +1,6 @@
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import type { PairingProvisioningResponse } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { AccountRecipientKeyUnavailableResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { PairingContentRelinkRequiredError, type PairingProvisioningResponse } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import {
   sealHomeQrProvisioningResponseV2,
   type HomeQrProvisioningContextV2,
@@ -70,8 +71,14 @@ export async function completeHomeQrRequest(params: Readonly<{
   if (response.status === 403 || response.status === 409) {
     const body: unknown = await response.json().catch(() => null);
     if (isPresentUserApprovalRefusal(response.status, body)) throw new PresentUserApprovalRequiredError();
-    if (response.status === 409 && body && typeof body === 'object' && 'error' in body && body.error === 'already_completed') {
-      return 'already_completed';
+    if (response.status === 409) {
+      if (body && typeof body === 'object' && 'error' in body && body.error === 'already_completed') {
+        return 'already_completed';
+      }
+      const recipientRefusal = AccountRecipientKeyUnavailableResponseSchema.safeParse(body);
+      if (recipientRefusal.success && recipientRefusal.data.reason === 'encryption_inconsistent') {
+        throw new PairingContentRelinkRequiredError();
+      }
     }
   }
   throw new AccountCompletionError(

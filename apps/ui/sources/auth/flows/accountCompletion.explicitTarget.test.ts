@@ -98,6 +98,13 @@ describe('Home QR completion through the explicit UI target', () => {
         expect(endpointFetchMock).not.toHaveBeenCalled();
     });
 
+    it('sends an inconsistent Account completion to the existing re-link guidance', async () => {
+        endpointFetchMock.mockResolvedValueOnce(Response.json({ error: 'recipient_key_unavailable', reason: 'encryption_inconsistent' }, {
+            status: 409,
+        }));
+        await expect(complete()).rejects.toMatchObject({ code: 're_link_required' });
+    });
+
     it('treats the typed already-completed replay as successful completion', async () => {
         endpointFetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'already_completed' }), {
             status: 409,

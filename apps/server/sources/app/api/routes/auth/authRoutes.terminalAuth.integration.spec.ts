@@ -10,7 +10,7 @@ import {
     signAccountContentKeyBindingV1,
 } from "@happier-dev/protocol";
 
-import { db } from "@/storage/db";
+import { db, getActivePrismaRuntime } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { qualifyTeamAuthenticationInTx } from "@/app/auth/entry/qualifyTeamAuthentication";
 import { inTx } from "@/storage/inTx";
@@ -798,6 +798,38 @@ describe("authRoutes (terminal auth request) (integration)", () => {
             select: { claimedAt: true },
         }))?.claimedAt).toBeNull();
         await app.close();
+    });
+
+    it.each(["DbNull", "JsonNull"] as const)("refuses classical issuance with retained rotation history and %s proof", async (nullKind) => {
+        const account = await createE2eeAccountWithCurrentContentKey();
+        await db.account.update({ where: { id: account.id }, data: {
+            pqRecoveryHistoryCapsule: new Uint8Array([1]),
+            pqRecoveryRotationProofV1: getActivePrismaRuntime()[nullKind],
+            accountScopedWriteV2At: new Date(),
+        } });
+        const token = await auth.createToken(account.id, undefined, { signIn: "new", signInMethod: "key_challenge",
+            kind: "account", authority: "present_user" });
+        const terminal = createTerminalKeypair();
+        const app = createTestApp();
+        authRoutes(app as any);
+        const request = await app.inject({
+            method: "POST", url: "/v1/auth/request",
+            payload: { publicKey: terminal.publicKeyBase64, supportsV2: true },
+        });
+        expect(request.statusCode, request.body).toBe(200);
+        const response = await app.inject({
+            method: "POST", url: "/v1/auth/response",
+            headers: { authorization: `Bearer ${token}` },
+            payload: { publicKey: terminal.publicKeyBase64, responseKind: "dataKey",
+                response: createTerminalProvisioningResponse({ kind: "dataKey", recipientPublicKey: terminal.publicKeyRaw }),
+            },
+        });
+        expect(response.statusCode, response.body).toBe(409);
+        expect(response.json()).toEqual({ error: "recipient_key_unavailable", reason: "encryption_inconsistent" });
+        expect(await db.terminalAuthRequest.findUniqueOrThrow({
+            where: { publicKey: privacyKit.encodeHex(terminal.publicKeyRaw) },
+            select: { response: true, approvalTokenEpoch: true },
+        })).toEqual({ response: null, approvalTokenEpoch: null });
     });
 
     it("applies the canonical account-mode policy to terminal-v3 approval responses", async () => {

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useAuth } from '@/auth/context/AuthContext';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -269,9 +270,12 @@ export function useConnectTerminal(options?: UseConnectTerminalOptions) {
             return false;
         } catch (e) {
             setIsLoading(false);
-            const message = parseActionExecuteFailure(e)?.errorCode === 'plain_pairing_disabled'
-                ? t('modals.terminalPlainPairingDisabled')
-                : t('modals.failedToConnectTerminal');
+            let message = t('modals.failedToConnectTerminal');
+            if (e instanceof PairingContentRelinkRequiredError) {
+                message = t('connect.pairingApproverRelinkRequiredBody');
+            } else if (parseActionExecuteFailure(e)?.errorCode === 'plain_pairing_disabled') {
+                message = t('modals.terminalPlainPairingDisabled');
+            }
             await Modal.alertAsync(t('common.error'), message, [{ text: t('common.ok') }]);
             options?.onError?.(e);
             return false;

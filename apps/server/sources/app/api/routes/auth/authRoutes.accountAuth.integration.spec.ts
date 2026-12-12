@@ -21,7 +21,7 @@ import {
     sealTerminalProvisioningV3TokenOnlyPayload,
 } from "@happier-dev/protocol";
 
-import { db } from "@/storage/db";
+import { db, getActivePrismaRuntime } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { databaseQueryDurationHistogram } from "@/app/monitoring/metrics/databaseDriverMetrics";
 import { authRoutes } from "./authRoutes";
@@ -1571,6 +1571,35 @@ describe("authRoutes (account auth request) (integration)", () => {
         });
         expect(accepted.statusCode).toBe(200);
         expect(accepted.json()).toEqual({ success: true });
+    });
+
+    it.each(["DbNull", "JsonNull"] as const)("refuses classical issuance with retained rotation history and %s proof", async (nullKind) => {
+        const requester = createAccountKeypair();
+        const account = await createCurrentE2eeAccount();
+        await db.account.update({ where: { id: account.id }, data: {
+            pqRecoveryHistoryCapsule: new Uint8Array([1]),
+            pqRecoveryRotationProofV1: getActivePrismaRuntime()[nullKind],
+            accountScopedWriteV2At: new Date(),
+        } });
+        const token = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const pairId = await createDirectQrContext({ accountId: account.id, publicKeyBase64: requester.publicKeyBase64 });
+        const app = createTestApp();
+        authRoutes(app as any);
+        const response = await app.inject({
+            method: "POST",
+            url: "/v1/auth/account/response",
+            headers: { authorization: `Bearer ${token}` },
+            payload: { pairId, publicKey: requester.publicKeyBase64, homeServerIdentityId: HOME_SERVER_IDENTITY_ID,
+                responseKind: "dataKey",
+                response: createProvisioningResponse({ kind: "dataKey", recipientPublicKey: requester.publicKeyRaw }),
+            },
+        });
+        expect(response.statusCode, response.body).toBe(409);
+        expect(response.json()).toEqual({ error: "recipient_key_unavailable", reason: "encryption_inconsistent" });
+        expect(await db.accountAuthRequest.findUniqueOrThrow({
+            where: { publicKey: privacyKit.encodeHex(requester.publicKeyRaw) },
+            select: { response: true, tokenEncrypted: true },
+        })).toEqual({ response: null, tokenEncrypted: null });
     });
 
     it("fails closed for inconsistent E2EE currentness and malformed or legacy approval material", async () => {

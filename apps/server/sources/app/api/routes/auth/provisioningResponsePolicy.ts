@@ -7,6 +7,7 @@ import {
 import * as privacyKit from "privacy-kit";
 
 import { deriveAccountEncryptionCurrentnessFromRow, readCurrentAccountPqBindingInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { canWriteClassicalRecipientEnvelopeSetInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import type { Tx } from '@/storage/inTx';
 
 const PROVISIONING_RESPONSE_MAX_BASE64_CHARACTERS = 512;
@@ -15,6 +16,7 @@ export type ProvisioningResponseKind = TerminalProvisioningV2Response["type"];
 
 export type ProvisioningResponsePolicyResult =
     | Readonly<{ status: "accepted"; kind: ProvisioningResponseKind }>
+    | Readonly<{ status: "recipient_key_unavailable"; reason: "encryption_inconsistent" }>
     | Readonly<{
         status: "rejected";
         reason:
@@ -88,6 +90,9 @@ export async function evaluateProvisioningResponsePolicy(input: Readonly<{
             : { status: "rejected", reason: "provisioning_material_unavailable" };
     }
     const rotatedBinding = encryptionMode === 'e2ee' && input.account.pqRecoveryRotationProofV1 !== null;
+    if (encryptionMode === 'e2ee' && !rotatedBinding && !await canWriteClassicalRecipientEnvelopeSetInTx(input.tx, [input.accountId])) {
+        return { status: "recipient_key_unavailable", reason: "encryption_inconsistent" };
+    }
     const expected = resolveTerminalProvisioningVariantV2({ encryptionMode, rotatedBinding });
     if (expected !== kind) {
         return { status: "rejected", reason: "provisioning_kind_mismatch" };

@@ -1,6 +1,7 @@
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { MACHINE_INSTALLATION_BINDING_STALE, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import { isPersistentMachine } from "@happier-dev/protocol/machines/machineKind";
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { changesMachineInstallationKey, resolveInstallationIdentityUpdate, updateMachineInstallationIdentityInTx } from "@/app/machines/installationIdentityUpdate";
 import { Fastify } from "../../types";
@@ -1060,6 +1061,9 @@ export function machinesRoutes(app: Fastify) {
                 newMachine = created.machine;
                 machineReplacement = created.machineReplacement;
             } catch (e) {
+                if (e instanceof AccountRecipientKeyUnavailableError && e.reason === "encryption_inconsistent") {
+                    return reply.code(409).send({ error: e.code, reason: e.reason });
+                }
                 if (e instanceof MachineStorageModeMismatchError) {
                     return reply.code(400).send({ error: "invalid-params", reason: e.code });
                 }

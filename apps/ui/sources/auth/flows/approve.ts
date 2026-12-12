@@ -1,4 +1,6 @@
+import { AccountRecipientKeyUnavailableResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { TerminalApprovalSuccessSchema } from '@happier-dev/protocol/auth/terminalApproval';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { TerminalProvisioningV2Response } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import type { MachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
@@ -99,6 +101,12 @@ async function authApproveWithRequest(
         }),
     }, { includeAuth: false });
     if (!response.ok) {
+        if (response.status === 409) {
+            const recipientRefusal = AccountRecipientKeyUnavailableResponseSchema.safeParse(await response.json().catch(() => null));
+            if (recipientRefusal.success && recipientRefusal.data.reason === 'encryption_inconsistent') {
+                throw new PairingContentRelinkRequiredError();
+            }
+        }
         throw new Error(`Failed to approve auth request: ${response.status}`);
     }
     const receipt = TerminalApprovalSuccessSchema.safeParse(await response.json().catch(() => null));

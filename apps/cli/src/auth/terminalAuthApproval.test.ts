@@ -163,6 +163,17 @@ describe('approveTerminalAuthRequest', () => {
       });
       const [, , automationOptions] = mockPost.mock.calls[1] ?? [];
       expect(automationOptions.headers[AUTHORITY_CEILING_HEADER_V1]).toBe('account_automation');
+      mockPost.mockRejectedValueOnce({
+        response: { status: 409, data: { error: 'recipient_key_unavailable', reason: 'encryption_inconsistent' } },
+      });
+      await expect(approval.approveTerminalAuthRequest({
+        publicKey: terminalPublicKey,
+        pairing: {
+          secretB64Url: Buffer.alloc(32, 11).toString('base64url'),
+          createdAtMs: Date.now() - 60_000,
+          expiresAtMs: Date.now() + 3_600_000,
+        },
+      })).rejects.toMatchObject({ code: 're_link_required' });
       const forbidden = { response: { status: 403, data: { error: 'scope_denied' } } };
       mockPost.mockRejectedValueOnce(forbidden);
       const presentPhoneApproval = vi.fn();

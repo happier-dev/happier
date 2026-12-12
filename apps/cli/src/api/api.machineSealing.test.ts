@@ -31,7 +31,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
   let registered = true;
   let machineReplacement: unknown;
   let registrationBody: unknown;
-  let registrationRefusal: { reason: string; status: number } | undefined;
+  let registrationRefusal: { error: string; reason: string; status: number } | undefined;
   let afterMachine = () => {};
   const metadata = { host: 'private-host', homeDir: '/home/owner', platform: 'linux', happyCliVersion: 'test', happyHomeDir: '/home/owner/.happier' };
   const row = { id: 'machine', storageMode: initialMode,
@@ -53,7 +53,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
   app.post('/v1/machines', async (request, reply) => {
     registrationBody = request.body; writes++;
     if (registrationRefusal) return reply.code(registrationRefusal.status).send({
-      error: 'invalid-params',
+      error: registrationRefusal.error,
       reason: registrationRefusal.reason,
     });
     if (!registered) {
@@ -84,7 +84,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
     markUnregistered() { registered = false; },
     registration: () => registrationBody,
     publish(value: Record<string, unknown>) { Object.assign(row, value); },
-    refuseRegistration(reason: string, status = 400) { registrationRefusal = { reason, status }; },
+    refuseRegistration(reason: string, status = 400, error = 'invalid-params') { registrationRefusal = { error, reason, status }; },
     change(change: 'mode' | 'epoch') { if (change === 'mode') mode = initialMode === 'plain' ? 'e2ee' : 'plain'; else revoked = true; },
     counts: () => ({ modeReads, identityReads, writes }),
   };
@@ -111,6 +111,20 @@ it.each(['content_public_key_mismatch', 'content_public_key_fingerprint_mismatch
 it('tells a restored predecessor how to re-pair and settles its registration retry', async () => {
   const f = await fixture();
   f.refuseRegistration('machine_registration_sign_in_required', 409);
+  const { shouldRetryMachineRegistrationError } = await import('@/daemon/machineRegistrationRetryPolicy');
+  const error = await f.run(() => f.api.getOrCreateMachine({ machineId: 'machine', metadata: f.metadata }))
+    .catch((cause: unknown) => cause);
+  expect(error).toMatchObject({
+    name: 'MachineSignInRePairRequiredError',
+    message: expect.stringContaining('happier auth login --force --keep-machine-id'),
+  });
+  expect(shouldRetryMachineRegistrationError(error)).toBe(false);
+});
+
+it('directs a Machine away from retrying a retired Account recipient and into re-pair', async () => {
+  const f = await fixture();
+  f.markUnregistered();
+  f.refuseRegistration('encryption_inconsistent', 409, 'recipient_key_unavailable');
   const { shouldRetryMachineRegistrationError } = await import('@/daemon/machineRegistrationRetryPolicy');
   const error = await f.run(() => f.api.getOrCreateMachine({ machineId: 'machine', metadata: f.metadata }))
     .catch((cause: unknown) => cause);

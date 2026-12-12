@@ -15,7 +15,7 @@ import { buildTerminalConnectLinks } from '@happier-dev/cli-common/links';
 import { isPresentUserApprovalRefusal, PresentUserApprovalRequiredError } from '@happier-dev/cli-common/homeEnrollment';
 
 import { AccountEncryptionCurrentnessUnavailableError, fetchAccountEncryptionCurrentnessFromServer } from '@/api/client/connectedServiceCredentialApi';
-import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import { AccountRecipientKeyUnavailableResponseSchema, type AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readStoredCredentials, readStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { getServerProfile } from '@/server/serverProfiles';
@@ -372,7 +372,14 @@ export async function approveTerminalAuthRequest(params: Readonly<{
       if (readServerRefusalCode(responseBody) === 'credential_authentication_evidence_unavailable') {
         throw new TerminalAuthenticationEvidenceUnavailableError();
       }
-      if (isPresentUserApprovalRefusal(readHttpStatus(error), responseBody)) throw new PresentUserApprovalRequiredError();
+      const status = readHttpStatus(error);
+      if (isPresentUserApprovalRefusal(status, responseBody)) throw new PresentUserApprovalRequiredError();
+      if (status === 409) {
+        const recipientRefusal = AccountRecipientKeyUnavailableResponseSchema.safeParse(responseBody);
+        if (recipientRefusal.success && recipientRefusal.data.reason === 'encryption_inconsistent') {
+          throw new PairingContentRelinkRequiredError();
+        }
+      }
       throw error;
     }
   } catch (error) {

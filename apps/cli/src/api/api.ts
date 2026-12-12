@@ -2,6 +2,7 @@ import { readSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures'
 import { sealMachineInstallationKeySelfBindingV1, verifyMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { fetchAccountProfile } from './accountProfile';
 import { requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { AccountRecipientKeyUnavailableResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { requireOwnAccountSealRecipient } from './encryption/resourceDataKey';
 
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
@@ -1849,13 +1850,16 @@ export class ApiClient {
       // Registration may return an incumbent/winning row, never the proposed context.
       return await this.decodePublishedMachine(opts.machineId, MachinePublishedRowV1Schema.parse(raw), accountMode);
     } catch (error) {
-      if (axios.isAxiosError<Record<string, unknown>>(error) && error.response?.status === 409
-        && error.response.data?.error === 'invalid-params' && error.response.data.reason === MACHINE_REGISTRATION_SIGN_IN_REQUIRED) {
-        throw new MachineSignInRePairRequiredError();
-      }
-      if (axios.isAxiosError<Record<string, unknown>>(error) && error.response?.status === 409
-        && error.response.data?.error === 'invalid-params' && error.response.data.reason === MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE) {
-        throw new MachineSignInRePairUnavailableError('The Home could not re-pair this sign-in to the existing Machine.');
+      if (axios.isAxiosError<Record<string, unknown>>(error) && error.response?.status === 409) {
+        const body = error.response.data;
+        const recipientRefusal = AccountRecipientKeyUnavailableResponseSchema.safeParse(body);
+        if ((recipientRefusal.success && recipientRefusal.data.reason === 'encryption_inconsistent')
+          || (body?.error === 'invalid-params' && body.reason === MACHINE_REGISTRATION_SIGN_IN_REQUIRED)) {
+          throw new MachineSignInRePairRequiredError();
+        }
+        if (body?.error === 'invalid-params' && body.reason === MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE) {
+          throw new MachineSignInRePairUnavailableError('The Home could not re-pair this sign-in to the existing Machine.');
+        }
       }
       if (
         axios.isAxiosError(error)

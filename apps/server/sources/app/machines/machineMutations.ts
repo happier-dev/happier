@@ -7,7 +7,8 @@ import { type MachineKind, isPersistentMachine } from '@happier-dev/protocol/mac
 import { decodeEncryptedDataKeyEnvelopeV1Base64, isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
-import { readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { canWriteClassicalRecipientEnvelopeSetInTx, readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { accountSealRecipientFingerprint } from '@/app/encryption/sealToAccountRecipient';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -330,8 +331,13 @@ export async function createMachineWithInstallationIdentityInTx(
                     computeContentPublicKeyFingerprint(decodeBase64(current.binding.xWingDraft11Pk, 'base64url'))) {
                     throw new MachineStorageModeMismatchError();
                 }
-            } else if (typeof params.dataEncryptionKey === "string" && (!envelope || !isLegacyEncryptedDataKeyEnvelopeV1(envelope))) {
-                throw new MachineStorageModeMismatchError();
+            } else {
+                if (!await canWriteClassicalRecipientEnvelopeSetInTx(tx, [params.accountId])) {
+                    throw new AccountRecipientKeyUnavailableError("encryption_inconsistent");
+                }
+                if (typeof params.dataEncryptionKey === "string" && (!envelope || !isLegacyEncryptedDataKeyEnvelopeV1(envelope))) {
+                    throw new MachineStorageModeMismatchError();
+                }
             }
         }
         const machineCap = await admitRegisteredPersistentMachineInTx(tx, {

@@ -2,6 +2,7 @@ import { admitPairingApproverInTx } from "./pairingApproverCurrentness";
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod/mini";
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { AccountRecipientKeyUnavailableResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import type { FastifyReply } from "fastify";
 import * as privacyKit from "privacy-kit";
 import { db } from "@/storage/db";
@@ -303,7 +304,7 @@ export function registerAccountAuthRoutes(app: Fastify): void {
                 401: z.union([invalidKeySchema, z.strictObject({ error: z.literal('invalid_token') })]),
                 403: z.union([PresentUserRequiredResponseSchema, provisioningErrorSchema]),
                 404: requestNotFoundSchema,
-                409: provisioningErrorSchema,
+                409: z.union([provisioningErrorSchema, AccountRecipientKeyUnavailableResponseSchema]),
                 426: provisioningErrorSchema,
                 503: provisioningErrorSchema,
             },
@@ -428,6 +429,7 @@ export function registerAccountAuthRoutes(app: Fastify): void {
             if (policy.status === "rejected") {
                 return { status: "policy_rejected", reason: policy.reason } as const;
             }
+            if (policy.status === "recipient_key_unavailable") return policy;
 
             const hasResponse = authRequest.response !== null;
             const hasResponseAccount = authRequest.responseAccountId !== null;
@@ -529,6 +531,9 @@ export function registerAccountAuthRoutes(app: Fastify): void {
         if (outcome.status === "not_found") return reply.code(404).send({ error: "Request not found" });
         if (outcome.status === "material_unavailable") {
             return reply.code(409).send({ error: "provisioning_material_unavailable" });
+        }
+        if (outcome.status === "recipient_key_unavailable") {
+            return reply.code(409).send({ error: outcome.status, reason: outcome.reason });
         }
         if (outcome.status === "already_completed") {
             return reply.code(409).send({ error: "already_completed" });

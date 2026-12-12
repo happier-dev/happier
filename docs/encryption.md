@@ -4962,6 +4962,13 @@ labels. The successor X-Wing
 binding remains current for protected writes. With the protected writer active,
 Session grants, Discussion creation grants and shared resource envelope commits
 reject new classical envelopes addressed to a rotated Account.
+Recovery rotation persists the proof and encrypted history capsule together.
+If stored history survives without its proof, direct Machine registration and
+classical terminal and Home QR provisioning refuse with HTTP 409
+`recipient_key_unavailable` and reason `encryption_inconsistent`. Use the
+existing re-pair or re-link guidance with the current Account. A Home whose
+stored proof is damaged needs consistent Account recovery data before either
+issuance path can proceed.
 The retained content key cannot seal new Account-scoped blobs or Settings
 secret strings. These writes use the current Account content root and its
 committed write policy.

@@ -547,6 +547,18 @@ describe('useConnectTerminal unauthenticated flow', () => {
         expect(boundary.requestsFor('/v1/features').length).toBeGreaterThan(0);
     });
 
+    it('shows re-link guidance when the Home refuses a retired Account recipient', async () => {
+        const home = await addHome({ credentials: keyedCredentials('re-link-account') });
+        boundary.answer(home.id, 'POST /v1/auth/response', {
+            status: 409, body: { error: 'recipient_key_unavailable', reason: 'encryption_inconsistent' },
+        });
+        const hook = await renderHook(home);
+
+        expect(await hook.approveLink(link(pairing()))).toBe(false);
+        expect(posts()).toHaveLength(1);
+        expect(modalAlertAsyncSpy.mock.lastCall?.[1]).toBe('connect.pairingApproverRelinkRequiredBody');
+    });
+
     it('explains the Home policy refusal when an admitted Plain Account pairs a Machine', async () => {
         const credentials = tokenCredentials();
         const home = await addHome({ credentials, plaintextStorage: true, keylessAccounts: false });
