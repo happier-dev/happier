@@ -33,6 +33,7 @@ import { useWorkflowReferenceTitles } from '../presentation/workflowReferenceOpt
 import { useWorkflowInlineLabelsById } from '../triggers/useWorkflowTriggerSets';
 import { useWorkflowSourcePeople } from '../useWorkflowSourcePeople';
 import { resolveEditedByLabel } from '../run/workflowEditedBy';
+import { readQuietWorkflowRunRowSubtitle } from '../run/workflowRunDetailPresentation';
 import { useWorkflowRunWindow } from './workflowLibraryReads';
 import { useWorkflowProjectGroupDisplay } from './workflowLibraryProjectGroups';
 import { readCollectionPluginDetails, useCollectionListExtensions } from '@/components/ui/lists/collection/useCollectionListExtensions';
@@ -51,6 +52,7 @@ export type WorkflowRunCollectionRow = Readonly<{
     project: GroupLabel;
     workflow: GroupLabel;
     result: string | null;
+    quietOutcome: string | null;
     status: WorkStatusPresentation | null;
     startedBy: string | null;
     /** Whose saved workflow this Run ran ("Set up by Mara"); a Run is not edited. */
@@ -236,6 +238,7 @@ export function useWorkflowRunCollection(focused: boolean) {
                     ? `${t('workflows.destination.display.workflow')} · ${workflowId.slice(-8)}`
                     : t('workflows.destination.display.noWorkflow')) },
                 result: result === undefined ? null : readWorkflowRunWorkStatusFacts({ state: result }).word,
+                quietOutcome: readQuietWorkflowRunRowSubtitle(summary),
                 status: summary ? resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) }) : null,
                 startedBy: startedByLabel,
                 setUpBy: resolveEditedByLabel({ savedBy: summary?.sourceSavedBy, viewerAccountId, viewerOwnSave: 'omit', wording: 'setUp',

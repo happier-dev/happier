@@ -29,6 +29,7 @@ function row(summary: WorkflowRunSummaryV1): WorkflowRunCollectionRow {
     project: { key: 'p', title: 'p' },
     workflow: { key: 'w', title: 'Queue' },
     result: null,
+    quietOutcome: null,
     status: resolveWorkStatusTone({
       kind: 'workflow_run',
       facts: readWorkflowRunWorkStatusFacts(summary),

@@ -1014,7 +1014,14 @@ export function isObservedCompletionTransition(params: Readonly<{
     return params.nextState === 'succeeded';
 }
 
-/** Shared copy for a quiet outcome. The summary records no compute acquisition. */
+/** Use the Run summary to present a quiet outcome before its detail is opened. */
+export function readQuietWorkflowRunRowSubtitle(summary: Pick<WorkflowRunSummaryV1, 'state' | 'skippedReason' | 'skippedSummary'> | null | undefined): string | null {
+    return summary?.state === 'skipped' && summary.skippedReason != null
+        ? formatQuietSkippedRunRowSubtitle(summary)
+        : null;
+}
+
+/** Shared copy for a quiet outcome. */
 export function formatQuietSkippedRunRowSubtitle(params: Readonly<{
     skippedReason?: string | null;
     skippedSummary?: string | null;

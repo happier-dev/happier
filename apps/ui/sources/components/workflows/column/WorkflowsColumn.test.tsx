@@ -1131,6 +1131,28 @@ describe('WorkflowsColumn', () => {
         }
     });
 
+    it('presents the quiet Run reason from its summary without opening Run detail', async () => {
+        const quiet = createWorkflowRunSummaryFixture({ id: 'run-quiet', state: 'skipped', skippedReason: 'no_work',
+            skippedSummary: 'No repeated flaky tests', ownerAccountId: 'account-a' });
+        answerLists(quiet);
+        routeState.pathname = '/workflows/runs';
+        const screen = await renderScreen(<AppShellColumnContext.Provider value={{ present: true, columnVisible: true }}>
+            <WorkflowsRunsRoute />
+        </AppShellColumnContext.Provider>, { wrapper: TestAuth });
+        const { HostCollection } = await import('@happier-dev/plugin-ui');
+        const table = () => screen.findAllByType(HostCollection)
+            .find(node => node.props.testID === 'workflow-runs:collection')?.props as CollectionProps<WorkflowRunCollectionRow> | undefined;
+        await vi.waitFor(() => expect(table()?.model.sections.flatMap(section => section.items).some(row => row.key === quiet.id)).toBe(true));
+        const anatomy = table()!.anatomy;
+        const row = table()!.model.sections.flatMap(section => section.items).find(item => item.key === quiet.id)!;
+        const result = anatomy.fields?.find(field => field.key === 'result');
+        const cell = await renderScreen(<>{result?.render(row)}</>, { wrapper: TestAuth });
+        expect(cell.getTextContent()).toContain('No repeated flaky tests');
+        const lead = await renderScreen(<>{anatomy.bylineLead?.(row)}</>, { wrapper: TestAuth });
+        expect(lead.getTextContent()).toContain('No repeated flaky tests');
+        expect(executeMock.mock.calls.some(([id]) => id === 'workflow.run.get')).toBe(false);
+    });
+
     it('leads the Runs table with the runs that need you and the fleet slots (lab queue:A:live)', async () => {
         answerLists();
         routeState.pathname = '/workflows/runs';

@@ -58,8 +58,8 @@ export function readWorkflowRunTook(
 export const WorkflowRunResult = React.memo(function WorkflowRunResult(
   props: Readonly<{ row: WorkflowRunCollectionRow; testID?: string }>,
 ) {
-  const { status, result } = props.row;
-  const label = status?.word ?? result;
+  const { status, result, quietOutcome } = props.row;
+  const label = quietOutcome ?? status?.word ?? result;
   if (label === null) return null;
   const variant = WORK_STATUS_PILL_VARIANT[status?.tone ?? 'neutral'];
   return (
@@ -284,14 +284,14 @@ export function WorkflowRunsPage(props: Readonly<{
         ].filter(Boolean).join(' · ') || null : undefined,
         bylineLead: (row) => {
           const { status } = row;
-          return status === null || (status.tone === 'neutral' && status.bucket !== 'working')
+          return row.quietOutcome === null && (status === null || (status.tone === 'neutral' && status.bucket !== 'working'))
             ? null : <WorkflowRunResult row={row} />;
         },
         listFact: (row) =>
           row.createdAt === undefined ? null : formatTime(row.createdAt),
         fields,
         accessibilityLabel: (row) => {
-          const label = row.status?.word ?? row.result;
+          const label = row.quietOutcome ?? row.status?.word ?? row.result;
           return [row.title, row.setUpBy, label].filter(Boolean).join(', ');
         },
         testID: (row) => `workflow-runs:row:${row.key}`,
