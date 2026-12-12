@@ -13,7 +13,7 @@ import { homeConfigSnapshotPostgresQueryMock } from '@/app/home/settings/homeCon
 const mocks = createDbMocks({ artifact: ['findFirst', 'findMany'], publicSessionShare: ['findUnique', 'create', 'update'], session: ['findUnique'], sessionMessage: ['findFirst'], sessionSystemRecord: ['findFirst'], homeSettings: ['findUnique'], homeGovernancePolicy: ['findUnique'] } as const);
 const transactions = createDbTransactionMock(() => ({
     ...inTxPostgresControlStatementMock, ...mocks.db,
-    async $queryRawUnsafe(query: string, id: unknown) {
+    async $queryRawUnsafe(this: ThisParameterType<typeof homeConfigSnapshotPostgresQueryMock.$queryRawUnsafe>, query: string, id: unknown) {
         // Persistence locks return the selected fixture identity; domain admission stays real.
         if ((query === 'SELECT "id" FROM "Account" WHERE "id" = $1 FOR KEY SHARE'
             || query === 'SELECT "id" FROM "Artifact" WHERE "id" = $1 FOR NO KEY UPDATE') && typeof id === 'string') {
