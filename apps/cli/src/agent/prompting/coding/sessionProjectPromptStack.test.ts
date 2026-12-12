@@ -6,6 +6,7 @@ import { createSessionProjectPromptStackPreparation, readCliProjectPromptStackCo
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { createPlainProjectAccountRefRow, mockProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import type { ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
 const endpointReleases: Array<() => void> = [];
@@ -175,7 +176,7 @@ it.each([false, true])('keeps the Source read on the captured Home endpoint duri
     metadata: { workspaceId: 'checkout', projectId: 'project', path: '/repo' }, machineId: 'machine', directory: '/repo' };
   const preparation = shared ? createSessionProjectPromptStackPreparation({ credentials: input.credentials, serverId }) : null;
   await expect(preparation ? preparation.resolve(input) : resolveSessionProjectPromptStack(input))
-    .rejects.toMatchObject({ code: 'preparation_pending', reason: 'project_source_unavailable' });
+    .rejects.toMatchObject({ code: 'project_source_unavailable', status: 'preparation_pending' });
   expect(sourceRead.mock.calls[0]?.[0]).toMatchObject({
     url: `http://captured-home.invalid/v1/projects/sources/source?serverId=${encodeURIComponent(serverId)}`,
   });
@@ -225,7 +226,7 @@ it('uses only current Source context for a Source-backed Project and retains the
   ]);
   sourceRead.mockResolvedValue({ status: 403, data: { ok: false, error: 'permission_denied' } });
   const next = createSessionProjectPromptStackPreparation({ credentials: input.credentials, serverId });
-  await expect(next.resolve(input)).rejects.toMatchObject({ code: 'preparation_pending', reason: 'project_source_unavailable' });
+  await expect(next.resolve(input)).rejects.toMatchObject({ code: 'project_source_unavailable', status: 'preparation_pending' });
 });
 it('reads only the exact current Project association and reports unavailable Source rather than omitting its context', async () => {
   const serverId = configuration.activeServerId;
@@ -239,9 +240,12 @@ it('reads only the exact current Project association and reports unavailable Sou
   const sourceRead = vi.spyOn(axios, 'request').mockResolvedValue({ status: 503, data: { ok: false, error: 'source_backend_unavailable' } });
   await expect(resolveSessionProjectPromptStack({ credentials: { token: 'project-token', encryption: null },
     metadata: { workspaceId: 'checkout', projectId: 'project', path: '/repo' }, machineId: 'machine', directory: '/repo',
-  })).rejects.toMatchObject({ code: 'preparation_pending', reason: 'project_source_unavailable' });
+  })).rejects.toMatchObject({ code: 'project_source_unavailable', status: 'preparation_pending' });
   expect(sourceRead.mock.calls[0]?.[0]).toMatchObject({ method: 'GET' });
-  await expect(resolveSessionProjectPromptStack({ credentials: { token: 'project-token', encryption: null },
+  const missingAssociation = await resolveSessionProjectPromptStack({ credentials: { token: 'project-token', encryption: null },
     metadata: { projectId: 'project', path: '/different' }, machineId: 'machine', directory: '/different',
-  })).rejects.toMatchObject({ code: 'preparation_pending', reason: 'project_association_unavailable' });
+  }).then(() => null, (error: unknown) => error);
+  expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start', error: missingAssociation }))
+    .toMatchObject({ code: 'project_association_unavailable', source: 'dependency_failure',
+      failureCause: { phase: 'client_start' } });
 });

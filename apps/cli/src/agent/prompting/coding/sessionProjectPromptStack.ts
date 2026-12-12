@@ -23,8 +23,8 @@ type SessionProjectPromptStackResult = Readonly<{
   designSystem?: NonNullable<ReturnType<typeof projectSourceContextV1>['designSystem']> & Readonly<{ projectSourceId: string }>;
   designBreakpoints?: ReturnType<typeof projectSourceContextV1>['designBreakpoints'];
 }>;
-const projectPending = (reason: 'project_association_unavailable' | 'project_source_unavailable'): never => {
-  throw Object.assign(new Error(reason), { code: 'preparation_pending', status: 'preparation_pending', reason });
+const projectPending = (code: 'project_association_unavailable' | 'project_source_unavailable'): never => {
+  throw Object.assign(new Error(code), { code, status: 'preparation_pending', details: { v: 1, source: 'dependency_failure' } });
 };
 
 export type SessionProjectPromptStackPreparation = Readonly<{

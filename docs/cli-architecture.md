@@ -1063,6 +1063,10 @@ cause through the shared turn lifecycle before archiving this launch's new row.
 Host-seeded managed-target acquisition failures follow that post-binding rule.
 An uncertain launch outcome retains its existing pending/recovery semantics.
 
+When native startup cannot read the Session’s Project association or its
+selected Project Source, the launch result carries `project_association_unavailable`
+or `project_source_unavailable` with guidance for retrying the Session.
+
 Fresh daemon admission resolves an omitted connected-account choice through
 `resolveSessionSpawnConnectedServicesDefaultsPayload`, the same fresh Account
 purpose-catalog owner used by CLI and Workflow creators before they commit their

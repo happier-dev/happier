@@ -147,6 +147,8 @@ export const SESSION_PREPARATION_FAILURE_PREVIEWS = {
   plugin_mcp_preparation_unavailable: 'Plugin MCP preparation is unavailable. Check the target machine, then retry the session.',
   mcp_tool_catalog_unavailable: 'An MCP tool catalog could not be read before Agent startup. Check the selected MCP servers, then retry the session.',
   mcp_catalog_unavailable: 'MCP catalog access changed during Session startup. Retry starting the Session.',
+  project_association_unavailable: 'The Session’s Project association could not be read. Check the Home connection and Account encryption access, then retry the session.',
+  project_source_unavailable: 'The selected Project Source could not be read. Check your access to the Source, then retry the session.',
   project_environment_binding_unavailable: 'Required Project environment bindings are unavailable. Review the Project variables and selected profile, then retry the session.',
   agent_runtime_daemon_service_generation_not_current: 'The runner agent generation is no longer current. Retry the session on the target machine.',
   native_agent_privileged_effect_authority_unavailable: 'Runner daemon authority is unavailable. Check the target machine, then retry the session.',
