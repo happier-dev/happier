@@ -38,6 +38,7 @@ import { sealBoxBundle, openBoxBundleWithSecretKey } from '@happier-dev/protocol
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readDiscussionAttention } from '@/app/discussions/attentionFacts';
 import { readDiscussionMessages } from '@/app/discussions/queries';
+import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 
 async function prepareArtifactOwner(mode: 'plain' | 'e2ee', key: Uint8Array, fixtureSeed: number) {
     if (mode === 'plain') {
@@ -291,7 +292,7 @@ describe("stored-content public share owner (real SQLite)", () => {
         });
     });
 
-    it('serves encrypted guest review content without releasing the owner-only email box', async () => {
+    it('keeps the encrypted guest email owner-only and erases it with the owner Account', async () => {
         const owner = await createRotatedE2eeAccount({ seed: 223 });
         const ownerId = owner.accountId;
         const recipient = (await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [ownerId]))).get(ownerId)!.recipient;
@@ -422,6 +423,11 @@ describe("stored-content public share owner (real SQLite)", () => {
             const retained = await readDiscussionMessages({ actorAccountId: ownerId, discussionId, messageId: id,
                 authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user' }) });
             expect(retained).toMatchObject({ ok: true, value: { messages: [{ id, content: row.content }] } });
+            expect(await db.discussionMessage.findUniqueOrThrow({ where: { id }, select: { publicReviewEmail: true } }))
+                .toEqual({ publicReviewEmail: { t: 'encrypted', c: emailBox } });
+            await expect(deleteAccountForErasure({ accountId: ownerId })).resolves.toEqual({ status: 'deleted' });
+            expect(await db.discussion.findUnique({ where: { id: discussionId } })).toBeNull();
+            expect(await db.discussionMessage.findUnique({ where: { id } })).toBeNull();
         });
     });
 
