@@ -315,9 +315,15 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
             const cloneUrl = sourceRepository.protocol === 'ssh'
                 ? sourceRepository.repository.sshUrl : sourceRepository.repository.cloneUrl;
             if (!cloneUrl) return refuse('deployment_source_unavailable');
-            await fetchWorkspaceCommitRef({ sourcePath: checkoutMissingCommit.rootPath, cloneUrl,
-                ref: request.sha, expectedCommitSha: request.sha, signal }).catch(rethrowDeploymentSourceAcquisitionFailure);
-            workspace = checkoutMissingCommit;
+            try {
+                await fetchWorkspaceCommitRef({ sourcePath: checkoutMissingCommit.rootPath, cloneUrl,
+                    ref: request.sha, expectedCommitSha: request.sha, signal });
+                workspace = checkoutMissingCommit;
+            } catch (error) {
+                if (!(error instanceof Error && 'code' in error && error.code === SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND)) {
+                    rethrowDeploymentSourceAcquisitionFailure(error);
+                }
+            }
         }
         });
         if (!workspace) return refuseMissingCheckout();
