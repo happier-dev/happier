@@ -323,7 +323,7 @@ async function activateOwningPluginForAction(params: Readonly<{
   return activationFailure ? projectActionActivationFailure(activationFailure) : null;
 }
 
-function readActionActivationFailure(
+export function readActionActivationFailure(
   registry: ResolvedExecutablePluginRuntimeRegistry,
   pluginId: string,
   localId: string,
@@ -338,7 +338,7 @@ function readActionActivationFailure(
   ))?.diagnostics[0];
 }
 
-function projectActionActivationFailure(activationFailure: PluginCompatibilityDiagnostic): PluginActionExecutorResult {
+export function projectActionActivationFailure(activationFailure: PluginCompatibilityDiagnostic) {
   const diagnostic = readPluginActionFailureAuthorPayload(activationFailure.details);
   const cause = readPluginModuleFailureCause(activationFailure.details);
   return actionHandlerNotStartedFailure(

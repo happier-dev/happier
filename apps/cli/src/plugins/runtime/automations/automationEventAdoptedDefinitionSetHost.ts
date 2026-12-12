@@ -7,7 +7,7 @@ import { buildSep3415EventSourceInstanceIdV1, readSep3415ManagedWebhookSourceV1 
 
 import { AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, AutomationEventStoredDefinitionsReadHttpRequestV1Schema, AutomationEventStoredDefinitionsReadResultV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema } from '@happier-dev/protocol/automations/event';
 import { AutomationEventSourceDefinitionV1Schema, type AutomationEventAdmitDefinitionSelectorV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { AutomationTriggerDefinitionBindingV1Schema, openAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -52,6 +52,10 @@ export type AutomationEventStoredDefinitionsHttpTransportV1 = Readonly<{
   }>): Promise<unknown>;
 }>;
 
+function refusePreviewEnrollment(code: string): never {
+  throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
+}
+
 /**
  * The one host-private HTTP hop for stored Event definitions. Its caller is
  * stamped from the current occurrence; no plugin Action or SDK request can
@@ -84,9 +88,14 @@ export function createAutomationEventStoredDefinitionsHttpTransportV1(params: Re
         path: AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1,
         body,
       });
-      if (!publisherHeader) throw new Error('automation_event_publisher_proof_unavailable');
+      if (!publisherHeader) {
+        if (request.previewEnvironmentId !== undefined) return refusePreviewEnrollment('automation_event_publisher_proof_unavailable');
+        throw new Error('automation_event_publisher_proof_unavailable');
+      }
       request.signal?.throwIfAborted();
       if (!await params.revalidateCaller(request.caller, request.signal)) {
+        request.signal?.throwIfAborted();
+        if (request.previewEnvironmentId !== undefined) return refusePreviewEnrollment('caller_materialization_not_current');
         throw new Error('automation_event_caller_not_current');
       }
       request.signal?.throwIfAborted();
@@ -108,7 +117,7 @@ export function createAutomationEventStoredDefinitionsHttpTransportV1(params: Re
         );
       } catch (error) {
         if (request.previewEnvironmentId !== undefined && axios.isAxiosError(error) && error.response?.status === 401) {
-          throw createActionExecuteFailureError({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
+          return refusePreviewEnrollment('credential_scope_denied');
         }
         if (axios.isAxiosError(error) && error.response?.status === 409) {
           throw new AutomationEventStoredDefinitionsConflictError(
@@ -117,7 +126,12 @@ export function createAutomationEventStoredDefinitionsHttpTransportV1(params: Re
         }
         throw error;
       }
-      const result = AutomationEventStoredDefinitionsReadResultV1Schema.parse(response.data);
+      const parsed = AutomationEventStoredDefinitionsReadResultV1Schema.safeParse(response.data);
+      if (!parsed.success) {
+        if (request.previewEnvironmentId !== undefined) return refusePreviewEnrollment('definition_content_unavailable');
+        throw parsed.error;
+      }
+      const result = parsed.data;
       if (response.headers?.[AUTOMATION_EVENT_WORKFLOW_SUBJECT_INDEX_HEADER_V1] === '1') {
         Object.defineProperty(result, automationEventWorkflowSubjectIndexSupport, { value: true });
       }
@@ -129,6 +143,8 @@ export function createAutomationEventStoredDefinitionsHttpTransportV1(params: Re
 function createEmptySignal(): AbortSignal {
   return new AbortController().signal;
 }
+
+const unavailableDefinition = { reason: 'definition_content_unavailable' } as const;
 
 /**
  * Opens one stored definition under the Account crypto snapshot its refresh
@@ -143,7 +159,8 @@ async function projectStoredDefinition(params: Readonly<{
   accountEncryption: AvailableAutomationAccountEncryptionV1;
   compilePayloadValidator?: (payloadSchema: object) => PluginJsonSchemaValidator;
   signal?: AbortSignal;
-}>): Promise<AutomationEventAdoptedDefinitionForAdmissionV1 | null> {
+}>): Promise<Readonly<{ value: AutomationEventAdoptedDefinitionForAdmissionV1 }>
+  | Readonly<{ reason: 'definition_content_unavailable' | 'client_required' }> | null> {
   const signal = params.signal ?? createEmptySignal();
   const accountEncryption = params.accountEncryption;
   if (signal.aborted) return null;
@@ -165,11 +182,12 @@ async function projectStoredDefinition(params: Readonly<{
       ? { material: accountEncryption.material.material }
       : {}),
   });
-  if (opened.kind !== 'available') return null;
+  if (opened.kind === 'materialUnavailable') return { reason: 'client_required' };
+  if (opened.kind !== 'available') return unavailableDefinition;
   const payload = createStoredReadSchema(AutomationEventTriggerDefinitionStoredPayloadV1Schema).safeParse(
     opened.definition,
   );
-  if (!payload.success) return null;
+  if (!payload.success) return unavailableDefinition;
   const subjectDeclaration = { subjectServerId: params.storedDefinition.subjectServerId,
     subjectProjections: params.storedDefinition.subjectProjections, subjectKinds: params.storedDefinition.subjectKinds };
   if (accountEncryption.witness.mode === 'e2ee' && payload.data.subject?.kind === 'plugin') {
@@ -180,15 +198,15 @@ async function projectStoredDefinition(params: Readonly<{
     if (!admitted.ok || admitted.subject.serverId !== subjectDeclaration.subjectServerId
       || !isPluginAutomationEventSubjectV1(admitted.subject, {
         pluginId: params.storedDefinition.eventRef.pluginId, subjectProjections: subjectDeclaration.subjectProjections,
-      })) return null;
+      })) return unavailableDefinition;
   }
   let payloadValidator: PluginJsonSchemaValidator;
   try {
     payloadValidator = (params.compilePayloadValidator ?? compilePluginJsonSchema)(params.storedDefinition.payloadSchema);
   } catch {
-    return null;
+    return unavailableDefinition;
   }
-  if (params.transport.kind !== params.storedDefinition.observationTransport.kind) return null;
+  if (params.transport.kind !== params.storedDefinition.observationTransport.kind) return unavailableDefinition;
   const projected = AutomationEventSourceDefinitionV1Schema.safeParse({
     ...(params.storedDefinition.observationOnly ? { observationOnly: params.storedDefinition.observationOnly } : {}),
     ...(params.storedDefinition.deploymentPreview ? { deploymentPreview: params.storedDefinition.deploymentPreview } : {}),
@@ -206,7 +224,7 @@ async function projectStoredDefinition(params: Readonly<{
     ...(payload.data.overlapPolicy === undefined ? {} : { overlapPolicy: payload.data.overlapPolicy }),
     maximumObservationAgeMs: payload.data.maximumObservationAgeMs,
   });
-  if (!projected.success) return null;
+  if (!projected.success) return unavailableDefinition;
   if (projected.data.observationTransport.kind === 'durablePush') {
     const managedSep3415Source = accountEncryption.witness.mode === 'e2ee' && readSep3415ManagedWebhookSourceV1(
       params.storedDefinition.eventRef, payload.data.sourceConfig,
@@ -215,25 +233,25 @@ async function projectStoredDefinition(params: Readonly<{
       managedSep3415Source ? buildSep3415EventSourceInstanceIdV1(managedSep3415Source)
         : params.storedDefinition.managedRepositoryHook ? payload.data.sourceInstanceId : undefined
     );
-    if (routingSource === undefined) return null;
+    if (routingSource === undefined) return unavailableDefinition;
     return {
-      definition: {
-        ...projected.data,
-        webhookRoutingSourceInstanceId: routingSource,
+      value: {
+        definition: { ...projected.data, webhookRoutingSourceInstanceId: routingSource },
+        payloadValidator,
+        subjectDeclaration,
+        eventDeclarationRelease: params.eventDeclarationRelease,
       },
-      payloadValidator,
-      subjectDeclaration,
-      eventDeclarationRelease: params.eventDeclarationRelease,
     };
   }
-  return payload.data.webhookRoutingSourceInstanceId === undefined
-    ? {
+  if (payload.data.webhookRoutingSourceInstanceId !== undefined) return unavailableDefinition;
+  return {
+    value: {
       definition: projected.data,
       payloadValidator,
       subjectDeclaration,
       eventDeclarationRelease: params.eventDeclarationRelease,
-    }
-    : null;
+    },
+  };
 }
 
 /** Open the finite preview projection through the same envelope owner as the observer. */
@@ -246,21 +264,37 @@ export async function readAutomationEventPreviewEnrollmentForHost(input: Readonl
   signal: AbortSignal;
 }>) {
   // The finite template qualifier makes Home select the enrolled transport.
-  const page = AutomationEventStoredDefinitionsReadResultV1Schema.parse(await input.transport.read({
+  const parsedPage = AutomationEventStoredDefinitionsReadResultV1Schema.safeParse(await input.transport.read({
     caller: input.caller, previewEnvironmentId: input.templateRef.environmentId, signal: input.signal,
     input: { transport: { kind: 'checkpointedPull' }, pageSize: 1, ...(input.enrollment ? { definition: input.enrollment } : {}) },
   }));
-  if (page.kind !== 'page' || page.nextCursor || page.definitions.length !== 1) return null;
+  input.signal.throwIfAborted();
+  if (!parsedPage.success) return refusePreviewEnrollment('definition_content_unavailable');
+  const page = parsedPage.data;
+  if (page.kind !== 'page' || page.nextCursor || page.definitions.length !== 1) {
+    return refusePreviewEnrollment('event_contribution_not_current');
+  }
   const storedDefinition = page.definitions[0]!;
   const template = storedDefinition.deploymentPreview;
-  if (template?.serverId !== input.templateRef.serverId || template.environmentId !== input.templateRef.environmentId) return null;
+  if (template?.serverId !== input.templateRef.serverId || template.environmentId !== input.templateRef.environmentId) {
+    return refusePreviewEnrollment('event_contribution_not_current');
+  }
   const accountEncryption = await resolveAutomationWorkerAccountEncryption({
     token: input.credentials.token, credentials: input.credentials, signal: input.signal,
   });
-  if (accountEncryption.kind !== 'available') return null;
+  input.signal.throwIfAborted();
+  if (accountEncryption.kind === 'retry') return refusePreviewEnrollment('client_required');
+  if (accountEncryption.kind === 'unavailable') {
+    const failure = parseActionExecuteFailure(accountEncryption.cause);
+    if (failure) throw createActionExecuteFailureError(failure);
+    return refusePreviewEnrollment('account_encryption_currentness_unavailable');
+  }
   const projected = await projectStoredDefinition({ storedDefinition, eventDeclarationRelease: page.eventDeclarationRelease,
     transport: { kind: storedDefinition.observationTransport.kind }, accountEncryption, signal: input.signal });
-  return projected?.definition ?? null;
+  input.signal.throwIfAborted();
+  if (!projected) return refusePreviewEnrollment('definition_content_unavailable');
+  if ('reason' in projected) return refusePreviewEnrollment(projected.reason);
+  return projected.value.definition;
 }
 
 /**
@@ -393,13 +427,16 @@ export function createAutomationEventAdoptedDefinitionSetHostV1(params: Readonly
       eventDeclarationRelease,
       accountEncryption,
       signal,
-    }) => await projectStoredDefinition({
-      storedDefinition,
-      eventDeclarationRelease,
-      accountEncryption,
-      transport: params.transport,
-      compilePayloadValidator: compileCachedPayloadValidator,
-      ...(signal ? { signal } : {}),
-    }),
+    }) => {
+      const projected = await projectStoredDefinition({
+        storedDefinition,
+        eventDeclarationRelease,
+        accountEncryption,
+        transport: params.transport,
+        compilePayloadValidator: compileCachedPayloadValidator,
+        ...(signal ? { signal } : {}),
+      });
+      return projected && 'value' in projected ? projected.value : null;
+    },
   });
 }

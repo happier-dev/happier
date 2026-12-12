@@ -850,10 +850,12 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             const refuse = (code: string): never => {
                 throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
             };
-            if (params.executionRealm === 'account' || caller.pluginId !== pluginId) return refuse('source_unavailable');
+            signal.throwIfAborted();
+            if (params.executionRealm === 'account' || caller.pluginId !== pluginId) return refuse('credential_scope_denied');
             const action = resolveCatalogAction(pluginId, localId);
             const registration = readActions().find(candidate => candidate.pluginId === pluginId && candidate.localId === localId);
-            if (!action || !registration || registration.occurrenceId !== caller.occurrenceId) return refuse('source_unavailable');
+            if (!action || !registration) return refuse('plugin_action_handler_missing');
+            if (registration.occurrenceId !== caller.occurrenceId) return refuse('plugin_action_generation_retired');
             const isCurrent = () => {
                 const materialization = params.resolveCurrentPluginMaterializationRef?.(pluginId);
                 return !signal.aborted && params.readCurrentPluginOccurrenceId?.(pluginId) === caller.occurrenceId
@@ -863,11 +865,14 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             try {
                 const { prepareGithubPreviewSourceRead } = await import('@happier-dev/plugins-scm-github');
                 const source = prepareGithubPreviewSourceRead(definition);
-                if (!source || !isCurrent()) return refuse('source_unavailable');
+                signal.throwIfAborted();
+                if (!isCurrent()) return refuse('plugin_action_generation_retired');
                 const bound = await params.resolveHostBinding(action, {
                     surface: 'background', hostAccessRequests: registration.definition.hostAccessRequests ?? [], signal,
                 });
-                if (!bound || !isCurrent()) return refuse('source_unavailable');
+                signal.throwIfAborted();
+                if (!isCurrent()) return refuse('plugin_action_generation_retired');
+                if (!bound) return refuse('plugin_action_authorization_unavailable');
                 const correlationId = caller.requesterOperation?.requestId ?? crypto.randomUUID();
                 let effectBinding: Pick<Parameters<typeof options.createServices>[1], 'watcherHttpAdapter' | 'exactPurposeBindingSubjectId' | 'connectedAccountsOwner'>;
                 if ('teamId' in source.credentialRef && source.credentialRef.selection.deliveryMode === 'brokered') {
@@ -895,7 +900,8 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     effectBinding = { exactPurposeBindingSubjectId: purpose.exactPurposeBindingSubjectId,
                         ...('connectedAccountsOwner' in purpose && purpose.connectedAccountsOwner ? { connectedAccountsOwner: purpose.connectedAccountsOwner } : {}) };
                 }
-                if (!isCurrent()) return refuse('source_unavailable');
+                signal.throwIfAborted();
+                if (!isCurrent()) return refuse('plugin_action_generation_retired');
                 const plugin = { id: pluginId, version: registration.pluginVersion };
                 const services = options.createServices({
                     plugin, contribution: { id: localId, qualifiedId: action.qualifiedId },
@@ -904,7 +910,10 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 }, { ...bound.serviceBinding, ...effectBinding });
                 return await source.read({ plugin, requestId: correlationId, invokedAtMs: Date.now(), signal, services }, input.pullRequest);
             } catch (error) {
-                if (isPluginError(error)) return refuse(error.code);
+                if (isPluginError(error)) {
+                    throw createActionExecuteFailureError({ ok: false, errorCode: error.code, error: error.code,
+                        ...(error.data.failureCause ? { details: { failureCause: error.data.failureCause } } : {}) });
+                }
                 throw error;
             } finally {
                 for (const cleanup of cleanups.reverse()) {

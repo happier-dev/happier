@@ -63,6 +63,9 @@ import { declareMachineMcpEvents } from '@/mcp/events/declaredMachineMcpEvents';
 import { createSep3415EventObserverManager } from '@/mcp/events/sep3415EventObserver';
 import { buildMcpEventContributionLocalId } from '@/mcp/events/projectMcpEventsToAutomationCatalog';
 import { runWithPluginWebhookInvocationReferenceV1 } from '../webhooks/pluginWebhookInvocationReference';
+import { prepareGithubPreviewSourceRead } from '@happier-dev/plugins-scm-github';
+import { GITHUB_BROKER_WATCHER_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 
 const credentials = {
   token: 'token_test',
@@ -899,6 +902,63 @@ describe('Automation Event adopted-definition host factory', () => {
         }) },
       })).resolves.toMatchObject({ ...enrollment, deploymentPreview: templateRef,
         observationTransport: { kind: 'durablePush' }, webhookRoutingSourceInstanceId: 'endpoint-routing-source' });
+    });
+  });
+
+  it('uses the revision-2 encrypted managed Preview enrollment after a same-installation re-pair', async () => {
+    const { service } = GITHUB_BROKER_WATCHER_V1;
+    const eventRef = { pluginId: service.pluginId, localId: GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 };
+    const materialization = { ...caller, pluginId: service.pluginId };
+    const templateRef = { serverId: 'srv_preview', environmentId: 'preview-template' };
+    const enrollment = { automationId: 'preview-automation', triggerId, triggerRevision: 2, sourceSelectorId };
+    const account = { service, accountId: 'preview-connection' };
+    const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: credentials.encryption });
+    const stored = {
+      ...durablePushStoredDefinition(), ...enrollment, eventRef, deploymentPreview: templateRef, managedRepositoryHook: true,
+      observationTransport: { kind: 'durablePush', webhookEndpointId: durableWebhookInvocationReference.endpoint.webhookEndpointId,
+        endpointMaterializationRef: materialization, observationStartsAt: 1 },
+      storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
+        mode: 'e2ee', material: material.material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        binding: { v: 1, ...enrollment, triggerKind: 'pluginEvent', eventRef },
+        definition: { v: 1, displayLabel: 'Preview repository', sourceInstanceId: 'github:repository:77', filter: null,
+          maximumObservationAgeMs: null, sourceConfig: { v: 1, credentialRef: account,
+            repository: { v: 1, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' } } },
+        randomBytes: length => new Uint8Array(length).fill(5),
+      }),
+    } as const satisfies AutomationEventStoredDefinitionProjectionV1;
+    const before: Parameters<typeof readAutomationEventPreviewEnrollmentForHost>[0]['caller'] = {
+      ...actionCaller, pluginId: service.pluginId, materialization,
+    };
+    const after = { ...before, occurrenceId: 'github-occurrence-repaired' };
+    const installationId = durableWebhookInvocationReference.target.machineInstallationId;
+    let active = { occurrenceId: before.occurrenceId, installationId };
+    const reboundCredentials = { ...credentials, token: 'token_after_repair' };
+    transportMocks.createPublisherHeader.mockResolvedValue('signed-test-publisher');
+    transportMocks.get.mockReset().mockResolvedValue({ status: 200, data: {
+      mode: 'e2ee', version: 8, signingKeyFingerprint: 'aemk1_signing',
+      contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint),
+      updatedAt: 9, recipientEnvelopeReadiness: { status: 'available' },
+    } });
+    transportMocks.post.mockReset().mockImplementation(async (_url, request) => {
+      expect(request).toMatchObject({ caller: { occurrenceId: active.occurrenceId, materialization },
+        previewEnvironmentId: templateRef.environmentId, input: { definition: enrollment } });
+      return { data: { kind: 'page', nextCursor: null, revision: '9', definitions: [stored],
+        eventDeclarationRelease: { ...eventDeclarationRelease, release: { pluginId: service.pluginId, version: '1.0.0' } } } };
+    });
+    const read = (selected: typeof before, accountCredentials: Parameters<typeof readAutomationEventPreviewEnrollmentForHost>[0]['credentials']) =>
+      readAutomationEventPreviewEnrollmentForHost({ caller: selected, credentials: accountCredentials, templateRef, enrollment,
+        signal: new AbortController().signal, transport: createAutomationEventStoredDefinitionsHttpTransportV1({
+          credentials: accountCredentials,
+          revalidateCaller: async candidate => active.installationId === installationId && candidate.occurrenceId === active.occurrenceId,
+        }) });
+    await runWithServerHttpBaseUrl('https://managed-preview-after-repair.test', async () => {
+      await expect(read(before, credentials)).resolves.toMatchObject(enrollment);
+      active = { occurrenceId: after.occurrenceId, installationId };
+      const source = await read(after, reboundCredentials);
+      expect(source).toMatchObject({ ...enrollment, webhookRoutingSourceInstanceId: 'github:repository:77' });
+      await expect.soft(read(before, credentials)).rejects.toMatchObject({ errorCode: 'caller_materialization_not_current' });
+      await expect.soft(read(after, { ...reboundCredentials, encryption: null })).rejects.toMatchObject({ errorCode: 'client_required' });
+      expect(prepareGithubPreviewSourceRead(source)).toMatchObject({ credentialRef: account });
     });
   });
 

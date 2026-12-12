@@ -1432,15 +1432,20 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(http.request).toHaveBeenCalledTimes(1);
   });
 
-  it('reads the exact Preview Source credential and refuses after that credential is withdrawn', async () => {
+  it.each(['checkpointedPull', 'durablePush'] as const)(
+    'reads the exact %s Preview Source credential and refuses after it is withdrawn', async transportKind => {
     const enrolledAccount = { ...credentialRef, accountId: 'enrolled-preview-account' };
     const configured = definition({ automationId: 'finite-preview', sourceSelectorId: sourceSelectorA,
       eventLocalId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle });
     const source = prepareGithubPreviewSourceRead({
       ...configured, deploymentPreview: { serverId: 'srv_preview', environmentId: 'preview-template' },
+      ...(transportKind === 'durablePush' ? { observationTransport: {
+        kind: 'durablePush', webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw', observationStartsAt: 1,
+        endpointMaterializationRef: configured.observationTransport.kind === 'checkpointedPull'
+          ? configured.observationTransport.watcherMaterializationRef : null,
+      } } : {}),
       sourceConfig: { ...(configured.sourceConfig as Readonly<Record<string, JsonValue>>), credentialRef: enrolledAccount },
     });
-    if (!source) throw new Error('Expected the enrolled preview Source');
     const headSha = 'b'.repeat(40);
     const transport = createStubGithubTransport({ respond: request => {
       if (request.url !== 'https://api.github.com/repos/acme/widgets/pulls/40') {

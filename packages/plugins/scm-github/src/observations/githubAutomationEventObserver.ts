@@ -290,7 +290,10 @@ export function parseGithubAutomationRepositoryEventSourceConfig(
 function parseObservedSource(
   definition: GithubAutomationEventSourceDefinitionV1,
 ): GithubAutomationObservedSourceV1 | null {
-  if (!isGithubObservedDefinition(definition)) return null;
+  return isGithubObservedDefinition(definition) ? parseGithubAutomationSource(definition) : null;
+}
+
+function parseGithubAutomationSource(definition: GithubObservedSourceDefinitionV1): GithubAutomationObservedSourceV1 | null {
   if (definition.sourceContractVersion !== GITHUB_AUTOMATION_REPOSITORY_SOURCE_CONTRACT_VERSION) {
     throw new GithubRepositoryEventsSourceContractError('GitHub Automation source contract version is incompatible');
   }
@@ -329,8 +332,21 @@ function parseObservedSource(
 
 /** Prepare a single PR read from the exact enrollment opened by the Source host. */
 export function prepareGithubPreviewSourceRead(definition: GithubAutomationEventSourceDefinitionV1) {
-  const source = parseObservedSource(definition);
-  if (!source?.previewTemplate) return null;
+  if (!isGithubSourceDefinition(definition)
+    || definition.eventRef.localId !== GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle
+    || !definition.deploymentPreview) {
+    throw new PluginError({ code: 'definition_content_unavailable' });
+  }
+  let source: GithubAutomationObservedSourceV1 | null;
+  try {
+    source = parseGithubAutomationSource(definition);
+  } catch (error) {
+    if (error instanceof GithubRepositoryEventsSourceContractError) {
+      throw new PluginError({ code: 'definition_content_unavailable' });
+    }
+    throw error;
+  }
+  if (!source) throw new PluginError({ code: 'definition_content_unavailable' });
   if (!source.credentialRef) throw new PluginError({ code: 'github_credential_unavailable' });
   return {
     credentialRef: source.credentialRef,
@@ -807,11 +823,18 @@ function sourceCandidates(
 function isGithubObservedDefinition(
   definition: GithubAutomationEventSourceDefinitionV1,
 ): definition is GithubObservedSourceDefinitionV1 {
+  return isGithubSourceDefinition(definition)
+    && (definition.observationTransport.kind === 'checkpointedPull'
+      || definition.eventRef.localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.deploymentReview);
+}
+
+function isGithubSourceDefinition(
+  definition: GithubAutomationEventSourceDefinitionV1,
+): definition is GithubObservedSourceDefinitionV1 {
   return definition.eventRef.pluginId === GITHUB_PLUGIN_ID
     && isGithubAutomationEventLocalId(definition.eventRef.localId)
     && (definition.observationTransport.kind === 'checkpointedPull'
-      || (definition.observationTransport.kind === 'durablePush'
-        && definition.eventRef.localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.deploymentReview));
+      || definition.observationTransport.kind === 'durablePush');
 }
 
 function knownCurrentCheckpointsByRowId(
