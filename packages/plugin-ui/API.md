@@ -625,6 +625,7 @@ Declaration: `dist/index.d.ts`
 - value `HappierDotSpinner` from `dist/index.d.ts`
 - type `HappierDotSpinnerModel` from `dist/index.d.ts`
 - type `HappierDotSpinnerMotion` from `dist/index.d.ts`
+- value `HappierDraftComparison` from `dist/index.d.ts`
 - value `HappierDragGrip` from `dist/index.d.ts`
 - type `HappierDragGripDensity` from `dist/index.d.ts`
 - type `HappierDragGripProps` from `dist/index.d.ts`
@@ -2737,6 +2738,7 @@ Declaration: `dist/components/index.d.ts`
 - value `HappierDotSpinner` from `dist/components/index.d.ts`
 - type `HappierDotSpinnerModel` from `dist/components/index.d.ts`
 - type `HappierDotSpinnerMotion` from `dist/components/index.d.ts`
+- value `HappierDraftComparison` from `dist/components/index.d.ts`
 - value `HappierDragGrip` from `dist/components/index.d.ts`
 - type `HappierDragGripDensity` from `dist/components/index.d.ts`
 - type `HappierDragGripProps` from `dist/components/index.d.ts`

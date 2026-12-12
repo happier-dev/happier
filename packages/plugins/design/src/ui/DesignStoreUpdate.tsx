@@ -3,7 +3,7 @@ import { isRecord } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { classifyStoreCopyReadFailureV1, DESIGN_WORK_ARTIFACT_KIND_V1, evaluateStoreCopyUpdateV1, type ArtifactRevisionV1,
     type StoreCopyUpdateStatusV1 } from '@happier-dev/plugin-sdk/resources';
-import { HappierDraftComparison } from '@happier-dev/plugin-ui/presentation';
+import { HappierDraftComparison } from '@happier-dev/plugin-ui/components';
 
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import type { DesignParameterMedia } from '../artifacts/designParameters.js';

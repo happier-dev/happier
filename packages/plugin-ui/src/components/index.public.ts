@@ -365,6 +365,7 @@ export { useHappierItemOverflowState } from '../presentation/collection/ItemOver
 export { useHappierTextSelectability } from '../presentation/text/Text.js';
 export { useHappierTreeRowLineHeight } from '../presentation/navigation/TreeRow.js';
 export { HappierStack } from '../presentation/layout/Layout.js';
+export { HappierDraftComparison } from '../presentation/content/DraftComparison.js';
 export { HappierText } from '../presentation/text/Text.js';
 export { resolveHappierTreeFocusKey, type HappierTreeNode } from '../presentation/navigation/treeInteraction.js';
 export { useHappierCollection } from '../presentation/collection/useCollection.js';
