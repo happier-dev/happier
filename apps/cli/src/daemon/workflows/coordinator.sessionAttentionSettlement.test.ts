@@ -36,6 +36,63 @@ const attentionCause = AutomationRunCauseSchema.parse({
 });
 
 describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
+  it('FD3-1: skips a human-first reply to the bound Session when the answer omits sessionId', async () => {
+    const submitted: string[] = [];
+    const profile = ApprovalProfileV1Schema.parse({ id: 'safe-questions', name: 'Safe questions', actions: {
+      'session.user_action.answer': { sessionAttention: { allowedAttentionKinds: ['decision'], allowDanger: false } },
+    } });
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      sessionUserActionAnswer: async ({ sessionId }) => {
+        submitted.push(sessionId);
+        return { ok: false, errorCode: 'permission_request_not_found' };
+      },
+    });
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } }),
+      executeStep: async () => { throw new Error('unexpected agent step'); },
+      action: {
+        executor,
+        observeRun: async () => { throw new Error('unexpected child Run'); },
+        buildContext: async (execution) => ({
+          ...buildWorkflowActionContext(execution),
+          defaultSessionId: execution.originSessionId ?? null,
+          runtimeAccountId: 'requester', expectedAccountId: 'requester',
+          approvalProfileId: profile.id, approvalProfile: { profile, resolution: { status: 'available', requestedId: profile.id } },
+        }),
+      },
+    });
+    const outcome = await coordinator.run({
+      runId: 'd3-stale-bound-question',
+      inputs: {},
+      automationCause: attentionCause,
+      executionTarget: { kind: 'session' },
+      originSessionId: 'sess-1',
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+      definition: {
+        version: 1,
+        inputs: [],
+        defaults: { agentTarget },
+        blocks: [{
+          kind: 'action',
+          id: 'answer',
+          actionId: 'session.user_action.answer',
+          input: {
+            requestId: { kind: 'literal', value: 'req-1' },
+            turnId: { kind: 'literal', value: 'turn-1' },
+            answers: { kind: 'literal', value: [{ question: 'Continue?', values: ['Yes'] }] },
+          },
+        }],
+      },
+    });
+
+    expect(submitted).toEqual(['sess-1']);
+    expect(outcome).toMatchObject({ state: 'skipped', reason: 'stale', skippedReason: 'stale' });
+    expect(store.list()).toContainEqual(expect.objectContaining({ blockId: 'answer', lifecycle: 'skipped', reason: 'stale' }));
+  });
+
   it.each(['req-1', 'unrelated-request'])('FD3-1: settles a human-first response only for the triggering question (%s)', async (requestId) => {
     const capturedInputs: unknown[] = [];
     const staleStore = createInMemoryWorkflowCoordinatorStore();

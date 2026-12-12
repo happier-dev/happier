@@ -25,7 +25,8 @@ import type { WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workfl
 import { prepareActionCompletionV1, resumeActionCompletionV1, type ActionCompletionResult, type ActionCompletionWorkflow } from '@happier-dev/protocol/actions/actionCompletion';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
-import { matchesSessionAttentionTriggerTarget } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { isSessionAttentionResponseActionId, matchesSessionAttentionTriggerTarget } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { resolveSessionIdFromInput } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { withWorkflowStepAdmissionWitness } from './workflowActionAdmission';
 import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionCompletionRun, ActionCompletionOperation, ActionCompletionStateV1, ExecutionRunTerminalObservation } from '@happier-dev/protocol/actions';
@@ -3164,6 +3165,13 @@ async function executeActionBlock(
       : !persisted
         ? withWorkflowStepAdmissionWitness(builtActionContext, { kind: 'unpersisted_prepare', runId: context.runId })
         : builtActionContext;
+    const cause = context.automationCause;
+    if (isSessionAttentionResponseActionId(actionId) && cause?.kind === 'trigger'
+      && cause.triggerKind === 'sessionLifecycle' && cause.evidence.event === 'userActionRequired') {
+      // Immediate settlement and approval replay use the same bound Session operand.
+      const sessionId = resolveSessionIdFromInput(input, actionContext);
+      if (sessionId !== null) input = { ...input, sessionId };
+    }
     // Qualified plugin Actions consume the same host front door and approval
     // contract as every other contributed Action; workflow custody stays here.
     const prepared = await context.holds.track(() => builtinActionId.success
@@ -3489,9 +3497,9 @@ async function executeActionBlock(
 
 async function projectSessionAttentionStatus(params: Readonly<{
   row: Pick<WorkflowCoordinatorInvocation, 'key' | 'execution'>;
-  result: unknown;
+  result: WorkflowJsonValue;
   context: ExecutionContext;
-}>): Promise<unknown> {
+}>): Promise<WorkflowJsonValue> {
   if (
     params.context.automationCause?.kind !== 'trigger'
     || params.context.automationCause.triggerKind !== 'sessionLifecycle'
@@ -3501,19 +3509,15 @@ async function projectSessionAttentionStatus(params: Readonly<{
   }
   const evidence = params.context.automationCause.evidence;
   const input = params.row.execution?.kind === 'action' ? params.row.execution.input : undefined;
-  const inputRecord = input && typeof input === 'object' && !Array.isArray(input)
-    ? input as Record<string, unknown>
-    : null;
-  if (inputRecord?.sessionId !== evidence.sourceSessionId) {
+  if (!isWorkflowJsonObject(input) || input.sessionId !== evidence.sourceSessionId) {
     return params.result;
   }
-  const resultRecord = params.result && typeof params.result === 'object' && !Array.isArray(params.result)
-    ? params.result as Record<string, unknown>
-    : null;
-  const pendingRequests = resultRecord && Array.isArray(resultRecord.pendingRequests)
-    ? resultRecord.pendingRequests.filter(
-        (candidate): candidate is SessionAttentionPendingRequestRefV1 =>
-          Boolean(candidate) && typeof candidate === 'object' && typeof (candidate as { requestId?: unknown }).requestId === 'string',
+  const resultRecord = isWorkflowJsonObject(params.result) ? params.result : null;
+  const pending = resultRecord?.pendingRequests;
+  const pendingRequests = Array.isArray(pending)
+    ? pending.filter(
+        (candidate): candidate is Readonly<Record<string, WorkflowJsonValue>> & SessionAttentionPendingRequestRefV1 =>
+          isWorkflowJsonObject(candidate) && typeof candidate.requestId === 'string',
       )
     : null;
   const currentness = checkSessionAttentionRequestCurrentnessV1({
@@ -3550,7 +3554,7 @@ async function trySettleStaleSessionAttentionFailure(params: Readonly<{
 }>): Promise<void> {
   const cause = params.context.automationCause;
   if (
-    (params.actionId !== 'session.permission.respond' && params.actionId !== 'session.user_action.answer')
+    !isSessionAttentionResponseActionId(params.actionId)
     || cause?.kind !== 'trigger'
     || cause.triggerKind !== 'sessionLifecycle'
     || cause.evidence.event !== 'userActionRequired'
