@@ -994,7 +994,8 @@ describe('canonical Run page occurrence target', () => {
         expect(harness.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(0);
     });
 
-    it.each(['Folder', 'Webhook'] as const)('opens the ordinary editor from a selected %s Event with its exact disabled source', async (transport) => {
+    it.each([['Folder', 'person'], ['Folder', 'agent'], ['Webhook', 'person']] as const)(
+        'opens the ordinary editor from a selected %s Event for the %s with its exact disabled source', async (transport, caller) => {
         const { AutomationTriggerCreateRequestSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
         const { PluginWebhookEndpointIdV1Schema } = await import('@happier-dev/protocol/plugins/webhooks/endpointV1');
         const { createWorkflowTriggerIncompleteSeed, projectWorkflowDraftIncompleteTriggers } = await import('../triggers/workflowTriggerStarts');
@@ -1004,8 +1005,9 @@ describe('canonical Run page occurrence target', () => {
         const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
         const { useWorkflowEventIntents } = await import('../events/WorkflowEventDetail');
         const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
-        const scope = captureActiveServerAccountScopeLifetime()?.scope;
-        if (!scope) throw new Error('Expected the active Event feed Account');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the active Event feed Account');
+        const { scope } = lifetime;
         const automationId = 'a1';
         const triggerId = AutomationTriggerIdSchema.parse('selected-trigger');
         const eventRef = transport === 'Folder' ? { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' }
@@ -1047,9 +1049,40 @@ describe('canonical Run page occurrence target', () => {
             return intents.automatePluginEvent ? <RoundButton testID="automate-selected-event" title="Automate this event"
                 onPress={intents.automatePluginEvent} /> : null;
         }
-        const screen = await renderScreen(<ObservedEvent />);
-        expect(harness.requestsFor(`/v3/automations/${automationId}`)).toHaveLength(0);
-        await screen.pressByTestIdAsync('automate-selected-event');
+        if (caller === 'agent') {
+            const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+            const { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } =
+                await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
+            const { usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            const { CurrentUiContextSnapshotV1Schema } = await import('@happier-dev/protocol/plugins/ui/currentUiContext');
+            function Publication() {
+                const commands = useCurrentUiContextComposedCommands();
+                const enrichment = React.useMemo(() => ({ commands }), [commands]);
+                usePublishCurrentUiContext(enrichment);
+                return null;
+            }
+            const screen = await renderMountedCurrentUiContext(<CurrentUiContextCommandsProvider authority={lifetime}>
+                <Publication /><ObservedEvent />
+            </CurrentUiContextCommandsProvider>);
+            expect(harness.requestsFor(`/v3/automations/${automationId}`)).toHaveLength(0);
+            const executor = createDefaultActionExecutor();
+            const agent = { surface: 'agent' as const };
+            const current = await executor.execute('ui.current_context.read', {}, agent);
+            if (!current.ok) throw new Error('Expected the mounted Event commands');
+            const command = CurrentUiContextSnapshotV1Schema.parse(current.result).commands
+                .find(item => item.title === 'workflows.events.automatePluginEvent');
+            if (!command) throw new Error('Expected the selected Event command');
+            await act(async () => {
+                expect(await executor.execute('ui.current_context.command.invoke', { commandId: command.id }, agent)).toMatchObject({ ok: true });
+            });
+            await screen.unmount();
+            expect(await executor.execute('ui.current_context.command.invoke', { commandId: command.id }, agent)).toMatchObject({ ok: false });
+        } else {
+            const screen = await renderScreen(<ObservedEvent />);
+            expect(harness.requestsFor(`/v3/automations/${automationId}`)).toHaveLength(0);
+            await screen.pressByTestIdAsync('automate-selected-event');
+        }
         await waitForHomeGovernance(() => expect(routerPushSpy).toHaveBeenCalledTimes(1));
         const route = routerPushSpy.mock.calls[0]?.[0];
         expect(route).toMatchObject({ pathname: '/workflows/[id]', params: { id: 'new', serverId: scope.serverId } });
