@@ -8,7 +8,8 @@ import { PresentUserApprovalRequiredError } from '@happier-dev/cli-common/homeEn
 import { DoctorSnapshotDaemonStatusSchema } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import { AuthStatusEnvelopeSchema, SessionControlEnvelopeErrorSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { createProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedResourceV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -22,6 +23,7 @@ import { configuration } from '@/configuration';
 import { createEnrollmentJourneyProviderAuthority } from './enrollmentJourney.testkit';
 import { runManagedMachineEnrollment } from './enrollment';
 import { reconcileManagedMachine } from './reconcile';
+import type { ManagedMachineControllerClient } from './acquire';
 
 type HarnessOptions = Readonly<{
     custodianAccountId?: string;
@@ -228,19 +230,24 @@ async function createReconcileAuthorityHarness(options: HarnessOptions = {}) {
                 : {}),
         },
     });
-    const authorization = {
-        ...baseAuthorization,
-        requesterAccountProjection: {
-            [requesterActionContext]: {
-                authorization: baseAuthorization,
-                credentials: { token: requesterToken, encryption: null },
-                savedSecretOperationContext: undefined,
-                serverHttpBaseUrl: target.applicationUrl,
-                isCurrent: async () => true,
-                resolveEncryption: async () => ({ mode: 'plain' as const }),
-            },
+    const requesterAccountProjection = {
+        accountId: requesterAccountId,
+        serverId: 'managed-home',
+        accountEncryptionMode: 'plain' as const,
+        projectAccountRowCipher: createProjectAccountRowReaderV1({ mode: 'plain' }),
+        [requesterActionContext]: {
+            authorization: baseAuthorization,
+            credentials: { token: requesterToken, encryption: null },
+            savedSecretOperationContext: undefined,
+            serverHttpBaseUrl: target.applicationUrl,
+            isCurrent: async () => true,
+            resolveEncryption: async () => ({ mode: 'plain' as const }),
         },
     };
+    const authorization = {
+        ...baseAuthorization,
+        requesterAccountProjection,
+    } satisfies ExternalActionExecutionAuthorizationV1;
 
     const authPosts: Array<Readonly<{ ceiling: string | undefined; authorization: string | undefined }>> = [];
     await writeFile(join(root, 'happier'), '#!/bin/sh\nexit 0\n');
@@ -275,7 +282,10 @@ async function createReconcileAuthorityHarness(options: HarnessOptions = {}) {
         return { status: 200, data: {} };
     });
 
-    const createClient = (onReportPost?: (path: string) => unknown) => ({
+    const unexpectedClientOperation = async (): Promise<never> => {
+        throw new Error('Unexpected controller operation');
+    };
+    const createClient = (onReportPost?: (path: string) => unknown): ManagedMachineControllerClient => ({
         assertConnection() {},
         setHomeOperationRetry() {},
         correlation: (row: typeof baseMachine) => ({
@@ -293,12 +303,21 @@ async function createReconcileAuthorityHarness(options: HarnessOptions = {}) {
             controller: row.controller!,
         }),
         row: async () => readMachine(),
-        post: async (path: string) => {
-            if (path === '/v1/machines/managed/controller/enrollment-context') return { kind: 'none' };
-            if (onReportPost) return onReportPost(path);
+        post: async (path, _body, schema) => {
+            if (path === '/v1/machines/managed/controller/enrollment-context') return schema.parse({ kind: 'full' });
+            if (onReportPost) return schema.parse(onReportPost(path));
             throw new Error(`Unexpected controller post: ${path}`);
         },
-    }) as Parameters<typeof reconcileManagedMachine>[0]['client'];
+        readCurrent: unexpectedClientOperation,
+        isCurrent: unexpectedClientOperation,
+        isOriginCurrent: unexpectedClientOperation,
+        reportBoundSessionSetup: unexpectedClientOperation,
+        submit: unexpectedClientOperation,
+        submitIntent: unexpectedClientOperation,
+        preparePendingAcquireBoundReport: unexpectedClientOperation,
+        reportIssuedAcquireFact: unexpectedClientOperation,
+        reportIssuedRebuildBound: unexpectedClientOperation,
+    });
 
     const createInput = () => ({
         credentials: { token: custodianToken, encryption: null },
@@ -615,7 +634,7 @@ describe('reconcileManagedMachine same-Account invocationAuthority threading', (
                     },
                 },
                 client: harness.createClient(path => {
-                    if (path === '/v1/machines/managed/controller/report') return { ok: true };
+                    if (path === '/v1/machines/managed/controller/report') return { observed: true };
                     throw new Error(`Unexpected controller post: ${path}`);
                 }),
                 machine: harness.baseMachine,
