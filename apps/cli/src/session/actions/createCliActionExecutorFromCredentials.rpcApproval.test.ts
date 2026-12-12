@@ -1,10 +1,13 @@
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { configuration } from '@/configuration';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { findCompiledActionCliCommand } from '@/cli/actions/compiledCommands';
+import { runCompiledActionCliCommand } from '@/cli/actions/executeCommand';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createCliApprovalsArtifactStore } from './approvals/artifactStore';
@@ -126,6 +129,64 @@ it('reads an Account approval through an external CLI client without a daemon, a
       .toMatchObject({ ok: true, result: { artifactId, request: { status: 'open' } } });
     expect(await executor(bob).execute('approval.request.get', { artifactId }, context))
       .toMatchObject({ ok: false, errorCode: 'approval_not_found' });
+  });
+});
+
+it('reads Browser bridge status on the explicit remote Machine through the friendly CLI', async () => {
+  await withApprovalHome('cli-browser-bridge-status-', async ({ home, serverId, serverIdentityId, alice, features }) => {
+    const actionId = 'browser.bridge.status';
+    const machineId = 'browser-machine';
+    const installationId = 'browser-installation';
+    const target = { kind: 'machine', machineId } as const;
+    const { default: nacl } = await import('tweetnacl');
+    const machine = { id: machineId, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+      installationId, installationPublicKey: Buffer.from(nacl.sign.keyPair().publicKey).toString('base64'), storageMode: 'plain',
+      access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const path = new URL(String(url)).pathname;
+      if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine } };
+      if (path === '/v1/features' || path === '/v1/features/authenticated') return { status: 200, data: features };
+      return await get(url, config);
+    });
+    const post = vi.mocked(axios.post).getMockImplementation()!;
+    const calls: string[] = [];
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      const path = new URL(String(url)).pathname;
+      if (path !== `/v1/actions/${actionId}`) return await post(url, body, config);
+      calls.push(path);
+      expect(config?.headers?.authorization ?? config?.headers?.Authorization).toBe(`Bearer ${alice.token}`);
+      const envelope = ExternalActionRequestEnvelopeSchema.parse(body);
+      expect(envelope.target).toEqual(target);
+      return { status: 200, data: { v: 1, actionId, requestId: envelope.requestId,
+        execution: { ok: true, result: { status: 'not_installed', attachedTabCount: 0 } } } };
+    });
+    let output = '';
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
+      output += String(chunk);
+      const callback = args.find(argument => typeof argument === 'function');
+      if (typeof callback === 'function') callback();
+      return true;
+    });
+    const path = ['browser', 'bridge', 'status'];
+    const command = findCompiledActionCliCommand(path);
+    if (!command) throw new Error('Missing Browser bridge status command');
+    try {
+      await runCompiledActionCliCommand({ command, argv: [...path, '--machine-id', machineId, '--server-id', serverId, '--json'], deps: {
+        readCredentialsForServerIdFn: async () => alice,
+        getServerProfileFn: async () => ({ id: serverId, name: serverId, serverUrl: home, webappUrl: home,
+          createdAt: 1, updatedAt: 1, lastUsedAt: 1, verifiedHomeIdentityId: serverIdentityId,
+          homeConnectionDescriptorAuthority: 'exact', homeConnectionDescriptor: { v: 1, homeServerIdentityId: serverIdentityId,
+            canonicalServerUrl: home, revision: 1, endpoints: [{ kind: 'https', url: home }] } }),
+        createExecutorFn: params => createCliActionExecutorFromCredentials({ ...params, serverId, serverApiUrl: home,
+          serverIdentityId, resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }) }),
+      } });
+      expect(JSON.parse(output), JSON.stringify({ output, calls }))
+        .toMatchObject({ ok: true, data: { status: 'not_installed', attachedTabCount: 0 } });
+      expect(calls).toEqual([`/v1/actions/${actionId}`]);
+    } finally {
+      process.exitCode = undefined;
+    }
   });
 });
 

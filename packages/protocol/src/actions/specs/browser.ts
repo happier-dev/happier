@@ -1,4 +1,5 @@
 import { BROWSER_RECORDING_ACTION_IDS_V1 } from '../recordingActionIds.js';
+import { BROWSER_BRIDGE_ACTION_IDS } from '../actionIdsBrowser.js';
 import { createRecordingActionSpecFamily } from './recording.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { BROWSER_EXTENSION_ACTION_INPUT_SCHEMAS, BROWSER_EXTENSION_ACTION_OUTPUT_SCHEMAS } from '../browserExtensionActions.js';
@@ -695,6 +696,7 @@ const BROWSER_APPROVAL_TECHNICAL_INPUT_PATHS = {
 } as const satisfies Readonly<Partial<Record<BrowserRuntimeActionId, readonly string[]>>>;
 
 export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
+  originalExecution: NonNullable<RuntimeActionSpecFamily['originalExecution']>;
   confirmationFacts: NonNullable<RuntimeActionSpecFamily['confirmationFacts']>;
   approvalPolicies: NonNullable<RuntimeActionSpecFamily['approvalPolicies']>;
   approvalTechnicalInputPaths: typeof BROWSER_APPROVAL_TECHNICAL_INPUT_PATHS;
@@ -705,6 +707,9 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
   inputSchemas: typeof BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS;
   outputSchemas: typeof BROWSER_RUNTIME_ACTION_OUTPUT_SCHEMAS;
 }> = Object.freeze({
+  originalExecution: Object.fromEntries(BROWSER_BRIDGE_ACTION_IDS.map(actionId => [actionId, {
+    daemonIngressSurfaces: ['cli'] as const,
+  }])),
   confirmationFacts: {
     ...browserRecording.confirmationFacts,
   },
