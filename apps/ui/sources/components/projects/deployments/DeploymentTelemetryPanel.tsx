@@ -153,7 +153,7 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
     if (environment.telemetryPlacement === 'hosted' && lifetime) {
       return (
         <HostedProductAnalyticsPanel
-          key={JSON.stringify([lifetime.scope, environment.serverIdentityId, environment.id])}
+          key={JSON.stringify([lifetime.scope, environment.serverId, environment.id])}
           detail={detail}
           lifetime={lifetime}
           onChanged={props.onChanged}
@@ -235,8 +235,7 @@ function HostedProductAnalyticsPanel(
   const { detail, lifetime, active } = props;
   const environment = detail.environment;
   const transportOverride = React.useContext(TelemetryCaptureTransportContext);
-  const serverId = environment.serverIdentityId ?? lifetime.scope.serverId;
-  const environmentId = environment.id;
+  const { serverId, id: environmentId } = environment;
   const observeChanges = transportOverride.observeHostedChanges ?? observeHostedAnalyticsChanges;
   const [refreshRevision, setRefreshRevision] = React.useState<number>();
   React.useEffect(() => {
@@ -251,8 +250,8 @@ function HostedProductAnalyticsPanel(
     () => createHostedAnalyticsReads(
       {
         scope: lifetime.scope,
-        serverIdentityId: environment.serverIdentityId ?? lifetime.scope.serverId,
-        environmentId: environment.id,
+        serverIdentityId: serverId,
+        environmentId,
         telemetryFunnel: detail.content?.telemetryFunnel ?? null,
         servingDeploymentId: props.hostedServingDeploymentId,
       },
@@ -269,7 +268,7 @@ function HostedProductAnalyticsPanel(
         },
       },
     ),
-    [detail.content?.telemetryFunnel, environment, lifetime, props.hostedServingDeploymentId, props.onChanged,
+    [detail.content?.telemetryFunnel, environment, environmentId, lifetime, props.hostedServingDeploymentId, props.onChanged, serverId,
       transportOverride.queryHostedAnalytics, transportOverride.readReceipts],
   );
   return (

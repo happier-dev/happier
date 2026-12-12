@@ -2189,21 +2189,24 @@ describe('Environment Telemetry capability views', () => {
     installHomeGovernanceBoundaries(homes);
     const serverUrl = 'https://hosted-analytics.test';
     const accountId = lifetime.scope.accountId;
-    const serverId = await homes.addHome({ name: 'Hosted Analytics', serverUrl, accountId, currentAccount: true });
+    const homeIdentity = 'hosted-analytics-home';
+    const serverId = await homes.addHome({ name: 'Hosted Analytics', serverUrl, serverIdentityId: homeIdentity, accountId, currentAccount: true });
+    expect(serverId).not.toBe(homeIdentity);
     const scope = { serverId, accountId };
     publishAppliedActiveServerSnapshot({ serverId, serverUrl, generation: 1 });
     storage.getState().activateProfileScope(scope);
     const detail = detailWith({ metrics: false, appLlmCost: false, exceptions: false, events: true });
     const hostedDetail = {
       ...detail,
-      environment: { ...detail.environment, serverId, telemetryMachineId: null, telemetryPlacement: 'hosted' as const },
+      environment: { ...detail.environment, serverId: homeIdentity, telemetryMachineId: null, telemetryPlacement: 'hosted' as const },
       content: { ...detail.content, eventsPublicKey: 'pub_hosted_123' },
     };
     const hostedCalls: ReturnType<typeof HostedAnalyticsQueryInputV1Schema.parse>[] = [];
     let eventName = 'signup';
     let receiveBatch: () => void = () => { throw new Error('The active Product view did not subscribe'); };
     const subscribe: typeof observeHostedChanges = (address, onChanged) => {
-      expect(address).toMatchObject({ serverId, environmentId: hostedDetail.environment.id });
+      expect(address.lifetime.scope).toEqual(scope);
+      expect(address).toMatchObject({ serverId: homeIdentity, environmentId: hostedDetail.environment.id });
       receiveBatch = onChanged;
       return observeHostedChanges(address, onChanged);
     };
@@ -2301,6 +2304,7 @@ describe('Environment Telemetry capability views', () => {
         }
       });
       expect(hostedCalls.filter(c => c.operation !== 'retention').map(c => c.operation)).toEqual(['overview']);
+      expect(hostedCalls.find(c => c.operation === 'overview')?.input.serverId).toBe(homeIdentity);
       expect(hostedCalls.find(c => c.operation === 'overview')?.input.filters).toEqual([
         { kind: 'path', operator: 'is', value: '/pricing?from=campaign' },
       ]);
