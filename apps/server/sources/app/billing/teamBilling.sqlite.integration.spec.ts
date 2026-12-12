@@ -579,10 +579,12 @@ describe("Team seats and checkout (SQLite integration)", () => {
         };
         const periodEnd = new Date(Date.now() + 30 * 86_400_000);
         let units = 0;
+        const checkoutId = randomUUID();
+        let orderCheckoutId = randomUUID();
         const checkoutMetadata: Array<{ team_id: string; billing_account_id?: string; affonso_referral?: string }> = [];
         const orderId = "team-payer-order";
         const order = () => ({
-            id: orderId, status: "paid", paid: true, product_id: productId,
+            id: orderId, status: "paid", paid: true, product_id: productId, checkout_id: orderCheckoutId,
             net_amount: 2400, currency: "usd", created_at: new Date().toISOString(),
             subscription_id: "team-subscription", billing_reason: "subscription_cycle",
             metadata: checkoutMetadata[0], customer: { external_id: `team:${team.id}` },
@@ -595,8 +597,11 @@ describe("Team seats and checkout (SQLite integration)", () => {
                 const checkout = JSON.parse(String(init.body));
                 expect(checkout).toMatchObject({ products: [productId], units: 2, external_customer_id: `team:${team.id}` });
                 checkoutMetadata.push(checkout.metadata);
-                return Response.json({ id: randomUUID(), url: "https://buy.polar.sh/team-fixture" });
+                return Response.json({ id: checkoutId, url: "https://buy.polar.sh/team-fixture" });
             }
+            if (url.pathname === `/v1/checkouts/${checkoutId}`) return Response.json({
+                status: "succeeded", product_id: productId, external_customer_id: `team:${team.id}`,
+            });
             if (url.pathname === "/v1/subscriptions/" && url.searchParams.get("metadata[team_id]") === team.id) {
                 const items = units === 0 ? [] : [{
                     id: "team-subscription", product_id: productId, status: "active", units,
@@ -662,7 +667,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
             await expect(db.accountReferralAttribution.findUnique({ where: { accountId: teammate.id } })).resolves.toBeNull();
             const created = await checkout(owner.id, true);
             expect(created.statusCode).toBe(200);
-            expect(created.json()).toEqual({ url: "https://buy.polar.sh/team-fixture" });
+            expect.soft(created.json()).toEqual({ url: "https://buy.polar.sh/team-fixture", checkoutId });
             await expect(db.accountReferralAttribution.findUnique({ where: { accountId: owner.id } })).resolves.toBeNull();
             await db.accountReferralAttribution.create({
                 data: { accountId: owner.id, source: "affiliate", referralCode: "verified-team-click" },
@@ -670,6 +675,20 @@ describe("Team seats and checkout (SQLite integration)", () => {
             expect((await checkout(owner.id, true)).statusCode).toBe(200);
             expect((await checkout(owner.id, false)).statusCode).toBe(200);
             units = 2;
+            const checkAgain = (accountId: string) => app.inject({
+                method: "POST", url: "/v1/billing/refresh", headers: { "x-test-user-id": accountId },
+                payload: { teamId: team.id, checkoutId },
+            });
+            expect.soft((await checkAgain(teammate.id)).json()).toMatchObject({
+                checkoutReceipt: { status: "refused", reason: "checkout_unavailable" },
+            });
+            expect.soft((await checkAgain(owner.id)).json()).toMatchObject({ checkoutReceipt: { status: "pending" } });
+            expect.soft((await seats(owner.id)).json()).toMatchObject({ paidSeats: 0 });
+            orderCheckoutId = checkoutId;
+            const settled = await checkAgain(owner.id);
+            expect.soft(settled.statusCode, settled.body).toBe(200);
+            expect.soft(settled.json()).toMatchObject({ checkoutReceipt: { status: "settled" } });
+            expect.soft((await seats(owner.id)).json()).toMatchObject({ paidSeats: 2 });
             const deliver = (type = "subscription.updated", data: object = { metadata: { team_id: team.id } }) => {
                 const body = JSON.stringify({ type, data });
                 const webhookId = randomUUID();

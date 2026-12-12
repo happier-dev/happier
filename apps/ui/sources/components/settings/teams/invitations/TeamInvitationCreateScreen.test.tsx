@@ -152,7 +152,10 @@ describe('TeamInvitationCreateScreen', () => {
             });
             const checkoutPath = '/v1/teams/team-1/billing/checkout';
             const url = 'https://checkout.example/team';
-            harness.answer(serverId, `POST ${checkoutPath}`, { body: { url } });
+            const checkoutId = 'c505e71d-4c29-4045-86aa-ec921383884a';
+            const refreshPath = '/v1/billing/refresh';
+            harness.answer(serverId, `POST ${checkoutPath}`, { body: { url, checkoutId } });
+            harness.answer(serverId, `POST ${refreshPath}`, { body: { ok: true, checkoutReceipt: { status: 'refused', reason: 'checkout_failed' } } });
 
             const onClose = vi.fn();
             const screen = await renderScreen(
@@ -170,6 +173,11 @@ describe('TeamInvitationCreateScreen', () => {
             await screen.pressByTestIdAsync('team-invite-checkout');
             await vi.waitFor(() => expect(open).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer'));
             expect(harness.requestsFor(checkoutPath)).toHaveLength(1);
+            await waitForTestId(screen, 'team-invite-check-again');
+            await screen.pressByTestIdAsync('team-invite-check-again');
+            await waitForTestId(screen, 'team-invite-checkout');
+            expect(harness.requestsFor(refreshPath)[0]?.input).toMatchObject({ checkoutId, teamId: 'team-1' });
+            expect(screen.getTextContent()).toContain('teams.seats.checkoutFailed');
             expect(harness.requestsFor(INVITATION_CREATE_PATH)).toHaveLength(1);
             expect(onClose).not.toHaveBeenCalled();
             await screen.pressByTestIdAsync('team-invite-cancel');

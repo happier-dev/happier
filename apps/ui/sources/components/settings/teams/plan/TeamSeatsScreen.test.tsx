@@ -166,21 +166,34 @@ describe('Team › Seats', () => {
     await screen.unmount();
   });
 
-  it('opens hosted checkout from the Seats page when the Home offers it', async () => {
+  it('keeps the exact Team checkout pending then reloads the seats after that order settles', async () => {
     const serverId = await home({ viewRoster: true, manageOwners: true });
     harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 0, pendingRequests: [] }) });
     const checkoutPath = '/v1/teams/team-1/billing/checkout';
     const url = 'https://checkout.example/team';
-    harness.answer(serverId, `POST ${checkoutPath}`, { body: { url } });
+    const checkoutId = 'c505e71d-4c29-4045-86aa-ec921383884a';
+    const refreshPath = '/v1/billing/refresh';
+    harness.answer(serverId, `POST ${checkoutPath}`, { body: { url, checkoutId } });
+    harness.answer(serverId, `POST ${refreshPath}`, { body: { ok: true, checkoutReceipt: { status: 'pending' } } });
     const open = vi.fn();
     vi.stubGlobal('open', open);
     try {
       const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
       await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-checkout'));
       expect(harness.requestsFor(checkoutPath)).toHaveLength(0);
-      await screen.pressByTestIdAsync('team-seats-checkout');
+      await act(async () => { await screen.pressByTestIdAsync('team-seats-checkout'); });
       await vi.waitFor(() => expect(open).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer'));
       expect(harness.requestsFor(checkoutPath)).toHaveLength(1);
+      expect(ids(screen)).toContain('team-seats-check-again');
+      await screen.pressByTestIdAsync('team-seats-check-again');
+      await vi.waitFor(() => expect(harness.requestsFor(refreshPath)).toHaveLength(1));
+      expect(harness.requestsFor(refreshPath)[0]?.input).toMatchObject({ checkoutId, teamId: 'team-1' });
+      expect(ids(screen)).toContain('team-seats-with-team');
+      harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 2, checkoutAvailable: false }) });
+      harness.answer(serverId, `POST ${refreshPath}`, { body: { ok: true, checkoutReceipt: { status: 'settled' } } });
+      await screen.pressByTestIdAsync('team-seats-check-again');
+      await vi.waitFor(() => expect(screen.findByTestId('team-seats-sub')?.props.children).toContain('$48'));
+      expect(ids(screen)).not.toContain('team-seats-check-again');
       await screen.unmount();
     } finally {
       vi.unstubAllGlobals();

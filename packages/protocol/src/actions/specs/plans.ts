@@ -43,6 +43,7 @@ import { homeDomainActionRow } from './homeDomainRow.js';
 import { SupporterCodeV1Schema } from '../../plans/supporterV1.js';
 import { GITHUB_STAR_ACTION_ID_V1, GITHUB_STAR_STATUS_ACTION_ID_V1, GithubStarResultV1Schema, GithubStarStatusResultV1Schema } from '../../plans/githubStarV1.js';
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
+import { TeamBillingCheckoutOpenedV1Schema } from '../../teams/teamSeatsV1.js';
 import { SUPPORTER_GITHUB_LINK_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1 } from '../actionIds.js';
 import { TeamRefInputV1Schema } from '../../teams/team.js';
 import { hostedVoiceBalanceSchema } from '../../voice/hostedVoice.js';
@@ -309,7 +310,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     surfaces: { ui: true, agent: true, mcp: true, cli: true, voice: false, rpc: false },
     cli: { acceptsServerId: true, commands: [{ path: ['teams', 'billing', 'checkout'], visibility: 'canonical' }] },
     inputSchema: TeamRefInputV1Schema,
-    outputSchema: OpenedSchema,
+    outputSchema: TeamBillingCheckoutOpenedV1Schema,
     inputHints: { fields: [{ path: 'teamId', title: 'Team', widget: 'text', required: true }] },
   },
   // A read of the requester's own Account: the Home answers for the
@@ -488,6 +489,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     inputSchema: z.strictObject({ ...BillingRefreshInputV1Schema.shape, includeVoiceBalance: z.optional(z.boolean()) }),
     inputHints: { title: 'Refresh billing', fields: [
       { path: 'checkoutId', title: 'Checkout ID', widget: 'text' },
+      { path: 'teamId', title: 'Team', widget: 'text' },
       { path: 'includeVoiceBalance', title: 'Include Happier Voice balance', widget: 'boolean' },
     ] },
   },

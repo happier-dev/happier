@@ -45,7 +45,7 @@ const TEAM_BILLING_FAILURES = {
     503: TeamErrorV1Schema,
 } as const;
 
-async function qualifyTeamBillingOwnerInTx(tx: Tx, input: Readonly<{
+export async function qualifyTeamBillingOwnerInTx(tx: Tx, input: Readonly<{
     teamId: string;
     actorAccountId: string;
     authentication: TeamOperationAuthenticationContext;

@@ -6,7 +6,7 @@ import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, B
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/teams';
 import { HOSTED_VOICE_PACK_OFFER_PREFIX_V1 } from '@happier-dev/protocol/voice/hostedVoice';
 
-import { fetchAccountSupporter, patchSupporterProfile, PlanSurfaceRequestError, postBillingPlanChange, postSupporterAskClose, postSupporterLookup, postTeamBillingCheckout, postTeamBillingPortal, putSupporterRing } from '@/sync/api/account/apiAccountPlan';
+import { fetchAccountSupporter, patchSupporterProfile, PlanSurfaceRequestError, postBillingPlanChange, postBillingRefresh, postSupporterAskClose, postSupporterLookup, postTeamBillingCheckout, postTeamBillingPortal, putSupporterRing } from '@/sync/api/account/apiAccountPlan';
 import { fetchSessionRetentionSummary } from '@/sync/api/session/apiRetentionSummary';
 import { listLeavingSessions } from '@/sync/api/session/apiSessionLeaving';
 import { fetchSupportersWall } from '@/sync/api/supporters/fetchSupportersWall';
@@ -114,10 +114,11 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
         ({ input, context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
             if (!supportsHostedCheckout()) return refusal(unavailable);
             try {
-                const { url } = await postLink(input.teamId, signal, account.request);
+                const { url, checkoutId } = await postLink(input.teamId, signal, account.request);
                 account.assertCurrent();
                 if (signal?.aborted) return refusal(unavailable);
-                return await openExternalUrl(url) ? opened : refusal(openFailed);
+                if (!await openExternalUrl(url)) return refusal(openFailed);
+                return checkoutId ? { ...opened, checkoutId } : opened;
             } catch (error) {
                 if (error instanceof PlanSurfaceRequestError && error.code) return refusal(error.code);
                 throw error;
@@ -204,6 +205,17 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
             }
         },
         [BILLING_REFRESH_ACTION_ID_V1]: ({ input, context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
+            if (input.teamId) {
+                if (!input.checkoutId) return refusal('invalid_parameters');
+                try {
+                    const checkoutReceipt = await postBillingRefresh(account.request, signal, { teamId: input.teamId, checkoutId: input.checkoutId });
+                    account.assertCurrent();
+                    return { ok: true as const, ...(checkoutReceipt ? { checkoutReceipt } : {}) };
+                } catch (error) {
+                    if (error instanceof PlanSurfaceRequestError && error.code) return refusal(error.code);
+                    throw error;
+                }
+            }
             const active = captureFocusedAccount();
             if (!active || (!usesAccountBilling() && !await readFocusedPlan(active))) return refusal('plans_unavailable');
             let checkoutReceipt;

@@ -160,6 +160,7 @@ export type PlansActionInputById = {
     readonly "billing.refresh": {
         includeVoiceBalance?: boolean | undefined;
         checkoutId?: string | undefined;
+        teamId?: string | undefined;
     } & {
         clientId?: string | undefined;
     };

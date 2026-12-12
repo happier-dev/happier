@@ -197,7 +197,7 @@ export type PolarTeamClient = Readonly<{
     createTeamCustomerSession(teamId: string): Promise<string>;
     revokeSubscription(subscriptionId: string): Promise<void>;
     cancelSubscriptionAtPeriodEnd(subscriptionId: string): Promise<void>;
-    createTeamCheckout(input: Readonly<{ teamId: string; billingAccountId: string; productId: string; units: number; customerIp: string; affonsoReferral?: string; discountId?: string }>): Promise<{ url: string }>;
+    createTeamCheckout(input: Readonly<{ teamId: string; billingAccountId: string; productId: string; units: number; customerIp: string; affonsoReferral?: string; discountId?: string }>): Promise<{ url: string; checkoutId?: string }>;
     changeTeamSubscriptionUnits(subscriptionId: string, units: number, proration?: PolarUnitProration): Promise<{ units: number }>;
 }>;
 
@@ -396,7 +396,7 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
                     ...(discountId || affonsoReferral ? { allow_discount_codes: false } : {}) },
             }));
             if (!parsed.success) throw new PolarRequestError("Invalid Polar Team checkout response", null);
-            return { url: parsed.data.url };
+            return { url: parsed.data.url, checkoutId: parsed.data.id };
         },
         changeTeamSubscriptionUnits: changeSubscriptionUnits,
         async changeSubscriptionProduct(subscriptionId, productId, effectiveAt = 'now') {

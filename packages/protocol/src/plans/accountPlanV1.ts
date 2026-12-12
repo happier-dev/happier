@@ -85,7 +85,9 @@ export type BillingCheckoutReceiptV1 = z.infer<typeof BillingCheckoutReceiptV1Sc
 
 export const BillingRefreshInputV1Schema = lazyZodSchema(() => z.strictObject({
   checkoutId: z.optional(BillingCheckoutIdV1Schema),
+  teamId: z.optional(z.string().check(z.minLength(1))),
 }));
+export type BillingRefreshInputV1 = z.infer<typeof BillingRefreshInputV1Schema>;
 export const BillingRefreshResultV1Schema = lazyZodSchema(() => z.object({
   ok: z.literal(true),
   checkoutReceipt: z.optional(BillingCheckoutReceiptV1Schema),

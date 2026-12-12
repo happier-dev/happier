@@ -13,6 +13,7 @@ import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { isPolarSubscriptionPastDue } from "./billingFacts";
 import { isOccupyingPolarSubscription, TEAM_SUBSCRIBER_OFFER_ID, writeSubscriberTermsInTx } from "./subscriberIntake";
 import { PolarRequestError, type PolarClient, type PolarReferralDiscountClient, type PolarTeamClient, type PolarUnitSubscription } from "./polarClient";
+import { findTeamPolarCheckoutOrder, type PaidPolarCheckout } from "./polarCheckoutReceipt";
 import { isMonthlySubscription } from "./polarProductFacts";
 import { schedulePlayReferralCredits, schedulePolarReferralCreditsForRenewal } from './customerReferralRewards';
 import type { RevenueCatClient } from './revenueCatClient';
@@ -128,7 +129,7 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     return { ok: true, outcome: result.outcome };
 }
 
-/** A verified event identifies the Team. Re-read Polar before granting any paid state. */
+/** A verified event or checkout identifies the Team. Re-read Polar before granting any paid state. */
 export async function reconcileTeamBilling(
     teamId: string,
     input: Readonly<{
@@ -136,8 +137,9 @@ export async function reconcileTeamBilling(
         polar: Omit<PolarTeamClient, "createTeamCheckout" | "createTeamCustomerSession"> & Partial<Pick<PolarClient, 'listSubscriptionsForRef' | keyof PolarReferralDiscountClient>>;
         revenueCat?: RevenueCatClient | null;
         membershipChanged?: boolean;
+        paidCheckout?: PaidPolarCheckout;
     }>,
-): Promise<void> {
+) {
     const team = await db.team.findUnique({
         where: { id: teamId }, select: TEAM_BILLING_LIFECYCLE_SELECT,
     });
@@ -156,6 +158,8 @@ export async function reconcileTeamBilling(
         input.polar.listSubscriptionsForTeam(teamId),
         isServerFeatureEnabledForRequest('plans', input.env) ? input.polar.listOrdersForTeam?.(teamId) ?? [] : [],
     ]);
+    const checkoutOrder = input.paidCheckout && findTeamPolarCheckoutOrder(input.paidCheckout, teamId, orders);
+    if (input.paidCheckout && !checkoutOrder) return;
     const referrers = await recordVerifiedPolarTeamOrders(teamId, orders, input.env, ended ? undefined : offer?.polarProductId);
     if (ended) {
         if (!subscriptions.some(subscription => isLivePolarTeamSubscription(subscription, teamId))) return;
@@ -177,8 +181,10 @@ export async function reconcileTeamBilling(
         await recheck();
         const currentCancellation = await readLatestCancellation(tx, teamId);
         // A cancellation admitted while Polar answered wins over this stale projection.
-        if (currentCancellation?.id === previousCancellation?.id
-            && currentCancellation?.completedAt?.getTime() === previousCancellation?.completedAt?.getTime()) await apply(tx);
+        if (currentCancellation?.id !== previousCancellation?.id
+            || currentCancellation?.completedAt?.getTime() !== previousCancellation?.completedAt?.getTime()) return false;
+        await apply(tx);
+        return true;
     }, { transactionClass: "billing.team-reconcile", isolationLevel: "ReadCommitted" });
 
     if (referrers?.length) {
@@ -194,6 +200,7 @@ export async function reconcileTeamBilling(
     }
     const monthlySubscriptions = subscriptions.filter(candidate => isMonthlyTeamPlanSubscription(candidate, teamId, offer.polarProductId));
     const [subscription] = monthlySubscriptions;
+    if (checkoutOrder && (!subscription || checkoutOrder.subscription_id !== subscription.id)) return;
     if (!subscription) {
         if (team.paidSeats === 0) return;
         // Keep the last purchased quantity for Team history and storage grace.
@@ -236,7 +243,7 @@ export async function reconcileTeamBilling(
         const endsAt = candidate.current_period_end ? new Date(candidate.current_period_end) : null;
         return endsAt && !Number.isFinite(endsAt.getTime()) ? [] : [{ planId: TEAM_SUBSCRIBER_OFFER_ID, endsAt }];
     });
-    await applyProjection(async tx => {
+    return await applyProjection(async tx => {
         await writeSubscriberTermsInTx(tx, "team", teamId, subscriberTerms);
         await writeTeamPlanStateInTx(tx, teamId, { ...(paidSeats !== undefined && { paidSeats }), planEndsAt,
             planVoiceBillingBlocked: pastDue, planCancellationScheduled: subscription.cancel_at_period_end === true });

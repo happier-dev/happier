@@ -6,6 +6,7 @@ import {
     BILLING_PLAN_CHANGE_PATH_V1,
     BillingCheckoutSessionV1Schema,
     BillingRefreshResultV1Schema,
+    type BillingRefreshInputV1,
     BillingPlanChangeResultV1Schema,
     type BillingPlanChangeInputV1,
     NATIVE_REFERRAL_OFFER_PATH,
@@ -143,14 +144,14 @@ export async function postBillingPortal(): Promise<string | null> {
 }
 
 /** Behind Check again on Cloud: re-reads the provider and writes only a real change. */
-export async function postBillingRefresh(request: ServerFetch = serverFetch, signal?: AbortSignal, checkoutId?: string) {
+export async function postBillingRefresh(request: ServerFetch = serverFetch, signal?: AbortSignal, input?: BillingRefreshInputV1) {
     const path = '/v1/billing/refresh';
     const response = await request(path, {
         method: 'POST', signal,
-        ...(checkoutId === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ checkoutId }) }),
+        ...(input === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),
     });
     if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
-    if (checkoutId !== undefined) return BillingRefreshResultV1Schema.parse(await response.json()).checkoutReceipt;
+    if (input?.checkoutId !== undefined) return BillingRefreshResultV1Schema.parse(await response.json()).checkoutReceipt;
 }
 
 async function postTeamBillingLink(pathTemplate: string, teamId: string, signal: AbortSignal | undefined, request: ServerFetch) {

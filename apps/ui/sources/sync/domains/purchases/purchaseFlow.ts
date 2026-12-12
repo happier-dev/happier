@@ -410,7 +410,7 @@ async function settlePurchaseReference({ billingReference, appUserId, shouldCont
     if (!shouldContinue()) return;
     try {
         if (billingReference === 'account') {
-            return await postBillingRefresh(transport?.request, transport?.signal, checkoutId);
+            return await postBillingRefresh(transport?.request, transport?.signal, checkoutId === undefined ? undefined : { checkoutId });
         } else {
             const code = appUserId ?? (await fetchAccountSupporter(transport?.signal, transport?.request)).record?.code;
             if (code) await settleSupporterCodeFromCloud(shouldContinue, code, transport);

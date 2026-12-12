@@ -1106,5 +1106,6 @@ export type TeamsActionResultById = {
     };
     readonly "teams.billing.checkout.open": {
         opened: true;
+        checkoutId?: string | undefined;
     };
 };

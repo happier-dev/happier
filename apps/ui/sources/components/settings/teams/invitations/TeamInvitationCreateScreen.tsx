@@ -29,7 +29,7 @@ import { useEligibleProviderRecoveryViewer } from '../identity/eligibleProviderA
 import { teamRoleLabel } from '../teamLabels';
 import { teamMutationFailureLabel } from '../teamMutationPresentation';
 import { teamSignInFailureAction } from '../useTeamReadFailureAction';
-import { openTeamSeatsCheckout } from '../seats/TeamSeatsSection';
+import { useTeamSeatsCheckout } from '../seats/TeamSeatsSection';
 import {
     TeamInvitationDraftBody,
     TeamInvitationDraftFooter,
@@ -63,8 +63,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
     );
     const [submitting, setSubmitting] = React.useState(false);
     const [retryingDelivery, setRetryingDelivery] = React.useState(false);
-    const [checkoutPending, setCheckoutPending] = React.useState(false);
-    const [checkoutError, setCheckoutError] = React.useState<string | null>(null);
+    const checkout = useTeamSeatsCheckout(context);
     const [failure, setFailure] = React.useState<HomeDomainFailure<string> | null>(null);
     /**
      * The one confined delivery of the raw bearer. It lives in this screen's
@@ -76,12 +75,6 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
     const error = failure ? teamMutationFailureLabel(failure) : null;
     const canBuySeats = failure?.code === 'team_seats_required'
         && context.team.capabilities.manageOwners && context.canMutate && supportsHostedCheckout();
-    const buySeats = async () => {
-        if (checkoutPending) return;
-        setCheckoutPending(true);
-        setCheckoutError(await openTeamSeatsCheckout(context));
-        setCheckoutPending(false);
-    };
     const signInRecovery = !isIssued && failure && error
         ? teamSignInFailureAction(failure, context.address, (href) => router.push(href), 'team-invite-refusal')
         : undefined;
@@ -279,12 +272,15 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
                 : !linkUnavailable
                 ? t('teams.invitations.linkNotice', { role: teamRoleLabel(role) })
                 : null}
-            status={(canBuySeats && checkoutError) || error}
+            status={checkout.failure ?? (checkout.awaitingPayment ? t('planSurface.checkoutPendingTitle') : error)}
             onCancel={props.onDone}
             busy={submitting}
-            secondary={canBuySeats ? (
+            secondary={checkout.awaitingPayment ? (
+                <RoundButton testID="team-invite-check-again" display="secondary" title={t('planSurface.checkAgain')}
+                    loading={checkout.busy} action={checkout.continueCheckout} />
+            ) : canBuySeats ? (
                 <RoundButton testID="team-invite-checkout" display="secondary" title={t('teams.seats.checkout')}
-                    loading={checkoutPending} onPress={() => void buySeats()} />
+                    loading={checkout.busy} action={checkout.continueCheckout} />
             ) : null}
             signIn={signInRecovery ?? null}
             submit={{ disabled: !canSubmit, onPress: () => void submit() }}

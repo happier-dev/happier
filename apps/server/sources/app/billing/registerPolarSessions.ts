@@ -31,7 +31,7 @@ import { readVoicePacksConfig } from "@/app/voice/voicePacksConfig";
 import { isServerFeatureEnabledForRequest, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 
 import { type createPolarClient, PolarRequestError, readPolarConfig } from "./polarClient";
-import { readAccountPolarCheckout } from "./polarCheckoutReceipt";
+import { readPolarCheckoutForCustomer } from "./polarCheckoutReceipt";
 import { changePolarAccountPlanSubscription, estimatePolarAccountPlanSwitch, readPolarAccountPlanSubscription } from "./accountPlanSubscription";
 import { readProviderPlanCandidatesInTx } from "./providerPlanCandidates";
 import { isIdentifiedLiveBackupVaultSubscription, isPossibleActiveBackupVaultSubscription, readLiveBackupVaultTier } from "./polarProductFacts";
@@ -175,7 +175,7 @@ export function registerPolarSessions(
         if (!vault.ok) return reply.code(503).send({ error: "provider_unavailable" });
         if (!vault.config) return unavailable();
         try {
-            const receipt = await readAccountPolarCheckout(polar, request.userId, request.params.checkoutId);
+            const receipt = await readPolarCheckoutForCustomer(polar, request.userId, request.params.checkoutId);
             if (receipt.status !== "paid" || !resolveBackupVaultTierByProductId(vault.config, receipt.productId)) return unavailable();
             const email = normalizeVerifiedEmail(receipt.email ?? "");
             return email ? reply.send({ email: email.address }) : unavailable();

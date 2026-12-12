@@ -1,5 +1,6 @@
 import { AccountDisplayProfileV1Schema } from '../account/accountDisplayProfileV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { BillingCheckoutIdV1Schema } from '../plans/accountPlanV1.js';
 import { z } from '../zodRuntimePolicy.js';
 
 export const TEAM_BILLING_CHECKOUT_PATH = '/v1/teams/:teamId/billing/checkout';
@@ -7,6 +8,11 @@ export const TEAM_BILLING_PORTAL_PATH = '/v1/teams/:teamId/billing/portal';
 
 export const TeamBillingCheckoutV1Schema = lazyZodSchema(() => z.strictObject({
   url: z.url().check(z.startsWith('https://')),
+  checkoutId: z.optional(BillingCheckoutIdV1Schema),
+}));
+export const TeamBillingCheckoutOpenedV1Schema = lazyZodSchema(() => z.strictObject({
+  opened: z.literal(true),
+  checkoutId: TeamBillingCheckoutV1Schema.shape.checkoutId,
 }));
 
 export const TeamBillingCancellationV1Schema = lazyZodSchema(() => z.strictObject({

@@ -16,17 +16,19 @@ import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { registerSupporterDiscordLinks, registerSupporterGitHubStart } from "@/app/supporter/supporterLinks";
 import { registerSupporterPerkRoutes } from "@/app/supporter/supporterPerks";
 import { registerStarAskRoutes } from "@/app/supporter/starAsk";
+import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorContext";
+import { inReadSnapshot } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
 
-import { createPolarClient, PolarDisputeWebhookSchema, PolarRefundSchema, PolarRequestError, type PolarOrder } from "./polarClient";
+import { createPolarClient, PolarDisputeWebhookSchema, PolarRefundSchema, PolarRequestError, teamCustomerId, type PolarOrder } from "./polarClient";
 import { verifyPolarWebhookSignature } from "./polarWebhookSignature";
 import { readBillingConfig } from "./readBillingConfig";
 import { isBillingRef, reconcileBillingForRef } from "./reconcileBilling";
-import { readAccountPolarCheckout } from "./polarCheckoutReceipt";
+import { polarCheckoutUnavailable, readPolarCheckoutForCustomer } from "./polarCheckoutReceipt";
 import { reconcileTeamBilling } from "./reconcileTeamBilling";
 import { createRevenueCatClient, RevenueCatRequestError, RevenueCatWebhookEventSchema } from "./revenueCatClient";
 import { registerSupporterRoutes } from "./registerSupporterRoutes";
-import { registerTeamBillingRoutes } from "./registerTeamBillingRoutes";
+import { qualifyTeamBillingOwnerInTx, registerTeamBillingRoutes } from "./registerTeamBillingRoutes";
 import { registerPolarSessions } from "./registerPolarSessions";
 import { registerAlwaysOnAddOnRoutes } from "./registerAlwaysOnAddOnRoutes";
 import { recordRevenueCatEvent, recordVerifiedPolarDispute, recordVerifiedPolarRefund } from './revenueLedger';
@@ -183,7 +185,7 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
         registerRevenueCatWebhookRoute(app, config.revenueCat.webhookAuth, reconcile, deps.env);
     }
 
-    // Check again on Cloud, with an optional receipt for the caller's exact hosted checkout.
+    // Check again on Cloud, with an optional receipt for the exact authorized hosted checkout.
     app.post("/v1/billing/refresh", {
         preHandler: app.authenticate,
         config: { rateLimit: resolveApiHotEndpointRateLimit(env, "billing.refresh") },
@@ -196,11 +198,26 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
         },
     }, async (request, reply) => {
         try {
-            const checkoutId = request.body?.checkoutId;
-            const checkout = checkoutId ? await readAccountPolarCheckout(polar, request.userId, checkoutId) : undefined;
+            const { checkoutId, teamId } = request.body ?? {};
+            const homeEnv = deps.env ?? await readRequestHomeEnv(request);
+            if (teamId) {
+                if (!polar || !checkoutId || !isServerFeatureEnabledForRequest('plans', homeEnv)) {
+                    return reply.send({ ok: true, checkoutReceipt: polarCheckoutUnavailable });
+                }
+                const qualification = await inReadSnapshot(tx => qualifyTeamBillingOwnerInTx(tx, {
+                    teamId, actorAccountId: request.userId,
+                    authentication: readTeamOperationAuthenticationFromRequest(request, homeEnv),
+                }));
+                if (!qualification.ok) return reply.send({ ok: true, checkoutReceipt: polarCheckoutUnavailable });
+                const checkout = await readPolarCheckoutForCustomer(polar, teamCustomerId(teamId), checkoutId);
+                if (checkout.status !== "paid") return reply.send({ ok: true, checkoutReceipt: checkout });
+                const settled = await reconcileTeamBilling(teamId, { env: homeEnv, polar, revenueCat, paidCheckout: checkout });
+                return reply.send({ ok: true, checkoutReceipt: { status: settled ? "settled" : "pending" } });
+            }
+            const checkout = checkoutId ? await readPolarCheckoutForCustomer(polar, request.userId, checkoutId) : undefined;
             if (checkout?.status === "refused") return reply.send({ ok: true, checkoutReceipt: checkout });
             const result = await reconcileBillingForRef(request.userId, {
-                polar, revenueCat, env: deps.env ?? await readRequestHomeEnv(request),
+                polar, revenueCat, env: homeEnv,
                 paidCheckout: checkout?.status === "paid" ? checkout : undefined,
             });
             return reply.send({

@@ -1,5 +1,7 @@
 import * as React from 'react';
-import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/teams';
+import { BILLING_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+import { BillingRefreshResultV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
+import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TeamBillingCheckoutOpenedV1Schema } from '@happier-dev/protocol/teams';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
@@ -10,52 +12,100 @@ import { t } from '@/text';
 import { teamMutationFailureLabel } from '../teamMutationPresentation';
 import type { TeamSectionContext } from '../teamSectionContext';
 
-export async function openTeamSeatsCheckout(context: TeamSectionContext): Promise<string | null> {
-    try {
-        const result = await runTeamAction({
-            actionId: TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
-            scope: context.scope,
-            input: { v: 1, teamId: context.address.teamId },
-            parse: () => null,
-        });
-        return result.kind === 'failed' ? teamMutationFailureLabel(result.failure) : null;
-    } catch (error) {
-        if (isTeamActionApprovalPendingError(error)) context.requestApproval(error.registration);
-        else return t('teams.seats.checkoutFailed');
-        return null;
-    }
+export function useTeamSeatsCheckout(context: TeamSectionContext, onSettled?: () => void) {
+    const [busy, setBusy] = React.useState(false);
+    const [failure, setFailure] = React.useState<string | null>(null);
+    const [checkoutId, setCheckoutId] = React.useState<string>();
+    const teamId = context.address.teamId;
+
+    const continueCheckout = async () => {
+        if (busy) return;
+        setBusy(true);
+        setFailure(null);
+        try {
+            if (!checkoutId) {
+                const acceptCheckout = (result: { checkoutId?: string }) => setCheckoutId(result.checkoutId);
+                const result = await runTeamAction({
+                    actionId: TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
+                    scope: context.scope,
+                    input: { v: 1, teamId },
+                    outputSchema: TeamBillingCheckoutOpenedV1Schema,
+                    onApprovalSucceeded: acceptCheckout,
+                });
+                if (result.kind === 'succeeded') acceptCheckout(result.value);
+                else setFailure(teamMutationFailureLabel(result.failure));
+                return;
+            }
+            const acceptReceipt = ({ checkoutReceipt }: ReturnType<typeof BillingRefreshResultV1Schema.parse>) => {
+                if (checkoutReceipt?.status === 'settled') {
+                    setCheckoutId(undefined);
+                    onSettled?.();
+                } else if (checkoutReceipt?.status === 'refused') {
+                    setCheckoutId(undefined);
+                    setFailure(checkoutReceipt.reason === 'checkout_unavailable'
+                        ? t('planSurface.checkoutUnavailable') : t('teams.seats.checkoutFailed'));
+                }
+            };
+            const result = await runTeamAction({
+                actionId: BILLING_REFRESH_ACTION_ID_V1,
+                scope: context.scope,
+                input: { teamId, checkoutId },
+                outputSchema: BillingRefreshResultV1Schema,
+                onApprovalSucceeded: acceptReceipt,
+            });
+            if (result.kind === 'succeeded') acceptReceipt(result.value);
+            else setFailure(teamMutationFailureLabel(result.failure));
+        } catch (error) {
+            if (isTeamActionApprovalPendingError(error)) context.requestApproval(error.registration);
+            else setFailure(t('teams.seats.checkoutFailed'));
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    return {
+        busy,
+        awaitingPayment: checkoutId !== undefined,
+        failure,
+        continueCheckout,
+        dismiss: () => { setCheckoutId(undefined); setFailure(null); },
+    };
 }
 
 /**
  * The way into hosted seat checkout (lab `ts2Seats-F`): one compact button at the end of the page, with the
  * line that says what happens there beside it. A Team on Team Free moves to Team; a paid Team adds seats.
  */
-export function TeamSeatsCheckout({ context, teamFree, price }: Readonly<{
+export function TeamSeatsCheckout({ context, teamFree, price, checkoutAvailable, reload }: Readonly<{
     context: TeamSectionContext;
     teamFree: boolean;
     price: string | null;
+    checkoutAvailable: boolean;
+    reload: () => void;
 }>) {
-    const [pending, setPending] = React.useState(false);
-    const [failure, setFailure] = React.useState<string | null>(null);
-
+    const checkout = useTeamSeatsCheckout(context, reload);
     if (!supportsHostedCheckout() || !context.canMutate) return null;
-
-    const checkout = async () => {
-        if (pending) return;
-        setPending(true);
-        setFailure(await openTeamSeatsCheckout(context));
-        setPending(false);
-    };
+    if (!checkoutAvailable && !checkout.awaitingPayment && !checkout.failure) return null;
 
     return (
         <SectionButtonRow
-            footnote={failure ?? (price ? t('teams.seats.checkoutHelp', { price }) : null)}
-            footnoteTone={failure ? 'danger' : 'secondary'}
+            footnote={checkout.failure ?? (checkout.awaitingPayment ? t('planSurface.checkoutPendingTitle')
+                : price ? t('teams.seats.checkoutHelp', { price }) : null)}
+            footnoteTone={checkout.failure ? 'danger' : 'secondary'}
             footnoteTestID="team-seats-checkout-note"
         >
-            <RoundButton testID="team-seats-checkout" size="small"
-                title={teamFree ? t('teams.seats.moveToTeam') : t('teams.seats.checkout')}
-                loading={pending} onPress={() => void checkout()} />
+            {checkout.awaitingPayment ? (
+                <>
+                    <RoundButton testID="team-seats-check-again" size="small" title={t('planSurface.checkAgain')}
+                        loading={checkout.busy} action={checkout.continueCheckout} />
+                    <RoundButton size="small" display="inverted" title={t('planSurface.cancel')}
+                        disabled={checkout.busy} onPress={checkout.dismiss} />
+                </>
+            ) : checkoutAvailable ? (
+                <RoundButton testID="team-seats-checkout" size="small"
+                    title={teamFree ? t('teams.seats.moveToTeam') : t('teams.seats.checkout')}
+                    loading={checkout.busy} action={checkout.continueCheckout} />
+            ) : null}
         </SectionButtonRow>
     );
 }
