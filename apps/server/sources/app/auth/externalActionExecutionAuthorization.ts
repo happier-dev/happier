@@ -44,8 +44,7 @@ import { MACHINE_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/action
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, isAccountApiTokenLabelActionIdV1, isReviewInitialRunActionIdV1, isReviewRecordWriteActionIdV1, isReviewScmPreparationEffectV1, isWorkflowProjectTrustReadActionIdV1, isWorkflowRunActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { APPROVAL_ARTIFACT_KINDS_V1, isApprovalArtifactSubjectIndexedKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1,
-    ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { isAccountEncryptionCurrentnessHttpRead } from './accountEncryptionCurrentnessHttpRead';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusRequestV1Schema }
     from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { readAdmittedManagedCreationChildInTx, hasAdmittedManagedCreationRootInTx, readSelectedManagedCreationChildAdmission, readExternalActionManagedAcquireAdmission, type ManagedCreationChildAdmission } from './externalActionManagedAdmission';
@@ -2994,13 +2993,6 @@ function isMachineDeploymentReferenceHttpPurpose(verified: VerifiedSignedChildRe
     }
     return MACHINE_REBOOT_ACTION_IDS.some(id => id === binding.actionId)
         && binding.target.kind === 'machine' && selection.data.machineId === binding.target.machineId;
-}
-
-function isAccountEncryptionCurrentnessHttpRead(proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown }>): boolean {
-    if (proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
-    const seal = proof.path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1;
-    if (!seal && proof.path !== ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) return false;
-    return proof.routeInput === undefined || sameManagedInput(proof.routeInput, seal ? { recipient: ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1 } : {});
 }
 
 /** The transcript reader prepares only its source detail and committed messages. */
