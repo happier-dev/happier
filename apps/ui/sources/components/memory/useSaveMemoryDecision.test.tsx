@@ -54,6 +54,64 @@ describe('decision sheet data through the real Action and Home boundary', () => 
     } finally { await hook.unmount(); await f.home.dispose(); }
   });
 
+  describe('the unsent decision across a credential recheck', () => {
+    const decisionSeed = (serverId: string) => ({ seed: { text: 'Private draft.', reason: 'Private reason.',
+      sourceMessageRef: { kind: 'discussion' as const, discussion: { serverId, discussionId: 'source' }, messageId: 'committed-source' } }, onSaved: vi.fn() });
+    const fakeCredentials = (accountId: string) => ({
+      token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+    });
+
+    it('keeps the edited text and reason through a same-Account recheck and saves again after it', async () => {
+      const f = await createMemoryDecisionHomeFixture();
+      const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+      const url = 'https://decision-targets.test';
+      const hook = await renderHook(() => useSaveMemoryDecision(decisionSeed(f.serverId)));
+      let release: () => void = () => {};
+      const held = new Promise<void>(resolve => { release = resolve; });
+      const read = TokenStorage.getCredentialsForServerUrl.bind(TokenStorage);
+      try {
+        await act(async () => { await hook.getCurrent().refreshTargets(); });
+        await act(async () => { hook.getCurrent().setText('Edited decision.'); hook.getCurrent().setReason('Edited reason.'); });
+        expect(hook.getCurrent().canSave).toBe(true);
+        const credentials = await read(url, { serverId: f.serverId });
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (target, options) => {
+          if (target === url) await held;
+          return read(target, options);
+        });
+        await act(async () => { await TokenStorage.setCredentialsForServerUrl(url, { serverId: f.serverId }, credentials!); });
+        // The edit stays; nothing can be saved until the renewed Account is current.
+        expect(hook.getCurrent()).toMatchObject({ text: 'Edited decision.', reason: 'Edited reason.', canSave: false, notice: null });
+        await act(async () => { release(); });
+        await vi.waitFor(() => expect(hook.getCurrent().canSave).toBe(true));
+        expect(hook.getCurrent()).toMatchObject({ text: 'Edited decision.', reason: 'Edited reason.', notice: null });
+      } finally { release(); vi.restoreAllMocks(); await hook.unmount(); await f.home.dispose(); }
+    });
+
+    it('drops the draft when a different Account takes the Home', async () => {
+      const f = await createMemoryDecisionHomeFixture();
+      const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+      const hook = await renderHook(() => useSaveMemoryDecision(decisionSeed(f.serverId)));
+      try {
+        await act(async () => { hook.getCurrent().setText('Account A private decision.'); });
+        await act(async () => { await TokenStorage.setCredentialsForServerUrl('https://decision-targets.test', { serverId: f.serverId }, fakeCredentials('account-b')); });
+        await vi.waitFor(() => expect(hook.getCurrent().text).toBe(''));
+        expect(hook.getCurrent()).toMatchObject({ reason: '', canSave: false, notice: 'refused' });
+      } finally { await hook.unmount(); await f.home.dispose(); }
+    });
+
+    it('drops the draft when the Account signs out', async () => {
+      const f = await createMemoryDecisionHomeFixture();
+      const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+      const hook = await renderHook(() => useSaveMemoryDecision(decisionSeed(f.serverId)));
+      try {
+        await act(async () => { hook.getCurrent().setText('Private decision to drop.'); });
+        await act(async () => { await TokenStorage.removeCredentialsForServerUrl('https://decision-targets.test', { serverId: f.serverId }); });
+        await vi.waitFor(() => expect(hook.getCurrent().text).toBe(''));
+        expect(hook.getCurrent()).toMatchObject({ reason: '', canSave: false, notice: 'refused' });
+      } finally { await hook.unmount(); await f.home.dispose(); }
+    });
+  });
+
   it.each(['discussion', 'session'] as const)('offers writable targets and retains a saved %s decision after attachment failure without resaving', async kind => {
     const f = await createMemoryDecisionHomeFixture();
     const sourceMessageRef: CoordinationMessageRefV1 = kind === 'session'

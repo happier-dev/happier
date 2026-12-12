@@ -5,7 +5,7 @@ import { useSessionSelector } from '@/sync/store/hooks';
 import { memoryDocumentActions, readMemoryActionOutcome, readMemoryDuplicateReview, readMemoryCreationReceipt,
   readMemoryDecisionTargets, type MemoryCreationReceipt, type MemoryDecisionTarget } from '@/sync/ops/promptLibrary/memoryDocuments';
 import type { MemoryScopeTargetV1 } from '@happier-dev/protocol/actions/executor/types';
-import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { usePinnedServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { leadingCandidateId, type DuplicateChoiceKind, type DuplicateReview } from './MemoryDocumentBody';
 import type { SaveMemoryDecisionSeed } from './memoryDecisionSeed';
@@ -32,8 +32,9 @@ export function useSaveMemoryDecision(props: Readonly<{
   const sessionSource = source.kind === 'session' ? source.session : null;
   const serverId = sessionSource?.serverId ?? (source.kind === 'discussion' ? source.discussion.serverId : '');
   const scopeId = resolveServerProfileScopeIdForIdentifier(serverId);
-  const homeIds = React.useMemo(() => [scopeId], [scopeId]);
-  const binding = useServerCredentialAccountScopeBindings(homeIds).get(scopeId);
+  // The unsent decision stays through a same-Account credential recheck (not current, so nothing saves);
+  // a different Account, or this one signing out, ends it for good.
+  const { displayBinding: binding } = usePinnedServerCredentialAccountScopeDisplayBinding(scopeId);
   const sessionId = sessionSource?.sessionId ?? '';
   const sessionMetadataVersion = useSessionSelector(sessionId, serverId, session => session?.metadataVersion ?? null);
   const ready = source.kind === 'discussion' || sessionMetadataVersion !== null;
@@ -61,7 +62,9 @@ export function useSaveMemoryDecision(props: Readonly<{
   const targetRead = React.useRef<Promise<void> | null>(null);
   const refreshTargets = React.useCallback((): Promise<void> => {
     if (targetRead.current) return targetRead.current;
-    if (!binding?.isCurrent() || controller.signal.aborted) { setTargetStatus('unavailable'); return Promise.resolve(); }
+    if (!binding || controller.signal.aborted) { setTargetStatus('unavailable'); return Promise.resolve(); }
+    // A recheck in progress is not a refusal: the read starts again for the renewed lifetime.
+    if (!binding.isCurrent()) return Promise.resolve();
     setTargetStatus('loading');
     const read = readMemoryDecisionTargets(serverId, controller.signal).then(result => {
       if (controller.signal.aborted || !binding.isCurrent()) return;
@@ -74,18 +77,18 @@ export function useSaveMemoryDecision(props: Readonly<{
     targetRead.current = read;
     return read;
   }, [binding, controller, serverId]);
+  const wasShown = React.useRef(false);
   React.useEffect(() => {
-    const retirement = binding?.onRetire(() => {
-      controller.abort();
-      setTargets([]);
-      setTargetStatus('unavailable');
-      setSelectedTarget(null);
-      setReview(null);
-      setText('');
-      setReason('');
-      setNotice('refused');
-    });
-    return () => retirement?.dispose();
+    if (binding) { wasShown.current = true; return; }
+    if (!wasShown.current) return;
+    controller.abort();
+    setTargets([]);
+    setTargetStatus('unavailable');
+    setSelectedTarget(null);
+    setReview(null);
+    setText('');
+    setReason('');
+    setNotice('refused');
   }, [binding, controller]);
   const selectTarget = React.useCallback((target: MemoryScopeTargetV1 | null) => {
     const eligible = target === null ? null : targets.find(row => sameTarget(row.target, target));
