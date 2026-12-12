@@ -19,16 +19,17 @@ describe('Cloudflare Messages pass-through contribution', () => {
     }, additionalCredentials: [{ slotId: 'anthropicApiKey', destination: {
       kind: 'httpHeader', name: 'x-api-key', format: 'raw',
     } }] });
-    expect(provider.catalog).toMatchObject({ source: 'manual', manualModelPolicy: 'allowed' });
-    expect(provider.catalog.probes ?? []).toHaveLength(0);
+    expect(provider.catalog).toMatchObject({
+      source: 'probe',
+      manualModelPolicy: 'allowed',
+      probes: [{ endpointTemplateId: 'cloudflare-chat' }],
+    });
     expect(provider.usageSources ?? []).toHaveLength(0);
   });
 
   it('admits the real Provider and retains both credential references and public policy through Account Actions and reload', async () => {
     const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     try {
-      // A manual descriptor has no catalog/runtime callbacks to register. Its
-      // admitted manifest declaration is what the ordinary Account catalog reads.
       const provider = ProviderContributionV1Schema.parse(PLUGIN_MANIFEST.contributes.providers[0]);
       let catalog: ProviderConnectionsCatalogV1 = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
       // The persistent Account-row boundary is in memory; admission, declarations,
@@ -65,7 +66,7 @@ describe('Cloudflare Messages pass-through contribution', () => {
       expect(await patch({ publicHeaders: { 'cf-aig-collect-log': 'true' } })).toMatchObject({ ok: true });
       catalog = ProviderConnectionsCatalogV1Schema.parse(JSON.parse(JSON.stringify(catalog)));
       const described = await execute(parseProviderActionRequestV1('providers.connections.describe', { connectionId }), {});
-      expect(described).toMatchObject({ ok: true, result: { connections: [{ probeCapability: 'none', endpoints: expect.arrayContaining([expect.objectContaining({
+      expect(described).toMatchObject({ ok: true, result: { connections: [{ probeCapability: 'catalog', endpoints: expect.arrayContaining([expect.objectContaining({
         baseUrl, publicHeaders: { 'cf-aig-collect-log': 'true', 'cf-aig-no-wholesale': 'true', 'cf-aig-skip-cache': 'true' },
         publicHeaderSources: expect.objectContaining({ 'cf-aig-collect-log': 'accountOverride' }),
       })]) }] } });
