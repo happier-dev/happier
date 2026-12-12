@@ -52,7 +52,8 @@ import { validateDirectMachineSource } from '@/api/directSessions/security/valid
 import { findTrustedDirectSessionOwner } from '@/api/directSessions/takeover/findTrustedDirectSessionOwner';
 import { loadLinkedDirectSession } from '@/api/directSessions/takeover/loadLinkedDirectSession';
 import { resolveDirectTakeoverSpawnOptions } from '@/api/directSessions/takeover/resolveDirectTakeoverSpawnOptions';
-import { ensureSessionDirectory, isSameSessionDirectory, readSessionDirectoryPlatformError } from '@/daemon/startup/ensureSessionDirectory';
+import { ensureSessionDirectory, readSessionDirectoryPlatformError } from '@/daemon/startup/ensureSessionDirectory';
+import { isSameExistingDirectory } from '@/utils/path/normalizePathForComparison';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { logger } from '@/utils/logger';
@@ -685,7 +686,7 @@ export function registerMachineDirectSessionsRpcHandlers(params: Readonly<{
     if (!spawnOptions) return err('invalid_request', 'direct_session_directory_unavailable');
     const originalDirectoryError = readSessionDirectoryPlatformError(spawnOptions.directory);
     if (request.workspaceDirectory) {
-      if (!originalDirectoryError && !await isSameSessionDirectory(spawnOptions.directory, request.workspaceDirectory)) {
+      if (!originalDirectoryError && !await isSameExistingDirectory(spawnOptions.directory, request.workspaceDirectory)) {
         return err('invalid_request', 'direct_session_workspace_selection_unavailable');
       }
       const directory = await ensureSessionDirectory({

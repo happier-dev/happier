@@ -260,7 +260,8 @@ import { buildHappySessionControlArgs } from './sessionSpawnArgs';
 import { serializeDaemonInitialGoalForEnv, HAPPIER_DAEMON_INITIAL_GOAL_ENV_KEY } from '@/agent/runtime/sessionInitialGoal';
 import { resolveExistingSessionAttachContext } from './sessionEncryption/resolveExistingSessionAttachContext';
 import { resolveWaitForAuthConfig } from './startup/waitForAuthConfig';
-import { ensureSessionDirectory, isSameSessionDirectory } from './startup/ensureSessionDirectory';
+import { ensureSessionDirectory } from './startup/ensureSessionDirectory';
+import { isSameExistingDirectory } from '@/utils/path/normalizePathForComparison';
 import { waitForInitialCredentials } from './startup/waitForInitialCredentials';
 import { resolveDaemonDiagnosticSubsystemGates } from './startup/diagnosticSubsystemGates';
 import { createDaemonEventLoopStallMonitor } from './diagnostics/daemonEventLoopStallMonitor';
@@ -1346,7 +1347,7 @@ async function validateExistingRunnerWorkspace(
   if (!checkedDirectory.ok) return checkedDirectory.response;
   if (options.attachMetadataIdentityPolicy !== 'replace_with_runtime_identity') return null;
   const runningDirectory = tracked && readTrackedRunnerWorkspace(tracked);
-  if (runningDirectory && await isSameSessionDirectory(runningDirectory, options.directory)) return null;
+  if (runningDirectory && await isSameExistingDirectory(runningDirectory, options.directory)) return null;
   return {
     type: 'error',
     errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
