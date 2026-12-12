@@ -370,7 +370,7 @@ const WorkflowsColumnList = React.memo(function WorkflowsColumnList(props: Reado
         title={t('workflows.title')}
         {...(activeChrome?.titleControl ? { titleControl: activeChrome.titleControl } : {})}
         search={activeChrome?.search ?? null}
-        strip={<View testID="workflows-column:view-band" style={styles.viewBand}>{viewSwitch}</View>}
+        titleAccessory={<View testID="workflows-column:view-band" style={styles.viewBand}>{viewSwitch}</View>}
         // Under the switch, never in its slot: the switch stands in the same place on every view (DA-3 F5).
         stripLines={<>
             {/* The spaces take their own line under the switch (scene 8 column), so neither squeezes the other. */}
