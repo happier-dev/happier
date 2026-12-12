@@ -10,7 +10,9 @@ export const MODAL_Z_INDEX = POPOVER_Z_INDEX + MODAL_Z_INDEX_STEP;
 export const SCREEN_OVERLAY_Z_INDEX = 90000;
 /**
  * The transient notice (toast) floats above every dialog: its Undo stays reachable while the dialog
- * that made the change is still open. Stacked modals step by `MODAL_Z_INDEX_STEP`, far below this.
+ * that made the change is still open. It docks at the bottom of the window while a dialog is in front, so it
+ * never covers the dialog's title or Close (`PresentationNoticeHost`). Stacked modals step by `MODAL_Z_INDEX_STEP`,
+ * far below this.
  */
 export const NOTICE_Z_INDEX = POPOVER_Z_INDEX + 100000;
 /**

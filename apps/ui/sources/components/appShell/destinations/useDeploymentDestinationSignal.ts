@@ -3,14 +3,17 @@ import type { DeploymentActivityV1, DeploymentReadLeaseV1 } from '@happier-dev/d
 import { useActiveServerAccountScopeLifetime, useProfile } from '@/sync/store/hooks';
 import { readDeploymentProjectOwner } from '@/components/projects/deployments/useDeploymentProject';
 
-/** The scoped profile supplies the initial fact. Later activity wakes borrow a finite read. */
-export function useDeploymentDestinationSignal(onArrival: () => void): void {
+/**
+ * The scoped profile supplies the initial fact (`live` false: the Account already had a deployment). Later
+ * activity wakes borrow a finite read, and a deployment they find arrived while the person was here (`live` true).
+ */
+export function useDeploymentDestinationSignal(onArrival: (live: boolean) => void): void {
     const lifetime = useActiveServerAccountScopeLifetime();
     const arrived = useProfile(profile => profile.deploymentArrival === true, ['deploymentArrival']);
     React.useEffect(() => {
         if (!lifetime) return;
         if (arrived && lifetime.isCurrent()) {
-            onArrival();
+            onArrival(false);
             return;
         }
         const owner = readDeploymentProjectOwner(lifetime, undefined);
@@ -31,7 +34,7 @@ export function useDeploymentDestinationSignal(onArrival: () => void): void {
                     if (lease !== current || !lifetime.isCurrent()) return;
                     const count = current.getSnapshot().value?.environmentCount;
                     if (count != null && count > 0) {
-                        onArrival();
+                        onArrival(true);
                         return;
                     }
                 } while (readAgain);

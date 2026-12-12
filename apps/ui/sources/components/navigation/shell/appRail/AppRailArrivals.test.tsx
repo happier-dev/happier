@@ -137,6 +137,12 @@ async function addMachine(scope: ServerAccountScope, id: string) {
   });
 }
 
+async function settleMachineList(scope: ServerAccountScope) {
+  await act(async () => {
+    storage.getState().markMachineListSettled(scope.serverId);
+  });
+}
+
 const arrivedText = (screen: Awaited<ReturnType<typeof renderScreen>>) => {
   const node = screen.findHostByTestId('arrived');
   return node ? String(node.props.children ?? '') : null;
@@ -241,6 +247,8 @@ it('pins Deployments from an already populated Account bootstrap without an acti
     const screen = await renderScreen(<Rail scope={scope} />);
     await vi.waitFor(() => expect(arrivedText(screen)).toBe('deployments'));
     expect(requests).toEqual([]);
+    // The bootstrap is what the Account already had at sign-in: it joins the rail without announcing itself.
+    expect(readPresentationNotices().some(notice => notice.key === 'app-rail-arrival:deployments')).toBe(false);
   }, { async handleRequest(path) {
     if (!path.startsWith('/v1/deployments/environments')) return null;
     requests.push(path);
@@ -259,6 +267,8 @@ it('brings Machines onto the rail once there is a Machine besides this computer,
       ),
     ).toBe(false);
 
+    // The completed list had no other Machine; the one that joins afterwards is what the person did.
+    await settleMachineList(scope);
     await addMachine(scope, 'build-box');
     await vi.waitFor(() =>
       expect(arrivedText(screen)).toBe('app-rail-machines'),

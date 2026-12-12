@@ -31,7 +31,11 @@ import { desktopHostKind } from '@/utils/platform/desktopHost';
 
 import type { AppRailArrivalId } from './appRailModel';
 
-type ArriveCallback = (id: AppRailArrivalId) => void;
+/** `live` is true when the fact turned true while the person was here, false when the Account already had it. */
+type ArriveCallback = (id: AppRailArrivalId, live: boolean) => void;
+
+/** What a watcher can say about its fact: still loading, settled without it, or settled with it. */
+type ArrivalFact = 'unsettled' | 'absent' | 'present';
 
 /** The notice leads with the rail icon the destination just took. */
 const ARRIVAL_ICONS: Readonly<Record<AppRailArrivalId, IconName>> = {
@@ -62,7 +66,8 @@ export function useAppRailArrivals(
  * Watches, for each rail arrival that has neither arrived nor a placement the person chose, the one fact that
  * brings it onto the rail: a deployed Environment (the activity read's pushed count), a saved Check (the synced
  * Automation catalog), a Machine besides this computer (the Machine inventory). An arrival is recorded once and
- * then its watcher unmounts, so a settled rail reads nothing. One quiet notice offers "Move to More".
+ * then its watcher unmounts, so a settled rail reads nothing. One quiet notice offers "Move to More", only when the
+ * fact turned true while the person was here: what the Account already had at sign-in joins the rail unannounced.
  */
 export function AppRailArrivals(
   props: Readonly<{
@@ -76,9 +81,11 @@ export function AppRailArrivals(
   const [announcing, setAnnouncing] = React.useState<AppRailArrivalId | null>(
     null,
   );
-  const arrive: ArriveCallback = useEventCallback((id: AppRailArrivalId) => {
-    if (scope && recordAppRailArrival(scope, id)) setAnnouncing(id);
-  });
+  const arrive: ArriveCallback = useEventCallback(
+    (id: AppRailArrivalId, live: boolean) => {
+      if (scope && recordAppRailArrival(scope, id) && live) setAnnouncing(id);
+    },
+  );
   const done = React.useCallback(() => setAnnouncing(null), []);
   const watching = (id: AppRailArrivalId) =>
     scope !== null &&
@@ -108,21 +115,24 @@ export function AppRailArrivals(
   );
 }
 
+/** A fact seen settled without it, then with it, arrived live; first seen with it, the Account already had it. */
 function useArriveWhen(
   id: AppRailArrivalId,
-  has: boolean,
+  fact: ArrivalFact,
   onArrive: ArriveCallback,
 ) {
+  const sawAbsent = React.useRef(false);
   React.useEffect(() => {
-    if (has) onArrive(id);
-  }, [has, id, onArrive]);
+    if (fact === 'absent') sawAbsent.current = true;
+    else if (fact === 'present') onArrive(id, sawAbsent.current);
+  }, [fact, id, onArrive]);
 }
 
 const DeploymentsArrivalFact = React.memo(function DeploymentsArrivalFact(
   props: Readonly<{ onArrive: ArriveCallback }>,
 ) {
   const { onArrive } = props;
-  useDeploymentDestinationSignal(React.useCallback(() => onArrive('deployments'), [onArrive]));
+  useDeploymentDestinationSignal(React.useCallback((live: boolean) => onArrive('deployments', live), [onArrive]));
   return null;
 });
 
@@ -133,19 +143,19 @@ const MonitoringArrivalFact = React.memo(function MonitoringArrivalFact(
   const automations = useStorage((state) =>
     state.isDataReady ? state.automations : null,
   );
-  const hasCheck = React.useMemo(
-    () =>
-      automations !== null &&
-      Object.values(automations).some((automation) =>
-        automation.triggers.some(
-          (trigger) =>
-            isPluginEventAutomationTrigger(trigger) &&
-            isHealthCheckEventSourceV1(trigger),
-        ),
+  const fact = React.useMemo<ArrivalFact>(() => {
+    if (automations === null) return 'unsettled';
+    return Object.values(automations).some((automation) =>
+      automation.triggers.some(
+        (trigger) =>
+          isPluginEventAutomationTrigger(trigger) &&
+          isHealthCheckEventSourceV1(trigger),
       ),
-    [automations],
-  );
-  useArriveWhen('monitoring', hasCheck, props.onArrive);
+    )
+      ? 'present'
+      : 'absent';
+  }, [automations]);
+  useArriveWhen('monitoring', fact, props.onArrive);
   return null;
 });
 
@@ -164,13 +174,13 @@ const MachinesArrivalFact = React.memo(function MachinesArrivalFact(
       machines: true as const,
     };
   }, [scope.serverId]);
-  const hasOther = useStorage(
+  const fact = useStorage(
     React.useCallback(
       (
         state: Parameters<
           typeof resolveVisibleMachinesForActiveServerFromState
         >[0],
-      ) => {
+      ): ArrivalFact => {
         const machines = resolveVisibleMachinesForActiveServerFromState(
           state,
           scope,
@@ -179,15 +189,21 @@ const MachinesArrivalFact = React.memo(function MachinesArrivalFact(
         for (const machine of machines)
           if (machine.id !== thisMachineId) others += 1;
         // Before the desktop's own daemon names this computer, one Machine might be it.
-        return (
-          others > 1 || (others === 1 && (!desktop || thisMachineId !== null))
-        );
+        const mightBeThisComputer =
+          others === 1 && desktop && thisMachineId === null;
+        if (others > 1 || (others === 1 && !mightBeThisComputer))
+          return 'present';
+        // "Absent" is only said by a completed Machine list: socket rows and warm hydration are not one.
+        return state.machineListStatusByServerId?.[scope.serverId] ===
+          'idle' && !mightBeThisComputer
+          ? 'absent'
+          : 'unsettled';
       },
       [desktop, scope, thisMachineId],
     ),
     machineListScope,
   );
-  useArriveWhen('app-rail-machines', hasOther, props.onArrive);
+  useArriveWhen('app-rail-machines', fact, props.onArrive);
   return null;
 });
 

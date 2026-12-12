@@ -28,6 +28,7 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import { FLOATING_OVERLAY_METRICS } from '@/components/ui/overlays/floatingOverlayMetrics';
 import { tryRenderWebPortal } from '@/components/ui/popover/portal';
 import { NOTICE_Z_INDEX } from '@/components/ui/overlays/overlayLayers';
+import { useVisibleModalKind } from '@/modal/ModalProvider';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
@@ -153,6 +154,9 @@ function PositionedNoticeStack(props: StackProps) {
     const headerHeight = useHeaderHeight();
     const web = Platform.OS === 'web';
     const desktopPane = web && column.present ? pane : null;
+    // A dialog or sheet keeps its title and Close at its top edge, and the notice floats above it so an Undo or an
+    // error stays reachable: while one is in front the notice docks at the bottom of the window instead.
+    const dialogInFront = useVisibleModalKind() !== null;
     const [sheetBounds, setSheetBounds] = React.useState<SheetBounds | null>(null);
 
     React.useLayoutEffect(() => {
@@ -174,14 +178,18 @@ function PositionedNoticeStack(props: StackProps) {
 
     if (desktopPane && !sheetBounds) return null;
     const horizontalGutter = theme.space.s16;
+    const restingTop = sheetBounds && desktopPane ? sheetBounds.top : column.present ? 0 : safeArea.top + headerHeight;
+    const vertical: ViewStyle = dialogInFront
+        ? { bottom: safeArea.bottom + theme.space.s12 }
+        : { top: restingTop + theme.space.s12 };
     const position: ViewStyle = sheetBounds && desktopPane
         ? {
-            top: sheetBounds.top + theme.space.s12,
+            ...vertical,
             left: sheetBounds.left + horizontalGutter,
             width: Math.max(0, sheetBounds.width - 2 * horizontalGutter),
         }
         : {
-            top: (column.present ? 0 : safeArea.top + headerHeight) + theme.space.s12,
+            ...vertical,
             left: safeArea.left + horizontalGutter,
             right: safeArea.right + horizontalGutter,
         };
