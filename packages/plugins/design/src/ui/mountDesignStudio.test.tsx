@@ -39,6 +39,7 @@ type StudioScenario = Readonly<{
   width?: number;
   launchInput?: DesignStudioLaunch;
   packagedSystem?: boolean;
+  storeCopy?: boolean;
   projects?: ProjectsListOutputV1['items'];
   replaceTo?: (subPath: string) => string;
   workAction?: (id: string, input: unknown) => Promise<unknown>;
@@ -170,9 +171,14 @@ async function mountStudio(scenario: StudioScenario = {}) {
           (candidate) => candidate.artifactId === input.artifactId,
         );
         const isSystem = row?.header.kind === SYSTEM.kind;
+        const body = JSON.stringify(isSystem ? SYSTEM : work);
         return {
           artifact: {
             ...row,
+            ...(scenario.storeCopy ? { header: { ...row?.header, storeLineage: {
+              source: { sourceId: 'community', itemId: 'northstar', version: '1' },
+              baseContentHash: computeSha256HexDigest('before local edits'),
+            } } } : {}),
             ownerAccountId: 'person',
             access: 'owner',
             seq: 1,
@@ -187,7 +193,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
                     sizeBytes: systemBytes.length,
                     sha256: computeSha256HexDigest(systemBytes),
                   }
-                : JSON.stringify(isSystem ? SYSTEM : work),
+                : body,
           },
         };
       }
@@ -257,6 +263,51 @@ async function mountStudio(scenario: StudioScenario = {}) {
     setColorScheme,
   };
 }
+
+it.each(['work/scratch', 'system/northstar'])('compares the saved Store copy with its pinned update in %s', async subPath => {
+  const isSystem = subPath.startsWith('system');
+  const kind = isSystem ? 'designSystem' : 'designTemplate';
+  const version = '2';
+  const updated = isSystem ? { ...SYSTEM, designMarkdown: '# Updated Northstar' } : createPricingWork();
+  const exactReads: unknown[] = [];
+  const writes: unknown[] = [];
+  const { root, executeAction } = await mountStudio({ subPath, storeCopy: true, workAction: async (id, input) => {
+    if (id === 'registries.items.read') {
+      exactReads.push(input);
+      return { item: { summary: { sourceId: 'community', itemId: 'northstar', kind, title: 'Updated Northstar', version },
+        payload: { kind, ...(isSystem ? { state: 'published' } : {}), version,
+          contentBase64: encodeBase64(new TextEncoder().encode(JSON.stringify(updated))) }, fetchedAt: 1 } };
+    }
+    if (id === DESIGN_ACTION_IDS.restore || id === DESIGN_ACTION_IDS.storeAdopt) {
+      writes.push({ id, input });
+      return { artifactId: isSystem ? 'imported' : 'scratch', revision: { headerVersion: 2, bodyVersion: 2 } };
+    }
+    throw new Error(id);
+  } });
+  const review = await vi.waitFor(() => {
+    const button = [...root.querySelectorAll('button')].find(item => item.textContent?.includes('Update available · v2'));
+    expect(button).toBeDefined();
+    return button!;
+  });
+  await act(async () => review.click());
+  await vi.waitFor(() => {
+    expect(root.textContent).toContain('Your saved copy');
+    expect(root.textContent).toContain('Store version v2');
+    expect(root.textContent).toContain('Replace my changes');
+    if (isSystem) expect(root.textContent).toContain('Updated Northstar');
+  });
+  expect(exactReads).toEqual([{ kind, sourceId: 'community', itemId: 'northstar' }, { kind, sourceId: 'community', itemId: 'northstar', version }]);
+  expect(writes).toEqual([]);
+  const choice = isSystem ? 'Keep mine as a separate copy' : 'Replace my changes';
+  const button = [...root.querySelectorAll('button')].find(item => item.textContent === choice)!;
+  await act(async () => button.click());
+  const source = { sourceId: 'community', itemId: 'northstar', version };
+  expect(writes).toEqual(isSystem ? [{ id: DESIGN_ACTION_IDS.storeAdopt, input: { kind, source } }] : [{
+    id: DESIGN_ACTION_IDS.restore,
+    input: { ref: { serverId: 'home', artifactId: 'scratch' }, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, store: { kind, source } },
+  }]);
+  if (isSystem) expect(executeAction.mock.calls.some(([id, input]) => id === 'artifact.get' && input.artifactId === 'imported')).toBe(true);
+});
 
 it('picks an offline emoji through the hosted Studio comment picker and posts it as text', async () => {
   const discussionId = 'expression-thread';

@@ -28,6 +28,7 @@ import {
   type DesignArtifactBinary,
 } from '../designArtifactReads.js';
 import { errorMessage } from '../designMessages.js';
+import { DesignStoreUpdate } from '../DesignStoreUpdate.js';
 import type {
   DesignProjectSystemFlow,
   DesignStudioProject,
@@ -93,6 +94,9 @@ type SavedSystemActions = Readonly<{
   signedInLink?: boolean;
   onShare?(): Promise<unknown>;
   onDuplicate?(source: { title: string; revision: ArtifactRevisionV1 }, signal: AbortSignal): Promise<void>;
+  serverId: string;
+  onStoreReplace(): void;
+  onStoreCopy(artifactId: string): void;
 }>;
 
 function SavedSystem({
@@ -105,6 +109,9 @@ function SavedSystem({
   onShare,
   signedInLink,
   onDuplicate,
+  serverId,
+  onStoreReplace,
+  onStoreCopy,
 }: StudioViewBase &
   Readonly<{
     binary?: DesignArtifactBinary;
@@ -117,6 +124,7 @@ function SavedSystem({
     owned: boolean;
     readOnly: boolean;
     revision: ArtifactRevisionV1;
+    document: Awaited<ReturnType<typeof readDesignSystemDocument>>;
   }>();
   const [error, setError] = useState<string>();
   useEffect(() => {
@@ -127,9 +135,10 @@ function SavedSystem({
       {},
       { signal },
     )
-      .then(({ title, system, access, revision }) => {
+      .then(document => {
+        const { title, system, access, revision } = document;
         if (!signal.aborted)
-          setOpened({ title, outcome: savedDesignSystemOutcome(system), owned: access === 'owner', readOnly: access === 'view', revision });
+          setOpened({ title, outcome: savedDesignSystemOutcome(system), owned: access === 'owner', readOnly: access === 'view', revision, document });
       })
       .catch((reason) => {
         if (!signal.aborted)
@@ -140,6 +149,12 @@ function SavedSystem({
   }, [artifactId, binary, executeAction, signal]);
   return opened ? (
     <Shell phone={phone}>
+      {!signedInLink && !opened.readOnly && opened.document.storeCopy ? <DesignStoreUpdate
+        kind="designSystem" copy={opened.document.storeCopy} artifactId={artifactId} serverId={serverId}
+        readSaved={() => ({ body: opened.document.system, copy: opened.document.storeCopy!, revision: opened.revision })}
+        executeAction={executeAction} signal={signal}
+        onReplaced={onStoreReplace} onCopy={onStoreCopy}
+      /> : null}
       <DesignSoulPreview
         title={opened.title}
         outcome={opened.outcome}

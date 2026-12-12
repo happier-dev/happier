@@ -23,7 +23,8 @@ import { DiscussionMessageRefV1Schema } from '@happier-dev/plugin-sdk/actions';
 import type { DesignHistoryActions } from './editor/DesignWorkHistory.js';
 import { listDesignProjects, type DesignProjectChoice } from './designProjects.js';
 import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS } from '../actions/designActionIds.js';
-import { listDesignArtifacts } from './designArtifactReads.js';
+import { listDesignArtifacts, type DesignStoreCopy } from './designArtifactReads.js';
+import { DesignStoreUpdate } from './DesignStoreUpdate.js';
 import { readDesignCatalogPage } from './native/designCatalog.js';
 import type { DesignLibraryDestination, DesignLibrarySaveRequest } from './editor/DesignLibrary.js';
 import {
@@ -123,6 +124,7 @@ export type DesignArtifactEditorOpened = Readonly<{
   /** The Project the Work is linked to (`header.projectKey`); absent for a Work linked to none. */
   projectKey?: string;
   work: DesignWorkV1;
+  storeCopy?: DesignStoreCopy;
   media?: ReturnType<typeof decodeDesignPackageV1>;
   breakpointProjection?: DesignBreakpointProjection;
   canEdit?: boolean;
@@ -146,6 +148,7 @@ export type DesignEditorMountInput = Readonly<{
   openRepoShare?(source: { ref: DesignRepoRef; name: string; repoSaveBasis: DesignRepoEditorOpened['repoSaveBasis'] }): Promise<void>;
   /** Open another Work in this Studio (the copy Duplicate Work made). */
   openWork?(artifactId: string): Promise<void>;
+  onStoreReplace?(): void;
   openWorkShare?(): Promise<void>;
   openSourceControl?(): Promise<void>;
   copyToRepo?: Readonly<{ checkout: CopyRepoCheckout; onCopied(ref: DesignRepoRef): Promise<void> }>;
@@ -255,6 +258,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let fonts = readFonts();
   let root: Root | null = createRoot(input.element);
   let pending = Promise.resolve();
+  const storeCopy = 'artifactId' in opened ? opened.storeCopy : undefined;
+  async function readStoreSaved() {
+    await pending;
+    const saved = await input.reopen?.();
+    if (saved?.storeCopy && saved.canEdit) {
+      return { body: saved.work, media: saved.media, copy: saved.storeCopy, revision: saved.revision };
+    }
+  }
   let writes = 0;
   let bgRemovalState: Readonly<{ frameId: string; nodeId: string; busy: boolean; progressLabel?: string | null; error?: string | null }> | null = null;
   let bgRemovalAbort: AbortController | null = null;
@@ -1338,6 +1349,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               pending={copyingToRepo === 'saving'}
               onCancel={() => { copyingToRepo = undefined; render(); }}
               onCopy={target => reportOperation(() => copyArtifactToRepo(target))()}
+            /> } : artifact && storeCopy && editable() && input.onStoreReplace ? { notice: <DesignStoreUpdate
+              kind="designTemplate" copy={storeCopy} readSaved={readStoreSaved} artifactId={artifact.ref.artifactId}
+              serverId={input.serverId} executeAction={input.executeAction} signal={input.signal}
+              onReplaced={input.onStoreReplace} onCopy={id => { void input.openWork?.(id); }}
             /> } : {})}
             canEdit={editable() && (Boolean(repo?.failure) || unconfirmedMarkup.every(item => item.frameId !== undefined))}
             readOnlyFrameIds={repo?.failure ? undefined : framesWithMarkup}

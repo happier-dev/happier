@@ -4,12 +4,13 @@
  * `work/read`, `system/list`) are placed on a Machine receiver. A page waiting on them waits on a Machine it never
  * needed (R2 M-N2, M-N7).
  */
-import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import {
   ArtifactDocumentV1Schema,
   DESIGN_SYSTEM_ARTIFACT_KIND_V1,
   DESIGN_WORK_ARTIFACT_KIND_V1,
+  RegistryCopyLineageV1Schema,
   type ArtifactRevisionV1,
 } from '@happier-dev/plugin-sdk/resources';
 
@@ -96,6 +97,17 @@ async function readDocumentBytes(
   return bytes;
 }
 
+export type DesignStoreCopy = NonNullable<ReturnType<typeof readStoreCopy>>;
+
+function readStoreCopy(artifact: Awaited<ReturnType<typeof openArtifact>>) {
+  const lineage = RegistryCopyLineageV1Schema.safeParse(artifact.header.storeLineage);
+  if (!lineage.success || artifact.body === null) return undefined;
+  const contentHash = typeof artifact.body === 'string'
+    ? computeSha256HexDigest(new TextEncoder().encode(artifact.body))
+    : artifact.body.sha256;
+  return { lineage: lineage.data, contentHash };
+}
+
 /** A Work (or a frozen preview, when admitted) decoded from its stored body or Design package. */
 export async function readDesignWorkDocument(
   execute: DesignArtifactExecute,
@@ -125,7 +137,7 @@ export async function readDesignWorkDocument(
     : undefined;
   // The page can render the opened Work before its optional breakpoint context settles.
   void breakpointProjection?.catch(() => undefined);
-  return { ...decoded, breakpointProjection };
+  return { ...decoded, breakpointProjection, storeCopy: readStoreCopy(artifact) };
 }
 
 /** A saved design system, from a JSON body or a Design package. */
@@ -151,6 +163,7 @@ export async function readDesignSystemDocument(
     title: typeof title === 'string' ? title : 'Design system',
     access: artifact.access,
     revision: artifact.revision,
+    storeCopy: readStoreCopy(artifact),
     system,
     updatedAt: artifact.updatedAt,
   };

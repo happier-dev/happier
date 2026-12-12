@@ -252,6 +252,7 @@ export async function mountDesignPage(context: RenderContext) {
             title: typeof basis.artifact.header.title === 'string' ? basis.artifact.header.title : '',
             ...(typeof basis.artifact.header.projectKey === 'string' ? { projectKey: basis.artifact.header.projectKey } : {}),
             work: basis.work, media: basis.media, breakpointProjection,
+            storeCopy: basis.storeCopy,
             canEdit: basis.artifact.access !== 'view',
         };
     }
@@ -310,6 +311,8 @@ export async function mountDesignPage(context: RenderContext) {
 
     function showSavedSystem(artifactId: string) {
         showStudioView({ kind: 'system', artifactId, ...(binary ? { binary } : {}), onBack: goHome,
+            serverId, onStoreReplace: () => showSavedSystem(artifactId),
+            onStoreCopy: id => { void openSavedSystem(id).catch(unavailable); },
             signedInLink, onDuplicate: (source, copySignal) => duplicateSavedDesign({ ...source, artifactId }, copySignal),
             onShare: () => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share' }, options) });
     }
@@ -460,6 +463,7 @@ export async function mountDesignPage(context: RenderContext) {
                     reopen,
                     openWork: (id: string) => open(id, { followLocation: true }),
                     onCreatedWork: (id: string) => open(id, { followLocation: true }),
+                    onStoreReplace: recover,
                     ...(['owner', 'admin'].includes(basis.artifact.access) ? {
                         openWorkShare: () => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share', ...projectSource }, options),
                     } : {}),

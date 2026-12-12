@@ -6,8 +6,8 @@ import { isPluginActionApprovalRequestCreated, type PluginAccountActionContext }
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
-import { PROJECT_SOURCE_READ_ACTION_ID_V1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/actions';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, RegistryItemPointerV1Schema } from '@happier-dev/plugin-sdk/resources';
+import { PROJECT_SOURCE_READ_ACTION_ID_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, RegistryCopyLineageV1Schema, RegistryItemPointerV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { decodeBase64, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_ACTION_IDS as ids, DESIGN_PLUGIN_ID } from './designActionIds.js';
 import {
@@ -22,7 +22,7 @@ import { designId } from '../artifacts/designMarkup.js';
 import { decodeDesignImageAsset, DesignUploadedImageV1Schema } from '../artifacts/designMediaImport.js';
 import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, includeDesignWorkAssetIds, mergeDesignWorkMedia, type DesignPackageReadOptionsV1 } from '../artifacts/designPackageV1.js';
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
-import { openPublishedDesignContentV1 } from '../artifacts/publishedDesignContentV1.js';
+import { openPinnedStoreDesign } from '../artifacts/publishedDesignContentV1.js';
 import { applyDesignParameters, DesignParameterBatchInputSchema, type DesignParameterMedia } from '../artifacts/designParameters.js';
 import { findDesignLayers } from '../artifacts/designCode.js';
 import { exportDesignCode, type DesignCodeExportFormat } from '../artifacts/designExport.js';
@@ -49,6 +49,7 @@ export type DesignWorkRefV1 = z.infer<typeof designWorkRef>;
 const ref = designWorkRef;
 const revision = designArtifactRevision;
 const artifactMutation = { ref: designArtifactRef, expectedRevision: revision };
+const storeDesign = { kind: z.enum(['designTemplate', 'designSystem']), source: RegistryItemPointerV1Schema };
 export const designWorkMutation = { ref, expectedRevision: revision.optional(), repoSaveBasis: designRepoSaveBasis.optional(),
     confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional() };
 const mutation = designWorkMutation;
@@ -508,22 +509,13 @@ export const designActions = {
         title: z.string().min(1), projectKey: z.optional(designId), projectSourceId: z.optional(designId),
         work: DesignWorkV1Schema.optional(),
     }), true, (input, context) => createDesignWork(context, input)),
-    [ids.storeAdopt]: action(ids.storeAdopt, 'Use published Design', z.strictObject({
-        kind: z.enum(['designTemplate', 'designSystem']), source: RegistryItemPointerV1Schema,
-    }), true, async ({ kind, source }, context) => {
-        const result = completed(await context.services.actions.execute('registries.items.read', { kind, ...source },
+    [ids.storeAdopt]: action(ids.storeAdopt, 'Use published Design', z.strictObject(storeDesign), true, async ({ kind, source }, context) => {
+        const result = completed(await context.services.actions.execute(REGISTRY_ITEMS_READ_ACTION_ID_V1, { kind, ...source },
             { signal: context.signal }));
-        const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(result);
-        const { payload } = item;
-        if (payload.kind !== kind || (payload.kind === 'designSystem' && payload.state !== 'published')
-            || payload.version !== source.version) {
-            fail('design_content_unavailable', 'The pinned Store Design is unavailable.');
-        }
-        const bytes = decodeBase64(payload.contentBase64);
-        const { snapshot, media } = openPublishedDesignContentV1(kind, bytes, true);
+        const { bytes, snapshot, media, title } = openPinnedStoreDesign(result, kind, source);
         return createDesignSnapshotArtifact(context, {
             kind: kind === 'designTemplate' ? DESIGN_WORK_ARTIFACT_KIND_V1 : DESIGN_SYSTEM_ARTIFACT_KIND_V1,
-            title: item.summary.title,
+            title,
             storeLineage: { source, baseContentHash: computeSha256HexDigest(bytes) },
         }, snapshot, media);
     }),
@@ -824,9 +816,30 @@ export const designActions = {
         }
         return { preferences };
     }, { signal: context.signal }), { settings: true }),
-    [ids.restore]: action(ids.restore, 'Restore Design version', z.strictObject({
-        ...artifactMutation, bodyVersion: positive,
-    }), true, async (input, context) => {
+    [ids.restore]: action(ids.restore, 'Restore Design version', z.union([
+        z.strictObject({ ...artifactMutation, bodyVersion: positive }),
+        z.strictObject({ ...artifactMutation, store: z.strictObject(storeDesign) }),
+    ]), true, async (input, context) => {
+        if ('store' in input) {
+            const { kind, source } = input.store;
+            const { artifact, bytes: currentBytes } = await openDesignArtifactRef(context, input.ref);
+            if (!pluginJsonValuesEqual(artifact.revision, input.expectedRevision)) conflict(input.expectedRevision, artifact.revision);
+            const lineage = RegistryCopyLineageV1Schema.safeParse(artifact.header.storeLineage);
+            const artifactKind = kind === 'designTemplate' ? DESIGN_WORK_ARTIFACT_KIND_V1 : DESIGN_SYSTEM_ARTIFACT_KIND_V1;
+            if (artifact.header.kind !== artifactKind || !lineage.success || lineage.data.source.sourceId !== source.sourceId
+                || lineage.data.source.itemId !== source.itemId) fail('design_invalid_edit', 'Select a copy of this Store listing.');
+            const result = completed(await context.services.actions.execute(REGISTRY_ITEMS_READ_ACTION_ID_V1, { kind, ...source }, { signal: context.signal }));
+            const { snapshot, media, content } = openPinnedStoreDesign(result, kind, source);
+            const nextSnapshot = content.kind === DESIGN_WORK_ARTIFACT_KIND_V1
+                ? JSON.stringify(restoreDesignWork(decodeDesignWorkContent(artifact, currentBytes, { includeAssets: false }).work,
+                    content, artifact.revision.bodyVersion + 1))
+                : snapshot;
+            const nextBytes = media ? encodeDesignPackageV1({ snapshot: nextSnapshot, assets: [...media.assets.values()], fontFaces: media.fontFaces }) : undefined;
+            const saved = { ...artifact, header: { ...artifact.header,
+                storeLineage: { source, baseContentHash: computeSha256HexDigest(nextBytes ?? new TextEncoder().encode(nextSnapshot)) },
+            } };
+            return nextBytes ? saveDesignPackageContent(context, saved, nextBytes) : saveDesignSnapshotContent(context, saved, nextSnapshot);
+        }
         const previousPromise = openDesignArtifact(context, input.ref.artifactId, {
             bodyVersion: input.bodyVersion, headerVersion: input.expectedRevision.headerVersion,
         });

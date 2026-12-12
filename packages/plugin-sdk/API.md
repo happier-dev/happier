@@ -3377,6 +3377,7 @@
 | `./resources` | `PluginTranscriptActivitySnapshotV1Schema` | value | any |
 | `./resources` | `PromptAssetContribution` | type | any |
 | `./resources` | `PublicShareReviewOwnerOpenedCommentsV1Schema` | value | any |
+| `./resources` | `RegistryCopyLineageV1Schema` | value | any |
 | `./resources` | `RegistryItemPointerV1Schema` | value | any |
 | `./resources` | `RegistryItemSummaryV1` | type | any |
 | `./resources` | `RegistryListPageV1` | type | any |
@@ -3385,8 +3386,11 @@
 | `./resources` | `ResourceDescriptor` | type | any |
 | `./resources` | `ResourcesRegistrationApi` | type | any |
 | `./resources` | `ResourcesService` | type | any |
+| `./resources` | `StoreCopyUpdateStatusV1` | type | any |
 | `./resources` | `StoredContentPublicSharesListResponseV1Schema` | value | any |
+| `./resources` | `classifyStoreCopyReadFailureV1` | value | any |
 | `./resources` | `createDeploymentTargetOptionsResource` | value | any |
+| `./resources` | `evaluateStoreCopyUpdateV1` | value | any |
 | `./resources` | `isPluginTranscriptActivityContentTypeV1` | value | any |
 | `./resources` | `openZipEntriesV1` | value | any |
 | `./resources` | `readDesignMdDocumentV1` | value | any |

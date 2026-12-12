@@ -1,5 +1,7 @@
+import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, type RegistryItemPointerV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { z } from 'zod/v4';
 
 import { designTreeHasBlockProvenance, stripDesignTreeBlockProvenance } from './designMarkup.js';
@@ -27,6 +29,19 @@ const writeUtf8 = new TextEncoder();
 
 function invalidSnapshot(): never {
     throw new PluginError({ code: 'design_invalid_snapshot', message: 'The published Design snapshot is invalid.' });
+}
+
+export function openPinnedStoreDesign(
+    result: unknown, kind: 'designTemplate' | 'designSystem', source: z.infer<typeof RegistryItemPointerV1Schema>,
+) {
+    const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[REGISTRY_ITEMS_READ_ACTION_ID_V1].parse(result);
+    const { payload } = item;
+    if (item.summary.sourceId !== source.sourceId || item.summary.itemId !== source.itemId || payload.kind !== kind
+        || (payload.kind === 'designSystem' && payload.state !== 'published') || payload.version !== source.version) {
+        throw new PluginError({ code: 'design_content_unavailable', message: 'The pinned Store Design is unavailable.' });
+    }
+    const bytes = decodeBase64(payload.contentBase64);
+    return { ...openPublishedDesignContentV1(kind, bytes, true), bytes, title: item.summary.title };
 }
 
 /** Admit selected Store bytes using the Design Artifact content owners. */
@@ -115,6 +130,10 @@ export function compilePublishedDesignPreviewHtmlV1(
     bytes?: Uint8Array,
 ): string | null {
     const { work, media } = decodeDesignWorkContent(artifact, bytes, { admit: 'work-or-preview' });
+    return compileDesignWorkPreviewHtmlV1(work, media);
+}
+
+export function compileDesignWorkPreviewHtmlV1(work: DesignWorkV1, media?: DesignParameterMedia): string | null {
     const firstFrameId = work.roots.flatMap(id => frameIdsUnder(work, id))[0];
     if (!firstFrameId) return null;
     const frame = work.frames[firstFrameId];

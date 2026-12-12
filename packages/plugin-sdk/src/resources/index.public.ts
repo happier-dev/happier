@@ -31,6 +31,9 @@ export type {
 } from './artifacts.js';
 export {
     DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1,
+    classifyStoreCopyReadFailureV1,
+    evaluateStoreCopyUpdateV1,
+    RegistryCopyLineageV1Schema,
     RegistryItemPointerV1Schema,
     readDesignMdDocumentV1,
 } from './registrySources.js';
@@ -38,6 +41,7 @@ export type {
     RegistryItemSummaryV1,
     RegistryListPageV1,
     RegistrySourceDescriptorV1,
+    StoreCopyUpdateStatusV1,
 } from './registrySources.js';
 
 export {

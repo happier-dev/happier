@@ -95,11 +95,17 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
                 return { items: page, ...((value as { cursor?: string }).cursor ? {} : { nextCursor: 'next' }) } as unknown as JsonValue;
             }
             if (id === 'registries.items.read') {
-                expect(value).toEqual({ kind: 'designTemplate', sourceId: 'community', itemId: 'review', version: '4' });
+                const { version } = value as { version: string };
+                expect(value).toEqual({ kind: 'designTemplate', sourceId: 'community', itemId: 'review', version });
+                expect(['4', '5']).toContain(version);
                 const preview = [...created.values()].find(item => item.header.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1);
                 if (!preview || typeof preview.body === 'string') throw new Error('Missing published package');
+                const before = decodeDesignPackageV1(preview.body);
+                const body = version === '4' ? preview.body : encodeDesignPackageV1({ ...before, assets: [...before.assets.values()],
+                    snapshot: JSON.stringify({ ...JSON.parse(before.snapshot), nodes: { frame: { kind: 'frame', title: 'Version five', children: [] } } }),
+                });
                 return { item: { summary: { sourceId: 'community', itemId: 'review', kind: 'designTemplate',
-                    title: 'Review', version: '4' }, payload: { kind: 'designTemplate', version: '4', contentBase64: encodeBase64(preview.body) },
+                    title: 'Review', version }, payload: { kind: 'designTemplate', version, contentBase64: encodeBase64(body) },
                     fetchedAt: 1 } };
             }
             if (id === 'artifact.get') {
@@ -177,6 +183,30 @@ it('adopts an exact published Design package as editable Work with private linea
     expect(copy?.header).toMatchObject({ title: 'Review', storeLineage: { source } });
     expect(copy?.body).toBeInstanceOf(Uint8Array);
     expect(decodeDesignPackageV1(copy!.body as Uint8Array).assets.has(image.assetId)).toBe(true);
+});
+
+it('replaces a Store copy at its reviewed revision and leaves it intact after a stale retry', async () => {
+    const { kit, created } = await setup({ packaged: true });
+    const caller = { accountScope, surface: 'ui' } as const;
+    await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller);
+    const source = { sourceId: 'community', itemId: 'review', version: '4' };
+    const copy = await kit.invokeAction(DESIGN_ACTION_IDS.storeAdopt, { kind: 'designTemplate', source }, caller);
+    if (!copy || typeof copy !== 'object' || !('artifactId' in copy) || typeof copy.artifactId !== 'string') {
+        throw new Error('Expected the adopted Design');
+    }
+    const { artifactId } = copy;
+    const before = created.get(artifactId)!;
+    const updated = { ...source, version: '5' };
+    const replacement = { ref: { serverId: accountScope.serverId, artifactId }, expectedRevision: before.revision,
+        store: { kind: 'designTemplate', source: updated } };
+    await kit.invokeAction(DESIGN_ACTION_IDS.restore, replacement, caller);
+    const saved = created.get(artifactId)!;
+    expect(saved.header).toMatchObject({ title: 'Review', storeLineage: { source: updated } });
+    expect(JSON.parse(decodeDesignPackageV1(saved.body as Uint8Array).snapshot)).toMatchObject({ nodes: { frame: { title: 'Version five' } } });
+    expect(saved.revision.bodyVersion).toBe(before.revision.bodyVersion + 1);
+    expect(created.size).toBe(2);
+    await expect(kit.invokeAction(DESIGN_ACTION_IDS.restore, replacement, caller)).rejects.toMatchObject({ code: 'version_mismatch' });
+    expect(created.get(artifactId)).toBe(saved);
 });
 
 it('preserves repo conflicts and routes an edit from its own admitted read', async () => {
