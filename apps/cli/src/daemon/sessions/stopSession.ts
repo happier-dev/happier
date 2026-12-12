@@ -682,10 +682,19 @@ export function createStopSession(params: Readonly<{
 
       try {
         if (!await observeStopPhase('signal_authority', claimSignalAuthority)) continue;
-        if (session.hostedSession) {
+        const hosted = session.hostedSession;
+        if (hosted) {
           // The session host ends this Session; a signal to its pid would end every hosted Session.
           session.stopRequestedAtMs ??= Date.now();
-          if (!await observeStopPhase('signal_request', () => session.hostedSession!.end(options?.lifecycleStateReason))) continue;
+          if (hosted.hasReportedCommandEnd?.()) {
+            confirmedExitedPids.push(pid);
+            continue;
+          }
+          if (!await observeStopPhase('signal_request', () => hosted.end(options?.lifecycleStateReason))) {
+            // The exact end report can arrive before an unavailable endpoint responds to Stop.
+            if (hosted.hasReportedCommandEnd?.()) confirmedExitedPids.push(pid);
+            continue;
+          }
           stoppedAny = true;
           signaledPids.push(pid);
           continue;

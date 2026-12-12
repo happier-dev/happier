@@ -14,6 +14,7 @@ import { accountSettingsParse, FeaturesResponseSchema, formatSavedSecretCatalogR
   sealSavedSecretResourceStoredContentV1, type McpServerCatalogEntryV1 } from '@happier-dev/protocol';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { prepareSessionEventMessageViaPort } from '@/api/session/client/transcript/sendMessages';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -1103,6 +1104,46 @@ describe('resolveRunnerMcpServers catalog admission', () => {
     captured.mcpServerCatalog.catalog.servers = [broken('LINEAR_API_KEY')];
     await prepare();
     expect(events.map(readSessionCapabilityNoticeV1)).toHaveLength(4);
+  });
+
+  it('commits the same capability notice once per Session across hosts without private metadata access', async () => {
+    const captured = { ...snapshot([
+      { ...server('linear'), env: { TOKEN: { t: 'literal' as const, v: '${LINEAR_API_KEY}' } } },
+    ]), settings: accountSettingsParse({ mcpServersStrictMode: false }) };
+    vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+    type Event = Parameters<NonNullable<HappyMcpSessionClient['enqueueSessionEventCommitted']>>[0];
+    const committed = new Map<string, Event>();
+    const prepare = async (sessionId: string) => {
+      const owner = {
+        ...session(),
+        sessionId,
+        updateMetadata: () => { throw new Error('Private metadata is unavailable'); },
+        enqueueSessionEventCommitted: async (event: Event, id?: string) => {
+          // The Home owns uniqueness of (Session, local id). The real
+          // transcript writer resolves the id used at that boundary.
+          const prepared = prepareSessionEventMessageViaPort({
+            sessionId,
+            buildOutboundSessionMessagePayload: content => ({ t: 'plain', v: content }),
+          }, event, id);
+          const key = `${sessionId}:${prepared.localId}`;
+          if (!committed.has(key)) committed.set(key, event);
+          return { persisted: true, delivered: true };
+        },
+      };
+      const resolved = await resolveRunnerMcpServers({ session: owner, credentials,
+        accountSettings: captured.settings, accountSettingsSnapshot: captured,
+        machineId: 'machine-1', directory: '/tmp/repo', env: {},
+        agentId: 'codex', agentAcceptsUserMcp: true, includeHappierMcpServer: false,
+        persistCapabilityNoticeInOwnerMetadata: false });
+      await resolved.happierMcpServer.stop();
+    };
+    await prepare('session-1');
+    await prepare('session-1');
+    expect([...committed.values()].map(readSessionCapabilityNoticeV1)).toEqual([
+      expect.objectContaining({ items: [expect.objectContaining({ itemId: 'linear', code: 'missing_value_ref' })] }),
+    ]);
+    await prepare('session-2');
+    expect(committed.size).toBe(2);
   });
 
   it('does not claim a supplied runtime server was skipped because its Account config could not materialize', async () => {

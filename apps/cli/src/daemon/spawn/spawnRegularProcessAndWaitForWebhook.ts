@@ -216,7 +216,8 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
     ...(started.linuxLaunchUnit ? { linuxLaunchUnit: started.linuxLaunchUnit } : {}),
     ...(started.childProcess ? { childProcess: started.childProcess } : {}),
     ...(started.hosted ? {
-      hostedSession: { end: started.hosted.end, observed: hostedEndObserved },
+      hostedSession: { end: started.hosted.end, hasReportedCommandEnd: started.hosted.hasReportedCommandEnd,
+        observed: hostedEndObserved },
       sessionRunnerStartingMode: readSessionRunnerStartingModeFromProcessCommand(params.args.join(' ')),
     } : {}),
     spawnOptions: params.trackedSpawnOptions,

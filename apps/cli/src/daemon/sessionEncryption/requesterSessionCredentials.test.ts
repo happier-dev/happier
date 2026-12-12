@@ -1,4 +1,4 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createProviderAccountUsageStore } from '@/daemon/connectedServices/accountUsage/store';
 import { access, mkdtemp, rm, readFile, chmod, mkdir, writeFile, symlink } from 'node:fs/promises';
@@ -341,7 +341,7 @@ it.each([
 async function home(options: Readonly<{ sessionId?: string; creationMachineId?: string; bot?: boolean; custodianAccountId?: string; requesterReadsOnly?: boolean;
   machineGrantCount?: number;
   sessionActive?: boolean; sessionSeq?: number; encryptionSecret?: Uint8Array; beforeProfileRead?: () => Promise<void>;
-  beforeMachineAccessRead?: () => Promise<void>; beforeSettingsRead?: () => Promise<void> }> = {}) {
+  beforeMachineAccessRead?: () => Promise<void>; beforeSettingsRead?: () => Promise<void>; accountSettingsCiphertext?: string }> = {}) {
   const sessionId = options.sessionId ?? 'session';
   const custodianAccountId = options.custodianAccountId ?? 'alice';
   directory = await mkdtemp(join(tmpdir(), 'requester-custody-'));
@@ -399,6 +399,7 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
   app.get('/v1/account/profile', async () => { await options.beforeProfileRead?.(); return { id: accountId }; });
   app.get('/v1/account/encryption', async () => ({ mode: accountMode, updatedAt: 1 }));
   app.get('/v1/account/encryption/currentness', async () => ({ mode: accountMode, version: 1,
+    ...(options.accountSettingsCiphertext ? { settingsVersion: 1, accountScopedWriteV2At: 1 } : {}),
     signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
   app.post('/v1/actions/session.open/execution-authorization/verify', async () => ({ ok: access }));
   app.post('/v1/actions/session.message.send/execution-authorization/verify', async (_request, reply) =>
@@ -408,7 +409,8 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
     return { didWrite: true, terminal: false };
   });
   app.get('/v2/account/settings', async (_request, reply) => { await options.beforeSettingsRead?.(); return settingsAvailable
-    ? accountMode === 'plain' ? { content: { t: 'plain', v: {} }, version: 1 } : { content: null, version: 0 }
+    ? options.accountSettingsCiphertext ? { content: { t: 'encrypted', c: options.accountSettingsCiphertext }, version: 1 }
+      : accountMode === 'plain' ? { content: { t: 'plain', v: {} }, version: 1 } : { content: null, version: 0 }
     : reply.code(500).send({ error: 'database_unavailable' }); });
   app.get('/v1/account/entity-rows/acp', async () => ({ status: 'present', revision: 1, content: { t: 'plain', v: acpCatalog } }));
   app.get('/v1/machines/machine/access', async (_request, reply) => {
@@ -1490,6 +1492,46 @@ describe('requester Session lifecycle custody', () => {
         await pending.then(recovered => recovered?.dispose(), () => {});
       }
     } finally { await peer.dispose(); }
+  });
+
+  it('recovers current Settings on the admitted owner installation while retaining rootless Session custody', async () => {
+    const secret = new Uint8Array(32).fill(23);
+    const keyPair = tweetnacl.box.keyPair.fromSecretKey(secret);
+    const contentRoot = new Uint8Array(32).fill(24);
+    const ciphertext = sealAccountScopedBlobCiphertext({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+      kind: 'account_settings', material: { type: 'contentRoot', contentRoot },
+      payload: { workDepthLimit: 5 }, randomBytes: tweetnacl.randomBytes,
+    });
+    const host = await home({ encryptionSecret: secret, custodianAccountId: attribution.accountId,
+      accountSettingsCiphertext: ciphertext, machineGrantCount: 1 });
+    const stored = { token: credentials.token, encryption: {
+      type: 'dataKey' as const, publicKey: keyPair.publicKey, machineKey: keyPair.secretKey, contentRoot,
+    } };
+    const binding = { happyHomeDir: directory!, sessionId: 'session', attribution };
+    const durable = await createRequesterSessionCredentialCustody({ ...binding, credentials: stored,
+      homeServerIdentityId: 'srv_original_home' });
+    const installed = { ...stored, token: 'installed-session', credentialProvenance: 'stored_session' as const };
+    const input = {
+      ...binding, serverId: attribution.serverId, expectedAttribution: attribution, serverHttpBaseUrl: origin,
+      machineAdmissionBoundary: { ...host.boundary, getObservedServerIdentityId: () => 'srv_original_home' },
+      readInstalledAccountCredentials: async () => installed,
+    };
+    const recovered = await requesterCredentialOwner.resolveRequesterSessionBootstrapFromCustody(input);
+    try {
+      expect(recovered?.accountSettingsContext.settings.workDepthLimit).toBe(5);
+      expect(recovered?.credentials.token).toBe(credentials.token);
+      expect(await recovered?.isCurrent()).toBe(true);
+      const { credentials: retained } = CustodySchema.parse(JSON.parse(await readFile(durable.path, 'utf8')));
+      expect(decodeStoredCredentials(retained)?.encryption).toEqual({
+        type: 'dataKey', publicKey: keyPair.publicKey, machineKey: keyPair.secretKey,
+      });
+    } finally { await recovered?.dispose(); }
+    expect(await requesterCredentialOwner.resolveRequesterSessionBootstrapFromCustody({
+      ...input, readInstalledAccountCredentials: async () => ({ ...installed, encryption: {
+        ...installed.encryption, machineKey: new Uint8Array(32).fill(25),
+      } }),
+    })).toBeNull();
   });
 
   it('keeps the exact requester custody refusal cause when a retained Session cannot resume', async () => {

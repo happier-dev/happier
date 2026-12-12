@@ -31,7 +31,8 @@ import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/clie
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure } from "@/daemon/sessionEncryption/requesterCurrentness";
 import { type AdmittedRequesterSessionBootstrap } from "./requesterSessionCredentials";
-import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
+import { restoreLocalRequesterAccountContentRoot } from './restoreLocalRequesterAccountContentRoot';
+import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { createAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/accountSettingsCache';
@@ -855,24 +856,18 @@ async function admitRequesterAccountActionContextForAccount(
         fetchAccountProfile({ token: credentials.token, projection: 'self', ...(input.signal ? { signal: input.signal } : {}) })))).id
       : authenticatedAccountId;
     if (accountId !== parsed.data.binding.accountId) return refused('profile_identity');
-    const ownCredentials = ownCustody?.ownCredentials;
-    const ownEncryption = ownCredentials?.encryption;
-    if (ownCredentials && ownEncryption?.type === 'dataKey' && ownEncryption.contentRoot
-      && readAccountE2eeCustody(ownCredentials) === 'active'
-      && credentials.encryption?.type === 'dataKey' && !credentials.encryption.contentRoot
-      && tweetnacl.verify(credentials.encryption.machineKey, ownEncryption.machineKey)) {
-      // The requester box leaves the predecessor Account's local root off the wire.
-      // Installed custody can supply it only to the same authenticated Account.
-      const authenticatedOwnAccountId = credentials.token === ownCredentials.token ? accountId
-        : await ownCustody?.resolveAuthenticatedOwnAccountId?.(input.signal);
-      const ownAccountId = authenticatedOwnAccountId === undefined
-        ? (await trace('requester.own_profile', () => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () =>
-          fetchAccountProfile({ token: ownCredentials.token, projection: 'self', ...(input.signal ? { signal: input.signal } : {}) })))).id
-        : authenticatedOwnAccountId;
-      if (ownAccountId === accountId) {
-        credentials = { ...credentials, encryption: { ...credentials.encryption, contentRoot: ownEncryption.contentRoot } };
-      }
-    }
+    credentials = await restoreLocalRequesterAccountContentRoot({
+      requester: credentials,
+      requesterAccountId: accountId,
+      readInstalledCredentials: ownCustody ? async () => ownCustody.ownCredentials : undefined,
+      resolveInstalledAccountId: async installed => {
+        const admittedOwnAccountId = await ownCustody?.resolveAuthenticatedOwnAccountId?.(input.signal);
+        return admittedOwnAccountId === undefined
+          ? (await trace('requester.own_profile', () => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () =>
+            fetchAccountProfile({ token: installed.token, projection: 'self', signal: input.signal })))).id
+          : admittedOwnAccountId;
+      },
+    });
     if (input.signal?.aborted) return refused('cancelled');
     phase = 'requester_encryption_currentness';
     bindRequesterSessionCredentialScope(credentials, { serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl });

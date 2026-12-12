@@ -2726,6 +2726,7 @@ export async function startDaemon(
         pendingBootstrap,
         observeAuthorizedSessionSnapshot,
         machineAdmissionBoundary: requesterMachineAdmissionBoundary(),
+        readInstalledAccountCredentials: () => readStoredCredentialsForServerId(requesterRuntimeServerId),
         ...(stamp ? { expectedAttribution: stamp } : {}),
         // Retained attribution is not proof that a legacy Session has a
         // private file. Its actual owner is still verified by the custody owner.

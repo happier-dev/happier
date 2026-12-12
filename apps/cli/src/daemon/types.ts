@@ -259,6 +259,8 @@ export interface TrackedSession {
   hostedSession?: Readonly<{
     /** Ask the host to end this Session; false when the host does not run it (any more). */
     end(lifecycleStateReason?: SessionLifecycleStateReason): Promise<boolean>;
+    /** True after the host reported this exact Session command's end. */
+    hasReportedCommandEnd?(): boolean;
     /** Settles once this Session's end has been observed (exit custody settled). */
     observed: Promise<void>;
   }>;

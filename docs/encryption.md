@@ -1253,6 +1253,18 @@ and Session. The runner consumes it in memory and rejects a missing or below-flo
 admitted revision with `ACCOUNT_SETTINGS_STALE`. The handoff carries no Account
 root, Saved Secret or Settings read authority.
 
+When the daemon resumes a protected Session from retained custody, it verifies
+the Session, Home and Machine installation before reopening Account Settings.
+For the same authenticated Account and predecessor key, it can open Settings
+with the root from the installed credential. The daemon keeps that root local.
+Session-only hosts use the committed transcript's stable local ID to deduplicate
+unchanged MCP capability notices after a restart.
+
+When a protected Session cannot publish its native conversation identity, the
+daemon uses its exact runner's accepted open attestation to write that field
+through the Account-owned metadata writer. Readiness does not depend on that
+write. An immediate Stop observes the in-flight write before retiring the runner.
+
 A finite CLI requester Account admission takes one fresh observation for the
 binding's requester Account. Concurrent admissions each issue their own fresh
 read. The same full response supplies its Settings floor; the retained encryption

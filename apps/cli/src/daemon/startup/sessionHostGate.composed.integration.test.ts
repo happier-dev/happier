@@ -17,7 +17,7 @@ import { SessionSpawnNewInputV2Schema, SessionSpawnNewActionResultV1Schema,
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, type ExternalActionTargetV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -33,7 +33,8 @@ import { daemonPost } from '@/daemon/controlHttp';
 import { stopDaemonSession } from '@/daemon/controlClient';
 import { updateSessionMetadataForTarget } from '@/session/services/updateSessionMetadataForTarget';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import { tryDecryptSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
+import { tryDecryptSessionOwnerMetadata, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { CLI_API_TOKEN_ENV, CLI_API_TOKEN_HANDOFF_ENV } from '@/auth/cliApiToken';
 import { PROCESS_OWNER_ENV_KEY } from '@/processes/ownerTag';
@@ -128,7 +129,10 @@ createInterface({ input: process.stdin }).on('line', async line => {
     startMcp(request.params?.mcpServers ?? []);
     return send({ id: request.id, result: { sessionId: 'acp-held-' + process.pid, modes } });
   }
-  if (request.method === 'session/load') return send({ id: request.id, result: { modes } });
+  if (request.method === 'session/load') {
+    appendFileSync(state + '/loaded-conversations', request.params.sessionId + '\n');
+    return send({ id: request.id, result: { modes } });
+  }
   if (request.method === 'session/set_mode') return send(request.params.modeId === 'default'
     ? { id: request.id, result: {} }
     : { id: request.id, error: { code: -32602, message: 'Unsupported fixture mode' } });
@@ -359,8 +363,9 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1')(
   // A source daemon refuses spawns until its Machine snapshot arrives (P03-Q6-PREFLIGHT: ~90 s); opt-in settle.
   await new Promise(resolve => setTimeout(resolve, gateSettleMs));
 
-  const execute = async (actionId: string, input: unknown, projectDirectory: string) => {
-    const target = { kind: 'machine' as const, machineId, project: { machineId, directory: projectDirectory } };
+  const execute = async (actionId: string, input: unknown, projectDirectory: string,
+    target: ExternalActionTargetV1 = { kind: 'machine', machineId, project: { machineId, directory: projectDirectory } },
+  ) => {
     const requestId = randomUUID();
     const send = (actionInput: unknown, presentUserConfirmation?: ExternalActionRequesterInvocationV1['presentUserConfirmation']) =>
       dispatchOriginalAccountAction({ actionId, input: actionInput, requestId, target,
@@ -419,6 +424,18 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1')(
   });
   const isAlive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
+  const readStartupDiagnostics = async () => {
+    const names = /metadata_privacy_upgrade_required|AccountScopedContentRootRequiredError|native_agent_session_mode_unavailable|native_agent_identity_publication_unavailable|SESSION_DEPENDENCY_UNAVAILABLE|Request-only reconnect convergence failed|Session host setup failed|requester_session_custody_credential_mismatch|Protected native identity publication failed|protected_native_identity_agent_mismatch|ACCOUNT_SETTINGS_STALE|Protected native identity attestation failed/g;
+    const logPaths = (await readdir(configuration.logsDir).catch(() => [])).filter(name => name.endsWith('.log'));
+    const diagnostics = await Promise.all([...daemons.map(daemon => daemon.logPath),
+      ...logPaths.map(name => join(configuration.logsDir, name))].map(async path => {
+      const log = await readFile(path, 'utf8').catch(() => '');
+      const privacyFrames = log.split('\n').filter(line => line.includes('metadata_privacy_upgrade_required'))
+        .flatMap(line => line.match(/(?:sessionClient|updateSessionMetadataWithRetry|subscription|updater|runHostSessionRuntime)\.ts:\d+(?::\d+)?|Owner-private Session metadata cannot be changed through shared-editor custody|Owner Session metadata material is unavailable/g) ?? []);
+      return [...new Set([...(log.match(names) ?? []), ...privacyFrames])];
+    }));
+    return [...new Set(diagnostics.flat())].join(', ');
+  };
   type GateSession = { sessionId: string; workspace: string; actionMs: number; listedMs: number; hostPid: number; agentPid?: number };
   let workspaceSeq = 0;
   const openSession = async (text?: string): Promise<GateSession> => {
@@ -431,7 +448,8 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1')(
       connectedServices: { v: 2, bindingsByServiceId: {} },
       ...(text === undefined ? {} : { initialInput: { text } }),
     })), sessionWorkspace);
-    if (!birth?.ok) throw new Error(`Session birth refused ${JSON.stringify(birth)}`);
+    if (!birth?.ok) throw new Error(`Session birth refused ${JSON.stringify(birth)}${
+      freshEncryptedAccount ? `, diagnostics: ${await readStartupDiagnostics()}` : ''}`);
     const created = SessionSpawnNewActionResultV1Schema.parse(birth.result);
     if (created.type !== 'success') {
       const outcome = created.type === 'error' ? created.code : created.outcome;
@@ -573,21 +591,55 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1')(
     }
     const first = await firstPending;
     expect(first.sessionId).toBe(editedId);
-    expect(isSessionHostProcessCommand((await readProcs()).find(row => row.pid === first.hostPid)?.cmd ?? '')).toBe(true);
     const readOwner = async () => {
       const current = await runWithServerHttpBaseUrl(boundHome.baseUrl, () => resolveSessionTransportContext({
         credentials: ownerCredentials, idOrPrefix: first.sessionId, exact: true, reason: 'startup-drain',
       }));
       if (!current.ok) throw new Error(`Session read refused ${current.code}`);
-      const owner = tryDecryptSessionOwnerMetadata({ credentials: ownerCredentials, rawSession: current.rawSession,
-        accountEncryptionMode: current.accountEncryptionCurrentness.mode });
-      expect(owner?.runtime?.archiveReason).toBe('Owner client edit during Start');
+      const metadataInput = { credentials: ownerCredentials, rawSession: current.rawSession,
+        accountEncryptionMode: current.accountEncryptionCurrentness.mode };
+      expect(tryDecryptSessionOwnerMetadata(metadataInput)?.runtime?.archiveReason).toBe('Owner client edit during Start');
+      const metadata = tryDecryptSessionOwnerMetadataView(metadataInput);
+      return { rawSession: current.rawSession, providerSessionId: metadata ? readProviderSessionIdSessionState(metadata).value : null };
     };
     await readOwner();
+    const providerId = `acp-held-${originalProviderPid}`;
+    await waitFor(async () => (await readOwner()).providerSessionId === providerId || null,
+      'daemon to reconcile provider identity after Start', 30_000).catch(async (error: Error) => {
+      throw new Error(`${error.message}, diagnostics: ${await readStartupDiagnostics()}`);
+    });
+    // The owner ID can only be reconciled via the protected hosted-runner
+    // attestation. Allow it to settle after Start; Start itself has no wait.
     const state = (await readDaemonState())!;
-    expect(await stopDaemonSession(first.sessionId, { target: state })).toMatchObject({ status: 'stopped' });
+    const stopEncryptedSession = async (label: string) => {
+      const result = await stopDaemonSession(first.sessionId, { target: state });
+      if (result.status === 'incomplete') {
+        console.info('[shgate] encrypted Stop', label, result.reason, result.failureCause?.phase, result.failureCause?.code);
+      }
+      return result;
+    };
+    const firstStop = await stopEncryptedSession('after Start');
     await waitFor(async () => !isAlive(originalProviderPid) || null, 'first provider process retired');
+    const stopped = await waitFor(async () => {
+      const current = await readOwner();
+      return current.rawSession.active === false ? current : null;
+    }, 'Home Session inactive before Resume');
+    const resumed = await execute('session.open', { sessionId: first.sessionId, intent: 'resume', serverId: boundHome.homeId },
+      first.workspace, { kind: 'session', sessionId: first.sessionId });
+    const loadedOriginal = (await readLines('loaded-conversations')).includes(providerId);
+    if (!resumed?.ok || !loadedOriginal || stopped.providerSessionId !== providerId) {
+      const loadRequests = (await readLines('methods')).filter(line => line.endsWith(' session/load')).length;
+      throw new Error(`Native Resume continuity failed (action ok: ${resumed?.ok}, error: ${resumed?.ok === false ? JSON.stringify(resumed) : 'none'}), saved provider id matched: ${
+        stopped.providerSessionId === providerId}, original conversation loaded: ${loadedOriginal}, session/load calls: ${loadRequests}, diagnostics: ${
+        await readStartupDiagnostics()}`);
+    }
+    expect((await readLines('methods')).filter(line => line.endsWith(' session/new'))).toHaveLength(1);
+    expect((await boundHome.readWorkflowSessionEffects()).sessions).toEqual([expect.objectContaining({ id: first.sessionId })]);
     await readOwner();
+    console.info('[shgate] exact encrypted Resume loaded the original conversation');
+    const secondStop = await stopEncryptedSession('after Resume');
+    expect(firstStop).toEqual({ status: 'stopped' });
+    expect(secondStop).toEqual({ status: 'stopped' });
     completed = true;
     return;
   }

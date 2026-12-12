@@ -55,7 +55,7 @@ export async function recordTrackedRunnerAgentSessionOpenAttestation(
     providerSessionId: string | null;
     updateMarker?:
       typeof updateSessionMarkerAgentRuntimeSessionOpenAttestation;
-    onRecorded?: () => void;
+    onRecorded?: (attestation: AgentRuntimeDaemonServiceSessionOpenAttestationV1) => void;
   }>,
 ): Promise<AgentRuntimeDaemonServiceSessionOpenAttestationV1 | null> {
   const request =
@@ -114,7 +114,7 @@ export async function recordTrackedRunnerAgentSessionOpenAttestation(
     .agentRuntimeDaemonServiceSessionOpenAttestation =
       attestation;
   delete input.tracked.projectSetupOperation;
-  input.onRecorded?.();
+  input.onRecorded?.(attestation);
   return attestation;
 }
 

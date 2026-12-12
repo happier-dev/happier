@@ -1628,6 +1628,7 @@ type NativeAgentSessionDirectFacets = Readonly<{
     compaction: NativeAgentSessionCompaction;
     /** Host observer of every native session id the runtime reports. */
     observeProviderSessionId?: (providerSessionId: string) => void;
+    observeProviderSessionIdOnStartup?: boolean;
 }>;
 
 type NativeAgentSessionCancellation =
@@ -4529,6 +4530,7 @@ export function createNativeAgentSessionOperations(
             }
         },
     });
+    if (directFacets.observeProviderSessionIdOnStartup) ensureSubscription();
     return operations;
 }
 
@@ -6078,10 +6080,13 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     logger.warn('[NativeAgentSession] Session startup cleanup failed', { sessionId, stage });
                 }
             };
-            const attestOpenOutcome = async (phase: 'prepare' | 'commit' | 'refused') => {
+            const attestOpenOutcome = async (
+                phase: 'prepare' | 'commit' | 'refused',
+                openedProviderSessionId: string | null = null,
+            ) => {
                 if (!openRequest) throw new Error('Native Session open request unavailable');
                 await params.attestSessionOpen?.({ phase, request: openRequest,
-                    providerSessionId: openRequest.kind === 'resume' ? openRequest.providerSessionId : null, signal });
+                    providerSessionId: openRequest.kind === 'resume' ? openRequest.providerSessionId : openedProviderSessionId, signal });
             };
             const sanitizeOpenFailure = async (error: unknown) => {
                 originalConstructionFailure ??= error;
@@ -6265,6 +6270,35 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 const admission = startupModeAdmission;
                 if (admission) await cleanUpAfterOpen('mode_subscription', () => admission.dispose());
             }
+            const launchCredentials = params.sessionInput.credentials;
+            const protectedCreate = openRequest.kind === 'create'
+                && launchCredentials?.requesterSessionCredentialScope?.requesterSession?.sessionId === sessionId
+                && launchCredentials.encryption?.type === 'dataKey'
+                && !launchCredentials.encryption.contentRoot;
+            const commitOpen = async () => {
+                assertGenerationCurrent();
+                await attestOpenOutcome('commit');
+                recordOpenPhase('open_attestation');
+            };
+            if (protectedCreate) {
+                const observeExternalIdentity = observeProviderSessionId;
+                const attestProviderIdentity = async (providerSessionId: string) => {
+                    assertGenerationCurrent();
+                    await attestOpenOutcome('commit', providerSessionId);
+                };
+                let reportedIdentity = false;
+                observeProviderSessionId = (providerSessionId) => {
+                    observeExternalIdentity?.(providerSessionId);
+                    if (reportedIdentity) return;
+                    reportedIdentity = true;
+                    // The native runtime can announce its identity after open.
+                    // Give the daemon that fact under the existing runner attestation.
+                    void attestProviderIdentity(providerSessionId).catch(() => {
+                        reportedIdentity = false;
+                        logger.warn('[NativeAgentSession] Protected native identity attestation failed', { sessionId });
+                    });
+                };
+            }
             let cancellation: NativeAgentSessionCancellation;
             let configuration: NativeAgentSessionConfiguration;
             let compaction: NativeAgentSessionCompaction;
@@ -6273,11 +6307,6 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 assertGenerationCurrent();
                 assertNativeAgentSessionModeAvailable(openInputs.configuration, publications);
                 nativeGoals = resolveNativeAgentSessionGoals(session, sessionCapabilities, sessions.goals);
-                const commitOpen = async () => {
-                    assertGenerationCurrent();
-                    await attestOpenOutcome('commit');
-                    recordOpenPhase('open_attestation');
-                };
                 if (openRequest.kind === 'fork' && params.attestSessionOpen && hostRuntimeParams.deferNativeForkOpenAttestation) {
                     hostRuntimeParams.deferNativeForkOpenAttestation(commitOpen);
                 } else {
@@ -6394,6 +6423,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 {
                     readAppliedTeamCredentialModel: () => appliedTeamCredentialModel,
                     ...(observeProviderSessionId ? { observeProviderSessionId } : {}),
+                    ...(protectedCreate ? { observeProviderSessionIdOnStartup: true } : {}),
                     scmCommandRunner: params.scmCommandRunner,
                     ...(params.scmCheckpointPhaseRunner ? { scmCheckpointPhaseRunner: params.scmCheckpointPhaseRunner } : {}),
                     ...(params.managedProviderRunServices ? { managedProviderRunServices: params.managedProviderRunServices } : {}),

@@ -6,6 +6,7 @@ import type { ReadonlyTrackedSessionMap } from '@/daemon/sessions/sessionTrackin
 export { REQUESTER_SESSION_CREDENTIAL_FILE_ENV, REQUESTER_SESSION_ID_ENV, type RequesterSessionCredentialBinding, requesterSessionCredentialPath, readRequesterSessionCredentialsForChild } from './requesterSessionCustody';
 import { readRequesterHomeWithinActionLifetime, recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure,
   type RequesterSessionCustodyRefusalCode } from './requesterCurrentness';
+import { restoreLocalRequesterAccountContentRoot } from './restoreLocalRequesterAccountContentRoot';
 
 import { basename, join } from 'node:path';
 import { rm } from 'node:fs/promises';
@@ -18,7 +19,7 @@ import type { ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/wor
 import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { configuration } from '@/configuration';
-import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, preserveStoredCredentialsHostContext, sameStoredCredentials, type StoredCredentials } from '@/persistence';
+import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, hasStoredSessionCredentialProvenance, preserveStoredCredentialsHostContext, sameStoredCredentials, type StoredCredentials } from '@/persistence';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { acquireRequesterAccountEncryptionCurrentness, readRequesterAccountEncryptionCurrentness, waitForObservation,
@@ -894,6 +895,7 @@ export async function verifyWorkspaceSyncSourceMachineAdmissionCurrent(
 export async function resolveRequesterSessionBootstrap(input: RequesterSessionCredentialBinding & Readonly<{
   serverHttpBaseUrl: string;
   machineAdmissionBoundary: RequesterSessionMachineAdmissionBoundary;
+  readInstalledAccountCredentials?: () => Promise<StoredCredentials | null>;
   signal?: AbortSignal;
   onRecoveryRefused?: (refusal: RequesterSessionRecoveryRefusal) => Promise<void>;
   observeAuthorizedSessionSnapshot?: ObserveAuthorizedRequesterSessionSnapshot;
@@ -922,7 +924,31 @@ export async function resolveRequesterSessionBootstrap(input: RequesterSessionCr
         attribution: input.attribution, credentials: refusalCredentials, serverHttpBaseUrl: input.serverHttpBaseUrl, ...(signal ? { signal } : {}) });
     };
     if (!stored?.homeServerIdentityId) { await reportRefusal(); return null; }
-    const result = await prepareRequesterSessionBootstrapForAccount({ credentials: stored.credentials, attribution: input.attribution, machineAdmission,
+    const boundary = input.machineAdmissionBoundary;
+    const signal = input.signal && boundary.signal
+      ? AbortSignal.any([input.signal, boundary.signal]) : input.signal ?? boundary.signal;
+    let credentials = stored.credentials;
+    const readInstalled = input.readInstalledAccountCredentials;
+    if (readInstalled && credentials.encryption?.type === 'dataKey' && !credentials.encryption.contentRoot
+      && machineAdmission?.actorAccountId === input.attribution.accountId
+      && isCustodianMachineAdmission(machineAdmission) && boundary.getObservedServerIdentityId) {
+      const isCurrent = async () => await boundary.getObservedServerIdentityId?.() === stored.homeServerIdentityId
+        && !signal?.aborted && boundary.isHomeCurrent()
+        && boundary.readInstallation()?.installationId === input.attribution.installationId;
+      if (!await isCurrent()) return null;
+      credentials = await restoreLocalRequesterAccountContentRoot({
+        requester: credentials,
+        requesterAccountId: machineAdmission.actorAccountId,
+        readInstalledCredentials: async () => {
+          const installed = await readInstalled();
+          return hasStoredSessionCredentialProvenance(installed) ? installed : null;
+        },
+        resolveInstalledAccountId: async installed => (await runWithServerHttpBaseUrl(input.serverHttpBaseUrl,
+          () => fetchAccountProfile({ token: installed.token, projection: 'self', signal }))).id,
+      });
+      if (!await isCurrent()) return null;
+    }
+    const result = await prepareRequesterSessionBootstrapForAccount({ credentials, attribution: input.attribution, machineAdmission,
       homeServerIdentityId: stored.homeServerIdentityId,
       boundary: { serverId: input.attribution.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl, happyHomeDir: input.happyHomeDir },
       // Recovery already admitted this exact Machine above. Bootstrap consumes
@@ -941,6 +967,7 @@ export async function resolveRequesterSessionBootstrap(input: RequesterSessionCr
 export async function resolveRequesterSessionBootstrapFromCustody(input: Readonly<{
   happyHomeDir: string; serverId: string; sessionId: string; serverHttpBaseUrl: string;
   machineAdmissionBoundary: RequesterSessionMachineAdmissionBoundary;
+  readInstalledAccountCredentials?: () => Promise<StoredCredentials | null>;
   legacyOwnerCredentials?: StoredCredentials;
   expectedAttribution?: RequesterWorkAttributionV1;
   signal?: AbortSignal;

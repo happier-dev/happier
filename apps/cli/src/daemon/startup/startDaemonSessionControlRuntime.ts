@@ -534,6 +534,7 @@ import {
   awaitTrackedRunnerAgentSessionOpen,
   recordTrackedRunnerAgentSessionOpenAttestation,
 } from '../agentRuntime/runnerAgentSessionOpenAttestation';
+import { persistProtectedRunnerNativeSessionIdentity } from '../agentRuntime/persistProtectedRunnerNativeSessionIdentity';
 import { authorizeRunnerAgentNewTurn, authorizeRunnerAgentTurnAdmission, type RunnerSessionBrokeredTeamEndpoint } from '../agentRuntime/runnerAgentTurnAdmission';
 import { attestRetainedAgentForVoice, createRunnerAgentDaemonFacetService } from '../agentRuntime/runnerAgentDaemonFacetService';
 import { projectRunnerDaemonPluginServicesFailure, projectRunnerDaemonPluginServicesFailureDiagnostic } from '../agentRuntime/runnerDaemonPluginServicesHost';
@@ -8218,6 +8219,7 @@ export async function startDaemonSessionControlRuntime(
       );
     });
   };
+  const nativeIdentityPublications = new WeakMap<TrackedSession, Promise<void>>();
   const stopSession = async (
     sessionId: string,
     options?: StopSessionOptions,
@@ -8294,6 +8296,10 @@ export async function startDaemonSessionControlRuntime(
           sessionId,
           elapsedMs: Date.now() - stopStartedAtMs,
         });
+        // A Start acknowledgement does not await owner metadata. A Stop that
+        // immediately follows it must not retire the attested writer first.
+        const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
+        if (tracked) await nativeIdentityPublications.get(tracked);
         const trackedStopResult = await stopSessionCore(sessionId, options?.expectedTrackedRunner ? {
           ...options,
           beforeSignalExactTrackedRunner: async (tracked) => {
@@ -8378,15 +8384,15 @@ export async function startDaemonSessionControlRuntime(
               }
             : {}),
           requireTerminalTopologyProof: true,
-          areTrackedRunnersExited: async ({ trackedPids }) =>
+          areTrackedRunnersExited: async ({ runners }) =>
             await waitForTrackedRunnerProcessesExit({
-              runners: trackedPids.map((pid) => ({ pid })),
+              runners,
               timeoutMs: 0,
               pollIntervalMs: 0,
             }),
-          waitForTrackedRunnersExit: async ({ trackedPids }) =>
+          waitForTrackedRunnersExit: async ({ runners }) =>
             await waitForTrackedRunnerProcessesExit({
-              runners: trackedPids.map((pid) => ({ pid })),
+              runners,
               timeoutMs: configuration.daemonStopSessionWaitForExitMs,
               pollIntervalMs:
                 configuration.daemonStopSessionWaitForExitPollIntervalMs,
@@ -13917,6 +13923,7 @@ export async function startDaemonSessionControlRuntime(
               ...(executionRunSnapshotId ? {} : { brokeredTeamEndpoint: readSessionBrokeredTeamEndpoint(trackedSession) }) });
           }
           if (request.operation.kind === 'session.open.attest') {
+            const operation = request.operation;
             const tracked = trackedSession;
             if (!tracked || tracked.happySessionId !== sessionId || isActivatedExecutionRunFactoryBinding(retainedAgent)) {
               return {
@@ -13933,11 +13940,29 @@ export async function startDaemonSessionControlRuntime(
                 tracked,
                 retainedAgent,
                 runner,
-                phase: request.operation.phase,
-                ...(request.operation.failure ? { failure: request.operation.failure } : {}),
-                request: request.operation.request,
-                providerSessionId: request.operation.providerSessionId,
-                onRecorded: () => sessionLiveWorkProducer.notifySessionChanged(sessionId),
+                phase: operation.phase,
+                ...(operation.failure ? { failure: operation.failure } : {}),
+                request: operation.request,
+                providerSessionId: operation.providerSessionId,
+                onRecorded: (recorded) => {
+                  const providerSessionId = recorded.providerSessionId;
+                  if (operation.phase === 'commit' && recorded.request.kind === 'create' && providerSessionId !== null
+                    && tracked.hostedSession && !nativeIdentityPublications.has(tracked)) {
+                    const signal = shutdownCancellationDomains.daemonWorkSignal;
+                    const attribution = tracked.requesterWorkAttributionV1 ?? tracked.spawnOptions?.requesterWorkAttributionV1;
+                    const publication = withSessionAccountContext(sessionId, async runtime => {
+                      if (!runtime) throw new Error('protected_native_identity_account_context_unavailable');
+                      await persistProtectedRunnerNativeSessionIdentity({ runtime, sessionId, retainedAgent, providerSessionId,
+                        isTrackedCurrent: () => isCurrentTrackedSession(params.trackedSessionsByKey, tracked), signal,
+                      });
+                    }, attribution, signal).catch(() => {
+                      logger.warn('[DAEMON RUN] Protected native identity publication failed', { sessionId });
+                    });
+                    nativeIdentityPublications.set(tracked, publication);
+                    void publication.then(() => nativeIdentityPublications.delete(tracked));
+                  }
+                  sessionLiveWorkProducer.notifySessionChanged(sessionId);
+                },
               });
             return attestation
               ? {

@@ -52,6 +52,8 @@ export type HostedSessionHandle = Readonly<{
    * exit (`hostLost`): a crashed host ends each of its Sessions with its exit code or signal.
    */
   ended: Promise<HostedSessionEnd>;
+  /** The exact Session command's end was reported over its host connection. */
+  hasReportedCommandEnd(): boolean;
   /** Ask the host to end this Session; false when the host does not run it. */
   end(lifecycleStateReason?: SessionLifecycleStateReason): Promise<boolean>;
 }>;
@@ -128,10 +130,15 @@ type RunningHost = Readonly<{
 
 /** One Session's handle on its host, whatever daemon launched the host. */
 function createHostedSessionHandle(host: RunningHost, trackingKey: string, session: LocalSessionHostSession): HostedSessionHandle {
+  let reportedCommandEnd = false;
   return {
     hostPid: host.pid,
+    hasReportedCommandEnd: () => reportedCommandEnd,
     ended: session.ended.then(async ({ exitCode, failureCause }): Promise<HostedSessionEnd> => {
-      if (exitCode !== null) return { exitCode, signal: null, hostLost: false, ...(failureCause ? { failureCause } : {}) };
+      if (exitCode !== null) {
+        reportedCommandEnd = true;
+        return { exitCode, signal: null, hostLost: false, ...(failureCause ? { failureCause } : {}) };
+      }
       // The host connection broke: the host process is gone, and its exit is this Session's end.
       const exit = host.exited ? await host.exited : null;
       return { exitCode: exit?.code ?? null, signal: exit?.signal ?? null, hostLost: true };
@@ -491,7 +498,7 @@ export function createDaemonSessionHost(params: Readonly<{
         const handle = createHostedSessionHandle(host, tracked.trackingKey, watched);
         let resolveObserved!: () => void;
         const observed = new Promise<void>((resolve) => { resolveObserved = resolve; });
-        tracked.hostedSession = { end: handle.end, observed };
+        tracked.hostedSession = { end: handle.end, hasReportedCommandEnd: handle.hasReportedCommandEnd, observed };
         adopted += 1;
         const sessionId = tracked.happySessionId;
         reconciled.push(watched.admitted.then(async (admitted) => {

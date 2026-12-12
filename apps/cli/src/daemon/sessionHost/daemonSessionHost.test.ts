@@ -107,7 +107,7 @@ import type { ChildExit } from '../sessions/onChildExited';
 import { bindHostedSessionLiveWork, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { SessionHost } from '@/agent/runtime/lifecycle/sessionHost';
 import { SESSION_HOLDER_ADOPT_ENV_KEY } from '@/subprocess/supervision/sessionHolder';
-import { holdLocalSessionHost, SESSION_HOST_HANDOVER_EXIT_CODE, type SessionHostLaunchRecordV1 } from '@/session/transport/rpc/localSessionRpcChannel';
+import { endLocalSessionHostSession, holdLocalSessionHost, SESSION_HOST_HANDOVER_EXIT_CODE, type SessionHostLaunchRecordV1 } from '@/session/transport/rpc/localSessionRpcChannel';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { createRunnerAgentSessionBootstrapAuthorization } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { SessionHostLaunchAccountChangedError } from '@/agent/runtime/lifecycle/sessionHostCredentialHold';
@@ -578,6 +578,54 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     harness.releaseAll();
     await b.record.hostedSession!.observed;
     expect(harness.exits.map(({ exit }) => exit.trackingKey)).toEqual([a.record.trackingKey, b.record.trackingKey]);
+  });
+
+  it('settles Stop from the exact hosted end report after the endpoint retires', { timeout: 120_000 }, async () => {
+    const harness = await createHarness();
+    const started = await harness.spawnSession('stop-during-hosted-exit');
+    const { record } = started;
+    const host = harness.hosts[0]!;
+    let settleExit!: () => void;
+    const settlement = new Promise<void>(resolve => { settleExit = resolve; });
+    const machine = {
+      captureMachineSessionTerminal: async (sessionId: string) => ({ v: 1 as const, status: 'already_inactive' as const, sessionId }),
+      finalizeMachineSessionTerminal: async () => { throw new Error('Inactive Session cannot finalize again'); },
+    } satisfies Pick<ApiMachineClient, 'captureMachineSessionTerminal' | 'finalizeMachineSessionTerminal'>;
+    const observeExit = createOnChildExited({ trackedSessionsByKey: harness.tracked, spawnResourceCleanupByKey: new Map(),
+      sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: () => machine as ApiMachineClient });
+    harness.setExitObserver(async (pid, exit) => {
+      await settlement;
+      await observeExit(pid, exit);
+    });
+    try {
+      harness.releaseAll();
+      await vi.waitFor(() => expect(harness.exits).toEqual([
+        { pid: record.pid, exit: expect.objectContaining({ trackingKey: record.trackingKey, code: 0 }) },
+      ]));
+      host.process.emit('SIGTERM');
+      await host.host.whenEnded;
+      await expect(endLocalSessionHostSession({ hostPid: record.pid, trackingKey: record.trackingKey }))
+        .resolves.toEqual({ status: 'host_unavailable' });
+      const stop = createStopSession({
+        trackedSessionsByKey: harness.tracked,
+        waitForTrackedRunnersExit: async () => { throw new Error('Hosted Stop must use its Session end observer'); },
+        retireUpstreamAuthorityBeforeProcessStop: async () => {
+          expect(harness.tracked.get(record.trackingKey)).toBe(record);
+          return true;
+        },
+      });
+      const stopping = stop(record.happySessionId!);
+      // The daemon needs the exact command end plus the existing lifecycle settlement.
+      await expect(Promise.race([stopping, new Promise(resolve => setTimeout(() => resolve('pending'), 100))]))
+        .resolves.toBe('pending');
+      settleExit();
+      await expect(stopping).resolves.toEqual({ status: 'stopped' });
+      expect(harness.tracked.has(record.trackingKey)).toBe(false);
+    } finally {
+      settleExit();
+      harness.releaseAll();
+      await record.hostedSession!.observed;
+    }
   });
 
   it('admits an idle hosted Session when its Linux scope belongs to Happier', { timeout: 120_000 }, async () => {

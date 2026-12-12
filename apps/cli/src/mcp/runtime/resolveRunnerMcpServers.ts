@@ -409,37 +409,37 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     throw new McpServerCatalogUnavailableError('scope-retired');
   }
   const nativeDiscoveryNotices: SessionCapabilityNoticeV1['items'] = [];
+  const persistNoticeTransitions = params.persistCapabilityNoticeInOwnerMetadata !== false;
   let lastSessionNotice: SessionCapabilityNoticeV1 | undefined;
   const publishCapabilityNotice = async (items: SessionCapabilityNoticeV1['items']) => {
     const notice = SessionCapabilityNoticeV1Schema.parse({ v: 1, items: [...nativeDiscoveryNotices, ...items] });
     items = notice.items;
     const previous = SessionCapabilityNoticeV1Schema.safeParse(
-      lastSessionNotice ?? (params.session.getMetadataSnapshot?.() ?? params.sessionMetadata)?.mcpCapabilityNoticeV1,
+      persistNoticeTransitions
+        ? (params.session.getMetadataSnapshot?.() ?? params.sessionMetadata)?.mcpCapabilityNoticeV1
+        : lastSessionNotice,
     );
     const facts = (value: SessionCapabilityNoticeV1) => JSON.stringify(value.items.map(item =>
       JSON.stringify([item.kind, item.itemId ?? null, item.name, item.code, item.detail ?? null])).sort());
     if (previous.success ? facts(previous.data) === facts(notice) : items.length === 0) return;
     if (items.length > 0) {
-      // A changed set is a new transcript entry, including a return to an old
-      // failure. The existing journal owns retries of this particular entry.
+      // When the owner can record transitions, a return to an old failure is
+      // a fresh entry. Session custody uses the transcript's stable local id.
       const admitted = await params.session.enqueueSessionEventCommitted({
         type: 'message',
         message: notice.items.map(item => `${item.name} couldn't start · ${item.detail ?? item.code}`).join('\n'),
         [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: notice,
-      }, `capability-notice:${randomUUID()}`, { awaitDelivery: false });
+      }, persistNoticeTransitions ? `capability-notice:${randomUUID()}` : undefined, { awaitDelivery: false });
       if (!admitted.persisted) return;
     }
     if (operationContext && !await operationContext.isCurrent()) {
       throw new McpServerCatalogUnavailableError('scope-retired');
     }
-    // Retain only the last observed failure set in the Session's existing
-    // private metadata. An empty set records recovery without inventing copy.
-    // The durable Session notice is already admitted. Exact Session custody
-    // cannot update the Account-encrypted deduplication marker.
-    if (params.persistCapabilityNoticeInOwnerMetadata === false) {
+    if (!persistNoticeTransitions) {
       lastSessionNotice = notice;
       return;
     }
+    // An empty set records recovery in private metadata without publishing a notice.
     await params.session.updateMetadata(metadata => ({ ...metadata, mcpCapabilityNoticeV1: notice }));
   };
   let mcpSettings: ReturnType<typeof readMcpServersSettingsFromAccountSettings> | null = null;
