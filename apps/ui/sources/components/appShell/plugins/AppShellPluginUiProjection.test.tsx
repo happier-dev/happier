@@ -3880,6 +3880,12 @@ describe('AppShellPluginUiProjectionProvider', () => {
                     </AppPaneProvider>
                 </React.Profiler>
             );
+            let updateParent!: React.Dispatch<React.SetStateAction<number>>;
+            function Parent() {
+                const [, setRevision] = React.useState(0);
+                updateParent = setRevision;
+                return renderApp();
+            }
             storageState.machines = [
                 { id: 'machine-a', active: true, activeAt: Date.now(), metadata: { host: 'a' } },
                 { id: 'machine-b', active: true, activeAt: Date.now() - 20_000, metadata: { host: 'b' } },
@@ -3925,7 +3931,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
                 supported: true,
                 projection: machineId === 'machine-a' ? alpha.projection : beta.projection,
             }));
-            const screen = await renderScreen(renderApp());
+            const screen = await renderScreen(<Parent />);
             await flushHookEffects({ cycles: 6 });
 
             const assertScreenRoutes = () => {
@@ -3978,18 +3984,21 @@ describe('AppShellPluginUiProjectionProvider', () => {
                 counts.commits = 0;
                 counts.publications = 0;
                 await act(async () => {
-                    storageState.machines = [
-                        { id: 'machine-a', active: true, activeAt: Date.now() - 40_000 - heartbeat, metadata: { host: 'a' } },
-                        { id: 'machine-b', active: true, activeAt: Date.now() + 1_000 + heartbeat, metadata: { host: 'b' } },
-                    ];
-                    await screen.update(renderApp());
+                    persistentStorage.getState().applyMachineActivityUpdates([
+                        { id: 'machine-a', active: true, activeAt: Date.now() - 40_000 - heartbeat },
+                        { id: 'machine-b', active: true, activeAt: Date.now() + 1_000 + heartbeat },
+                    ]);
                 });
                 await flushHookEffects({ cycles: 4 });
 
-                // One explicit parent render; no feedback commits, publications,
-                // or replacement of the same Account's translation owner.
+                expect(renders.read()).toEqual({ renders: 0, commits: 0 });
+                expect(counts).toEqual({ commits: 0, publications: 0 });
+
+                // React Profiler can call back without subtree work on a parent update (appshell-heartbeat-fibers-1212.log).
+                await act(async () => updateParent(revision => revision + 1));
+                await flushHookEffects({ cycles: 4 });
                 expect(renders.read()).toEqual({ renders: 1, commits: 1 });
-                expect(counts).toEqual({ commits: 1, publications: 0 });
+                expect(counts.publications).toBe(0);
                 expect(createRuntime).not.toHaveBeenCalled();
                 expect(createReader).not.toHaveBeenCalled();
                 expect(screen.tree.findByType('ProjectionProbe' as never).props.value.pluginUiProjection)
