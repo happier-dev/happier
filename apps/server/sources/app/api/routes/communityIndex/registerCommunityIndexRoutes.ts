@@ -1,4 +1,5 @@
 import type { FastifyReply } from 'fastify';
+import { z } from 'zod/mini';
 import { COMMUNITY_INDEX_ACTION_IDS_V1 as action } from '@happier-dev/protocol/actions/actionIds';
 import {
     COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1,
@@ -41,6 +42,7 @@ import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDoma
 import type { Fastify } from '@/app/api/types';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
 import { SESSION_RUNTIME_PUBLIC_AUTH_FORBIDDEN_ERROR, SessionRuntimePublicAuthForbiddenResponseSchema } from '@/app/api/utils/apiTokenRouteAdmission';
+import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { readOptionalPublicAuthDisposition } from '@/app/api/utils/optionalPublicAuth';
 import { requirePresentUser } from '@/app/api/utils/requirePresentUser';
 import { recordCommunityIndexAdoption, setCommunityIndexCreatorFollow } from '@/app/communityIndex/adoption';
@@ -182,7 +184,11 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
     }
     app.get(homeDomainActionPathForMethod(action.following, 'GET'), { ...native, schema: { response: { 200: CommunityIndexFollowingV1Schema } } }, async (request, reply) =>
         reply.header('Cache-Control', 'no-store').send(await readFollowedCommunityIndexListings(request.userId)));
-    app.get(engagementPath, { ...native, schema: { params, response: { 200: CommunityIndexEngagementV1Schema, ...publicReadRefusals } } }, async (request, reply) => {
+    app.get(engagementPath, { ...native, schema: { params, response: {
+        200: CommunityIndexEngagementV1Schema,
+        ...publicReadRefusals,
+        403: z.union([CommunityIndexRestrictedV1Schema, AccountRouteAuthenticationForbiddenResponseSchema]),
+    } } }, async (request, reply) => {
         const result = await readCommunityIndexEngagement(request.userId, request.params.slug);
         if ('status' in result) return sendResult(reply, {
             status: result.status === 'restricted' ? 403 : 404,

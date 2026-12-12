@@ -359,6 +359,48 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
         }
     });
 
+    it("preserves listing engagement refusals in native HTTP, Action HTTP, and external MCP", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const accountToken = await auth.createToken(account.id, undefined, {
+            kind: "account", authority: "present_user", signIn: "new",
+        });
+        const { token: pat } = await auth.createApiToken({
+            accountId: account.id,
+            tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Store engagement parity"),
+        });
+        const actionId = COMMUNITY_INDEX_ACTION_IDS_V1.engagementRead;
+        const input = { slug: "absent-listing" };
+        const app = createComposedParityApp();
+        try {
+            for (const { token, status, native, errorCode } of [
+                { token: pat, status: 403, native: { error: "present_user_required" }, errorCode: "present_user_required" },
+                { token: accountToken, status: 404, native: { status: "not_found" }, errorCode: "not_found" },
+            ]) {
+                const headers = { authorization: `Bearer ${token}` };
+                const raw = await app.inject({
+                    method: "GET", url: `/v1/community-index/listings/${input.slug}/engagement`, headers,
+                });
+                const http = await app.inject({
+                    method: "POST", url: `/v1/actions/${actionId}`, headers,
+                    payload: { v: 1, requestId: crypto.randomUUID(), input },
+                });
+                const mcp = await app.inject(remoteMcpTestRequest({
+                    method: "POST", url: "/mcp", headers,
+                    payload: { jsonrpc: "2.0", id: 1, method: "tools/call",
+                        params: { name: "action_execute", arguments: { actionId, input } } },
+                }));
+                expect(raw.statusCode).toBe(status);
+                expect(raw.json()).toEqual(native);
+                expect(http.json().execution).toMatchObject({ ok: false, errorCode });
+                expect(mcp.json().result.isError).toBe(true);
+                expect(JSON.parse(mcp.json().result.content[0].text)).toMatchObject({ errorCode });
+            }
+        } finally {
+            await app.close();
+        }
+    });
+
     it("reads Economics overview and CSV through MCP for the Home owner only", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain", homeRole: "owner" } });
         const admin = await db.account.create({ data: { encryptionMode: "plain", homeRole: "admin" } });
