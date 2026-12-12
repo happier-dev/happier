@@ -83,6 +83,11 @@ vi.mock('react-native', async () => {
         },
         StyleSheet: {
             create: <T,>(styles: T) => styles,
+            // The real StyleSheet flattens nested style arrays; the shared Popover reads its padding through it.
+            flatten: (style: unknown): Record<string, unknown> | undefined => {
+                if (!Array.isArray(style)) return style && typeof style === 'object' ? style as Record<string, unknown> : undefined;
+                return Object.assign({}, ...(style.flat(Infinity) as unknown[]).filter((entry) => entry && typeof entry === 'object'));
+            },
         },
     });
 });
