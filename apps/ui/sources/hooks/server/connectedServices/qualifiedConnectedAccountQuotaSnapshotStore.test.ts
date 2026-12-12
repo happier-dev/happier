@@ -78,6 +78,12 @@ function buildContext(serverId: string, generation: number) {
     };
 }
 
+/** Selecting the same healthy Home again keeps its generation (6cc1f1de730); only another Home advances it. */
+function switchedHomeHarness() {
+    return createQualifiedQuotaTestHarness({ serverUrl: 'https://qualified-quota-switched-home.test',
+        serverIdentityId: 'srv_qualified_quota_switched_home' });
+}
+
 async function flushAsyncTurns(turns = 8): Promise<void> {
     await flushHookEffects({ cycles: turns, turns });
 }
@@ -787,7 +793,7 @@ describe('qualifiedConnectedAccountQuotaSnapshotStore', () => {
         }
     });
 
-    it('isolates cache identity by active-server generation', async () => {
+    it('isolates cache identity when the active Home changes', async () => {
         getQuotaMock.mockResolvedValue({ ref, sourceResolution });
         const snapshot = {
             v: 1,
@@ -810,7 +816,7 @@ describe('qualifiedConnectedAccountQuotaSnapshotStore', () => {
         const releaseA = retainQualifiedQuotaSnapshotPolling(keyA, serverA);
         await flushAsyncTurns();
         await boundary.dispose();
-        boundary = await createQualifiedQuotaTestHarness();
+        boundary = await switchedHomeHarness();
         installQuotaReadBoundary();
         snapshotFixture.mockReturnValue({ ...snapshot, fetchedAt: 2 });
         const serverB = buildContext('server-a', 1);
@@ -1004,7 +1010,7 @@ describe('qualifiedConnectedAccountQuotaSnapshotStore', () => {
         expect(getQualifiedQuotaSnapshotEntry(keyA).snapshot).toEqual(snapshot);
 
         await boundary.dispose();
-        boundary = await createQualifiedQuotaTestHarness();
+        boundary = await switchedHomeHarness();
         installQuotaReadBoundary();
         const serverB = buildContext('server-a', 1);
         const keyB = buildQualifiedQuotaSnapshotScopeKey(serverB);
