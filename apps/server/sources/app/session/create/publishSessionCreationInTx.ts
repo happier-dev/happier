@@ -11,15 +11,17 @@ import {
 import { afterTx, type Tx } from "@/storage/inTx";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 
-import type { SessionCreatorOwnerAccountRow } from "./layout1SessionCreateInvariants";
 import type { CreatedSessionRow } from "./layout1SessionRowWrite";
+
+type NewbornSessionPublication = Readonly<{
+    ownerAccount: SessionPersonalProjectionRow["account"]
+        & SessionPersonalProjectionRow["dataKeyEnvelopes"][number]["recipientAccount"];
+    ownerDataEncryptionKeyBytes: Uint8Array | null;
+}>;
 
 function buildNewbornSessionPersonalRow(
     session: CreatedSessionRow,
-    newborn: Readonly<{
-        ownerAccount: SessionCreatorOwnerAccountRow;
-        ownerDataEncryptionKeyBytes: Uint8Array | null;
-    }>,
+    newborn: NewbornSessionPublication,
 ): SessionPersonalProjectionRow {
     return {
         id: session.id,
@@ -69,10 +71,7 @@ export async function publishSessionCreationInTx(
         session: CreatedSessionRow;
         ownerAccountMode: "e2ee" | "plain";
         /** Newborn row facts already written in this transaction; avoids re-reading 8 empty relations. */
-        newborn?: Readonly<{
-            ownerAccount: SessionCreatorOwnerAccountRow;
-            ownerDataEncryptionKeyBytes: Uint8Array | null;
-        }>;
+        newborn?: NewbornSessionPublication;
     }>,
 ): Promise<string | null> {
     const { session, ownerAccountMode } = params;
