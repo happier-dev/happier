@@ -994,7 +994,8 @@ export async function openFiniteReviewWork(run: ExecutionRunState, cwd: string,
     const source = await findFiniteReviewRetrySource(run, cwd);
     const input = readRecord(run.intentInput);
     if (!source && typeof input.reviewRetryFromRunId === 'string' && input.reviewRoundSettlement === 'execution') throw fail();
-    await ensureProtectedLocalStateDirectory(resolveExecutionRunMarkerDir());
+    // Marker publication can create this owned directory before the first Review Run.
+    await ensureProtectedLocalStateDirectory(resolveExecutionRunMarkerDir(), { authority: 'owned' });
     await ensureProtectedLocalStateDirectory(root);
     if (source) {
       await cp(source, directory, { recursive: true, force: false, errorOnExist: true });

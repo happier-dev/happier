@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { basename, join } from 'node:path';
@@ -93,8 +93,15 @@ describe('executionRunRegistry', () => {
       intentInput: { scope: 'repository', reviewRound: { reviewId: 'review', roundOrdinal: 1 }, reviewReviewerId: 'reviewer-slot' },
       requesterWorkAttributionV1: requester,
     } as const;
+    const registryDir = join(happyHomeDir, 'tmp', 'daemon-execution-runs');
+    if (process.platform !== 'win32') {
+      // The Run marker writer and watcher can create this directory before Review starts.
+      mkdirSync(registryDir, { recursive: true });
+      chmodSync(registryDir, 0o755);
+    }
     const original = await executionRunRegistry.openFiniteReviewWork(previous, happyHomeDir,
       () => executionRunRegistry.retainExecutionRunState({ ...previous, reviewWorkPreparedCwd: happyHomeDir }, undefined, requester));
+    if (process.platform !== 'win32') expect(statSync(registryDir).mode & 0o777).toBe(0o700);
     writeFileSync(join(original.directory, 'progress.json'), 'saved progress');
     await original.markPrepared();
 
