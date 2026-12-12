@@ -17,6 +17,16 @@ function buildMetadata(overrides: Partial<Metadata> = {}): Metadata {
 }
 
 describe('describeEffectivePermissionMode', () => {
+    it.each([['claude', 'Claude'], ['codex', 'Codex']] as const)(
+        'identifies %s as the source of an unreported Default permission mode', (agentType, agent) => {
+            const result = describeEffectivePermissionMode({ agentType, selectedMode: 'default', metadata: null, applyTiming: 'immediate' });
+            expect(result.effectiveMode).toBe('default');
+            expect(result.nativeModeLabel).toBeUndefined();
+            expect(result.reasons).toContainEqual({ code: 'agent_default_permissions', params: { agent } });
+            expect(result.notes.some(note => note.includes(agent))).toBe(true);
+        },
+    );
+
     it.each([
         { modeIds: ['auto', 'ask', 'full-access'], expected: 'auto' },
         { modeIds: ['code', 'ask'], expected: 'code' },

@@ -7008,6 +7008,7 @@ export const fr: TranslationStructure = {
             title: 'MODE DE PERMISSION',
             effectiveLabel: ({ label }: { label: string }) => `Effectif : ${label}`,
             nativeModeOverrides: ({ mode }: { mode: string }) => `Le mode de l’agent ${mode} a priorité sur ce réglage de permissions. Effacez la sélection de Mode pour utiliser ce réglage.`,
+            agentDefaultPermissions: ({ agent }: { agent: string }) => `Le mode par défaut utilise les paramètres d’approbation de ${agent}.`,
             default: 'Défaut',
             readOnly: 'Lecture seule',
             acceptEdits: 'Accepter les modifications',

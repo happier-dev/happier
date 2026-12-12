@@ -30,6 +30,7 @@ export type EffectivePermissionModeReasonCode =
     | 'mcp_sandbox_restrictions_apply_on_spawn'
     | 'native_mode_overrides_permissions'
     | 'native_mode_pending'
+    | 'agent_default_permissions'
     | 'applies_on_next_message';
 
 export type EffectivePermissionModeReason = Readonly<{
@@ -41,6 +42,8 @@ function noteForReason(reason: EffectivePermissionModeReason): string {
     switch (reason.code) {
         case 'native_mode_overrides_permissions':
             return t('agentInput.permissionMode.nativeModeOverrides', { mode: reason.params?.mode ?? '' });
+        case 'agent_default_permissions':
+            return t('agentInput.permissionMode.agentDefaultPermissions', { agent: reason.params?.agent ?? '' });
         case 'native_mode_pending':
             return t('agentInput.mode.pendingSwitching', { from: reason.params?.from ?? '', to: reason.params?.to ?? '' });
         case 'plan_not_supported_for_provider':
@@ -68,7 +71,8 @@ export function describeEffectivePermissionMode(_params: {
     metadata: Metadata | null;
     applyTiming: 'immediate' | 'next_prompt';
 }): EffectivePermissionModeDescription {
-    const agentId = resolveAgentIdFromFlavor(_params.agentType) ?? DEFAULT_AGENT_ID;
+    const resolvedAgentId = resolveAgentIdFromFlavor(_params.agentType);
+    const agentId = resolvedAgentId ?? DEFAULT_AGENT_ID;
     const core = getAgentCore(agentId);
     const group = core.permissions.modeGroup;
     const hasAcpSessionMetadata = Boolean(
@@ -106,6 +110,10 @@ export function describeEffectivePermissionMode(_params: {
             reasons,
             notes: reasons.map(noteForReason).filter(Boolean),
         };
+    }
+
+    if (selected === 'default' && !nativeModeLabel && resolvedAgentId) {
+        reasons.push({ code: 'agent_default_permissions', params: { agent: t(core.displayNameKey) } });
     }
 
     if (selected === 'plan' && !permissionMapping?.[selected]) {
