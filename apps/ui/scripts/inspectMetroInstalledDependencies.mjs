@@ -38,6 +38,8 @@ export function inspectMetroInstalledDependencies(graph) {
     }
 
     for (const module of graph.dependencies.values()) {
+        // Expo adds virtual modules whose ids are not filesystem paths.
+        if (!isAbsolute(module.path)) continue;
         const owner = containingPackage(dirname(module.path));
         if (!owner) continue;
         for (const { absolutePath, data: { name: specifier } } of module.dependencies.values()) {

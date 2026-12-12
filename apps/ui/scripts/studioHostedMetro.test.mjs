@@ -89,6 +89,7 @@ async function createNarrowMetro(fixture, expoEntry = false) {
     config.fileMapCacheDirectory = fixture.path('filemap');
     await mkdir(config.fileMapCacheDirectory, { recursive: true });
     metro = new Metro(config, { watch: false });
+    if (expoEntry) config.server.enhanceMiddleware((_request, _response, next) => next(), metro);
     return { metro, bundleOptions };
 }
 
