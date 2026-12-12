@@ -303,15 +303,6 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
         return undefined;
     }, [backgroundProgramsByRowId, backgroundProgramsById, entryActions.handlers, entryActions.onRestartBackgroundProgram, rowsById]);
 
-    const handleStopAll = React.useCallback(async () => {
-        const targets = new Map<string, SessionRunningProgramItem>();
-        for (const program of programs) {
-            if (program.status !== 'running' && program.status !== 'stopping') continue;
-            targets.set(backgroundProgramsByRowId.get(program.id)?.id ?? program.id, program);
-        }
-        await Promise.all([...targets.values()].map(handleStop));
-    }, [backgroundProgramsByRowId, handleStop, programs]);
-
     if (programs.length === 0) {
         return entryActions.review;
     }
@@ -325,7 +316,6 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
                 onOpenPreview={handleOpenPreview}
                 onStop={handleStop}
                 onRestart={handleRestart}
-                onStopAll={handleStopAll}
             />
             {entryActions.review}
         </>

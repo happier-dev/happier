@@ -13,7 +13,13 @@ import type { ServiceRowStatus } from '@/sync/domains/local/services/serviceRow'
 import { t } from '@/text';
 
 import { LocalServiceActionFailureNotice } from './LocalServiceActionFailureNotice';
-import { useLocalServiceActionRunner } from './localServiceActionOutcome';
+import {
+    describeLocalServiceActionFailure,
+    readLocalServiceActionOutcome,
+    readLocalServiceFailureOutcome,
+    type LocalServiceActionFailure,
+    useLocalServiceActionRunner,
+} from './localServiceActionOutcome';
 import { ServiceStatusDot } from './ServiceStatusDot';
 
 export type SessionRunningProgramStatus = 'running' | 'stopping' | 'exited_error' | 'stale';
@@ -55,8 +61,6 @@ export type SessionRunningProgramsPillProps = Readonly<{
     onRestart?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
     /** Show output action for exited-error rows. */
     onShowOutput?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
-    /** Stop all running programs attributed to this Session. */
-    onStopAll?: () => void | Promise<unknown>;
     testID?: string;
 }>;
 
@@ -296,17 +300,17 @@ type PopoverBodyProps = Readonly<{
     programs: readonly SessionRunningProgramItem[];
     disconnected: boolean;
     lastSeenAt?: number | null;
-    runningCount: number;
     onOpenPreview?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
     onStop?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
     onRestart?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
     onShowOutput?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
-    onStopAll?: () => void | Promise<unknown>;
 }>;
 
 type ProgramRowProps = Pick<PopoverBodyProps, 'disconnected' | 'onOpenPreview' | 'onStop' | 'onRestart' | 'onShowOutput'> & Readonly<{
     program: SessionRunningProgramItem;
     index: number;
+    stopOutcome?: 'pending' | LocalServiceActionFailure;
+    dismissStopFailure?: () => void;
 }>;
 
 function SessionRunningProgramRow(props: ProgramRowProps): React.ReactElement {
@@ -328,8 +332,10 @@ function SessionRunningProgramRow(props: ProgramRowProps): React.ReactElement {
     } else if (typeof program.uptimeMs === 'number' && Number.isFinite(program.uptimeMs)) {
         metaParts.push(formatElapsedDuration(program.uptimeMs));
     }
-    const stopPending = runner.pendingId === 'stop';
-    const actionsDisabled = props.disconnected || isStopping || runner.pendingId !== null;
+    const stopPending = props.stopOutcome === 'pending';
+    const stopFailure = stopPending ? null : props.stopOutcome;
+    const failure = stopFailure ?? runner.failure;
+    const actionsDisabled = props.disconnected || isStopping || stopPending || runner.pendingId !== null;
 
     return (
         <>
@@ -450,13 +456,7 @@ function SessionRunningProgramRow(props: ProgramRowProps): React.ReactElement {
                             disabled={actionsDisabled}
                             accessibilityState={{ disabled: actionsDisabled, busy: stopPending }}
                             testID={`session-program-stop-${program.id}`}
-                            onPress={() => {
-                                void runner.run({
-                                    id: 'stop',
-                                    failureTitle: t('localServices.actions.failureTitle.stop', { service: program.name }),
-                                    action: async () => props.onStop?.(program),
-                                });
-                            }}
+                            onPress={() => { void props.onStop?.(program); }}
                             style={({ pressed }) => [
                                 styles.ghostAction,
                                 actionsDisabled ? styles.actionDisabled : null,
@@ -472,8 +472,8 @@ function SessionRunningProgramRow(props: ProgramRowProps): React.ReactElement {
                     ) : null}
                 </View>
             </View>
-            {runner.failure ? (
-                <LocalServiceActionFailureNotice failure={runner.failure} onDismiss={runner.dismissFailure}
+            {failure ? (
+                <LocalServiceActionFailureNotice failure={failure} onDismiss={stopFailure ? props.dismissStopFailure ?? runner.dismissFailure : runner.dismissFailure}
                     testID={`session-program-action-failure-${program.id}`} />
             ) : null}
         </>
@@ -486,6 +486,29 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
 ): React.ReactElement {
     const { theme } = useUnistyles();
     const styles = stylesheet;
+    const [stops, setStops] = React.useState<ReadonlyMap<string, 'pending' | LocalServiceActionFailure>>(new Map());
+    const updateStop = (id: string, outcome?: 'pending' | LocalServiceActionFailure) => setStops(previous => {
+        const next = new Map(previous);
+        if (outcome) next.set(id, outcome);
+        else next.delete(id);
+        return next;
+    });
+    const stop = async (program: SessionRunningProgramItem) => {
+        const onStop = props.onStop;
+        if (!onStop || stops.get(program.id) === 'pending') return;
+        updateStop(program.id, 'pending');
+        const outcome = await Promise.resolve().then(() => onStop(program)).then(readLocalServiceActionOutcome, readLocalServiceFailureOutcome);
+        if (outcome.kind === 'failed' || outcome.kind === 'outcome_unknown') {
+            const unknown = outcome.kind === 'outcome_unknown';
+            const title = unknown ? t('localServices.rowStatus.unknown') : t('localServices.actions.failureTitle.stop', { service: program.name });
+            updateStop(program.id, { ...outcome, ...describeLocalServiceActionFailure({ ...outcome, title }), title,
+                retry: unknown ? null : () => { void stop(program); } });
+        } else {
+            updateStop(program.id);
+        }
+    };
+    const runningPrograms = props.programs.filter(program => program.status === 'running');
+    const stopAllDisabled = props.disconnected || runningPrograms.some(program => stops.get(program.id) === 'pending');
 
     if (props.programs.length === 0) {
         return (
@@ -522,24 +545,25 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
             <View style={styles.list}>
                 {props.programs.map((program, index) => (
                     <SessionRunningProgramRow key={program.id} program={program} index={index} disconnected={props.disconnected}
-                        onOpenPreview={props.onOpenPreview} onStop={props.onStop} onRestart={props.onRestart}
+                        onOpenPreview={props.onOpenPreview} onStop={props.onStop ? stop : undefined} onRestart={props.onRestart}
+                        stopOutcome={stops.get(program.id)} dismissStopFailure={() => updateStop(program.id)}
                         onShowOutput={props.onShowOutput} />
                 ))}
             </View>
 
             <View style={styles.footer}>
                 <Text style={styles.footerHint}>{t('localServices.runningPrograms.footerHint')}</Text>
-                {props.runningCount > 0 && props.onStopAll ? (
+                {runningPrograms.length > 0 && props.onStop ? (
                     <Pressable
                         accessibilityRole="button"
-                        disabled={props.disconnected}
+                        disabled={stopAllDisabled}
                         testID="session-running-programs-stop-all"
                         onPress={() => {
-                            void props.onStopAll?.();
+                            for (const program of runningPrograms) void stop(program);
                         }}
                         style={({ pressed }) => [
                             styles.stopAllButton,
-                            props.disconnected ? styles.actionDisabled : null,
+                            stopAllDisabled ? styles.actionDisabled : null,
                             pressed ? styles.pillPressed : null,
                         ]}
                     >
@@ -685,12 +709,10 @@ export function SessionRunningProgramsPill(
                             programs={props.programs}
                             disconnected={disconnected}
                             lastSeenAt={props.lastSeenAt}
-                            runningCount={runningPrograms.length}
                             onOpenPreview={props.onOpenPreview}
                             onStop={props.onStop}
                             onRestart={props.onRestart}
                             onShowOutput={props.onShowOutput}
-                            onStopAll={props.onStopAll}
                         />
                     </FloatingOverlay>
                 )}

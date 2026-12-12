@@ -71,9 +71,8 @@ describe('SessionRunningProgramsPill', () => {
 
     it('renders compact pill and opens popover with Open preview (HTTP only), direct Stop (no confirm modal), Restart, and Stop all', async () => {
         const onOpenPreview = vi.fn();
-        const onStop = vi.fn();
+        const onStop = vi.fn().mockResolvedValue({ status: 'succeeded' });
         const onRestart = vi.fn();
-        const onStopAll = vi.fn();
 
         const screen = await renderScreen(
             <SessionRunningProgramsPill
@@ -81,7 +80,6 @@ describe('SessionRunningProgramsPill', () => {
                 onOpenPreview={onOpenPreview}
                 onStop={onStop}
                 onRestart={onRestart}
-                onStopAll={onStopAll}
             />,
         );
 
@@ -126,11 +124,11 @@ describe('SessionRunningProgramsPill', () => {
         expect(screen.findByTestId(`session-program-restart-${httpProgram.id}`)).toBeNull();
         expect(screen.findByTestId(`session-program-restart-${workerProgram.id}`)).toBeNull();
 
-        // Stop all invokes onStopAll directly.
+        onStop.mockClear();
         await act(async () => {
             await screen.pressByTestIdAsync('session-running-programs-stop-all');
         });
-        expect(onStopAll).toHaveBeenCalledTimes(1);
+        expect(onStop.mock.calls).toEqual([[httpProgram], [workerProgram]]);
         expect(modal.spies.confirm).not.toHaveBeenCalled();
     });
 
@@ -144,7 +142,6 @@ describe('SessionRunningProgramsPill', () => {
 
     it('renders disconnected state with last-seen summary and disabled actions', async () => {
         const onStop = vi.fn();
-        const onStopAll = vi.fn();
         const screen = await renderScreen(
             <SessionRunningProgramsPill
                 programs={[httpProgram, workerProgram]}
@@ -152,7 +149,6 @@ describe('SessionRunningProgramsPill', () => {
                 lastSeenAt={Date.now() - 240_000}
                 open
                 onStop={onStop}
-                onStopAll={onStopAll}
             />,
         );
 
