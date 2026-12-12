@@ -247,6 +247,11 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
                 if (!bridge?.observeConnectedAccountIdentity) throw new Error('connected_account_identity_observation_unavailable');
                 await bridge.observeConnectedAccountIdentity(observation, options);
             },
+            async readAdmittedFacts(demand, signal) {
+                const bridge = requireClaimed().daemonTurnContributionsBridge;
+                if (!bridge?.readAdmittedFacts) throw new Error('requester_admitted_facts_unavailable');
+                return await bridge.readAdmittedFacts(demand, signal);
+            },
             async readTeamCredentialFailureEvidence(params) {
                 const bridge = requireClaimed().daemonTurnContributionsBridge;
                 return await bridge?.readTeamCredentialFailureEvidence?.(params) ?? null;
@@ -1217,6 +1222,24 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                     if (response.result.kind !== 'connected_account.identity.observed') {
                         throw new Error('connected_account_identity_observation_unavailable');
                     }
+                },
+                async readAdmittedFacts(demand, signal) {
+                    const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({
+                        authority: expectedAuthority,
+                        createRequest: token => ({ v: 1,
+                            context: { token, sessionId: expectedAuthority.sessionId,
+                                ...(input.executionRunSnapshot ? { executionRunSnapshotId: input.executionRunSnapshot.snapshotId } : {}) },
+                            operation: { kind: 'admitted_facts.read', demand } }),
+                        signal: signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal,
+                    });
+                    if (!response.ok) {
+                        throw new PluginError({ code: response.error.code, message: response.error.message,
+                            ...(response.error.failureCause ? { failureCause: response.error.failureCause } : {}) });
+                    }
+                    if (response.result.kind !== 'admitted_facts' || response.result.facts.kind !== demand.kind) {
+                        throw new Error('requester_admitted_facts_unavailable');
+                    }
+                    return response.result.facts;
                 },
                 pluginMcp: pluginMcp.port,
                 mcpRequestAuth,

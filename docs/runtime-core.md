@@ -3118,6 +3118,14 @@ private reads and provider effects. Manual startup reads Machine policy after
 the real Session supplies its binding, including deferred attachment. This
 does not add another credential or routing authority.
 
+Before admitting requester MCP, a daemon-backed Session runner reads its
+admitted Home and HTTP origin through the existing authenticated runner
+services channel. The daemon checks the exact tracked Session and current
+Machine/Home binding. The runner compares that fact with its retained Session
+custody before any credentialed MCP admission read. A missing or mismatched
+fact refuses admission. A named profile can use this channel even when another
+local profile owns its Home descriptor.
+
 The shared MCP startup reader admits an unavailable non-strict catalog as a
 typed capability notice without removing the built-in Happier tools. Strict
 MCP policy and Account custody/encryption failures retain their typed refusals.

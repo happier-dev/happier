@@ -176,7 +176,17 @@ const AgentRuntimeDaemonServiceRequestContextV1Schema = z.strictObject({
 // The request's operations are grouped into named tuples so its declaration
 // stays within the compiler's serialization limit (TS7056): the exported schema
 // is annotated with `AgentRuntimeDaemonServiceRequestV1`, which names each group.
+const AdmittedFactsDemandSchema = z.strictObject({ kind: z.literal('session_home') });
+const AdmittedFactsSchema = z.strictObject({
+  kind: z.literal('session_home'),
+  homeServerIdentityId: OpaqueIdSchema,
+  serverHttpBaseUrl: CanonicalOriginSchema,
+});
+export type RunnerAdmittedFactsDemand = z.infer<typeof AdmittedFactsDemandSchema>;
+export type RunnerAdmittedFacts = z.infer<typeof AdmittedFactsSchema>;
+
 const SESSION_IDENTITY_OPERATIONS = [
+  z.strictObject({ kind: z.literal('admitted_facts.read'), demand: AdmittedFactsDemandSchema }),
   z.strictObject({ kind: z.literal('connected_account.identity.observe'),
     observation: asHostProtocolZod(AgentSessionConnectedAccountIdentityObservedEventV1Schema) }),
   z.strictObject({ kind: z.literal('native_realtime.input.admit'), admission: NativeRealtimeInputAdmissionV1Schema }),
@@ -410,6 +420,7 @@ export const AgentRuntimeDaemonServiceRequestV1Schema: z.ZodMiniType<AgentRuntim
 
 function createSessionIdentityResultSchemas() {
   return [
+    z.strictObject({ kind: z.literal('admitted_facts'), facts: AdmittedFactsSchema }),
     z.strictObject({ kind: z.literal('connected_account.identity.observed') }),
     z.strictObject({ kind: z.literal('native_realtime.input.admission'), admission: NativeRealtimeInputAdmissionV1Schema }),
     z.strictObject({ kind: z.literal('native_realtime.input.retired') }),

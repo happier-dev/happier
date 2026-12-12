@@ -380,34 +380,43 @@ it('admits requester MCP through the exact Home of a named profile without its o
   const child = await runWithServerHttpBaseUrl(origin, () => readRequesterSessionCredentialsForChild(custody.path));
   if (!child) throw new Error('Named profile child credentials unavailable');
 
-  let observedHome = homeServerIdentityId;
-  let authenticatedAvailable = true;
-  const fetchHome = vi.fn<typeof fetch>(async (url, init) => {
-    const headers = new Headers(init?.headers);
-    if (url === `${origin}/v1/features/authenticated`) {
-      expect(headers.get('Authorization') === `Bearer ${credentials.token}`).toBe(true);
-      if (!authenticatedAvailable) return new Response(null, { status: 404 });
-    } else {
-      expect(url).toBe(`${origin}/v1/features`);
-      expect(headers.has('Authorization')).toBe(false);
-    }
-    return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: observedHome } } });
-  });
+  const fetchHome = vi.fn<typeof fetch>();
   vi.stubGlobal('fetch', fetchHome);
   onTestFinished(() => vi.unstubAllGlobals());
   const input = { credentials: child, catalogCredentials: child, sessionId: 'session', machineId: birth.machineId,
     serverHttpBaseUrl: origin };
-  await expect(readMcpExecutionSource({ ...input, serverHttpBaseUrl: 'https://other.example.test' }))
+  const requestsBeforeAdmission = host.requests.length;
+  const readAdmittedSessionHome = vi.fn(async () => null);
+  await expect(readMcpExecutionSource({ ...input, readAdmittedSessionHome, serverHttpBaseUrl: 'https://other.example.test' }))
     .rejects.toMatchObject({ details: { reason: 'session_requester_unavailable' } });
+  expect(readAdmittedSessionHome).not.toHaveBeenCalled();
+  await expect(readMcpExecutionSource({ ...input, readAdmittedSessionHome }))
+    .rejects.toMatchObject({ details: { reason: 'requester_authority_unavailable' } });
   expect(fetchHome).not.toHaveBeenCalled();
-  await expect(readMcpExecutionSource(input).then(source => assertMcpStdioExecutionSupported(source, false)))
+
+  const facts = { kind: 'session_home' as const, homeServerIdentityId, serverHttpBaseUrl: origin };
+  const homeReadEntered = createDeferred();
+  const homeReadResult = createDeferred<typeof facts>();
+  const pending = readMcpExecutionSource({ ...input, readAdmittedSessionHome: () => {
+    homeReadEntered.resolve();
+    return homeReadResult.promise;
+  } });
+  await Promise.race([homeReadEntered.promise, pending.then(() => {
+    throw new Error('Requester MCP settled before reading the daemon Home');
+  })]);
+  expect(fetchHome).not.toHaveBeenCalled();
+  expect(host.requests).toHaveLength(requestsBeforeAdmission);
+  homeReadResult.resolve(facts);
+  await expect(pending.then(source => assertMcpStdioExecutionSupported(source, false)))
     .resolves.toMatchObject({ kind: 'requester', hostHomeServerIdentityId: homeServerIdentityId });
   expect(await resolveServerProfileHomeIdentityId(named)).toBeNull();
-  observedHome = 'srv_other_home';
-  await expect(readMcpExecutionSource(input)).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
-  observedHome = homeServerIdentityId;
-  authenticatedAvailable = false;
-  await expect(readMcpExecutionSource(input)).rejects.toMatchObject({ details: { reason: 'requester_authority_unavailable' } });
+  const requestsAfterAdmission = host.requests.length;
+  for (const mismatch of [{ homeServerIdentityId: 'srv_other_home' }, { serverHttpBaseUrl: 'https://other.example.test' }]) {
+    await expect(readMcpExecutionSource({ ...input, readAdmittedSessionHome: async () => ({ ...facts, ...mismatch }) }))
+      .rejects.toMatchObject({ code: 'agent_isolation_unavailable', details: { reason: 'session_requester_unavailable' } });
+  }
+  expect(fetchHome).not.toHaveBeenCalled();
+  expect(host.requests).toHaveLength(requestsAfterAdmission);
 });
 
 async function home(options: Readonly<{ sessionId?: string; creationMachineId?: string; bot?: boolean; custodianAccountId?: string; requesterReadsOnly?: boolean;

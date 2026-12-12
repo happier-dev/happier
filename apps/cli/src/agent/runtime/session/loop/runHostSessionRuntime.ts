@@ -2832,6 +2832,12 @@ async function runHostedSessionRuntime(
     mcpExecutionSource ??= readMcpExecutionSource({ credentials: runtimeAuthority.sessionCredentials,
       catalogCredentials: runtimeAuthority.accountCredentials, sessionId: currentLifecycleSession.sessionId,
       machineId, serverHttpBaseUrl: sessionOpenContext.home.serverUrl, localWorkflow: config.localWorkflow,
+      ...(daemonTurnContributionsBridge || runtimeOpts.accountSettingsContext?.sessionHostLaunchOnly
+        ? { readAdmittedSessionHome: async (serviceSignal?: AbortSignal) => {
+            const facts = await daemonTurnContributionsBridge?.readAdmittedFacts?.({ kind: 'session_home' }, serviceSignal);
+            return facts?.kind === 'session_home' ? facts : null;
+          } }
+        : {}),
       accountSession: { serverId: sessionOpenContext.home.serverId,
         homeServerIdentityId: session.getServerIdentityId(),
         admittedOwnerRead: session.hasCommittedLaunchSnapshot ? session.readCommittedLaunchOwner() : undefined,

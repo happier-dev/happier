@@ -79,6 +79,20 @@ describe('Agent runtime daemon-owned session facets protocol', () => {
     });
   });
 
+  it('accepts a Session Home demand without accepting caller-selected Home or credential fields', () => {
+    const operation = { kind: 'admitted_facts.read', demand: { kind: 'session_home' } };
+    expect(AgentRuntimeDaemonServiceRequestV1Schema.parse(request(operation)).operation).toEqual(operation);
+    expect(AgentRuntimeDaemonServiceRequestV1Schema.safeParse(request({ ...operation,
+      demand: { ...operation.demand, serverHttpBaseUrl: 'https://other.invalid' },
+    })).success).toBe(false);
+    const facts = { kind: 'session_home', homeServerIdentityId: 'srv_home', serverHttpBaseUrl: 'https://home.invalid' };
+    const response = { ok: true, result: { kind: 'admitted_facts', facts } };
+    expect(AgentRuntimeDaemonServiceResponseV1Schema.parse(response)).toEqual(response);
+    expect(AgentRuntimeDaemonServiceResponseV1Schema.safeParse({ ...response,
+      result: { ...response.result, facts: { ...facts, token: 'untrusted' } },
+    }).success).toBe(false);
+  });
+
   it('admits one strict runner-owned session-open attestation', () => {
     expect(AgentRuntimeDaemonServiceRequestV1Schema.parse(request({
       kind: 'session.open.attest',

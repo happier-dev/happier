@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 
 import { readPublishedMachineRow } from '@/api/machine/readPublishedMachineRow';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -11,7 +10,7 @@ import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { readHostAccountExecutionIdentity, type AdmittedSessionOwnerRead } from '@/daemon/agentIsolation/agentIsolationAccountCustody';
 import { logger } from '@/ui/logger';
 import { configuration } from '@/configuration';
-import { observeServerFeaturesSnapshot, readAuthenticatedServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import type { RunnerAdmittedFacts } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 
 export type McpExecutionSource =
   | Readonly<{ kind: 'local_user' }>
@@ -66,6 +65,8 @@ export async function readMcpExecutionSource(input: Readonly<{
   sessionId?: string;
   machineId?: string;
   serverHttpBaseUrl?: string;
+  /** Exact Home and carrier admitted by this Session's tracked daemon runner. */
+  readAdmittedSessionHome?: (signal?: AbortSignal) => Promise<Extract<RunnerAdmittedFacts, { kind: 'session_home' }> | null>;
   /** In-memory fact supplied only by a direct local CLI composition owner. */
   localWorkflow?: boolean;
   /** Held only by the Account Session composition, never parsed Session input. */
@@ -114,19 +115,22 @@ export async function readMcpExecutionSource(input: Readonly<{
     sessionRequesterHomeServerIdentityId: custody.homeServerIdentityId };
   const retainedIdentity = selectHostRequesterExecutionIdentity(birth);
   if (retainedIdentity.kind === 'unknown') return refuseMcpExecutionSource(retainedIdentity.reason);
-  let hostHomeServerIdentityId = await resolveServerProfileHomeIdentityId(scope.serverId);
-  input.signal?.throwIfAborted();
-  // A named profile can use an authenticated Home whose descriptor has a
-  // different local owner. Observe the already bound Session origin in that
-  // case. The current authenticated identity must agree with retained birth.
-  if (!hostHomeServerIdentityId && input.sessionId && input.machineId && input.serverHttpBaseUrl) {
-    const snapshot = await observeServerFeaturesSnapshot({
-      serverUrl: normalizeServerHttpBaseUrl(scope.serverHttpBaseUrl), token: credentials.token, signal: input.signal,
-    }).catch((error: unknown) => {
-      if (error instanceof CredentialRequestRedirectError) return undefined;
-      throw error;
+  let hostHomeServerIdentityId: string | null;
+  if (input.readAdmittedSessionHome) {
+    if (!input.sessionId || !input.machineId || !input.serverHttpBaseUrl) {
+      return refuseMcpExecutionSource('session_requester_unavailable');
+    }
+    const home = await input.readAdmittedSessionHome(input.signal).catch(() => {
+      input.signal?.throwIfAborted();
+      return null;
     });
-    hostHomeServerIdentityId = readAuthenticatedServerIdentityIdFromFeaturesSnapshot(snapshot);
+    if (!home) return refuseMcpExecutionSource('requester_authority_unavailable');
+    if (normalizeServerHttpBaseUrl(home.serverHttpBaseUrl) !== normalizeServerHttpBaseUrl(scope.serverHttpBaseUrl)) {
+      return refuseMcpExecutionSource('session_requester_unavailable');
+    }
+    hostHomeServerIdentityId = home.homeServerIdentityId;
+  } else {
+    hostHomeServerIdentityId = await resolveServerProfileHomeIdentityId(scope.serverId);
   }
   input.signal?.throwIfAborted();
   const identity = selectHostRequesterExecutionIdentity({ ...birth, hostHomeServerIdentityId });

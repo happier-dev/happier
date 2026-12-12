@@ -14,6 +14,7 @@ import type {
     SessionPendingExecutionRunEnqueueByMachineRequestV2,
 } from '@happier-dev/protocol';
 import type { AgentSessionRuntimeEventV1 } from '@happier-dev/protocol/runtime/agentSessionV1';
+import type { RunnerAdmittedFacts, RunnerAdmittedFactsDemand } from './agentRuntimeDaemonServiceProtocol';
 
 type DaemonAgentRuntimePromptContributions = Extract<
     AgentRuntimeDaemonTurnContributionsResultV1,
@@ -37,6 +38,7 @@ type DaemonAgentRuntimeAgentCompositionContributions = Extract<
  * This contract is independent of the retired whole-runtime session bridge.
  */
 export type DaemonAgentRuntimeTurnContributionsBridge = Readonly<{
+    readAdmittedFacts?(demand: RunnerAdmittedFactsDemand, signal?: AbortSignal): Promise<RunnerAdmittedFacts>;
     observeConnectedAccountIdentity?(observation: Extract<AgentSessionRuntimeEventV1,
         { kind: 'connected-account-identity-observed' }>, options?: Readonly<{ signal?: AbortSignal }>): Promise<void>;
     pluginMcp?: import('@/mcp/runtime/pluginMcpPort').PluginMcpPort;

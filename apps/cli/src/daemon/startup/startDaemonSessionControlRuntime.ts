@@ -13642,6 +13642,24 @@ export async function startDaemonSessionControlRuntime(
         },
         dispatch: async (request, context) => {
           const { sessionId, runner, trackedSession } = context;
+          if (request.operation.kind === 'admitted_facts.read' && request.operation.demand.kind === 'session_home') {
+            const unavailable = { ok: false as const, error: { code: 'requester_admitted_facts_unavailable',
+              message: 'Requester Session Home is unavailable' } };
+            const requester = trackedSession?.requesterSessionRuntimeContext;
+            const bootstrap = requester?.bootstrap;
+            if (!trackedSession || request.context.executionRunSnapshotId || !bootstrap?.homeServerIdentityId
+              || trackedSession.happySessionId !== sessionId || bootstrap.getBoundSessionId() !== sessionId
+              || bootstrap.attribution.machineId !== params.machineId) return unavailable;
+            const currentOrigin = await params.resolveCurrentMachineExecutionOriginContext?.(context.signal);
+            if (currentOrigin?.machineId !== bootstrap.attribution.machineId
+              || currentOrigin.serverIdentityId !== bootstrap.homeServerIdentityId
+              || !await context.isCurrent()
+              || trackedSession.requesterSessionRuntimeContext !== requester) return unavailable;
+            return { ok: true as const, result: { kind: 'admitted_facts' as const, facts: {
+              kind: 'session_home' as const, homeServerIdentityId: bootstrap.homeServerIdentityId,
+              serverHttpBaseUrl: normalizeServerHttpBaseUrl(bootstrap.serverHttpBaseUrl),
+            } } };
+          }
           if (request.operation.kind === 'connected_account.identity.observe') {
             const observation = request.operation.observation;
             const unavailable = { ok: false as const, error: { code: 'connected_account_identity_observation_unavailable',
