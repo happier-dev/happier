@@ -20,6 +20,7 @@ import type { DaemonMergedProjectionInputsState, DaemonMergedProjectionPhase } f
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     buildPluginMachineExecutionOriginCandidates,
     buildPluginMachineSourceExecutionOriginCandidates,
@@ -181,6 +182,11 @@ export type PluginEventAutomationComposerModel = Readonly<{
     watcherFailures?: readonly (PluginEventAutomationWatcherFailure & Readonly<{ origin: PluginMachineExecutionOriginV1 }>)[];
     selectedWatcherOrigin: PluginMachineExecutionOriginV1 | null;
     selectWatcher: (candidate: PluginExecutionOriginCandidateV1) => void;
+    approvalProfileChoice?: Readonly<{
+        scope: ServerAccountScope;
+        value: string | null | undefined;
+        onChange: (value: string | null) => void;
+    }>;
     payloadBrowser: PluginEventAutomationPayloadBrowser;
     filterClauses: readonly PluginEventAutomationFilterClauseDraft[];
     addFilterClause: () => void;
@@ -326,6 +332,9 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     const selectedEventRef = React.useRef(selectedEvent);
     selectedEventRef.current = selectedEvent;
     const [configuredSetup, setConfiguredSetup] = React.useState<PluginEventAutomationCreateDraft | null>(null);
+    // An override survives reconfiguring the same source. Absence preserves the persisted choice.
+    const [approvalProfileOverride, setApprovalProfileOverride] = React.useState<Readonly<{ value: string | null }> | null>(null);
+    const chooseApprovalProfile = React.useCallback((value: string | null) => setApprovalProfileOverride({ value }), []);
     const [sourceStatus, setSourceStatus] = React.useState<PluginEventAutomationComposerSourceStatus>('idle');
     // Whether the setup sheet stands over the host: while it does, it says its own state and the host says nothing.
     const [setupSheetOpen, setSetupSheetOpen] = React.useState(false);
@@ -394,6 +403,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         setConfiguredSourceAccount(accountLifetime);
         setSelectedWatcherOrigin(null);
         setNativeSetupResume(null);
+        setApprovalProfileOverride(null);
         eraseConfiguredSource();
     }
     const [maximumObservationAgeMsText, setMaximumObservationAgeMsText] = React.useState('');
@@ -644,6 +654,9 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         filterClauses: ReturnType<typeof readPluginEventAutomationFilterClauses> = []) => {
         const current = eligibleEvents.find((candidate) => sameEligibleEvent(candidate, event)) ?? null;
         if (!current) return;
+        if (!selectedEventRef.current || !arePluginContributionIdentitiesEqual(selectedEventRef.current.event.identity, current.event.identity)) {
+            setApprovalProfileOverride(null);
+        }
         setSelectedEvent(current);
         setConfiguredSetup(null);
         setSourceStatus('idle');
@@ -914,6 +927,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
 
         setSelectedEvent(event);
         setSelectedWatcherOrigin(watcherOrigin);
+        setApprovalProfileOverride(null);
         setFilterClauses(readPluginEventAutomationFilterClauses(initialEditSeed.filter));
         setMaximumObservationAgeMsText(
             initialEditSeed.maximumObservationAgeMs === null
@@ -1179,6 +1193,10 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         webhookEndpointSourceInstanceId,
     ]);
 
+    const defaultApprovalProfileId = approvalProfileOverride
+        ? approvalProfileOverride.value : configuredSetup?.draft.defaultApprovalProfileId;
+    const canChooseApprovalProfile = sourceStatus === 'configured' && !setupAvailabilityFailure
+        && configuredSetup !== null && !configuredSetup.draft.source.observationOnly;
     const createDraft = React.useMemo<PluginEventAutomationCreateDraft | null>(() => {
         // The retained source is still available for reopening the form, but
         // cannot complete an edit while its replacement is settling or refused.
@@ -1205,7 +1223,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
             observation: configuredSetup.draft.observation,
             filter: filter.value,
             maximumObservationAgeMs: maximumObservationAgeMs.value,
-            defaultApprovalProfileId: configuredSetup.draft.defaultApprovalProfileId,
+            defaultApprovalProfileId,
         });
         if (!draft) return null;
         return Object.freeze({
@@ -1216,6 +1234,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     }, [
         sourceStatus,
         configuredSetup,
+        defaultApprovalProfileId,
         eligibleEvents,
         filter.valid,
         filter.value,
@@ -1261,6 +1280,13 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         watcherFailures,
         selectedWatcherOrigin,
         selectWatcher,
+        ...(canChooseApprovalProfile && accountLifetime?.isCurrent() ? {
+            approvalProfileChoice: {
+                scope: accountLifetime.scope,
+                value: defaultApprovalProfileId,
+                onChange: chooseApprovalProfile,
+            },
+        } : {}),
         payloadBrowser,
         filterClauses,
         addFilterClause,
@@ -1278,11 +1304,14 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     }), [
         addFilterClause,
         availableObservationTransports,
+        canChooseApprovalProfile,
         setupSheetOpen,
+        chooseApprovalProfile,
         chooseEvent,
         configureSource,
         createDraft,
         currentSetupEvent,
+        defaultApprovalProfileId,
         effectiveObservationTransport,
         eraseConfiguredSource,
         getEventPresentation,

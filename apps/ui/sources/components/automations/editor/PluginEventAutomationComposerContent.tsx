@@ -5,8 +5,11 @@ import { useRouter } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_V1, isExternalRestrictedApprovalProfileIdV1, resolveDefaultSessionApprovalProfileIdForSource } from '@happier-dev/protocol/actions/approvalProfiles';
 
+import { ApprovalProfileSelect } from '@/components/approvals/ApprovalProfileSelect';
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
+import { useApprovalProfiles } from '@/hooks/approvals/useApprovalProfiles';
 import { useInstalledPluginBrandPresentation } from '@/components/plugins/shared/installedPluginBrandPresentation';
 import { getPluginExecutionOriginCandidateOrigin, getPluginExecutionOriginCandidateVersion } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { PluginPresentedExecutionOriginProjectionDemand, readPluginPresentedExecutionOriginProjectionTargets } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
@@ -104,6 +107,19 @@ function formatPayloadSample(value: unknown): string {
     } catch {
         return '';
     }
+}
+
+function EventSourceApprovalProfile({ scope, value, onChange }: NonNullable<PluginEventAutomationComposerModel['approvalProfileChoice']>) {
+    const effectiveValue = resolveDefaultSessionApprovalProfileIdForSource({ sourceKind: 'plugin_event', defaultApprovalProfileId: value });
+    const source = useApprovalProfiles(isExternalRestrictedApprovalProfileIdV1(effectiveValue) ? undefined : effectiveValue, scope, { demand: false });
+    const displayProfiles = React.useMemo(() => [EXTERNAL_RESTRICTED_APPROVAL_PROFILE_V1, ...source.displayProfiles], [source.displayProfiles]);
+    return <ApprovalProfileSelect
+        mode="session"
+        testID="automation-event-approval-profile"
+        value={effectiveValue}
+        onChange={onChange}
+        source={{ ...source, displayProfiles }}
+    />;
 }
 
 /**
@@ -657,6 +673,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
                                         </View>
                                     ) : null}
 
+                                    {props.model.approvalProfileChoice ? <EventSourceApprovalProfile {...props.model.approvalProfileChoice} /> : null}
                                     <AutomationEventFilterFields model={props.model} disclosure={{
                                         filterFieldPickerOpenFor, filterOperatorPickerOpenFor,
                                         setFilterFieldPickerOpenFor, setFilterOperatorPickerOpenFor,

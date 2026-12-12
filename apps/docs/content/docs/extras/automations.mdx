@@ -230,7 +230,8 @@ tools and validates the typed output against the declared choices or bounds.
 Sessions and Runs started from external Event, Webhook, Channel, or Workflow
 sources default to the built-in **External / Restricted** approval profile,
 which holds mutating Actions for your approval until you choose a different
-profile or trust the thread.
+profile or trust the thread. After configuring an Event or Webhook source,
+use its **Approval profile** field to choose what applies to future Sessions.
 
 In current 0.3 development source, **Check-first CI failure** uses a GitHub
 pull-request checks-completed trigger. Select the GitHub source and checks to

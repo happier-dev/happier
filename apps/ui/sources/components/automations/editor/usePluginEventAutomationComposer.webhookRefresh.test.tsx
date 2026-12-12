@@ -465,6 +465,62 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         expect(harness.requests.slice(beforeTest).filter(request => request.method !== 'GET')).toEqual([]);
     });
 
+    it('chooses a source approval profile in the Webhook editor and restores the external default when reopened', async () => {
+        const { InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
+        const { createPlainArtifactHttpFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/actions/approvalProfileArtifactV1');
+        const { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } = await import('@happier-dev/protocol/actions/approvalProfiles');
+        const { pluginEventAutomationEditSeedFromCurrentInput } = await import('@/sync/domains/automations/pluginEventAutomationEditSeed');
+        const event = eligibleEvent();
+        const inputs = projectionInputs(event);
+        const seed = editSeed(event);
+        const profileId = 'repository-profile';
+        const name = 'Repository approval';
+        const header = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, name, title: name };
+        const scope = captureActiveServerAccountScopeLifetime()?.scope;
+        if (!scope) throw new Error('Expected the test Home to have a restored Account');
+        harness.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({
+            id: profileId, isDecrypted: true, title: name, header, rawHeader: header,
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            body: JSON.stringify({ kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: { name } }),
+        }, scope.accountId));
+        harness.answer(serverId, endpointReadPath, { body: endpointReadResult() });
+        const completed: AutomationPluginEventDefinitionTrigger[] = [];
+        function Composer(props: Readonly<{ seed: PluginEventAutomationEditSeed }>) {
+            const model = usePluginEventAutomationComposer({
+                machineId: WATCHER_MACHINE_ID, serverId, projectionPhase: 'ready',
+                projectionInputs: inputs, initialEditSeed: props.seed,
+            });
+            return <InlinePluginEventEditor model={model} onCancel={() => {}} onComplete={value => completed.push(value)} />;
+        }
+        const picker = 'automation-event-approval-profile';
+        const screen = await renderScreen(<Composer seed={seed} />);
+        await waitForHomeGovernance(() => expect(screen.findByType(InlinePluginEventEditor).props.model.createDraft).not.toBeNull());
+        await screen.pressByTestIdAsync(picker);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${picker}:${profileId}`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${picker}:${profileId}`);
+        await waitForHomeGovernance(() => {
+            expect(screen.findByType(InlinePluginEventEditor).props.model.createDraft?.draft.defaultApprovalProfileId).toBe(profileId);
+        });
+        await screen.pressByTestIdAsync('automation-plugin-event-done');
+        expect(completed[0]?.defaultApprovalProfileId).toBe(profileId);
+        await act(async () => screen.unmount());
+
+        const saved = completed[0]!;
+        const reopened = await renderScreen(<Composer seed={pluginEventAutomationEditSeedFromCurrentInput(seed, { ...saved, enabled: seed.enabled })} />);
+        await waitForHomeGovernance(() => {
+            expect(reopened.findByType(InlinePluginEventEditor).props.model.createDraft?.draft.defaultApprovalProfileId).toBe(profileId);
+        });
+        await reopened.pressByTestIdAsync(picker);
+        await waitForHomeGovernance(() => expect(reopened.findByTestId(`${picker}:${EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID}`)).not.toBeNull());
+        await reopened.pressByTestIdAsync(`${picker}:${EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID}`);
+        await waitForHomeGovernance(() => {
+            expect(reopened.findByType(InlinePluginEventEditor).props.model.createDraft?.draft.defaultApprovalProfileId).toBe(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID);
+        });
+        await reopened.pressByTestIdAsync('automation-plugin-event-done');
+        expect(completed[1]?.defaultApprovalProfileId).toBe(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID);
+    });
+
     it('edits numeric comparisons through the Event controls and reopens the completed filter unchanged', async () => {
         const { InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
         const { pluginEventAutomationEditSeedFromCurrentInput } = await import('@/sync/domains/automations/pluginEventAutomationEditSeed');
