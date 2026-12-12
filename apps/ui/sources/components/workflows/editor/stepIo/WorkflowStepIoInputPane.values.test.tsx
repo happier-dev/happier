@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { flushHookEffects, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { flushHookEffects, renderHook, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
 import { reportPopoverContentLayout } from '@/dev/testkit/harness/popoverHarness';
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -25,6 +25,7 @@ beforeAll(loadSyncSingletonForTests);
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { useWorkflowRunInvocationHistory } = await import('../../run/useWorkflowRunInvocationHistory');
+const { useWorkflowInputProducerOutputs } = await import('../useWorkflowTestRunPresentation');
 const { useActiveServerAccountScopeLifetime } = await import('@/sync/domains/state/storage');
 const { WorkflowStepIoOverlay } = await import('./WorkflowStepIoOverlay');
 const { createWorkflowEditorReadable } = await import('../workflowEditorDraftStore');
@@ -325,6 +326,27 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
         expect(text).toContain('Producer output 0');
         expect(text).toContain('Alpha');
       });
+
+      // Query both exact occurrences again on the same loaded Run. A warm lookup
+      // serializes each requested path once, without re-encoding candidate paths.
+      const producerPaths = items.map(item => item.producerPath);
+      const producerOutputs = await renderHook((paths: typeof producerPaths) => useWorkflowInputProducerOutputs({
+        enabled: true, runId, definition, producerPaths: paths,
+      }), { initialProps: producerPaths.slice(0, 1) });
+      const stringify = JSON.stringify;
+      let pathSerializations = 0;
+      const stringifySpy = vi.spyOn(JSON, 'stringify').mockImplementation((value, ...args) => {
+        if (value?.blockId === 'producer' && Array.isArray(value.scope)) pathSerializations += 1;
+        return Reflect.apply(stringify, JSON, [value, ...args]);
+      });
+      try {
+        const outputs = await producerOutputs.rerender(producerPaths);
+        expect([...outputs.values()]).toEqual(['Producer output 0', 'Producer output 1']);
+        expect(pathSerializations).toBeLessThanOrEqual(producerPaths.length);
+      } finally {
+        stringifySpy.mockRestore();
+        await producerOutputs.unmount();
+      }
     } finally {
       await screen.unmount();
       restorePopoverGlobals();

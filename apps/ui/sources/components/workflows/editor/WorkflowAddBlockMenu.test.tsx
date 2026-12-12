@@ -195,6 +195,15 @@ describe('workflow Add Action picker', () => {
     });
     it('finds Actions directly from the top-level search and visibly focuses its first match', async () => {
         await serveActionCatalog();
+        const stringify = JSON.stringify;
+        let catalogSerializations = 0;
+        const stringifySpy = vi.spyOn(JSON, 'stringify').mockImplementation((value, ...args) => {
+            if (Array.isArray(value) && value.some(entry => entry?.id === 'notifications.notify_me' && typeof entry.title === 'string')) {
+                catalogSerializations += 1;
+            }
+            return Reflect.apply(stringify, JSON, [value, ...args]);
+        });
+        onTestFinished(() => { stringifySpy.mockRestore(); });
         const onAdd = vi.fn();
         const screen = await renderScreen(<WorkflowAddBlockMenu scopeLabel="Workflow" testID="add" onAdd={onAdd} />);
         await screen.pressByTestIdAsync('add');
@@ -210,6 +219,7 @@ describe('workflow Add Action picker', () => {
         expect(row?.props.focused).toBe(true);
         await screen.pressByTestIdAsync('selection-list:add-root:option:add-action:notifications.notify_me');
         expect(onAdd).toHaveBeenCalledWith({ kind: 'action', actionId: 'notifications.notify_me' });
+        expect(catalogSerializations).toBe(0);
     });
     it('finds a built-in workflow by name from the top-level search and inserts it (DESIGN-9 N45)', async () => {
         const onAdd = vi.fn();

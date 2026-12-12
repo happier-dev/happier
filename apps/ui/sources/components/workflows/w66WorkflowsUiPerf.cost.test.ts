@@ -1,21 +1,9 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { deriveResourceProposalTrashReceipt } from "@/components/approvals/resourceProposal/resourceProposalPresentation";
 import { summarizeWorkflowInvocationCoverage } from "@/components/workflows/presentation/workflowLifecyclePresentation";
 import { listWorkflowConditionValueOptions, resolveWorkflowConditionValueFacts } from "@/components/workflows/editor/workflowConditionValueOptions";
 
 describe("W66-WORKFLOWS-ORCH-P5 workflows & approvals UI cost contracts", () => {
-  it("T5a: WorkflowAddBlockMenu never JSON.stringify-serializes full catalog.specs", () => {
-    const src = readFileSync(resolve(import.meta.dirname, "editor/WorkflowAddBlockMenu.tsx"), "utf8");
-    expect(src).not.toMatch(/JSON\.stringify\(\s*catalog\.specs\s*\)/);
-  });
-
-  it("T5b: useWorkflowTestRunPresentation never JSON.stringify-scans occurrences inside .find()", () => {
-    const src = readFileSync(resolve(import.meta.dirname, "editor/useWorkflowTestRunPresentation.tsx"), "utf8");
-    expect(src).not.toMatch(/occurrences\.find\(\s*\([^)]*\)\s*=>\s*JSON\.stringify\(/);
-  });
-
   it("T5c: workflowConditionValueOptions caches trigger_event schema walk and avoids O(I^2) input scans", () => {
     let propReads = 0;
     const properties: Record<string, any> = {};
@@ -100,11 +88,6 @@ describe("W66-WORKFLOWS-ORCH-P5 workflows & approvals UI cost contracts", () => 
     }
     // O(I * A) scans activity 2x per entry (>10,000 reads); O(I + A) scans activity once (<= 400 reads).
     expect(activityElementReads).toBeLessThan(400);
-  });
-
-  it("T6b: WorkflowsColumn groups rows by section in single pass instead of O(S * R) sections.flatMap(rows.filter)", () => {
-    const src = readFileSync(resolve(import.meta.dirname, "column/WorkflowsColumn.tsx"), "utf8");
-    expect(src).not.toMatch(/workflowSections\.sections\.flatMap\(\s*section\s*=>\s*\{\s*const\s+members\s*=\s*rows\.filter\(/);
   });
 
   it("T6c: summarizeWorkflowInvocationCoverage avoids JSON.stringify per invocation while preserving exact counts", () => {

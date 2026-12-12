@@ -937,6 +937,51 @@ describe('WorkflowsColumn', () => {
         expect(rerendered.filter(testID => testID !== `workflows-column:library:${changed}`)).toEqual([]);
         await screen.unmount();
     });
+    it('groups filed workflows with one section assignment lookup per row in the grouping pass', async () => {
+        const serverId = boundary!.serverId;
+        const sectionIds = ['delivery', 'maintenance', 'support', 'staging'];
+        const ids = sectionIds.map((_, index) => `10000000-0000-4000-8000-0000000004${index}0`);
+        const answer = executeMock.getMockImplementation()!;
+        executeMock.mockImplementation((actionId: string, input: Record<string, unknown>) => {
+            if (actionId === 'workflow.definition.list') return Promise.resolve({ ok: true, result: { definitions: ids.map(definitionId => ({
+                kind: 'workflow-definition.v1', definitionId, metadata: { title: definitionId }, revision: { headerVersion: 1, bodyVersion: 1 },
+                contentStatus: 'available', stepCount: 1, ownerAccountId: 'account-a', access: 'owner', triggers: [], nextRunAt: null,
+            })) } });
+            return answer(actionId, input);
+        });
+        const screen = await renderScreen(<WorkflowsColumn />, { wrapper: TestAuth });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId(`workflows-column:library:${ids[0]}`)).not.toBeNull());
+            const assignments = Object.fromEntries(ids.map((id, index) => [id, sectionIds[index]!]));
+            const folders = sectionIds.map(folderId => ({
+                folderId, folderKey: folderId, archivedAt: null, sortKey: null, parentFolderId: null, parentFolderKey: null,
+                createdAt: 1, updatedAt: 1, display: { t: 'plain' as const, v: { name: folderId, icon: null } },
+            }));
+            let lookups = 0;
+            const tracked = new Proxy(assignments, {
+                get(target, key, receiver) {
+                    if (Object.hasOwn(target, key)) lookups += 1;
+                    return Reflect.get(target, key, receiver);
+                },
+            });
+            await act(async () => {
+                storage.getState().applySessionOrganizationSnapshot(serverId, {
+                    schemaVersion: 1, version: 1, folders, folderAssignments: [], pins: [], tags: [], tagAssignments: [], orderEntries: [], labels: [],
+                    entityFolderAssignments: [],
+                }, { entityKind: 'workflow', includeFolders: true });
+                storage.setState(state => ({ organizationWorkflowFolderAssignmentsByServerId: {
+                    ...state.organizationWorkflowFolderAssignmentsByServerId, [serverId]: tracked,
+                } }));
+            });
+            for (const sectionId of sectionIds) expect(screen.findByTestId(`workflows-column:group:section:${sectionId}`)).not.toBeNull();
+            // The unfiled Library and section grouping may each look up a row's assignment once.
+            expect(lookups).toBeGreaterThan(0);
+            expect(lookups).toBeLessThanOrEqual(2 * ids.length);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each(['column', 'home'] as const)('keeps a library storage refusal visible in the %s', async surface => {
         answerLists();
         const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
