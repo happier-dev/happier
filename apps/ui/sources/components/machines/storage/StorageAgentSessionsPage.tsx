@@ -18,6 +18,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { Modal } from '@/modal';
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
 import { useMachineKeptReviewDate, useMachineLocalHistory, useLocalHistoryDue, useLocalHistoryPage, useLocalHistoryTotals, type LocalHistoryQuery } from '@/sync/domains/machines/storage/useMachineLocalHistory';
 import { t } from '@/text';
@@ -25,7 +26,7 @@ import { t } from '@/text';
 import { AgentRetentionRow } from './AgentRetentionRow';
 import { StorageKeptReviewDate } from './StorageAgentSessionsBlock';
 import { localHistoryRowKey, showLocalHistoryKeepSheet } from './LocalHistoryKeepSheet';
-import { formatLocalHistoryCount, localHistorySourceKey, type LocalHistorySourceStatus } from './localHistoryPresentation';
+import { formatLocalHistoryCount, localHistoryFailureMessage, localHistorySourceKey, type LocalHistorySourceStatus } from './localHistoryPresentation';
 import { StoragePageHead } from './StoragePageHead';
 import { formatStorageDay } from './storageCategoryText';
 import { describeStorageFailure, formatStorageSize } from './storageViewModel';
@@ -55,6 +56,20 @@ export function StorageAgentSessionsPage(props: Target & Readonly<{ onBack: () =
     const sourcesByKey = React.useMemo(() => new Map(sources.map(row => [localHistorySourceKey(row.source), row])), [sources]);
     const refresh = () => {
         totals.retry();
+        list.retry();
+        due.retry();
+    };
+    const setNever = async (source: LocalHistorySourceStatus['source']) => {
+        const result = await target.setNever(source);
+        if (!result.ok) {
+            Modal.alert(t('machineStorage.localHistory.changeFailed'), localHistoryFailureMessage(result));
+            return;
+        }
+        const key = localHistorySourceKey(source);
+        totals.update(value => ({ ...value, sources: value.sources.map(row =>
+            row.retention && localHistorySourceKey(row.source) === key
+                ? { ...row, retention: { ...row.retention, ...result.value } }
+                : row) }));
         list.retry();
         due.retry();
     };
@@ -103,6 +118,12 @@ export function StorageAgentSessionsPage(props: Target & Readonly<{ onBack: () =
                             {...describeStorageFailure(failure, { closedCopyOnly: true })}
                             action={{ label: t('machineStorage.tryAgain'), onPress: retry }} />
                     </ItemGroup> : null}
+                    {due.value?.incomplete ? (
+                        <ItemGroup header="none">
+                            <SurfaceStateCard kind="warning" title={t('machineStorage.localHistory.dueOfflineTitle')}
+                                action={{ label: t('machineStorage.tryAgain'), onPress: due.retry, testID: 'local-history-due-retry' }} />
+                        </ItemGroup>
+                    ) : null}
                     {dueRows?.length ? (
                         <ItemGroup header="none">
                             <Item testID="local-history-due-review" title={t('machineStorage.localHistory.dueCount', { count: dueRows.length })}
@@ -111,7 +132,7 @@ export function StorageAgentSessionsPage(props: Target & Readonly<{ onBack: () =
                     ) : null}
                     {sources.length ? (
                         <ItemGroup title={t('machineStorage.localHistory.retentionTitle')}>
-                            {sources.map(row => <AgentRetentionRow key={localHistorySourceKey(row.source)} row={row} />)}
+                            {sources.map(row => <AgentRetentionRow key={localHistorySourceKey(row.source)} row={row} onSetNever={setNever} />)}
                         </ItemGroup>
                     ) : null}
                     <ItemGroup title={t('machineStorage.localHistory.sessionsTitle')} surface="none">

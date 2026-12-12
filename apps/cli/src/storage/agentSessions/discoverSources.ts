@@ -161,6 +161,7 @@ export async function discoverLocalHistorySources(
                 ...(history.retention && {
                     retention: {
                         read: signal => history.retention!.read({ source, signal }),
+                        write: ({ days, expectedCurrentDays }, signal) => history.retention!.write({ source, days, expectedCurrentDays, signal }),
                     },
                 }),
                 ...(history.keep && { keep: (locator, signal) => history.keep!({ source, ...locator, signal }) }),

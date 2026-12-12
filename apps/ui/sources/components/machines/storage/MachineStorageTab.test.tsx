@@ -271,7 +271,7 @@ describe('MachineStorageTab', () => {
         expect(historyWatches()).toHaveLength(1);
     });
 
-    it('keeps native history browsable while hiding unsafe controls even with an older daemon', async () => {
+    it('sets Never for writable native history through the Machine Action and keeps Agent logs browsable', async () => {
         const claude = { agentId: 'claude', sourceKey: 'native' };
         const opencode = { agentId: 'opencode', sourceKey: 'native' };
         const status: LocalHistoryStatusResultV1 = {
@@ -294,15 +294,27 @@ describe('MachineStorageTab', () => {
             if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
             if (rpc.method === LOCAL_HISTORY_ACTION.status) return status;
             if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows: [row], nextCursor: null, totalCount: 1 };
+            if (rpc.method === LOCAL_HISTORY_ACTION.setRetention && rpc.payload?.days === 'never') {
+                return { currentDays: 36500, never: true };
+            }
         });
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Native OpenCode log'));
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Claude Code'));
         expect(screen.findByTestId('local-history-retention-codex-default-switch')).toBeNull();
-        expect(screen.findByTestId('local-history-retention-claude-native-period')).toBeNull();
+        await screen.pressByTestIdAsync('local-history-retention-claude-native-period.trigger');
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(screen.findByTestId('local-history-retention-claude-native-period:never')).not.toBeNull();
+        });
+        await screen.pressByTestIdAsync('local-history-retention-claude-native-period:never');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.neverDescription', {
+            label: 'Claude Code', period: t('machineStorage.localHistory.years', { years: 100 }),
+        })));
+        expect(screen.getTextContent()).toContain('Native OpenCode log');
         expect(screen.getTextContent()).not.toContain(t('machineStorage.localHistory.databaseDelete'));
     });
 
-    it('opens review at an advanced Machine deadline and reads the native transcript only in a visible Keep card', async () => {
+    it('restores a due Machine reminder after its native source returns and reads only the visible Keep card', async () => {
         const now = Date.now();
         const newNotice = now + 10_000;
         const oldNotice = now + 365 * 86_400_000;
@@ -318,13 +330,14 @@ describe('MachineStorageTab', () => {
                 retention: { currentDays: 30, never: false, defaultDays: 30, minDays: 1, presets: [30], neverDays: 36500, writable: true } }],
             keptDueAtMs: newNotice,
         };
+        let sourceAvailable = false;
         const { screen, serverId } = await mount({ id: 'storage', page: 'agentSessions' }, {
             metadata: { ...machine().metadata!, keptDueAtMs: oldNotice },
         }, rpc => {
             if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
             if (rpc.method === LOCAL_HISTORY_ACTION.status) return status;
             if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows: [row], nextCursor: null, totalCount: 1 };
-            if (rpc.method === LOCAL_HISTORY_ACTION.due) return { rows: [row] };
+            if (rpc.method === LOCAL_HISTORY_ACTION.due) return sourceAvailable ? { rows: [row] } : { rows: [], incomplete: true };
             if (rpc.method === LOCAL_HISTORY_ACTION.keep) return { changed: 1 };
             if (rpc.method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_PAGE) return { ok: true, hasMore: false, items: [
                 { id: 'reply', createdAtMs: 1000, messageRole: 'agent', raw: { role: 'agent', content: { type: 'acp', agentId: 'claude',
@@ -343,6 +356,9 @@ describe('MachineStorageTab', () => {
             expect(screen.findByTestId('local-history-due-review')).toBeNull();
             expect(transport.rpc.mock.calls.some(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.due)).toBe(false);
             await act(async () => { await vi.advanceTimersByTimeAsync(newNotice - now); });
+            expect(screen.findByTestId('local-history-due-retry')).not.toBeNull();
+            sourceAvailable = true;
+            await screen.pressByTestIdAsync('local-history-due-retry');
             expect(screen.findByTestId('local-history-due-review')).not.toBeNull();
         } finally {
             vi.useRealTimers();

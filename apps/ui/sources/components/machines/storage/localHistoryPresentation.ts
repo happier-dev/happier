@@ -15,6 +15,11 @@ export function formatLocalHistoryDays(days: number): string {
     return t('machineStorage.localHistory.days', { days });
 }
 
+export function describeNeverRetention(label: string, days: number): string {
+    const period = days % 365 === 0 ? t('machineStorage.localHistory.years', { years: days / 365 }) : formatLocalHistoryDays(days);
+    return t('machineStorage.localHistory.neverDescription', { label, period });
+}
+
 export function formatLocalHistoryCount(count: number): string {
     return t('machineStorage.localHistory.count', { count });
 }
@@ -35,9 +40,7 @@ export function describeAgentRetention(row: LocalHistorySourceStatus): string {
         if (retention.blockedReason === 'managed') return t('machineStorage.localHistory.managed');
         if (retention.blockedReason === 'unreadable') return t('machineStorage.localHistory.unreadable');
         if (retention.never && retention.neverDays !== null) {
-            const days = retention.neverDays;
-            const period = days % 365 === 0 ? t('machineStorage.localHistory.years', { years: days / 365 }) : formatLocalHistoryDays(days);
-            return t('machineStorage.localHistory.neverDescription', { label: row.label, period });
+            return describeNeverRetention(row.label, retention.neverDays);
         }
         return t('machineStorage.localHistory.retentionDays', {
             label: row.label, days: formatLocalHistoryDays(retention.currentDays ?? retention.defaultDays),

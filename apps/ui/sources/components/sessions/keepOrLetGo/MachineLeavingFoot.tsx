@@ -9,7 +9,7 @@ export default function MachineLeavingFoot(props: Readonly<{
     machineId: string;
     serverId: string;
     dueAt: number;
-    render: (count: number | null, machineName: string | null, onReview?: () => void) => ReactNode;
+    render: (count: number | null, machineName: string | null, onReview?: () => void, onRetry?: () => void) => ReactNode;
 }>) {
     const target = useMachineLocalHistory(props);
     const machineName = useMachineField(props.machineId, 'metadata', 'displayName', { serverId: props.serverId });
@@ -21,6 +21,7 @@ export default function MachineLeavingFoot(props: Readonly<{
         review.current = null;
     }, [target.key]);
     if (!rows?.length) {
+        if (due.value?.incomplete) return props.render(null, machineName, undefined, due.retry);
         return target.offline && props.dueAt <= Date.now()
             ? props.render(null, machineName) : null;
     }
@@ -32,5 +33,5 @@ export default function MachineLeavingFoot(props: Readonly<{
             if (controller.signal.aborted) return;
             showLocalHistoryKeepSheet({ rows, target, sources: status.ok ? status.value.sources : undefined, onChanged: due.retry });
         }).finally(() => { if (review.current === controller) review.current = null; }), { tag: 'LeavingFoot.localHistory' });
-    });
+    }, due.value?.incomplete ? due.retry : undefined);
 }

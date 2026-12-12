@@ -393,6 +393,7 @@ export type MachineStorageActionResultById = {
     };
     readonly "machines.localHistory.due.list": {
         rows: ActionDtoShape_aa881229e28d0d2d[];
+        incomplete?: true | undefined;
     };
     readonly "machines.localHistory.sessions.list": {
         rows: ActionDtoShape_aa881229e28d0d2d[];

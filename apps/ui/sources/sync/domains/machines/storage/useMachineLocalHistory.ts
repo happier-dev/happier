@@ -3,10 +3,12 @@ import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localH
 import {
     LocalHistoryDueListResultV1Schema,
     LocalHistoryItemsResultV1Schema,
+    LocalHistoryRetentionSetResultV1Schema,
     LocalHistorySessionsListResultV1Schema,
     LocalHistoryStatusResultV1Schema,
     type LocalHistoryItemV1,
     type LocalHistorySessionsListInputV1,
+    type LocalHistorySourceV1,
     type LocalHistoryStatusInputV1,
 } from '@happier-dev/protocol/storage/localHistoryV1';
 
@@ -48,6 +50,8 @@ export function useMachineLocalHistory(target: MachineStorageHookInput) {
             requestMachineStorageAction(key, LOCAL_HISTORY_ACTION.keep, { items }, LocalHistoryItemsResultV1Schema),
         letGo: (items: readonly LocalHistoryItemV1[]) =>
             requestMachineStorageAction({ ...key, reviewedByPerson: true }, LOCAL_HISTORY_ACTION.letGo, { items }, LocalHistoryItemsResultV1Schema),
+        setNever: (source: LocalHistorySourceV1) =>
+            requestMachineStorageAction(key, LOCAL_HISTORY_ACTION.setRetention, { source, days: 'never' }, LocalHistoryRetentionSetResultV1Schema),
     }), [enabled, key, offline]);
 }
 

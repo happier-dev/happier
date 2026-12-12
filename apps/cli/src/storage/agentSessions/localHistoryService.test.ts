@@ -169,7 +169,7 @@ describe('Local History native keep', () => {
             expect(await restarted.due()).toEqual({ rows: [] });
             time = expectedNotice;
             sourceAvailable = false;
-            expect(await restarted.due()).toEqual({ rows: [] });
+            expect(await restarted.due()).toEqual({ rows: [], incomplete: true });
             expect((await restarted.status({})).keptDueAtMs).toBe(expectedNotice);
             sourceAvailable = true;
             expect((await restarted.status({})).keptDueAtMs).toBe(expectedNotice);

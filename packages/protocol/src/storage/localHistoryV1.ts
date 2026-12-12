@@ -65,7 +65,10 @@ export const LocalHistorySessionsListResultV1Schema = lazyZodSchema(() => z.stri
 }));
 export type LocalHistorySessionsListResultV1 = z.infer<typeof LocalHistorySessionsListResultV1Schema>;
 export const LocalHistoryDueListInputV1Schema = lazyZodSchema(() => z.strictObject(target()));
-export const LocalHistoryDueListResultV1Schema = lazyZodSchema(() => z.strictObject({ rows: z.array(LocalHistorySessionRowV1Schema) }));
+export const LocalHistoryDueListResultV1Schema = lazyZodSchema(() => z.strictObject({
+    rows: z.array(LocalHistorySessionRowV1Schema), incomplete: z.optional(z.literal(true)),
+}));
+export type LocalHistoryDueListResultV1 = z.infer<typeof LocalHistoryDueListResultV1Schema>;
 export const LocalHistoryItemsInputV1Schema = lazyZodSchema(() => z.strictObject({
     ...target(), items: z.array(LocalHistoryItemV1Schema).check(z.minLength(1)),
 }));

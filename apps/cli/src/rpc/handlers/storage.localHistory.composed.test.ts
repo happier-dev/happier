@@ -111,7 +111,7 @@ it('lists and snoozes, then recomputes kept notices when real Claude native rete
         const native = status.sources.find(row => row.source.agentId === 'claude');
         const source = native?.source;
         expect(source).toBeDefined();
-        expect(native?.retention).toMatchObject({ currentDays: 365, writable: false });
+        expect(native?.retention).toMatchObject({ currentDays: 365, writable: true });
         const page = LocalHistorySessionsListResultV1Schema.parse(
             await handlers.get(LOCAL_HISTORY_ACTION.list)!({ ...request, source }, context()));
         expect(page.rows).toMatchObject([{ remoteSessionId, sizeBytes: Buffer.byteLength(original), kept: false }]);
@@ -126,8 +126,6 @@ it('lists and snoozes, then recomputes kept notices when real Claude native rete
         await expect(handlers.get(LOCAL_HISTORY_ACTION.status)!({ ...request, retentionPreview: { source, days: 1 } }, context()))
             .rejects.toMatchObject({ rpcErrorCode: 'local_history_retention_safety_unavailable' });
         const setRetention = handlers.get(LOCAL_HISTORY_ACTION.setRetention)!;
-        await expect(setRetention({ ...request, source, days: 'never' }, context()))
-            .rejects.toMatchObject({ rpcErrorCode: 'local_history_retention_review_required' });
         await expect(setRetention({ ...request, source, days: 1, expectedCurrentDays: 365 }, context()))
             .rejects.toMatchObject({ rpcErrorCode: 'local_history_retention_safety_unavailable' });
         expect(JSON.parse(await readFile(settingsPath, 'utf8'))).toEqual({ model: 'sonnet', cleanupPeriodDays: 365 });
@@ -146,6 +144,12 @@ it('lists and snoozes, then recomputes kept notices when real Claude native rete
             rows: [{ remoteSessionId, kept: true, leavesAtMs: Math.floor(keptAtMs + 30 * dayMs) }],
         });
         expect(published).toEqual([oldNotice, newNotice]);
+
+        await expect(setRetention({ ...request, source, days: 'never' }, context()))
+            .resolves.toMatchObject({ currentDays: 36500, never: true });
+        expect(JSON.parse(await readFile(settingsPath, 'utf8'))).toEqual({ model: 'sonnet', cleanupPeriodDays: 36500 });
+        expect(await readFile(logPath, 'utf8')).toBe(original);
+        expect(published.at(-1)).toBeNull();
 
         // The global leaving notice waits for Machine metadata before querying due.
         // Neither the native edit nor Account fan-out needs a Storage read to wake it.

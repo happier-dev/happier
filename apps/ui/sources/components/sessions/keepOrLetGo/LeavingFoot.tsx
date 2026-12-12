@@ -160,7 +160,7 @@ export const LeavingFoot = React.memo(function LeavingFoot() {
     return <LocalHistoryLeavingFoot serverId={activeServer.serverId} />;
 });
 
-function renderMachineFoot(count: number | null, machineName: string | null, onReview?: () => void) {
+function renderMachineFoot(count: number | null, machineName: string | null, onReview?: () => void, onRetry?: () => void) {
     return (
         <FootArrival testID="local-history-leaving-foot" style={stylesheet.well}>
             <View style={stylesheet.text}>
@@ -171,6 +171,8 @@ function renderMachineFoot(count: number | null, machineName: string | null, onR
             </View>
             {onReview ? <RoundButton size="small" display="inverted" title={t('keepOrLetGo.review')}
                 testID="local-history-leaving-foot-review" onPress={onReview} /> : null}
+            {onRetry ? <RoundButton size="small" display="inverted" title={t('machineStorage.tryAgain')}
+                testID="local-history-leaving-foot-retry" onPress={onRetry} /> : null}
         </FootArrival>
     );
 }

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
     LOCAL_HISTORY_NOTICE_DAYS,
-    type LocalHistoryItemV1, type LocalHistoryItemsInputV1,
+    type LocalHistoryDueListResultV1, type LocalHistoryItemV1, type LocalHistoryItemsInputV1, type LocalHistoryRetentionSetInputV1,
     type LocalHistorySessionRowV1,
     type LocalHistorySessionsListInputV1, type LocalHistorySessionsListResultV1,
     type LocalHistorySourceV1, type LocalHistoryStatusInputV1, type LocalHistoryStatusResultV1,
@@ -93,7 +93,7 @@ export function createLocalHistoryService(deps: Readonly<{
     function projectRetention(retention: RetentionRows[number]['retention']) {
         if (!retention) return null;
         const { watchPaths: _watchPaths, ...facts } = retention;
-        return { ...facts, presets: [...facts.presets], writable: false };
+        return { ...facts, presets: [...facts.presets] };
     }
 
     function periodsFromRows(rows: RetentionRows): Periods {
@@ -210,10 +210,10 @@ export function createLocalHistoryService(deps: Readonly<{
         }));
     }
 
-    async function due(_input: unknown = undefined, signal?: AbortSignal): Promise<Readonly<{ rows: LocalHistorySessionRowV1[] }>> {
+    async function due(_input: unknown = undefined, signal?: AbortSignal): Promise<LocalHistoryDueListResultV1> {
         const dateNow = now();
-        const rows = await kept.change(async records => {
-            if (records.length === 0) return { records, dueAtMs: null, value: [] };
+        return kept.change<LocalHistoryDueListResultV1>(async records => {
+            if (records.length === 0) return { records, dueAtMs: null, value: { rows: [] } };
             const sources = await discover([...new Set(records.map(record => record.agentId))], signal);
             const retentionRows = await retentionForRecords(records, sources, signal);
             const periods = periodsFromRows(retentionRows);
@@ -249,9 +249,14 @@ export function createLocalHistoryService(deps: Readonly<{
                 }
             }
             const current = records.filter(record => !removed.has(record));
-            return withNotice(records, current, retentionRows, result, periods);
+            const next = withNotice(records, current, retentionRows, undefined, periods);
+            const incomplete = next.records.some(record => record.noticeAtMs != null && record.noticeAtMs <= dateNow
+                && !periods.has(localHistorySourceKey(record)));
+            return { ...next, value: {
+                rows: result.sort((a, b) => a.leavesAtMs! - b.leavesAtMs!),
+                ...(incomplete ? { incomplete: true } : {}),
+            } };
         });
-        return { rows: rows.sort((a, b) => a.leavesAtMs! - b.leavesAtMs!) };
     }
 
     async function status(input: Unrouted<LocalHistoryStatusInputV1>, signal?: AbortSignal): Promise<LocalHistoryStatusResultV1> {
@@ -341,7 +346,19 @@ export function createLocalHistoryService(deps: Readonly<{
         });
     }
 
-    return { inventory, status, list, due, keep, letGo, refreshKeptNotices,
+    async function setNever(input: Unrouted<LocalHistoryRetentionSetInputV1> & Readonly<{ days: 'never' }>, signal?: AbortSignal) {
+        const sources = await discover([input.source.agentId], signal);
+        const source = sources.find(candidate => sameSource(candidate.key, input.source));
+        if (!source) return nativeFailure('not_found', 'Local History source could not be resolved');
+        if (!source.retention?.write) return nativeFailure('unsupported', 'This provider has no retention control');
+        const result = await source.retention.write(input, signal);
+        await refreshKeptNotices().catch(() => {
+            logger.debug('[localHistory] kept-session notice refresh unavailable after retention change');
+        });
+        return result;
+    }
+
+    return { inventory, status, list, due, keep, letGo, setNever, refreshKeptNotices,
         dispose() {
             lifetime.abort();
             for (const stop of watches.values()) stop();
