@@ -1,4 +1,5 @@
 import type { HappierStorageCategoryIdV1, HappierStorageSummaryV1 } from '@happier-dev/protocol/storage/storageV1';
+import type { MachineResourceReasonV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import type { MachineStorageState } from '@/sync/domains/machines/storage/machineStorageStore';
@@ -6,7 +7,7 @@ import type { MachineStorageFailure } from '@/sync/domains/machines/storage/mach
 import { t } from '@/text';
 
 /**
- * What the Happier view of the Storage tab says, decided from the machine's storage summary alone
+ * What the Storage tab says, decided from its storage summary and published disk attention
  * (plan 40 STO-1/2/5, STO-24, lab `rs` H / HR / HRV). Nothing here reads a store or draws; the tab and
  * its pieces render these facts.
  */
@@ -96,6 +97,9 @@ export function selectStorageHeadlineVolume(summary: StorageSummary): StorageVol
 }
 
 export type StorageSentenceFacts = Readonly<{
+    /** Published disk attention wins over an otherwise tidy cleanup inventory. */
+    diskAttention: Extract<MachineResourceReasonV1, { kind: 'disk_nearly_full' | 'disk_full' }> | null;
+    tidy: boolean;
     /** "412 GB free." of the headline disk; null without volumes. */
     freeBytes: number | null;
     happierBytes: number;
@@ -108,15 +112,25 @@ export type StorageSentenceFacts = Readonly<{
     trashEmptiesAt: number | null;
 }>;
 
-export function describeStorageSentence(summary: StorageSummary, options: Readonly<{ recipient: boolean; policyUnavailable?: boolean }>): StorageSentenceFacts {
+export function describeStorageSentence(summary: StorageSummary, options: Readonly<{
+    recipient: boolean;
+    policyUnavailable?: boolean;
+    attentionReasons?: readonly MachineResourceReasonV1[];
+}>): StorageSentenceFacts {
     const managed = !options.recipient && options.policyUnavailable !== true;
+    const diskAttention = options.attentionReasons?.find(
+        (reason): reason is NonNullable<StorageSentenceFacts['diskAttention']> => reason.kind === 'disk_nearly_full' || reason.kind === 'disk_full',
+    ) ?? null;
+    const canGoBytes = managed ? readStorageCanGoBytes(summary) : null;
     const headline = selectStorageHeadlineVolume(summary);
     const holding = summary.volumes.filter(volume => volume.happierBytes > 0).length;
     return {
+        diskAttention,
+        tidy: managed && !diskAttention && !summary.incomplete?.length && canGoBytes === 0 && summary.suggestionsTop.length === 0,
         freeBytes: headline ? headline.freeBytes : null,
         happierBytes: readHappierStorageBytes(summary),
         where: !headline ? { kind: 'none' } : holding > 1 ? { kind: 'across', count: holding } : { kind: 'volume', label: storageVolumeName(headline) },
-        canGoBytes: managed ? readStorageCanGoBytes(summary) : null,
+        canGoBytes,
         trashBytes: options.recipient ? 0 : summary.volumes.reduce((total, volume) => total + (volume.trashFreesBytes ?? 0), 0),
         trashEmptiesAt: options.recipient ? null : summary.trash.emptiesNextAt ?? null,
     };

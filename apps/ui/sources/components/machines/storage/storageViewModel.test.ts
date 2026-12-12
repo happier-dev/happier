@@ -46,6 +46,16 @@ function summary(overrides: Partial<HappierStorageSummaryV1> = {}): HappierStora
 }
 
 describe('the Storage tab state (STO-24)', () => {
+    it('lets published disk pressure override tidy storage even when nothing can be reclaimed', () => {
+        const tidy = summary({ categories: [category('ownData', GB)], suggestionsTop: [] });
+        expect(describeStorageSentence(tidy, { recipient: false })).toMatchObject({ tidy: true, diskAttention: null });
+        for (const kind of ['disk_nearly_full', 'disk_full'] as const) {
+            const reason = { key: 'disk:work', level: 'needs_you', since: 1, metric: 'disk',
+                kind, volumeId: 'work', volumeLabel: 'Work' } as const;
+            expect(describeStorageSentence(tidy, { recipient: false, attentionReasons: [reason] }))
+                .toMatchObject({ tidy: false, canGoBytes: 0, diskAttention: reason });
+        }
+    });
     it('keeps last-known sizes offline and through a failed re-size, and waits on reserved boxes before the first', () => {
         const known = summary();
         expect(selectStorageTabView({ status: 'loading', enabled: false, summary: null, offline: false, recipient: false })).toEqual({ kind: 'waiting' });
@@ -83,6 +93,7 @@ describe('the sentence and the disks (STO-1)', () => {
     });
     it('speaks of the disk holding Happier, and of what can go only to the person who manages the machine', () => {
         expect(describeStorageSentence(summary(), { recipient: false })).toEqual({
+            tidy: false, diskAttention: null,
             freeBytes: 412 * GB, happierBytes: 96 * GB, where: { kind: 'volume', label: 'Macintosh HD' }, canGoBytes: 46 * GB,
             trashBytes: 0, trashEmptiesAt: null,
         });

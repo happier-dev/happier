@@ -834,7 +834,7 @@ describe('MachineStorageTab', () => {
     it('says in words that a first sizing is still running, and on a swapping machine offers its processes', async () => {
         // A busy machine can take minutes to answer its first sizing (the daemon joins its running measurement);
         // the tab says so instead of a wordless skeleton, and offers the one step that helps: the machine's processes.
-        const pressure = { key: 'memory', level: 'needs_you', since: 1, metric: 'memory', nextStep: 'review_processes',
+        const pressure = { key: 'memory', level: 'needs_you', since: 1, metric: 'memory',
             kind: 'memory_pressure', pressure: 'critical', swapping: true } as const;
         const { screen, setParams } = await mount({ id: 'storage' }, { daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
             host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'needs_you', reasons: [pressure] } } } },
@@ -851,19 +851,22 @@ describe('MachineStorageTab', () => {
         expect(screen.findAllHostsByTestId('machine-storage-sizing-action')).toHaveLength(0);
     });
 
-    it('says a nearly full disk in amber with one callout that opens the prepared low-disk view', async () => {
-        const reason = { key: 'disk:mac', level: 'needs_you', since: 1, metric: 'disk', nextStep: 'free_up_space',
+    it('never calls a nearly full disk tidy even with nothing reclaimable, and opens the prepared low-disk view', async () => {
+        const reason = { key: 'disk:mac', level: 'needs_you', since: 1, metric: 'disk',
             kind: 'disk_nearly_full', volumeId: 'mac', volumeLabel: 'Macintosh HD' } as const;
         const { screen, setParams } = await mount({ id: 'storage' }, { daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
-            host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'needs_you', reasons: [reason] } } } });
+            host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'needs_you', reasons: [reason] } } } },
+            ({ method }) => method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET
+                ? { ...SUMMARY, categories: SUMMARY.categories.map(category => ({ ...category, canGoBytes: 0 })), suggestionsTop: [] } : undefined);
         await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-disk-attention')).not.toBeNull(); });
         expect(screen.getTextContent()).toContain(t('machineAttention.words.diskNearlyFull', { volume: 'Macintosh HD' }));
+        expect(screen.getTextContent()).not.toContain(t('machineStorage.nothing.lead'));
         await act(async () => { screen.pressByTestId('machine-storage-disk-attention-action'); });
         expect(setParams).toHaveBeenCalledWith({ id: 'storage', prepare: 'lowDisk', volumeId: 'mac' });
     });
 
     it('names why a nearly full disk cannot be cleaned and offers no clean action there', async () => {
-        const reason = { key: 'disk:mac', level: 'needs_you', since: 1, metric: 'disk', nextStep: 'free_up_space',
+        const reason = { key: 'disk:mac', level: 'needs_you', since: 1, metric: 'disk',
             kind: 'disk_nearly_full', volumeId: 'mac', volumeLabel: 'Macintosh HD' } as const;
         const volumes = SUMMARY.volumes.map((volume) => volume.volume.volumeId === 'mac'
             ? { ...volume, cleanup: { kind: 'unavailable', reason: 'read_only' } } : volume);

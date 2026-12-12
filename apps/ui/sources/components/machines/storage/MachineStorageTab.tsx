@@ -77,7 +77,6 @@ import {
   describeStorageSentence,
   describeStorageFailure,
   describeStorageVolumeCleanupRefusal,
-  readStorageCanGoBytes,
   selectStorageTabView,
   storageVolumeName,
   type StorageSentenceFacts,
@@ -293,6 +292,8 @@ function StorageMainView(
   }>,
 ) {
   const { recipient } = useMachineTabFacts(props.serverId, props.machineId);
+  const resources = useMachineField(props.machineId, 'daemonState', 'resources', { serverId: props.serverId });
+  const attentionReasons = React.useMemo(() => readMachinePublishedResources({ resources })?.attention.reasons, [resources]);
   const cliVersion = useMachineField(props.machineId, 'metadata', 'happyCliVersion', { serverId: props.serverId });
   const storage = useMachineStorageSummary({
     machineId: props.machineId,
@@ -393,8 +394,8 @@ function StorageMainView(
               facts={describeStorageSentence(view.summary, {
                 recipient: false,
                 policyUnavailable: view.policyUnavailable,
+                attentionReasons,
               })}
-              tidy={isStorageNothingToClear(view.summary, { recipient: false, policyUnavailable: view.policyUnavailable })}
               machineName={props.machineName}
             />
           }
@@ -405,6 +406,7 @@ function StorageMainView(
           machineId={props.machineId}
           machineName={props.machineName}
           summary={view.summary}
+          attentionReasons={attentionReasons}
           offline={view.offline}
           recipient={view.recipient}
           policyUnavailable={view.policyUnavailable}
@@ -424,14 +426,6 @@ function StorageMainView(
   );
 }
 
-/** "All tidy.": the custodian's sized storage has nothing that can go and nothing to suggest. */
-function isStorageNothingToClear(
-  summary: StorageSummary,
-  scope: Readonly<{ recipient: boolean; policyUnavailable: boolean }>,
-): boolean {
-  return !scope.recipient && !scope.policyUnavailable && !summary.incomplete?.length && readStorageCanGoBytes(summary) === 0 && summary.suggestionsTop.length === 0;
-}
-
 /** The Happier view (lab `rs` H / Hp / HR / RD / LD): what Happier keeps, what can go, and the pile. */
 function StorageHappierView(
   props: Readonly<{
@@ -439,6 +433,7 @@ function StorageHappierView(
     machineId: string;
     machineName: string;
     summary: StorageSummary;
+    attentionReasons: Parameters<typeof describeStorageSentence>[1]['attentionReasons'];
     offline: boolean;
     recipient: boolean;
     /** Protection and cleanup await the machine's resources policy: sizes only, nothing that offers to clear. */
@@ -457,24 +452,20 @@ function StorageHappierView(
       ) ?? null)
     : null;
   const custodian = !props.recipient;
-  const nothingToClear = isStorageNothingToClear(props.summary, props);
+  const sentence = describeStorageSentence(props.summary, props);
+  const nothingToClear = sentence.tidy;
   return (
     <>
       {lowDisk && custodian ? null : (
         <StorageSentence
-          facts={describeStorageSentence(props.summary, {
-            recipient: props.recipient,
-            policyUnavailable: props.policyUnavailable,
-          })}
-          tidy={nothingToClear}
+          facts={sentence}
           machineName={props.machineName}
         />
       )}
       {props.policyUnavailable ? <StoragePolicyNotice onRetry={props.onRetry} /> : null}
       {custodian && !lowDisk ? (
         <StorageDiskAttention
-          serverId={props.serverId}
-          machineId={props.machineId}
+          reason={sentence.diskAttention}
           machineName={props.machineName}
           summary={props.summary}
           offline={props.offline}
@@ -611,22 +602,15 @@ function StorageHappierView(
  */
 function StorageDiskAttention(
   props: Readonly<{
-    serverId: string;
-    machineId: string;
+    reason: StorageSentenceFacts['diskAttention'];
     machineName: string;
     summary: StorageSummary;
     offline: boolean;
     setParams: (next: MachinePageTabParams) => void;
   }>,
 ) {
-  const resources = useMachineField(props.machineId, 'daemonState', 'resources', { serverId: props.serverId });
-  const reason = React.useMemo(
-    () => readMachinePublishedResources({ resources })?.attention.reasons.find(
-      (entry) => entry.kind === 'disk_nearly_full' || entry.kind === 'disk_full',
-    ) ?? null,
-    [resources],
-  );
-  if (!reason || (reason.kind !== 'disk_nearly_full' && reason.kind !== 'disk_full')) return null;
+  const { reason } = props;
+  if (!reason) return null;
   const volume = props.summary.volumes.find((entry) => entry.volume.volumeId === reason.volumeId);
   // A disk the owner says Happier cannot clean says why, and offers no clean action.
   const refusal = volume ? describeStorageVolumeCleanupRefusal(volume) : null;
@@ -1015,13 +999,12 @@ function StorageFreshnessLine(
 function StorageSentence(
   props: Readonly<{
     facts: StorageSentenceFacts;
-    tidy: boolean;
     machineName: string;
   }>,
 ) {
   const { facts } = props;
   const happier = formatMachineBytes(facts.happierBytes, 'storage');
-  if (props.tidy) {
+  if (facts.tidy) {
     return (
       <StorageSaySection
         testID="machine-storage-sentence"
