@@ -86,8 +86,8 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
   const cropping = () => narrow && isStage;
   const figSize = (a) => (narrow ? (a.sizeN || Math.round(a.size * 0.78)) : Math.round(a.size * scale));
   const pos = (a) => { const p = narrow ? (a.atN || a.at) : a.at; return narrow ? [p[0] / nw.w * box.w, p[1] / nw.h * (bh - band[1]) - top] : [p[0] / W * box.w, p[1] / H * (box.h - band[0])]; };
+  const actorList = Object.values(actors);
   function measure() {
-    const actorList = Object.values(actors);
     const nudges = [];
     for (const a of actorList) {
       a.tw = a.tag.offsetWidth; a.th = a.tag.offsetHeight;
