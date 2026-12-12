@@ -2,9 +2,15 @@ function stripTrailingSlash(value: string): string {
   return value.endsWith('/') ? value.slice(0, -1) : value;
 }
 
-function formatHost(hostname: string): string {
-  // URL.hostname for IPv6 returns without brackets.
-  return hostname.includes(':') ? `[${hostname}]` : hostname;
+// URL.username / URL.password are already percent-encoded. Decode them once so
+// encodeURIComponent below does not encode the escapes a second time; keep a
+// value that is not valid percent-encoding (a stray "%") as it is.
+function decodeUserinfo(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
 }
 
 export function normalizeProxyUrl(raw: string | undefined | null): string | null {
@@ -30,10 +36,11 @@ export function normalizeProxyUrl(raw: string | undefined | null): string | null
       : '443';
 
   const auth = url.username
-    ? `${encodeURIComponent(url.username)}${url.password ? `:${encodeURIComponent(url.password)}` : ''}@`
+    ? `${encodeURIComponent(decodeUserinfo(url.username))}${url.password ? `:${encodeURIComponent(decodeUserinfo(url.password))}` : ''}@`
     : '';
 
-  const host = formatHost(url.hostname);
+  // WHATWG URL keeps the brackets on an IPv6 hostname ("[::1]").
+  const host = url.hostname;
   return stripTrailingSlash(`${url.protocol}//${auth}${host}:${port}`);
 }
 

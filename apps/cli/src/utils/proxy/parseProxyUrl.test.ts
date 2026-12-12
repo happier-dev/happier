@@ -15,6 +15,21 @@ describe('normalizeProxyUrl', () => {
     expect(normalizeProxyUrl('https://proxy.local')).toBe('https://proxy.local:443');
   });
 
+  it('keeps percent-encoded credentials encoded once', () => {
+    expect(normalizeProxyUrl('http://alice:p%40ss@proxy.local:3128')).toBe('http://alice:p%40ss@proxy.local:3128');
+    expect(normalizeProxyUrl('http://alice:p@ss@proxy.local:3128')).toBe('http://alice:p%40ss@proxy.local:3128');
+    expect(normalizeProxyUrl('http://CORP%5Calice:pa%3Ass@proxy.local:3128')).toBe('http://CORP%5Calice:pa%3Ass@proxy.local:3128');
+  });
+
+  it('keeps a stray percent sign in credentials literal', () => {
+    expect(normalizeProxyUrl('http://alice:p%ss@proxy.local:3128')).toBe('http://alice:p%25ss@proxy.local:3128');
+  });
+
+  it('keeps an IPv6 proxy host bracketed once', () => {
+    expect(normalizeProxyUrl('http://[::1]:3128')).toBe('http://[::1]:3128');
+    expect(normalizeProxyUrl('[fd00::5]')).toBe('http://[fd00::5]:80');
+  });
+
   it('returns null for empty/whitespace input', () => {
     expect(normalizeProxyUrl('')).toBe(null);
     expect(normalizeProxyUrl('   ')).toBe(null);
