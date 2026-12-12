@@ -34,6 +34,7 @@ import { describeKnownWorkflowRunFailure, formatWorkflowRunMissedCause } from '.
 import { WorkflowSkippedReasonV1Schema, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { formatQuietSkippedRunRowSubtitle } from '../run/workflowRunDetailPresentation';
 import { useWorkflowInlineRunControls } from '../run/useWorkflowInlineRunControls';
+import { WorkflowStartRefusal } from '../run/WorkflowStartRefusal';
 import { TriggerEventDiagnostic } from './TriggerEventDiagnostic';
 
 type DispositionFilterKey = 'all' | 'ran' | 'skipped' | 'failed' | 'gaps';
@@ -432,19 +433,21 @@ function DispositionFailedRecovery(props: Readonly<{
     const editStep = useEventCallback(() => {
         if (editHref !== null) router.push(editHref as never);
     });
-    if (editHref === null && controls.runAgain === null) return null;
-    return (
-        <View style={dispositionStyles.recovery}>
-            {editHref !== null ? (
-                <ToolbarButton testID={`${props.testID}-edit-step`} label={t('workflows.triggers.activity.history.editStep')}
-                    onPress={editStep} />
-            ) : null}
-            {controls.runAgain !== null ? (
-                <ToolbarButton testID={`${props.testID}-retry`} label={t('workflows.triggers.activity.history.retry')}
-                    busy={controls.replayStart.pendingRunId !== null} onPress={() => { void controls.runAgain?.(); }} />
-            ) : null}
-        </View>
-    );
+    return <>
+        {editHref !== null || controls.runAgain !== null ? (
+            <View style={dispositionStyles.recovery}>
+                {editHref !== null ? (
+                    <ToolbarButton testID={`${props.testID}-edit-step`} label={t('workflows.triggers.activity.history.editStep')}
+                        onPress={editStep} />
+                ) : null}
+                {controls.runAgain !== null ? (
+                    <ToolbarButton testID={`${props.testID}-retry`} label={t('workflows.triggers.activity.history.retry')}
+                        busy={controls.replayStart.pendingRunId !== null} onPress={() => { void controls.runAgain?.(); }} />
+                ) : null}
+            </View>
+        ) : null}
+        <WorkflowStartRefusal refusal={controls.replayStart.refusal} testID={`${props.testID}-retry-refused`} />
+    </>;
 }
 
 function noRunStarted(): void {}
