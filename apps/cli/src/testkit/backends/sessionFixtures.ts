@@ -245,6 +245,7 @@ export function createMutableApiSessionClientFixture<TMetadata extends Record<st
             events.emit('metadata-updated');
         },
         hasOwnerMetadataAuthority: () => true,
+        canWriteOwnerMetadata: () => true,
         async updateMetadataAsCurrentPublisher(updater: (current: TMetadata | null) => TMetadata | null) {
             // This generic transport fixture uses the caller's metadata view;
             // production enforces publisher currentness at the Home boundary.
