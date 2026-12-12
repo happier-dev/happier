@@ -184,6 +184,7 @@ describe('daemon Account Action Session caller context', () => {
       const executor = createActionExecutor({ ...deps,
         approvalsCreate: async ({ request }) => {
           approvalArtifacts.push(ApprovalRequestV2Schema.parse(request));
+          if (request.actionId === 'session.approval_profile.set') return { artifactId: 'held-profile-change' };
           return { artifactId: approvalArtifacts.length === 1 ? 'held-outbound' : 'held-after-undo' };
         },
         approvalsGet: async ({ artifactId }) => artifactId === 'held-outbound' ? approvalArtifacts[0] ?? null : null,
@@ -215,6 +216,16 @@ describe('daemon Account Action Session caller context', () => {
       expect(held, JSON.stringify(held))
         .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'held-outbound' } });
       expect(sent).toEqual([]);
+      const agentTrust = await executor.execute('session.approval_profile.set',
+        { ...input, expectedMetadataRevision: 5, approvalProfileId: null }, {
+          ...agent,
+          actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
+            'session.approval_profile.set': ['agent'],
+          } }),
+        });
+      expect(agentTrust, JSON.stringify(agentTrust))
+        .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'held-profile-change' } });
+      expect(patches).toHaveLength(1);
       expect(await executor.execute('session.approval_profile.set', { ...input, approvalProfileId: null }, context))
         .toMatchObject({ ok: false, errorCode: 'conflict' });
       expect(patches).toHaveLength(1);
@@ -223,7 +234,10 @@ describe('daemon Account Action Session caller context', () => {
       const afterTrust = await executor.execute('session.message.send', { sessionId: fixture.sessionId, message: 'after Trust' }, agent);
       expect(afterTrust, JSON.stringify(afterTrust)).toMatchObject({ ok: true });
       expect(sent).toEqual(['after Trust']);
-      expect(approvalArtifacts).toMatchObject([{ status: 'open', actionArgs: { message: 'held' } }]);
+      expect(approvalArtifacts).toMatchObject([
+        { status: 'open', actionArgs: { message: 'held' } },
+        { status: 'open', actionArgs: { approvalProfileId: null } },
+      ]);
       expect(await deps.readActionApprovalProfileId?.(caller)).toEqual({
         approvalProfileId: null, approvalProfileTeamOrGroupDerived: false,
       });
@@ -241,6 +255,7 @@ describe('daemon Account Action Session caller context', () => {
       expect(sent).toEqual(['after Trust']);
       expect(approvalArtifacts).toMatchObject([
         { status: 'open', actionArgs: { message: 'held' } },
+        { status: 'open', actionArgs: { approvalProfileId: null } },
         { status: 'open', actionArgs: { message: 'after Undo' } },
       ]);
       expect(await deps.readActionApprovalProfileId?.(context)).toBeUndefined();
