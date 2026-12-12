@@ -129,6 +129,11 @@ export function ServiceOccurrenceLogs(props: Readonly<{
   name: string;
   active: boolean;
   onOpenEnvironment?: (() => void) | null;
+  /**
+   * The occurrence's own failure card stands where this read would say it keeps no history: its host decides that
+   * once, so a failed server gets one answer instead of two. Any other refusal still shows.
+   */
+  quietWhenUnsupported?: boolean;
 }>) {
   const { machineName } = props;
   const { theme } = useUnistyles();
@@ -179,6 +184,7 @@ export function ServiceOccurrenceLogs(props: Readonly<{
 
   const projection = logs.projection;
   if (projection?.kind === 'unavailable') {
+    if (props.quietWhenUnsupported && projection.reason === 'unsupported') return null;
     return (
       <UnavailableLogs
         reason={projection.reason}
@@ -209,6 +215,7 @@ export function ServiceOccurrenceLogs(props: Readonly<{
       const unavailable = ManagedServiceUnavailableReasonV1Schema.safeParse(
         ADMISSION_CODES.has(first.error.code) ? 'admission_unavailable' : first.error.code,
       );
+      if (unavailable.success && props.quietWhenUnsupported && unavailable.data === 'unsupported') return null;
       if (unavailable.success)
         return (
           <UnavailableLogs

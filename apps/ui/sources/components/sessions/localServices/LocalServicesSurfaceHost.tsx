@@ -312,6 +312,9 @@ function LocalServiceLogsCompanion({ serverId, occurrence, capture, occurrenceFa
                 serverId={serverId}
                 machineName={machineName}
                 active={presented}
+                // A failed or unhealthy server's capture card says why there is nothing to read; the log read does not
+                // also answer "keeps no logs" above it.
+                quietWhenUnsupported={capture !== null && occurrenceFault != null}
             />
             {capture ? (
                 <React.Suspense fallback={null}>
