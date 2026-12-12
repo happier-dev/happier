@@ -490,13 +490,14 @@ export const DeploymentEnvironmentDetail = React.memo(
     const backupContext = React.useMemo(() => backupConfigured
       ? [{ kind: 'backup' as const, serverId: props.serverId, environmentId: props.environmentId }] : undefined,
     [backupConfigured, props.serverId, props.environmentId]);
+    const navigationScope = React.useMemo(() => ({ serverId: props.serverId, accountId: props.accountId }), [props.serverId, props.accountId]);
     const catalogUpdate = useRegistryAppUpdate(detail,
-      overview && props.demand.mounted && props.demand.visible && props.demand.focused);
+      overview && props.demand.mounted && props.demand.visible && props.demand.focused,
+      props.lifetime?.scope ?? navigationScope);
     const onNavigate = props.onNavigate ?? setOwnDestination;
     // Automations sit under the Settings panel; a link to them (Project defaults) scrolls there (D16, F8).
     const automationsReveal = useSettingReveal(tab === ENVIRONMENT_AUTOMATIONS_DESTINATION.tab
       && settingsSection === ENVIRONMENT_AUTOMATIONS_DESTINATION.section ? settingsSection : null, REVEAL_DELAY_MS);
-    const navigationScope = React.useMemo(() => ({ serverId: props.serverId, accountId: props.accountId }), [props.serverId, props.accountId]);
     const buildDeploymentId = history.result.items.find(receipt => receipt.state !== DEPLOYMENT_SKIPPED_STATE_V1)?.id ?? activeId;
     const logsOffered = detail !== null && (buildDeploymentId !== null || (machineIds.length === 1 && runtime?.source.kind === 'host'));
     const navigation = useEnvironmentNavigation({ scope: navigationScope, environmentId: props.environmentId,

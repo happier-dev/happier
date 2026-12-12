@@ -13,8 +13,8 @@ import { readCurrentAppShellPluginUiProjection, readCurrentAppShellRegistrySourc
 const noSubscription = () => () => {};
 
 /** Selected reads retire only with their consumed source; source-list readers consume the whole row. */
-export function useRegistrySourceRevision(enabled = true, sourceIds?: readonly string[]): string {
-    return useRegistrySourceSelection(enabled, sourceIds).revision;
+export function useRegistrySourceRevision(enabled = true, sourceIds?: readonly string[], scope?: ServerAccountScope): string {
+    return useRegistrySourceSelection(enabled, sourceIds, undefined, scope).revision;
 }
 
 /** Lists acquire additions as a new selection, retaining unchanged source pages while it settles. */

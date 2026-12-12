@@ -2,6 +2,7 @@ import * as React from 'react';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, type RegistryUpdateCheckResultV1, type RegistryKindV1, type RegistryAppUpdateDemandV1 } from '@happier-dev/protocol/registries';
 import type { MountedAuthoringActionExecute } from '@/sync/ops/actions/sessionAuthoringActions';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useRegistryActionRead } from './useRegistryActionRead';
 import { useMachineListStatusForServer } from '@/sync/store/hooks';
 import { useRegistrySourceRevision } from './useRegistrySourceRevision';
@@ -74,15 +75,15 @@ export function useRegistryUpdateCheck(input: Readonly<{
 }
 
 /** The open Environment supplies its exact finite demand; the registry owner owns the observation. */
-export function useRegistryAppUpdate(detail: DeploymentEnvironmentDetailV1 | null, enabled: boolean) {
+export function useRegistryAppUpdate(detail: DeploymentEnvironmentDetailV1 | null, enabled: boolean, scope: ServerAccountScope) {
     const environment = detail?.environment;
     const templateRef = detail?.content?.template?.templateRef;
     const sourceId = templateRef?.sourceId;
     const itemId = templateRef?.itemId;
     const active = enabled && Boolean(environment?.capabilities.read && templateRef);
     const sourceIds = React.useMemo(() => sourceId ? [sourceId] : undefined, [sourceId]);
-    const sourceRevision = useRegistrySourceRevision(active, sourceIds);
-    const machineInventory = useMachineListStatusForServer(active ? environment?.serverId ?? '' : '');
+    const sourceRevision = useRegistrySourceRevision(active, sourceIds, scope);
+    const machineInventory = useMachineListStatusForServer(active ? scope.serverId : '');
     const input = React.useMemo(() => ({ kind: 'app' as const, environments: environment
         ? [{ environmentId: environment.id, expectedRevision: environment.revision }] : [] }), [environment?.id, environment?.revision]);
     const cacheKey = React.useMemo(() => environment && templateRef
@@ -90,6 +91,7 @@ export function useRegistryAppUpdate(detail: DeploymentEnvironmentDetailV1 | nul
         : '', [environment?.id, sourceId, itemId, templateRef?.ref]);
     const read = useRegistryActionRead('registries.updates.check', input,
         value => value, sourceRevision, active, {
+            scope,
             installMachineId: environment?.controllerMachineId,
             sourceIds,
             cacheKey,
