@@ -1124,16 +1124,19 @@ fn resolve_window_chrome_policy<R: Runtime>(
     )
 }
 
-/// Where macOS draws native traffic lights, in window points: the close button's left edge on the
-/// rail's selected tile ((rail 56 − tile 36) / 2 = 10) and the buttons' centre on the title strip's
-/// line, where the Happier logo sits (strip 40 / 2 = 20). The web geometry lives in
-/// `apps/ui/sources/components/navigation/shell/appRail/appRailMetrics.ts`. AppKit keeps the
-/// buttons' own offset inside the title bar, so their centre lands 2.25 pt above `y` (measured on a
-/// macOS build: `y` 14 drew the centre at 11.75).
+/// Where macOS draws native traffic lights, in window points: the close button's left edge and the
+/// request's `y`. They stand on the title strip's one line: the buttons' centre on the strip's
+/// centre (strip 40 / 2 = 20), level with the sidebar button, the arrows and the tabs, and the
+/// three buttons span 12 to 72 so the sidebar button can start at 84 (design lab `shell-top-1212`).
+/// The web geometry lives in `apps/ui/sources/components/navigation/shell/appRail/appRailMetrics.ts`.
+/// AppKit keeps the buttons' own offset inside the title bar. Measured on the owner's Mac (a
+/// screenshot of build 12-12, anchored on the rail tile and the strip's bottom edge): `y` 22 drew the
+/// centre at 16.1, 5.9 above `y`, and `x` 10 drew the close button's left edge at about 9. Hence
+/// `y` 26 and `x` 13. Not yet seen on a Mac build.
 #[cfg(desktop)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn native_traffic_light_inset(policy: DesktopWindowChromeRuntimePolicy) -> Option<(f64, f64)> {
-    (policy.strategy == DesktopWindowChromeStrategy::NativeMacosTrafficLights).then_some((10.0, 22.0))
+    (policy.strategy == DesktopWindowChromeStrategy::NativeMacosTrafficLights).then_some((13.0, 26.0))
 }
 
 /// Applies the chrome a window is created with: decorations and, for native macOS traffic lights,
@@ -2093,8 +2096,8 @@ mod tests {
             DesktopWindowPlatform::MacOs,
             false,
         );
-        // Close button on the rail tile's left edge; buttons centred on the logo's line.
-        assert_eq!(native_traffic_light_inset(macos), Some((10.0, 22.0)));
+        // Close button's left edge at 12 and the buttons centred on the strip's one line (20), as drawn by AppKit.
+        assert_eq!(native_traffic_light_inset(macos), Some((13.0, 26.0)));
         for platform in [DesktopWindowPlatform::Windows, DesktopWindowPlatform::Linux] {
             for native_title_bar in [false, true] {
                 let policy = resolve_desktop_window_chrome_runtime_policy(
