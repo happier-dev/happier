@@ -102,10 +102,20 @@ it.each(['ready', 'partial'] as const)('reads a cold quota subscription with its
     accountSubject: { kind: 'providerSubject', id: 'subject' }, observedAtMs: 100, fetchedAtMs: 100, staleAfterMs: 1000,
     source: 'providerHttp', confidence: 'confirmed', meters: [], subscription: { status: 'subscribed', renewal: 'on', observedAtMs: 100, staleAfterMs: 1000 } });
   const price = { amount: 17, currency: 'EUR', enteredAtMs: 100 };
+  const currentnessStarted = Promise.withResolvers<void>();
+  const releaseCurrentness = Promise.withResolvers<void>();
+  let settingsRequests = 0;
   const boundary = async (url: unknown) => {
     const path = new URL(String(url)).pathname;
-    if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-    if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+    if (path === '/v1/account/encryption/currentness') {
+      currentnessStarted.resolve();
+      await releaseCurrentness.promise;
+      return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    }
+    if (path === '/v2/account/settings') {
+      settingsRequests++;
+      return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+    }
     if (path.endsWith('/sources/resolve')) return { status: 200, data: { source, recordId: snapshot.recordId, providerAccountId: 'subject', fetchedAt: 100, staleAfterMs: 1000 } };
     if (path.endsWith('/record')) return { status: 200, data: { content: { t: 'plain', v: snapshot }, metadata: { fetchedAt: 100, staleAfterMs: 1000, status: 'ok' }, sources: [source] } };
     if (path.endsWith('/presentation')) return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, entries: [
@@ -122,9 +132,14 @@ it.each(['ready', 'partial'] as const)('reads a cold quota subscription with its
   const action = createCliConnectedServiceAction({ serverId: 'home', credentials, serverHttpBaseUrl: 'https://cold-price.test',
     isCredentialCurrent: async () => true, resolveHeaders: () => ({ 'X-Captured-Requester': 'price-reader' }),
     callMachineAction: async () => { throw new Error('No machine read'); } });
-  expect(await action({ actionId: 'connectedServices.quota.get', input: { source }, context })).toMatchObject({
-    current: { subscription: { enteredMonthlyPrice: price } },
-  });
+  const read = action({ actionId: 'connectedServices.quota.get', input: { source }, context });
+  try {
+    await Promise.race([currentnessStarted.promise, read]);
+    await vi.waitFor(() => expect(settingsRequests).toBe(1));
+  } finally {
+    releaseCurrentness.resolve();
+    await expect(read).resolves.toMatchObject({ current: { subscription: { enteredMonthlyPrice: price } } });
+  }
 });
 
 it.each(['captured', 'cold', 'retired'] as const)('reads keyless plain quota with requester authorization only while the %s requester is current', async lifetime => {

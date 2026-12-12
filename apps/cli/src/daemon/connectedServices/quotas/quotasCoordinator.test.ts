@@ -5563,6 +5563,9 @@ describe('ConnectedServiceQuotasCoordinator', () => {
 
     // The usable backup keeps the group out of exhaustion; its predictive guard still blocks application.
     expect(onQuotaLifecycleTransition).not.toHaveBeenCalled();
+    // One live quota observation and one shared final group observation for
+    // lifecycle reconstruction and soft-switch eligibility.
+    expect(readGroup).toHaveBeenCalledTimes(2);
 
     expect(switchBeforeTurn).not.toHaveBeenCalled();
     expect(predictiveSwitchGuard).toHaveBeenCalledWith({
@@ -7197,6 +7200,10 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     'reactively requests a soft switch only on an explicitly in-band usage change (failure=%s)', async (failure) => {
     const now = 1_000_000;
     const softSwitchEligibility = createSoftSwitchEligibilityFixture({ serviceId: 'openai-codex', now });
+    const readGroup = vi.fn(async (input: Parameters<NonNullable<QualifiedConnectedAccountQuotaRuntime['readGroup']>>[0]) => {
+      if (failure === 'group_read') throw new Error('synthetic group transport failure secret-placeholder');
+      return softSwitchEligibility.qualifiedConnectedAccountRuntime.readGroup!(input);
+    });
     const accountUsageStore = createProviderAccountUsageStore();
     // Active member has burned below the soft-switch threshold (15%); backup is healthy → eligible.
     accountUsageStore.recordSnapshot(
@@ -7227,10 +7234,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       accountUsageStore,
       qualifiedConnectedAccountRuntime: {
         ...softSwitchEligibility.qualifiedConnectedAccountRuntime,
-        readGroup: async (input) => {
-          if (failure === 'group_read') throw new Error('synthetic group transport failure secret-placeholder');
-          return softSwitchEligibility.qualifiedConnectedAccountRuntime.readGroup!(input);
-        },
+        readGroup,
       },
       authGroupSwitchCoordinator: { switchBeforeTurn },
       ...(failure === 'evaluation' ? {
@@ -7280,7 +7284,9 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     expect(switchBeforeTurn).not.toHaveBeenCalled();
 
     // Genuine in-band change reactively requests the soft switch, closing the poll-latency gap.
+    readGroup.mockClear();
     await coordinator.handleAccountUsageChanged({ ...change, source: 'in_band' });
+    expect(readGroup).toHaveBeenCalledTimes(1);
     if (failure !== 'none') {
       expect(diagnostics).toContainEqual(expect.objectContaining({
         event: 'quota_work_suppressed', phase: 'soft_switch', reason: `soft_switch_${failure}_failed`,

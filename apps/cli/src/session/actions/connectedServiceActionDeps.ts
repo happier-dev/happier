@@ -467,16 +467,22 @@ export function createCliConnectedServiceAction(params: Readonly<{
             const headers = authorizeRequest({ method: 'GET', path: '/v1/account/encryption/currentness' });
             if (!headers) throw Object.assign(new Error('action_authorization_unavailable'), { code: 'action_authorization_unavailable' });
             const { readAccountSettingsV2Raw } = await import("@/settings/accountSettings/updateAccountSettingsV2WithRetry");
-            const storage = await resolveCliAccountContentStorageContext({ credentials: params.credentials, serverBaseUrl: base,
+            const storageRead = resolveCliAccountContentStorageContext({ credentials: params.credentials, serverBaseUrl: base,
               authorizationHeaders: headers, signal });
+            const settingsRead = (async () => {
+              await assertReadCurrent();
+              const fetched = await host.request({ path: '/v2/account/settings', method: 'GET' });
+              await assertReadCurrent();
+              return AccountSettingsV2GetResponseSchema.parse(fetched);
+            })().then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }));
+            const storage = await storageRead;
             await assertReadCurrent();
             const source = await readAccountSettingsV2Raw({ credentials: params.credentials, signal, deps: {
               resolveAccountSettingsWriteAuthority: async () => ({ mode: storage.mode, writePolicy: storage.admittedWritePolicy }),
               fetchSettings: async () => {
-                await assertReadCurrent();
-                const fetched = await host.request({ path: '/v2/account/settings', method: 'GET' });
-                await assertReadCurrent();
-                return AccountSettingsV2GetResponseSchema.parse(fetched);
+                const settings = await settingsRead;
+                if (!settings.ok) throw settings.error;
+                return settings.value;
               },
             } });
             return createCliConnectedServiceQuotaAccountRead({ credentials: params.credentials, serverHttpBaseUrl: base,

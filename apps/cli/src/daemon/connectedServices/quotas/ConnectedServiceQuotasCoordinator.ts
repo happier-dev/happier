@@ -1943,10 +1943,6 @@ export class ConnectedServiceQuotasCoordinator {
     });
   }
 
-  private makeGroupSwitchCheckKey(input: ActiveGroupQuotaSwitchTarget): string {
-    return `${input.serviceId}\u0000${input.groupId}`;
-  }
-
   private computeBoundedJitterMs(maxMs: number): number {
     const capped = Math.max(0, Math.trunc(maxMs));
     if (capped <= 0) return 0;
@@ -2862,8 +2858,8 @@ export class ConnectedServiceQuotasCoordinator {
     signal?: AbortSignal;
     serviceId: ConnectedAccountServiceKey;
     groupId: string;
-  }>): Promise<GroupSwitchTargetEligibility> {
-    const scalarGroup = await this.readQualifiedGroupForServiceKey({
+  }>, admittedGroup?: ScalarQualifiedConnectedAccountGroup): Promise<GroupSwitchTargetEligibility> {
+    const scalarGroup = admittedGroup ?? await this.readQualifiedGroupForServiceKey({
       signal: input.signal,
       serviceId: input.serviceId,
       groupId: input.groupId,
@@ -2985,16 +2981,15 @@ export class ConnectedServiceQuotasCoordinator {
     return sessionIds;
   }
 
-  private async evaluateGroupQuotaLifecycle(input: Readonly<{
+  private evaluateGroupQuotaLifecycle(input: Readonly<{
     group: ScalarQualifiedConnectedAccountGroup;
-    changedProfileId?: string;
     now: number;
-  }>): Promise<void> {
+  }>): void {
     const group = scalarQualifiedGroupAccountUsageView(input.group);
     const evaluation = this.evaluateGroupQuotaLifecycleFromAccountUsage({
       mode: 'cold_reconstruction',
       group: input.group,
-      changedProfileId: input.changedProfileId ?? group.activeProfileId ?? '',
+      changedProfileId: group.activeProfileId ?? '',
       changedGroupGeneration: group.generation,
       now: input.now,
     });
@@ -3005,49 +3000,30 @@ export class ConnectedServiceQuotasCoordinator {
     });
   }
 
-  private async evaluateGroupQuotaLifecycleForGroup(input: Readonly<{
-    signal?: AbortSignal;
-    serviceId: ConnectedAccountServiceKey;
-    groupId: string;
-    changedProfileId?: string;
-    now: number;
-  }>): Promise<void> {
-    if (!this.onQuotaLifecycleTransition) return;
-    const group = await this.readQualifiedGroupForServiceKey({
-      signal: input.signal,
-      serviceId: input.serviceId,
-      groupId: input.groupId,
-    }).catch(error => { input.signal?.throwIfAborted(); return null; });
-    input.signal?.throwIfAborted();
-    if (!group) return;
-    await this.evaluateGroupQuotaLifecycle({
-      group,
-      ...(input.changedProfileId ? { changedProfileId: input.changedProfileId } : {}),
-      now: input.now,
-    });
-  }
-
   private async evaluateGroupQuotaLifecycleForTargets(input: Readonly<{
     signal?: AbortSignal;
     now: number;
     targets: ReadonlyArray<ActiveGroupQuotaSwitchTarget> | undefined;
-  }>): Promise<void> {
-    if (!input.targets || input.targets.length === 0) return;
+  }>): Promise<ReadonlyMap<string, ScalarQualifiedConnectedAccountGroup | null> | undefined> {
+    if (!this.onQuotaLifecycleTransition || !input.targets?.length) return;
     const targetsByGroupKey = new Map<string, ActiveGroupQuotaSwitchTarget>();
     for (const target of input.targets) {
-      targetsByGroupKey.set(`${target.serviceId}\u0000${target.groupId}`, target);
+      targetsByGroupKey.set(this.makeQuotaGroupKey(target), target);
     }
-    await Promise.all(Array.from(targetsByGroupKey.values()).map((target) =>
-      this.evaluateGroupQuotaLifecycleForGroup({
+    const observations = await Promise.all(Array.from(targetsByGroupKey, async ([key, target]) => {
+      const group = await this.readQualifiedGroupForServiceKey({
         signal: input.signal,
         serviceId: target.serviceId,
         groupId: target.groupId,
-        now: input.now,
-      }),
-    ));
+      }).catch(() => { input.signal?.throwIfAborted(); return null; });
+      input.signal?.throwIfAborted();
+      if (group) this.evaluateGroupQuotaLifecycle({ group, now: input.now });
+      return [key, group] as const;
+    }));
+    return new Map(observations);
   }
 
-  private makeQuotaLifecycleGroupKey(input: Readonly<{
+  private makeQuotaGroupKey(input: Readonly<{
     serviceId: ConnectedAccountServiceKey;
     groupId: string;
   }>): string {
@@ -3058,7 +3034,7 @@ export class ConnectedServiceQuotasCoordinator {
     serviceId: ConnectedAccountServiceKey;
     groupId: string;
   }>): ConnectedServiceAuthGroupQuotaLifecycleState {
-    return this.quotaLifecycleStateByGroupKey.get(this.makeQuotaLifecycleGroupKey(input)) ?? { status: 'unblocked' };
+    return this.quotaLifecycleStateByGroupKey.get(this.makeQuotaGroupKey(input)) ?? { status: 'unblocked' };
   }
 
   private recordQuotaLifecycleEvaluationState(input: Readonly<{
@@ -3066,7 +3042,7 @@ export class ConnectedServiceQuotasCoordinator {
     groupId: string;
     nextState: ConnectedServiceAuthGroupQuotaLifecycleState;
   }>): void {
-    const key = this.makeQuotaLifecycleGroupKey(input);
+    const key = this.makeQuotaGroupKey(input);
     if (input.nextState.status === 'unblocked') {
       this.quotaLifecycleStateByGroupKey.delete(key);
       return;
@@ -3131,10 +3107,15 @@ export class ConnectedServiceQuotasCoordinator {
   private async maybeRequestActiveGroupSwitchForSnapshot(input: Readonly<{
     signal?: AbortSignal;
     now: number;
+  }> & (Readonly<{
+    targets: readonly [ActiveGroupQuotaSwitchTarget];
+    admittedGroup: ScalarQualifiedConnectedAccountGroup;
+  }> | Readonly<{
     targets: ReadonlyArray<ActiveGroupQuotaSwitchTarget> | undefined;
-  }>): Promise<void> {
+    admittedGroup?: undefined;
+  }>)): Promise<void> {
     input.signal?.throwIfAborted();
-    await this.evaluateGroupQuotaLifecycleForTargets(input);
+    const lifecycleGroups = input.admittedGroup ? undefined : await this.evaluateGroupQuotaLifecycleForTargets(input);
     input.signal?.throwIfAborted();
 
     const authGroupSwitchCoordinator = this.authGroupSwitchCoordinator;
@@ -3142,7 +3123,7 @@ export class ConnectedServiceQuotasCoordinator {
     if (this.checkQuotaWorkGate('soft_switch').status !== 'open') return;
     const targetsByKey = new Map<string, ActiveGroupQuotaSwitchTarget[]>();
     for (const target of input.targets) {
-      const key = this.makeGroupSwitchCheckKey(target);
+      const key = this.makeQuotaGroupKey(target);
       const existingTargets = targetsByKey.get(key);
       if (existingTargets) {
         existingTargets.push(target);
@@ -3161,11 +3142,12 @@ export class ConnectedServiceQuotasCoordinator {
       );
       const firstTarget = targets[0];
       if (!firstTarget) continue;
+      const observedGroup = input.admittedGroup ?? lifecycleGroups?.get(key);
       const targetEligibility = await this.resolveSoftSwitchTargetEligibility({
         signal: input.signal,
         serviceId: firstTarget.serviceId,
         groupId: firstTarget.groupId,
-      });
+      }, observedGroup ?? undefined);
       if (targetEligibility.status === 'no_eligible_target') {
         this.recordNoEligibleSoftSwitchTarget(targetEligibility);
         if (targetEligibility.retryAfterMs !== null) {
@@ -3366,10 +3348,7 @@ export class ConnectedServiceQuotasCoordinator {
     input.signal?.throwIfAborted();
     if (!group) return;
 
-    // Lifecycle emission FIRST (mirrors the poll ordering: record → lifecycle edge → soft-switch). The
-    // reactive soft-switch below runs the shared `maybeRequestActiveGroupSwitchForSnapshot`, whose own
-    // `evaluateGroupQuotaLifecycleForTargets` would otherwise consume the lifecycle edge before this
-    // account-usage evaluation could emit it.
+    // Emit the live lifecycle edge before using this same group observation for soft switching.
     if (listener) {
       const evaluation = this.evaluateGroupQuotaLifecycleFromAccountUsage({
         mode: 'live_account_usage_change',
@@ -3414,6 +3393,7 @@ export class ConnectedServiceQuotasCoordinator {
       await this.maybeRequestActiveGroupSwitchForSnapshot({
         signal: input.signal,
         now: this.now(),
+        admittedGroup: group,
         targets: [{
           sessionId: changedSessionId,
           serviceId: input.serviceId,
