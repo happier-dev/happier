@@ -1756,7 +1756,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.connect.sourceServer": "資料庫伺服器",
   "plugins.database.connect.sourceServerDetail": "其位址儲存為已儲存的密鑰",
   "plugins.database.connect.teamId": "團隊 ID",
-  "plugins.database.connect.test": "測試並連線",
+  "plugins.database.connect.test": "以私密方式連線",
   "plugins.database.connect.unshare": "停止與團隊分享",
   "plugins.database.connection.unverifiedServer": "連線已加密，但服務提供者無法證明這是你的資料庫伺服器。",
   "plugins.database.done": "完成",

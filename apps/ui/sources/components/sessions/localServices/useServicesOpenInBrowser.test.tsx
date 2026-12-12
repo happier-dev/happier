@@ -254,7 +254,8 @@ describe('useServicesOpenInBrowser', () => {
             await vi.waitFor(() => expect(screen.findByTestId('retained-services-row:inventory:open-feed-open')).toBeTruthy());
             expect(screen.getTextContent()).toContain('Running');
             await screen.pressByTestIdAsync('retained-services-row:inventory:open-feed-open');
-            expect(pane!.scopeState?.details.isOpen).toBe(true);
+            // The press settles through the Action front door before the pane opens.
+            await vi.waitFor(() => expect(pane!.scopeState?.details.isOpen).toBe(true));
             expect(pane!.scopeState?.details.tabs.map(tab => tab.kind)).toEqual(['browser-view']);
             expect(watchSignals.length).toBeGreaterThan(0);
             expect(watchSignals.every(signal => signal.aborted)).toBe(true);

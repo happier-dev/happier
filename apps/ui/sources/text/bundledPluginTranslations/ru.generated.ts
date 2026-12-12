@@ -1756,7 +1756,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.connect.sourceServer": "Сервер базы данных",
   "plugins.database.connect.sourceServerDetail": "Его адрес хранится как сохранённый секрет",
   "plugins.database.connect.teamId": "ID Команды",
-  "plugins.database.connect.test": "Проверить и подключить",
+  "plugins.database.connect.test": "Подключить приватно",
   "plugins.database.connect.unshare": "Прекратить доступ для Команды",
   "plugins.database.connection.unverifiedServer": "Подключение зашифровано, но провайдер не может подтвердить, что это ваш сервер базы данных.",
   "plugins.database.done": "Готово",

@@ -10,6 +10,7 @@ import {
 } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 
 vi.mock('expo-router', async () => {
@@ -45,6 +46,8 @@ const { useServerCredentialAccountScopeBindings } =
   await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 const { resolveServerProfileScopeIdForIdentifier } =
   await import('@/sync/domains/server/serverProfiles');
+const { createFrontDoorRuntimeActionExecutor } =
+  await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
 const { LocalServiceSetupConsentContinuation } =
   await import('./LocalServiceSetupConsentContinuation');
 
@@ -176,23 +179,32 @@ async function mountContinuation() {
   } as never);
   // The Action front door is the boundary: the first Start asks for setup, a decided retry runs it.
   const prepares: unknown[] = [];
-  const runtimeActionExecute = vi.fn(
-    async (request: { actionId: string; input: unknown }) => {
-      expect(request.actionId).toBe('projects.prepare');
-      prepares.push(request.input);
+  const confirmations: boolean[] = [];
+  const answerPrepare =
+    (confirmed: boolean): ReturnType<typeof createDefaultActionExecutor>['execute'] =>
+    async (actionId, input) => {
+      expect(actionId).toBe('projects.prepare');
+      prepares.push(input);
+      confirmations.push(confirmed);
       return {
-        operation:
-          prepares.length === 1
-            ? held
-            : setupOperation(serverId, workspace, {
-                operationId: 'held-setup',
-                revision: 2,
-                state: 'running',
-                startedAt: 101,
-              }),
+        ok: true,
+        result: {
+          operation:
+            prepares.length === 1
+              ? held
+              : setupOperation(serverId, workspace, {
+                  operationId: 'held-setup',
+                  revision: 2,
+                  state: 'running',
+                  startedAt: 101,
+                }),
+        },
       };
-    },
-  );
+    };
+  const runtimeActionExecute = createFrontDoorRuntimeActionExecutor({
+    execute: answerPrepare(false),
+    executeConfirmed: answerPrepare(true),
+  });
   const settled: boolean[] = [];
   function Harness() {
     const binding = useServerCredentialAccountScopeBindings([serverId]).get(
@@ -211,7 +223,7 @@ async function mountContinuation() {
           } as never,
         }}
         binding={binding}
-        runtimeActionExecute={runtimeActionExecute as never}
+        runtimeActionExecute={runtimeActionExecute}
         onComplete={(accepted) => settled.push(accepted)}
         testID={TEST_ID}
       />
@@ -224,6 +236,7 @@ async function mountContinuation() {
     serverId,
     workspace,
     prepares,
+    confirmations,
     trustMutations,
     settled,
     connection,
@@ -237,6 +250,7 @@ describe('Service Start setup consent', () => {
       serverId,
       workspace,
       prepares,
+      confirmations,
       trustMutations,
       settled,
       connection,
@@ -259,6 +273,8 @@ describe('Service Start setup consent', () => {
         ...(choice === 'skip' ? { skipForInvocation: true } : { consentScope: 'thisTime' }),
         heldOperationId: 'held-setup',
       });
+      // The decision is the person's own confirmation of this review; opening it was not.
+      expect(confirmations).toEqual([false, true]);
       expect(trustMutations).toEqual([]);
       expect(settled).toEqual([]);
       await act(async () => {
@@ -293,48 +309,31 @@ describe('Service Start setup consent', () => {
       serverId,
       workspace,
       prepares,
+      confirmations,
       trustMutations,
       settled,
       connection,
     } = await mountContinuation();
     try {
-      machineTransport.read
-        .mockResolvedValueOnce({
-          kind: 'found',
-          operation: setupOperation(serverId, workspace, {
-            operationId: 'held-setup',
-            state: 'accepted',
-            revision: 1,
-            setupReview: {
-              kind: 'pendingApproval',
-              code: 'project_setup_consent_required',
-              reviewedEffectDigest: DIGEST,
-              reviewedEffect: { v: 1, purpose: 'setup' },
-            },
-          } as never),
-        })
-        .mockResolvedValueOnce({
-          kind: 'found',
-          operation: setupOperation(serverId, workspace, {
-            operationId: 'held-setup',
-            state: 'running',
-            startedAt: 101,
-            revision: 2,
-          }),
-        });
       await act(async () => {
         await screen.pressByTestIdAsync(`${REVIEW}.scope:untilChanged`);
       });
       await act(async () => {
         await screen.pressByTestIdAsync(`${REVIEW}-approve`);
       });
-      await vi.waitFor(() => expect(trustMutations).toHaveLength(1));
-      expect(trustMutations[0]).toMatchObject({
-        project: { serverId, projectId: 'project-lumen' },
-        expectedRevision: 'absent',
-        content: { t: 'plain', v: { reviewedEffectDigest: DIGEST } },
+      await vi.waitFor(() => expect(prepares).toHaveLength(2));
+      // The same held setup resumes with the remembered scope. The Action's own effect records the
+      // trust (`projects.prepare`), so this card never writes it beside the Action.
+      expect(prepares[1]).toEqual({
+        workspace,
+        phase: 'setup',
+        expectedEffectDigest: DIGEST,
+        consentScope: 'untilChanged',
+        heldOperationId: 'held-setup',
       });
-      expect(prepares).toHaveLength(1);
+      expect(confirmations).toEqual([false, true]);
+      expect(trustMutations).toEqual([]);
+      expect(settled).toEqual([]);
       await act(async () => {
         actionOperationStore.mergeSnapshots({
           serverId,

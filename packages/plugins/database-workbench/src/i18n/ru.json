@@ -98,7 +98,7 @@
   "plugins.database.connect.name": "Имя подключения",
   "plugins.database.connect.openFile": "Открыть файл SQLite",
   "plugins.database.connect.pending": "Ожидает подтверждения.",
-  "plugins.database.connect.test": "Проверить и подключить",
+  "plugins.database.connect.test": "Подключить приватно",
   "plugins.database.connect.source": "Что подключить",
   "plugins.database.connect.sourceServer": "Сервер базы данных",
   "plugins.database.connect.sourceServerDetail": "Его адрес хранится как сохранённый секрет",

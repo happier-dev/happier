@@ -1756,7 +1756,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.connect.sourceServer": "Un servidor de bases de dades",
   "plugins.database.connect.sourceServerDetail": "La seva adreça, desada com a secret",
   "plugins.database.connect.teamId": "ID de l’equip",
-  "plugins.database.connect.test": "Prova i connecta",
+  "plugins.database.connect.test": "Connecta en privat",
   "plugins.database.connect.unshare": "Deixa de compartir amb l’equip",
   "plugins.database.connection.unverifiedServer": "La connexió està xifrada, però el proveïdor no pot demostrar que aquest sigui el teu servidor de base de dades.",
   "plugins.database.done": "Fet",

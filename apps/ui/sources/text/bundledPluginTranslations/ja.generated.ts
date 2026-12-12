@@ -1756,7 +1756,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.connect.sourceServer": "データベースサーバー",
   "plugins.database.connect.sourceServerDetail": "アドレスは保存済みシークレットとして保管",
   "plugins.database.connect.teamId": "チーム ID",
-  "plugins.database.connect.test": "テストして接続",
+  "plugins.database.connect.test": "非公開で接続",
   "plugins.database.connect.unshare": "チームとの共有を停止",
   "plugins.database.connection.unverifiedServer": "接続は暗号化されていますが、プロバイダーはこれがあなたのデータベースサーバーであることを証明できません。",
   "plugins.database.done": "完了",

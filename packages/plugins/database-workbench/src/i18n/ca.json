@@ -98,7 +98,7 @@
   "plugins.database.connect.name": "Nom de la connexió",
   "plugins.database.connect.openFile": "Obre el fitxer SQLite",
   "plugins.database.connect.pending": "En espera d’aprovació.",
-  "plugins.database.connect.test": "Prova i connecta",
+  "plugins.database.connect.test": "Connecta en privat",
   "plugins.database.connect.source": "Què vols connectar",
   "plugins.database.connect.sourceServer": "Un servidor de bases de dades",
   "plugins.database.connect.sourceServerDetail": "La seva adreça, desada com a secret",

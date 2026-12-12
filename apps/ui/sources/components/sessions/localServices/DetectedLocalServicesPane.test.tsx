@@ -218,12 +218,12 @@ describe('DetectedLocalServicesPane', () => {
             await pressTestInstanceAsync(screen.findByTestId('use-saved-key'), 'Use');
             expect(screen.findAllByProps({ accessibilityLabel: 'Connection name' }).length).toBeGreaterThan(0);
             expect(collectText(screen.findByTestId('add-saved-key')!)).toBe(savedRef);
-            expect(control.presentation('Test and connect')?.disabled).toBe(false);
+            expect(control.presentation('Connect privately')?.disabled).toBe(false);
             const name = screen.findAllByProps({ accessibilityLabel: 'Connection name' })
                 .find(node => typeof node.props.onChangeText === 'function' || typeof node.props.onChange === 'function');
             await act(async () => { changeTextTestInstance(name, 'Keep this draft', 'Connection name'); });
             let submitted!: Promise<unknown>;
-            await act(async () => { submitted = control.press('Test and connect'); });
+            await act(async () => { submitted = control.press('Connect privately'); });
             expect(connect).toHaveBeenCalledWith(expect.objectContaining({
                 input: expect.objectContaining({ savedSecretRef: savedRef, label: 'Keep this draft' }),
             }));

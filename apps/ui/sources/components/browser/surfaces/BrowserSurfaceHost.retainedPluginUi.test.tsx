@@ -457,13 +457,14 @@ describe('retained Browser through the external plugin-UI Action API', () => {
         await flushHookEffects();
         expect(store.getPortalSnapshot().map(entry => entry.slotId)).toEqual(['diagnostics-slot']);
         expect(reader!.readCurrentUiContext()?.navigation.area).toBe('workspace');
-        const command = reader!.readCurrentUiContext()?.commands.find(command => command.title === 'Browser targets need attention: Details');
-        expect(command).toBeDefined();
+        // Invoking it below proves it is this card's own disclosure, so the label alone selects it.
+        const commands = reader!.readCurrentUiContext()?.commands.filter(command => command.title.endsWith(': Technical details')) ?? [];
+        expect(commands).toHaveLength(1);
         const toggle = 'browser-view-details-surface-launchpad-error-details-toggle';
         const code = 'browser-view-details-surface-launchpad-error-details-code';
         await act(async () => {
             expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
-                input: { commandId: command!.id }, context: { surface: 'agent' } })).toMatchObject({ ok: true });
+                input: { commandId: commands[0]!.id }, context: { surface: 'agent' } })).toMatchObject({ ok: true });
         });
         expect(screen.findByTestId(code)?.props.children).toBe('request_failed');
         await screen.pressByTestIdAsync(toggle);
@@ -522,8 +523,10 @@ describe('retained Browser through the external plugin-UI Action API', () => {
             await act(async () => { mounted.pane.current!.openDetailsTab({ key: 'other', kind: 'file', title: 'Other',
                 resource: { kind: 'file', path: 'other.txt' } }, { intent: 'pinned' }); });
             await mounted.screen.pressByTestIdAsync(`close-${toTestIdSafeValue(mounted.browserTab.key)}`);
+            // The strip waits for the Browser view's own close before it removes the tab.
+            await vi.waitFor(() => expect(mounted.pane.current!.scopeState?.details.tabs
+                .some(tab => tab.key === mounted.browserTab.key)).toBe(false));
             await flushHookEffects();
-            expect(mounted.pane.current!.scopeState?.details.tabs.some(tab => tab.key === mounted.browserTab.key)).toBe(false);
             expect(mounted.store.getPortalSnapshot().map(entry => entry.slotId)).toEqual(['sibling-slot']);
             expect(mounted.subscriptions()).toBe(0);
             expect(mounted.siblingSubscriptions()).toBe(1);

@@ -1756,7 +1756,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.connect.sourceServer": "Un server di database",
   "plugins.database.connect.sourceServerDetail": "Il suo indirizzo, salvato come segreto",
   "plugins.database.connect.teamId": "ID del team",
-  "plugins.database.connect.test": "Verifica e connetti",
+  "plugins.database.connect.test": "Connetti in privato",
   "plugins.database.connect.unshare": "Interrompi la condivisione con il team",
   "plugins.database.connection.unverifiedServer": "La connessione è cifrata, ma il provider non può dimostrare che questo sia il tuo server di database.",
   "plugins.database.done": "Fine",

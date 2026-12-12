@@ -98,7 +98,7 @@
   "plugins.database.connect.name": "Nazwa połączenia",
   "plugins.database.connect.openFile": "Otwórz plik SQLite",
   "plugins.database.connect.pending": "Oczekiwanie na zatwierdzenie.",
-  "plugins.database.connect.test": "Sprawdź i połącz",
+  "plugins.database.connect.test": "Połącz prywatnie",
   "plugins.database.connect.source": "Co połączyć",
   "plugins.database.connect.sourceServer": "Serwer bazy danych",
   "plugins.database.connect.sourceServerDetail": "Jego adres, zapisany jako sekret",
