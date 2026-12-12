@@ -12541,6 +12541,7 @@ const machineDetailPageTranslations = { pl: translated({
                 resumeNow: "Wznów teraz",
                 noPressure: ({ machine }) => `${machine} nie zgłasza presji pamięci, więc Happier nie odróżni pełnej pamięci podręcznej od prawdziwego niedoboru. Bezczynne sesje, sprzątanie pozostałości i utrzymywanie w gotowości działają jak zwykle.`,
                 samplerUnavailable: ({ machine }) => `Happier nie może teraz odczytać presji pamięci na ${machine}. Bezczynne sesje, sprzątanie pozostałości i utrzymywanie w gotowości działają jak zwykle.`,
+                otherMonitors: "Inne usługi monitorujące pamięć",
                 levelTitle: "Działaj, gdy presja pamięci jest",
                 levelElevated: "Podwyższona",
                 levelCritical: "Krytyczna",

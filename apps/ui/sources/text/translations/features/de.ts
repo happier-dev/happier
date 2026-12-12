@@ -12518,6 +12518,7 @@ const machineDetailPageTranslations = { de: translated({
                 resumeNow: "Jetzt fortsetzen",
                 noPressure: ({ machine }) => `${machine} meldet keinen Speicherdruck, daher kann Happier einen vollen Cache nicht von echtem Mangel unterscheiden. Inaktive Sitzungen, das Aufräumen von Zurückgelassenem und Wachbleiben funktionieren wie gewohnt.`,
                 samplerUnavailable: ({ machine }) => `Happier kann den Speicherdruck auf ${machine} gerade nicht lesen. Inaktive Sitzungen, das Aufräumen von Zurückgelassenem und Wachbleiben funktionieren wie gewohnt.`,
+                otherMonitors: "Weitere Dienste zur Speicherüberwachung",
                 levelTitle: "Eingreifen bei Speicherdruck",
                 levelElevated: "Erhöht",
                 levelCritical: "Kritisch",

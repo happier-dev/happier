@@ -71,6 +71,10 @@ export const MemoryGuardSection = React.memo(function MemoryGuardSection(props: 
                     onToggle={enabled => save('memory', { memoryGuard: { enabled } })}
                     bottomElement={pauseLink ? <View style={styles.inlineAction}>{pauseLink}</View> : undefined} />
             )}
+            {view?.otherMemoryGuards?.length ? (
+                <Item testID="machine-guard-other-memory-monitors" mode="info"
+                    title={t('machineGuard.memory.otherMonitors')} subtitle={view.otherMemoryGuards.join(', ')} />
+            ) : null}
             {row.kind !== 'unavailable' && guard.enabled ? (
                 <GuardChoiceRow testID="machine-guard-level" title={t('machineGuard.memory.levelTitle')}
                     value={guard.actAt} editable={editable} failed={failure('level')} awaiting={props.awaiting('level')}

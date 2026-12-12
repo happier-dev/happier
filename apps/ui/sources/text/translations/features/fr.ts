@@ -12542,6 +12542,7 @@ const machineDetailPageTranslations = { fr: translated({
                 resumeNow: "Reprendre maintenant",
                 noPressure: ({ machine }) => `${machine} ne communique pas la pression mémoire, Happier ne peut donc pas distinguer un cache plein d’une vraie pénurie. Les sessions inactives, le nettoyage des restes et le maintien en éveil fonctionnent comme d’habitude.`,
                 samplerUnavailable: ({ machine }) => `Happier ne peut pas lire la pression mémoire sur ${machine} pour le moment. Les sessions inactives, le nettoyage des restes et le maintien en éveil fonctionnent comme d’habitude.`,
+                otherMonitors: "Autres services de surveillance de la mémoire",
                 levelTitle: "Intervenir quand la pression mémoire est",
                 levelElevated: "Élevée",
                 levelCritical: "Critique",

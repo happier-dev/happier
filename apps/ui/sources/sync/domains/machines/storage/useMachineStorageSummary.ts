@@ -23,12 +23,13 @@ function joinCapacity(summary: HappierStorageSummaryV1 | null, capacity: VitalsV
     let changed = false;
     const volumes = summary.volumes.map(volume => {
         const current = byId.get(volume.volume.volumeId);
-        if (!current || (volume.totalBytes === current.totalBytes && volume.freeBytes === current.availableBytes
-            && volume.availableIncludingPurgeableBytes === current.availableIncludingPurgeableBytes)) return volume;
+        if (!current) return volume;
+        const availableIncludingPurgeableBytes = current.availableIncludingPurgeableBytes ?? volume.availableIncludingPurgeableBytes;
+        if (volume.totalBytes === current.totalBytes && volume.freeBytes === current.availableBytes
+            && volume.availableIncludingPurgeableBytes === availableIncludingPurgeableBytes) return volume;
         changed = true;
-        const { availableIncludingPurgeableBytes: _previousPurgeable, ...storageFacts } = volume;
-        return { ...storageFacts, totalBytes: current.totalBytes, freeBytes: current.availableBytes,
-            ...(current.availableIncludingPurgeableBytes === undefined ? {} : { availableIncludingPurgeableBytes: current.availableIncludingPurgeableBytes }) };
+        return { ...volume, totalBytes: current.totalBytes, freeBytes: current.availableBytes,
+            ...(availableIncludingPurgeableBytes === undefined ? {} : { availableIncludingPurgeableBytes }) };
     });
     return changed ? { ...summary, volumes } : summary;
 }

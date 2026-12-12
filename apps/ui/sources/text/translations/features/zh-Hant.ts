@@ -12421,6 +12421,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 resumeNow: "立即恢復",
                 noPressure: ({ machine }) => `${machine} 不回報記憶體壓力，因此 Happier 無法區分快取佔滿與真正的記憶體不足。閒置工作階段、遺留程序清理和保持喚醒照常工作。`,
                 samplerUnavailable: ({ machine }) => `Happier 目前無法讀取 ${machine} 的記憶體壓力。閒置工作階段、遺留程序清理和保持喚醒照常工作。`,
+                otherMonitors: "其他記憶體監控服務",
                 levelTitle: "記憶體壓力達到以下級別時採取行動",
                 levelElevated: "偏高",
                 levelCritical: "嚴重",

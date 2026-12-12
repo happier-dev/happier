@@ -2003,6 +2003,7 @@ export const english = {
             resumeNow: 'Resume now',
             noPressure: ({ machine }: { machine: string }) => `${machine} doesn’t report memory pressure, so Happier can’t tell a full cache from a real shortage. Idle sessions, left-behind cleanup and keep awake work as usual.`,
             samplerUnavailable: ({ machine }: { machine: string }) => `Happier can’t read memory pressure on ${machine} right now. Idle sessions, left-behind cleanup and keep awake work as usual.`,
+            otherMonitors: 'Other memory monitors',
             levelTitle: 'Act when memory pressure is',
             levelElevated: 'Elevated',
             levelCritical: 'Critical',

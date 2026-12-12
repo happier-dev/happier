@@ -12507,6 +12507,7 @@ const machineDetailPageTranslations = { ca: translated({
                 resumeNow: "Reprèn ara",
                 noPressure: ({ machine }) => `${machine} no informa de la pressió de memòria, així que Happier no pot distingir una memòria cau plena d’una manca real. Les sessions inactives, la neteja del que queda enrere i mantenir actiu funcionen com sempre.`,
                 samplerUnavailable: ({ machine }) => `Happier no pot llegir ara la pressió de memòria de ${machine}. Les sessions inactives, la neteja del que queda enrere i mantenir actiu funcionen com sempre.`,
+                otherMonitors: "Altres serveis que supervisen la memòria",
                 levelTitle: "Actua quan la pressió de memòria és",
                 levelElevated: "Elevada",
                 levelCritical: "Crítica",

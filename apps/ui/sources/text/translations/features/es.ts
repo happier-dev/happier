@@ -12402,6 +12402,7 @@ const machineDetailPageTranslations = { es: translated({
                 resumeNow: "Reanudar ahora",
                 noPressure: ({ machine }) => `${machine} no informa de la presión de memoria, así que Happier no puede distinguir una caché llena de una escasez real. Las sesiones inactivas, la limpieza de lo que se queda atrás y mantener activo funcionan como siempre.`,
                 samplerUnavailable: ({ machine }) => `Happier no puede leer ahora la presión de memoria de ${machine}. Las sesiones inactivas, la limpieza de lo que se queda atrás y mantener activo funcionan como siempre.`,
+                otherMonitors: "Otros servicios que vigilan la memoria",
                 levelTitle: "Actuar cuando la presión de memoria sea",
                 levelElevated: "Elevada",
                 levelCritical: "Crítica",

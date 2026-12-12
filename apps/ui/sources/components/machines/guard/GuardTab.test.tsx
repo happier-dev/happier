@@ -110,6 +110,14 @@ beforeEach(async () => { await home.reset(); machineGuardStore.reset(); transpor
 afterEach(async () => { standardCleanup(); machineGuardStore.reset(); storage.setState(before); await home.reset(); });
 
 describe('GuardTab', () => {
+    it('shows only the system memory guards reported by the Machine', async () => {
+        guardAnswer.current = createMachineGuardViewFixture({ ...VIEW, otherMemoryGuards: ['systemd-oomd'] });
+        const { screen } = await mount({ overrides: { metadata: { ...machine().metadata!, platform: 'linux' } } });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-guard-candidate-browser-1')).not.toBeNull()); });
+        expect(screen.getTextContent()).toContain('systemd-oomd');
+        expect(screen.getTextContent()).not.toContain('earlyoom');
+    });
+
     it('presents untitled Session ladder and idle rows using the canonical localized fallback', async () => {
         guardAnswer.current = createMachineGuardViewFixture({ ...VIEW,
             policy: { ...VIEW.policy, idleSessions: { ...VIEW.policy.idleSessions, enabled: true } },

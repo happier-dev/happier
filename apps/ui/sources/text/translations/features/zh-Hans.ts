@@ -12401,6 +12401,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 resumeNow: "立即恢复",
                 noPressure: ({ machine }) => `${machine} 不上报内存压力，因此 Happier 无法区分缓存占满与真正的内存不足。空闲会话、遗留进程清理和保持唤醒照常工作。`,
                 samplerUnavailable: ({ machine }) => `Happier 目前无法读取 ${machine} 的内存压力。空闲会话、遗留进程清理和保持唤醒照常工作。`,
+                otherMonitors: "其他内存监控服务",
                 levelTitle: "内存压力达到以下级别时采取行动",
                 levelElevated: "偏高",
                 levelCritical: "严重",

@@ -3,7 +3,7 @@ import { Server } from 'socket.io';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createDeferred, renderScreen } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, readRpcRequestDisposition, socketRpcCodec } from '@happier-dev/sync-client';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { MachineVitalsGetInputV1Schema, MachineVitalsSnapshotV1Schema } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
@@ -222,6 +222,62 @@ function vitals(sampledAt = Date.now()) {
         disk: { reported: true, volumes: [] }, network: { reported: true, rxBps: 12, txBps: 3 },
     }, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } });
 }
+
+it.each([500, undefined])('joins live Vitals capacity into Storage with APFS estimate %s', async estimate => {
+    await withMachineHome(async home => {
+        const key = { serverId: home.serverId, expectedAccountId: 'owner', machineId: 'shared-machine' };
+        const now = Date.now();
+        const sample = (sampledAt: number, availableBytes: number, busyPct = 20) => ({
+            ...vitals(sampledAt).sample!,
+            cpu: { reported: true as const, busyPct },
+            disk: { reported: true as const, volumes: [{ id: 'disk', label: 'System', mount: '/', totalBytes: 1000, availableBytes,
+                ...(estimate === undefined ? {} : { availableIncludingPurgeableBytes: estimate }) }] },
+        });
+        const stored = HappierStorageSummaryV1Schema.parse({ revision: 1, sizedAt: now, categories: [], suggestionsTop: [],
+            volumes: [{ volume: { volumeId: 'disk', label: 'System', mountPath: '/' }, totalBytes: 1000,
+                freeBytes: 100, availableIncludingPurgeableBytes: 400, happierBytes: 100, pileBytes: 20, pileFreesBytes: 10, trashBytes: 0 },
+            { volume: { volumeId: 'other', label: 'Other', mountPath: '/other' }, totalBytes: 1000,
+                freeBytes: 100, happierBytes: 0, pileBytes: 0, pileFreesBytes: 0, trashBytes: 0 }],
+            pile: { count: 1, freesBytes: 10, droppedSinceLastView: [] }, trash: { count: 0, allocatedBytes: 0 },
+            wholeDisk: { enabled: false, scans: [] } });
+        home.setAnswer(async call => {
+            if (call.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) await call.reply(stored);
+            if (call.method === RPC_METHODS.MACHINES_VITALS_GET) await call.reply({ ...vitals(now), sample: sample(now, 200) });
+        });
+        const watches = () => home.calls.filter(call => call.method === RPC_METHODS.DAEMON_VITALS_WATCH);
+        const reads = () => home.calls.filter(call => call.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET || call.method === RPC_METHODS.MACHINES_VITALS_GET);
+        let renders = 0;
+        const hook = await renderHook(() => { renders++; return useMachineStorageSummary(key); });
+        try {
+            await vi.waitFor(async () => {
+                await flushHookEffects();
+                expect(hook.getCurrent().summary?.volumes[0]?.freeBytes).toBe(200);
+                expect(watches()).toHaveLength(1);
+            });
+            const retained = machineStorageStore.getState(key).summary;
+            const readCount = reads().length;
+            await act(async () => { await watches()[0]!.reply({ changed: true, samples: [sample(now + 100, 300)] }); });
+            await vi.waitFor(async () => {
+                await flushHookEffects();
+                expect(hook.getCurrent().summary?.volumes[0]?.freeBytes).toBe(300);
+                expect(watches()).toHaveLength(2);
+            });
+            const joined = hook.getCurrent().summary;
+            const renderCount = renders;
+            await act(async () => { await watches()[1]!.reply({ changed: true, samples: [sample(now + 200, 300, 70)] }); });
+            await vi.waitFor(() => expect(watches()).toHaveLength(3));
+            await flushHookEffects();
+            expect(joined?.volumes[0]).toMatchObject({ freeBytes: 300, availableIncludingPurgeableBytes: estimate ?? 400, happierBytes: 100, pileFreesBytes: 10 });
+            expect(joined?.volumes[1]).toBe(retained?.volumes[1]);
+            expect(joined?.pile).toBe(retained?.pile);
+            expect(machineStorageStore.getState(key).summary).toBe(retained);
+            expect(hook.getCurrent().summary).toBe(joined);
+            expect(renders).toBe(renderCount);
+            expect(reads()).toHaveLength(readCount);
+            expect(home.calls.filter(call => call.method === RPC_METHODS.DAEMON_STORAGE_WATCH)).toHaveLength(1);
+        } finally { await hook.unmount(); }
+    });
+});
 
 it('keeps SCM workspace observation parked, delivers changes and native failure reasons, and cancels all demand', async () => {
     const { watchMachineScmWorkspaceChanges } = await import('@/sync/ops/scm/machineScmWorkspaceWatch');

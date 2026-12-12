@@ -12461,6 +12461,7 @@ const machineDetailPageTranslations = { ja: translated({
                 resumeNow: "今すぐ再開",
                 noPressure: ({ machine }) => `${machine} はメモリプレッシャーを報告しないため、Happier はキャッシュが満杯なだけなのか本当に不足しているのかを区別できません。使われていないセッション、残ったものの片付け、スリープ防止は通常どおり動作します。`,
                 samplerUnavailable: ({ machine }) => `現在 ${machine} のメモリプレッシャーを読み取れません。使われていないセッション、残ったものの片付け、スリープ防止は通常どおり動作します。`,
+                otherMonitors: "メモリを監視しているその他のサービス",
                 levelTitle: "メモリプレッシャーが次のとき動作する",
                 levelElevated: "高め",
                 levelCritical: "危険",
