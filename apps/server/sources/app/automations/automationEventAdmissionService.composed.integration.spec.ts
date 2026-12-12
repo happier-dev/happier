@@ -1113,6 +1113,9 @@ describe("Automation Event admission", () => {
             () => db.automationRun.deleteMany(),
             () => db.automationAssignment.deleteMany(),
             () => db.automation.deleteMany(),
+            () => db.deploymentEnvironment.deleteMany(),
+            () => db.projectSource.deleteMany(),
+            () => db.artifact.deleteMany(),
             () => db.managedMachinePreset.deleteMany(),
             () => db.machinePoolMember.deleteMany(),
             () => db.machinePool.deleteMany(),
@@ -2675,7 +2678,7 @@ describe("Automation Event admission", () => {
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(1);
     });
 
-    it.each(["default", "allow_concurrent"] as const)("uses the sealed %s overlap policy for the same E2EE Event subject", async (policy) => {
+    it.each(["default", "allow_concurrent", "retained preview"] as const)("uses %s overlap admission for the same E2EE Event subject", async (policy) => {
         await seed();
         const { e2ee } = await configureE2eeEventAutomation();
         const fixture = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Handle encrypted Event" });
@@ -2693,6 +2696,23 @@ describe("Automation Event admission", () => {
         await db.automation.update({ where: { id: AUTOMATION_ID }, data: {
             templateCiphertext: recipe.serialized, targetType: null,
         } });
+        if (policy === "retained preview") {
+            const source = await db.projectSource.create({ data: {
+                createdByAccountId: ACCOUNT_ID, name: "Preview source", audience: [], attachments: [],
+            } });
+            const content = await db.artifact.create({ data: {
+                id: randomUUID(), accountId: ACCOUNT_ID,
+                header: Buffer.alloc(0), body: Buffer.alloc(0), dataEncryptionKey: Buffer.alloc(0),
+            } });
+            const environment = await db.deploymentEnvironment.create({ data: {
+                projectSourceId: source.id, createdByAccountId: ACCOUNT_ID, controllerMachineId: MACHINE_ID,
+                protection: "nonProduction", purpose: "standard", deployerMode: "managers",
+                contentArtifactId: content.id, contentHeaderVersion: 0, contentBodyVersion: 0,
+            } });
+            await db.automation.update({ where: { id: AUTOMATION_ID }, data: {
+                deploymentEnvironmentId: environment.id, deploymentPreviewRole: "preview_admission",
+            } });
+        }
         const admit = async (occurrenceId: string) => {
             const event = input({ occurrenceId });
             const { seq } = await db.account.findUniqueOrThrow({ where: { id: ACCOUNT_ID }, select: { seq: true } });
@@ -2708,7 +2728,7 @@ describe("Automation Event admission", () => {
                     definitions: hostEvidence.definitions.map(definition => ({
                         ...definition,
                         workflowSubject: { subjectKind: "plugin", subjectKey: "A".repeat(43) },
-                        ...(policy === "default" ? {} : { overlapPolicy: policy }),
+                        ...(policy === "allow_concurrent" ? { overlapPolicy: policy } : {}),
                     })),
                 },
             });
@@ -2716,9 +2736,16 @@ describe("Automation Event admission", () => {
         const first = (await admit("first-encrypted-event")).results[0];
         expect(first).toMatchObject({ kind: "admitted" });
         if (first?.kind !== "admitted") throw new Error("Expected an encrypted Event Run");
-        await expect(admit("another-encrypted-event")).resolves.toMatchObject({
-            results: [policy === "allow_concurrent" ? { kind: "admitted" } : { kind: "skipped", reason: "overlap_coalesced" }],
-        });
+        const second = (await admit("another-encrypted-event")).results[0];
+        expect(second).toMatchObject(policy === "default"
+            ? { kind: "skipped", reason: "overlap_coalesced" }
+            : { kind: "admitted" });
+        if (second?.kind === "admitted") {
+            expect(second.runId).not.toBe(first.runId);
+            await expect(admit("another-encrypted-event")).resolves.toMatchObject({
+                results: [{ kind: "rejoined", runId: second.runId }],
+            });
+        }
         if (policy === "default") {
             await expect(listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID }))
                 .resolves.toEqual([expect.objectContaining({

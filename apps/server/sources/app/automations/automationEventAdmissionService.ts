@@ -249,12 +249,26 @@ const currentEventAdmissionTriggerSelect = {
     watcherPluginId: true,
     watcherMaterializationId: true,
     definitionEnvelope: true,
-    automation: { select: { id: true, enabled: true, deletedAt: true, scopeSessionId: true } },
+    automation: { select: {
+        id: true, enabled: true, deletedAt: true, scopeSessionId: true,
+        deploymentEnvironmentId: true, deploymentPreviewRole: true,
+    } },
 } satisfies Prisma.AutomationTriggerSelect;
 
 type CurrentEventAdmissionTrigger = Prisma.AutomationTriggerGetPayload<{
     select: typeof currentEventAdmissionTriggerSelect;
 }>;
+
+function resolveEventOverlapPolicy(
+    automation: CurrentEventAdmissionTrigger["automation"],
+    authoredPolicy: AutomationOverlapPolicyV1 | undefined,
+): AutomationOverlapPolicyV1 | undefined {
+    // The preview Workflow must receive distinct lifecycle events while a Deploy
+    // is active. Deployment decides which head to keep and when to apply Close.
+    return automation.deploymentPreviewRole === "preview_admission" && automation.deploymentEnvironmentId !== null
+        ? "allow_concurrent"
+        : authoredPolicy;
+}
 
 async function loadCurrentEventAdmissionTriggersTx(params: Readonly<{
     tx: Tx;
@@ -954,7 +968,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 sourceSelectorId: definition.sourceSelectorId,
                 occurredAt: new Date(definition.occurredAt),
                 workflowSubject: definition.workflowSubject,
-                ...(definition.overlapPolicy === undefined ? {} : { overlapPolicy: definition.overlapPolicy }),
+                overlapPolicy: resolveEventOverlapPolicy(automation, definition.overlapPolicy),
                 occurrenceEvidenceEqualityTag: definition.occurrenceEvidenceEqualityTag,
                 predecessorOccurrenceEvidenceEqualityTag: definition.predecessorOccurrenceEvidenceEqualityTag,
                 triggerEvidenceEnvelope: createCanonicalJsonSigningInput(
@@ -1509,9 +1523,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             item,
             sourceInstanceId: triggerDefinition.data.sourceInstanceId,
             filterVersion: filter?.v ?? null,
-            ...(triggerDefinition.data.overlapPolicy !== undefined
-                ? { overlapPolicy: triggerDefinition.data.overlapPolicy }
-                : {}),
+            overlapPolicy: resolveEventOverlapPolicy(item.trigger.automation, triggerDefinition.data.overlapPolicy),
         });
     }
 
@@ -2123,9 +2135,7 @@ export async function admitAutomationEventV1(
                 occurrenceEvidenceEqualityTag: null,
                 triggerEvidenceEnvelope: encodePlainAutomationOccurrenceEvidence(evidence),
                 executionTriggerEvidenceEnvelope: triggerEvidenceEnvelope,
-                ...(triggerDefinition.data.overlapPolicy !== undefined
-                    ? { overlapPolicy: triggerDefinition.data.overlapPolicy }
-                    : {}),
+                overlapPolicy: resolveEventOverlapPolicy(automation, triggerDefinition.data.overlapPolicy),
             });
         }
 
