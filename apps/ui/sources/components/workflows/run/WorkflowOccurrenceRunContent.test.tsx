@@ -1181,11 +1181,17 @@ describe('canonical Run page occurrence target', () => {
         await waitForHomeGovernance(() => expect(routerPushSpy).toHaveBeenCalledTimes(1));
     });
 
-    it('previews the edited filter against the exact retained Event without running the Workflow', async () => {
+    it.each(['focused', 'addressed'] as const)('previews the edited filter against the exact retained Event on the %s Home without running the Workflow', async home => {
         const { WorkflowTriggerSection } = await import('../triggers/WorkflowTriggerSection');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-        const lifetime = captureActiveServerAccountScopeLifetime();
+        const { areServerProfileIdentifiersEquivalent } = await import('@/sync/domains/server/serverProfiles');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const eventHome = home === 'addressed' ? await harness.addHome({ name: 'Another Home', serverUrl: 'https://run-detail-b.test',
+            accountId: 'account-a', active: false, currentAccount: true }) : serverId;
+        const addressedAccount = home === 'addressed' ? await captureLazyActionAccountContext(eventHome) : null;
+        const lifetime = addressedAccount?.accountLifetime ?? captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected the active draft Account');
+        expect(areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, eventHome)).toBe(true);
         const retained = privateDetail(run({ updatedAt: 12 }));
         const body = detail(retained, {
             triggerEvidenceEnvelope: retained.triggerEvidenceEnvelope,
@@ -1194,7 +1200,7 @@ describe('canonical Run page occurrence target', () => {
         if (body.cause.kind !== 'trigger' || body.cause.triggerKind !== 'pluginEvent') throw new Error('Expected Event cause');
         const { eventRef } = body.cause.evidence;
         const source = { eventRef, sourceInstanceId: 'repository-acme-example', sourceContractVersion: 1 };
-        harness.answer(serverId, DETAIL_PATH, { body });
+        harness.answer(eventHome, DETAIL_PATH, { body });
         const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="observed" set={null}
             accountLifetime={lifetime} retainedEvent={{ ...source, automationId: body.automationId, runId: body.id,
                 occurrenceKey: body.cause.occurrenceKey }}
@@ -1207,13 +1213,17 @@ describe('canonical Run page occurrence target', () => {
             } }], updates: {}, removes: [] }}
             onChangeDraft={vi.fn()} status="ready" onRetry={vi.fn()} stepsUnsaved
             whereTarget={null} whereSummary={null} inputs={[]} />);
-        expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(0);
-        await screen.pressByTestIdAsync('observed-trigger:new:repo-test');
-        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('/issue/number'));
-        expect(screen.getTextContent()).toContain('workflows.triggers.activity.filterRejected');
-        expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(1);
-        expect(harness.requestsFor(LIST_PATH)).toHaveLength(0);
-        expect(harness.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(0);
+        try {
+            expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(0);
+            await screen.pressByTestIdAsync('observed-trigger:new:repo-test');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('/issue/number'));
+            expect(screen.getTextContent()).toContain('workflows.triggers.activity.filterRejected');
+            expect(harness.requestsFor(DETAIL_PATH).map(request => request.serverId)).toEqual([eventHome]);
+            expect(harness.requestsFor(LIST_PATH)).toHaveLength(0);
+            expect(harness.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(0);
+        } finally {
+            addressedAccount?.dispose();
+        }
     });
 
     it('shows the requester’s typed failure when the occurrence never started a step', async () => {

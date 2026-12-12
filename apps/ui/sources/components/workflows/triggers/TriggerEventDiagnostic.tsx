@@ -35,6 +35,7 @@ export function TriggerEventDiagnostic(props: Readonly<{
     testID: string;
     serverId: string | null;
     disabled?: boolean;
+    accountLifetime?: ServerAccountScopeLifetime | null;
 }> & (Readonly<{ kind: 'savedSample'; automationId: string; triggerId: string; triggerRevision: number; accountLifetime: ServerAccountScopeLifetime }>
     | (Readonly<{ trigger: TriggerFacts | null }> & (
         | Readonly<{ kind: 'sample'; sample: ObservationFacts['payload'] }>
@@ -44,7 +45,7 @@ export function TriggerEventDiagnostic(props: Readonly<{
     const savedSample = props.kind === 'savedSample';
     const sample = props.kind === 'sample' || savedSample;
     const trigger = savedSample ? null : props.trigger;
-    const addressedLifetime = savedSample ? props.accountLifetime : null;
+    const addressedLifetime = props.accountLifetime;
     const observationSource = savedSample ? JSON.stringify([props.automationId, props.triggerId, props.triggerRevision])
         : props.kind === 'sample' ? props.sample : props.kind === 'evidence' ? props.evidence : props.retainedEvent;
     const [testing, setTesting] = React.useState(false);
@@ -64,7 +65,7 @@ export function TriggerEventDiagnostic(props: Readonly<{
     }, []);
 
     async function test() {
-        const lifetime = addressedLifetime ?? captureActiveServerAccountScopeLifetime();
+        const lifetime = addressedLifetime === undefined ? captureActiveServerAccountScopeLifetime() : addressedLifetime;
         if ((!savedSample && !trigger) || !lifetime?.isCurrent() || props.disabled || testing) return;
         if (props.kind === 'retained' && props.serverId !== lifetime.scope.serverId) return;
         const isCurrent = () => mounted.current && lifetime.isCurrent() && !current.current.disabled
@@ -132,7 +133,7 @@ export function TriggerEventDiagnostic(props: Readonly<{
             subtitle={sample ? t('workflows.triggers.activity.testSampleDescription') : undefined}
             disabled={(!savedSample && !trigger) || props.disabled || testing} loading={testing} onPress={test} showChevron={false} />
         {tested && tested.trigger === trigger && tested.observationSource === observationSource && tested.lifetime.isCurrent()
-            && (!addressedLifetime || tested.lifetime === addressedLifetime)
+            && (addressedLifetime === undefined || tested.lifetime === addressedLifetime)
             ? <Text testID={`${props.testID}-result`} accessibilityLiveRegion="polite" style={styles.testResult}>
                 {`${t(`workflows.triggers.activity.${tested.result}`)}${tested.field ? ` · ${tested.field}` : ''}`}
             </Text> : null}

@@ -130,8 +130,8 @@ export function TriggerPluginEventRows(props: Readonly<{
                 subtitle={props.eventTitle}
                 detail={sourceLabel} onPress={() => setEditing(true)} />}
         {matchesRetained ? <TriggerEventDiagnostic testID={`${props.testID}-test`} kind="retained"
-            retainedEvent={retained} trigger={source} serverId={props.serverId} disabled={editing} />
+            retainedEvent={retained} trigger={source} serverId={props.serverId} accountLifetime={props.accountLifetime} disabled={editing} />
             : props.activityEvent ? <TriggerEventDiagnostic testID={`${props.testID}-test`} kind="evidence"
-            evidence={props.activityEvent} trigger={props.when.value} serverId={props.serverId} disabled={editing} /> : null}
+            evidence={props.activityEvent} trigger={props.when.value} serverId={props.serverId} accountLifetime={props.accountLifetime} disabled={editing} /> : null}
     </>;
 }
