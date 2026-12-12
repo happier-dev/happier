@@ -7,6 +7,7 @@ import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/aut
 import { deriveAutomationOccurrenceKeyV1, type AutomationTriggerOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
+import { WorkflowProjectTargetV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 import type { WorkflowActivityFact } from '@/sync/domains/workflows/workflowActivityTypes';
 import { t } from '@/text';
@@ -139,7 +140,7 @@ export function readWorkflowEventDraftIntent(
 export function readWorkflowPluginEventDraftIntent(
   fact: Extract<WorkflowActivityFact, { kind: 'pluginEvent' }>,
   seed: PluginEventAutomationEditSeed,
-): Pick<WorkflowDefinitionDraftSeed, 'trigger' | 'definition'> | null {
+): Pick<WorkflowDefinitionDraftSeed, 'trigger' | 'definition' | 'project'> | null {
   if (seed.automationId !== fact.automationId
     || seed.triggerId !== fact.cause.triggerId
     || seed.expectedTriggerRevision !== fact.cause.triggerRevision
@@ -150,7 +151,17 @@ export function readWorkflowPluginEventDraftIntent(
   if (trigger === null) return null;
   const starter = getWorkflowStarterExamplesV1().find(example => example.eventSeed !== undefined
     && arePluginContributionIdentitiesEqual(example.eventSeed.eventRef, seed.eventRef));
-  return { trigger, ...(starter ? { definition: starter.definition } : {}) };
+  // The folder starter reads a relative path in its Workflow workspace. Start it in the observed folder.
+  const config = seed.source.sourceConfig;
+  const project = starter?.key === 'summarize-arrived-file' ? WorkflowProjectTargetV1Schema.safeParse({
+    machineId: seed.observation.watcherMaterializationRef.machineId,
+    directory: config !== null && typeof config === 'object' && 'directoryPath' in config ? config.directoryPath : undefined,
+  }) : null;
+  return {
+    trigger,
+    ...(starter ? { definition: starter.definition } : {}),
+    ...(project?.success ? { project: project.data } : {}),
+  };
 }
 
 /**

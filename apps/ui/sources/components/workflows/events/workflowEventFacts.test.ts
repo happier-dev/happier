@@ -118,7 +118,9 @@ describe('workflowEventFacts', () => {
       sourceSelectorId: cause.evidence.sourceSelectorId, enabled: true, source, eventRef,
       observation: { kind: 'checkpointedPull', watcherMaterializationRef }, filter, maximumObservationAgeMs: null } as const;
 
-    expect(readWorkflowPluginEventDraftIntent(fact, seed)).toMatchObject({
+    const draft = readWorkflowPluginEventDraftIntent(fact, seed);
+    expect(draft?.project).toEqual({ machineId: watcherMaterializationRef.machineId, directory: sourceConfig.directoryPath });
+    expect(draft).toMatchObject({
       trigger: { kind: 'pluginEvent', enabled: false, eventRef, sourceConfig, filter,
         observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef } },
       definition: { blocks: [expect.objectContaining({ decisionMode: { kind: 'choice', choices: ['urgent', 'normal', 'ignore'] } }), expect.anything()] },
