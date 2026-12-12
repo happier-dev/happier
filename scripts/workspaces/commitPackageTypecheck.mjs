@@ -2075,12 +2075,14 @@ function typecheckWorkerConnections(repo, env, resourceClass) {
   return connections;
 }
 
-function selectGitTypecheckWorker(repo, env, scope, candidates, excluded, log) {
+function selectGitTypecheckWorker(repo, env, scope, candidates, excluded, log, resourceClass) {
   const primary = gitAt(repo)(['worktree', 'list', '--porcelain', '-z']).split('\0', 1)[0].slice('worktree '.length);
   const launcher = join(primary, 'apps/stack/bin/hstack-exec');
+  // Rank the remote admission envelope. The direct coherence command owns a
+  // private index on the primary checkout and has a different placement policy.
   const argv = isAppScope(scope)
     ? [`--cwd=${scope}`, '--', 'pnpm', 'run', 'typecheck']
-    : ['--', 'apps/stack/bin/hstack-exec', '--heavyweight-admission', '--class=compilation',
+    : ['--', 'apps/stack/bin/hstack-exec', '--heavyweight-admission', `--class=${resourceClass}`,
       '--', 'node', 'scripts/workspaces/commitPackageTypecheck.mjs', '--compiler-admitted'];
   const blocked = [env.HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS, ...excluded].filter(Boolean).join(' ');
   const selected = spawnSync(launcher, ['--select-git-worker', ...argv], {
@@ -2293,7 +2295,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       : (workers ?? configured).filter(worker => connections.has(worker));
     const remaining = new Set(candidates);
     const select = transport?.selectWorker ?? ((eligible, excluded) =>
-      selectGitTypecheckWorker(repo, env, rankingScope, eligible, excluded, log));
+      selectGitTypecheckWorker(repo, env, rankingScope, eligible, excluded, log, resourceClass));
     let lastFailure = unavailable('worker-unavailable');
     while (remaining.size) {
       signal?.throwIfAborted();
@@ -2411,6 +2413,7 @@ export function workerCommitTypeCoherence({ repo, state, env = process.env,
   const dispatch = gitTreeWorker({ repo, state, env, log, workers, transport,
     lane: COHERENCE_LANE, entry: 'scripts/workspaces/commitPackageTypecheck.mjs',
     resourceClass: COMMIT_TYPE_COHERENCE_ADMISSION_CLASS,
+    rankingScope: 'packages',
     toolPaths: [...GIT_WORKER_TOOL_PATHS, ...COHERENCE_TOOL_PATHS] });
   const git = gitAt(repo);
   return async ({ base, tree, rootPaths, bundledPluginSources, projects = [], toolingTree, signal }) => {

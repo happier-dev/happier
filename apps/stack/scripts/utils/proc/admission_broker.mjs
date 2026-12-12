@@ -128,8 +128,16 @@ const IDENTITY_DURATIONS_FILENAME = 'identity-durations.json';
 const IDENTITY_DURATION_CLASS = 'identity-history';
 const isCoherence = item => (item.resourceClass ?? item.className) === COMMIT_TYPE_COHERENCE_ADMISSION_CLASS;
 const isScopedCoherence = item => isCoherence(item) && item.projects?.includes(COMMIT_TYPE_COHERENCE_SCOPED_PROJECT);
+const isFullCoherence = item => isCoherence(item) && !isScopedCoherence(item);
 const identityProjects = item => isScopedCoherence(item)
   ? item.projects.filter(project => project !== COMMIT_TYPE_COHERENCE_SCOPED_PROJECT) : item.projects;
+
+function slotMemoryChargeKiB(slot) {
+  // Full comparisons can reach their peak in a late project. Credit the
+  // memory already resident without releasing the rest of the reservation.
+  return isFullCoherence(slot) ? Math.max(slot.floorKiB, slot.peakWorkingSetKiB ?? 0)
+    : slot.workingSetKiB ?? slot.floorKiB;
+}
 
 const EPHEMERAL_REPO_ANCHOR = /(?:^|\/)((?:apps|packages|scripts|node_modules)\/.+)$/;
 const EPHEMERAL_TMP_PATH = /^(?:(?:\/private)?\/tmp|\/var\/tmp|\/dev\/shm|(?:\.\.\/)*(?:var\/)?tmp)\/(.+)$/;
@@ -280,7 +288,8 @@ export async function readAdmissionMemorySample({ slots = [], waiters = [], read
   const residentMemoryKiB = [...residentByRoot.values()].reduce((sum, value) => sum + value, 0);
   const creditedResidentMemoryKiB = slots.reduce((sum, slot) =>
     sum + (slot.workingSetKiB ?? Math.min(slot.floorKiB, residentByRoot.get(slot.pid) ?? 0)), 0);
-  const reservedMemoryKiB = slots.reduce((sum, slot) => sum + (slot.workingSetKiB ?? slot.floorKiB), 0);
+  const reservedMemoryKiB = slots.reduce((sum, slot) =>
+    sum + (slot.reservedMemoryKiB ?? slot.workingSetKiB ?? slot.floorKiB), 0);
   const releasableResidentMemoryKiB = slots.reduce((sum, slot) =>
     sum + (slot.workingSetKiB ?? residentByRoot.get(slot.pid) ?? 0), 0);
   const achievableMemoryKiB = Math.min(memory.totalMemoryKiB, memory.availableMemoryKiB + releasableResidentMemoryKiB);
@@ -559,7 +568,7 @@ export function createAdmissionBroker({ root,
     let reservedMemoryKiB = 0;
     let reservedCpuCores = 0;
     for (const slot of slots.values()) {
-      reservedMemoryKiB += slot.workingSetKiB ?? slot.floorKiB;
+      reservedMemoryKiB += slotMemoryChargeKiB(slot);
       reservedCpuCores += slotCharges.get(slot) ?? slot.cpuCores;
     }
     const memoryBalanceKiB = sample.availableMemoryKiB + (sample.creditedResidentMemoryKiB ?? 0) - reservedMemoryKiB;
@@ -645,7 +654,17 @@ export function createAdmissionBroker({ root,
     };
   }
   function hostMemoryFloorFits(item, availableKiB = sample.hostAvailableMemoryKiB ?? 0) {
-    return availableKiB >= (item.autoHostMemoryFloorKiB ?? 0);
+    const requiredKiB = item.autoHostMemoryFloorKiB ?? 0;
+    if (requiredKiB <= 0) return true;
+    if (isFullCoherence(item)) {
+      for (const slot of slots.values()) {
+        // The incoming host floor already includes its own compiler budget.
+        if (slot !== item.slot && isFullCoherence(slot)) {
+          availableKiB -= Math.max(0, slotMemoryChargeKiB(slot) - (slot.workingSetKiB ?? 0));
+        }
+      }
+    }
+    return availableKiB >= requiredKiB;
   }
   function hostMemoryFloorAchievable(item) {
     const required = item.autoHostMemoryFloorKiB ?? 0;
@@ -905,17 +924,19 @@ export function createAdmissionBroker({ root,
     const memorySlots = [...slots.values()].map(slot => {
       const warmupMs = slot.memoryWarmupMs ?? slot.p99DurationMs;
       const warmed = warmupMs > 0 && now - slot.admittedAt > warmupMs;
-      const measured = (slot.admitted || slot.recovered) && (slot.identityKey || warmed)
+      const fullCoherence = isFullCoherence(slot);
+      const measured = (slot.admitted || slot.recovered) && (slot.identityKey || warmed || fullCoherence)
         ? readSlotWorkingSetKiB(slot.pid) : null;
       const workingSetKiB = Number.isSafeInteger(measured) && measured > 0 ? measured : undefined;
-      if (slot.admitted && slot.identityKey && workingSetKiB !== undefined) {
+      if (((slot.admitted && slot.identityKey) || fullCoherence) && workingSetKiB !== undefined) {
         slot.peakWorkingSetKiB = Math.max(slot.peakWorkingSetKiB ?? 0, workingSetKiB);
       }
       // Protect the expected peak through the identity's median run time.
       // Without identity history, use the request's p99, if available. After
       // warm-up only a measured working set can replace the original charge.
-      slot.workingSetKiB = warmed ? workingSetKiB : undefined;
-      return { pid: slot.pid, floorKiB: slot.floorKiB, workingSetKiB: slot.workingSetKiB };
+      slot.workingSetKiB = warmed || fullCoherence ? workingSetKiB : undefined;
+      return { pid: slot.pid, floorKiB: slot.floorKiB, workingSetKiB: slot.workingSetKiB,
+        reservedMemoryKiB: slotMemoryChargeKiB(slot) };
     });
     const { slotRssKiB, ...resources } = await sampleResources({
       slots: memorySlots, waiters: waiting.filter(item => !item.slot).map(({ pid }) => ({ pid })) });
@@ -1073,7 +1094,7 @@ export function createAdmissionBroker({ root,
     refreshStallObservation();
     // Hold actual releases, including recovered slots, while the pledge is active.
     if (headReservation(headPledge?.item).active) {
-      headPledge.memoryKiB += slot.workingSetKiB ?? slot.floorKiB;
+      headPledge.memoryKiB += slotMemoryChargeKiB(slot);
       headPledge.cpuCores += cpu.slotCharges.get(slot) ?? slot.cpuCores;
     }
     return true;
@@ -1123,7 +1144,7 @@ export function createAdmissionBroker({ root,
     const capacityKiB = sample.achievableMemoryKiB;
     // Running jobs as [end, floor].
     const running = [...slots.values()].map(slot => [
-      Math.max(0, remainingSlotTimeMs(slot, now) ?? unrecordedMs), Math.min(slot.workingSetKiB ?? slot.floorKiB, capacityKiB),
+      Math.max(0, remainingSlotTimeMs(slot, now) ?? unrecordedMs), Math.min(slotMemoryChargeKiB(slot), capacityKiB),
     ]);
     let at = 0;
     let usedKiB = running.reduce((sum, [, floorKiB]) => sum + floorKiB, 0);

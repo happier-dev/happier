@@ -28,13 +28,14 @@ async function extractWorkerTools(repo, target) {
   }
 }
 
-test('a linked checkout discovers exact-tree workers from the primary checkout', { skip: process.platform === 'win32' }, async t => {
+test('a linked checkout ranks coherence workers at the gate memory class from the primary checkout', { skip: process.platform === 'win32' }, async t => {
   const { workerCommitTypeCoherence } = await import('./commitPackageTypecheck.mjs');
   const root = await mkdtemp(join(tmpdir(), 'happier-linked-gate-worker-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const repo = join(root, 'primary');
   const linked = join(root, 'linked');
   const bin = join(root, 'bin');
+  const sshAttempts = join(root, 'ssh-attempts');
   await Promise.all([mkdir(repo), mkdir(bin)]);
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
   git('init', '-q');
@@ -44,16 +45,31 @@ test('a linked checkout discovers exact-tree workers from the primary checkout',
   git('worktree', 'add', '--detach', linked, 'HEAD');
   const launcher = join(repo, 'apps/stack/bin/hstack-exec');
   await mkdir(dirname(launcher), { recursive: true });
-  await writeFile(launcher, "#!/bin/sh\nprintf '%s\\000' nl3 fixture-worker /dev/null /tmp /usr/bin 0\n", { mode: 0o755 });
+  await writeFile(launcher, `#!/bin/sh
+case "$1" in
+  --execution-workers-with-memory-floor=gate-type-coherence)
+    printf '%s\\000' nl3 fixture-worker-a /dev/null /tmp /usr/bin 0 nl1 fixture-worker-b /dev/null /tmp /usr/bin 0 ;;
+  --select-git-worker)
+    for arg do [ "$arg" != '--class=gate-type-coherence' ] || { printf 'nl1\\n'; exit 0; }; done
+    exit 64 ;;
+esac
+`, { mode: 0o755 });
   // Stop at the real SSH process boundary, after worker selection.
-  await writeFile(join(bin, 'ssh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  await writeFile(join(bin, 'ssh'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$HAPPIER_GATE_TEST_SSH_ATTEMPTS"\nexit 1\n', { mode: 0o755 });
   const searchPath = process.env.PATH;
+  const originalAttempts = process.env.HAPPIER_GATE_TEST_SSH_ATTEMPTS;
   process.env.PATH = `${bin}:${searchPath}`;
-  t.after(() => { process.env.PATH = searchPath; });
+  process.env.HAPPIER_GATE_TEST_SSH_ATTEMPTS = sshAttempts;
+  t.after(() => {
+    process.env.PATH = searchPath;
+    if (originalAttempts === undefined) delete process.env.HAPPIER_GATE_TEST_SSH_ATTEMPTS;
+    else process.env.HAPPIER_GATE_TEST_SSH_ATTEMPTS = originalAttempts;
+  });
   const compare = workerCommitTypeCoherence({ repo: linked, state: join(root, 'state'),
     env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: '' } });
   await assert.rejects(() => compare({ base: 'HEAD', tree: git('rev-parse', 'HEAD^{tree}') }),
-    /Full coherence unavailable on nl3 \(worker-git-push-failed\)/u);
+    /Full coherence unavailable on nl1 \(worker-git-push-failed\)/u);
+  assert.match((await readFile(sshAttempts, 'utf8')).split('\n', 1)[0], /fixture-worker-b/u);
 });
 
 test('the exact-tree worker archive can load its verifier and preparation tooling', { skip: process.platform === 'win32' }, async t => {

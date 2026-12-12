@@ -1600,6 +1600,11 @@ A waiter retains its age and becomes eligible when capacity recovers. Once its
 floor fits available capacity, the head receives it first.
 The broker's published `unreservedMemoryKiB` deducts the same pledge, so AUTO
 uses the owner's remaining capacity rather than recomputing head reservations.
+Full commit-coherence comparisons rank their existing worker pool by the
+coherence compiler's admission class. Each admitted comparison holds its full
+memory reservation through exit and credits the working set already resident.
+Before starting another full comparison, the broker also counts the room
+reserved for running comparisons to grow against the incoming host floor.
 The wait bound activates on existing release/recovery events, without a new
 timer or cumulative backfill allowance. Workspace-busy
 requests release their offered capacity and partial leases, then wait for their

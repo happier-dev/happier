@@ -2175,6 +2175,34 @@ test('commit coherence compiles share one memory-budgeted slot across checkouts 
   await ordinary.release();
 });
 
+test('distinct coherence slots keep their full memory charge as a running comparison grows', linux, async t => {
+  const gib = 1024 * 1024;
+  const floorKiB = 36 * gib;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  let hostAvailableMemoryKiB = 88 * gib;
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: hostAvailableMemoryKiB, totalMemoryKiB: 128 * gib,
+      hostAvailableMemoryKiB, hostTotalMemoryKiB: 128 * gib }),
+    readSlotWorkingSetKiB: () => 12 * gib,
+  });
+  const request = { className: 'compilation', resourceClass: 'gate-type-coherence',
+    durationClass: 'compilation', p99DurationMs: 1000, autoHostMemoryFloorKiB: 61 * gib };
+  const holder = await (await acquire(root, floorKiB, t, request)).admit();
+  now += 1001;
+  hostAvailableMemoryKiB = 64 * gib;
+  const second = await acquire(root, floorKiB, t, { ...request, noWait: true });
+  assert.equal((await second.next()).reason, 'HSTACK_MEMORY_BUSY');
+  assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, floorKiB);
+  hostAvailableMemoryKiB = 88 * gib;
+  const withHeadroom = await (await acquire(root, floorKiB, t, { ...request, noWait: true })).admit();
+  await withHeadroom.release();
+  hostAvailableMemoryKiB = 64 * gib;
+  await holder.release();
+  const afterRelease = await (await acquire(root, floorKiB, t, { ...request, noWait: true })).admit();
+  await afterRelease.release();
+});
+
 test('a routed command is identified by its own argv, not the remote wrapper script', linux, async t => {
   // P03-QUEUE-AUDIT 1.3: routed validation reserved 3.5-6.5 GiB p50 against
   // recorded peaks of 1.1-1.7 GiB. Its admitted payload is the dispatcher's
