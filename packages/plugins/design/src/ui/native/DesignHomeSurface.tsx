@@ -783,7 +783,7 @@ export function DesignHomePage({
         const created = await createAndOpenDesignWork(
           hostApi,
           studioLaunch(),
-          presetId ? { presetId } : undefined,
+          { presetId },
         );
         if (created.kind === 'approval')
           setNotice({

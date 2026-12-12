@@ -12,6 +12,7 @@ import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DesignPreferencesSchema } from '../../actions/designWorkBreakpoints.js';
 import { DESIGN_FRAME_PRESETS } from '../../artifacts/designFramePresets.js';
+import { emptyWork } from '../../artifacts/designWorkCreation.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import type { DesignArtifactExecute } from '../designArtifactReads.js';
 import { designHandoffOutcome, readableDesignMessage } from '../designMessages.js';
@@ -20,6 +21,7 @@ import {
   designStudioWorkPath,
   type DesignStudioLaunch,
 } from '../designStudioRoutes.js';
+import { designViewports } from '../editor/designWorkProjection.js';
 import { UNTITLED_DESIGN } from './designCatalog.js';
 
 export function errorText(error: unknown, fallback: string) {
@@ -75,43 +77,39 @@ export type CreatedDesignWork =
 
 export type DesignFramePresetId = (typeof DESIGN_FRAME_PRESETS)[number]['id'];
 
-export function createPresetDesignWork(presetId: DesignFramePresetId): DesignWorkV1 | undefined {
+export function createStarterDesignWork(presetId?: DesignFramePresetId): DesignWorkV1 {
   const preset = DESIGN_FRAME_PRESETS.find((candidate) => candidate.id === presetId);
-  if (!preset) return undefined;
   return {
-    v: 1,
-    kind: 'design_work.v1',
+    ...emptyWork,
     roots: ['page-1'],
     nodes: {
       'page-1': { kind: 'screen', title: 'Page 1', children: ['frame-1'] },
-      'frame-1': { kind: 'frame', title: preset.name, children: [] },
+      'frame-1': { kind: 'frame', title: preset?.name ?? 'Frame 1', children: [] },
     },
     frames: {
       'frame-1': {
         frameId: 'frame-1',
-        viewportId: preset.id,
+        ...(preset ? { viewportId: preset.id } : {}),
         frameRevision: 1,
         stylesheet: '',
         styles: {},
         layerTree: { roots: [], nodes: {} },
       },
     },
-    viewports: [
-      { id: preset.id, name: preset.name, width: preset.width, height: preset.height },
-    ],
-    themeModes: [],
-    assets: [],
+    viewports: preset
+      ? [{ id: preset.id, name: preset.name, width: preset.width, height: preset.height }]
+      : [...designViewports(emptyWork)],
   };
 }
 
-/** New design: creates an Untitled Work (seeded with a preset viewport when chosen, linked when the launch names a Project) and opens it in the Studio. */
+/** New design: creates an Untitled Work (seeded with the selected format when the starter supplies one, linked when the launch names a Project) and opens it in the Studio. */
 export async function createAndOpenDesignWork(
   hostApi: PluginUiHostApi,
   launch?: DesignStudioLaunch,
   options?: Readonly<{ presetId?: DesignFramePresetId }>,
 ): Promise<CreatedDesignWork> {
   const project = launch?.project;
-  const presetWork = options?.presetId ? createPresetDesignWork(options.presetId) : undefined;
+  const work = options ? createStarterDesignWork(options.presetId) : undefined;
   const created = await hostApi.executeAction(DESIGN_ACTION_IDS.create, {
     title: UNTITLED_DESIGN,
     ...(project
@@ -120,7 +118,7 @@ export async function createAndOpenDesignWork(
           ...(project.sourceId ? { projectSourceId: project.sourceId } : {}),
         }
       : {}),
-    ...(presetWork ? { work: presetWork } : {}),
+    ...(work ? { work } : {}),
   });
   if (isPluginActionApprovalRequestCreated(created))
     return { kind: 'approval' };

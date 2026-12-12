@@ -17,7 +17,7 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DesignWorkV1Schema, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { DESIGN_FRAME_PRESETS } from '../../artifacts/designFramePresets.js';
-import { createPresetDesignWork } from './designNativeActions.js';
+import { createStarterDesignWork } from './designNativeActions.js';
 import { DESIGN_STUDIO_ID } from '../designPage.js';
 import { renderSurface as renderHome } from './DesignHomeSurface.js';
 
@@ -120,7 +120,7 @@ describe('DESIGN-C2 unified 7-starter and anchored New design popover flow', () 
 
   it('creates a schema-valid Work with its preset frame reachable from the root', () => {
     for (const preset of DESIGN_FRAME_PRESETS) {
-      const work = DesignWorkV1Schema.parse(createPresetDesignWork(preset.id));
+      const work = DesignWorkV1Schema.parse(createStarterDesignWork(preset.id));
       expect(work.nodes[work.roots[0]!]!.children).toContain('frame-1');
       expect(work.frames['frame-1']!.viewportId).toBe(preset.id);
     }

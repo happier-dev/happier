@@ -454,11 +454,15 @@ describe('Design Home (native)', () => {
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create)).toEqual([]);
     await view.pressStarting('Blank', 'menuitem');
     await view.press('Create design');
-    expect(
-      view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create),
-    ).toEqual([
-      { id: DESIGN_ACTION_IDS.create, input: { title: 'Untitled design' } },
-    ]);
+    expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create)).toMatchObject([{
+      id: DESIGN_ACTION_IDS.create,
+      input: { title: 'Untitled design', work: {
+        roots: ['page-1'],
+        nodes: { 'page-1': { children: ['frame-1'] } },
+        frames: { 'frame-1': { layerTree: { roots: [] } } },
+        viewports: [{ width: 1440, height: 900 }, { width: 390, height: 844 }],
+      } },
+    }]);
     expect(view.opened).toEqual([studio('work/untitled')]);
   });
 
