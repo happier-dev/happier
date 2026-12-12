@@ -15,6 +15,7 @@ Read `.agents/product-marketing.md` and `DESIGN.md` in the project when present.
 2. Select one audience and one concrete benefit. Show what a person can do now, and include a real example, screenshot, or before-and-after when available. Put useful detail ahead of the link. Add accurate ALT text to local attachments.
 3. Draft the exact `parts[]` in platform order, with attachment paths and ALT text. Use the account's thread, length, and media rules. Check each part against those rules. Show the account, parts, destinations, and any scheduled local time before invoking an outward Action.
 4. For workspace attachments, call `happier.social/actions/post-content-hash` with the exact `parts`. Include the returned `contentHash` in `happier.social/actions/post-publish` or `happier.social/actions/post-schedule`. You can also supply the approved `sha256` for each attachment. Social refuses attachments without a digest and checks the bytes before sending. Prepare a new digest and request approval again if the content changes. Happier applies the user's Action approval settings. Report the returned links and actual outcome.
+5. To publish immediately across accounts, make one `post-publish` call with `targets`. Each target carries its own exact `account` or `contributedAccount`, final `parts`, and `contentHash` if needed. Read each returned target's `outcome` before proposing a retry.
 
 ## No AI tells
 

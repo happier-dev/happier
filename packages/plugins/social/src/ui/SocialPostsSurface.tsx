@@ -104,6 +104,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const plugins = useOptionalPlugins(hostApi);
   // Happier Design's Send to Social: the Composer opens with the handed-over images.
   const handoff = useComposeHandoff(hostApi, launchInput);
+  const resolvedHandoff = handoff === 'preparing' ? null : handoff;
   const analytics = plugins?.analytics ?? 'unavailable';
   const hasPublished = rows.some(row => row.outcome && 'posts' in row.outcome && row.outcome.posts?.length);
   const initialTab = launchTab(launchInput);
@@ -345,7 +346,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     cloudSites={cloudSites}
     cloudCredentials={cloudCredentials}
     {...(plugins ? { plugins } : {})}
-    {...(handoff && handoff !== 'preparing' ? { initialCompose: true, initialComposeMedia: handoff.attached, ...(handoff.text ? { initialComposeText: handoff.text } : {}) } : {})}
+    {...(resolvedHandoff ? { initialCompose: true, initialComposeMedia: resolvedHandoff.attached,
+      ...(resolvedHandoff.text ? { initialComposeText: resolvedHandoff.text } : {}) } : {})}
     composer={{
       submit: submitDraft,
       requestCloudCredentials: () => setCloudCredentialsRequested(true),
@@ -362,9 +364,9 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
           ? <ErrorState key={index} layout="line" title={execution.message} details={execution.code} /> : null)}
       {[composerPublish.execution, prepare.execution].map((execution, index) => execution.status === 'error'
         ? <ErrorState key={`composer:${index}`} layout="line" title={execution.message} details={execution.code} /> : null)}
-      {handoff && handoff.refused > 0
+      {resolvedHandoff && resolvedHandoff.refused > 0
         ? <Text tone="warning" testID="social.compose.handoffRefused" value={t('plugins.social.compose.handoffRefused',
-          '{count} images from Design could not be attached. Send them again from Design.', { count: handoff.refused })} /> : null}
+          '{count} images from Design could not be attached. Send them again from Design.', { count: resolvedHandoff.refused })} /> : null}
       {inbox.error !== null
         ? <ErrorState layout="line" title={t('plugins.social.replies.inboxFailed', 'Replies could not be loaded')} onRetry={retryInbox} /> : null}
       {unconfirmed ? <Text tone="warning" value={t('plugins.social.publish.unconfirmed', 'The network did not confirm the post. Check the profile before trying again.')} /> : null}

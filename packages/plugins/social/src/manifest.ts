@@ -106,8 +106,8 @@ export const actions = {
         confirmation: {
             title: 'Publish these posts?', inputFields: [accountField, contributedAccountField, postsField, ...overrideFields],
             variant: {
-                when: { op: 'truthy', path: 'targets' }, title: 'Publish to these accounts?',
-                inputFields: [{ path: 'targets.[].parts', title: 'Posts', preview: { kind: 'postThread',
+                when: { op: 'truthy' as const, path: 'targets' }, title: 'Publish to these accounts?',
+                inputFields: [{ path: 'targets.[].parts', title: 'Posts', preview: { kind: 'postThread' as const,
                     accountPaths: ['targets.[].account', 'targets.[].contributedAccount'],
                 } }],
             },
