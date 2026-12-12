@@ -366,9 +366,14 @@ async function publishReclaimGuard(path: string): Promise<{ snapshot: FileSnapsh
   }
 }
 
+export {
+  readSnapshot as readJsonOwnerFileLockSnapshot,
+  snapshotStillMatches as jsonOwnerFileLockSnapshotStillMatches,
+};
+
 export async function reclaimJsonOwnerFileLockSnapshot(
   path: string,
-  expectedRaw: string,
+  expected: string | FileSnapshot,
   readQuarantinedRaw: (path: string) => Promise<string> = async (quarantinePath) => await readFile(quarantinePath, 'utf8'),
 ): Promise<ReclaimResult> {
   // A reclaimer can die after publishing the guard but before removing it. Recover a proven-dead
@@ -380,7 +385,10 @@ export async function reclaimJsonOwnerFileLockSnapshot(
   try {
     const current = await readSnapshot(path);
     if (!current) return 'reclaimed';
-    if (current.raw !== expectedRaw) return 'successor_preserved';
+    const matches = typeof expected === 'string'
+      ? current.raw === expected
+      : sameContentVersion(current, expected) && current.ctimeMs === expected.ctimeMs;
+    if (!matches) return 'successor_preserved';
     return await quarantineExactFile(path, current, 'reclaim', readQuarantinedRaw);
   } finally {
     await quarantineExactFile(`${path}.reclaim`, guard.snapshot, 'cleanup', async (quarantinePath) => await readFile(quarantinePath, 'utf8'));

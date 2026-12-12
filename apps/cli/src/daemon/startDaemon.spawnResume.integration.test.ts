@@ -560,7 +560,7 @@ function spawnHappyCliBoundary(argv: string[], _opts?: unknown) {
   spawnHappyCliCapture.children.push(child);
   return child;
 }
-const spawnHappyCLI = vi.fn(spawnHappyCliBoundary);
+const spawnHappyCLI = vi.hoisted(() => vi.fn((...args: Parameters<typeof spawnHappyCliBoundary>) => spawnHappyCliBoundary(...args)));
 const resolveHappyCliSubprocessRuntimeDecision = vi.hoisted(() =>
   vi.fn<() => HappyCliSubprocessRuntimeDecision | null>(() => null),
 );
@@ -733,6 +733,7 @@ vi.mock('@/backends/catalog', async (importOriginal) => {
 
 vi.mock('@/persistence', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/persistence')>(),
+  readDaemonState: vi.fn(async () => null),
   writeDaemonState: vi.fn(),
   writeDaemonStateIfLockOwned: vi.fn(() => true),
   writeConnectedServiceBrokerState: vi.fn(),
@@ -754,12 +755,9 @@ vi.mock('./connectedServices/resolveConnectedServiceAuthForSpawn', async (import
   };
 });
 
-vi.mock('./controlClient', () => ({
-  cleanupDaemonState: vi.fn(async () => {}),
-  forceStopKnownDaemonPid: vi.fn(async () => {}),
-  isDaemonRunningCurrentlyInstalledHappyVersion: vi.fn(async () => false),
+vi.mock('./controlClient', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./controlClient')>(),
   resolveDaemonSpawnSessionByNonce: vi.fn(async () => ({ status: 'not_found' as const })),
-  stopDaemon: vi.fn(async () => {}),
 }));
 
 vi.mock('@/daemon/ownership/evaluateCurrentDaemonOwner', () => ({
@@ -1020,7 +1018,7 @@ vi.mock('./startup/ensureSessionDirectory', () => ({
 
 vi.mock('./spawn/waitForSessionWebhook', async () => {
   const actual = await vi.importActual<typeof import('./spawn/waitForSessionWebhook')>('./spawn/waitForSessionWebhook');
-  return { waitForSessionWebhook: vi.fn((params: Parameters<typeof actual.waitForSessionWebhook>[0]) => {
+  return { ...actual, waitForSessionWebhook: vi.fn((params: Parameters<typeof actual.waitForSessionWebhook>[0]) => {
     // A canonical report delivered at the transport boundary, not a seeded-ID
     // success shortcut; timeout, cleanup and promotion use the real waiter owner.
     const completion = actual.waitForSessionWebhook(params);

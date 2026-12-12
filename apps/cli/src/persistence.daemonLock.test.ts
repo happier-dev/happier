@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dirname } from 'node:path';
-import { mkdir, readFile, readdir, unlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, unlink, utimes, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { applyEnvValues, restoreEnvValues, snapshotEnvValues } from '@/testkit/env/envSnapshot';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -10,7 +10,6 @@ describe('acquireDaemonLock', () => {
   let homeDir: string;
 
   beforeEach(async () => {
-    vi.doUnmock('@/daemon/doctor');
     vi.doUnmock('node:fs/promises');
     homeDir = await createTempDir('happier-cli-daemon-lock-');
     applyEnvValues({ HAPPIER_HOME_DIR: homeDir });
@@ -20,24 +19,8 @@ describe('acquireDaemonLock', () => {
   afterEach(async () => {
     restoreEnvValues(envBackup);
     vi.resetModules();
-    vi.doUnmock('@/daemon/doctor');
     vi.doUnmock('node:fs/promises');
     await removeTempDir(homeDir);
-  });
-
-  it('does not clear the lock file when daemon doctor import fails', async () => {
-    vi.doMock('@/daemon/doctor', () => {
-      throw new Error('doctor import failed');
-    });
-
-    const { configuration } = await import('@/configuration');
-    await mkdir(dirname(configuration.daemonLockFile), { recursive: true });
-    await writeFile(configuration.daemonLockFile, String(process.pid), 'utf8');
-
-    const { acquireDaemonLock } = await import('@/persistence');
-
-    await expect(acquireDaemonLock(1, 1)).rejects.toThrow();
-    expect(existsSync(configuration.daemonLockFile)).toBe(true);
   });
 
   it('uses string lock flags for Bun-compatible Windows runtimes', async () => {
@@ -59,9 +42,6 @@ describe('acquireDaemonLock', () => {
         },
       };
     });
-    vi.doMock('@/daemon/doctor', () => ({
-      classifyDaemonLifecycleProcessByPid: async () => ({ kind: 'unknown' as const }),
-    }));
 
     const { configuration } = await import('@/configuration');
     const { acquireDaemonLock } = await import('@/persistence');
@@ -73,11 +53,7 @@ describe('acquireDaemonLock', () => {
     await fileHandle?.close();
   });
 
-  it('treats the lock as valid when the lock PID is alive but process classification is unavailable', async () => {
-    vi.doMock('@/daemon/doctor', () => ({
-      classifyDaemonLifecycleProcessByPid: async () => ({ kind: 'unknown' as const }),
-    }));
-
+  it('preserves a legacy lock held by the current PID', async () => {
     const { configuration } = await import('@/configuration');
     await mkdir(dirname(configuration.daemonLockFile), { recursive: true });
     await writeFile(configuration.daemonLockFile, String(process.pid), 'utf8');
@@ -106,10 +82,6 @@ describe('acquireDaemonLock', () => {
   });
 
   it('does not remove a successor-owned lock file when releasing an old lock handle', async () => {
-    vi.doMock('@/daemon/doctor', () => ({
-      classifyDaemonLifecycleProcessByPid: async () => ({ kind: 'unknown' as const }),
-    }));
-
     const { configuration } = await import('@/configuration');
     const { acquireDaemonLock, releaseDaemonLock } = await import('@/persistence');
 
@@ -120,6 +92,20 @@ describe('acquireDaemonLock', () => {
     await releaseDaemonLock(fileHandle!);
 
     expect(existsSync(configuration.daemonLockFile)).toBe(true);
+  });
+
+  it('preserves a successor with the same PID when releasing an old lock handle', async () => {
+    const { configuration } = await import('@/configuration');
+    const { acquireDaemonLock, releaseDaemonLock } = await import('@/persistence');
+    const fileHandle = await acquireDaemonLock(1, 1);
+    expect(fileHandle).not.toBeNull();
+    const successor = `${configuration.daemonLockFile}.successor`;
+    await writeFile(successor, String(process.pid), 'utf8');
+    await rename(successor, configuration.daemonLockFile);
+
+    await releaseDaemonLock(fileHandle!);
+
+    await expect(readFile(configuration.daemonLockFile, 'utf8')).resolves.toBe(String(process.pid));
   });
 
   it('preserves a successor lock that replaces the observed owner during release', async () => {
@@ -140,9 +126,6 @@ describe('acquireDaemonLock', () => {
         },
       };
     });
-    vi.doMock('@/daemon/doctor', () => ({
-      classifyDaemonLifecycleProcessByPid: async () => ({ kind: 'unknown' as const }),
-    }));
 
     const { configuration } = await import('@/configuration');
     const { acquireDaemonLock, releaseDaemonLock } = await import('@/persistence');
@@ -158,12 +141,15 @@ describe('acquireDaemonLock', () => {
     );
   });
 
-  it('preserves a successor lock that replaces a stale observation during acquisition', async () => {
+  it.each([999_997, 999_999])('preserves a successor lock for PID %i that replaces a stale observation', async (successorPid) => {
     const staleLockPid = 999_997;
-    const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number) => {
-      if (pid === staleLockPid) return true;
-      return true;
-    }) as typeof process.kill);
+    const kill = process.kill.bind(process);
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (pid === staleLockPid && signal === 0) {
+        throw Object.assign(new Error('process no longer exists'), { code: 'ESRCH' });
+      }
+      return kill(pid, signal);
+    });
     let reclaimGuardPublished = false;
     vi.doMock('node:fs/promises', async () => {
       const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
@@ -175,15 +161,13 @@ describe('acquireDaemonLock', () => {
           if (guardPath.endsWith('.lock.reclaim')) {
             reclaimGuardPublished = true;
             const lockPath = guardPath.slice(0, -'.reclaim'.length);
-            await actual.unlink(lockPath);
-            await actual.writeFile(lockPath, '999999', { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+            const successorPath = `${lockPath}.successor`;
+            await actual.writeFile(successorPath, String(successorPid), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+            await actual.rename(successorPath, lockPath);
           }
         },
       };
     });
-    vi.doMock('@/daemon/doctor', () => ({
-      classifyDaemonLifecycleProcessByPid: async () => ({ kind: 'not_daemon' as const }),
-    }));
 
     try {
       const { configuration } = await import('@/configuration');
@@ -193,20 +177,13 @@ describe('acquireDaemonLock', () => {
 
       await expect(acquireDaemonLock(2, 1)).resolves.toBeNull();
       expect(reclaimGuardPublished).toBe(true);
-      await expect(readFile(configuration.daemonLockFile, 'utf8')).resolves.toBe('999999');
+      await expect(readFile(configuration.daemonLockFile, 'utf8')).resolves.toBe(String(successorPid));
     } finally {
       killSpy.mockRestore();
     }
   });
 
   it('preserves the first lock when the same process attempts a concurrent second acquisition', async () => {
-    vi.doMock('@/daemon/doctor', () => ({
-      classifyDaemonLifecycleProcessByPid: async () => ({
-        kind: 'daemon' as const,
-        process: { pid: process.pid, command: 'happier daemon start-sync', type: 'daemon' },
-      }),
-    }));
-
     const { configuration } = await import('@/configuration');
     const { acquireDaemonLock, releaseDaemonLock } = await import('@/persistence');
 
@@ -252,9 +229,6 @@ describe('acquireDaemonLock', () => {
         },
       };
     });
-    vi.doMock('@/daemon/doctor', () => ({
-      classifyDaemonLifecycleProcessByPid: async () => ({ kind: 'unknown' as const }),
-    }));
 
     const { configuration } = await import('@/configuration');
     const { acquireDaemonLock } = await import('@/persistence');
@@ -292,9 +266,6 @@ describe('acquireDaemonLock', () => {
         },
       };
     });
-    vi.doMock('@/daemon/doctor', () => ({
-      classifyDaemonLifecycleProcessByPid: async () => ({ kind: 'unknown' as const }),
-    }));
 
     const { configuration } = await import('@/configuration');
     const { acquireDaemonLock } = await import('@/persistence');
@@ -311,9 +282,6 @@ describe('acquireDaemonLock', () => {
       }
       return true;
     }) as typeof process.kill);
-    vi.doMock('@/daemon/doctor', () => ({
-      classifyDaemonLifecycleProcessByPid: async () => ({ kind: 'unknown' as const }),
-    }));
 
     try {
       const { configuration } = await import('@/configuration');
@@ -329,10 +297,6 @@ describe('acquireDaemonLock', () => {
   });
 
   it('preserves a fresh empty lock during another starter publication window', async () => {
-    vi.doMock('@/daemon/doctor', () => ({
-      classifyDaemonLifecycleProcessByPid: async () => ({ kind: 'unknown' as const }),
-    }));
-
     const { configuration } = await import('@/configuration');
     await mkdir(dirname(configuration.daemonLockFile), { recursive: true });
     await writeFile(configuration.daemonLockFile, '', 'utf8');
@@ -343,10 +307,6 @@ describe('acquireDaemonLock', () => {
   });
 
   it('exact-reclaims an old empty lock after bounded re-observation', async () => {
-    vi.doMock('@/daemon/doctor', () => ({
-      classifyDaemonLifecycleProcessByPid: async () => ({ kind: 'unknown' as const }),
-    }));
-
     const { configuration } = await import('@/configuration');
     await mkdir(dirname(configuration.daemonLockFile), { recursive: true });
     await writeFile(configuration.daemonLockFile, '', 'utf8');
