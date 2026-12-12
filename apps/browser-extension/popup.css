@@ -500,7 +500,7 @@ select:focus-visible {
   flex-direction: column;
   align-items: flex-start;
   gap: 4px;
-  padding: 8px;
+  padding: 8px 8px 0;
 }
 
 .xp-empty b {
@@ -515,8 +515,9 @@ select:focus-visible {
   color: var(--text2);
 }
 
-.xp-empty .btn {
-  margin-top: 6px;
+.xp-new-group {
+  display: flex;
+  padding: 4px 8px 8px;
 }
 
 /* ── Connect flow (offline / helper missing) ── */

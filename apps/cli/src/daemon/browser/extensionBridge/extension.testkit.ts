@@ -1,0 +1,185 @@
+import { vi } from 'vitest';
+
+export function createMockChrome() {
+  const storageSession = new Map<string, unknown>();
+  const storageLocal = new Map<string, unknown>();
+  const tabs = new Map<number, { id: number; url: string; title: string; groupId: number; windowId: number }>();
+  const groups = new Map<number, { id: number; title: string; color: string }>();
+  const alarms = new Map<string, { periodInMinutes: number }>();
+  let nextTabId = 10;
+  let nextGroupId = 100;
+
+  const debuggerDetachListeners: Array<(source: { tabId?: number }, reason: string) => void> = [];
+  const debuggerEventListeners: Array<(source: { tabId?: number }, method: string, params?: unknown) => void> = [];
+  const tabUpdatedListeners: Array<(tabId: number, changeInfo: Record<string, unknown>, tab: Record<string, unknown>) => void> = [];
+  const tabRemovedListeners: Array<(tabId: number) => void> = [];
+  const nativePortMessageListeners: Array<(msg: unknown) => void> = [];
+  const nativePortDisconnectListeners: Array<() => void> = [];
+  const postedNativeMessages: unknown[] = [];
+
+  const nativePort = {
+    postMessage: vi.fn((msg: unknown) => {
+      postedNativeMessages.push(msg);
+      if (
+        msg &&
+        typeof msg === 'object' &&
+        (msg as Record<string, unknown>).kind === 'capture_submit' &&
+        typeof (msg as Record<string, unknown>).requestId === 'string'
+      ) {
+        const requestId = (msg as Record<string, unknown>).requestId as string;
+        queueMicrotask(() => {
+          for (const listener of [...nativePortMessageListeners]) {
+            listener({ kind: 'capture_ack', requestId, ok: true });
+          }
+        });
+      }
+      if (
+        msg &&
+        typeof msg === 'object' &&
+        (msg as Record<string, unknown>).kind === 'drag_in_authorize' &&
+        typeof (msg as Record<string, unknown>).requestId === 'string'
+      ) {
+        const requestId = (msg as Record<string, unknown>).requestId as string;
+        queueMicrotask(() => {
+          for (const listener of [...nativePortMessageListeners]) {
+            listener({ kind: 'drag_in_ack', requestId, allowed: true, policy: 'allow' });
+          }
+        });
+      }
+    }),
+    disconnect: vi.fn(),
+    onMessage: {
+      addListener: (fn: (msg: unknown) => void) => nativePortMessageListeners.push(fn),
+    },
+    onDisconnect: {
+      addListener: (fn: () => void) => nativePortDisconnectListeners.push(fn),
+    },
+  };
+
+  const chrome = {
+    runtime: {
+      getManifest: () => ({ version: '0.1.0' }),
+      connectNative: vi.fn((_name: string) => nativePort),
+      onMessage: { addListener: vi.fn() },
+      lastError: null as null | { message: string },
+    },
+    tabs: {
+      create: vi.fn(async ({ url }: { url: string; active?: boolean }) => {
+        const id = nextTabId++;
+        const tab = { id, url, title: 'New Tab', groupId: -1, windowId: 1 };
+        tabs.set(id, tab);
+        return tab;
+      }),
+      get: vi.fn(async (tabId: number) => {
+        const tab = tabs.get(tabId);
+        if (!tab) throw new Error(`Tab ${tabId} not found`);
+        return tab;
+      }),
+      group: vi.fn(async ({ tabIds, groupId }: { tabIds: number | number[]; groupId?: number }) => {
+        const gid = groupId ?? nextGroupId++;
+        if (!groups.has(gid)) {
+          groups.set(gid, { id: gid, title: '', color: 'blue' });
+        }
+        const ids = Array.isArray(tabIds) ? tabIds : [tabIds];
+        for (const id of ids) {
+          const t = tabs.get(id);
+          if (t) t.groupId = gid;
+        }
+        return gid;
+      }),
+      ungroup: vi.fn(async (tabIds: number | number[]) => {
+        const ids = Array.isArray(tabIds) ? tabIds : [tabIds];
+        for (const id of ids) {
+          const t = tabs.get(id);
+          if (t) t.groupId = -1;
+        }
+      }),
+      remove: vi.fn(async (tabId: number) => {
+        tabs.delete(tabId);
+      }),
+      query: vi.fn(async () => [...tabs.values()]),
+      onUpdated: {
+        addListener: (fn: (tabId: number, changeInfo: Record<string, unknown>, tab: Record<string, unknown>) => void) =>
+          tabUpdatedListeners.push(fn),
+      },
+      onRemoved: {
+        addListener: (fn: (tabId: number) => void) => tabRemovedListeners.push(fn),
+      },
+    },
+    tabGroups: {
+      update: vi.fn(async (groupId: number, props: { title?: string; color?: string }) => {
+        const g = groups.get(groupId) ?? { id: groupId, title: '', color: 'blue' };
+        if (props.title !== undefined) g.title = props.title;
+        if (props.color !== undefined) g.color = props.color;
+        groups.set(groupId, g);
+        return g;
+      }),
+    },
+    debugger: {
+      attach: vi.fn(async () => {}),
+      detach: vi.fn(async () => {}),
+      sendCommand: vi.fn(async (_target: { tabId: number }, method: string) => {
+        if (method === 'Emulation.setFocusEmulationEnabled') return {};
+        if (method === 'Runtime.evaluate') return { result: { type: 'string', value: 'ok' } };
+        return {};
+      }),
+      onDetach: {
+        addListener: (fn: (source: { tabId?: number }, reason: string) => void) =>
+          debuggerDetachListeners.push(fn),
+      },
+      onEvent: {
+        addListener: (fn: (source: { tabId?: number }, method: string, params?: unknown) => void) =>
+          debuggerEventListeners.push(fn),
+      },
+    },
+    alarms: {
+      create: vi.fn((name: string, info: { periodInMinutes: number }) => {
+        alarms.set(name, info);
+      }),
+      clear: vi.fn(async (name: string) => alarms.delete(name)),
+      onAlarm: { addListener: vi.fn() },
+    },
+    storage: {
+      session: {
+        get: vi.fn(async (key: string) => ({ [key]: storageSession.get(key) })),
+        set: vi.fn(async (obj: Record<string, unknown>) => {
+          for (const [k, v] of Object.entries(obj)) storageSession.set(k, v);
+        }),
+      },
+      local: {
+        get: vi.fn(async (key: string) => ({ [key]: storageLocal.get(key) })),
+        set: vi.fn(async (obj: Record<string, unknown>) => {
+          for (const [k, v] of Object.entries(obj)) storageLocal.set(k, v);
+        }),
+      },
+    },
+    scripting: {
+      executeScript: vi.fn(async () => [{ result: { ok: true } }]),
+    },
+  };
+
+  return {
+    chrome,
+    nativePort,
+    tabs,
+    groups,
+    alarms,
+    postedNativeMessages,
+    sendPopupMessage: (msg: unknown) =>
+      new Promise<unknown>((resolve) => {
+        const [listener] = chrome.runtime.onMessage.addListener.mock.calls[0] ?? [];
+        if (typeof listener !== 'function') throw new Error('Extension runtime listener was not registered');
+        if (!listener(msg, {}, resolve)) resolve(undefined);
+      }),
+    emitNativeMessage: (msg: unknown) => nativePortMessageListeners.forEach((fn) => fn(msg)),
+    emitNativeDisconnect: () => nativePortDisconnectListeners.forEach((fn) => fn()),
+    emitDebuggerDetach: (tabId: number, reason: string) =>
+      debuggerDetachListeners.forEach((fn) => fn({ tabId }, reason)),
+    emitDebuggerEvent: (tabId: number, method: string, params?: unknown) =>
+      debuggerEventListeners.forEach((fn) => fn({ tabId }, method, params)),
+    emitTabUpdated: (tabId: number, changeInfo: Record<string, unknown>) => {
+      const tab = tabs.get(tabId) ?? { id: tabId, url: 'https://example.com', groupId: -1 };
+      tabUpdatedListeners.forEach((fn) => fn(tabId, changeInfo, tab));
+    },
+  };
+}

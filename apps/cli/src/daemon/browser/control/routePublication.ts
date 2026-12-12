@@ -15,6 +15,7 @@ import { createBrowserDaemonControlBroker } from "@/daemon/browser/control/broke
 import { createBrowserDaemonControlRoutes, type BrowserDaemonControlRoutes } from "@/daemon/browser/control/routes";
 import type { BrowserCommandScope, BrowserDaemonControlAdapter } from "@/daemon/browser/control/types";
 import { createExtensionBridgeControlAdapter } from "@/daemon/browser/extensionBridge/extensionBridgeBrokerAdapter";
+import { createExtensionTabHandoff } from '@/daemon/browser/extensionBridge/extensionTabHandoff';
 import { createExtensionBridgeActionHandler, type CreateExtensionBridgeActionHandlerInput } from "@/daemon/browser/extensionBridge/extensionBridgeActionHandler";
 import { fetchAdmittedSessionBrowserPolicy } from "@/session/transport/http/sessionsHttp";
 import { evaluateUserBrowserExtensionPolicyV1 } from "@happier-dev/protocol/browser/policy/v1";
@@ -240,6 +241,10 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
       signal: shutdownSignal,
     };
   }
+
+  const unregisterExtensionTabHandoff = params.extensionBridge?.setTabHandoff(createExtensionTabHandoff({
+    machineId: params.machineId, context: buildExtensionBridgeReverseContext(), dispatch: extensionBridgeClientActionDispatch,
+  }));
 
   function extractSessionIdFromRecord(value: unknown, depth = 0): string | undefined {
     if (!value || typeof value !== 'object' || Array.isArray(value) || depth > 2) return undefined;
@@ -1297,6 +1302,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     browserSidecarDiagnosticsRuntime = null;
     unregisterBrowserSidecarControlAdapter?.();
     unregisterExtensionBridgeControlAdapter?.();
+    unregisterExtensionTabHandoff?.();
     for (const unsub of compositeSurfaceUnsubs) unsub();
     compositeSurfaceUnsubs.clear();
     compositeCdpEventListeners.clear();

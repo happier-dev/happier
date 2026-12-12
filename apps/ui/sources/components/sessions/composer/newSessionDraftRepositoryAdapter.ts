@@ -1,8 +1,9 @@
 import { ComposerAttachmentDraftV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { BrowserBridgeTabReferenceV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
 import { SessionSpaceMembershipTargetV1Schema } from '@happier-dev/protocol/actions';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { nullable, nonoptional, optional, strictObject, string, minLength } from 'zod/mini';
+import { nullable, nonoptional, optional, strictObject, string, minLength, union } from 'zod/mini';
 import type { StrictJsonValue } from '@happier-dev/protocol/drafts/sessionDrafts';
 import type { SessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { isPermissionMode } from '@/sync/domains/permissions/permissionTypes';
@@ -38,15 +39,23 @@ import { readSessionInstructionsAuthoringDraft } from '@/sync/domains/state/sess
 import { ManagedMachineAcquisitionDraftReadSchema, ManagedMachineSelectionDraftReadSchema } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { getSessionDraftAuthoringFieldValues } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
 
-const storedPostCreateActionSchema = strictObject({
-    intent: nonoptional(PluginUiNewSessionSeedV1Schema.shape.postCreateAction),
-    pluginId: string().check(minLength(1)),
-    contributionLocalId: optional(string().check(minLength(1))),
-    authoringScope: strictObject({
-        serverId: string().check(minLength(1)),
-        accountId: string().check(minLength(1)),
-    }),
+const storedAuthoringScope = strictObject({
+    serverId: string().check(minLength(1)),
+    accountId: string().check(minLength(1)),
 });
+const storedPostCreateActionSchema = union([
+    strictObject({
+        intent: nonoptional(PluginUiNewSessionSeedV1Schema.shape.postCreateAction),
+        pluginId: string().check(minLength(1)),
+        contributionLocalId: optional(string().check(minLength(1))),
+        authoringScope: storedAuthoringScope,
+    }),
+    strictObject({
+        browserTab: BrowserBridgeTabReferenceV1Schema,
+        attachmentInstanceId: string().check(minLength(1)),
+        authoringScope: storedAuthoringScope,
+    }),
+]);
 
 function strictJson(value: unknown): StrictJsonValue {
     return StrictJsonValueSchema.parse(value);
@@ -252,9 +261,16 @@ export function takeNewSessionDraftPostCreateAction(input: Readonly<{
     const localState = getSessionDraftSnapshot(input.scope, address)?.localSupplement.newSessionLocalState;
     if (localState?.postCreateAction === undefined) return undefined;
     const { postCreateAction, ...remaining } = localState;
-    writeSessionDraftLocalSupplement({ scope: input.scope, address, patch: { newSessionLocalState: remaining } });
     const parsed = storedPostCreateActionSchema.safeParse(postCreateAction);
-    return parsed.success ? parsed.data : undefined;
+    const action = parsed.success ? parsed.data : undefined;
+    const attachments = action && 'browserTab' in action
+        ? getSessionComposerDraftSnapshot(input.scope, address)?.composer.attachments.value : undefined;
+    writeSessionDraftLocalSupplement({ scope: input.scope, address, patch: { newSessionLocalState: remaining } });
+    if (action && 'browserTab' in action && (!Array.isArray(attachments) || !attachments.some(record =>
+        record && typeof record === 'object' && 'instanceId' in record && record.instanceId === action.attachmentInstanceId))) {
+        return undefined;
+    }
+    return action;
 }
 
 /** An explicit inherit edit removes the authored reference through the repository's existing clear owner. */

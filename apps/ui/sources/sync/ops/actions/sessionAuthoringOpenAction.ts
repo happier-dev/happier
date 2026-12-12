@@ -96,14 +96,28 @@ async function openSourceSessionDraft({ input, context }: AuthoringOpenArgs,
 /** Presentation only: the ordinary composer retains sole ownership of edits and explicit Send. */
 export async function openSessionAuthoringDraft(args: AuthoringOpenArgs | HandoffAuthoringArgs,
     capturedAccount?: LazyActionAccountContext, presentation?: SessionAuthoringPresentation,
-    admittedMedia?: AdmittedComposerDraftItems): Promise<SessionAuthoringOpenResultV1> {
+    admittedMedia?: AdmittedComposerDraftItems,
+    afterResponse?: (effect: () => Promise<void>) => void): Promise<SessionAuthoringOpenResultV1> {
     const { input, context } = args;
     if ('sourceSession' in input) return openSourceSessionDraft({ input, context }, capturedAccount, presentation);
-    const lifetime = capturedAccount?.accountLifetime ?? captureActiveServerAccountScopeLifetime();
+    const lifetime = 'browserTab' in input
+        ? captureActiveServerAccountScopeLifetime()
+        : capturedAccount?.accountLifetime ?? captureActiveServerAccountScopeLifetime();
     if (!lifetime
         || (context.serverId && !areServerProfileIdentifiersEquivalent(context.serverId, lifetime.scope.serverId))
         || (context.runtimeAccountId && context.runtimeAccountId !== lifetime.scope.accountId)) {
         return { kind: 'stale', reason: 'host_retired' };
+    }
+    if ('browserTab' in input) {
+        if (!afterResponse || context.surface !== 'ui' || context.authority !== 'account_automation'
+            || context.actionCaller?.kind !== 'host' || context.externalActionCredential) {
+            return { kind: 'unavailable', reason: 'origin_unavailable' };
+        }
+        afterResponse(async () => {
+            const { presentBrowserTabHandoff } = await import('./browserTabHandoff');
+            await presentBrowserTabHandoff(input, lifetime);
+        });
+        return { kind: 'browser_tab_handoff_opened' };
     }
     const pluginId = context.actionCaller?.kind === 'plugin' ? context.actionCaller.pluginId : undefined;
     const opensInvestigationSession = input.seed.forgeEvidence

@@ -15,6 +15,7 @@ function createSessionAuthoringActionSpecs() {
     sideEffectClass: 'external',
     safety: 'safe',
     executionPlacement: 'client',
+    projectObservationInput: redactObservationInputPaths('browserContext', 'browserTab.connectionId'),
     placements: [],
     bindings: { voiceClientToolName: 'openSessionAuthoring', mcpToolName: 'session_authoring_open' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },

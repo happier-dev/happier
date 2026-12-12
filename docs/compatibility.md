@@ -3357,6 +3357,13 @@ from the current stream. Replacing a stream retires its daemon view bindings.
 Retained tab groups keep their Browser grouping identity. When a group has no
 admitted Happier Session ID, capture uses the daemon’s existing Session resolver.
 
+**New group from this tab** requires matching extension, Native Messaging host,
+daemon, and App support. The authenticated stream supplies its connection ID.
+The App retains that ID with the originating Machine and Chrome tab in the New
+Session draft. Incumbent Attach tab callers can still omit the connection ID.
+When present, the daemon checks it against the current stream before dispatching
+to Chrome. A disconnected or replaced profile returns `adapter_unavailable`.
+
 ## Deployment Domain, binding and preview facts (unreleased 0.3)
 
 Finite GitHub preview Source reads use the enrolled trigger's stored observation

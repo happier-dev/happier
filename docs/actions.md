@@ -1005,6 +1005,14 @@ existing profiles. List can omit the profile to include all saved profiles. A
 daemon reply without profile inventory reports unavailable choices rather than
 an empty inventory.
 
+In 0.3 development, the companion extension’s **New group from this tab** opens
+Happier to attach the tab to the selected Session. With no selection, Happier
+offers its existing Session picker or opens the New Session composer if there
+are no Sessions. The composer shows the tab in the draft and creates the Session
+only when you send. Both paths use `browser.bridge.attachTab` and its normal
+approval. If the originating Browser connection has gone away, the first message
+still sends and Happier shows why the tab could not be attached.
+
 In 0.3 development, `browser.profile.logins.import` uses one closed `kind`-based
 Action for a selected managed profile. Public operands contain Machine, Session,
 view, profile and source selections; public results contain per-record metadata.

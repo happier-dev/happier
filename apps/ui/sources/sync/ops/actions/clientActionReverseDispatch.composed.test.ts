@@ -1712,6 +1712,28 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     } });
     expect(storage.getState().sessions).toBe(sessionsBefore);
   });
+  it('opens a New Session draft from an extension tab without creating a Session', async () => {
+    const { captureBrowserContext } = await import('../../../../../cli/src/daemon/browser/extensionBridge/captureBrowserContext');
+    const scope = { serverId, accountId: 'relay-account' };
+    const browserTab = { machineId: 'browser-machine', connectionId: 'originating-profile', tabId: 7 };
+    const afterResponse = vi.fn<(effect: () => Promise<void>) => void>();
+    const sessionsBefore = storage.getState().sessions;
+    const receive = createUiClientActionReverseHandler({ ...scope, isCurrent: () => true });
+    const request = {
+      v: 1, actionId: 'session.authoring.open', input: { browserTab,
+        browserContext: captureBrowserContext({ mode: 'tab', destination: 'active_session', url: 'https://example.test/', title: 'Source tab', payload: {} }) },
+      context: { surface: 'ui', authority: 'account_automation' },
+    };
+    const signal = new AbortController().signal;
+    expect(await receive(request, { signal, afterResponse })).toMatchObject({
+      execution: { ok: true, result: { kind: 'browser_tab_handoff_opened' } },
+    });
+    expect(afterResponse).toHaveBeenCalledOnce();
+    expect(storage.getState().sessions).toBe(sessionsBefore);
+    expect(await receive({ ...request, context: { surface: 'agent', authority: 'account_automation' } }, { signal, afterResponse }))
+      .toMatchObject({ execution: { ok: true, result: { kind: 'unavailable', reason: 'origin_unavailable' } } });
+    expect(afterResponse).toHaveBeenCalledOnce();
+  });
   it('routes CLI Find to its mounted surface and preserves no-surface and no-client results', async () => {
     const { createFileViewerFindModel } = await import('@/components/workspaces/files/details/useFileViewerFind');
     const { listActionCliCommandDeclarations } = await import('@happier-dev/protocol/actions/actionSpecs');

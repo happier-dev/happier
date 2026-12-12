@@ -244,6 +244,7 @@ export default {
         { icon: 'pointer', href: '#take-control', title: 'Watch live, take control, and hand back', text: 'Watch the agent\'s cursor live, tap Take control to pause it for 2FA or a click, then Hand back.' },
         { icon: 'devices', href: '#take-control', title: 'Floating viewer on desktop and phone', text: 'Float the live browser over chat on desktop or dock it above the thumb bar on your phone.' },
         { icon: 'palette', href: '#mark-up', title: 'Attach page and markup', text: 'Pick the exact element, number the steps, draw, crop and blur, or use the browser extension to send a tab, selected element, or console error to a chosen Session or Side Chat on demand.' },
+        { icon: 'browser', href: '#mark-up', title: 'Start a Session from a tab', text: 'Choose New group from this tab in the browser extension. Pick a Session in Happier, or send a first message from a new draft with the tab attached.' },
         { icon: 'search', href: '#power-tabs', title: 'DevTools built in', text: 'Console, network, elements, storage and performance, and send a summary straight to chat.' },
         { icon: 'devices', href: '#power-tabs', title: 'Phone and laptop sizes', text: 'Switch between Pixel 7, Galaxy S5, Galaxy Tab S4, MacBook Air 13", Full HD, or Fit viewer.' },
         { icon: 'key', href: '#power-tabs', title: 'Saved logins', text: 'Bring your sign-ins over from Chrome, Firefox, Edge or Brave so the agent starts signed in.' },

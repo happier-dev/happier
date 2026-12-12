@@ -172,6 +172,10 @@ export interface NewSessionDraft {
         pluginId: string;
         contributionLocalId?: string;
         authoringScope: ServerAccountScope;
+    }> | Readonly<{
+        browserTab: import('@happier-dev/protocol/actions/browserBridgeActions').BrowserBridgeTabReferenceV1;
+        attachmentInstanceId: string;
+        authoringScope: ServerAccountScope;
     }>;
     input: string;
     sessionName?: string;

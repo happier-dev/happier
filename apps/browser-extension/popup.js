@@ -542,7 +542,19 @@ async function initPopup() {
   pickElementBtn?.addEventListener('click', () => void runCapture('element'));
   captureConsoleBtn?.addEventListener('click', () => void runCapture('console'));
 
-  newGroupBtn?.addEventListener('click', () => void runCapture('tab'));
+  newGroupBtn?.addEventListener('click', async () => {
+    const sessionId = uiState.selectedSessionId;
+    newGroupBtn.disabled = true;
+    setFeedback('');
+    try {
+      const outcome = await chrome.runtime.sendMessage({ kind: 'popup_new_group', ...(sessionId ? { sessionId } : {}) });
+      setFeedback(outcome?.ok ? 'Continue in Happier.' : outcome?.error || 'Could not send this tab to Happier.', !outcome?.ok);
+    } catch {
+      setFeedback('Could not reach Happier.', true);
+    } finally {
+      newGroupBtn.disabled = false;
+    }
+  });
 
   installHelperBtn?.addEventListener('click', () => {
     setFeedback('In Happier Desktop, open the Browser target menu and choose Install native host.');

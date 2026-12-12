@@ -14,6 +14,7 @@ import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { createSparedHeldAgentCustody, sessionAgentRunsInManagedTarget, type HeldAgentOwner, type SessionTargetRelayRecovery } from '@/daemon/processSupervision/sparedHeldAgents';
 import { reachHeldTargetAgent, restoreSessionTargetRelay, type OpenManagedSessionTarget } from '@/daemon/spawn/prepareSessionTargetPlacement';
 import { exposeManagedTargetProviderConsumer } from '@/machines/managed/providerConsumer';
+import { readMachineName } from '@happier-dev/protocol/machines/machineDisplayNames';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { SessionHeldAgentV1 } from '@/subprocess/supervision/sessionHolder';
 import { buildProviderAccountUsageIdentityFromQualifiedAccount, buildProviderAccountUsagePersistenceTargetFromQualifiedCredential } from '../connectedServices/accountUsage/qualifiedAccountIdentity';
@@ -9649,8 +9650,7 @@ export async function startDaemonSessionControlRuntime(
     createExtensionCdpControlTransport({
       readMachineLabel: () => {
         const snapshot = params.getApiMachineForSessions()?.getMachineMetadataSnapshot();
-        return (snapshot?.status === 'ready' && (snapshot.metadata.displayName?.trim() || snapshot.metadata.host))
-          || params.currentMachineHost;
+        return (snapshot?.status === 'ready' ? readMachineName(snapshot.metadata) : null) ?? params.currentMachineHost;
       },
       ...(extensionBridgeCustodianAccountId
         ? { custodianAccountId: extensionBridgeCustodianAccountId }

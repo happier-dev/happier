@@ -74,6 +74,7 @@ export type BrowserControlActionInputById = {
         tabId: number;
         machineId?: string | undefined;
         viewId?: string | undefined;
+        connectionId?: string | undefined;
         sessionLabel?: string | undefined;
     };
     readonly "browser.bridge.detachAll": {

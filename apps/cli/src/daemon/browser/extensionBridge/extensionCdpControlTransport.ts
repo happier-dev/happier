@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { BrowserBridgeTabGroupSummaryV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
+import { BrowserBridgeTabGroupSummaryV1Schema, type BrowserBridgeTabReferenceV1 } from '@happier-dev/protocol/actions/browserBridgeActions';
 
 import { createPendingCdpRequests } from '../pendingCdpRequests';
 import { BrowserSidecarCdpTransportError } from '../sidecar/cdpTransport';
@@ -40,6 +40,11 @@ export type ExtensionBridgeCaptureDeliveryResult =
   | Readonly<{ captured: false; errorCode: ExtensionBridgeErrorCode; error: string }>;
 
 type DragInAuthorizer = (sessionId: string) => Promise<ExtensionBridgeDragInAuthorizeResult>;
+type TabHandoff = (input: Omit<BrowserBridgeTabReferenceV1, 'machineId'> & Readonly<{
+  sessionId?: string;
+  title?: string;
+  url?: string;
+}>) => Promise<{ ok: true } | { ok: false; errorCode: string; error: string }>;
 
 export type ExtensionBridgeDragInAuthorizeResult = Readonly<{
   allowed: boolean;
@@ -156,6 +161,7 @@ export type ExtensionCdpControlTransport = Omit<BrowserSidecarCdpEventCapableTra
   }>): Promise<BrowserSidecarCdpPageHandle>;
   attachTab(input: BrowserSidecarCdpCommandScope & Readonly<{
     tabId: number;
+    connectionId?: string;
     browserSessionId?: string;
     viewId?: string;
     sessionLabel?: string;
@@ -172,6 +178,8 @@ export type ExtensionCdpControlTransport = Omit<BrowserSidecarCdpEventCapableTra
   ownsBridgeConnection(id: unknown): boolean;
   handleIncomingBridgeMessage(message: unknown): void;
   handleCaptureSubmit(message: unknown): Promise<ExtensionBridgeCaptureDeliveryResult>;
+  setTabHandoff(handoff: TabHandoff): () => void;
+  handleTabHandoff(message: Record<string, unknown>): ReturnType<TabHandoff>;
   setDragInAuthorizer(authorizer: DragInAuthorizer | null): () => void;
   handleDragInAuthorize(message: unknown): Promise<ExtensionBridgeDragInAuthorizeResult>;
   dispose(): void;
@@ -210,6 +218,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
 
   let activeConnection: BridgeConnection | null = null;
   let dragInAuthorizer: DragInAuthorizer | null = null;
+  let tabHandoff: TabHandoff | null = null;
   let disposed = false;
   let settleClosed!: (error: BrowserSidecarCdpTransportError) => void;
   const closed = new Promise<BrowserSidecarCdpTransportError>((resolve) => {
@@ -253,7 +262,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
 
   async function sendBridgeRequest(
     frame: Record<string, unknown>,
-    scope?: BrowserSidecarCdpCommandScope & Readonly<{ targetId?: string }>,
+    scope?: BrowserSidecarCdpCommandScope & Readonly<{ targetId?: string; connectionId?: string }>,
   ): Promise<unknown> {
     const connection = activeConnection;
     if (disposed || !connection) {
@@ -261,6 +270,9 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         'adapter_unavailable',
         'Browser extension bridge is not connected.',
       );
+    }
+    if (scope?.connectionId !== undefined && scope.connectionId !== connection.stream?.id) {
+      throw new ExtensionBridgeTransportError('adapter_unavailable', 'This tab belongs to a disconnected browser. Open the extension and attach the tab again.');
     }
     if (scope?.signal?.aborted) {
       throw new ExtensionBridgeTransportError('request_aborted', 'Browser extension bridge request was aborted.');
@@ -652,11 +664,32 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       };
     },
     handleDragInAuthorize,
+    setTabHandoff(handoff) {
+      tabHandoff = handoff;
+      return () => { if (tabHandoff === handoff) tabHandoff = null; };
+    },
+    async handleTabHandoff(message) {
+      const connectionId = activeConnection?.stream?.id;
+      if (!connectionId || !tabHandoff) {
+        return { ok: false, errorCode: 'adapter_unavailable', error: 'Happier cannot receive this tab.' };
+      }
+      if (typeof message.tabId !== 'number' || !Number.isSafeInteger(message.tabId) || message.tabId < 0
+        || (message.sessionId !== undefined && (typeof message.sessionId !== 'string' || !message.sessionId.trim()))) {
+        return { ok: false, errorCode: 'invalid_action_input', error: 'The browser tab or Session is invalid.' };
+      }
+      return await tabHandoff({
+        connectionId, tabId: message.tabId,
+        ...(typeof message.sessionId === 'string' ? { sessionId: message.sessionId.trim() } : {}),
+        ...(typeof message.title === 'string' ? { title: message.title } : {}),
+        ...(typeof message.url === 'string' ? { url: message.url } : {}),
+      });
+    },
     dispose() {
       if (disposed) return;
       disposed = true;
       if (activeConnection) retireConnection(activeConnection);
       dragInAuthorizer = null;
+      tabHandoff = null;
       const err = new BrowserSidecarCdpTransportError(
         'cdp_transport_disposed',
         'Browser extension CDP transport was disposed.',
@@ -730,6 +763,10 @@ export function registerExtensionBridgeControlRoutes(
           errorCode: delivery.errorCode,
           error: delivery.error,
         });
+      }
+      if (isRecord(request.body) && request.body.kind === 'tab_handoff') {
+        const outcome = await options.bridge.handleTabHandoff(request.body);
+        return reply.code(200).send(outcome.ok ? { ok: true, handedOff: true } : outcome);
       }
       options.bridge.handleIncomingBridgeMessage(request.body);
       return reply.code(200).send({ ok: true });

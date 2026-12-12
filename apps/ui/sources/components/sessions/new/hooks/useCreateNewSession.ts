@@ -847,10 +847,20 @@ export function useCreateNewSession(params: Readonly<{
             const seededAction = takeNewSessionDraftPostCreateAction({ scope: draftScope, draftId: submittedDraftId });
             if (!seededAction) return;
             let failureCode: string | null;
+            let failureMessage: string | undefined;
             let actionRequestId: string | undefined;
             if (seededAction.authoringScope.accountId !== input.scope.accountId
                 || !areServerProfileIdentifiersEquivalent(seededAction.authoringScope.serverId, input.scope.serverId)) {
                 failureCode = 'action_account_scope_changed';
+            } else if ('browserTab' in seededAction) {
+                const { executeBrowserTabAttach } = await import('@/sync/ops/actions/browserTabHandoff');
+                const failure = await executeBrowserTabAttach({
+                    scope: input.scope, sessionId: input.sessionId, browserTab: seededAction.browserTab,
+                    sessionLabel: submittedSessionName ?? undefined, signal: input.signal,
+                });
+                failureCode = failure?.errorCode ?? null;
+                failureMessage = failure?.message;
+                actionRequestId = failure?.requestId;
             } else {
                 actionRequestId = randomUUID();
                 const failure = await createDefaultActionExecutor().execute(
@@ -869,8 +879,9 @@ export function useCreateNewSession(params: Readonly<{
             if (!failureCode || input.signal.aborted) return;
             const message = [
                 t('inbox.actionOperations.followUpNeedsAttention'),
+                failureMessage,
                 formatActionFailureDetails({ code: failureCode, context: { requestId: actionRequestId ?? null } }),
-            ].join('\n');
+            ].filter(Boolean).join('\n');
             actionOperationStore.markFollowUpNeedsAttention({ ...input.scope, requestId: input.requestId, message });
             input.alert(t('common.error'), message);
         };

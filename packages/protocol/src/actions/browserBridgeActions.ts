@@ -3,6 +3,14 @@ import { z } from '../zodRuntimePolicy.js';
 import type { BrowserBridgeActionIdV1 } from './actionIdsBrowser.js';
 
 const Id = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
+const TabId = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
+
+export const BrowserBridgeTabReferenceV1Schema = lazyZodSchema(() => z.strictObject({
+  machineId: Id,
+  connectionId: Id,
+  tabId: TabId,
+}));
+export type BrowserBridgeTabReferenceV1 = z.infer<typeof BrowserBridgeTabReferenceV1Schema>;
 
 export const BrowserBridgeStatusInputV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: z.optional(Id),
@@ -44,7 +52,8 @@ export const BrowserBridgeAttachTabInputV1Schema = lazyZodSchema(() => z.strictO
   machineId: z.optional(Id),
   browserSessionId: Id,
   viewId: z.optional(Id),
-  tabId: z.number().check(z.int(), z.nonnegative()),
+  tabId: TabId,
+  connectionId: z.optional(Id),
   sessionLabel: z.optional(z.string().check(z.trim(), z.minLength(1))),
 }));
 

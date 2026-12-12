@@ -53,6 +53,7 @@ export async function openOrdinaryNewSessionSeed(params: Readonly<{
     afterSend?: 'open';
     /** Host-owned prepared media; never part of the public seed. */
     media?: ComposerDraftAppendContent | AdmittedComposerDraftItems;
+    browserTabAttachment?: Parameters<typeof import('./newSessionSeedComposer').seedAndOpenNewSession>[0]['browserTabAttachment'];
     pluginId?: string;
     contributionLocalId?: string;
     scope: ServerAccountScope;
@@ -74,6 +75,7 @@ export async function openOrdinaryNewSessionSeed(params: Readonly<{
             ...(params.configurationDraft ? { configurationDraft: params.configurationDraft } : {}),
             ...(params.teamModelSeed ? { teamModelSeed: params.teamModelSeed } : {}),
             ...(params.media ? { media: params.media } : {}),
+            ...(params.browserTabAttachment ? { browserTabAttachment: params.browserTabAttachment } : {}),
             ...(params.pluginId ? { pluginId: params.pluginId } : {}),
             ...(params.contributionLocalId === undefined ? {} : { contributionLocalId: params.contributionLocalId }),
             scope: params.scope,

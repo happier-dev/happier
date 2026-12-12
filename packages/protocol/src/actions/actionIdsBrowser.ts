@@ -31,10 +31,11 @@ export function isBrowserDiagnosticsInteractionActionIdV1(actionId: string): act
 }
 
 /** Companion browser extension bridge actions (distinct from managed-profile browser.extensions.*). */
+export const BROWSER_BRIDGE_ATTACH_TAB_ACTION_ID = 'browser.bridge.attachTab';
 export const BROWSER_BRIDGE_CONTROL_ACTION_IDS = [
   'browser.bridge.status',
   'browser.bridge.installHost',
-  'browser.bridge.attachTab',
+  BROWSER_BRIDGE_ATTACH_TAB_ACTION_ID,
   'browser.bridge.detachAll',
 ] as const;
 export const BROWSER_BRIDGE_CAPTURE_TO_TARGET_ACTION_ID = 'browser.bridge.captureToTarget';

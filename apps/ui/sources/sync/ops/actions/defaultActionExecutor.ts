@@ -3002,7 +3002,8 @@ function deferActionPort<T>(create: () => T): () => T {
         : executeCurrentUiContextAction({ ...request, context }, { execute: executor.execute, context });
     },
     accountHomeContinuationAction: (request) => executeCurrentUiContextAction(request),
-    sessionAuthoringOpen: args => openSessionAuthoringDraft(args, accountContext ?? undefined, opts?.sessionAuthoringPresentation),
+    sessionAuthoringOpen: args => openSessionAuthoringDraft(args, accountContext ?? undefined, opts?.sessionAuthoringPresentation,
+      undefined, opts?.afterClientActionResponse),
     sessionSpaceMembershipSet: args => setSessionSpaceMembership(args, accountContext ?? undefined),
     invokeContributedAction: (request) => {
       // Nested plugin Actions retain their own exact declaration. Enter the

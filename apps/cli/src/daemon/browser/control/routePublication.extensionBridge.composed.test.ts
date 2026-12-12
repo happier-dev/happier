@@ -631,16 +631,21 @@ describe('daemon live extension bridge wiring (composed)', () => {
     }
   });
 
-  it('publishes the admitted view and a redacted draft capture through the authenticated Native Host', async () => {
+  it('publishes the admitted view, tab handoff and redacted draft capture through the authenticated Native Host', async () => {
     const custodianAccountId = 'acct-custodian-diag';
     const extensionBridge = createExtensionCdpControlTransport({ custodianAccountId });
     const captureRegistry = createMachineLiveStreamCaptureRegistry();
     const stagedMessages: Array<Record<string, unknown>> = [];
     const appendedDrafts: Array<{ sessionId: string }> = [];
+    const handedOffTabs: unknown[] = [];
     const fakeMachineClient = {
       hasConnectedClientRpcHandler: () => true,
       callConnectedClientRpc: async (_method: string, params: unknown) => {
         const req = params as Record<string, unknown>;
+        if (req.actionId === 'session.authoring.open') {
+          handedOffTabs.push(req.input);
+          return { ok: true as const, result: { v: 1, execution: { ok: true, result: { kind: 'browser_tab_handoff_opened' } } } };
+        }
         if (req.actionId === 'session.draft.append') {
           const input = req.input as { sessionId: string };
           appendedDrafts.push(input);
@@ -739,7 +744,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
     const decoder = createNativeMessageFrameDecoder((message) => {
       const frame = message as Record<string, unknown>;
       if (typeof frame.requestId !== 'string') return;
-      if (frame.kind === 'capture_ack') {
+      if (frame.kind === 'capture_ack' || frame.kind === 'tab_handoff_ack') {
         acknowledgements.set(frame.requestId, frame);
       } else if (frame.kind === 'open_tab') {
         sendBrowserFrame({
@@ -904,6 +909,13 @@ describe('daemon live extension bridge wiring (composed)', () => {
         },
       });
       expect(delivery).toEqual({ kind: 'capture_ack', requestId: 'capture-element', ok: true });
+      const handoff = await submitCapture('handoff-tab', {
+        kind: 'tab_handoff', sessionId: 'sess-diag-1', tabId: 7, url: 'https://app.example.com/review',
+      });
+      expect(handoff).toEqual({ kind: 'tab_handoff_ack', requestId: 'handoff-tab', ok: true });
+      expect(handedOffTabs).toEqual([expect.objectContaining({ sessionId: 'sess-diag-1', browserTab: {
+        machineId: 'machine-ext-diag', tabId: 7, connectionId: expect.any(String),
+      } })]);
       expect(stagedMessages).toHaveLength(0);
       expect(appendedDrafts).toHaveLength(1);
       expect(appendedDrafts[0]!.sessionId).toBe('sess-diag-1');

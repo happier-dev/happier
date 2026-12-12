@@ -4,7 +4,8 @@ import {
     type PluginUiNewSessionSeedV1,
     type SessionNewSessionSeedOutcome,
 } from '@happier-dev/protocol/plugins/ui';
-import { MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1, type PortableComposerAttachmentV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import type { BrowserBridgeTabReferenceV1 } from '@happier-dev/protocol/actions/browserBridgeActions';
 import { buildSessionInputForgeEvidenceAttachmentValueV1, SESSION_INPUT_FORGE_EVIDENCE_ATTACHMENT_IDENTITY_V1 }
     from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceAttachmentV1';
 
@@ -104,6 +105,8 @@ export function seedAndOpenNewSession(params: Readonly<{
     teamModelSeed?: NewSessionTeamModelSeed;
     /** Host-owned prepared media, never plugin-authored seed data or a window event payload. */
     media?: ComposerDraftAppendContent | AdmittedComposerDraftItems;
+    /** A Machine-initiated tab handoff. Keep the executable reference local to the draft. */
+    browserTabAttachment?: Readonly<{ tab: BrowserBridgeTabReferenceV1; chip: PortableComposerAttachmentV1 }>;
     /** Replay remains a one-shot continuation intent, not remembered configuration. */
     sourceContextHandoff?: Pick<NewSessionData, 'sourceContext' | 'sourceContextServerId'>;
     admitOrigin?: (origin: NonNullable<PluginUiNewSessionSeedV1['origin']>) => boolean;
@@ -132,7 +135,7 @@ export function seedAndOpenNewSession(params: Readonly<{
         return { kind: 'invalid', reason: 'seed_attachments_uncredited' };
     }
     const postCreateAction = seed.postCreateAction;
-    if (postCreateAction && !pluginId) return { kind: 'invalid', reason: 'seed_invalid' };
+    if (postCreateAction && (!pluginId || params.browserTabAttachment)) return { kind: 'invalid', reason: 'seed_invalid' };
     if (params.signal?.aborted === true) return { kind: 'unavailable', reason: 'aborted' };
     if (!readIsCurrent(params.isCurrent)) return { kind: 'stale', reason: 'host_retired' };
     if (seed.origin && (seed.origin.accountId !== params.scope.accountId
@@ -189,6 +192,11 @@ export function seedAndOpenNewSession(params: Readonly<{
                     authoringScope: params.scope,
                 },
             } : {}),
+            ...(params.browserTabAttachment ? { postCreateAction: {
+                browserTab: params.browserTabAttachment.tab,
+                attachmentInstanceId: params.browserTabAttachment.chip.instanceId,
+                authoringScope: params.scope,
+            } } : {}),
             ...(seed.sessionName === undefined ? {} : { sessionName: seed.sessionName }),
             ...(seed.initialSessionFacts === undefined ? {} : { initialSessionFacts: seed.initialSessionFacts }),
             ...(seed.promptStack === undefined ? {} : { promptStack: seed.promptStack }),
@@ -209,6 +217,7 @@ export function seedAndOpenNewSession(params: Readonly<{
         ...(params.configurationDraft ? { configurationDraft: params.configurationDraft } : {}),
         createDraftId: () => draftId,
         attachmentSeeds,
+        ...(params.browserTabAttachment ? { hostAttachments: [params.browserTabAttachment.chip] } : {}),
         ...(media ? { composerItems: media.items } : {}),
     });
     if (seededDraftId === null) {

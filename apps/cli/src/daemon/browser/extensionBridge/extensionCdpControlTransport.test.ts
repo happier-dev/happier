@@ -436,4 +436,25 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     });
     expect(sentFrames[0]).not.toHaveProperty('captureSessionId');
   });
+
+  it('refuses a retained popup tab after a different profile reconnects with the same tab ID', async () => {
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: 'acct-alice' });
+    cleanups.push(() => bridge.dispose());
+    bridge.attachBridgeWriter(() => {}, { id: 'original-connection', close: () => {} });
+    const receive = vi.fn((frame: Record<string, unknown>) => {
+      bridge.handleIncomingBridgeMessage({
+        kind: 'bridge_reply', requestId: frame.requestId, ok: true, result: { targetId: 'tab-10' },
+      });
+    });
+    bridge.attachBridgeWriter(receive, { id: 'replacement-connection', close: () => {} });
+    const tab = {
+      tabId: 10,
+      connectionId: 'original-connection',
+      requester: { actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' },
+    };
+    await expect(bridge.attachTab(tab)).rejects.toMatchObject({ code: 'adapter_unavailable' });
+    expect(receive).not.toHaveBeenCalled();
+    await expect(bridge.attachTab({ ...tab, connectionId: 'replacement-connection' }))
+      .resolves.toMatchObject({ targetId: 'replacement-connection:tab-10' });
+  });
 });

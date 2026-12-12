@@ -220,6 +220,7 @@ export function createExtensionBridgeActionHandler(
             ...scope,
             ...(policy ? { sessionBrowserPolicy: policy } : {}),
             tabId: input.tabId,
+            ...(input.connectionId ? { connectionId: input.connectionId } : {}),
             browserSessionId: input.browserSessionId,
             ...(input.viewId ? { viewId: input.viewId } : {}),
             ...(input.sessionLabel ? { sessionLabel: input.sessionLabel } : {}),

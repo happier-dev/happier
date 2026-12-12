@@ -25,6 +25,9 @@ import { installNewSessionScreenModelCommonModuleMocks, selectNewSessionTestHome
 import type { HandleCreateSessionOptions } from './useCreateNewSession';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { BROWSER_BRIDGE_ATTACH_TAB_ACTION_ID } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { BrowserBridgeAttachTabInputV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
 import { TRIAGE_APP_PAGE_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
@@ -102,6 +105,7 @@ type HarnessOptions = Readonly<{
   promptTemplateBehavior?: 'insert' | 'insert_and_send';
   /** The Home's prompt-library rows never answer (a saturated server); everything else responds. */
   promptLibraryRowsNeverAnswer?: boolean;
+  browserAutomation?: boolean;
 }>;
 let currentHarnessOptions: HarnessOptions | undefined;
 async function createHarness() {
@@ -146,6 +150,11 @@ async function createHarness() {
       if (promptLibraryResponse) return promptLibraryResponse;
       if (path === '/v1/features' || path === '/v1/features/authenticated') {
         const features = createRootLayoutFeaturesResponse();
+        if (currentHarnessOptions?.browserAutomation) {
+          for (const id of ['browser', 'browser.viewTargets', 'browser.internal', 'browser.automation'] as const) {
+            tryWriteServerEnabledBitInPlace(features, id, true);
+          }
+        }
         // This manually added Home has no portable identity. Its real profile
         // scope stays server-a, matching the authenticated authoring fixture.
         return Response.json({ ...features, capabilities: { ...features.capabilities, serverIdentity: { serverIdentityId: null } } });
@@ -914,7 +923,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         if (scenario === 'docked-fix-start') {
           // Exercise the browser relay with the reloaded seed and the Session
           // that actually settled. Only the final Account transport is a fixture.
-          if (!postCreateAction) throw new Error('Expected the host-authored post-create Action');
+          if (!postCreateAction || !('pluginId' in postCreateAction)) throw new Error('Expected the host-authored post-create Action');
           const { createUiAccountActionTransport } = await import('@/sync/ops/actions/accountActionTransport');
           const { createPluginActionCallerContext } = await import('@/components/plugins/surfaces/pluginActionCallerContext');
           const { bindPluginUiNewSessionPostCreateActionV1 } = await import('@happier-dev/protocol/plugins/ui');
@@ -971,6 +980,117 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     } finally {
       nativeTriageActionHost.enabled = false;
       await installed.dispose();
+    }
+  });
+
+  it.each(['current', 'reconnected', 'popup selection'] as const)('completes a popup tab handoff with %s', async scenario => {
+    const { useCreateNewSession, sessionSpawnNewRpcSpy, seedOwnedSession } = await setupHarness({ browserAutomation: true });
+    const scope = { serverId: 'server-a', accountId: 'account-a' };
+    const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    await getServerFeaturesSnapshot({ serverId: scope.serverId, force: true });
+    const { createUiClientActionReverseHandler } = await import('@/sync/ops/actions/clientActionReverseDispatch');
+    const { readNewSessionDraftFromRepository } = await import('../../composer/newSessionDraftRepositoryAdapter');
+    const { createMockChrome } = await import('../../../../../../cli/src/daemon/browser/extensionBridge/extension.testkit');
+    const { createExtensionController } = await import('../../../../../../browser-extension/background.js');
+    const { createExtensionCdpControlTransport, ExtensionBridgeTransportError } = await import('../../../../../../cli/src/daemon/browser/extensionBridge/extensionCdpControlTransport');
+    const { createExtensionTabHandoff } = await import('../../../../../../cli/src/daemon/browser/extensionBridge/extensionTabHandoff');
+    const { createClientActionReverseDispatcher } = await import('../../../../../../cli/src/session/actions/clientActionReverseDispatch');
+    const browser = createMockChrome();
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: scope.accountId });
+    const receive = createUiClientActionReverseHandler({ ...scope, isCurrent: () => true });
+    const accepted: { effect?: () => Promise<void> } = {};
+    const dispatch = createClientActionReverseDispatcher(() => ({
+      hasConnectedClientRpcHandler: () => true,
+      async callConnectedClientRpc(_method, request, options) {
+        options.onIssued();
+        const result = await receive(request, { signal: new AbortController().signal,
+          afterResponse: effect => { accepted.effect = effect; } });
+        return { ok: true, result };
+      },
+    }));
+    bridge.setTabHandoff(createExtensionTabHandoff({ machineId: 'm1', dispatch, context: {
+      surface: 'ui', authority: 'account_automation', runtimeAccountId: scope.accountId, serverId: scope.serverId,
+    } }));
+    bridge.attachBridgeWriter(browser.emitNativeMessage, { id: 'original-profile', close: () => {} });
+    browser.nativePort.postMessage.mockImplementation(message => {
+      if (!message || typeof message !== 'object') return;
+      if ('kind' in message && message.kind === 'tab_handoff' && 'requestId' in message) {
+        void bridge.handleTabHandoff(message).then(result => browser.emitNativeMessage({
+          kind: 'tab_handoff_ack', requestId: message.requestId, ...result,
+        }));
+      } else {
+        bridge.handleIncomingBridgeMessage(message);
+      }
+    });
+    const external = await import('@/sync/api/externalActionAccountTransport');
+    const executeMachineAction = external.executeOriginalAccountMachineAction;
+    const machine = vi.spyOn(external, 'executeOriginalAccountMachineAction').mockImplementation(async input => {
+      if (input.actionId !== BROWSER_BRIDGE_ATTACH_TAB_ACTION_ID) return executeMachineAction(input);
+      const { browserSessionId, ...tab } = BrowserBridgeAttachTabInputV1Schema.parse(input.input);
+      try {
+        const attached = await bridge.attachTab({ ...tab, browserSessionId,
+          requester: { actorAccountId: scope.accountId, custodianAccountId: scope.accountId } });
+        return { ok: true, result: { status: 'attached', ...attached } };
+      } catch (error) {
+        if (!(error instanceof ExtensionBridgeTransportError)) throw error;
+        return { ok: true, result: { status: 'failed', errorCode: error.code, message: error.message } };
+      }
+    });
+    newSessionPush.mockClear();
+    modalConfirmSpy.mockResolvedValue(true);
+    try {
+      const extension = createExtensionController(browser.chrome);
+      await extension.init();
+      await browser.sendPopupMessage({ kind: 'popup_connect' });
+      await extension.handleNativeMessage({ kind: 'bridge_ready' });
+      const tab = await browser.chrome.tabs.create({ url: 'https://example.test/first-message' });
+      const selectedSession = scenario === 'popup selection' ? 'popup-selected' : undefined;
+      if (selectedSession) seedOwnedSession(selectedSession);
+      const receipt = await browser.sendPopupMessage({ kind: 'popup_new_group', ...(selectedSession ? { sessionId: selectedSession } : {}) });
+      expect(receipt, JSON.stringify(receipt)).toMatchObject({ ok: true });
+      expect(accepted.effect).toBeTypeOf('function');
+      await act(async () => { await accepted.effect?.(); });
+      if (selectedSession) {
+        expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+        expect(newSessionPush).not.toHaveBeenCalled();
+        expect(browser.groups.has(browser.tabs.get(tab.id)?.groupId ?? -1), JSON.stringify(modalAlertSpy.mock.calls)).toBe(true);
+        expect(machine).toHaveBeenCalledWith(expect.objectContaining({ actionId: BROWSER_BRIDGE_ATTACH_TAB_ACTION_ID,
+          machineId: 'm1', input: expect.objectContaining({ browserSessionId: selectedSession }) }));
+        return;
+      }
+      const route = newSessionPush.mock.calls.at(-1)?.[0];
+      expect(route).toMatchObject({ pathname: '/new', params: { draftId: expect.any(String) } });
+      const draftId = (route as { params: { draftId: string } }).params.draftId;
+      const draft = readNewSessionDraftFromRepository({ scope, draftId });
+      expect(draft?.composerAttachments).toHaveLength(1);
+      expect(draft?.postCreateAction).toMatchObject({ browserTab: { machineId: 'm1', connectionId: 'original-profile', tabId: tab.id } });
+      expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+      expect(browser.groups.size).toBe(0);
+      if (scenario === 'reconnected') {
+        bridge.attachBridgeWriter(browser.emitNativeMessage, { id: 'replacement-profile', close: () => {} });
+      }
+      const params = buildCreateSessionHookParams({ draftId, draftScope: scope, targetServerId: scope.serverId,
+        promptStore: createNewSessionPromptStore('Open this tab with the Session') });
+      const hook = await renderHook(() => useCreateNewSession(params as never));
+      try {
+        await act(async () => { await hook.getCurrent().handleCreateSession(); });
+        expect(sessionSpawnNewRpcSpy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          initialInput: expect.objectContaining({ text: expect.stringContaining('Open this tab with the Session') }),
+        }));
+        expect(readNewSessionDraftFromRepository({ scope, draftId })?.postCreateAction).toBeUndefined();
+        if (scenario === 'current') {
+          expect(browser.groups.size, JSON.stringify(modalAlertSpy.mock.calls)).toBe(1);
+          expect(browser.groups.has(browser.tabs.get(tab.id)?.groupId ?? -1)).toBe(true);
+        } else {
+          expect(browser.groups.size).toBe(0);
+          expect(modalAlertSpy.mock.calls.map(([, message]) => message).join('\n')).toContain('adapter_unavailable');
+        }
+      } finally {
+        await hook.unmount();
+      }
+    } finally {
+      machine.mockRestore();
+      bridge.dispose();
     }
   });
 

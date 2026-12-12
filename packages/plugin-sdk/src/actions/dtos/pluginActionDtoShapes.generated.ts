@@ -4722,12 +4722,6 @@ export type ActionDtoShape_128bc16a1e9e2b02 = [
         machineId: string;
     }
 ][0];
-export type ActionDtoShape_129707f6ad38cf46 = [
-    ActionDtoShape_f6358eaa2a9d6821 | ActionDtoShape_8c6be228097b0f8c | {
-        kind: 'stale';
-        reason: 'host_retired';
-    } | ActionDtoShape_034d88a84afe0b43 | ActionDtoShape_a33308bbb37d57c5
-][0];
 export type ActionDtoShape_12a5a17a3f23e0ef = [
     ActionDtoShape_aa52c31fe884e854 | ActionDtoShape_d30cc280d0e159ca | ActionDtoShape_f8eb45e27f6dc312
 ][0];
@@ -24703,6 +24697,14 @@ export type ActionDtoShape_6aa577f9ab26f22a = [
 ][0];
 export type ActionDtoShape_6ab95c9fdd88ec7a = [
     Readonly<ActionDtoShape_75ac923dfecd7fd9> | undefined
+][0];
+export type ActionDtoShape_6abb0ef957fdc893 = [
+    {
+        kind: 'browser_tab_handoff_opened';
+    } | ActionDtoShape_f6358eaa2a9d6821 | ActionDtoShape_8c6be228097b0f8c | {
+        kind: 'stale';
+        reason: 'host_retired';
+    } | ActionDtoShape_034d88a84afe0b43 | ActionDtoShape_a33308bbb37d57c5
 ][0];
 export type ActionDtoShape_6abe720418fa4e70 = [
     {

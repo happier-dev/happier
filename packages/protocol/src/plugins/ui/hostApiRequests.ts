@@ -14,6 +14,8 @@ import { SESSION_WORK_STATUS_BUCKETS_V1, SESSION_WORK_STATUS_TONES_V1 } from '..
 import { SessionForkPointSchema } from '../../sessions/forkPoint.js';
 import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connectedServiceBindings.js';
 import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
+import { BrowserBridgeTabReferenceV1Schema } from '../../actions/browserBridgeActions.js';
+import { BrowserCaptureComposerContextV1Schema } from '../../browser/context/composerAttachment.js';
 import { PluginDiagnosticRemediationV1Schema } from '../../daemon/pluginContributionIntrospection.js';
 import * as zMini from '../../zodRuntimePolicy.js';
 import { WorkspaceManifestRelativePathSchema } from '../../workspaces/manifestSchema.js';
@@ -916,8 +918,8 @@ export const SessionNewSessionSeedOutcomeSchema = lazyZodSchema(() => z.union([
 ]));
 export type SessionNewSessionSeedOutcome = z.infer<typeof SessionNewSessionSeedOutcomeSchema>;
 
-// The general authoring Action can be called by agents. Executable seed
-// intent is authored through the mounted plugin's New Session Host API.
+// The ordinary seed is callable by agents. The tab handoff is received through
+// the authenticated Machine's answering-client route.
 export const SessionAuthoringOpenV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ seed: SessionAuthoringOpenSeedV1Schema }),
   z.strictObject({
@@ -927,12 +929,18 @@ export const SessionAuthoringOpenV1Schema = lazyZodSchema(() => z.union([
     replay: z.optional(SessionForkPointSchema),
     connectedServices: z.optional(z.nullable(ConnectedServiceBindingsV2IngressSchema)),
   }),
+  z.strictObject({
+    browserTab: BrowserBridgeTabReferenceV1Schema,
+    browserContext: BrowserCaptureComposerContextV1Schema,
+    sessionId: z.optional(asProtocolZod(SessionIdSchema)),
+  }),
 ]));
 export type SessionAuthoringOpenV1 = z.infer<typeof SessionAuthoringOpenV1Schema>;
 
 /** The Action acknowledges an editable page draft, never a Session or a writable copy. */
 export const SessionAuthoringOpenResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('opened'), draftId: z.string().check(z.minLength(1)), destination: z.literal('newSession') }),
+  z.strictObject({ kind: z.literal('browser_tab_handoff_opened') }),
   SessionNewSessionSeedFailureV1Schema,
   z.strictObject({ kind: z.literal('unavailable'), reason: z.literal('client_unavailable') }),
 ]));

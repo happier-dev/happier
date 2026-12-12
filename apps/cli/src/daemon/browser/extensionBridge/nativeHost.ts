@@ -362,8 +362,9 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
         message && typeof message === 'object' && !Array.isArray(message)
           ? (message as Record<string, unknown>)
           : null;
-      const isCaptureSubmit = msgRecord?.kind === 'capture_submit' && typeof msgRecord.requestId === 'string';
-      const captureRequestId = isCaptureSubmit ? (msgRecord.requestId as string) : null;
+      const capture = msgRecord?.kind === 'capture_submit';
+      const popupAck = capture ? 'capture_ack' : msgRecord?.kind === 'tab_handoff' ? 'tab_handoff_ack' : null;
+      const popupRequestId = popupAck && typeof msgRecord?.requestId === 'string' ? msgRecord.requestId : null;
       const isDragInAuthorize = msgRecord?.kind === 'drag_in_authorize' && typeof msgRecord.requestId === 'string';
       const dragInRequestId = isDragInAuthorize ? (msgRecord.requestId as string) : null;
 
@@ -378,21 +379,22 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
             });
             return;
           }
-          if (captureRequestId) {
-            const accepted = responseBody?.ok === true && responseBody?.captured === true;
+          if (popupRequestId) {
+            const accepted = responseBody?.ok === true
+              && (capture ? responseBody.captured === true : responseBody.handedOff === true);
             writeToExtension({
-              kind: 'capture_ack',
-              requestId: captureRequestId,
+              kind: popupAck,
+              requestId: popupRequestId,
               ok: accepted,
               ...(!accepted && typeof responseBody?.errorCode === 'string'
                 ? { errorCode: responseBody.errorCode }
                 : !accepted
-                  ? { errorCode: 'capture_target_unavailable' }
+                  ? { errorCode: capture ? 'capture_target_unavailable' : 'target_unavailable' }
                   : {}),
               ...(!accepted && typeof responseBody?.error === 'string'
                 ? { error: responseBody.error }
                 : !accepted
-                  ? { error: 'Capture target is unavailable.' }
+                  ? { error: capture ? 'Capture target is unavailable.' : 'Happier cannot receive this tab.' }
                   : {}),
             });
           }
@@ -406,10 +408,10 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
             });
             return;
           }
-          if (captureRequestId) {
+          if (popupRequestId) {
             writeToExtension({
-              kind: 'capture_ack',
-              requestId: captureRequestId,
+              kind: popupAck,
+              requestId: popupRequestId,
               ok: false,
               errorCode: 'daemon_unavailable',
               error: 'Happier daemon control server is unavailable.',

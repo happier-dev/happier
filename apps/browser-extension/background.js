@@ -214,11 +214,11 @@ export function createExtensionController(chromeApi) {
   /** @type {Map<number, Array<Record<string, unknown>>>} */
   const tabConsoleErrors = new Map();
   /** @type {Map<string, (ack: Record<string, unknown>) => void>} */
-  const pendingCaptureAcks = new Map();
+  const pendingPopupAcks = new Map();
   /** @type {Map<string, (ack: { allowed: boolean, policy?: string } | null) => void>} */
   const pendingDragInAcks = new Map();
   let unscopedSessionSeq = 0;
-  let captureSeq = 0;
+  let popupRequestSeq = 0;
   let dragInSeq = 0;
 
   function resolveOwnerSessionId(sessionId) {
@@ -327,9 +327,9 @@ export function createExtensionController(chromeApi) {
     }
   }
 
-  function settleAllPendingCaptureAcks(errorCode, error) {
-    for (const [requestId, resolve] of [...pendingCaptureAcks.entries()]) {
-      pendingCaptureAcks.delete(requestId);
+  function settleAllPendingPopupAcks(errorCode, error) {
+    for (const [requestId, resolve] of [...pendingPopupAcks.entries()]) {
+      pendingPopupAcks.delete(requestId);
       resolve({ ok: false, errorCode, error });
     }
   }
@@ -363,7 +363,7 @@ export function createExtensionController(chromeApi) {
     nativePort = null;
     setConnectionStatus(false, errorCode);
     inboundChunks.clear();
-    settleAllPendingCaptureAcks('daemon_unavailable', 'Happier daemon is unavailable.');
+    settleAllPendingPopupAcks('daemon_unavailable', 'Happier daemon is unavailable.');
     settleAllPendingDragInAcks();
     try {
       port?.disconnect?.();
@@ -726,10 +726,10 @@ export function createExtensionController(chromeApi) {
       }
       return;
     }
-    if (message.kind === 'capture_ack' && typeof message.requestId === 'string') {
-      const resolveAck = pendingCaptureAcks.get(message.requestId);
+    if ((message.kind === 'capture_ack' || message.kind === 'tab_handoff_ack') && typeof message.requestId === 'string') {
+      const resolveAck = pendingPopupAcks.get(message.requestId);
       if (resolveAck) {
-        pendingCaptureAcks.delete(message.requestId);
+        pendingPopupAcks.delete(message.requestId);
         resolveAck(
           message.ok === true
             ? { ok: true }
@@ -987,19 +987,10 @@ export function createExtensionController(chromeApi) {
       };
     }
 
-    if (!nativePort) {
-      return { ok: false, errorCode: 'daemon_unavailable', error: 'Happier daemon is unavailable.' };
-    }
-    captureSeq += 1;
-    const captureRequestId = `capture-${Date.now()}-${captureSeq}`;
-    const ackPromise = new Promise((resolve) => {
-      pendingCaptureAcks.set(captureRequestId, resolve);
-    });
     const resolvedDestination = destination || 'active_session';
     const resolvedSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
-    postToNativeHost({
+    return await submitPopupRequest({
       kind: 'capture_submit',
-      requestId: captureRequestId,
       mode: isConsoleCapture ? 'console' : mode || 'tab',
       destination: resolvedDestination,
       ...(resolvedDestination === 'side_chat' && newSideChat === true ? { newSideChat: true } : {}),
@@ -1008,9 +999,37 @@ export function createExtensionController(chromeApi) {
       title: activeTab.title,
       payload,
     });
+  }
+
+  async function submitPopupRequest(message) {
+    const unavailable = { ok: false, errorCode: 'daemon_unavailable', error: 'Happier daemon is unavailable.' };
+    if (!nativePort) return unavailable;
+    popupRequestSeq += 1;
+    const requestId = `${message.kind}-${Date.now()}-${popupRequestSeq}`;
+    const ackPromise = new Promise((resolve) => pendingPopupAcks.set(requestId, resolve));
+    try {
+      postToNativeHost({ ...message, requestId });
+    } catch {
+      pendingPopupAcks.delete(requestId);
+      return unavailable;
+    }
     const ack = await ackPromise;
     releaseIdleNativeConnection();
     return ack;
+  }
+
+  async function handOffActiveTab(sessionId) {
+    if (!supportsCdpAutomation || !connected) {
+      return { ok: false, errorCode: 'adapter_unavailable', error: 'Connect a Chromium browser to Happier.' };
+    }
+    const [activeTab] = await chromeApi.tabs.query({ active: true, currentWindow: true });
+    if (!activeTab || typeof activeTab.id !== 'number') {
+      return { ok: false, errorCode: 'no_active_tab', error: 'No active tab available.' };
+    }
+    return await submitPopupRequest({
+      kind: 'tab_handoff', tabId: activeTab.id, title: activeTab.title, url: activeTab.url,
+      ...(typeof sessionId === 'string' && sessionId.trim() ? { sessionId: sessionId.trim() } : {}),
+    });
   }
 
   async function authorizeDragInWithDaemon({ tabId, ownerSessionId, url }) {
@@ -1256,6 +1275,11 @@ export function createExtensionController(chromeApi) {
             sessionId: msg.sessionId,
             newSideChat: msg.newSideChat === true,
           }).then((res) => sendResponse(res));
+          return true;
+        }
+        if (msg.kind === 'popup_new_group') {
+          void handOffActiveTab(msg.sessionId).then(sendResponse, () =>
+            sendResponse({ ok: false, errorCode: 'no_active_tab', error: 'Could not read the active tab.' }));
           return true;
         }
         return false;
