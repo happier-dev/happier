@@ -60,7 +60,7 @@ const webVitalsInput = {
 };
 const referralChannelsInput = z.strictObject({ ...address, ...time });
 export const HostedAnalyticsOverviewInputV1Schema = projectZodProtocolSchema(
-    z.strictObject({ ...address, ...selection, bucketMs: positive, limit: page.limit })
+    z.strictObject({ ...address, ...selection, bucketMs: positive, limit: page.limit, includeVisitMetrics: z.optional(z.literal(true)) })
         .check(range(), z.refine(({ since, until }) => since - (until - since) >= 0)),
 );
 const namesInput = z.strictObject({ limit: page.limit, offset: page.offset, ...address, ...time }).check(range());
@@ -69,14 +69,21 @@ const trendInput = z.strictObject({ ...address, ...selection, bucketMs: positive
 const breakdownInput = z.strictObject({ ...address, ...selection, ...page, dimension: AnalyticsBreakdownDimensionV1Schema }).check(range());
 const retentionInput = z.strictObject({ ...address, ...selection, dayOffsets: z.optional(z.array(integer)) }).check(range());
 const liveInput = z.strictObject(address);
-const funnelReadInput = z.strictObject({ ...address, ...selection, funnelId: z.optional(text) }).check(range());
+const funnelComparison = { comparisonBucketMs: z.optional(positive) };
+const validFunnelComparison = ({ comparisonBucketMs, since, until }: {
+    comparisonBucketMs?: number; since: number; until: number;
+}) => comparisonBucketMs === undefined || since - (until - since) >= 0;
+const funnelReadInput = z.strictObject({ ...address, ...selection, ...funnelComparison, funnelId: z.optional(text) })
+    .check(range(), z.refine(validFunnelComparison));
 const hostedFunnelReadInput = z.strictObject({
     ...address,
     ...selection,
+    ...funnelComparison,
     funnelId: z.optional(text),
     steps: z.optional(DeploymentTelemetryFunnelStepsV1Schema),
     bucketMs: z.optional(positive),
-}).check(range(), z.refine(value => !(value.steps && value.funnelId) && (value.bucketMs === undefined || value.steps !== undefined)));
+}).check(range(), z.refine(validFunnelComparison), z.refine(value => !(value.steps && value.funnelId)
+    && (value.bucketMs === undefined || (value.steps !== undefined && value.comparisonBucketMs === undefined))));
 export const HostedAnalyticsFunnelReadInputV1Schema = projectZodProtocolSchema(hostedFunnelReadInput);
 const funnelSetInput = z.strictObject({
     ...address,
@@ -96,10 +103,15 @@ const breakdownRow = z.strictObject({ key: z.string(), events: integer, uniqueAc
 const bucket = z.strictObject({ at: integer, events: integer, uniqueActors: nullableCount });
 const trendResult = z.strictObject({ totalEvents: integer, uniqueActors: nullableCount, buckets: z.array(bucket) });
 const breakdownResult = z.strictObject({ rows: z.array(breakdownRow), hasMore: z.boolean() });
+const visitCounts = { visits: integer, bounces: integer };
+const visitMetrics = z.strictObject({
+    ...visitCounts, buckets: z.array(z.strictObject({ at: integer, ...visitCounts })),
+});
 export const HostedAnalyticsOverviewResultV1Schema = projectZodProtocolSchema(z.strictObject({
     trend: trendResult,
     previous: trendResult,
     pageviews: trendResult,
+    visitMetrics: z.optional(z.strictObject({ current: visitMetrics, previous: visitMetrics })),
     breakdowns: z.strictObject({
         device: breakdownResult,
         service: breakdownResult,
@@ -129,12 +141,10 @@ const funnelReadResultFields = {
     medianSecondsToConvert: z.optional(z.nullable(z.number())),
     activeFunnelId: z.optional(text),
     funnels: z.optional(z.array(DeploymentTelemetryNamedFunnelV1Schema)),
+    previousConversionFromStart: z.optional(z.nullable(z.number())),
+    conversionBuckets: z.optional(z.array(z.strictObject({ at: integer, conversionFromStart: z.number() }))),
 };
 const funnelReadResult = z.strictObject(funnelReadResultFields);
-const hostedFunnelReadResult = z.strictObject({
-    ...funnelReadResultFields,
-    conversionBuckets: z.optional(z.array(z.strictObject({ at: integer, conversionFromStart: z.number() }))),
-});
 
 const exportEvent = z.strictObject({
     id: text, at: integer, name: text,
@@ -192,7 +202,7 @@ export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
         input: projectZodProtocolSchema(z.strictObject({ ...address, actorId: text })),
         result: projectZodProtocolSchema(z.strictObject({ deleted: integer })),
     },
-    funnelRead: { input: projectZodProtocolSchema(funnelReadInput), hostedInput: HostedAnalyticsFunnelReadInputV1Schema, result: projectZodProtocolSchema(funnelReadResult), hostedResult: projectZodProtocolSchema(hostedFunnelReadResult) },
+    funnelRead: { input: projectZodProtocolSchema(funnelReadInput), hostedInput: HostedAnalyticsFunnelReadInputV1Schema, result: projectZodProtocolSchema(funnelReadResult), hostedResult: projectZodProtocolSchema(funnelReadResult) },
     funnelSet: { input: projectZodProtocolSchema(funnelSetInput), result: projectZodProtocolSchema(z.strictObject({ ok: z.literal(true) })) },
 };
 

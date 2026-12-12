@@ -4,6 +4,7 @@ import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/po
 import { startOtlpReceiver } from '../otlp/receiver.js';
 import { createCaptureSqliteWalFixture } from '../testing/sqlite.js';
 import { createClickHouseAnalyticsStore } from './clickhouseStore.js';
+import { readAnalyticsFunnel } from './funnels.js';
 import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from './sqliteStore.js';
 import type { AnalyticsEventV1, AnalyticsStore } from './types.js';
 
@@ -113,6 +114,47 @@ function storeContract(open: () => Promise<StoreFixture>) {
             filters: [{ kind: 'property', key: 'enabled', operator: 'is_not', value: true }] })).totalEvents).toBe(8);
         expect((await store.queryTrend({ ...window(), bucketMs: minute,
             filters: [{ kind: 'path', operator: 'is_not', value: '' }] })).totalEvents).toBe(8);
+    });
+
+    it('counts visits and one-page bounces at the entry time after 30 minutes of inactivity', async () => {
+        const { store } = fixture;
+        const since = now;
+        const until = since + 60 * minute;
+        const page = (id: string, offset: number, actorId?: string, serviceName = 'shop'): AnalyticsEventV1 =>
+            ({ id, at: since + offset * minute, actorId, serviceName, name: '$pageview', path: '/shop' });
+        await store.ingest(partition, [
+            page('already-started', -1, 'continuing'), page('continuation', 0, 'continuing'),
+            page('entry', 1, 'returning'), page('second-page', 2, 'returning'),
+            page('new-after-30-minutes', 32, 'returning'),
+            page('bounce', 4, 'one-page'), page('unknown-actor', 4), page('empty-actor', 5, ''),
+            { ...page('custom-event', 5, 'one-page'), name: 'buy' },
+            page('other-service', 6, 'one-page', 'docs'), page('upper-bound', 60, 'late'),
+        ]);
+        await store.ingest(other, [page('other-environment', 5, 'foreign')]);
+        expect(await store.queryVisits({ partition, since, until, bucketMs: 30 * minute, serviceName: 'shop' })).toEqual({
+            visits: 3, bounces: 2, buckets: [
+                { at: since, visits: 2, bounces: 1 },
+                { at: since + 30 * minute, visits: 1, bounces: 1 },
+            ],
+        });
+    });
+
+    it('buckets conversion by the admitted grain and keeps starts that never convert', async () => {
+        const { store } = fixture;
+        await store.ingest(partition, [
+            ...events,
+            { id: 'prior-start', at: start - minute + 1, name: '$pageview', actorId: 'prior' },
+            { id: 'prior-end', at: start - minute + 2, name: 'buy', actorId: 'prior' },
+        ]);
+        const result = await readAnalyticsFunnel(store, {
+            ...window(), comparisonBucketMs: 25, steps: [{ event: '$pageview' }, { event: 'buy' }],
+        });
+        expect(result.steps.at(-1)?.conversionFromStart).toBe(2 / 3);
+        expect(result).toHaveProperty('previousConversionFromStart', 1);
+        expect(result.conversionBuckets).toEqual([
+            { at: start, conversionFromStart: 1 },
+            { at: start + 25, conversionFromStart: 0 },
+        ]);
     });
 
     it('computes interpolated p75 over deduplicated samples within each metric, bucket, path and deployment', async () => {

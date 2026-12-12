@@ -237,7 +237,8 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             if (sql.includes('windowFunnel(')) {
                 expect(input.searchParams.get('param_step0_event')).toBe('pageview');
                 expect(input.searchParams.get('param_step1_event')).toBe('purchase');
-                return new Response(JSON.stringify({ step: 1, actors: selected.length, median: null }));
+                const bucket = input.searchParams.get('param_bucketMs') === null ? 0 : 7_200_000;
+                return new Response(JSON.stringify({ bucket, step: 1, actors: selected.length, median: null }));
             }
             if (sql.includes('grouping(bucket)')) {
                 expect(sql).toContain('FINAL');
@@ -249,6 +250,10 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             }
             if (sql.includes('GROUP BY channel')) {
                 return new Response(JSON.stringify({ channel: 'social_referrals', entries: 2 }));
+            }
+            if (sql.includes('AS previousAt') && sql.includes('AS bounces')) {
+                const at = Number(input.searchParams.get('param_windowStart'));
+                return new Response(selected.length ? JSON.stringify({ at, visits: 1, bounces: 1 }) : '');
             }
             if (sql.includes('GROUP BY key ORDER BY events DESC, key')) return new Response('');
             if (sql.includes('SELECT toUnixTimestamp64Milli(analytics_events.at)')) {
@@ -322,6 +327,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             method: 'POST', url: '/v1/hosted/analytics/query', headers: { authorization: `Bearer ${viewer.token}` },
             payload: { operation: 'overview', input: {
                 serverId, environmentId: owner.environmentId, since: until - 3_600_000, until, bucketMs: 60_000, limit: 6,
+                includeVisitMetrics: true,
             } },
         });
         const { result: response, readSnapshots, writeTransactions } = await captureSqliteTransactionModes(
@@ -333,6 +339,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             trend: { totalEvents: 1 },
             previous: { buckets: expect.any(Array) },
             pageviews: { buckets: expect.any(Array) },
+            visitMetrics: { current: { visits: 1, bounces: 1 }, previous: { visits: 1, bounces: 1 } },
             breakdowns: Object.fromEntries(['browser', 'device', 'event', 'path', 'referrer', 'service'].map(
                 name => [name, { rows: [], hasMore: false }],
             )),
@@ -1154,6 +1161,17 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(result.json()).toMatchObject({ ok: true, result: { steps: [
             { event: 'pageview', actors: 1 }, { event: 'purchase', actors: 0 },
         ] } });
+        const comparison = await app.inject({ method: 'POST', url: '/v1/hosted/analytics/query',
+            headers: { authorization: `Bearer ${f.token}` }, payload: { operation: 'funnel', input: {
+                serverId, environmentId: f.environmentId, since: 7_200_000, until: 10_800_000,
+                steps: [{ event: 'pageview' }, { event: 'purchase' }], comparisonBucketMs: 3_600_000,
+            } } });
+        expect(comparison.statusCode, comparison.body).toBe(200);
+        expect(comparison.json()).toMatchObject({ ok: true, result: {
+            steps: [{ event: 'pageview', actors: 1 }, { event: 'purchase', actors: 0 }],
+            previousConversionFromStart: 0,
+            conversionBuckets: [{ at: 7_200_000, conversionFromStart: 0 }],
+        } });
     });
 
     it('runs a hosted funnel with explicit steps on an E2EE Environment without ever reading its encrypted Artifact', async () => {

@@ -6,7 +6,7 @@ import { localCaptureBackground } from '../background.js';
 import type { CaptureSourceAdmission } from '../actions.js';
 import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/plugin-sdk/database';
 import { readAnalyticsOverview } from './overview.js';
-import { resolveFunnelPatch, selectFunnel } from './funnels.js';
+import { readAnalyticsFunnel, resolveFunnelPatch, selectFunnel } from './funnels.js';
 import { analyticsReadActionIds, type AnalyticsReadActionId } from './actionIds.js';
 
 const schemas = database.TELEMETRY_ANALYTICS_SCHEMAS_V1;
@@ -94,7 +94,8 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
             read(database.TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1, schemas.properties, [...windowFields, ...pageFields, event],
                 (input, { store, partition }) => store.listCatalog({ ...input, partition, kind: 'properties' })),
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)]:
-            read(database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1, schemas.overview, [...windowFields, bucketWidth, pageFields[0], filters],
+            read(database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1, schemas.overview, [...windowFields, bucketWidth, pageFields[0], filters,
+                { path: 'includeVisitMetrics', title: 'Include visits and bounces', widget: 'boolean' }],
                 ({ serverId: _serverId, environmentId: _environmentId, ...window }, { store, partition }, { signal }) =>
                     readAnalyticsOverview(store, { ...window, partition, signal })),
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1)]:
@@ -125,15 +126,17 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
                     return localCaptureBackground.analyticsStore(context).deleteActor(partition, input.actorId);
                 }),
         [database.databaseActionLocalIdV1(database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1)]:
-            read(database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1, schemas.funnelRead, [...windowFields, filters, funnelId],
-                async (input, { store, partition, product }) => {
+            read(database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1, schemas.funnelRead, [...windowFields, filters, funnelId,
+                { path: 'comparisonBucketMs', title: 'Comparison bucket width (ms)', widget: 'integer' }],
+                async (input, { store, partition, product }, { signal }) => {
                     if (!product) throw new PluginError({ code: 'deployment_target_role_unavailable' });
                     const definition = product.funnel;
                     const funnels = resolveDeploymentTelemetryFunnelsV1(definition);
                     const active = selectFunnel(funnels, input.funnelId);
                     if (!active && input.funnelId !== undefined) throw new PluginError({ code: 'funnel_not_found' });
                     return active
-                        ? { definition, activeFunnelId: active.id, funnels, ...await store.queryFunnel({ ...input, partition, steps: active.steps }) }
+                        ? { definition, activeFunnelId: active.id, funnels,
+                            ...await readAnalyticsFunnel(store, { ...input, partition, steps: active.steps, signal }) }
                         : { definition, funnels, steps: [] };
                 }),
         [database.databaseActionLocalIdV1(database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1)]:

@@ -374,7 +374,7 @@ describe('ProductAnalyticsView', () => {
       expect(calls.filter(call => call.actionId === database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)).toEqual([{
         actionId: database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1,
         input: { serverId: 'server', environmentId: 'env', since: PRODUCT_ANALYTICS_NOW - 86_400_000,
-          until: PRODUCT_ANALYTICS_NOW, bucketMs: 3_600_000, limit: expect.any(Number) },
+          until: PRODUCT_ANALYTICS_NOW, bucketMs: 3_600_000, limit: expect.any(Number), includeVisitMetrics: true },
       }]);
       expect(calls.filter(call => call.actionId === 'deployments.receipts.list')).toHaveLength(1);
       expect(calls.filter(call => call.actionId === database.TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toHaveLength(0);

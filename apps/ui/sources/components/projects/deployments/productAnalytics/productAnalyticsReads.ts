@@ -283,10 +283,10 @@ export async function readProductBreakdown(
   };
 }
 
-/**
- * One Product overview is admitted by the selected placement. The page shows the KPIs the store backs:
- * Unique visitors and Pageviews here, with Conversion rate from the named funnel read.
- */
+const bounceRate = (counts: { visits: number; bounces: number } | undefined) =>
+  counts?.visits ? counts.bounces / counts.visits : null;
+
+/** One Product overview read on the admitted placement. */
 export async function readProductAnalytics(
   reads: TelemetryCaptureReads,
   input: ProductSelection & Readonly<{
@@ -299,8 +299,9 @@ export async function readProductAnalytics(
   visitors: number | null;
   initialBreakdowns: InitialBreakdowns;
 }>> {
-  const overview = await reads.productOverview({ ...productTrendInput(input, 'visitors'), limit: ROWS + 1 }, input.signal);
-  const { trend, previous, pageviews, breakdowns: { device, service } } = overview;
+  const query = { ...productTrendInput(input, 'visitors'), limit: ROWS + 1, includeVisitMetrics: true as const };
+  const overview = await reads.productOverview(query, input.signal);
+  const { trend, previous, pageviews, visitMetrics, breakdowns: { device, service } } = overview;
   const visitors = trend.uniqueActors;
   const kpis: ProductKpi[] = [
     {
@@ -309,31 +310,45 @@ export async function readProductAnalytics(
       previous: previous.uniqueActors,
       spark: trend.buckets.map((bucket) => bucket.uniqueActors),
     },
+    ...(visitMetrics ? [{
+      id: 'visits' as const,
+      value: visitMetrics.current.visits,
+      previous: visitMetrics.previous.visits,
+      spark: visitMetrics.current.buckets.map(bucket => bucket.visits),
+    }] : []),
     {
       id: 'pageviews',
       value: pageviews.totalEvents,
       previous: null,
       spark: pageviews.buckets.map((bucket) => bucket.events),
     },
+    ...(visitMetrics ? [{
+      id: 'bounceRate' as const,
+      value: bounceRate(visitMetrics.current),
+      previous: bounceRate(visitMetrics.previous),
+      spark: visitMetrics.current.buckets.map(bounceRate),
+    }] : []),
   ];
   const pageviewAt = new Map(
     pageviews.buckets.map((bucket) => [bucket.at, bucket.events]),
   );
   const previousAt = new Map(previous.buckets.map(bucket => [bucket.at + input.windowMs, bucket.uniqueActors]));
+  const visitsAt = new Map(visitMetrics?.current.buckets.map(bucket => [bucket.at, bucket]));
+  const previousVisitsAt = new Map(visitMetrics?.previous.buckets.map(bucket => [bucket.at + input.windowMs, bucket]));
   const buckets: ProductTrendBucket[] = trend.buckets.map(bucket => ({
     at: bucket.at,
     values: {
       visitors: bucket.uniqueActors,
-      visits: null,
+      visits: visitMetrics ? visitsAt.get(bucket.at)?.visits ?? 0 : null,
       pageviews: pageviewAt.get(bucket.at) ?? 0,
-      bounceRate: null,
+      bounceRate: bounceRate(visitsAt.get(bucket.at)),
       conversionRate: null,
     },
     previous: {
       visitors: previousAt.get(bucket.at) ?? null,
-      visits: null,
+      visits: visitMetrics ? previousVisitsAt.get(bucket.at)?.visits ?? 0 : null,
       pageviews: null,
-      bounceRate: null,
+      bounceRate: bounceRate(previousVisitsAt.get(bucket.at)),
       conversionRate: null,
     },
   }));
@@ -389,19 +404,22 @@ export async function readProductFunnel(
 ) {
   const result = await reads.analytics('funnelRead', {
     ...analyticsSelection(selection),
+    comparisonBucketMs: productBucketMs(selection.windowMs),
     ...(funnelId === null ? {} : { funnelId }),
   }, signal);
   const funnel = funnelOf(result);
+  const conversionBuckets = result.conversionBuckets ?? [];
   const kpi: ProductKpi = {
     id: 'conversionRate',
-    value: funnel?.steps.at(-1)?.conversionFromStart ?? null,
-    previous: null,
-    spark: [],
+    value: funnel?.steps[0]?.actors ? funnel.steps.at(-1)!.conversionFromStart : null,
+    previous: result.previousConversionFromStart ?? null,
+    spark: conversionBuckets.map(bucket => bucket.conversionFromStart),
   };
   const funnels: readonly ProductFunnelOption[] = result.funnels ?? [];
   return {
     funnel,
     kpi,
+    conversionBuckets,
     revision: result.definition?.revision ?? 0,
     funnels,
     activeFunnelId: result.activeFunnelId ?? null,

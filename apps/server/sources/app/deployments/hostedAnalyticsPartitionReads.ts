@@ -1,5 +1,5 @@
 import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import type { createClickHouseAnalyticsStore } from '@happier-dev/plugins-telemetry/analytics';
+import { readAnalyticsFunnel, type createClickHouseAnalyticsStore } from '@happier-dev/plugins-telemetry/analytics';
 
 export function hostedAnalyticsPartitionAccountId(owner: ProjectSourceOwnerV1, sourceCreatorAccountId: string) {
     // Team Sources retain their creator Account as the storage namespace. Team membership never changes it.
@@ -22,6 +22,7 @@ export function createHostedAnalyticsPartitionReads(store: Store, signal?: Abort
         trend: (input: Parameters<Store['queryTrend']>[0]) => store.queryTrend({ ...input, signal }),
         breakdown: (input: Parameters<Store['queryBreakdown']>[0]) => store.queryBreakdown({ ...input, signal }),
         retention: (input: Parameters<Store['queryRetention']>[0]) => store.queryRetention({ ...input, signal }),
-        funnel: (input: Parameters<Store['queryFunnel']>[0]) => store.queryFunnel({ ...input, signal }),
+        funnel: (input: Omit<Parameters<typeof readAnalyticsFunnel>[1], 'signal'>) =>
+            readAnalyticsFunnel(store, { ...input, signal }),
     };
 }

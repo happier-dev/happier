@@ -2,6 +2,7 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import { hasUniqueDeploymentTelemetryFunnelIdsV1, resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/plugin-sdk/database';
 import type { ProtocolSchemaInput } from '@happier-dev/plugin-sdk/protocol';
 import type { AnalyticsFunnelDefinitionV1, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
+import type { AnalyticsStore } from './types.js';
 
 type Funnel = ReturnType<typeof resolveDeploymentTelemetryFunnelsV1>[number];
 type FunnelWrite = ProtocolSchemaInput<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelSet.input>;
@@ -23,6 +24,23 @@ export function resolveFunnelPatch(
 
 export function selectFunnel(funnels: readonly Funnel[], funnelId?: string): Funnel | undefined {
     return funnelId === undefined ? funnels[0] : funnels.find(funnel => funnel.id === funnelId);
+}
+
+export async function readAnalyticsFunnel(
+    store: Pick<AnalyticsStore, 'queryFunnel'>,
+    { comparisonBucketMs, ...input }: Parameters<AnalyticsStore['queryFunnel']>[0] & { comparisonBucketMs?: number },
+) {
+    if (comparisonBucketMs === undefined) return store.queryFunnel(input);
+    const [current, previous, trend] = await Promise.all([
+        store.queryFunnel(input),
+        store.queryFunnel({ ...input, since: input.since - (input.until - input.since), until: input.since }),
+        store.queryFunnel({ ...input, bucketMs: comparisonBucketMs }),
+    ]);
+    return {
+        ...current,
+        previousConversionFromStart: previous.steps[0]?.actors ? previous.steps.at(-1)!.conversionFromStart : null,
+        conversionBuckets: trend.conversionBuckets ?? [],
+    };
 }
 
 export function editFunnelList(definition: AnalyticsFunnelDefinitionV1 | null, edit: FunnelEdit): Funnel[] {

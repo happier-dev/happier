@@ -357,12 +357,20 @@ export function ProductAnalyticsTab(
     }
   }, [authoringSource, currentSelection, lifetime, reads.targetMachineId]);
   const kpis = React.useMemo(() => read && funnel ? [...read.data.kpis, funnel.kpi] : null, [read, funnel]);
+  const trend = React.useMemo(() => {
+    if (!read) return null;
+    if (!funnel?.conversionBuckets.length) return read.data.trend;
+    const conversionAt = new Map(funnel.conversionBuckets.map(bucket => [bucket.at, bucket.conversionFromStart]));
+    return read.data.trend.map(bucket => ({
+      ...bucket, values: { ...bucket.values, conversionRate: conversionAt.get(bucket.at) ?? null },
+    }));
+  }, [read, funnel]);
   const liveNow = hasHostedUpdates ? hostedLive : live?.value ?? null;
   // One page object per real change: a Live now tick replaces only `live`, so the view's other inputs keep identity.
-  const data = React.useMemo<ProductAnalyticsData | null>(() => read && funnel && kpis
-    ? { ...read.data, kpis, funnel: funnel.funnel, funnels: funnel.funnels, activeFunnelId, markers, live: liveNow }
+  const data = React.useMemo<ProductAnalyticsData | null>(() => read && funnel && kpis && trend
+    ? { ...read.data, kpis, trend, funnel: funnel.funnel, funnels: funnel.funnels, activeFunnelId, markers, live: liveNow }
     : null,
-  [read, funnel, kpis, activeFunnelId, markers, liveNow]);
+  [read, funnel, kpis, trend, activeFunnelId, markers, liveNow]);
   return (
     <ProductAnalyticsView
       data={data}

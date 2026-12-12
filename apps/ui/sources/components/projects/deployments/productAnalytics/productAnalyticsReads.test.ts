@@ -59,6 +59,37 @@ const funnelStep = (event: string, index: number) => ({
 });
 
 describe('readProductAnalytics', () => {
+  it('projects visit and bounce counts for sparse current and previous windows', async () => {
+    const hour = 3_600_000;
+    const now = Math.floor(NOW / hour) * hour;
+    const windowMs = 24 * hour;
+    const first = now - 20 * hour;
+    const second = first + 8 * hour;
+    const { reads } = readsFor(({ input }) => {
+      expect(database.TELEMETRY_ANALYTICS_SCHEMAS_V1.overview.input.parse(input)).toMatchObject({
+        bucketMs: hour, includeVisitMetrics: true,
+      });
+      const trend = { totalEvents: 6, uniqueActors: 3, buckets: [
+        { at: first, events: 4, uniqueActors: 2 }, { at: second, events: 2, uniqueActors: 1 },
+      ] };
+      const empty = { rows: [], hasMore: false };
+      return { trend, previous: trend, pageviews: trend, visitMetrics: {
+        current: { visits: 3, bounces: 1, buckets: [
+          { at: first, visits: 2, bounces: 1 }, { at: second, visits: 1, bounces: 0 },
+        ] },
+        previous: { visits: 1, bounces: 1, buckets: [{ at: first - windowMs, visits: 1, bounces: 1 }] },
+      }, breakdowns: { device: empty, service: empty, path: empty, referrer: empty, event: empty, browser: empty } };
+    });
+    const { data } = await readProductAnalytics(reads, {
+      now, windowMs, filters: [], lastEventAt: null, collectorReadiness: null,
+    });
+    expect(data.kpis.filter(({ id }) => id === 'visits' || id === 'bounceRate')).toEqual([
+      { id: 'visits', value: 3, previous: 1, spark: [2, 1] },
+      { id: 'bounceRate', value: 1 / 3, previous: 1, spark: [0.5, 0] },
+    ]);
+    expect(data.trend.map(({ values, previous }) => [values.visits, previous.bounceRate])).toEqual([[2, 1], [1, null]]);
+  });
+
   it('aligns the previous visitors by the shifted bucket time when occupancy differs', async () => {
     const hour = 3_600_000;
     const windowMs = 24 * hour;
@@ -114,6 +145,24 @@ describe('readProductAnalytics', () => {
 });
 
 describe('named funnels', () => {
+  it('projects the saved funnel comparison and conversion sparkline', async () => {
+    const at = NOW - 7_200_000;
+    const { reads } = readsFor(({ input }) => {
+      expect(database.TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelRead.input.parse(input)).toMatchObject({
+        funnelId: 'checkout', comparisonBucketMs: 3_600_000,
+      });
+      return {
+        definition: { revision: 1, steps: CHECKOUT.steps },
+        steps: CHECKOUT.steps.map(({ event }, index) => funnelStep(event, index)),
+        previousConversionFromStart: 0.25,
+        conversionBuckets: [{ at, conversionFromStart: 0.2 }, { at: at + 3_600_000, conversionFromStart: 0.6 }],
+      };
+    });
+    const result = await readProductFunnel(reads, { now: NOW, windowMs: 86_400_000, filters: [] }, 'checkout',
+      new AbortController().signal);
+    expect(result.kpi).toEqual({ id: 'conversionRate', value: 0.5, previous: 0.25, spark: [0.2, 0.6] });
+  });
+
   it('reads the chosen funnel by id, with the Environment’s funnels and that funnel’s own step conditions', async () => {
     const { reads, calls } = readsFor(() => ({
       definition: {
@@ -133,7 +182,7 @@ describe('named funnels', () => {
       new AbortController().signal,
     );
     expect(calls.map((call) => call.input)).toEqual([
-      { ...ADDRESS, since: NOW - 86_400_000, until: NOW, funnelId: 'checkout' },
+      { ...ADDRESS, since: NOW - 86_400_000, until: NOW, funnelId: 'checkout', comparisonBucketMs: 3_600_000 },
     ]);
     expect(result.activeFunnelId).toBe('checkout');
     expect(result.revision).toBe(4);

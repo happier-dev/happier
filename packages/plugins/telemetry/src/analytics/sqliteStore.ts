@@ -7,6 +7,7 @@ import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent,
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 import { pageview, projectReferralChannels, referralChannelSql, type ReferralChannelRow } from './attribution.js';
 import { projectWebVitalsPage, selectWebVitalSamples, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
+import { projectVisits, visitMetricsSql, visitPageviewWindow, type AnalyticsVisitMetrics } from './visits.js';
 
 export const analyticsDatabaseDefinition = {
     migrations: [{ version: 1, id: 'analytics-events', async up(tx: DaemonDatabaseMigrationTransaction) {
@@ -73,6 +74,21 @@ const counts = 'COUNT(*) AS events, COUNT(DISTINCT actorId) AS actors';
 const distinctActors = (actors: number) => actors || null;
 
 export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (partition: string) => void): AnalyticsStore {
+    async function queryVisits(input: Parameters<AnalyticsStore['queryVisits']>[0]) {
+        const { where, params } = selection({ ...visitPageviewWindow(input), event: pageview });
+        const sql = visitMetricsSql(`
+            SELECT at AS sampledAt, LAG(at) OVER pages AS previousAt, LEAD(at) OVER pages AS nextAt
+            FROM analyticsEvents WHERE ${where} AND actorId != ''
+            WINDOW pages AS (PARTITION BY actorId ORDER BY at, rowid)`, '?', 'CAST(sampledAt / ? AS INTEGER) * ?');
+        const buckets: AnalyticsVisitMetrics['buckets'] = [];
+        for (;;) {
+            const rows = await database.query<AnalyticsVisitMetrics['buckets'][number]>(`${sql} LIMIT ? OFFSET ?`,
+                [input.bucketMs, input.bucketMs, ...params, input.since, limits.maximumResultRows, buckets.length]);
+            buckets.push(...rows);
+            if (rows.length < limits.maximumResultRows) return projectVisits(buckets);
+        }
+    }
+
     async function readTrendBuckets(input: AnalyticsWindow & { bucketMs: number }, selected: ReturnType<typeof selection>) {
         const { where, params } = selected;
         const buckets: { at: number; events: number; uniqueActors: number | null }[] = [];
@@ -211,14 +227,19 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
             }
             return projectRetention(rows, dayOffsets, lastDay);
         },
+        queryVisits,
         async queryFunnel(input) {
+            if (input.steps.length === 0) return { steps: [], medianSecondsToConvert: null };
             const { where, params } = selection(input);
             // Earliest matching event at every step leaves the largest remaining suffix.
             // rowid breaks timestamp ties in ingestion order and prevents event reuse.
-            const sql = `
+            const bucketMs = input.bucketMs;
+            const bucket = bucketMs === undefined ? '0' : 'CAST(at / ? AS INTEGER) * ?';
+            const matchesParams = [JSON.stringify(input.steps), ...(bucketMs === undefined ? [] : [bucketMs, bucketMs]), ...params];
+            const progress = `
                 WITH RECURSIVE
                 steps AS (SELECT key AS step, value AS rule FROM json_each(?)),
-                events AS MATERIALIZED (SELECT rowid, actorId, at, name, path, properties FROM analyticsEvents
+                events AS MATERIALIZED (SELECT rowid, actorId, at, name, path, properties, ${bucket} AS bucket FROM analyticsEvents
                     WHERE ${where} AND actorId IS NOT NULL AND name IN (SELECT rule ->> 'event' FROM steps)),
                 matches AS MATERIALIZED (
                     SELECT events.*, step FROM events JOIN steps ON name = rule ->> 'event'
@@ -229,18 +250,35 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
                             AND p.type = json_type(rule, '$.propertyFilter.value') AND p.value = rule ->> '$.propertyFilter.value'
                         )
                 ),
-                origins AS (SELECT *, ROW_NUMBER() OVER (PARTITION BY actorId ORDER BY at, rowid) AS position
+                origins AS (SELECT *, ROW_NUMBER() OVER (PARTITION BY actorId, bucket ORDER BY at, rowid) AS position
                     FROM matches WHERE step = 0),
-                progress(actorId, step, at, rowid, elapsed, startedAt) AS (
-                    SELECT actorId, 0, at, rowid, NULL, at FROM origins WHERE position = 1
+                progress(actorId, bucket, step, at, rowid, elapsed, startedAt) AS (
+                    SELECT actorId, bucket, 0, at, rowid, NULL, at FROM origins WHERE position = 1
                     UNION ALL
-                    SELECT next.actorId, next.step, next.at, next.rowid, next.at - progress.at, progress.startedAt
+                    SELECT next.actorId, next.bucket, next.step, next.at, next.rowid, next.at - progress.at, progress.startedAt
                     FROM progress JOIN matches next ON next.actorId = progress.actorId AND next.step = progress.step + 1
                     AND next.rowid = (
                         SELECT rowid FROM matches WHERE actorId = progress.actorId AND step = progress.step + 1
+                        AND bucket = progress.bucket
                         AND (at, rowid) > (progress.at, progress.rowid) ORDER BY at, rowid LIMIT 1
                     )
-                ),
+                )`;
+            if (bucketMs !== undefined) {
+                const conversionBuckets: { at: number; conversionFromStart: number }[] = [];
+                const sql = `${progress}
+                    SELECT bucket AS at,
+                        SUM(CASE WHEN step = ? THEN 1 ELSE 0 END) * 1.0 / SUM(CASE WHEN step = 0 THEN 1 ELSE 0 END) AS conversionFromStart
+                    FROM progress GROUP BY bucket ORDER BY bucket LIMIT ? OFFSET ?`;
+                for (;;) {
+                    const rows = await database.query<(typeof conversionBuckets)[number]>(sql, [
+                        ...matchesParams, input.steps.length - 1, limits.maximumResultRows, conversionBuckets.length,
+                    ]);
+                    conversionBuckets.push(...rows);
+                    if (rows.length < limits.maximumResultRows) break;
+                }
+                return { steps: [], medianSecondsToConvert: null, conversionBuckets };
+            }
+            const sql = `${progress},
                 ranked AS (SELECT step, elapsed, COUNT(*) OVER (PARTITION BY step) AS actors,
                     ROW_NUMBER() OVER (PARTITION BY step ORDER BY elapsed) AS position FROM progress),
                 converters AS (SELECT at - startedAt AS elapsed, COUNT(*) OVER () AS actors,
@@ -252,7 +290,7 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
                     THEN elapsed END) / 1000.0 AS median,
                     CASE WHEN step = (SELECT MAX(step) FROM steps) THEN (SELECT median FROM conversion) END AS conversionMedian
                 FROM ranked GROUP BY step ORDER BY step LIMIT ? OFFSET ?`;
-            const queryParams = [JSON.stringify(input.steps), ...params, limits.maximumResultRows];
+            const queryParams = [...matchesParams, limits.maximumResultRows];
             type FunnelRow = { step: number; actors: number; median: number | null; conversionMedian: number | null };
             const byStep = new Map<number, FunnelRow>();
             for (let offset = 0; offset < input.steps.length; offset += limits.maximumResultRows) {

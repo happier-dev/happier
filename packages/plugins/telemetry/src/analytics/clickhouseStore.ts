@@ -3,6 +3,7 @@ import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent 
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 import { pageview, projectReferralChannels, referralChannelSql, type ReferralChannelRow } from './attribution.js';
 import { projectWebVitalsPage, selectWebVitalSamples, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
+import { projectVisits, visitMetricsSql, visitPageviewWindow, type AnalyticsVisitMetrics } from './visits.js';
 
 const minute = 60_000;
 const liveMinutes = 30;
@@ -128,9 +129,7 @@ export function createClickHouseAnalyticsStore(options: {
     ingestTimeoutMs?: number;
     publish?: (partition: string) => void;
     fetch?: typeof globalThis.fetch;
-}): Omit<AnalyticsStore, 'queryFunnel' | 'ingest'> & {
-    queryFunnel(input: Parameters<AnalyticsStore['queryFunnel']>[0] & { bucketMs?: number | undefined }):
-        Promise<Awaited<ReturnType<AnalyticsStore['queryFunnel']>> & { conversionBuckets?: { at: number; conversionFromStart: number }[] }>;
+}): Omit<AnalyticsStore, 'ingest'> & {
     existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>>;
     clearAccount(accountId: string): Promise<void>;
     ingest(partition: string, events: readonly AnalyticsEventV1[], queryId?: string, writeBefore?: number): Promise<{ accepted: number }>;
@@ -405,6 +404,21 @@ export function createClickHouseAnalyticsStore(options: {
             const { dayOffsets, lastDay } = retention;
             const rows = await query<RetentionRow>(retention.query, { ...params, lastDay, dayOffsets }, input.signal);
             return projectRetention(rows, dayOffsets, lastDay);
+        },
+        async queryVisits(input) {
+            const { where, params } = selection({ ...visitPageviewWindow(input), event: pageview });
+            const sql = visitMetricsSql(`
+                SELECT ${millisecond} AS sampledAt,
+                    lagInFrame(toNullable(sampledAt)) OVER pages AS previousAt,
+                    leadInFrame(toNullable(sampledAt)) OVER pages AS nextAt
+                FROM analytics_events FINAL WHERE ${where} AND actor_id != ''
+                WINDOW pages AS (PARTITION BY actor_id ORDER BY sampledAt, inserted_at, position
+                    ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)`,
+            '{windowStart:Int64}', 'intDiv(sampledAt, {bucketMs:Int64}) * {bucketMs:Int64}');
+            const buckets = await query<AnalyticsVisitMetrics['buckets'][number]>(sql, {
+                ...params, windowStart: input.since, bucketMs: input.bucketMs,
+            }, input.signal);
+            return projectVisits(buckets);
         },
         async queryFunnel(input) {
             if (!input.steps.length) return { steps: [], medianSecondsToConvert: null };
