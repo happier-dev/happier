@@ -967,31 +967,38 @@ describe('PlanSupporterScreen', () => {
             supporter: { active: true, since: 1, number: 1, recurringSince: null },
         };
         member.offers = { ...member.offers!, portalUrl: 'https://polar.sh/happier/portal' };
-        respond = () => Response.json(member);
         const signedIn = 'https://polar.sh/happier/portal/session?customer_session_token=abc';
-        let portal: () => Response = () => Response.json({ url: signedIn });
-        setRuntimeFetch(async (input, init) => {
-            const url = String(input);
-            if (url.endsWith('/v1/billing/portal') && init?.method === 'POST') return portal();
-            if (url.replace(/\?.*$/, '').endsWith('/v1/account/plan')) return respond();
-            if (url.includes('/v2/sessions/leaving')) return leaving();
-            if (url.includes('/v2/sessions/retention-summary')) return summary();
-            return Response.json({});
+        const accountId = 'portal-account';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({
+            name: 'Billing Home', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true,
         });
-        const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
-        await flush();
+        const binding = await activateStorageAccountScope({ accountId, serverId });
+        const features = publishPlansFeatures(serverId, true);
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        homes.answer(serverId, '/v1/account/plan', { body: member });
+        homes.answer(serverId, 'POST /v1/billing/portal', { body: { url: signedIn } });
+        try {
+            const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+            await vi.waitFor(() => expect(texts(screen.root)).toContain('Happier Plus'));
+            expect(screen.findByTestId('plan-member-name')).toBeTruthy();
 
-        expect(screen.findAllByTestId('plan-member-name').length).toBeGreaterThan(0);
-        expect(texts(screen.root as never)).toContain('Happier Plus');
+            openBrowser.mockClear();
+            await screen.pressByTestIdAsync('plan-manage');
+            await vi.waitFor(() => expect(openBrowser).toHaveBeenCalledExactlyOnceWith(signedIn));
 
-        openBrowser.mockClear();
-        await screen.pressByTestIdAsync('plan-manage');
-        expect(openBrowser).toHaveBeenCalledExactlyOnceWith(signedIn);
-
-        portal = () => Response.json({ error: 'unavailable' }, { status: 503 });
-        openBrowser.mockClear();
-        await screen.pressByTestIdAsync('plan-manage');
-        expect(openBrowser).toHaveBeenCalledExactlyOnceWith('https://polar.sh/happier/portal');
+            homes.answer(serverId, 'POST /v1/billing/portal', { status: 503, body: { error: 'provider_unavailable' } });
+            openBrowser.mockClear();
+            await screen.pressByTestIdAsync('plan-manage');
+            await vi.waitFor(() => expect(openBrowser).toHaveBeenCalledExactlyOnceWith('https://polar.sh/happier/portal'));
+            await screen.unmount();
+        } finally {
+            binding.dispose();
+            await homes.reset();
+        }
     });
 
     it.each(['ios', 'android'] as const)('names plans, the Team and the renewal date without their web prices on %s, and prices them on the web', async (os) => {
