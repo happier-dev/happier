@@ -795,9 +795,9 @@ describe('deployment child rollback routing', () => {
     const intent = { serverId: 'home', environmentId: 'environment', deploymentId: 'selected', requestKey: 'rollback' };
     expect(DeploymentActionInputSchemasV1['deployments.rollback'].parse(intent)).toEqual(intent);
     expect(DeploymentRollbackInputV1Schema.safeParse(intent).success).toBe(false);
-    expect(doesDeploymentChildInputMatchRootV1({ child: job, rootInput: intent })).toBe(true);
+    expect(doesDeploymentChildInputMatchRootV1({ child: job, rootActionId: 'deployments.rollback', rootInput: intent })).toBe(true);
     for (const patch of [{ environmentId: 'other' }, { deploymentId: 'other' }, { requestKey: 'other' }, { restoreBackupId: 'other' }]) {
-      expect(doesDeploymentChildInputMatchRootV1({ child: job, rootInput: { ...intent, ...patch } })).toBe(false);
+      expect(doesDeploymentChildInputMatchRootV1({ child: job, rootActionId: 'deployments.rollback', rootInput: { ...intent, ...patch } })).toBe(false);
     }
   });
 });
