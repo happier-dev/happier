@@ -244,6 +244,15 @@ describe('Home runtime Action parity', () => {
       details: { error: 'present_user_required' },
     });
   });
+  it('preserves the Community Index listing refusal through the Home Action boundary', () => {
+    expect(readHomeDomainActionErrorV1({ status: 'not_found' })).toEqual({
+      code: 'not_found', details: { status: 'not_found' },
+    });
+    expect(readHomeDomainActionErrorV1({ status: 'restricted', reason: 'listing_withdrawn' })).toEqual({
+      code: 'restricted', details: { status: 'restricted', reason: 'listing_withdrawn' },
+    });
+    expect(readHomeDomainActionErrorV1({ status: 'restricted' })).toBeNull();
+  });
   it('discovers Team resource reads and policy changes on MCP with the owning approval policy', () => {
     for (const id of ['projects.sessionDefaults.get', 'teams.sharedResources.summary', 'teams.policy.set'] as const) {
       const spec = getActionSpec(id);

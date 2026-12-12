@@ -70,7 +70,7 @@ import { HOSTED_DATA_VIEW_ACTION_IDS_V1 } from '../dataViews/hostedDataViewActio
 import { HostedDataViewActionFailureV1Schema } from '../dataViews/hostedDataViewActionsV1.js';
 import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
 import { ACCOUNT_PLAN_GET_ACTION_ID, CUSTOMER_REFERRAL_CLAIM_ACTION_ID, CUSTOMER_REFERRAL_LINK_ACTION_ID, PLANS_RESET_REDEEM_ACTION_ID, SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1 } from './actionIds.js';
-import { CommunityIndexActionErrorV1Schema } from '../registries/communityIndexV1.js';
+import { CommunityIndexActionErrorV1Schema, CommunityIndexNotFoundV1Schema, CommunityIndexRestrictedV1Schema } from '../registries/communityIndexV1.js';
 import { ArtifactQuotaExceededV1Schema } from '../artifacts/artifactActionsV1.js';
 import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID } from './pluginAccountAdministrationActionIds.js';
 import { PluginAvailabilityIntentReadErrorV1Schema } from '../plugins/availability/actions.js';
@@ -236,10 +236,14 @@ const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
 type HomeDomainActionObjectErrorV1 = z.infer<
   (typeof HOME_DOMAIN_ERROR_SCHEMAS_V1)[number]
 >;
+const communityIndexReadRefusalSchema = lazyZodSchema(() => z.union([
+  CommunityIndexNotFoundV1Schema, CommunityIndexRestrictedV1Schema,
+]));
 
 /** Every code accepted by the canonical Home-domain error reader. */
 export type HomeDomainActionErrorCodeV1 =
   | HomeDomainActionObjectErrorV1['error']
+  | z.infer<typeof communityIndexReadRefusalSchema>['status']
   | z.infer<typeof ProviderErrorV1Schema>['code']
   | 'session_absent' | 'session_active' | 'session_delete_conflict'
   | z.infer<typeof HostedAnalyticsQueryFailureV1Schema>['code']
@@ -268,6 +272,8 @@ export function readHomeDomainActionErrorV1(value: unknown): Readonly<{
   if (hostedAnalytics.success) return { code: hostedAnalytics.data.code, details: hostedAnalytics.data };
   const machinePool = MachinePoolErrorV1Schema.safeParse(value);
   if (machinePool.success) return { code: machinePool.data.code, details: machinePool.data };
+  const communityIndexRead = communityIndexReadRefusalSchema.safeParse(value);
+  if (communityIndexRead.success) return { code: communityIndexRead.data.status, details: communityIndexRead.data };
   for (const schema of HOME_DOMAIN_ERROR_SCHEMAS_V1) {
     const parsed = schema.safeParse(value);
     if (parsed.success) return {
