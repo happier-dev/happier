@@ -536,7 +536,12 @@ describe('useConnectTerminal unauthenticated flow', () => {
         const home = await addHome({ credentials: tokenCredentials() });
         const hook = await renderHook(home);
         const p = pairing();
-        expect(await hook.approveLink(link(p))).toBe(true);
+        await hook.showConfirmation(link(p));
+        // A signed-in Account reads the authenticated feature projection; approval forces a fresh read of it.
+        const featureReadsBeforeApproval = boundary.requestsFor('/v1/features/authenticated').length;
+        let approved: boolean | undefined;
+        await act(async () => { approved = await hook.api.approve(); });
+        expect(approved).toBe(true);
         const body = approval(home);
         expect(body.responseKind).toBe('tokenOnly');
         expect(open(body.response, p)).toEqual({ type: 'tokenOnly' });
@@ -544,7 +549,7 @@ describe('useConnectTerminal unauthenticated flow', () => {
         // The signed-in Home's own sync also reads currentness; every read is as that Account.
         expect(reads.length).toBeGreaterThan(0);
         expect(reads.every(read => read.token === home.credentials?.token)).toBe(true);
-        expect(boundary.requestsFor('/v1/features').length).toBeGreaterThan(0);
+        expect(boundary.requestsFor('/v1/features/authenticated').length).toBeGreaterThan(featureReadsBeforeApproval);
     });
 
     it('shows re-link guidance when the Home refuses a retired Account recipient', async () => {
@@ -559,9 +564,22 @@ describe('useConnectTerminal unauthenticated flow', () => {
         expect(modalAlertAsyncSpy.mock.lastCall?.[1]).toBe('connect.pairingApproverRelinkRequiredBody');
     });
 
-    it('explains the Home policy refusal when an admitted Plain Account pairs a Machine', async () => {
+    it('approves token-only pairing for an admitted Plain Account when plaintextStorage is enabled even with keylessAccounts off', async () => {
         const credentials = tokenCredentials();
         const home = await addHome({ credentials, plaintextStorage: true, keylessAccounts: false });
+        const hook = await renderHook(home);
+        const p = pairing();
+        const approved = await hook.approveLink(link(p));
+
+        expect(approved).toBe(true);
+        const body = approval(home);
+        expect(body.responseKind).toBe('tokenOnly');
+        expect(open(body.response, p)).toEqual({ type: 'tokenOnly' });
+    });
+
+    it('explains the Home policy refusal when plaintextStorage is disabled for an admitted Plain Account', async () => {
+        const credentials = tokenCredentials();
+        const home = await addHome({ credentials, plaintextStorage: false, keylessAccounts: true });
         const hook = await renderHook(home);
         const p = pairing();
         const target = await resolveHomeEnrollmentTransport(descriptor(home.url, home.identity));

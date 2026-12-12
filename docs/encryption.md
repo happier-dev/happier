@@ -10465,9 +10465,11 @@ installation to the recovery proof while the entered key is still in memory.
 The Home verifies the current recovery-key signature before making that exact
 Machine's slot ready.
 
-For an admitted Plain Account, terminal approval requires the target Home’s Plain storage and
-keyless Account features. If either is disabled, the approver returns `plain_pairing_disabled`
-before issuance. Enable both features on that Home and start a new pairing request.
+For an admitted Plain Account, terminal approval requires the target Home’s Plain storage
+feature (`encryption.plaintextStorage`); `e2ee.keylessAccounts` governs keyless Account
+creation only, and the Home’s `evaluateProvisioningResponsePolicy` remains the admission
+authority for `tokenOnly` terminal responses. If `encryption.plaintextStorage` is disabled,
+the approver returns `plain_pairing_disabled` before issuance.
 
 ## External Sessions secure refresh and publication
 

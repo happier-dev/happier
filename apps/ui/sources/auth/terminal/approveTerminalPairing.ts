@@ -93,19 +93,12 @@ export async function approveTerminalPairing(params: Readonly<{
         if (!params.supportsTokenOnly) {
             throw new Error('Token-only terminal pairing requires an authenticated compatible reader');
         }
-        const [plaintextStorageEnabled, keylessAccountsEnabled] = await Promise.all([
-            isRuntimeFeatureEnabled({
-                featureId: 'encryption.plaintextStorage',
-                scope: { scopeKind: 'spawn' as const, serverId: params.target.homeServerIdentityId },
-                force: true,
-            }),
-            isRuntimeFeatureEnabled({
-                featureId: 'e2ee.keylessAccounts',
-                scope: { scopeKind: 'spawn' as const, serverId: params.target.homeServerIdentityId },
-                force: true,
-            }),
-        ]);
-        if (!plaintextStorageEnabled || !keylessAccountsEnabled) {
+        const plaintextStorageEnabled = await isRuntimeFeatureEnabled({
+            featureId: 'encryption.plaintextStorage',
+            scope: { scopeKind: 'spawn' as const, serverId: params.target.homeServerIdentityId },
+            force: true,
+        });
+        if (!plaintextStorageEnabled) {
             return 'plain_pairing_disabled';
         }
     }
