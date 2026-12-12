@@ -1877,8 +1877,13 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
-  it.each(['poll', 'push'] as const)('adopts a %s MCP source and settles retained gaps through its installed Action', async delivery =>
-    withConfiguredDaemonTestHome({ prefix: 'mcp-history-gap-' }, async () => {
+  it.each(['poll', 'push'] as const)('adopts a %s MCP source and settles retained gaps through its installed Action', async delivery => {
+    const channel = await createRequesterCurrentnessSocketHarness();
+    try {
+      await withConfiguredDaemonTestHome({
+        prefix: 'mcp-history-gap-',
+        env: { HAPPIER_SERVER_URL: channel.serverUrl },
+      }, async () => {
     const machineId = 'mcp-event-machine';
     await updateMachineRegistration(() => ({ machineId }));
     const accountId = 'mcp-event-account';
@@ -1979,7 +1984,6 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }), { status: 200 }));
     const checkpointStore = createInMemoryCheckpointStore();
     const broker = createStablePluginEventsBroker();
-    const channel = await createRequesterCurrentnessSocketHarness();
     let registry: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | undefined;
     try {
       registry = await resolveExecutablePluginRuntimeRegistry({
@@ -2069,13 +2073,16 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       secondGap.resolve({ events: [], hasMore: false });
       await registry?.dispose();
       await pair.close();
-      await channel.close();
       get.mockRestore();
       post.mockRestore();
       features.mockRestore();
       clearActiveAccountSettingsSnapshot();
     }
-  }));
+      });
+    } finally {
+      await channel.close();
+    }
+  });
 
   it('W5C-R7-OBSERVER: orders heartbeat watermark writes strictly after in-flight event admissions settle', async () => {
     const checkpointStore = createInMemoryCheckpointStore();
