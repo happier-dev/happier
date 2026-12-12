@@ -1,3 +1,4 @@
+import { readPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
@@ -19,7 +20,7 @@ export const BinaryBlobReferenceV1Schema = lazyZodSchema(() => z.strictObject({
 export type BinaryBlobReferenceV1 = z.infer<typeof BinaryBlobReferenceV1Schema>;
 export const BinaryBlobContentKindV1Schema = lazyZodSchema(() => z.enum(['plain', 'encrypted']));
 
-const bytesBase64 = z.string().check(z.regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/));
+const bytesBase64 = z.string().check(z.refine(value => readPaddedBase64DecodedLength(value) !== null));
 /** Explicit resource mode must be checked before opening or disclosing the bytes. */
 export const BinaryBlobStoredContentV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
   z.strictObject({ t: z.literal('plain'), v: bytesBase64 }),

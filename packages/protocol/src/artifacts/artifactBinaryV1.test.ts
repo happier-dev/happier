@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { artifactSavedByFromActionContextV1, ArtifactBlobUploadInitV1Schema, ArtifactBodyEnvelopeV1Schema, ArtifactBodyEnvelopeV1StoredSchema } from './artifactBinaryV1';
+import { artifactSavedByFromActionContextV1, ArtifactBlobStoredContentV1Schema, ArtifactBlobUploadInitV1Schema, ArtifactBodyEnvelopeV1Schema, ArtifactBodyEnvelopeV1StoredSchema } from './artifactBinaryV1';
 import type { ActionCaller } from '../actions/executor/types.js';
 
 describe('Artifact author attribution', () => {
@@ -66,5 +66,20 @@ describe('Artifact upload destination identity', () => {
         expect(ArtifactBlobUploadInitV1Schema.safeParse({ kind: 'update', ...identity, body: 'body', expectedBodyVersion: 1 }).success).toBe(true);
         expect(ArtifactBlobUploadInitV1Schema.safeParse({ kind: 'update', ...identity, body: 'body', expectedBodyVersion: 1,
             provenance: 'private-metadata', provenanceDataEncryptionKey: null }).success).toBe(true);
+    });
+});
+
+describe('Artifact binary upload content', () => {
+    it('admits a full-sized Design Work package without exhausting the validator stack', () => {
+        const c = Buffer.alloc(4_018_165, 0xa5).toString('base64');
+        const received = ArtifactBlobStoredContentV1Schema.parse({ t: 'encrypted', c });
+        expect(received).toEqual({ t: 'encrypted', c });
+        expect(ArtifactBlobStoredContentV1Schema.safeParse({ t: 'encrypted', c: `${c.slice(0, -4)}=AA=` }).success).toBe(false);
+    });
+
+    it('retains the structural padded Base64 grammar for plain content', () => {
+        expect(ArtifactBlobStoredContentV1Schema.parse({ t: 'plain', v: '' })).toEqual({ t: 'plain', v: '' });
+        expect(ArtifactBlobStoredContentV1Schema.parse({ t: 'plain', v: 'AB==' })).toEqual({ t: 'plain', v: 'AB==' });
+        expect(ArtifactBlobStoredContentV1Schema.safeParse({ t: 'plain', v: 'AAAA\n' }).success).toBe(false);
     });
 });
