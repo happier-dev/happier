@@ -7,6 +7,7 @@ import { PluginUiPresentActionFailureRequestV1Schema } from '@happier-dev/protoc
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { HappyError } from '@/utils/errors/errors';
+import { actionTargetUnavailable } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { t } from '@/text';
 
@@ -230,6 +231,11 @@ describe('Action failure presentation', () => {
         // An unrecognized diagnostic still names the target refusal without assuming a Machine fault.
         expect(resolveActionExecutionFailureMessage(refused({ diagnostic: { reason: 'session_absent' } }), fallback))
             .toBe(t('errors.actionTargetUnavailable'));
+    });
+    it('explains how to restore an Account Action when none of the Account’s Machines can receive it', () => {
+        const refused = actionTargetUnavailable('own_reachable_machine_absent');
+        expect(presentActionExecutionFailure(refused, t('common.requestFailed'), { detailsAudience: 'recipient' }).reason)
+            .toBe(t('pluginRuntime.machineTargetUnavailable'));
     });
     it.each([
         [{ error: 'invalid_request', code: 'target_unavailable' }, t('errors.actionTargetUnavailable')],

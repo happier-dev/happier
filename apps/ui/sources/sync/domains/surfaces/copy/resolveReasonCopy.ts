@@ -2,6 +2,7 @@ import type { BrowserSurfaceUnavailableReason } from '@/components/browser/surfa
 import type { BrowserAdapterUnavailableReasonCode } from '@/sync/domains/browser/adapters/availability';
 import type { BrowserPreviewRefusalReasonCode } from '@/sync/domains/browser/adapters/targets/localPreview';
 import { t } from '@/text';
+import { ActionRefusalDiagnosticV1Schema } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PluginActionExecutionV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -962,8 +963,13 @@ export function resolveMachineAvailabilityReasonCopy(reason: string | null | und
 }
 
 export function resolveMachineTargetUnavailableReasonCopy(details: unknown, machine?: string | null): string | null {
-    const diagnostic = MachineAvailabilityDiagnosticV1Schema.safeParse(readRecord(details).diagnostic ?? details).data;
-    return resolveMachineAvailabilityReasonCopy(diagnostic?.reason, machine);
+    const reported = readRecord(details).diagnostic ?? details;
+    const diagnostic = ActionRefusalDiagnosticV1Schema.safeParse(reported).data;
+    if (diagnostic?.reason === 'own_reachable_machine_absent') {
+        return t('pluginRuntime.machineTargetUnavailable');
+    }
+    const availability = MachineAvailabilityDiagnosticV1Schema.safeParse(reported).data;
+    return resolveMachineAvailabilityReasonCopy(availability?.reason, machine);
 }
 
 /** Home can report Machine custody directly or as the native reason inside a transport refusal. */
