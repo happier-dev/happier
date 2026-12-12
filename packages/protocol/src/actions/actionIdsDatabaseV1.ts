@@ -67,6 +67,7 @@ export const TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1 = 'happier.telemetr
 
 export const TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1 = 'happier.telemetry/actions/events/names/list' as const;
 export const TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1 = 'happier.telemetry/actions/events/properties/list' as const;
+export const TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1 = 'happier.telemetry/actions/events/overview' as const;
 export const TELEMETRY_EVENTS_TREND_ACTION_ID_V1 = 'happier.telemetry/actions/events/trend' as const;
 export const TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1 = 'happier.telemetry/actions/events/breakdown' as const;
 export const TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1 = 'happier.telemetry/actions/events/retention' as const;
@@ -103,6 +104,7 @@ export function telemetryCollectorActionSourceV1(id: string): 'source' | 'source
         case TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1:
         case TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1:
         case TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1:
+        case TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1:
         case TELEMETRY_EVENTS_TREND_ACTION_ID_V1:
         case TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1:
         case TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1:
@@ -165,6 +167,7 @@ export const DATABASE_ACTION_IDS_V1 = [
     TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1,
     TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1,
     TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1,
+    TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1,
     TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
     TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1,
     TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1,

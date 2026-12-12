@@ -2260,6 +2260,7 @@
 | `./database` | `TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_EVENTS_LIVE_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1` | value | any |
+| `./database` | `TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_EVENTS_TREND_ACTION_ID_V1` | value | any |

@@ -59,23 +59,47 @@ const funnelStep = (event: string, index: number) => ({
 });
 
 describe('readProductAnalytics', () => {
+  it('aligns the previous visitors by the shifted bucket time when occupancy differs', async () => {
+    const hour = 3_600_000;
+    const windowMs = 24 * hour;
+    const since = NOW - windowMs;
+    const bucket = (at: number, uniqueActors: number) => ({ at, events: uniqueActors, uniqueActors });
+    const { reads } = readsFor(({ actionId, input }) => {
+      expect(actionId).toBe(database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1);
+      expect(database.TELEMETRY_ANALYTICS_SCHEMAS_V1.overview.input.parse(input)).toMatchObject({ since, until: NOW });
+      const trend = { totalEvents: 5, uniqueActors: 4, buckets: [bucket(since + 8 * hour, 2), bucket(since + 10 * hour, 3)] };
+      const previous = { totalEvents: 14, uniqueActors: 10, buckets: [bucket(since - windowMs + 9 * hour, 6), bucket(since - windowMs + 10 * hour, 8)] };
+      const empty = { rows: [], hasMore: false };
+      return { trend, previous, pageviews: trend, breakdowns: {
+        device: empty, service: empty, path: empty, referrer: empty, event: empty, browser: empty,
+      } };
+    });
+    const { data } = await readProductAnalytics(reads, {
+      now: NOW, windowMs, filters: [], lastEventAt: null, collectorReadiness: null,
+    });
+    expect(data.trend.map(({ at, previous }) => [at, previous.visitors])).toEqual([
+      [since + 8 * hour, null],
+      [since + 10 * hour, 8],
+    ]);
+  });
+
   it('offers the collector’s surfaces (service breakdown) as Surface filter facts', async () => {
     const { reads, calls } = readsFor(({ actionId, input }) => {
-      if (actionId === database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1)
-        return { totalEvents: 4, uniqueActors: 2, buckets: [] };
-      const { dimension } =
-        database.TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.input.parse(input);
-      if (dimension.kind === 'service') {
-        return {
+      expect(actionId).toBe(database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1);
+      expect(database.TELEMETRY_ANALYTICS_SCHEMAS_V1.overview.input.parse(input)).toMatchObject(ADDRESS);
+      const trend = { totalEvents: 4, uniqueActors: 2, buckets: [] };
+      const empty = { rows: [], hasMore: false };
+      return { trend, previous: trend, pageviews: trend, breakdowns: {
+        device: empty, path: empty, referrer: empty, event: empty, browser: empty,
+        service: {
           rows: [
             { key: 'app-ios', events: 3, uniqueActors: 2 },
             { key: 'website', events: 1, uniqueActors: 1 },
             { key: '', events: 1, uniqueActors: 1 },
           ],
           hasMore: false,
-        };
-      }
-      return { rows: [], hasMore: false };
+        },
+      } };
     });
     const { data } = await readProductAnalytics(reads, {
       now: NOW,
@@ -85,12 +109,7 @@ describe('readProductAnalytics', () => {
       collectorReadiness: null,
     });
     expect(data.surfaces).toEqual(['app-ios', 'website']);
-    expect(
-      calls.filter(
-        (call) =>
-          call.actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1,
-      ),
-    ).toHaveLength(2);
+    expect(calls).toHaveLength(1);
   });
 });
 

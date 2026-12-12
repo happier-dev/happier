@@ -154,6 +154,7 @@ export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
     properties: { input: projectZodProtocolSchema(propertiesInput), result: projectZodProtocolSchema(z.strictObject({
         propertyKeys: z.array(text), hasMore: z.boolean(),
     })) },
+    overview: { input: HostedAnalyticsOverviewInputV1Schema, result: HostedAnalyticsOverviewResultV1Schema },
     trend: { input: projectZodProtocolSchema(trendInput), result: projectZodProtocolSchema(trendResult) },
     webVitals: {
         metrics: webVitalMetrics,

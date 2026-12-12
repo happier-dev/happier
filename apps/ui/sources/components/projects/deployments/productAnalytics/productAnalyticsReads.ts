@@ -284,9 +284,8 @@ export async function readProductBreakdown(
 }
 
 /**
- * One Product page read: each analytics Action admitted once by its owner, run together. The page shows only the
- * KPIs the contract backs (Unique visitors, Pageviews, Conversion rate); Visits and Bounce rate need sessions, which the
- * store does not model.
+ * One Product overview is admitted by the selected placement. The page shows the KPIs the store backs:
+ * Unique visitors and Pageviews here, with Conversion rate from the named funnel read.
  */
 export async function readProductAnalytics(
   reads: TelemetryCaptureReads,
@@ -298,44 +297,10 @@ export async function readProductAnalytics(
 ): Promise<Readonly<{
   data: Omit<ProductAnalyticsData, 'funnel'>;
   visitors: number | null;
-  initialBreakdowns?: InitialBreakdowns;
+  initialBreakdowns: InitialBreakdowns;
 }>> {
-  const currentTrend = productTrendInput(input, 'visitors');
-  const { bucketMs, ...selection } = currentTrend;
-  const { since } = selection;
-  const { signal } = input;
-  const overview = reads.productOverview
-    ? await reads.productOverview({ ...currentTrend, limit: ROWS + 1 }, signal)
-    : undefined;
-  const [
-    trend,
-    previous,
-    pageviews,
-    device,
-    service,
-  ] = overview ? [
-    overview.trend, overview.previous, overview.pageviews, overview.breakdowns.device, overview.breakdowns.service,
-  ] as const : await Promise.all([
-    reads.analytics('trend', currentTrend, signal),
-    reads.analytics(
-      'trend',
-      {
-        ...selection,
-        since: since - input.windowMs,
-        until: since,
-        bucketMs,
-      },
-      signal,
-    ),
-    reads.analytics(
-      'trend',
-      productTrendInput(input, 'pageviews'),
-      signal,
-    ),
-    reads.analytics('breakdown', { ...selection, limit: ROWS + 1, dimension: { kind: 'device' } }, signal),
-    // The Surface filter's facts: the collector's `service` values (app-ios, website, app-desktop, …).
-    reads.analytics('breakdown', { ...selection, limit: ROWS + 1, dimension: { kind: 'service' } }, signal),
-  ]);
+  const overview = await reads.productOverview({ ...productTrendInput(input, 'visitors'), limit: ROWS + 1 }, input.signal);
+  const { trend, previous, pageviews, breakdowns: { device, service } } = overview;
   const visitors = trend.uniqueActors;
   const kpis: ProductKpi[] = [
     {
@@ -354,7 +319,8 @@ export async function readProductAnalytics(
   const pageviewAt = new Map(
     pageviews.buckets.map((bucket) => [bucket.at, bucket.events]),
   );
-  const buckets: ProductTrendBucket[] = trend.buckets.map((bucket, index) => ({
+  const previousAt = new Map(previous.buckets.map(bucket => [bucket.at + input.windowMs, bucket.uniqueActors]));
+  const buckets: ProductTrendBucket[] = trend.buckets.map(bucket => ({
     at: bucket.at,
     values: {
       visitors: bucket.uniqueActors,
@@ -364,7 +330,7 @@ export async function readProductAnalytics(
       conversionRate: null,
     },
     previous: {
-      visitors: previous.buckets[index]?.uniqueActors ?? null,
+      visitors: previousAt.get(bucket.at) ?? null,
       visits: null,
       pageviews: null,
       bounceRate: null,
@@ -411,7 +377,7 @@ export async function readProductAnalytics(
     releases: [],
     surfaces: service.rows.flatMap((row) => (row.key ? [row.key] : [])),
   };
-  return { data, visitors, initialBreakdowns: overview?.breakdowns };
+  return { data, visitors, initialBreakdowns: overview.breakdowns };
 }
 
 /** `telemetry.funnel.read` for one named funnel; `funnelId` null reads the Environment's first. */

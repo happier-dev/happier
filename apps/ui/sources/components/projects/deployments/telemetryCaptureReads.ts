@@ -39,6 +39,7 @@ import {
   TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
   TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1,
   TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1,
+  TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1,
   TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
   TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
   TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
@@ -100,6 +101,7 @@ export type TelemetryCaptureActionId =
   | typeof TELEMETRY_METRICS_READ_ACTION_ID_V1
   | typeof TELEMETRY_COSTS_READ_ACTION_ID_V1
   | typeof TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1
+  | typeof TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1
   | (typeof TELEMETRY_ANALYTICS_ACTION_IDS)[TelemetryAnalyticsRead];
 
 /** The Product tab's analytics Actions (plan F3/F4), keyed by the schema owner's own names. */
@@ -583,6 +585,13 @@ export function createTelemetryCaptureReads(
      * One analytics Action on the collector, admitted once by its owner (`admitTelemetryRead`); a result this build
      * cannot read is the same typed `telemetry_unavailable` the capture reads raise.
      */
+    async productOverview(input: TelemetryProductOverviewInput, signal?: AbortSignal) {
+      if (environment.worktree) throw new HappyError('telemetry_unavailable', false, { code: 'telemetry_unavailable' });
+      const raw = await call(TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1, { ...input, ...address }, signal);
+      const parsed = HostedAnalyticsOverviewResultV1Schema.safeParse(raw);
+      if (!parsed.success) throw new HappyError('telemetry_unavailable', false, { code: 'telemetry_unavailable' });
+      return parsed.data;
+    },
     async analytics<K extends TelemetryAnalyticsRead>(kind: K, input: TelemetryAnalyticsInput<K>, signal?: AbortSignal): Promise<TelemetryAnalyticsResult<K>> {
       if (environment.worktree) throw new HappyError('telemetry_unavailable', false, { code: 'telemetry_unavailable' });
       const raw = await call(TELEMETRY_ANALYTICS_ACTION_IDS[kind], { ...input, ...address }, signal);
@@ -625,14 +634,8 @@ export function createTelemetryCaptureReads(
   };
 }
 
-export type TelemetryCaptureReads = ReturnType<
-  typeof createTelemetryCaptureReads
-> & Readonly<{
-  productOverview?: (
-    input: Omit<ReturnType<typeof HostedAnalyticsOverviewInputV1Schema.parse>, 'serverId' | 'environmentId'>,
-    signal?: AbortSignal,
-  ) => Promise<ReturnType<typeof HostedAnalyticsOverviewResultV1Schema.parse>>;
-}>;
+type TelemetryProductOverviewInput = Omit<ReturnType<typeof HostedAnalyticsOverviewInputV1Schema.parse>, 'serverId' | 'environmentId'>;
+export type TelemetryCaptureReads = ReturnType<typeof createTelemetryCaptureReads>;
 
 const HOSTED_ANALYTICS_OPERATIONS: Readonly<Partial<Record<TelemetryAnalyticsRead, HostedAnalyticsQueryOperationV1>>> = {
   names: 'names',

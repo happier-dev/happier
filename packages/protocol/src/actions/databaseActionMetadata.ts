@@ -215,6 +215,7 @@ const databaseActionDeclarations = {
         description: 'Evaluate the threshold of one saved key-flow check against its collector’s retained samples.' },
     [database.TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1]: { ...read, title: 'List product event names' },
     [database.TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1]: { ...read, title: 'List product event properties' },
+    [database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1]: { ...read, title: 'Read product analytics overview' },
     [database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1]: { ...read, title: 'Read product event trends' },
     [database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1]: { ...read, title: 'Read a product event breakdown' },
     [database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1]: { ...read, title: 'Read product event retention',

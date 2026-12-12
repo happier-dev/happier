@@ -254,9 +254,9 @@ export function ProductAnalyticsTab(
   // A failed read shows as failed unless the cohorts on screen were read for those same filters (the last good read
   // of this selection); cohorts of another filter never mask it.
   const retentionState = React.useMemo<ProductRetentionState>(() =>
-    retentionFailure && retention?.filters !== retentionFailure.filters ? { kind: 'failed', code: retentionFailure.code }
-      : retention ? { kind: 'ready', retention: retention.value } : RETENTION_READING,
-  [retention, retentionFailure]);
+    retention?.filters === filters ? { kind: 'ready', retention: retention.value }
+      : retentionFailure?.filters === filters ? { kind: 'failed', code: retentionFailure.code } : RETENTION_READING,
+  [filters, retention, retentionFailure]);
   const onRetentionRetry = React.useCallback(() => setRetentionAttempt((value) => value + 1), []);
   const readBreakdown = React.useCallback((segment: ProductBreakdownSegment, signal: AbortSignal, retry?: boolean) =>
     read ? readProductBreakdown(reads, read.selection, segment, read.visitors, signal, retry ? undefined : read.initialBreakdowns) : null,

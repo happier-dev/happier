@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, DatabaseCaptureEndpointsListInputV1Schema, type DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
 import { DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
-  TELEMETRY_EVENTS_TREND_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+  TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
   TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReadControllerV1, createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
@@ -1713,8 +1713,13 @@ describe('Environment Telemetry capability views', () => {
         case DATABASE_CAPTURE_STATUS_ACTION_ID_V1:
           return { ok: true, source, coverage: { lostObservations: 0, reason: null },
             lastReceivedAt: eventAt ?? metricAt, capabilityLastSampleAt: { metrics: metricAt, appLlmCost: null, exceptions: null, events: eventAt } };
-        case TELEMETRY_EVENTS_TREND_ACTION_ID_V1:
-          return { totalEvents: events, uniqueActors: events, buckets: [{ at: now - 60_000, events, uniqueActors: events }] };
+        case TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1: {
+          const trend = { totalEvents: events, uniqueActors: events, buckets: [{ at: now - 60_000, events, uniqueActors: events }] };
+          const empty = { rows: [], hasMore: false };
+          return { trend, previous: trend, pageviews: trend, breakdowns: {
+            device: empty, service: empty, path: empty, referrer: empty, event: empty, browser: empty,
+          } };
+        }
         case TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1:
           return { rows: [], hasMore: false };
         case TELEMETRY_FUNNEL_READ_ACTION_ID_V1:
@@ -1735,21 +1740,20 @@ describe('Environment Telemetry capability views', () => {
       await settle();
       await screen.pressByTestIdAsync('project-deployments.telemetry.tab:product');
       await settle();
-      expect(reads(TELEMETRY_EVENTS_TREND_ACTION_ID_V1)).toBe(3);
+      expect(reads(TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)).toBe(1);
       expect(reads(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toBe(0);
       expect(screen.findByTestId('project-deployments.telemetry.product.trend')).toBeNull();
       expect(transport.watchers).toBe(1);
       metricAt += 1;
       await act(async () => transport.invalidate());
       await settle();
-      expect(reads(TELEMETRY_EVENTS_TREND_ACTION_ID_V1)).toBe(3);
+      expect(reads(TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)).toBe(1);
       eventAt = metricAt + 1;
       events = 1;
       await act(async () => transport.invalidate());
       await settle();
-      expect(reads(TELEMETRY_EVENTS_TREND_ACTION_ID_V1)).toBe(6);
-      // Two page reads (device + service each) plus the four receiving breakdown cards (d3942b40a9b).
-      expect(reads(TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)).toBe(8);
+      expect(reads(TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)).toBe(2);
+      expect(reads(TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)).toBe(0);
       expect(screen.findByTestId('project-deployments.telemetry.product.trend')).toBeTruthy();
       expect(reads(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toBe(0);
       await screen.pressByTestIdAsync('project-deployments.telemetry.product.live');
@@ -1775,8 +1779,8 @@ describe('Environment Telemetry capability views', () => {
     try {
       await settle();
       expect(direct.findByTestId('project-deployments.telemetry.product.trend')).toBeTruthy();
-      expect(reads(TELEMETRY_EVENTS_TREND_ACTION_ID_V1)).toBe(3);
-      expect(reads(TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)).toBe(6);
+      expect(reads(TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)).toBe(1);
+      expect(reads(TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)).toBe(0);
       expect(reads(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toBe(0);
     } finally { await direct.unmount(); }
   });

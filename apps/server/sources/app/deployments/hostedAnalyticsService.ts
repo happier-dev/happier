@@ -6,7 +6,7 @@ import { HostedAnalyticsFunnelReadInputV1Schema, HostedAnalyticsOverviewInputV1S
 import { resolveAnalyticsRetentionDays } from '@happier-dev/protocol/plugins/data/daemonDatabaseLimitsV1';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { ANALYTICS_PAGEVIEW_EVENT, createAnalyticsEventNormalizer, createAnalyticsIngressBudget, createClickHouseAnalyticsStore,
+import { readAnalyticsOverview, createAnalyticsEventNormalizer, createAnalyticsIngressBudget, createClickHouseAnalyticsStore,
     parseAnalyticsIngestBatch, resolveDeploymentTelemetryFunnelsV1, selectFunnel,
     TELEMETRY_ANALYTICS_SCHEMAS_V1 as schemas } from '@happier-dev/plugins-telemetry/analytics';
 import { requiresHappierCloudTerms } from '@/app/legal/termsAcceptance';
@@ -489,20 +489,8 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
 
         try {
             switch (operation) {
-                case 'overview': return await run(HostedAnalyticsOverviewInputV1Schema, async ({ bucketMs, limit, ...window }) => {
-                    const { since, until } = window;
-                    const breakdown = (kind: 'device' | 'service' | 'path' | 'referrer' | 'event' | 'browser') =>
-                        clickhouse.queryBreakdown({ ...window, limit, dimension: { kind }, signal });
-                    // The initial cards fail independently, just as their individual reads do.
-                    const card = (kind: 'path' | 'referrer' | 'event' | 'browser') => breakdown(kind).catch(() => null);
-                    const [trend, previous, pageviews, device, service, path, referrer, event, browser] = await Promise.all([
-                        clickhouse.queryTrend({ ...window, bucketMs, signal }),
-                        clickhouse.queryTrend({ ...window, since: since - (until - since), until: since, bucketMs, signal }),
-                        clickhouse.queryTrend({ ...window, event: ANALYTICS_PAGEVIEW_EVENT, bucketMs, signal }),
-                        breakdown('device'), breakdown('service'), card('path'), card('referrer'), card('event'), card('browser'),
-                    ]);
-                    return { trend, previous, pageviews, breakdowns: { device, service, path, referrer, event, browser } };
-                });
+                case 'overview': return await run(HostedAnalyticsOverviewInputV1Schema, window =>
+                    readAnalyticsOverview(clickhouse, { ...window, signal }));
                 case 'trend': return await run(schemas.trend.input, reads.trend);
                 case 'webVitals': return await run(schemas.webVitals.hostedInput, input => clickhouse.queryWebVitals({ ...input, signal }));
                 case 'referralChannels': return await run(schemas.referralChannels.hostedInput, input => clickhouse.queryReferralChannels({ ...input, signal }));

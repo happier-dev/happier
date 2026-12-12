@@ -139,10 +139,23 @@ async function layOutTrend(screen: Awaited<ReturnType<typeof renderScreen>>, tes
 type NamedFunnel = { id: string; name: string; steps: { event: string; propertyFilter?: { key: string; value: string } }[] };
 
 /** The collector's Actions as one Environment answers them: named funnels, a receipt, and retention. */
+function machineOverview(
+  trend: ReturnType<typeof database.TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.parse>,
+  options: { pageviews?: ReturnType<typeof database.TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.parse>; empty?: boolean } = {},
+) {
+  const dimension = (key: string) => ({
+    rows: options.empty ? [] : [{ key, events: 2, uniqueActors: 2 }], hasMore: false,
+  });
+  return { trend, previous: trend, pageviews: options.pageviews ?? trend, breakdowns: {
+    device: dimension('device'), service: dimension('service'), path: dimension('path'),
+    referrer: dimension('referrer'), event: dimension('event'), browser: dimension('browser'),
+  } };
+}
+
 function productReads(options: Readonly<{
   retentionFailsWhenFiltered?: boolean;
   filteredCustomEvents?: number;
-  beforeRead?: (actionId: string) => Promise<void>;
+  beforeRead?: (actionId: string, input: unknown) => Promise<void>;
 }> = {}) {
   const calls: { actionId: string; input: unknown }[] = [];
   let revision = 3;
@@ -155,16 +168,16 @@ function productReads(options: Readonly<{
   const schemas = database.TELEMETRY_ANALYTICS_SCHEMAS_V1;
   const reads = createTelemetryCaptureReads(async ({ actionId, input }) => {
     calls.push({ actionId, input });
-    await options.beforeRead?.(actionId);
-    if (actionId === database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1) {
-      const { event, filters } = schemas.trend.input.parse(input);
-      if (filters?.length && options.filteredCustomEvents !== undefined) {
-        const totalEvents = event === '$pageview' ? 0 : options.filteredCustomEvents;
-        return { totalEvents, uniqueActors: null, buckets: totalEvents > 0
-          ? [{ at: PRODUCT_ANALYTICS_NOW - 3_600_000, events: totalEvents, uniqueActors: null }]
-          : [] };
-      }
-      return { totalEvents: 4, uniqueActors: 2, buckets: [{ at: PRODUCT_ANALYTICS_NOW - 3_600_000, events: 4, uniqueActors: 2 }] };
+    await options.beforeRead?.(actionId, input);
+    if (actionId === database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1) {
+      const { filters } = schemas.overview.input.parse(input);
+      const totalEvents = filters?.length ? options.filteredCustomEvents ?? 4 : 4;
+      const uniqueActors = filters?.length && options.filteredCustomEvents !== undefined ? null : 2;
+      const trend = { totalEvents, uniqueActors, buckets: totalEvents > 0
+        ? [{ at: PRODUCT_ANALYTICS_NOW - 3_600_000, events: totalEvents, uniqueActors }] : [] };
+      const pageviews = filters?.length && options.filteredCustomEvents !== undefined
+        ? { totalEvents: 0, uniqueActors: null, buckets: [] } : trend;
+      return machineOverview(trend, { pageviews });
     }
     if (actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1) {
       return { rows: [{ key: schemas.breakdown.input.parse(input).dimension.kind, events: 2, uniqueActors: 2 }], hasMore: false };
@@ -249,7 +262,7 @@ describe('ProductAnalyticsView', () => {
     let release!: () => void;
     const pending = new Promise<void>((resolve) => { release = resolve; });
     const productActionIds = new Set<string>([
-      database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
+      database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1,
       database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1,
       database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
     ]);
@@ -259,14 +272,14 @@ describe('ProductAnalyticsView', () => {
     const requests = () => calls.filter(({ actionId }) => productActionIds.has(actionId));
     const screen = await renderScreen(productTab(reads, PRODUCT_ANALYTICS_NOW));
     try {
-      expect(requests()).toHaveLength(6);
+      expect(requests()).toHaveLength(2);
       for (const offset of [1, 2, 3, 4, 5]) {
         await screen.update(productTab(reads, PRODUCT_ANALYTICS_NOW + offset));
       }
-      expect(requests()).toHaveLength(6);
+      expect(requests()).toHaveLength(2);
       await act(async () => { release(); });
       await vi.waitFor(() => {
-        expect(requests().filter(({ actionId }) => actionId === database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1)).toHaveLength(6);
+        expect(requests().filter(({ actionId }) => actionId === database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)).toHaveLength(2);
         expect(requests().filter(({ actionId }) => actionId === database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1)).toHaveLength(2);
       });
     } finally {
@@ -275,14 +288,14 @@ describe('ProductAnalyticsView', () => {
     }
   });
 
-  it('reads only presented dimensions, displays a receipt, and compares that deploy on demand', async () => {
+  it('uses one Machine overview and reads receipts and other dimensions on their own demand', async () => {
     const calls: { actionId: string; input: unknown }[] = [];
     let funnelRevision = 1;
     let funnelSteps = [{ event: 'view' }, { event: 'buy' }];
     const reads = createTelemetryCaptureReads(async ({ actionId, input }) => {
       calls.push({ actionId, input });
-      if (actionId === database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1) {
-        return { totalEvents: 4, uniqueActors: 2, buckets: [{ at: PRODUCT_ANALYTICS_NOW - 3_600_000, events: 4, uniqueActors: 2 }] };
+      if (actionId === database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1) {
+        return machineOverview({ totalEvents: 4, uniqueActors: 2, buckets: [{ at: PRODUCT_ANALYTICS_NOW - 3_600_000, events: 4, uniqueActors: 2 }] });
       }
       if (actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1) {
         const { dimension } = database.TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.input.parse(input);
@@ -345,7 +358,7 @@ describe('ProductAnalyticsView', () => {
       );
       const screen = await renderScreen(tab());
       await vi.waitFor(() => {
-        expect(calls.map(call => call.actionId)).toHaveLength(12);
+        expect(calls.map(call => call.actionId)).toHaveLength(4);
         expect(screen.findByTestId('project-deployments.telemetry.product.pages.row.path')).toBeTruthy();
         expect(screen.findByTestId(`project-deployments.telemetry.product.retention.cohort.${DAY_START}`)).toBeTruthy();
       });
@@ -356,7 +369,13 @@ describe('ProductAnalyticsView', () => {
       const dimensions = () => calls
         .filter(call => call.actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)
         .map(call => database.TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.input.parse(call.input).dimension.kind);
-      expect(dimensions().sort()).toEqual(['browser', 'device', 'event', 'path', 'referrer', 'service']);
+      expect(dimensions()).toEqual([]);
+      expect(calls.filter(call => call.actionId === database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)).toEqual([{
+        actionId: database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1,
+        input: { serverId: 'server', environmentId: 'env', since: PRODUCT_ANALYTICS_NOW - 86_400_000,
+          until: PRODUCT_ANALYTICS_NOW, bucketMs: 3_600_000, limit: expect.any(Number) },
+      }]);
+      expect(calls.filter(call => call.actionId === 'deployments.receipts.list')).toHaveLength(1);
       expect(calls.filter(call => call.actionId === database.TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toHaveLength(0);
       calls.length = 0;
       const funnel = 'project-deployments.telemetry.product.funnel';
@@ -386,19 +405,19 @@ describe('ProductAnalyticsView', () => {
       calls.length = 0;
       await screen.update(tab(week));
       expect.soft(retentionReads()).toHaveLength(0);
-      expect.soft(calls).toHaveLength(10);
-      expect(dimensions().sort()).toEqual(['browser', 'device', 'entry', 'event', 'referrer', 'service']);
+      expect.soft(calls).toHaveLength(3);
+      expect(dimensions()).toEqual(['entry']);
 
       calls.length = 0;
       await act(async () => screen.pressByTestId('project-deployments.telemetry.product.pages.row./landing'));
-      expect(calls).toHaveLength(11);
+      expect(calls).toHaveLength(4);
       expect(retentionReads().map(call => call.input)).toEqual([expect.objectContaining({
         filters: [{ kind: 'path', operator: 'is', value: '/landing' }],
       })]);
 
       calls.length = 0;
       await screen.update(tab(week, PRODUCT_ANALYTICS_NOW));
-      expect(calls).toHaveLength(11);
+      expect(calls).toHaveLength(4);
       expect(retentionReads()).toHaveLength(1);
     } finally {
       now.mockRestore();
@@ -489,6 +508,33 @@ describe('ProductAnalyticsView', () => {
       ]));
     } finally {
       await screen.unmount();
+    }
+  });
+
+  it('hides the previous cohorts while the selected filter’s retention is pending', async () => {
+    let finishRead!: () => void;
+    const pending = new Promise<void>(resolve => { finishRead = resolve; });
+    const { reads, calls } = productReads({
+      beforeRead: async (actionId, input) => {
+        if (actionId === database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1
+          && database.TELEMETRY_ANALYTICS_SCHEMAS_V1.retention.input.parse(input).filters?.length) await pending;
+      },
+    });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
+    const screen = await renderScreen(productTab(reads));
+    const retention = 'project-deployments.telemetry.product.retention';
+    const cohort = `${retention}.cohort.${DAY_START}`;
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId(cohort)).not.toBeNull());
+      await act(async () => screen.pressByTestId('project-deployments.telemetry.product.pages.row.path'));
+      await vi.waitFor(() => expect(calls.filter(call => call.actionId === database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1)).toHaveLength(2));
+      expect(screen.findByTestId(cohort)).toBeNull();
+      await act(async () => finishRead());
+      await vi.waitFor(() => expect(screen.findByTestId(cohort)).not.toBeNull());
+    } finally {
+      finishRead();
+      await screen.unmount();
+      now.mockRestore();
     }
   });
 
@@ -730,7 +776,7 @@ describe('ProductAnalyticsView', () => {
     const calls: string[] = [];
     const reads = createTelemetryCaptureReads(async ({ actionId }) => {
       calls.push(actionId);
-      if (actionId === database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1) return { totalEvents: 0, uniqueActors: null, buckets: [] };
+      if (actionId === database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1) return machineOverview({ totalEvents: 0, uniqueActors: null, buckets: [] }, { empty: true });
       if (actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1) return { rows: [], hasMore: false };
       if (actionId === database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1) return { definition: null, steps: [] };
       throw new Error(`Unexpected Action: ${actionId}`);

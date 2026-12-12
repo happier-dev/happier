@@ -5,6 +5,7 @@ import * as database from '@happier-dev/database-protocol';
 import { localCaptureBackground } from '../background.js';
 import type { CaptureSourceAdmission } from '../actions.js';
 import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/plugin-sdk/database';
+import { readAnalyticsOverview } from './overview.js';
 import { resolveFunnelPatch, selectFunnel } from './funnels.js';
 import { analyticsReadActionIds, type AnalyticsReadActionId } from './actionIds.js';
 
@@ -92,6 +93,10 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1)]:
             read(database.TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1, schemas.properties, [...windowFields, ...pageFields, event],
                 (input, { store, partition }) => store.listCatalog({ ...input, partition, kind: 'properties' })),
+        [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)]:
+            read(database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1, schemas.overview, [...windowFields, bucketWidth, pageFields[0], filters],
+                ({ serverId: _serverId, environmentId: _environmentId, ...window }, { store, partition }, { signal }) =>
+                    readAnalyticsOverview(store, { ...window, partition, signal })),
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1)]:
             read(database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1, schemas.trend, [...windowFields, bucketWidth, event, filters],
                 (input, { store, partition }) => store.queryTrend({ ...input, partition })),

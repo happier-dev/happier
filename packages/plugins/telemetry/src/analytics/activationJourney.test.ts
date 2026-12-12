@@ -6,6 +6,8 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import {
     TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1,
     TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
+    TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1,
+    TELEMETRY_ANALYTICS_SCHEMAS_V1,
     TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1,
     TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1,
     TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
@@ -35,6 +37,7 @@ describe('native analytics end-to-end activation journey', () => {
         let eventsEnabled = false;
         let issuedKey: string | null = null;
         let analyticsDbOpened = 0;
+        let admittedReads = 0;
         let notifyAssignmentsChanged: (() => void) | undefined;
 
         const now = Date.now();
@@ -88,15 +91,15 @@ describe('native analytics end-to-end activation journey', () => {
                 admitTelemetryClear: async ({ environmentId }: { environmentId: string }) => {
                     if (environmentId !== 'env-prod') throw new Error('Unexpected environment');
                 },
-                admitTelemetryRead: async (input: { serverId: string; environmentId: string }) => ({
-                    environment: { ...input, revision: eventsEnabled ? 2 : 1 },
-                    collectorMachineId: 'collector',
-                    capabilities: { metrics: false, appLlmCost: false, exceptions: false, events: eventsEnabled },
-                    readProductAnalytics: async () => ({
-                        eventsEnabled,
-                        funnel: { revision: 1, steps: funnelSteps },
-                    }),
-                }),
+                admitTelemetryRead: async (input: { serverId: string; environmentId: string }) => {
+                    admittedReads += 1;
+                    return {
+                        environment: { ...input, revision: eventsEnabled ? 2 : 1 },
+                        collectorMachineId: 'collector',
+                        capabilities: { metrics: false, appLlmCost: false, exceptions: false, events: eventsEnabled },
+                        readProductAnalytics: async () => ({ eventsEnabled, funnel: { revision: 1, steps: funnelSteps } }),
+                    };
+                },
             } as unknown as PluginServices['deploymentDatabases'];
 
             const actions = {
@@ -181,6 +184,19 @@ describe('native analytics end-to-end activation journey', () => {
                 expect(analyticsDbOpened).toBeGreaterThanOrEqual(1);
 
                 // 4. Queries (trend, breakdown, funnel) return the ingested events
+                const admittedBeforeOverview = admittedReads;
+                const overview = TELEMETRY_ANALYTICS_SCHEMAS_V1.overview.result.parse(await plugin.invokeAction(
+                    databaseActionLocalIdV1(TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1),
+                    { serverId: 'home', environmentId: 'env-prod', since: deployAt, until: deployAt + 60_000, bucketMs: 60_000, limit: 10 },
+                ));
+                expect(admittedReads - admittedBeforeOverview).toBe(1);
+                expect(overview).toMatchObject({
+                    trend: { totalEvents: 2, uniqueActors: 1 },
+                    previous: { totalEvents: 3, uniqueActors: 2 },
+                    pageviews: { totalEvents: 1 },
+                    breakdowns: { path: { rows: [{ key: '/pricing', uniqueActors: 1 }] } },
+                });
+
                 const trend = await plugin.invokeAction(databaseActionLocalIdV1(TELEMETRY_EVENTS_TREND_ACTION_ID_V1), {
                     serverId: 'home', environmentId: 'env-prod', since: prevDeployAt, until: now + 10_000, bucketMs: 60_000,
                 }) as { totalEvents: number; uniqueActors: number };
