@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -30,12 +30,6 @@ import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workf
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
-import {
-  sealSavedSecretResourceRecipientEnvelopeV1,
-  sealSavedSecretResourceStoredContentV1,
-} from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-
 import { createCredentialedAccountArtifactStore } from '../../../../apps/cli/src/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -43,7 +37,7 @@ import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SETUP_LOCAL_ID } from '../
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { fetchJson } from '../../src/testkit/http';
 import { waitFor } from '../../src/testkit/timing';
-import { startDatabaseWorkbenchFixture } from '../../src/testkit/databaseWorkbench';
+import { createDatabaseWorkbenchSavedSecret, startDatabaseWorkbenchFixture } from '../../src/testkit/databaseWorkbench';
 import { trackDatabaseWorkbenchDeployments } from '../../src/testkit/databaseWorkbenchDeployments';
 import { repoRootDir } from '../../src/testkit/paths';
 
@@ -77,8 +71,7 @@ it('P4 F9: an owner Workflow describes the selected native database', async () =
   await deployments.run(async () => {
     const owner = await fixture.createAccount('f9-owner');
     const ownerAccountId = readAccountIdFromToken(owner.credentials.token);
-    const ownerEncryption = owner.credentials.encryption;
-    if (!ownerAccountId || ownerEncryption?.type !== 'dataKey') throw new Error('F9 fixture omitted the owner Account key');
+    if (!ownerAccountId) throw new Error('F9 fixture omitted the owner Account ID');
     starterAccountId = ownerAccountId;
     await fixture.claimHomeOwner(owner);
     const machine = await fixture.enrollDaemon(owner, {
@@ -276,41 +269,9 @@ it('P4 F9: an owner Workflow describes the selected native database', async () =
     );
 
     step('table seeded');
-    async function password(name: string) {
-      const resourceId = randomUUID();
-      const resourceDataKey = Uint8Array.from(randomBytes(32));
-      try {
-        await reviewed('secrets.shared.create', {
-          resourceId,
-          displayName: name,
-          kind: 'password',
-          encryptionMode: 'e2ee',
-          storedContent: sealSavedSecretResourceStoredContentV1({
-            resourceId,
-            mode: 'e2ee',
-            resourceDataKey,
-            randomBytes,
-            content: { v: 1, name, kind: 'password', value: randomUUID() },
-          }),
-          keyEnvelopes: [
-            {
-              recipientAccountId: ownerAccountId,
-              ...sealSavedSecretResourceRecipientEnvelopeV1({
-                resourceDataKey,
-                recipientContentPublicKey: ownerEncryption.publicKey,
-                randomBytes,
-              }),
-            },
-          ],
-        });
-      } finally {
-        resourceDataKey.fill(0);
-      }
-      return {
-        kind: 'secret' as const,
-        ref: formatSharedSavedSecretRefV1(resourceId),
-        resourceRevision: 1,
-      };
+    function password(name: string) {
+      return createDatabaseWorkbenchSavedSecret(owner, fixture.server.baseUrl,
+        { name, kind: 'password', value: randomUUID() });
     }
     async function bind(set: unknown[], remove: unknown[] = []) {
       const result = DeploymentBindingsSetResultV1Schema.parse(

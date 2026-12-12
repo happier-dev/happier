@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { beforeAll, expect, it } from 'vitest';
-import nacl from 'tweetnacl';
 
 import {
     DatabaseManagedDeploymentTargetV1Schema,
@@ -49,11 +48,8 @@ import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happi
 import { DeploymentBindingsSetResultV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentEnvironmentCreateResultV1Schema,
   DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentUpdateResultV1Schema, DeploymentTargetLinkResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
-import { installDatabaseCapturePluginFixture, startDatabaseWorkbenchFixture } from '../../src/testkit/databaseWorkbench';
+import { createDatabaseWorkbenchSavedSecret, installDatabaseCapturePluginFixture, startDatabaseWorkbenchFixture } from '../../src/testkit/databaseWorkbench';
 import { readDaemonDiagnostics } from '../../src/testkit/daemon/daemon';
 import { startDeploymentProvidersHttp } from '../../src/testkit/deploymentProvidersHttp';
 import { repoRootDir } from '../../src/testkit/paths';
@@ -187,7 +183,6 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
     });
     const owner = await fixture.createAccount(`${provider}-fresh-owner`);
     const accountId = readAccountIdFromToken(owner.credentials.token);
-    const recipientContentPublicKey = nacl.box.keyPair.fromSecretKey(owner.auth.accountMachineKey).publicKey;
     expect(await owner.execute('machines.list', { serverId: fixture.serverId })).toMatchObject({ ok: true, result: { items: [] } });
     expect(await fixture.postgres.sql('happier', 'SELECT count(*) FROM "ProjectSource"')).toBe('0');
     expect(await fixture.postgres.sql('happier', 'SELECT count(*) FROM "Machine"')).toBe('0');
@@ -316,20 +311,12 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
       if (!link.ok || !('targetLinkId' in link)) throw new Error('F4 selected managed database did not link');
       if (provider === 'neon') {
         // The public custody/binding producer owns the dedicated P45 read role.
-        const resourceId = randomUUID();
-        const resourceDataKey = Uint8Array.from(randomBytes(32));
-        try {
-          await invoke('secrets.shared.create', { resourceId, displayName: 'F4 read role', kind: 'token', encryptionMode: 'e2ee',
-            storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey, randomBytes,
-              content: { v: 1, name: 'F4 read role', kind: 'token', value: randomUUID() } }),
-            keyEnvelopes: [{ recipientAccountId: accountId, ...sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey,
-              recipientContentPublicKey, randomBytes }) }] });
-        } finally { resourceDataKey.fill(0); }
+        const secret = await createDatabaseWorkbenchSavedSecret(account, fixture.server.baseUrl,
+          { name: 'F4 read role', kind: 'token', value: randomUUID() });
         const current = DeploymentEnvironmentGetResultV1Schema.parse(await invoke('deployments.environments.get', address));
         if (!current.ok) throw new Error(`F4 Environment read failed (${current.error})`);
         await setBindings({ ...address, expectedRevision: current.environment.revision,
-          set: [{ purpose: 'dataRole', targetLinkId: link.targetLinkId, role: 'readOnlyPassword', source: {
-            kind: 'secret', ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1 } }], remove: [] });
+          set: [{ purpose: 'dataRole', targetLinkId: link.targetLinkId, role: 'readOnlyPassword', source: secret }], remove: [] });
       }
       const expectedTarget = DatabaseManagedDeploymentTargetV1Schema.parse({ kind: 'managed_deployment',
         environment: { ...address, projectSourceId: source.source.id }, targetLinkId: link.targetLinkId,
@@ -479,21 +466,13 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
           INSERT INTO ${table} VALUES (1, 'before')`);
         const direct = new URL(fixture.postgres.selectedDatabaseUrl);
         direct.pathname = `/${database}`;
-        const resourceId = randomUUID();
-        const resourceDataKey = Uint8Array.from(randomBytes(32));
-        try {
-          await invoke('secrets.shared.create', { resourceId, displayName: 'Existing direct connection', kind: 'token', encryptionMode: 'e2ee',
-            storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey, randomBytes,
-              content: { v: 1, name: 'Existing direct connection', kind: 'token', value: direct.href } }),
-            keyEnvelopes: [{ recipientAccountId: accountId, ...sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey,
-              recipientContentPublicKey, randomBytes }) }] });
-        } finally { resourceDataKey.fill(0); }
+        const secret = await createDatabaseWorkbenchSavedSecret(account, fixture.server.baseUrl,
+          { name: 'Existing direct connection', kind: 'token', value: direct.href });
         const bindingBasis = DeploymentEnvironmentGetResultV1Schema.parse(await invoke('deployments.environments.get', address));
         if (!bindingBasis.ok) throw new Error(`F5e write binding setup failed (${bindingBasis.error})`);
         expect(bindingBasis.environment).toMatchObject({ dataEditorMode: 'managers', capabilities: { editData: true } });
         await setBindings({ ...address, expectedRevision: bindingBasis.environment.revision,
-          set: [{ purpose: 'dataRole', targetLinkId: link.targetLinkId, role: 'write', source: {
-            kind: 'secret', ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1 } }], remove: [] });
+          set: [{ purpose: 'dataRole', targetLinkId: link.targetLinkId, role: 'write', source: secret }], remove: [] });
         const write = (statements: { sql: string; parameters: { type: 'text'; value: string }[] }[]) =>
           semantic(DATABASE_STATEMENT_RUN_ACTION_ID_V1, DatabaseWriteStatementInputV1Schema.parse({
             operation: 'statement.run', mode: 'write', target, executionMode: 'transaction', statements }), 'person');

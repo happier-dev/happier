@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { cp, mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
@@ -71,6 +72,33 @@ ${source}`);
     pluginId, interactionId: `${packageName}-fixture-install`,
   });
   return { sourceRoot: pluginRoot, installation };
+}
+
+type DatabaseWorkbenchFixture = Awaited<ReturnType<typeof startDatabaseWorkbenchFixture>>;
+type DatabaseWorkbenchAccount = Awaited<ReturnType<DatabaseWorkbenchFixture['createAccount']>>;
+
+/** Create a fixture binding through the Home's current E2EE Saved Secret path. */
+export async function createDatabaseWorkbenchSavedSecret(
+  account: Pick<DatabaseWorkbenchAccount, 'credentials' | 'execute'>,
+  serverHttpBaseUrl: string,
+  secret: Readonly<{ name: string; kind: 'token' | 'password'; value: string }>,
+) {
+  const accountId = readAccountIdFromToken(account.credentials.token);
+  if (!accountId) throw new Error('DBW Saved Secret fixture requires an Account ID');
+  const { prepareSavedSecretResourceCreateForOperation } = await import(
+    '../../../../apps/cli/src/settings/secrets/hydrateSavedSecretCatalog'
+  );
+  const input = await prepareSavedSecretResourceCreateForOperation({
+    credentials: account.credentials, accountId, accountMode: 'e2ee', serverHttpBaseUrl,
+    resourceId: randomUUID(), displayName: secret.name, kind: secret.kind, value: secret.value,
+  });
+  const result = await account.execute('secrets.shared.create', input,
+    { presentUserConfirmation: { actionId: 'secrets.shared.create' } });
+  if (!result.ok) throw new Error(`DBW Saved Secret creation refused (${result.errorCode})`);
+  const { SharedSavedSecretMutationOutputV1Schema } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
+  const { formatSharedSavedSecretRefV1 } = await import('@happier-dev/protocol/account/settings/savedSecretReferenceV1');
+  const created = SharedSavedSecretMutationOutputV1Schema.parse(result.result);
+  return { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(created.resourceId), resourceRevision: created.revision };
 }
 
 /** Exercise the internal Session relay using the vendor boundary shim. The

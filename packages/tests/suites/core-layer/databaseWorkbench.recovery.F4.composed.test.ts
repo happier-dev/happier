@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -26,9 +26,6 @@ import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machi
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
 import { setScopedActionApprovalPreference } from '@happier-dev/protocol/actions/actionSettings';
-import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { DeploymentBackupConfigureResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupConfigureV1';
 import { buildDeploymentBackupActionInputV1, DeploymentBackupRunResultV1Schema,
     DeploymentBackupVerifyResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
@@ -44,7 +41,8 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createCredentialedAccountArtifactStore } from '../../../../apps/cli/src/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
-import { installDatabaseCapturePluginFixture, installDatabaseWorkbenchPluginFixture, startDatabaseWorkbenchFixture } from '../../src/testkit/databaseWorkbench';
+import { createDatabaseWorkbenchSavedSecret, installDatabaseCapturePluginFixture, installDatabaseWorkbenchPluginFixture,
+    startDatabaseWorkbenchFixture } from '../../src/testkit/databaseWorkbench';
 import { trackDatabaseWorkbenchDeployments } from '../../src/testkit/databaseWorkbenchDeployments';
 import { repoRootDir } from '../../src/testkit/paths';
 import { readEncryptedAccountSettingsV2OrEmpty, upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
@@ -152,20 +150,9 @@ it('R6 preserves native backup verification and isolated restore-drill outcomes 
                 .map(request => ({ method: request.method, path: request.path.replace(/[?#].*$/u, ''),
                     status: request.statusCode }));
         }
-        async function createPasswordSecret(name: string) {
-            const resourceId = randomUUID();
-            const resourceDataKey = Uint8Array.from(randomBytes(32));
-            const secret = await account.execute('secrets.shared.create', { resourceId,
-                displayName: name, kind: 'password', encryptionMode: 'e2ee',
-                storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey,
-                    randomBytes, content: { v: 1, name, kind: 'password', value: randomUUID() } }),
-                keyEnvelopes: [{ recipientAccountId: readAccountIdFromToken(account.credentials.token),
-                    ...sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey,
-                        recipientContentPublicKey: accountEncryption.publicKey, randomBytes }) }],
-            }, { presentUserConfirmation: { actionId: 'secrets.shared.create' } });
-            if (!secret.ok) throw new Error(`R6 Saved Secret refused (${secret.errorCode})`);
-            const created = SharedSavedSecretMutationOutputV1Schema.parse(secret.result);
-            return { ref: formatSharedSavedSecretRefV1(created.resourceId), revision: created.revision };
+        function createPasswordSecret(name: string) {
+            return createDatabaseWorkbenchSavedSecret(account, fixture.server.baseUrl,
+                { name, kind: 'password', value: randomUUID() });
         }
         async function createEnvironment(name: string) {
             const created = await account.executeReviewed('deployments.environments.create', DeploymentEnvironmentCreateIntentInputV1Schema.parse({
@@ -243,7 +230,7 @@ it('R6 preserves native backup verification and isolated restore-drill outcomes 
             const role = await account.executeReviewed('deployments.bindings.set', { serverId: fixture.serverId,
                 environmentId: id, expectedRevision: current.environment.revision,
                 set: [{ purpose: 'dataRole', service: 'database', role: 'readOnlyPassword',
-                    source: { kind: 'secret', ref: readRoleRef.ref, resourceRevision: readRoleRef.revision } }], remove: [],
+                    source: readRoleRef }], remove: [],
             }, { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId },
                 presentUserConfirmation: { actionId: 'deployments.bindings.set' } });
             if (!role.ok) throw new Error(`R6 read-role setup refused (${JSON.stringify({
@@ -263,8 +250,7 @@ it('R6 preserves native backup verification and isolated restore-drill outcomes 
         const writeRoleRef = await createPasswordSecret('R6 database write password');
         const writeRole = await owner.executeReviewed('deployments.bindings.set', { serverId: fixture.serverId,
             environmentId, expectedRevision: writeRoleBasis.environment.revision,
-            set: [{ purpose: 'dataRole', service: 'database', role: 'write', source: {
-                kind: 'secret', ref: writeRoleRef.ref, resourceRevision: writeRoleRef.revision } }], remove: [],
+            set: [{ purpose: 'dataRole', service: 'database', role: 'write', source: writeRoleRef }], remove: [],
         }, { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId },
             presentUserConfirmation: { actionId: 'deployments.bindings.set' } });
         if (!writeRole.ok) throw new Error(`R6 write-role setup refused (${writeRole.errorCode})`);
@@ -375,7 +361,7 @@ it('R6 preserves native backup verification and isolated restore-drill outcomes 
                     sources: [createDeploymentDumpBackupSourceV1('database')],
                     ownership: { environmentId: id, prefix: id }, retention: { kind: 'keepEverything' } },
                 backupBindings: [{ purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword',
-                    source: { kind: 'secret', ref: repositoryPasswordRef.ref, resourceRevision: repositoryPasswordRef.revision } }],
+                    source: repositoryPasswordRef }],
             }, { presentUserConfirmation: { actionId: 'deployments.backups.configure' } });
             if (!result.ok) throw new Error(`R6 native repository setup refused (${result.errorCode})`);
             const configured = DeploymentBackupConfigureResultV1Schema.parse(result.result);

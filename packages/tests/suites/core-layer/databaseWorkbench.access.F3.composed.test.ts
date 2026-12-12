@@ -41,8 +41,8 @@ import { repoRootDir } from '../../src/testkit/paths';
 
 // TS.P3.F3-own-server-editors (D15): CLI executor → server + PostgreSQL → enrolled daemon →
 // native catalog PostgreSQL deployment. G1 control P3-F3-known-good-editor-write: an editor's
-// Apply commits as the bounded `happier_rw` login before any refusal counts. Chosen-member and
-// revoke cases (F5d) wait on E2EE-TEAMREAD-171 (a Team deployer cannot read the Environment yet).
+// Apply commits as the bounded `happier_rw` login before any refusal counts. F5a covers the
+// chosen-Team member's Environment access before and after membership withdrawal.
 it('TS.P3.F3: an editor applies through the bounded write role; editing off, missing role and server-file reads refuse', async () => {
   const started = Date.now();
     const step = (label: string) => console.info(`TS.P3.F3 +${Math.round((Date.now() - started) / 1000)}s ${label}`);
