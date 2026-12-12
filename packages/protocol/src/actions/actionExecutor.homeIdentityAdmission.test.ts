@@ -77,7 +77,7 @@ describe('Home identity admission through Action transports', () => {
         encryption: 'plain', availability: 'complete' } };
     } });
     const address = { serverId: 'canonical-home', sessionId: 'session' };
-    const input = { actionId: 'review.apply', fieldPath: 'sessionId', values: [address] };
+    const input = { optionsSourceId: 'sessions', values: [address] };
     expect(await executor.execute('action.options.resolve', input, context))
       .toMatchObject({ ok: true, result: { options: [{ value: address, label: 'Selected Session' }] } });
     expect(await executor.execute('action.options.resolve', { ...input, values: [{ ...address, serverId: 'foreign-home' }] }, context))
