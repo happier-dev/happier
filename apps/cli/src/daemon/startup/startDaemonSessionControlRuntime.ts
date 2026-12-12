@@ -3217,7 +3217,7 @@ export async function startDaemonSessionControlRuntime(
           await releaseSessionAccountContext(context);
         }, sessionId);
       }));
-      return listHappierProcessRoots({ snapshot, bootTimeMs,
+      const roots = listHappierProcessRoots({ snapshot, bootTimeMs,
         nativeContainers: pluginRuntimeController.getState().activeRegistry?.projectManagedServices.readNativeContainerSources() ?? [],
         trackedSessions: [...params.trackedSessionsByKey.values()].map(session => ({ ...session,
           requesterWorkAttributionV1: session.requesterWorkAttributionV1 ?? session.spawnOptions?.requesterWorkAttributionV1
@@ -3241,6 +3241,7 @@ export async function startDaemonSessionControlRuntime(
           ? { ...root, requesterWorkAttributionV1: { ...attribution, serverId: processOrigin.serverIdentityId } }
           : root;
       });
+      return { roots, bootTimeMs };
     },
   });
   const processLeftBehindPass = createLeftBehindPass({

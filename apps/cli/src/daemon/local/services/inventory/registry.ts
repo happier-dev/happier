@@ -91,6 +91,7 @@ export type ProjectSessionBackgroundProgramsInput = Readonly<{
     terminalRegistry: TerminalProcessRegistry;
     snapshot: NormalizedLocalServiceInventorySnapshot;
     ownership?: readonly ResolvedProcessOwnership[];
+    processBirthClock?: Readonly<{ platform: NodeJS.Platform; bootTimeMs?: number }>;
     processes: ReadonlyMap<number, LocalServiceProcessFact>;
     now?: number;
 }>;
@@ -459,7 +460,10 @@ export function projectSessionBackgroundPrograms(
         const startedAt = typeof proc.processStartTimeMs === 'number' && Number.isFinite(proc.processStartTimeMs)
             ? Math.max(0, Math.trunc(proc.processStartTimeMs))
             : undefined;
-        const uptimeMs = startedAt !== undefined ? Math.max(0, now - startedAt) : undefined;
+        const birthOrigin = input.processBirthClock?.platform === 'linux' ? input.processBirthClock.bootTimeMs : 0;
+        const uptimeMs = startedAt !== undefined && birthOrigin !== undefined
+            ? Math.max(0, now - (birthOrigin + startedAt))
+            : undefined;
 
         programs.push({
             id: `bg:${owner.sessionId}:${owner.terminalId}:${proc.pid}:start-${startedAt ?? 'unknown'}`,

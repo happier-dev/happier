@@ -92,11 +92,13 @@ describe('Session-attributed background programs & listening TCP ports (U4)', ()
             [2101, { pid: 2101, ppid: 2001, command: 'node worker-b.mjs', processStartTimeMs: 2_500, processOwnership: 'self' }],
         ]);
 
+        const linuxBootTimeMs = 1_767_225_600_000;
         const programs = projectSessionBackgroundPrograms({
+            processBirthClock: { platform: 'linux', bootTimeMs: linuxBootTimeMs },
             terminalRegistry,
             snapshot: inventoryRegistry.getSnapshot(),
             processes,
-            now: 12_000,
+            now: linuxBootTimeMs + 12_000,
         });
         const sessionAPrograms = programs.filter(program => program.sessionId === 'session-a');
 
@@ -107,6 +109,7 @@ describe('Session-attributed background programs & listening TCP ports (U4)', ()
             terminalId: 'run-2',
             pid: 1102,
             command: 'node worker-a.mjs',
+            startedAt: 2_000,
             uptimeMs: 10_000,
             status: 'running',
             ports: [],

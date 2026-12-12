@@ -466,7 +466,8 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
             internalEndpointUrls: params.internalEndpointUrls?.(),
         });
         const backgroundPrograms = projectSessionBackgroundPrograms({
-            terminalRegistry, snapshot, processes: result.processes, ownership: ownedProcesses, now: generatedAt,
+            terminalRegistry, snapshot, processes: result.processes, ownership: ownedProcesses,
+            processBirthClock: ownership?.processBirthClock, now: generatedAt,
         });
         let snapshotWithDiagnostics: NormalizedLocalServiceInventorySnapshot = {
             ...snapshot,

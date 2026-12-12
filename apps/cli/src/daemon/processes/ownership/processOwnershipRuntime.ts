@@ -100,9 +100,14 @@ type ProcessOwnershipReadRequest = Readonly<{
     principalFilter?: 'all' | 'happier';
 }> & ProcessOwnershipReadOptions;
 
+type ProcessOwnershipRoots = readonly HappierProcessRoot[] | Readonly<{
+    roots: readonly HappierProcessRoot[];
+    bootTimeMs?: number;
+}>;
+
 /** Consumer-owned demand calls the one census/ownership path; no successful table is retained. */
 export function createProcessOwnershipRuntime(input: Readonly<{
-    listRoots(snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }>, options: ProcessOwnershipReadOptions): readonly HappierProcessRoot[] | Promise<readonly HappierProcessRoot[]>;
+    listRoots(snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }>, options: ProcessOwnershipReadOptions): ProcessOwnershipRoots | Promise<ProcessOwnershipRoots>;
     daemonScopeKey: string;
     selfPid?: number;
     platform?: NodeJS.Platform;
@@ -125,15 +130,18 @@ export function createProcessOwnershipRuntime(input: Readonly<{
         options: ProcessOwnershipReadOptions = {},
         scopedToPids = false,
     ) => {
-        let roots: readonly HappierProcessRoot[];
-        try { roots = await observe('lifecycle_roots', () => input.listRoots(snapshot, options), snapshot.capturedAtMs); }
+        let observation: ProcessOwnershipRoots;
+        try { observation = await observe('lifecycle_roots', () => input.listRoots(snapshot, options), snapshot.capturedAtMs); }
         catch { return { status: 'unavailable' as const, reason: 'read_failed' as const }; }
+        const roots = 'roots' in observation ? observation.roots : observation;
+        const processBirthClock = { platform: input.platform ?? process.platform,
+            bootTimeMs: 'roots' in observation ? observation.bootTimeMs : undefined };
         const rows = await observe('ownership_resolution', () => resolveProcessOwnership({ snapshot, roots,
             daemonPrincipal: snapshot.rows.find(row => row.pid === (input.selfPid ?? process.pid))?.principal ?? null,
             daemonScopeKey: input.daemonScopeKey, platform: input.platform, listeners }), snapshot.capturedAtMs);
         logger.debug('[process-ownership] Observation resolved', { capturedAtMs: snapshot.capturedAtMs,
             processCount: snapshot.rows.length, rootCount: roots.length, requesterAttribution: options.requesterAttribution ?? 'recover' });
-        return { status: 'ok' as const, snapshot, roots, rows, ...(scopedToPids ? { scopedToPids: true as const } : {}) };
+        return { status: 'ok' as const, snapshot, roots, rows, processBirthClock, ...(scopedToPids ? { scopedToPids: true as const } : {}) };
     };
     const inFlight = new Map<string, Promise<Awaited<ReturnType<typeof readOwners>>>>();
     async function readOwners(request: ProcessOwnershipReadRequest) {
