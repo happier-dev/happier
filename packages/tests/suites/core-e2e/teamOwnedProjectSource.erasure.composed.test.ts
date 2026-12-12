@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -8,10 +9,14 @@ import {
   ProjectSourcesReadOutputV1Schema,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { createIsolatedFakeClaudeControlShim, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
+import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'team-owned-project-source-erasure' });
 type Account = Awaited<ReturnType<TeamSetupFFixture['createAccount']>>;
@@ -35,12 +40,14 @@ describe('Project Source lifetime after a creator erases their Account', () => {
   let manager: Account;
   let teamId: string;
   let artifactId: string;
+  const testDir = run.testDir('team-project-source-erasure');
   const retiringManagers = new Map<(typeof ownershipPaths)[number], Account>();
 
   beforeAll(async () => {
     fixture = await startTeamSetupFFixture({
-      testDir: run.testDir('team-project-source-erasure'),
+      testDir,
       dbProvider: 'sqlite',
+      personActionSurface: 'coreAction',
       observeActionRequests: true,
     });
     manager = await fixture.createAccount('surviving-manager');
@@ -88,10 +95,45 @@ describe('Project Source lifetime after a creator erases their Account', () => {
     })).toMatchObject({ ok: true, result: { status: 'deleted' } });
   }
 
-  it('removes a disposable Account with a private Source and leaves another Account signed in', async () => {
+  it('admits private Source context and defaults into one native Session before Account erasure', async () => {
     const retiring = await fixture.createAccount('personal-source-control');
     const source = await createSource(retiring, 'Private checkout', { kind: 'account', accountId: accountId(retiring) });
-    expect((await readSource(retiring, source.id)).source.owner).toEqual({ kind: 'account', accountId: accountId(retiring) });
+    const markdown = 'Review the private release verification checklist.';
+    const privateDoc = ArtifactActionOutputSchemasV1['artifact.create'].parse(await invoke(retiring, 'artifact.create', {
+      header: { v: 1, kind: 'prompt_doc.v2', title: 'Private release context' },
+      body: JSON.stringify({ v: 1, markdown, createdAtMs: 1, updatedAtMs: 1 }),
+    }));
+    const attachment = { purpose: 'context', entry: {
+      id: 'private-release-context', ref: { kind: 'doc', artifactId: privateDoc.artifactId }, enabled: true, placement: 'system_append',
+    } };
+    expect(await invoke(retiring, 'projects.sources.update', {
+      serverId: fixture.serverId, sourceId: source.id, expectedRevision: source.revision,
+      patch: { attachment: { kind: 'attach', attachment }, sessionDefaults: { expectedRevision: 'absent', defaults } },
+    })).toMatchObject({ ok: true, source: { owner: { kind: 'account', accountId: accountId(retiring) }, attachments: [attachment] } });
+    expect(await readSource(retiring, source.id)).toMatchObject({ source: { attachments: [attachment] }, sessionDefaults: { defaults } });
+    expect(ArtifactActionOutputSchemasV1['artifact.get'].parse(await invoke(retiring, 'artifact.get', {
+      artifactId: privateDoc.artifactId,
+    }))).toMatchObject({ artifact: { body: expect.stringContaining(markdown) } });
+
+    const native = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'private-source-native'),
+      captureEnvironmentKeys: [], logFullStdin: true });
+    const machine = await fixture.enrollDaemon(retiring, { env: { HAPPIER_CLAUDE_PATH: native.executablePath } });
+    const created = await retiring.executeAsPerson('session.spawn_new', { executionTarget: machine.target,
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' },
+      projectContext: { sourceRef: { serverId: fixture.serverId, sourceId: source.id } },
+    });
+    if (!created.ok) throw new Error(`Private Source start refused: ${created.errorCode}`);
+    const session = SessionSpawnNewActionResultV1Schema.parse(created.result);
+    if (session.type !== 'success') throw new Error(`Private Source start settled ${session.type}`);
+    expect(await retiring.readSessionMetadata(session.sessionId)).toMatchObject({ permissionMode: 'read-only' });
+    const execute = await fixture.resolveSessionControlExecute(retiring, machine);
+    const prompt = 'Check the release evidence in the private Project.';
+    expect(await execute('session.message.send', { sessionId: session.sessionId, message: prompt, reply: 'none' }))
+      .toMatchObject({ ok: true, result: { status: 'accepted' } });
+    await waitForFakeClaudeUserText(native.logPath, text => text.includes(prompt));
+    await waitFor(async () => (await fetchSessionV2(fixture.server.baseUrl, retiring.auth.token, session.sessionId))
+      .latestTurnStatus === 'completed', { context: 'the private Source Session completes its native turn', intervalMs: 1_000 });
     await erase(retiring);
     // The erasing Account's credential is tested at the real Home transport.
     const response = await fetch(new URL('/v1/account/settings', fixture.server.baseUrl), {
