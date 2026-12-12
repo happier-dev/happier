@@ -344,14 +344,15 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
 
     it('shares dropped pile facts across summary/detail projections until acknowledged without publishing on unchanged reads', async () => {
         const root = join(scratch, 'pile-dropped'); const home = join(root, 'home'); const tempRoot = join(root, 'tmp');
-        await mkdir(home, { recursive: true });
+        const scanFolder = join(root, 'other-folder');
+        await Promise.all([mkdir(home, { recursive: true }), mkdir(scanFolder, { recursive: true })]);
         const source = createHappierTempDir({ root: tempRoot, purpose: 'dropped-fixture' });
         await writeFile(join(source, 'sample'), 'data');
         const actor: StorageOperationActor = { accountId: 'owner', kind: 'person', custodianAccountId: 'owner',
             assertCurrent: async () => {}, assertCurrentAuthority: async () => {} };
         const activityLog = await createActivityLog({ activeServerDir: home,
             resourceSummary: { reportAutomaticAction: () => { throw new Error('Pile reads must not report automatic actions'); } } });
-        const deps: StorageServiceDeps = { resourcesPolicy: await createStoragePolicyFixture(), homeDir: scratch, machineId: 'machine', activityLog,
+        const deps: StorageServiceDeps = { resourcesPolicy: await createStoragePolicyFixture({ wholeDiskEnabled: true }), homeDir: scratch, machineId: 'machine', activityLog,
             catalog: { happyHomeDir: home, activeServerDir: home, tempRoot,
                 readProjects: () => ({ status: 'ready', projects: [] }), readInUsePaths: () => ({ reliable: true, paths: [] }) },
             readVolumes: () => [{ id: 'main', label: 'Main', mount: root, totalBytes: 1_000_000, availableBytes: 500_000 }] };
@@ -369,6 +370,14 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         try {
             const item = (await service.categoryList('temporary')).items.find(item => item.path === source)!;
             await invoke(RPC_METHODS.DAEMON_STORAGE_PILE_SET, { add: [{ itemId: item.itemId, path: source }] });
+            const scan = DiskScanStateV1Schema.parse(await invoke(RPC_METHODS.DAEMON_STORAGE_SCAN_START, {
+                target: { folderPath: scanFolder },
+            }));
+            await waitForStorageScan(service, scan.scanId, actor);
+            expect(await getPile()).toMatchObject({
+                items: [{ itemId: item.itemId }],
+                summary: { count: 1, droppedSinceLastView: [] },
+            });
             await service.refresh();
             const published = vi.fn(); const off = service.subscribe(published);
             try {
