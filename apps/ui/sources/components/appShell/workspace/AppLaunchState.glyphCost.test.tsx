@@ -33,6 +33,8 @@ vi.mock('@/components/atmosphere/glyph/glyphPainter.web', () => ({
     createWebGlyphPainter: () => { gpu.prepare(); return { ready: gpu.ready, paint: gpu.paint, dispose: () => {} }; },
     warmWebGlyphAtlas: () => gpu.atlas,
     paintWebStill: gpu.still,
+    readWebGlyphAtlasDigest: () => 'atlas',
+    paintCachedWebStill: () => false,
 }));
 vi.mock('@/components/atmosphere/glyph/GlyphSurface.web', async importOriginal => {
     glyphModuleEvaluated();

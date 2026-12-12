@@ -27,6 +27,8 @@ vi.mock('@/components/atmosphere/glyph/glyphPainter.web', () => ({
     createWebGlyphPainter: () => ({ ready: true, paint: gpu.paint, dispose: () => {} }),
     warmWebGlyphAtlas: () => Promise.resolve(),
     paintWebStill: () => {},
+    readWebGlyphAtlasDigest: () => 'atlas',
+    paintCachedWebStill: () => false,
 }));
 vi.mock('@/components/atmosphere/glyph/GlyphSurface.web', async importOriginal => {
     const original = await importOriginal<typeof import('@/components/atmosphere/glyph/GlyphSurface.web')>();

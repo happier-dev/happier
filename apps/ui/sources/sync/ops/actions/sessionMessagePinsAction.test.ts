@@ -7,6 +7,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { renderHook, standardCleanup } from '@/dev/testkit';
+import * as React from 'react';
 import { act } from 'react-test-renderer';
 
 vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -44,10 +45,12 @@ function execute(input: unknown) {
 describe('device-local transcript message pin Action', () => {
     it('routes the transcript callback through Action admission before writing pins', async () => {
         const { useSessionTranscriptNavigationEntriesFromMessages } = await import('@/components/sessions/transcript/navigation/useSessionTranscriptNavigationEntries');
+        const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
         const rendered = await renderHook(() => useSessionTranscriptNavigationEntriesFromMessages({
             activeServerAccountScope: home.scope, forkedTranscriptEnabled: false,
             messageIdsOldestFirst: [], messagesById: {}, sessionId: pin.sessionId, remoteBackfillEnabled: false,
-        }));
+        }), { wrapper: ({ children }) => React.createElement(AppSessionTranscriptSourceProvider,
+            { sessionId: pin.sessionId, serverId: home.scope.serverId, children }) });
         await act(async () => { await rendered.getCurrent().togglePersistedSessionMessagePin(pin); });
         expect(readPersistedSessionMessagePins(pin.sessionId, home.scope)).toEqual([pin]);
         home.replaceSettings(settingsParse({ ...storage.getState().settings,
