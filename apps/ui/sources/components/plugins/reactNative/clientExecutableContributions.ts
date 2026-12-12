@@ -1009,7 +1009,12 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
         const active = activeByTargetKey.get(key);
         if (!active || active.fingerprint !== fingerprint || active.controller.signal.aborted) return false;
         if (accountLifetime && active.activation.accountLifetime !== accountLifetime) return false;
-        return isClientExecutableActivationCurrent(active.activation);
+        return isClientExecutableActivationCurrent(active.activation)
+            && active.executableHost.hasCurrentActivation({
+                identity: active.identity,
+                moduleReference: active.moduleReference,
+                authority: active.activation.authority,
+            });
     };
 
     const adopt = async (

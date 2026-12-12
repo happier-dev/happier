@@ -55,7 +55,14 @@ export type PluginUiExecutableModuleActivationResult =
         diagnostics: readonly string[];
     }>;
 
+type PluginUiExecutableModuleActivationAddress = Readonly<{
+    identity: PluginReactNativeBundleCacheIdentity;
+    moduleReference: PluginReactNativeExecutableModuleReference;
+    authority: PluginUiExecutableAuthority;
+}>;
+
 export type PluginUiExecutableModuleHost = Readonly<{
+    hasCurrentActivation(input: PluginUiExecutableModuleActivationAddress): boolean;
     activate<TApi>(input: Readonly<{
         cache: PluginReactNativeBundleCache;
         identity: PluginReactNativeBundleCacheIdentity;
@@ -376,6 +383,14 @@ export function createPluginUiExecutableModuleHost(): PluginUiExecutableModuleHo
 
     return Object.freeze({
         activate,
+        hasCurrentActivation: (input) => {
+            if (!sameAuthority(authority, input.authority)) return false;
+            const key = activationKey(input);
+            if (pendingByKey.has(key)) return false;
+            const active = activeByKey.get(key);
+            return active?.fingerprint === activationFingerprint({ ...input, authorityRevision })
+                && active.scope.isCurrent?.() !== false;
+        },
         replaceAuthority,
         invalidateActivation: async (input) => {
             const key = activationKey(input);

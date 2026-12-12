@@ -485,6 +485,20 @@ vi.mock('../../plugins/reactNative/resolveDefaultReactNativeLoaderBackend', asyn
 });
 
 
+const nativeVoiceAudio = await vi.hoisted(async () => (
+    await import('@/dev/testkit/harness/nativeVoicePcmCapture')
+).createNativeVoicePcmCaptureHarness());
+
+vi.mock('expo-modules-core', async original => {
+    const actual = await original<typeof import('expo-modules-core')>();
+    return {
+        ...actual,
+        requireOptionalNativeModule: (name: string) => name === 'HappierAudioStreamNative'
+            ? nativeVoiceAudio.nativeModule
+            : actual.requireOptionalNativeModule(name),
+    };
+});
+
 vi.mock('@/sync/domains/local/services/preview/platform', () => ({
     resolveLocalServicePreviewPlatform: () => localServicePreviewPlatformState.platform,
 }));
@@ -2597,14 +2611,62 @@ describe('AppShellPluginUiProjectionProvider', () => {
         expect(getVoiceAdapterRegistry().get(entry.providerId)).toBeNull();
     });
 
-    it('keeps selected development Voice descriptor-only until Start, then unwinds it offline until fresh re-description', async () => {
+    it.each([
+        { name: 'settles Development Voice Start when the installed loader registers', outcome: 'registered' },
+        { name: 'settles Development Voice Start when the installed loader fails', outcome: 'failed' },
+        { name: 'retains exact Development Voice demand across runtime and Machine authority changes', outcome: 'authority' },
+    ] as const)('$name', async ({ outcome }) => {
+        const { acceptHostedVoiceProcessing } = await import('@happier-dev/protocol/voice/settings/providerSelection');
+        const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+        const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
+        const { getVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleControllerStore');
+        const { createVoiceSettingsAccountTestHarness } = await import('@/voice/settings/panels/voiceSettingsAccountTestHarness');
+        const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
+        const { VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG } = await import('@/voice/persistence/voiceTranscriptHistorySession');
+        const { SessionLookupByTagsResponseV2Schema } = await import('@happier-dev/protocol/sessions/control/contract');
+        const { createSessionReadBatchFetchBoundary } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
+        const { installDisconnectedServerSocketBoundary, configureConnectedServerSocketBoundary } =
+            await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { PROMPT_LIBRARY_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+        const { createPromptLibraryCatalogBoundary } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
+        const prompts = createPromptLibraryCatalogBoundary();
+        const history = createSessionMetadataHttpBoundary(() => ({}));
+        const serverUrl = 'https://app-shell-fixture.example.test';
+        vi.mocked(TokenStorage.getCredentialsForServerUrl).mockRestore();
+        const token = createAccountTokenForTests(APP_SCOPE_FIXTURE.accountId);
+        const socket = installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary, { serverUrl, token });
+        onTestFinished(socket.dispose);
+        const account = await createVoiceSettingsAccountTestHarness(persistentStorage.getState().settings, {
+            serverUrl, token, serverIdentityId: APP_SCOPE_FIXTURE.serverIdentityId, accountId: APP_SCOPE_FIXTURE.accountId,
+            features: createRootLayoutFeaturesResponse({
+                features: { machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: true } } } },
+                capabilities: { serverIdentity: { serverIdentityId: APP_SCOPE_FIXTURE.serverIdentityId } },
+            }),
+            async handleRequest(path, init) {
+                if (path === '/v1/sessions' && init?.method === 'POST') {
+                    expect(JSON.parse(String(init.body))).toMatchObject({ tag: VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG });
+                    return history.createSessionFromPost('voice-history', init);
+                }
+                if (path === '/v2/sessions/lookup-by-tags') {
+                    const response = history.handle(new URL('/v2/sessions/voice-history', serverUrl));
+                    const sessions = response?.ok ? [(await response.json()).session] : [];
+                    return Response.json(SessionLookupByTagsResponseV2Schema.parse({ sessions }));
+                }
+                if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1 || path.startsWith(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/`)) {
+                    return prompts.handle(path, init);
+                }
+                return history.handle(new URL(path, serverUrl), init);
+            },
+        });
+        onTestFinished(account.dispose);
+        const request = account.request.getMockImplementation();
+        if (!request) throw new Error('Expected the Home HTTP boundary');
+        account.request.mockImplementation(createSessionReadBatchFetchBoundary(request));
         const consoleErrors = vi.spyOn(console, 'error');
         onTestFinished(() => consoleErrors.mockRestore());
         // Two live machines deliberately disagree with the fixed Voice choice.
         // Only the evaluation boundary is synthetic; registration and retirement are real.
         await createAppShellClientActionFixture({ pluginId: 'acme.app-shell-currentness', machineId: 'machine-voice' });
-        const voiceHostLease = createBundledConversationRuntimeHostLease();
-        onTestFinished(() => voiceHostLease.revoke());
         const declaration = requireConversationDeclaration(PluginContributesV2Schema.parse({
             voiceProviders: [{
                 id: 'conversation',
@@ -2717,11 +2779,19 @@ describe('AppShellPluginUiProjectionProvider', () => {
         });
         await act(async () => persistentStorage.setState({ endpointStatus: 'online' }));
         localServicePreviewPlatformState.platform = 'desktop';
-        storageState.machines = [createLiveMachine('machine-newer'), createLiveMachine('machine-voice')];
-        storageState.voiceExecutionMachine = { mode: 'fixed', machineId: 'machine-voice' };
-        persistentStorage.setState(state => ({ settings: { ...state.settings,
-            voiceSettingsV1: { ...state.settings.voiceSettingsV1, providerId: `${pluginId}/${declaration.id}` },
-        } }));
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected an active Account lifetime');
+        await publishMachineInventoryForTest(lifetime.scope, [
+            createLiveMachine('machine-newer'), createLiveMachine('machine-voice'),
+        ]);
+        persistentStorage.setState(state => ({
+            settingsScope: lifetime.scope,
+            settings: { ...state.settings, ...normalizeVoiceSettingsLocalDelta({
+                voice: acceptHostedVoiceProcessing({
+                    ...state.settings.voice, providerId, executionMachine: { mode: 'fixed', machineId: 'machine-voice' },
+                }),
+            }, state.settings) },
+        }));
         artifactByteRead.mockResolvedValue({
             ok: true,
             artifactFamily: 'reactNative',
@@ -2730,6 +2800,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
             files: [{ relativePath: entryPath, digest: entryDigest, byteSize: bytes.byteLength,
                 bytesBase64: Buffer.from(bytes).toString('base64') }],
         });
+        const connectProvider = vi.fn();
         const activate = vi.fn((api: PluginClientApi) => {
             api.voiceProviders.register(declaration.id, {
                 kind: 'conversation',
@@ -2738,12 +2809,13 @@ describe('AppShellPluginUiProjectionProvider', () => {
                     decodeControl: () => [], encodeTurnControl: () => null,
                 },
                 async createConnection() {
+                    let open = false;
                     return {
                         kind: 'sdk_handle' as const,
-                        async connect() {}, async sendControl() {},
+                        async connect() { open = true; connectProvider(); }, async sendControl() {},
                         controlEvents: () => ({ async *[Symbol.asyncIterator]() {} }),
                         transportEvents: () => ({ async *[Symbol.asyncIterator]() {} }),
-                        async close() {}, state: () => 'closed' as const,
+                        async close() { open = false; }, state: () => open ? 'open' as const : 'closed' as const,
                         currentProviderSessionId: () => null, playbackCursorMs: () => null,
                         beginOutputInterruptionCandidate: () => 'unsupported' as const,
                         resolveOutputInterruptionCandidate() {},
@@ -2752,6 +2824,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
                 encodeToolResults: () => [], encodeToolContinuation: () => null,
                 encodeContextUpdate: () => [], encodeTextTurn: () => [],
                 microphoneMode: 'provider_managed' as const, setInputMuted: () => {},
+                settingsOperations: { async listCatalog() { return []; } },
             });
         });
         const releaseActivation = createDeferred<void>();
@@ -2760,6 +2833,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
             backendId: 'commonJs', available: true, loadInstalledBundle: vi.fn(async () => {
                 activationEntered.resolve(undefined);
                 await releaseActivation.promise;
+                if (outcome === 'failed') throw new Error('test installed module failure');
                 return activate;
             }),
         };
@@ -2791,40 +2865,90 @@ describe('AppShellPluginUiProjectionProvider', () => {
         ));
 
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { VoiceSessionRuntimeHost } = await import('@/voice/session/VoiceSessionRuntimeHost');
+        if (outcome === 'authority') {
+            const voiceHostLease = createBundledConversationRuntimeHostLease();
+            onTestFinished(() => voiceHostLease.revoke());
+        }
         const renderApp = () => (
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>
+            <InjectedAuthProvider credentials={null}>
+                <AppShellPluginUiProjectionProvider>
+                    <ProjectionProbe />
+                    {outcome !== 'authority' ? <VoiceSessionRuntimeHost /> : null}
+                </AppShellPluginUiProjectionProvider>
+            </InjectedAuthProvider>
         );
         const screen = await renderScreen(renderApp());
         await flushHookEffects({ cycles: 8 });
         expect(appShellClientExecutableRuntimeState.loaderBackend.loadInstalledBundle).not.toHaveBeenCalled();
         expect(getCurrentAppShellVoiceProviderActivation(providerId)).toBeNull();
+        expect(getVoiceSessionLifecycleController()).toBeNull();
         const { voiceSessionManager } = await import('@/voice/session/voiceSession');
+        const { getVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
         let starting!: Promise<void>;
-        await act(async () => { starting = voiceSessionManager.toggle(null); });
-        onTestFinished(async () => {
-            await voiceSessionManager.stop('');
-            await starting;
-        });
+        if (outcome === 'authority') {
+            const { acquireVoiceProviderRuntimeDemand } = await import('@/voice/session/voiceProviderRuntimeDemand');
+            await act(async () => {
+                const demand = acquireVoiceProviderRuntimeDemand(providerId, new AbortController().signal);
+                onTestFinished(demand.release);
+                starting = demand.ready;
+            });
+        } else {
+            await act(async () => {
+                starting = voiceSessionManager.toggle(null);
+                void starting.catch(() => {});
+            });
+            onTestFinished(async () => {
+                await voiceSessionManager.stop('');
+                await starting;
+            });
+        }
         await flushHookEffects({ cycles: 8 });
         const acquisition = getCurrentAppShellVoiceProviderActivation(providerId);
         expect(acquisition).not.toBeNull();
         let acquisitionSettled = false;
-        void acquisition?.then(() => { acquisitionSettled = true; });
+        void acquisition?.then(
+            () => { acquisitionSettled = true; },
+            () => { acquisitionSettled = true; },
+        );
         await flushHookEffects({ cycles: 3 });
         // Public Start borrows this completion before reading adapter capabilities.
         // A catalog still being described has not finished provider activation.
         expect(acquisitionSettled).toBe(false);
         expect(screen.findByType('ProjectionProbe' as never).props.value.clientExecutableActivation.status).toBe('establishing');
+        if (outcome !== 'authority') {
+            await vi.waitFor(() => expect(getVoiceSessionLifecycleController()).not.toBeNull());
+        }
         await act(async () => initialDescription.resolve({ supported: true, projection: rawProjection }));
         await activationEntered.promise;
+        // A newer AppShell request must join the exact same pending Voice target.
+        await act(async () => screen.findByType('ProjectionProbe' as never).props.value.reloadClientExecutables());
+        await flushHookEffects({ cycles: 4 });
+        if (outcome !== 'authority') {
+            expect(getVoiceSessionSnapshot()).toMatchObject({
+                adapterId: providerId, status: 'connecting', canStop: true,
+            });
+            expect(getVoiceSessionSnapshot().errorCode).toBeUndefined();
+        }
+        expect(acquisitionSettled).toBe(false);
         const completion = getCurrentAppShellVoiceProviderActivation(providerId);
         expect(completion).not.toBeNull();
         expect(getVoiceAdapterRegistry().get(providerId)).toBeNull();
-        await act(async () => {
-            releaseActivation.resolve(undefined);
-            await completion;
-            await acquisition;
-        });
+        await act(async () => { releaseActivation.resolve(undefined); });
+        if (outcome === 'failed') {
+            await expect(completion).rejects.toMatchObject({ code: 'activation_failed' });
+            await starting;
+            expect(getVoiceSessionSnapshot()).toMatchObject({
+                adapterId: providerId, status: 'error',
+                errorCode: 'service_temporarily_unavailable', errorMessage: 'activation_failed',
+            });
+            expect(registration()).toBeNull();
+            expect(activate).not.toHaveBeenCalled();
+            return;
+        }
+        await completion;
+        await acquisition;
         await vi.waitFor(() => {
             expect(screen.findByType('ProjectionProbe' as never).props.value.clientExecutableActivation)
                 .toEqual({ status: 'ready' });
@@ -2838,6 +2962,16 @@ describe('AppShellPluginUiProjectionProvider', () => {
         expect(registration()?.authority).toEqual({
             serverId: APP_SCOPE_FIXTURE.serverId, machineId: 'machine-voice',
         });
+        await starting;
+        if (outcome === 'registered') {
+            expect(connectProvider).toHaveBeenCalledTimes(1);
+            expect(getVoiceSessionSnapshot()).toMatchObject({
+                adapterId: providerId, status: 'connected', canStop: true,
+            });
+            await act(async () => { await voiceSessionManager.stop(''); });
+            await screen.unmount();
+            return;
+        }
         const incumbentRegistration = registration();
         let replacementVoiceHostLease!: ReturnType<typeof createBundledConversationRuntimeHostLease>;
         await act(async () => { replacementVoiceHostLease = createBundledConversationRuntimeHostLease(); });
@@ -2875,7 +3009,8 @@ describe('AppShellPluginUiProjectionProvider', () => {
         await flushHookEffects({ cycles: 3 });
         expect(reconnectSettled).toBe(false);
 
-        reconnectDescription.resolve({ supported: true, projection: rawProjection });
+        const pendingReconnect = reconnectDescription;
+        await act(async () => { pendingReconnect.resolve({ supported: true, projection: rawProjection }); });
         await flushHookEffects({ cycles: 8 });
         await reconnectActivation;
         await vi.waitFor(() => expect(registration()).not.toBeNull());
@@ -2883,7 +3018,9 @@ describe('AppShellPluginUiProjectionProvider', () => {
         expect(getVoiceAdapterRegistry().get(providerId)).not.toBeNull();
 
         // Losing the fixed Voice machine cannot select the other online machine.
-        await act(async () => { storageState.machines = [createLiveMachine('machine-newer')]; });
+        await act(async () => {
+            await publishMachineInventoryForTest(lifetime.scope, [createLiveMachine('machine-newer')]);
+        });
         await flushHookEffects({ cycles: 6 });
         await vi.waitFor(() => expect(registration()).toBeNull());
         expect(activate).toHaveBeenCalledTimes(3);
@@ -2891,13 +3028,11 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
         // Auto-target memory is device-local state. Changing it must withdraw
         // the former machine's Voice executable without an Account settings echo.
-        const lifetime = captureActiveServerAccountScopeLifetime();
-        if (!lifetime) throw new Error('Expected an active Account lifetime');
         const previousAutoTargets = useVoiceTargetStore.getState().autoTargetMachineByScope;
         onTestFinished(() => useVoiceTargetStore.setState({ autoTargetMachineByScope: previousAutoTargets }));
         await act(async () => {
             useVoiceTargetStore.getState().rememberAutoTargetMachine(lifetime.scope, 'machine-voice');
-            storageState.machines = [createLiveMachine('machine-newer'), createLiveMachine('machine-voice')];
+            await publishMachineInventoryForTest(lifetime.scope, [createLiveMachine('machine-newer'), createLiveMachine('machine-voice')]);
             persistentStorage.setState(state => ({
                 settingsScope: lifetime.scope,
                 settings: { ...state.settings, voice: {

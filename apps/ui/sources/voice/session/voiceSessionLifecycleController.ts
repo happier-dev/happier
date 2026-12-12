@@ -1036,8 +1036,12 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             publishSnapshot();
             try {
                 await activation;
-            } catch {
-                failure = createVoiceMachineError({ kind: 'service_temporarily_unavailable', reason: 'voice_provider_adapter_not_registered' });
+            } catch (error) {
+                failure = createVoiceMachineError({
+                    kind: 'service_temporarily_unavailable',
+                    reason: readSafeVoiceRuntimeFailureCode(error) ?? 'voice_provider_adapter_not_registered',
+                    cause: error,
+                });
             }
             if (disposed || pendingStart !== request || configuredProviderId !== providerId) return;
             pendingStart = null;

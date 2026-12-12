@@ -17,7 +17,7 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import { createPluginSkillSourceIdentityPublication, EMPTY_PLUGIN_SKILL_SOURCE_IDENTITY,
     type PluginSkillSourceIdentity } from '@/sync/domains/skills/pluginSkillSourceIdentity';
 
-import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import { getPluginMachineExecutionOriginRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { daemonProjectionPluginSectionId } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { VOICE_PROVIDER_PROJECTION_SECTIONS, type AppShellPresentationSection } from '@/sync/domains/plugins/ui/projectionSections';
@@ -111,6 +111,7 @@ import {
 import { useVoiceExecutionMachineId } from '@/voice/credentials/useExecutionMachinePresentation';
 import { usePluginUiExecutableConsumerDemand } from '@/components/plugins/reactNative/clientExecutableConsumerDemand';
 import { useVoiceProviderRuntimeDemand } from '@/voice/session/useVoiceProviderRuntimeDemand';
+import { getExternalVoiceProviderRegistration } from '@/voice/registry/externalVoiceProviderRegistrations';
 import { bindVoiceProviderRuntimeDemandActivation, rejectVoiceProviderRuntimeDemands } from '@/voice/session/voiceProviderRuntimeDemand';
 import { resolveStoredVoiceProviderId } from '@/voice/settings/resolveVoiceProviderId';
 
@@ -889,42 +890,47 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
     appNavigationBindingRef.current = appNavigationBinding;
     const readAppNavigationBinding = React.useCallback(() => appNavigationBindingRef.current, []);
 
-    const voiceActivation = React.useRef<{
-        providerIds: ReadonlySet<string>;
+    const [voiceActivations] = React.useState(() => new Map<string, Readonly<{
         completion: Promise<void>;
         settle(): void;
         reject(error: unknown): void;
-    } | null>(null);
-    const getVoiceProviderActivation = React.useCallback((providerId: string) => {
-        const activation = voiceActivation.current;
-        return activation?.providerIds.has(providerId) ? activation.completion : null;
-    }, []);
+    }>>());
+    const getVoiceProviderActivation = React.useCallback((providerId: string) => (
+        voiceActivations.get(providerId)?.completion ?? null
+    ), [voiceActivations]);
     React.useLayoutEffect(() => () => {
         rejectVoiceProviderRuntimeDemands(Object.assign(new Error('plugin_settings_action_cancelled'), {
             code: 'plugin_settings_action_cancelled',
         }));
-        voiceActivation.current?.settle();
-        voiceActivation.current = null;
-    }, [accountLifetime, activeServer.serverId, voiceExecutionMachineId]);
+        for (const activation of voiceActivations.values()) activation.settle();
+        voiceActivations.clear();
+    }, [accountLifetime, activeServer.serverId, voiceExecutionMachineId, voiceActivations]);
     React.useLayoutEffect(() => {
         const request = clientExecutableActivationRequest;
         const basis = request.basis;
-        // Start borrows one completion across declaration acquisition and the
-        // executable reconciliation it enables, including a reconnect describe.
-        if (!voiceActivation.current) {
-            let settle!: () => void;
-            let reject!: (error: unknown) => void;
-            const completion = new Promise<void>((resolve, rejectCompletion) => {
-                settle = resolve;
-                reject = rejectCompletion;
-            });
-            // Borrowers still observe rejection; an idle shell need not borrow it.
-            void completion.catch(() => {});
-            voiceActivation.current = { providerIds: basis.voiceProviderIds, completion, settle, reject };
+        // Start borrows one completion for its provider across declaration
+        // acquisition and executable reconciliation, including a reconnect describe.
+        for (const [providerId, activation] of voiceActivations) {
+            if (basis.voiceProviderIds.has(providerId)) continue;
+            activation.settle();
+            voiceActivations.delete(providerId);
         }
-        const activation = voiceActivation.current;
-        activation.providerIds = basis.voiceProviderIds;
-        bindVoiceProviderRuntimeDemandActivation(basis.voiceProviderIds, activation.completion);
+        for (const providerId of basis.voiceProviderIds) {
+            let activation = voiceActivations.get(providerId);
+            if (!activation) {
+                let settle!: () => void;
+                let reject!: (error: unknown) => void;
+                const completion = new Promise<void>((resolve, rejectCompletion) => {
+                    settle = resolve;
+                    reject = rejectCompletion;
+                });
+                // Borrowers still observe rejection if they are awaiting this provider.
+                void completion.catch(() => {});
+                activation = { completion, settle, reject };
+                voiceActivations.set(providerId, activation);
+            }
+            bindVoiceProviderRuntimeDemandActivation(new Set([providerId]), activation.completion);
+        }
         const next = presentationRef.current.pluginUiProjection ?? EMPTY_PLUGIN_UI_PROJECTION;
         let cancelled = false;
         const voiceProjection = presentationRef.current.voicePluginUiProjection;
@@ -934,9 +940,11 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
             : null;
         // Every request publishes its complete rights set immediately. Exact
         // target adoption is independent of a retired request's preparation.
-        const update = (async () => {
+        const isCurrent = () => !cancelled
+            && projectionPublication.getSnapshot().mountedActionProjections === basis.mountedActionProjections;
+        void (async () => {
             const settlement = await settleAppShellPluginRuntimeUpdate({
-                isCancelled: () => cancelled,
+                isCancelled: () => !isCurrent(),
                 activate: () => reconcileAppShellProjectedClientExecutables({
                     projection: next,
                     mountedActionProjections: basis.mountedActionProjections,
@@ -951,30 +959,41 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
                     reader: basis.availabilityReader,
                     accountLifetime: basis.accountLifetime,
                     readNavigationBinding: readAppNavigationBinding,
-                    isCurrent: () => !cancelled
-                        && projectionPublication.getSnapshot().mountedActionProjections === basis.mountedActionProjections,
+                    isCurrent,
                 }),
             });
-            if (!cancelled && settlement.status !== 'cancelled') {
-                setSettledClientExecutableActivation({ request, state: settlement });
-                if (!basis.voiceProjectionAcquiring) {
-                    if (settlement.status === 'unavailable') {
-                        for (const providerId of basis.voiceProviderIds) {
-                            const pluginId = parseQualifiedPluginContributionKey(providerId)?.pluginId;
-                            const failure = settlement.failures.find(candidate => candidate.pluginId === null || candidate.pluginId === pluginId);
-                            if (failure) rejectVoiceProviderRuntimeDemands(Object.assign(new Error(failure.code), failure), new Set([providerId]));
-                        }
-                    }
-                    if (voiceActivation.current === activation) voiceActivation.current = null;
+            if (!isCurrent() || settlement.status === 'cancelled') return;
+            setSettledClientExecutableActivation({ request, state: settlement });
+            if (basis.voiceProjectionAcquiring) return;
+            for (const [providerId, activation] of voiceActivations) {
+                const provider = voiceProjection?.voiceProvidersById[providerId];
+                const definition = provider?.definition;
+                const failure = settlement.status === 'unavailable'
+                    ? settlement.failures.find(candidate => candidate.pluginId === null || (
+                        candidate.pluginId === provider?.pluginId
+                        && candidate.occurrenceId === provider?.occurrenceId
+                        && candidate.executionOrigin !== null
+                        && getPluginMachineExecutionOriginRef(candidate.executionOrigin).machineId === voice?.machineId
+                        && definition?.kind === 'conversation'
+                        && candidate.target?.artifactId === definition.client.artifactId
+                        && candidate.target?.exportName === definition.client.exportName
+                        && candidate.target?.platform === basis.platform
+                    ))
+                    : undefined;
+                voiceActivations.delete(providerId);
+                if (failure) {
+                    activation.reject(Object.assign(new Error(failure.code), failure));
+                } else if (parseQualifiedPluginContributionKey(providerId) && !getExternalVoiceProviderRegistration(providerId)) {
+                    activation.reject(Object.assign(new Error('provider_unavailable'), { code: 'provider_unavailable' }));
+                } else {
                     activation.settle();
                 }
             }
         })();
-        void update.catch(activation.reject);
         return () => {
             cancelled = true;
         };
-    }, [clientExecutableActivationRequest, projectionPublication, readAppNavigationBinding]);
+    }, [clientExecutableActivationRequest, projectionPublication, readAppNavigationBinding, voiceActivations]);
 
     React.useEffect(() => () => {
         // The executable host is process-global. Fence every exact-authority leaf so a
