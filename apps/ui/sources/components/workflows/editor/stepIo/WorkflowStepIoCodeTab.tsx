@@ -154,12 +154,13 @@ function CodeTabBody(
                         </Text>
                     </WorkflowFieldPair>
                 </View>
-                <View style={rowStyle} pointerEvents={editable ? 'auto' : 'none'}>
+                <View style={rowStyle}>
                     <WorkflowFieldPair label={t('workflows.editor.timeoutTitle')} trackKey="code-timeout" labelAlign="control">
                         <WorkflowNumberField
                             presentation="track"
                             label={t('workflows.editor.timeoutTitle')}
                             value={block.timeoutMs}
+                            editable={editable}
                             onChange={(timeoutMs) => writeCode(
                                 ({ timeoutMs: _previous, ...current }) => timeoutMs === undefined ? current : { ...current, timeoutMs },
                                 t('workflows.editor.timeoutTitle'),

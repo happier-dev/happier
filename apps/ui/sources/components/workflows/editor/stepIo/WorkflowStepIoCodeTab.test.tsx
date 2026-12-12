@@ -1,9 +1,9 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { CodeEditorProps } from '@/components/ui/code/editor/codeEditorTypes';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 
 import { createWorkflowEditorReadable } from '../workflowEditorDraftStore';
 
@@ -14,21 +14,31 @@ vi.mock('@/components/ui/code/editor/CodeEditor', () => ({
 
 const { WorkflowStepIoCodeTab } = await import('./WorkflowStepIoCodeTab');
 
-const definition = (code: string, timeoutMs?: number): WorkflowDefinitionV1 => ({
-    version: 1,
-    defaults: {},
-    inputs: [],
-    blocks: [{ kind: 'code', id: 'fetch', name: 'Fetch', code, input: [], ...(timeoutMs === undefined ? {} : { timeoutMs }) }],
-});
-
-async function renderTab(code: string, options: Readonly<{ timeoutMs?: number; placement?: 'machine' | 'sandbox'; machineLabel?: string }> = {}) {
+async function renderTab(code: string, options: Readonly<{
+    timeoutMs?: number;
+    placement?: 'machine' | 'sandbox';
+    machineLabel?: string;
+    editable?: boolean;
+}> = {}) {
+    const draft = createWorkflowEditorDraft({
+        draftId: 'triage',
+        name: 'Triage',
+        blocks: [{
+            kind: 'code',
+            id: 'fetch',
+            name: 'Fetch',
+            code,
+            input: [],
+            ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+        }],
+    });
     const onChange = vi.fn();
     const screen = await renderScreen(
         <WorkflowStepIoCodeTab
-            draftStore={createWorkflowEditorReadable({ name: 'Triage', ...definition(code, options.timeoutMs) })}
+            draftStore={createWorkflowEditorReadable(draft)}
             blockId="fetch"
             onChange={onChange}
-            editable
+            editable={options.editable !== false}
             {...(options.placement === undefined ? {} : { placement: options.placement })}
             {...(options.machineLabel === undefined ? {} : { machineLabel: options.machineLabel })}
             testIDPrefix="io"
@@ -61,6 +71,14 @@ describe('WorkflowStepIoCodeTab', () => {
 
         await React.act(async () => { screen.changeTextByTestId('io-code-timeout', ''); });
         expect(onChange.mock.lastCall?.[0].blocks[0]).not.toHaveProperty('timeoutMs');
+    });
+
+    it('exposes the time limit as read-only when inspecting a Code step', async () => {
+        const { screen } = await renderTab('return 1;', { timeoutMs: 5_000, editable: false });
+        expect(screen.findHostByTestId('io-code-timeout')?.props).toMatchObject({
+            value: '5000',
+            editable: false,
+        });
     });
 
     it('lists the calls it found with what still guards them, or says there are none', async () => {

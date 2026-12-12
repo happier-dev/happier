@@ -42,6 +42,7 @@ export function WorkflowNumberField(props: Readonly<{
     label: string;
     value: number | undefined;
     onChange: (value: number | undefined) => void;
+    editable?: boolean;
     /** A required field has no "omitted" reading: clearing it leaves an unresolved number. */
     required?: boolean;
     /** Shown in the empty optional field, naming what omission means. */
@@ -60,7 +61,7 @@ export function WorkflowNumberField(props: Readonly<{
     accessibilityHint?: string;
     testID: string;
 }>): React.ReactElement {
-    const { onChange, required, value } = props;
+    const { editable = true, onChange, required, value } = props;
     // What the draft holds for a given text: a required field has no omitted
     // reading, so its empty text is the unresolved number.
     const valueMeant = React.useCallback((candidate: string): number | undefined => {
@@ -92,6 +93,7 @@ export function WorkflowNumberField(props: Readonly<{
             testID={props.testID}
             value={text}
             onChangeText={changeText}
+            editable={editable}
             keyboardType="number-pad"
             accessibilityLabel={props.accessibilityLabel ?? props.label}
             {...(props.accessibilityHint === undefined ? {} : { accessibilityHint: props.accessibilityHint })}
@@ -109,6 +111,7 @@ export function WorkflowNumberField(props: Readonly<{
                     testID={props.testID}
                     style={[workflowEditorStyles.inlineValue, workflowEditorStyles.numberValue]}
                     value={text}
+                    editable={editable}
                     keyboardType="number-pad"
                     accessibilityLabel={props.accessibilityLabel ?? props.label}
                     // The repair reaches assistive technology on the field itself,
