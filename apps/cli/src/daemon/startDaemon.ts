@@ -3200,7 +3200,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           }
           const key = computeDaemonSpawnRequestKey(
             normalizedOptions,
-            acceptanceHooks ? requestedSpawnNonce ?? randomUUID() : undefined,
+            acceptanceHooks ? requestedSpawnNonce || randomUUID() : undefined,
           );
           let transitionLaunch: ReturnType<typeof observeTransitionTargetSpawn>;
           return await spawnRequestCoalescer.run(key, async () => {

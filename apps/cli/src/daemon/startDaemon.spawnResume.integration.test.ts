@@ -5740,23 +5740,31 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       });
       const acceptExistingRunner = vi.fn(async () => {});
       const beforeLaunch = vi.fn(async () => { throw new Error('an existing runner is already tracked'); });
-      const resumeIn = (directory: string) => spawnSession({
+      const resumeOptions = (directory: string) => ({
         directory,
         backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
         existingSessionId: 'sess_already_running',
         approvedNewDirectoryCreation: false,
         attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
-      }, { onBeforeRunnerLaunchAccepted: beforeLaunch, onBeforeExistingRunnerAccepted: acceptExistingRunner });
+      } as const);
+      const resumeIn = (directory: string) => spawnSession(resumeOptions(directory), {
+        onBeforeRunnerLaunchAccepted: beforeLaunch,
+        onBeforeExistingRunnerAccepted: acceptExistingRunner,
+      });
       await expect(resumeIn(process.cwd())).resolves.toMatchObject({
         type: 'error',
         errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
       });
       expect(acceptExistingRunner).not.toHaveBeenCalled();
-      await expect(resumeIn(tmpdir())).resolves.toMatchObject({
+      // Older takeover callers send no nonce. Its history import must still run
+      // when an equivalent resume without an acceptance hook is already in flight.
+      const overlappingResumes = await Promise.all([spawnSession(resumeOptions(tmpdir())), resumeIn(tmpdir())]);
+      const adopted = {
         type: 'success',
         sessionId: 'sess_already_running',
         runnerAcceptance: 'preexisting_or_adopted',
-      });
+      };
+      expect(overlappingResumes).toMatchObject([adopted, adopted]);
       expect(acceptExistingRunner).toHaveBeenCalledOnce();
       expect(beforeLaunch).not.toHaveBeenCalled();
       expect(trackedSessionCapture.current.get(12345)?.spawnOptions?.directory).toBe(reportedDirectory);
