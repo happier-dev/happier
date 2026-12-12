@@ -956,7 +956,7 @@ describe('current Project setup effect and preparation admission', () => {
             expect(readRequesterAccountActionContext(prepared.authorization)?.accountSettingsContext).toBeNull();
             const request = {
                 ...input,
-                requester: { authorization: prepared.authorization, credentials: child.bob, serverHttpBaseUrl: child.serverHttpBaseUrl },
+                requester: { authorization: prepared.authorization, effectActionId: 'projects.prepare', serverHttpBaseUrl: child.serverHttpBaseUrl },
                 approvalContext: { surface: 'agent' as const },
                 secretEnvironment: withSavedSecretMaterializer({
                     accountSettings: { actionsSettingsV1: normalizeActionsSettingsV1({

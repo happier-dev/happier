@@ -726,7 +726,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     restrictedSessionDataKey = key.dataKey;
                     restrictedSessionBirth = {
                         sessionDataKey: encodeBase64(key.dataKey), dataEncryptionKey: key.dataEncryptionKey,
-                        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: ownerMaterial, ...writePolicy,
+                        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: ownerMaterial, writePolicy,
                             ownerMetadata: projection.ownerMetadata, randomBytes: getRandomBytes }),
                     };
                 } catch (error) {
