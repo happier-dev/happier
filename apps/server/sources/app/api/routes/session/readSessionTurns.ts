@@ -8,7 +8,7 @@ import { parseStoredSessionTurns } from '@/app/session/turns/parseSessionTurnSta
 import { inReadSnapshot } from '@/storage/inTx';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { resolveSessionAccessForRowsInTx, type SessionAccessOperationDecision } from '@/app/session/access/sessionAccess';
+import { resolveSessionAccessForRowsInTx } from '@/app/session/access/sessionAccess';
 type TurnsInput = Readonly<{
     userId: string;
     authentication: SessionAccessAuthentication;
