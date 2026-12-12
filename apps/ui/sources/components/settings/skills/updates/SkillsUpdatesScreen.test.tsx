@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, createMachineFixture, renderScreen, renderHook, standardCleanup } from '@/dev/testkit';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createSeededSkillsHome } from '@/dev/testkit/harness/skillsSurfaceHarness';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
+import { createSeededSkillsAccountHome, createSeededSkillsHome } from '@/dev/testkit/harness/skillsSurfaceHarness';
 import { createPromptRegistrySkillFixture } from '@/dev/testkit/harness/promptMachineTransferBoundary';
 import { PromptBundleBodyV1Schema, PromptBundleArtifactHeaderV1Schema } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -37,7 +38,10 @@ vi.mock('react-native', async () =>
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
-installDisconnectedServerSocketBoundary();
+// The Account harness owns the Home, its Socket and the restored Account for the cases that read through Sync.
+const rpc = createProviderSettingsHarness({ machines: [] });
+installProviderSettingsRpcBoundary(rpc);
+const account = createProviderSettingsAccountHarness();
 const { SkillsUpdatesScreen } = await import('./SkillsUpdatesScreen');
 const { StoreUpdatesScreen } = await import('@/components/store/updates/StoreUpdatesScreen');
 const { InboxArtifactSourceBoundary } = await import('@/hooks/inbox/useInboxArtifactSource');
@@ -47,9 +51,11 @@ const { resetPromptLibraryCatalogEngineForTests } =
 const { resetPromptLibraryCatalogSnapshotsForTests } =
   await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
 
-afterEach(() => {
+afterEach(async () => {
   daemon.check = null;
   standardCleanup();
+  await account.reset();
+  rpc.reset();
   resetPromptLibraryCatalogEngineForTests();
   resetPromptLibraryCatalogSnapshotsForTests();
   vi.clearAllMocks();
@@ -59,12 +65,13 @@ const SKILL_MD =
   '---\nname: release-notes\ndescription: Draft release notes from merged pull requests.\n---\n\n# Release notes\n';
 
 it('keeps a partial native inventory distinct from an empty Updates inventory and carries its reason', async () => {
-  const home = await createSeededSkillsHome('https://store-updates-incomplete.test', {
+  const home = await createSeededSkillsAccountHome(account, {
+    machines: [inventoryMachine()],
     skills: [],
     handleRequest: async path => path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1
       ? Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: {
         v: 1, servers: [{ id: 'unreadable' }], bindings: [],
-      } } }) : null,
+      } } }) : emptyUpdateCatalogs(path),
   });
   try {
     const screen = await renderScreen(<InboxArtifactSourceBoundary><StoreUpdatesScreen /></InboxArtifactSourceBoundary>);
@@ -168,28 +175,8 @@ function githubUpstream(files: readonly Readonly<{ path: string; content: string
   return { latest, ref, github };
 }
 
-async function installStoreUpdateMachine(home: Awaited<ReturnType<typeof createSeededSkillsHome>>) {
-  const accountId = home.storage.getState().settingsScope!.accountId;
-  // Registry carrier admission needs a qualified Home, unlike local Skill IO.
-  // Use the same real admission as createSkillsSurfaceHarness.
-  const { adoptHomeProfile, setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
-  const origin = home.home.serverUrl;
-  const profile = await adoptHomeProfile({ source: 'manual', descriptor: { v: 1,
-    homeServerIdentityId: `srv_${new URL(origin).hostname.replaceAll('.', '_')}`, canonicalServerUrl: origin, revision: 1,
-    endpoints: [{ kind: 'https', url: origin }] } });
-  if (!profile.serverIdentityId) throw new Error('Expected qualified Home');
-  await setActiveServerId(profile.id);
-  const scope = { serverId: profile.serverIdentityId, accountId };
-  home.storage.setState({ settingsScope: scope, profileScope: scope });
-  const machine = createMachineFixture({ id: 'complete-inventory', activeAt: Date.now(), metadata: { ...createMachineFixture().metadata!,
-    agentInventory: { checkedAt: 1, installedAgentIds: [] } } });
-  home.storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [scope.serverId]: [machine] },
-    machineListStatusByServerId: { [scope.serverId]: 'idle' } });
-  home.storage.getState().applyMachines([machine], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
-  const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
-  observeMachinePresenceForTest(scope, [machine.id]);
-  return scope;
-}
+const inventoryMachine = () => createHydratedPlainMachineFixture({ id: 'complete-inventory', accountId: 'account-a',
+  machine: { activeAt: Date.now(), metadata: { ...createMachineFixture().metadata!, agentInventory: { checkedAt: 1, installedAgentIds: [] } } } });
 
 async function nativeSkillCheck(ref: Extract<RegistryContentRefV1, { kind: 'gitTree' }>, github: (request: string) => Promise<Response>) {
   const { createUiRegistryHttpV1 } = await import('@/registries/registryHttpV1');
@@ -214,11 +201,11 @@ async function emptyUpdateCatalogs(path: string): Promise<Response | null> {
 }
 
 it('retains the finite reply time for partial coverage without claiming a complete check', async () => {
-  const home = await createSeededSkillsHome('https://store-updates-partial-time.test', {
+  const home = await createSeededSkillsAccountHome(account, {
+    machines: [inventoryMachine()],
     handleRequest: emptyUpdateCatalogs, skills: [{ id: 'release-notes', text: SKILL_MD }],
   });
   try {
-    await installStoreUpdateMachine(home);
     daemon.check = async () => REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].parse({ checkedAt: 42,
       results: [{ kind: 'skill', key: 'release-notes', upstream: { state: 'unchecked', reason: { state: 'unreachable' } } }] });
     const { useRegistryUpdateCheck } = await import('@/registries/useRegistryUpdateCheck');
@@ -237,7 +224,8 @@ it('retains the finite reply time for partial coverage without claiming a comple
 
 it('withdraws the current empty state when a new tracked native item was not part of the completed check', async () => {
   const { ref, github } = githubUpstream([{ path: 'SKILL.md', content: SKILL_MD }]);
-  const home = await createSeededSkillsHome('https://store-updates-new-tracked.test', {
+  const home = await createSeededSkillsAccountHome(account, {
+    machines: [inventoryMachine()],
     handleExternalRequest: github,
     handleRequest: emptyUpdateCatalogs,
     skills: [{ id: 'release-notes', text: SKILL_MD, unmodified: true, header: { skillLock: {
@@ -246,7 +234,7 @@ it('withdraws the current empty state when a new tracked native item was not par
     } } }],
   });
   try {
-    const scope = await installStoreUpdateMachine(home);
+    const scope = home.scope;
     daemon.check = () => nativeSkillCheck(ref, github);
     const screen = await renderScreen(<InboxArtifactSourceBoundary><StoreUpdatesScreen /></InboxArtifactSourceBoundary>);
     await vi.waitFor(() => expect(screen.findByTestId('store.updates.notChecked'), JSON.stringify(screen.tree.findAllByType(SurfaceStateCard)
@@ -277,9 +265,8 @@ it('takes a waiting update the person never changed: View changes shows both sid
   const mineText = `${SKILL_MD}\nLead with user-visible changes.\n`;
   const upstreamText = `${SKILL_MD}\nGroup changes by area.\n`;
   const { latest, ref, github } = githubUpstream([{ path: 'SKILL.md', content: upstreamText }]);
-  const home = await createSeededSkillsHome(
-    'https://skills-updates-ready.test',
-    {
+  const home = await createSeededSkillsAccountHome(account, {
+    machines: [inventoryMachine()],
       handleExternalRequest: github,
       handleRequest: emptyUpdateCatalogs,
       skills: [
@@ -307,7 +294,6 @@ it('takes a waiting update the person never changed: View changes shows both sid
     },
   );
   try {
-    await installStoreUpdateMachine(home);
     daemon.check = () => nativeSkillCheck({ ...ref, commit: '1'.repeat(40), treeSha: '4'.repeat(40) }, github);
     const screen = await renderScreen(<SkillsUpdatesScreen />);
     const store = await renderScreen(<InboxArtifactSourceBoundary><StoreUpdatesScreen /></InboxArtifactSourceBoundary>);
@@ -387,7 +373,7 @@ it('retains per-file Mine/Theirs choices and local content after failed Apply, t
     { path: 'reference.md', content: referenceText },
   ]);
   let refuseApply = true;
-  const home = await createSeededSkillsHome('https://skills-updates-choice-retry.test', {
+  const home = await createSeededSkillsAccountHome(account, {
     handleExternalRequest: github,
     // Return a real non-retryable Home refusal; transient transport errors are retried by its API owner.
     handleRequest: async (path, init) => refuseApply && path === '/v1/artifacts/release-notes' && init?.method === 'POST'

@@ -3,6 +3,8 @@ import type { PromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/librar
 import type { SkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
 import { createMachineFixture } from '@/dev/testkit';
 import { createPlainArtifactHomeFixture } from './artifactStoreBoundary';
+import type { createProviderSettingsAccountHarness } from './providerSettingsHarness';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { createPromptLibraryCatalogBoundary } from './promptLibraryCatalogBoundary';
 import { createRootLayoutFeaturesResponse } from '../fixtures/featureFixtures';
 import { capabilityDismissalState } from '@/sync/domains/state/persistentUiState';
@@ -63,6 +65,32 @@ export type SeededSkill = Readonly<{
     unmodified?: boolean;
 }>;
 
+/** Store these skills as real plain prompt-bundle Artifacts through a Home's Artifact boundary. */
+export async function seedSkillsIntoBoundary(boundary: Readonly<{ handle: (path: string, init?: RequestInit) => Promise<Response | null> }>,
+    skills: readonly SeededSkill[]) {
+    const [{ PromptBundleArtifactHeaderV1Schema, PromptBundleBodyV1Schema }, { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent },
+        { encodeBase64 }, { computePromptBundleDigestV1 }] = await Promise.all([
+        import('@happier-dev/protocol/prompts/library/promptBundleSchemas'),
+        import('@happier-dev/protocol/storage/artifactStoredContent'),
+        import('@happier-dev/protocol/crypto/base64'),
+        import('@happier-dev/protocol/prompts/library/promptLibraryDigests'),
+    ]);
+    for (const skill of skills) {
+        const text = skill.text ?? `---\nname: ${skill.id}\ndescription: ${skill.id} instructions.\n---\n\n# ${skill.id}\n`;
+        const body = PromptBundleBodyV1Schema.parse({ v: 1, createdAtMs: 1, updatedAtMs: 1,
+            entries: [{ path: 'SKILL.md', content: text }, ...(skill.files ?? [])].map(file => ({ path: file.path,
+                contentKind: 'utf8', contentBase64: encodeBase64(new TextEncoder().encode(file.content)) })) });
+        const lock = skill.header?.skillLock as Record<string, unknown> | undefined;
+        const header = PromptBundleArtifactHeaderV1Schema.parse({ v: 1, kind: 'prompt_bundle.v2', title: skill.id,
+            bundleSchemaId: 'skills.skill_md_v1', ...skill.header,
+            ...(lock && skill.unmodified ? { skillLock: { ...lock, importedDigest: computePromptBundleDigestV1(body) } } : {}) });
+        const seeded = await boundary.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id: skill.id,
+            header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body: JSON.stringify(body) }),
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }) });
+        if (seeded?.status !== 200) throw new Error(`Could not seed skill ${skill.id}`);
+    }
+}
+
 /**
  * A Home whose library holds real stored skills: the artifact store and prompt-library catalog are the
  * HTTP boundaries, so `useSkillsLibrary` and every mounted skill Action run their production path.
@@ -73,13 +101,6 @@ export async function createSeededSkillsHome(origin: string, options: Readonly<{
     handleExternalRequest?: (url: string) => Promise<Response | null>;
     handleRequest?: (path: string, init?: RequestInit) => Promise<Response | null>;
 }>) {
-    const [{ PromptBundleArtifactHeaderV1Schema, PromptBundleBodyV1Schema }, { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent },
-        { encodeBase64 }, { computePromptBundleDigestV1 }] = await Promise.all([
-        import('@happier-dev/protocol/prompts/library/promptBundleSchemas'),
-        import('@happier-dev/protocol/storage/artifactStoredContent'),
-        import('@happier-dev/protocol/crypto/base64'),
-        import('@happier-dev/protocol/prompts/library/promptLibraryDigests'),
-    ]);
     const catalog = createPromptLibraryCatalogBoundary({ records: options.records });
     const home = await createPlainArtifactHomeFixture(origin, {
         serverFeatures: createRootLayoutFeaturesResponse(),
@@ -87,22 +108,52 @@ export async function createSeededSkillsHome(origin: string, options: Readonly<{
         handleRequest: async (path, init) => await options.handleRequest?.(path, init) ?? (path === '/v2/account/settings/history'
             ? Response.json({ snapshots: [] }) : catalog.handle(path, init)),
     });
-    for (const skill of options.skills) {
-        const text = skill.text ?? `---\nname: ${skill.id}\ndescription: ${skill.id} instructions.\n---\n\n# ${skill.id}\n`;
-        const body = PromptBundleBodyV1Schema.parse({ v: 1, createdAtMs: 1, updatedAtMs: 1,
-            entries: [{ path: 'SKILL.md', content: text }, ...(skill.files ?? [])].map(file => ({ path: file.path,
-                contentKind: 'utf8', contentBase64: encodeBase64(new TextEncoder().encode(file.content)) })) });
-        const lock = skill.header?.skillLock as Record<string, unknown> | undefined;
-        const header = PromptBundleArtifactHeaderV1Schema.parse({ v: 1, kind: 'prompt_bundle.v2', title: skill.id,
-            bundleSchemaId: 'skills.skill_md_v1', ...skill.header,
-            ...(lock && skill.unmodified ? { skillLock: { ...lock, importedDigest: computePromptBundleDigestV1(body) } } : {}) });
-        const seeded = await home.boundary.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id: skill.id,
-            header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body: JSON.stringify(body) }),
-            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }) });
-        if (seeded?.status !== 200) throw new Error(`Could not seed skill ${skill.id}`);
-    }
+    await seedSkillsIntoBoundary(home.boundary, options.skills);
     const { storage } = await import('@/sync/domains/state/storage');
     // Seeding the Home does not publish the client's complete Artifact inventory.
     storage.setState({ isDataReady: true, artifactsLoaded: false });
     return { ...home, catalog, storage };
+}
+
+/**
+ * The same seeded library on a restored Sync Account: credentials, a live Account lifetime and its Machines,
+ * for surfaces that read through Sync (Updates checks, catalog snapshots). The caller owns the harness lifetime.
+ */
+export async function createSeededSkillsAccountHome(account: ReturnType<typeof createProviderSettingsAccountHarness>, options: Readonly<{
+    skills: readonly SeededSkill[];
+    records?: readonly PromptLibraryRecordV1[];
+    machines?: readonly Machine[];
+    handleExternalRequest?: (url: string) => Promise<Response | null>;
+    handleRequest?: (path: string, init?: RequestInit) => Promise<Response | null>;
+}>) {
+    const [{ setRuntimeFetch }, { getServerProfileById }, { storage }] = await Promise.all([
+        import('@/utils/system/runtimeFetch'), import('@/sync/domains/server/serverProfiles'), import('@/sync/domains/state/storage')]);
+    const restored = await account.restore({ currentAccount: true, serverIdentityId: 'srv_skills_account', machines: options.machines ?? [] });
+    const boundary = account.home.artifacts(restored.serverId);
+    // The Store's other families read through Home: no browser extensions and no deployed apps unless a case says otherwise.
+    const { ExternalActionRequestEnvelopeV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
+    account.home.answer(restored.serverId, '/v1/actions/browser.extensions.list', { select: body => {
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
+        return { body: { v: 1, actionId: 'browser.extensions.list', requestId: envelope.requestId,
+            execution: { ok: true, result: { status: 'ready', entries: [] } } } };
+    } });
+    account.home.answer(restored.serverId, '/v1/deployments/environments', { body: { ok: true,
+        items: [], runtimeTargetLinks: [], nextCursor: null, coverage: 'complete' } });
+    const catalog = createPromptLibraryCatalogBoundary({ records: options.records });
+    await seedSkillsIntoBoundary(boundary, options.skills);
+    const homeOrigin = new URL(getServerProfileById(restored.serverId)!.serverUrl).origin;
+    // The Home answers through the Account harness; public registries leave it through the caller's boundary.
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+        if (url.origin !== homeOrigin) {
+            const response = await options.handleExternalRequest?.(url.href);
+            if (response) return response;
+            throw new Error(`Unexpected external request ${url.origin}`);
+        }
+        const path = `${url.pathname}${url.search}`;
+        const routed = await options.handleRequest?.(path, init) ?? await catalog.handle(path, init);
+        return routed ?? account.home.request(input, init);
+    });
+    return { boundary, catalog, storage, scope: storage.getState().settingsScope!, serverId: restored.serverId,
+        dispose: () => account.reset() };
 }
