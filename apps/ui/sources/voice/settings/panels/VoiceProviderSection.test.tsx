@@ -44,7 +44,7 @@ import { ModalProvider } from '@/modal/ModalProvider';
 import { t, tLoose } from '@/text';
 import type { VoiceServiceTile } from './VoiceServiceGallery';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { VoiceGlobalConnectedServicesBindingField } from './realtime/VoiceGlobalConnectedServicesBindingField';
 import { useMachineCliDetectionTarget } from '@/sync/store/hooks';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -368,29 +368,26 @@ function checkedReadinessRow(tree: ReactTestRenderer) {
 /** A rendered radio host: the SDK choice rows publish `role`, the segmented billing choice `accessibilityRole`. */
 const isRadioHost = (node: Pick<ReactTestInstance, 'props'>) => node.props.accessibilityRole === 'radio' || node.props.role === 'radio';
 
-/** Query the rendered SDK radio hosts; selection, admission and callbacks remain product-owned. */
-function findProviderChoiceRow(tree: ReactTestRenderer | ReactTestInstance, query: Readonly<{ testID?: string; title?: string }>) {
+type ProviderChoiceRow = Pick<ReactTestInstance, 'props'>;
+
+/**
+ * External Realtime's services as its Provider field's menu offers them: what each row is called, says, refuses and
+ * does. DropdownMenu owns how a row is drawn and pressed.
+ */
+function listProviderChoiceRows(tree: ReactTestRenderer | ReactTestInstance): ProviderChoiceRow[] {
     const root = 'root' in tree ? tree.root : tree;
-    const hosts = findAllHostTestInstances(root, isRadioHost);
-    if (query.title) return hosts.find(node => node.props.accessibilityLabel === query.title
-        || node.props.accessibilityLabel?.startsWith(`${query.title}, `)) ?? null;
-    if (!query.testID) return null;
-    const testID = query.testID;
-    const exact = hosts.find(node => node.props.testID === query.testID);
-    const cut = query.testID.lastIndexOf('.');
-    const prefix = query.testID.slice(0, cut + 1);
-    const service = exact ?? hosts.find(node => node.props.testID?.startsWith(prefix));
-    const billing = service?.props.accessibilityState?.checked === true
-        ? hosts.find(node => node.props.testID === `settings.voice.provider.payWith:${decodeURIComponent(testID.slice(cut + 1))}`)
-        : null;
-    return billing ?? service ?? null;
+    const field = root.findAllByType(DropdownMenu).find(node => node.props.testID === 'settings.voice.external.provider');
+    return (field?.props.items ?? []).map((item: DropdownMenuItem) => ({ props: {
+        testID: item.testID, accessibilityLabel: item.title, accessibilityHint: item.subtitle, role: 'radio',
+        accessibilityState: { checked: item.id === field?.props.selectedId, disabled: item.disabled === true },
+        onPress: () => field?.props.onSelect(item.id),
+    } }));
 }
 
-function listProviderChoiceRows(tree: ReactTestRenderer | ReactTestInstance) {
-    const root = 'root' in tree ? tree.root : tree;
-    return findAllHostTestInstances(root, node => isRadioHost(node)
-        && typeof node.props.testID === 'string' && node.props.testID.startsWith('settings.voice.provider.')
-        && !node.props.testID.startsWith('settings.voice.provider.payWith:'));
+function findProviderChoiceRow(tree: ReactTestRenderer | ReactTestInstance, query: Readonly<{ testID?: string; title?: string }>): ProviderChoiceRow | null {
+    return listProviderChoiceRows(tree).find(row => query.title
+        ? row.props.accessibilityLabel === query.title
+        : row.props.testID === query.testID) ?? null;
 }
 
 /** The Conversations mode row (`settings.voice.mode.{hosted,local,external,off}`) as assistive technology reaches it. */
@@ -422,29 +419,13 @@ function pipelineCardText(tree: ReactTestRenderer): string {
 }
 
 /** Whether a rendered choice host refuses activation, as it announces it. */
-function isChoiceDisabled(node: ReactTestInstance | null | undefined): boolean {
+function isChoiceDisabled(node: ProviderChoiceRow | null | undefined): boolean {
     return node?.props.accessibilityState?.disabled === true || node?.props.disabled === true;
 }
 
-/** Read what assistive technology receives from the real choice row, tile footer or billing segment. */
-function providerChoiceDetail(node: ReactTestInstance | null | undefined): string {
-    if (!node) return '';
-    // A choice row names itself and says its description (readiness or what it is) as its hint.
-    if (node.props.role === 'radio') {
-        return [node.props.accessibilityLabel, node.props.accessibilityHint].filter(value => typeof value === 'string').join(' · ');
-    }
-    if (node.props.testID?.startsWith('settings.voice.provider.payWith:')) {
-        let parent = node.parent;
-        while (parent) {
-            if (typeof parent.props.subtitle === 'string') return parent.props.subtitle;
-            parent = parent.parent;
-        }
-    }
-    // The tile's footer is a sibling of its press target, inside the same rendered card frame.
-    let frame = node.parent;
-    while (frame?.parent && typeof frame.type !== 'string') frame = frame.parent;
-    return [node.props.accessibilityLabel, ...findAllHostTestInstances(frame ?? node, child => child.props.accessible === true)
-        .map(child => child.props.accessibilityLabel)].filter(value => typeof value === 'string').join(' · ');
+/** What a service's menu row says: its name and its one line (what it needs, or what it is). */
+function providerChoiceDetail(row: ProviderChoiceRow | null | undefined): string {
+    return [row?.props.accessibilityLabel, row?.props.accessibilityHint].filter(value => typeof value === 'string').join(' · ');
 }
 
 const readinessRecoveryLabels = [
@@ -2100,7 +2081,7 @@ describe('VoiceProviderSection', () => {
             if (providerId !== ELEVENLABS_PROVIDER_ID) {
                 expect(providerChoiceDetail(row)).toContain(tLoose('voice.readiness.credential_missing'));
             }
-            await pressTestInstanceAsync(row);
+            await act(async () => { row?.props.onPress?.(); });
             expect(setVoice.mock.calls.map(([next]) => next)).toContainEqual(expect.objectContaining({
                 providerId,
                 providers: expect.objectContaining({
@@ -2562,7 +2543,6 @@ describe('VoiceProviderSection', () => {
             const otherProviderRow = findProviderChoiceRow(tree, { testID: `settings.voice.provider.${encodeURIComponent(OPENAI_PROVIDER_ID)}.byo` });
 
             expect(unavailableRow).toBeTruthy();
-            expect(isRadioHost(unavailableRow!)).toBe(true);
             expect(unavailableRow?.props.accessibilityState?.checked).toBe(true);
             expect(isChoiceDisabled(unavailableRow)).toBe(true);
             expect(findModeRow(tree, 'external')?.props.accessibilityState?.checked).toBe(true);

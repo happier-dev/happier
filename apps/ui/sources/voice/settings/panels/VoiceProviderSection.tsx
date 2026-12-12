@@ -64,7 +64,7 @@ import {
 } from '@/sync/domains/settings/voiceSettings';
 import { t, tLoose, usePreferredLanguage } from '@/text';
 import { VoiceServiceMark, type VoiceServiceTile } from '@/voice/settings/panels/VoiceServiceGallery';
-import { ExternalVoiceServiceChoices, HappierVoicePersonaField, resolveVoiceSelectionRowMode, VoiceConversationModeChoices } from '@/voice/settings/panels/VoiceConversationModeChoices';
+import { ExternalVoiceServiceField, HappierVoicePersonaField, resolveVoiceSelectionRowMode, VoiceConversationModeChoices } from '@/voice/settings/panels/VoiceConversationModeChoices';
 import { resolveVoiceConversationsMode } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { resolveVoiceServiceTitle } from '@/voice/registry/voiceProviderPresentation';
 import { useVoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
@@ -1189,6 +1189,7 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
         choice: {
           providerId: row.providerId,
           title,
+          mark: tile?.mark,
           description,
           disabled: !row.selectable && !row.selected,
           testID: `settings.voice.provider.${encodeURIComponent(row.providerId)}.${encodeURIComponent(row.optionId)}`,
@@ -1212,7 +1213,7 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
     return availability;
   }, [visibleRows, rowModes]);
   const externalDetail = (
-    <ExternalVoiceServiceChoices
+    <ExternalVoiceServiceField
       services={externalProviders.map((provider) => provider.choice)}
       selectedProviderId={currentMode === 'external' ? voice.providerId : null}
       onChoose={(providerId) => {
@@ -1221,6 +1222,7 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
         const next = selectVoiceProviderOption(voice, registry, target.providerId, target.optionId);
         if (next) select(next);
       }}
+      popoverBoundaryRef={props.popoverBoundaryRef}
     />
   );
   const payWith = modeBillingRows.length > 1 ? (

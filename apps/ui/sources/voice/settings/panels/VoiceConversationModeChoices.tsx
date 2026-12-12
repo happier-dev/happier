@@ -82,7 +82,7 @@ export function VoiceConversationModeChoices(
     props.voice.providerId === null
       ? OFF_ID
       : (resolveVoiceConversationsMode(props.voice, props.registry) ?? OFF_ID);
-  const glyph = (name: 'stack' | 'radio' | 'x') => (
+  const glyph = (name: 'stack' | 'waveform' | 'x') => (
     <Icon name={name} size={16} color={theme.colors.text.secondary} />
   );
   const choosable = (mode: VoiceConversationsMode) =>
@@ -131,7 +131,7 @@ export function VoiceConversationModeChoices(
         props.externalServiceTitles.length > 0
           ? `${externalSubtitle} · ${props.externalServiceTitles.join(', ')}`
           : externalSubtitle,
-      leading: glyph('radio'),
+      leading: glyph('waveform'),
       disabled: !choosable('external'),
       detail: withReadiness('external', <>{props.externalDetail}{processing}</>),
       testID: 'settings.voice.mode.external',
@@ -199,6 +199,7 @@ export function HappierVoicePersonaField(
           title: t('settingsVoice.pages.conversations.voiceTitle'),
           detailFormatter: () => happierVoicePersonas[selected].displayName,
           showSelectedSubtitle: false,
+          field: { secondary: t(`settingsVoice.pages.conversations.personaDescriptions.${selected}`) },
         }}
         items={PERSONA_IDS.map((id) => ({
           id,
@@ -220,6 +221,8 @@ export type ExternalVoiceServiceChoice = Readonly<{
   /** The service's selection row identity; its tile test id stays the service's identity on the page. */
   providerId: string;
   title: string;
+  /** The service's own mark, as its tile draws it. */
+  mark?: React.ReactNode;
   /** What it needs before it can run, or what it is, in one line. */
   description?: string;
   disabled: boolean;
@@ -227,29 +230,49 @@ export type ExternalVoiceServiceChoice = Readonly<{
 }>;
 
 /**
- * External Realtime's nested picker (lab v12): each connected-provider service with its readiness in one line, the
- * chosen one marked. A service that cannot be chosen yet stays visible and says why.
+ * External Realtime's Provider field (lab v12): the chosen service by name, its menu saying what each one needs in
+ * one line. A service that cannot be chosen yet stays in the menu and says why. What the chosen one still needs is
+ * the mode row's readiness, above; only a choice whose service is gone says its reason here.
  */
-export function ExternalVoiceServiceChoices(props: Readonly<{
+export function ExternalVoiceServiceField(props: Readonly<{
   services: readonly ExternalVoiceServiceChoice[];
   selectedProviderId: string | null;
   onChoose: (providerId: string) => void;
+  popoverBoundaryRef?: React.RefObject<any> | null;
 }>) {
-  const { theme } = useUnistyles();
-  const pluginTheme = usePluginUiTheme(theme);
+  const [open, setOpen] = React.useState(false);
+  const selected = props.services.find((service) => service.providerId === props.selectedProviderId) ?? null;
   return (
-    <HappierRadioChoiceList<string>
-      accessibilityLabel={t('settingsVoice.pages.conversations.providerTitle')}
-      value={props.selectedProviderId}
-      onChange={props.onChoose}
-      theme={pluginTheme}
-      options={props.services.map((service) => ({
+    <DropdownMenu
+      testID="settings.voice.external.provider"
+      open={open}
+      onOpenChange={setOpen}
+      variant="selectable"
+      search={false}
+      selectedId={props.selectedProviderId ?? ''}
+      showCategoryTitles={false}
+      matchTriggerWidth={true}
+      connectToTrigger={true}
+      rowKind="item"
+      popoverBoundaryRef={props.popoverBoundaryRef}
+      itemTrigger={{
+        title: t('settingsVoice.pages.conversations.providerTitle'),
+        showSelectedSubtitle: false,
+        ...(selected?.disabled ? { subtitle: selected.description } : {}),
+        field: { leading: selected?.mark, invalid: selected?.disabled === true },
+      }}
+      items={props.services.map((service) => ({
         id: service.providerId,
         title: service.title,
-        ...(service.description ? { description: service.description } : {}),
+        ...(service.description ? { subtitle: service.description } : {}),
+        ...(service.mark ? { icon: service.mark } : {}),
         disabled: service.disabled,
         testID: service.testID,
       }))}
+      onSelect={(providerId) => {
+        setOpen(false);
+        props.onChoose(providerId);
+      }}
     />
   );
 }
