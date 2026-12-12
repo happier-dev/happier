@@ -18,8 +18,8 @@ function observeTransactions() {
         if (typeof callback !== "function") return Reflect.apply(target, receiver, args);
         return Reflect.apply(target, receiver, [(tx: Tx) => callback(new Proxy(tx, { get(inner, name, txReceiver) {
             const value = Reflect.get(inner, name, txReceiver);
-            if (name === "$queryRaw") return (...input: unknown[]) => {
-                calls.push({ model: "raw", method: "queryRaw", args: input[0] });
+            if (name === "$queryRaw" || name === "$executeRaw") return (...input: unknown[]) => {
+                calls.push({ model: "raw", method: name, args: input[0] });
                 return Reflect.apply(value, inner, input);
             };
             if (name !== "voiceSessionLease" && name !== "voiceConversation" && name !== "voicePackCreditEntry") return value;
@@ -37,47 +37,36 @@ function observeTransactions() {
 }
 
 describe("Voice database cost contracts", () => {
-    let releasePendingCleanup = () => {};
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
     beforeAll(async () => {
         harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-performance-", env: {
             HAPPIER_FEATURE_VOICE__ENABLED: "true", HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION: "false",
             VOICE_FREE_SESSIONS_PER_MONTH: "10", VOICE_FREE_MINUTES_PER_MONTH: "10",
             VOICE_MAX_SESSION_SECONDS: "60", VOICE_MAX_MINUTES_PER_DAY: "0",
+            VOICE_GLOBAL_MAX_MINUTES_PER_DAY: "0", VOICE_GLOBAL_PROVIDER_USD_PER_DAY_MAX: "0",
             ...hostedVoiceBridgeTestEnv,
         } });
     }, 120_000);
-    afterEach(() => { releasePendingCleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); harness.resetEnv(); });
+    afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); harness.resetEnv(); });
     afterAll(async () => { await harness?.close(); });
 
-    it("mints while cleanup is pending and tolerates its rejection", async () => {
+    it("mints without scanning or deleting expired lease history", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const expired = await db.voiceSessionLease.create({ data: {
+            accountId: account.id, periodKey: "2025-01", grantedBy: "free", reservedSeconds: 60,
+            createdAt: new Date("2025-01-01"), expiresAt: new Date("2025-01-02"),
+        } });
         const app = createAuthenticatedTestApp();
         registerVoiceMintRoute(app, () => true);
-        let rejectPrune!: (error: Error) => void;
-        let started!: () => void;
-        const pruneStarted = new Promise<void>(resolve => { started = resolve; });
-        const pending = new Promise<never>((_resolve, reject) => { rejectPrune = reject; });
-        // Hold cleanup at the database boundary before it acquires a writer connection.
-        const transaction = db.$transaction;
-        let first = true;
-        db.$transaction = new Proxy(transaction, { apply(target, receiver, args) {
-            if (first) { first = false; started(); return pending; }
-            return Reflect.apply(target, receiver, args);
-        } });
-        let pruneSettled = false;
-        void pending.catch(() => { pruneSettled = true; });
-        releasePendingCleanup = () => { rejectPrune(new Error("cleanup unavailable")); db.$transaction = transaction; };
-        const response = app.inject({ method: "POST", url: "/v1/voice/token", headers: { "x-test-user-id": account.id }, payload: {} })
-            .then(result => result);
+        const observed = observeTransactions();
         try {
-            await pruneStarted;
-            const result = await response;
-            expect(pruneSettled, "mint returned with cleanup still pending").toBe(false);
-            rejectPrune(new Error("cleanup unavailable"));
+            const result = await app.inject({ method: "POST", url: "/v1/voice/token", headers: { "x-test-user-id": account.id }, payload: {} });
             expect(result.statusCode, result.body).toBe(200);
             expect(result.json()).toMatchObject({ allowed: true, reservedSeconds: 60 });
-        } finally { releasePendingCleanup(); await app.close(); }
+            expect(observed.calls.filter(call => call.model === "voiceSessionLease").map(call => call.method))
+                .toEqual(["create"]);
+            expect(await db.voiceSessionLease.findUnique({ where: { id: expired.id } })).not.toBeNull();
+        } finally { observed.restore(); await app.close(); }
     });
 
     it("bounds the prune cohort and transfers distinct legacy grants without per-row updates", async () => {
@@ -92,11 +81,10 @@ describe("Voice database cost contracts", () => {
         const observed = observeTransactions();
         try {
             expect(await pruneExpiredVoiceSessionLeases({ accountId: account.id, cutoff: new Date("2025-05-01"),
-                limit: 32_768, dryRun: true })).toBe(3);
-            expect(await pruneExpiredVoiceSessionLeases({ accountId: account.id, cutoff: new Date("2025-05-01") })).toBe(3);
+                limit: 32_768 })).toBe(3);
             const selections = observed.calls.filter(call => call.model === "voiceSessionLease" && call.method === "findMany");
-            expect(selections).toHaveLength(2);
-            for (const selection of selections) expect(selection.args).toMatchObject({ take: 32_767 - 1 });
+            expect(selections).toMatchObject([{ args: { take: 32_767 - 1 } }]);
+            expect(observed.calls.filter(call => call.model === "raw" && call.method === "$executeRaw")).toHaveLength(1);
             expect(observed.calls.filter(call => call.model === "voiceConversation" && call.method === "updateMany")).toHaveLength(0);
             expect(await db.voiceConversation.findMany({ where: { accountId: account.id }, orderBy: { grantPeriodKey: "asc" },
                 select: { grantedBy: true, grantPeriodKey: true, leaseId: true } })).toEqual(
@@ -106,18 +94,26 @@ describe("Voice database cost contracts", () => {
     });
 
     it("shares monthly minutes and sessions reads inside mint admission", async () => {
+        harness.resetEnv({ VOICE_FREE_MINUTES_PER_MONTH: "1" });
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        await db.voiceConversation.create({ data: {
+            accountId: account.id, grantPeriodKey: new Date().toISOString().slice(0, 7), grantedBy: "free",
+            providerId: "elevenlabs_agents", providerConversationId: "monthly-usage-cost", durationSeconds: 20,
+        } });
         const app = createAuthenticatedTestApp();
         registerVoiceMintRoute(app, () => true);
         const observed = observeTransactions();
         try {
             const response = await app.inject({ method: "POST", url: "/v1/voice/token", headers: { "x-test-user-id": account.id }, payload: {} });
             expect(response.statusCode, response.body).toBe(200);
-            expect(response.json()).toMatchObject({ allowed: true, reservedSeconds: 60 });
-            const admission = observed.calls.filter(call => call.method !== "findMany");
-            expect(admission.length).toBeLessThanOrEqual(5);
-            expect(admission.filter(call => call.model === "raw" && call.method === "queryRaw")).toHaveLength(2);
-            expect(admission.filter(call => call.model === "voicePackCreditEntry" && call.method === "aggregate")).toHaveLength(1);
+            expect(response.json()).toMatchObject({ allowed: true, reservedSeconds: 40 });
+            const quotaReads = observed.calls.filter(({ model, method, args }) =>
+                model === "raw" && method === "$queryRaw" && args !== null && typeof args === "object"
+                && "sql" in args && typeof args.sql === "string" && /["`]Voice(?:Conversation|SessionLease)["`]/.test(args.sql),
+            );
+            expect(quotaReads).toHaveLength(2);
+            expect(observed.calls.filter(call => call.model === "voicePackCreditEntry").map(call => call.method))
+                .toEqual(["findMany"]);
         } finally { observed.restore(); await app.close(); }
     });
 
