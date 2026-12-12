@@ -412,11 +412,14 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
 
         // Handle server unreachable case - run Claude locally with hot reconnection
         // Note: connectionState.notifyOffline() was already called by api.ts with error details
-            if (!response) {
+        if (!response) {
             if (initialClaudeRemoteMetaState.claudeUnifiedTerminalEnabled === true) {
                 await runClaudeLocalFastStart(credentials, options);
                 return;
                 }
+            if (options.initialPrompt !== undefined) {
+                throw new Error('--prompt cannot be confirmed by this offline Claude launcher while Happier is unreachable. Reconnect and retry, or start without --prompt and type the prompt in Claude.');
+            }
 
             const runtimeActivity = await createClaudeBackendRunRuntimeActivityLifecycle('unavailable');
             let offlineSessionId: string | null = null;
@@ -478,7 +481,6 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                                 onThinkingChange: () => {},
                                 abort: abortController.signal,
                                 claudeArgs: withClaudeSessionModelArgs(options.claudeArgs, initialModelId),
-                                initialPrompt: options.initialPrompt,
                                 systemPromptText: offlineSystemPromptText,
                             });
                     } finally {

@@ -182,6 +182,9 @@ session ID and first-message result should use
 - To use `--prompt` with `--tmux`, enable the Claude unified terminal in account
   settings. The parent CLI validates the prompt syntax before opening a window.
   The child reports a remote-mode launch error if unified terminal is disabled.
+- If Happier is unreachable and the launch can only open the unmanaged offline
+  Claude terminal, reconnect and retry, or open that terminal without
+  `--prompt` and enter the first message there.
 
 ## Authenticate
 
