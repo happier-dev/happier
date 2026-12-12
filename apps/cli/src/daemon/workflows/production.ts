@@ -2077,7 +2077,13 @@ export async function resolveWorkflowTriggerClaimSource(params: Readonly<{
     resolveServerFeaturesSnapshot: () => fetchServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl() }),
     getAccountEncryptionMode: async () => params.encryption.witness.mode,
   });
-  const definitions = createWorkflowDefinitionActions({ artifactStore });
+  const definitions = createWorkflowDefinitionActions({
+    artifactStore: {
+      ...artifactStore,
+      // Trigger execution reads saved content. Artifact sharing owns recipient delivery.
+      read: (id, options) => artifactStore.read(id, { ...options, prepareRecipients: false }),
+    },
+  });
   return resolveWorkflowDefinitionRefV1(params.target.ref, {
     ...(params.event ? { event: params.event } : {}),
     readPluginWorkflows: definitions.readPluginWorkflows,

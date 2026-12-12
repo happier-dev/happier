@@ -24,6 +24,11 @@ const { describeWorkflowRunProgress } = await import('../../../../ui/sources/com
 const { t } = await import('../../../../ui/sources/text');
 
 import axios from 'axios';
+import { x25519 } from '@noble/curves/ed25519';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encryptWithDataKey } from '@/api/encryption';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScopedCryptoMaterial';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { logger } from '@/ui/logger';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -4116,6 +4121,48 @@ describe('production workflow coordinator', () => {
       expect(get).toHaveBeenCalledWith(`https://claim-home.example.test/v1/artifacts/${runId}`, expect.any(Object));
     } finally {
       get.mockRestore(); release();
+    }
+  });
+
+  it('opens the current encrypted trigger source without requiring recipient authoring access', async () => {
+    const machineKey = new Uint8Array(32).fill(7);
+    const credentials = { token: 'token', encryption: {
+      type: 'dataKey' as const, publicKey: x25519.getPublicKey(machineKey), machineKey,
+    } };
+    const material = createCliAccountScopedCryptoMaterialSnapshot(credentials);
+    if (!material) throw new Error('Expected the Account key snapshot');
+    const key = await createResourceDataKey({ mode: 'e2ee', suite: 'legacy', purpose: 'artifact', credentials });
+    if (key.mode !== 'e2ee') throw new Error('Expected the encrypted Artifact fixture');
+    const encode = (value: unknown) => encodeBase64(encryptWithDataKey(value, key.dataKey));
+    const artifactUrl = `https://claim-home.example.test/v1/artifacts/${runId}`;
+    const release = publishServerHttpRuntimeOrigin('https://claim-home.example.test/', 'https');
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      if (url === artifactUrl) return { status: 200, data: {
+        id: runId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee', dataEncryptionKey: key.dataEncryptionKey,
+        headerVersion: 3, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3,
+        header: encode({ kind: 'workflow-definition.v1', definitionId: runId,
+          revision: { headerVersion: 3, bodyVersion: 3 }, metadata: { title: 'Current source' } }),
+        body: encode({ body: JSON.stringify({ kind: 'workflow-definition.v1',
+          definition: { version: 1, inputs: [], defaults: {
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
+          }, blocks: [onlyStep] },
+        }) }),
+      } };
+      if (url === `${artifactUrl}/access/recipients`) return { status: 403, data: { error: 'artifact_access_forbidden' } };
+      throw new Error(`Unexpected source read ${url}`);
+    });
+    try {
+      await expect(resolveWorkflowTriggerClaimSource({
+        target: { kind: 'workflow', ref: runId }, credentials,
+        encryption: { kind: 'available',
+          witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: material.contentPublicKeyFingerprint },
+          material },
+      })).resolves.toMatchObject({ kind: 'saved', revision: { headerVersion: 3, bodyVersion: 3 },
+        definition: { blocks: [{ id: onlyStep.id }] } });
+      expect(get.mock.calls.map(([url]) => url)).toEqual([artifactUrl]);
+    } finally {
+      get.mockRestore();
+      release();
     }
   });
 
