@@ -1264,7 +1264,7 @@ describe('voiceInferenceWorker', () => {
         await worker.stop();
     });
 
-    it('uses stored manifest metadata for model status when a manifest can no longer be resolved', async () => {
+    it('projects sanitized status from stored metadata without repairing a missing manifest on read', async () => {
         const homeDir = await createHomeDir();
         const privateFailure = 'provider failure for /Users/alice/private/model.bin with credential sk-private';
         process.env.HAPPIER_HOME_DIR = homeDir;
@@ -1301,6 +1301,7 @@ describe('voiceInferenceWorker', () => {
         const worker = await startVoiceInferenceWorker({
             runtimeLoader: async () => null,
         });
+        const persistedBeforeStatus = await readFile(paths.installsStateFilePath, 'utf8');
 
         await expect(worker.getStatus()).resolves.toMatchObject({
             serviceState: 'unavailable',
@@ -1311,10 +1312,11 @@ describe('voiceInferenceWorker', () => {
                     kind: 'stt_sherpa',
                     model: 'sherpa',
                     lastError: 'inference_install_failed',
+                    progress: expect.objectContaining({ phase: 'error', message: 'inference_install_failed' }),
                 }),
             ],
         });
-        await expect(readFile(paths.installsStateFilePath, 'utf8')).resolves.not.toContain(privateFailure);
+        await expect(readFile(paths.installsStateFilePath, 'utf8')).resolves.toBe(persistedBeforeStatus);
 
         await worker.stop();
     });
