@@ -2975,6 +2975,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 query: request.data.query,
                 trigger: request.data.trigger,
                 signal: context?.signal ?? new AbortController().signal,
+                ...(context ? { approvalContext: buildActionExecutorContextForRpc(context) } : {}),
             });
             if (!isExpectedPluginOccurrenceCurrent(
                 lease.registry,

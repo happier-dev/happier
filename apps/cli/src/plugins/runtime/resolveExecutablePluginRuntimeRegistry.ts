@@ -229,7 +229,7 @@ import {
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { materializePluginSessionAttachment } from '@/session/attachments/materializePluginSessionAttachment';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { canUseLocalRuntimeAccount, carriesNonLocalRequesterAuthority, type RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { canUseLocalRuntimeAccount, carriesNonLocalRequesterAuthority, readAdmittedActionRequesterAccountId, type RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { bindDaemonDesignRenderAction } from '@/daemon/browser/sidecar/designRenderRoute';
 import type { DaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
 import { createManagedProviderAuthorityError, type ManagedProviderRefusalPredicate } from '@/daemon/agentRuntime/managedProviderAuthorityError';
@@ -5513,6 +5513,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
             const immutableGenerationId = immutableGenerationIdsByPluginId.get(input.reference.pluginId);
             const currentSession = input.sessionId ? resolveCurrentSessionUiBinding(input.sessionId) : null;
             const sourceCustody = readCurrentPluginSourceCustody(input.reference.pluginId);
+            const admittedRequesterAccountId = readAdmittedActionRequesterAccountId(input.approvalContext);
+            const requesterAccount = input.approvalContext?.requesterSessionBootstrap?.savedSecretOperationContext;
             const seed = Object.freeze({
                 plugin: Object.freeze({ id: input.reference.pluginId, version: pluginVersion }),
                 contribution: Object.freeze({
@@ -5523,6 +5525,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 ...(sourceCustody ? { sourceCustody } : {}),
                 correlationId: randomUUID(),
                 surface: 'cli' as const,
+                ...(input.approvalContext ? { approvalContext: input.approvalContext } : {}),
+                ...(admittedRequesterAccountId ? { admittedRequesterAccountId } : {}),
+                ...(requesterAccount ? { requesterAccount } : {}),
                 ...(input.sessionId ? { session: Object.freeze({ id: input.sessionId }) } : {}),
                 signal: lifetime.signal,
                 redactionLifetimeSignal: lifetime.redactionLifetimeSignal,

@@ -5,6 +5,7 @@ import type { ComposerReferenceCandidatePageV1, ComposerReferenceResolutionV1, C
 
 import type { ContributionRuntimeRegistration } from '@/plugins/runtime/api/registrationRightsHost';
 import type { ResolvedComposerReferenceContribution } from '@/plugins/projection/registry/types';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 
 type TargetRegistration = Readonly<{
     pluginId: string;
@@ -22,6 +23,7 @@ export type TargetComposerReferenceInvocationContextFactory = (
         reference: PluginContributionIdentityV1;
         occurrenceId: string;
         sessionId?: string;
+        approvalContext?: RpcActionExecutorContext;
         signal: AbortSignal;
         isCurrent(): boolean;
     }>,
@@ -97,6 +99,7 @@ export function createTargetComposerReferenceRegistry(params: Readonly<{
         trigger: ComposerReferenceTriggerV1;
         signal: AbortSignal;
         sessionId?: string;
+        approvalContext?: RpcActionExecutorContext;
     }>): Promise<ComposerReferenceCandidatePageV1>;
     resolve(input: Readonly<{
         reference: PluginContributionIdentityV1;
@@ -138,6 +141,7 @@ export function createTargetComposerReferenceRegistry(params: Readonly<{
         reference: PluginContributionIdentityV1;
         signal: AbortSignal;
         sessionId?: string;
+        approvalContext?: RpcActionExecutorContext;
         operation(runtime: ComposerReferenceRuntime, context: PluginInvocationContext): Promise<TResult>;
     }>): Promise<TResult> {
         if (!findDeclaration(paramsForCall.reference)) throw unavailableError(paramsForCall.reference);
@@ -184,6 +188,7 @@ export function createTargetComposerReferenceRegistry(params: Readonly<{
                 reference: paramsForCall.reference,
                 occurrenceId: entry.occurrenceId,
                 ...(paramsForCall.sessionId ? { sessionId: paramsForCall.sessionId } : {}),
+                ...(paramsForCall.approvalContext ? { approvalContext: paramsForCall.approvalContext } : {}),
                 signal,
                 isCurrent: () => !signal.aborted && isEntryCurrent(entry, lifecycle),
             });
@@ -226,6 +231,7 @@ export function createTargetComposerReferenceRegistry(params: Readonly<{
                 reference: input.reference,
                 signal: input.signal,
                 ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+                ...(input.approvalContext ? { approvalContext: input.approvalContext } : {}),
                 operation: async (runtime, context) => await runtime.search(query, context),
             });
             const parsed = ComposerReferenceCandidatePageV1Schema.safeParse(result);

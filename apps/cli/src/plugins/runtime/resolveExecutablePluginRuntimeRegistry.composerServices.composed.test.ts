@@ -73,6 +73,7 @@ import { GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_CONNECTED_ACCOUNT_SERVICE, GIT
 import { GITHUB_TRIAGE_ACTION_IDS_V1, GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 } from '../../../../../packages/plugins/scm-github/src/triage/contribution';
 import { githubNativeReadActionId } from '../../../../../packages/plugins/scm-github/src/triage/readActions';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 // Stored sign-in is an OS credential boundary. A real captured Account is also
 // required to construct the host Action service consumed by Triage's source get.
@@ -166,7 +167,10 @@ function externalPlugin(declareStorage: boolean) {
         composer: {
             references: { 'issue-reference': {
                 title: 'Issues', description: 'Find issues', icon: 'search', triggers: ['@'],
-                async search(_query, context) { return [{ id: '42', label: await read(context) }]; },
+                async search(query, context) {
+                    if (query === 'public') return [{ id: 'public', label: 'Public issue' }];
+                    return [{ id: '42', label: await read(context) }];
+                },
                 async resolve(id, context) { return { id, label: 'Issue 42', context: await read(context) }; },
             } },
             attachments: { issue: {
@@ -188,9 +192,9 @@ function externalPlugin(declareStorage: boolean) {
     } };
 }
 
-async function fixture(declareStorage: boolean) {
+async function fixture(declareStorage: boolean, signedIn = false) {
     const external = externalPlugin(declareStorage);
-    const account = accountBoundary();
+    const account = accountBoundary(signedIn);
     const runtime = await createAuthoredAdmittedPluginRuntimeFixture({
         plugins: [{ manifest: external.plugin.manifest, files: { 'daemon.mjs': 'export function activate() {}', 'package.json': '{"type":"module"}' },
             instantiateCommittedModule: () => ({ activate: external.plugin.activate }) }],
@@ -333,6 +337,35 @@ describe('declared Composer callback services through admitted runtime compositi
             await expect(references.resolve({ ...input, candidateId: '42', sessionId: 'session-1' }))
                 .resolves.toMatchObject({ context: marker });
             await expect(subject.external.readAfterCompletion()).rejects.toBeDefined();
+        } finally { await subject.dispose(); }
+    });
+
+    it('serves a Composer picker for its admitted Account without reading the custodian for a guest', async () => {
+        const subject = await fixture(true, true);
+        try {
+            const handlers = new Map<string, RpcHandler>();
+            registerDaemonContributionRegistryProjectionHandler({
+                registerHandler(method, handler) { handlers.set(method, handler); },
+            }, { resolveRuntimeRegistry: async () => subject.registry });
+            const search = handlers.get(RPC_METHODS.DAEMON_PLUGIN_COMPOSER_REFERENCE_SEARCH)!;
+            const occurrenceId = subject.registry.readPluginOccurrenceId!(pluginId);
+            const request = { machineId: 'fixture-machine', expectedOccurrenceId: occurrenceId,
+                reference: { pluginId, localId: 'issue-reference' }, query: '42' };
+            const admission = { custodianAccountId: 'composer-fixture-account', machineId: request.machineId,
+                installationId: 'fixture-installation', encryptionMode: 'plain' as const };
+            const context = { signal: new AbortController().signal, verifyMachineAdmissionCurrent: async () => true };
+
+            await expect(search(request, { ...context, machineAdmission: { ...admission,
+                actorAccountId: admission.custodianAccountId, role: 'manage' } }))
+                .resolves.toMatchObject({ ok: true, page: [{ id: '42', label: marker }] });
+            expect(subject.account.reads).toHaveLength(1);
+
+            const guest = { ...context, machineAdmission: { ...admission, actorAccountId: 'composer-fixture-guest', role: 'use' as const } };
+            await expect(search(request, guest))
+                .resolves.toMatchObject({ ok: false, code: 'plugin_account_storage_unavailable' });
+            await expect(search({ ...request, query: 'public' }, guest))
+                .resolves.toMatchObject({ ok: true, page: [{ id: 'public', label: 'Public issue' }] });
+            expect(subject.account.reads).toHaveLength(1);
         } finally { await subject.dispose(); }
     });
 

@@ -14409,7 +14409,10 @@ Their full service contexts bind through the current declared contribution and
 actual host service owners, as do Event subscription, request-interceptor and
 MCP callbacks. Manifest HostAccess scopes do not veto these bindings. Account mode,
 currentness and invocation/occurrence retirement remain enforced by those
-owners. Composer and Event callbacks retain their admitted source custody for
+owners. A Machine Composer picker carries the admitted requester into those
+services. A shared Machine's custodian credentials cannot satisfy the guest's
+Account service request, and pickers that use no private Account data remain
+available. Composer and Event callbacks retain their admitted source custody for
 nested Action calls. This describes 0.3 development source; loaded-runtime
 verification is separate.
 
