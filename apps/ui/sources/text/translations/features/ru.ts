@@ -10094,7 +10094,7 @@ const homeSetupTranslations = { ru: {
         pairingPhoneTitle: 'Отсканируйте телефоном',
         pairingPhoneBody: ({ home }) => `Наведите камеру телефона на код. Happier откроется и подключится к ${home}.`,
         pairingPhoneStepInstall: 'Установите Happier на телефон.',
-        pairingPhoneStepScan: 'Откройте камеру и отсканируйте код.',
+        pairingPhoneStepScan: 'Отсканируйте этот код в приложении Happier',
         pairingPhoneStepJoin: 'Не закрывайте это окно: телефон подключится сразу после сканирования.',
         pairingComputerTitle: 'Подключить другую машину',
         pairingComputerBody: ({ home }) => `Отправьте эту ссылку на другую машину. Если открыть её в Happier, машина подключится к ${home}.`,

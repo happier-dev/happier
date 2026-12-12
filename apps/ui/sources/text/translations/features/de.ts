@@ -10067,7 +10067,7 @@ const homeSetupTranslations = { de: {
         pairingPhoneTitle: 'Mit dem Handy scannen',
         pairingPhoneBody: ({ home }) => `Richte die Kamera deines Handys auf den Code. Happier öffnet sich und tritt ${home} bei.`,
         pairingPhoneStepInstall: 'Installiere Happier auf deinem Handy.',
-        pairingPhoneStepScan: 'Öffne die Kamera und scanne den Code.',
+        pairingPhoneStepScan: 'Scanne diesen Code mit der Happier-App',
         pairingPhoneStepJoin: 'Lass das hier offen: Dein Handy tritt bei, sobald es gescannt hat.',
         pairingComputerTitle: 'Von einem anderen Rechner beitreten',
         pairingComputerBody: ({ home }) => `Schick diesen Link an deinen anderen Rechner. Wird er in Happier geöffnet, tritt der Rechner ${home} bei.`,

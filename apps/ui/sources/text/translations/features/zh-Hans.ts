@@ -9952,7 +9952,7 @@ const homeSetupTranslations = { 'zh-Hans': {
         pairingPhoneTitle: '用手机扫描',
         pairingPhoneBody: ({ home }) => `用手机相机对准二维码。Happier 会打开并加入 ${home}。`,
         pairingPhoneStepInstall: '在手机上安装 Happier。',
-        pairingPhoneStepScan: '打开相机并扫描二维码。',
+        pairingPhoneStepScan: '用 Happier 应用扫描此二维码',
         pairingPhoneStepJoin: '请保持此处打开：手机扫描后会立即加入。',
         pairingComputerTitle: '从另一台机器加入',
         pairingComputerBody: ({ home }) => `把此链接发送到另一台机器。在 Happier 中打开即可加入 ${home}。`,

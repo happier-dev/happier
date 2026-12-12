@@ -9972,7 +9972,7 @@ const homeSetupTranslations = { 'zh-Hant': {
         pairingPhoneTitle: '用手機掃描',
         pairingPhoneBody: ({ home }) => `用手機相機對準 QR 碼。Happier 會開啟並加入 ${home}。`,
         pairingPhoneStepInstall: '在手機上安裝 Happier。',
-        pairingPhoneStepScan: '開啟相機並掃描 QR 碼。',
+        pairingPhoneStepScan: '用 Happier 應用程式掃描此 QR 碼',
         pairingPhoneStepJoin: '請保持此處開啟：手機掃描後會立即加入。',
         pairingComputerTitle: '從另一台機器加入',
         pairingComputerBody: ({ home }) => `把此連結傳到另一台機器。在 Happier 中開啟即可加入 ${home}。`,

@@ -36,3 +36,20 @@ it('names each step of adding another machine in words, and offers the code to s
         await screen.unmount();
     }
 });
+
+it.each(['page', 'modal'] as const)('shows both phone steps and keeps Copy and Cancel unavailable without a code in the %s', async layout => {
+    const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+        <HomePairingPanel purpose="phone" layout={layout} testIDPrefix="phone" />
+    </InjectedAuthProvider>);
+    try {
+        expect(screen.findByTestId('phone-app-store')).not.toBeNull();
+        expect(screen.findByTestId('phone-google-play')).not.toBeNull();
+        const code = screen.findByTestId('phone-qr') ?? screen.findByTestId('phone-qr-placeholder');
+        expect(code).not.toBeNull();
+        expect(code?.props.accessibilityRole).not.toBe('image');
+        expect(screen.findByTestId('phone-copy-link')?.props.disabled).toBe(true);
+        expect(screen.findByTestId('phone-cancel')?.props.disabled).toBe(true);
+    } finally {
+        await screen.unmount();
+    }
+});

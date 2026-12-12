@@ -30,6 +30,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { Typography } from '@/constants/Typography';
 import { usePairingSession, type PairingContext, type PairingFailureCause, type PairingPresentation } from '@/hooks/auth/usePairingSession';
 import { Modal } from '@/modal';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
@@ -218,6 +219,19 @@ export const HomePairingPanel = React.memo(function HomePairingPanel(props: Read
         </View>
     );
 
+    const close = props.onClose ? (
+        <View style={styles.close}>
+            <IconButton
+                testID={`${prefix}-close`}
+                iconName="x"
+                variant="plain"
+                size={24}
+                accessibilityLabel={t('homeSetup.close')}
+                onPress={props.onClose}
+            />
+        </View>
+    ) : null;
+
     if (props.layout === 'section' && !phone) {
         return (
             <View testID={`${prefix}-panel`} onLayout={onLayout}>
@@ -233,65 +247,79 @@ export const HomePairingPanel = React.memo(function HomePairingPanel(props: Read
         );
     }
 
+    if (phone) {
+        const actionableLink = cancelling ? null : link;
+        const steps: readonly SetupStep[] = [
+            {
+                key: 'install',
+                title: t('homeSetup.pairingPhoneStepInstall'),
+                body: (
+                    <View style={styles.stores}>
+                        <StoreQr testID={`${prefix}-app-store`} store={t('homeSetup.appStore')}
+                            qrLink={HAPPIER_APP_STORE_SHORT_URL} listingUrl={HAPPIER_APP_STORE_URL} />
+                        <StoreQr testID={`${prefix}-google-play`} store={t('homeSetup.googlePlay')}
+                            qrLink={HAPPIER_GOOGLE_PLAY_SHORT_URL} listingUrl={HAPPIER_GOOGLE_PLAY_URL} />
+                    </View>
+                ),
+            },
+            {
+                key: 'scan',
+                title: t('homeSetup.pairingPhoneStepScan'),
+                body: <PairingCodeBlock testIDPrefix={prefix} state={state} homeName={homeName} />,
+            },
+        ];
+        return (
+            <View testID={`${prefix}-panel`} style={[styles.root, props.layout === 'page' ? styles.rootPage : null, props.layout === 'modal' ? styles.rootModal : null]}>
+                {close}
+                {status}
+                <SetupSteps plain steps={steps} testID={`${prefix}-steps`} />
+                <ModalCardFooterActions>
+                    <CopyLinkButton testIDPrefix={prefix} link={actionableLink} writeClipboard={writeClipboard} />
+                    <RoundButton
+                        testID={`${prefix}-cancel`}
+                        display="secondary"
+                        title={t('homeSetup.cancelCode')}
+                        action={cancel}
+                        disabled={!actionableLink}
+                        loading={cancelling}
+                    />
+                </ModalCardFooterActions>
+                {props.layout === 'page' && link ? (
+                    <PairingLinkDisclosure testIDPrefix={`${prefix}-pairing-link`} link={link} />
+                ) : null}
+            </View>
+        );
+    }
+
     return (
         <View
             testID={`${prefix}-panel`}
             onLayout={onLayout}
             style={[styles.root, props.layout === 'page' || props.layout === 'section' ? styles.rootPage : null, props.layout === 'modal' ? styles.rootModal : null]}
         >
-            {props.onClose ? (
-                <View style={styles.close}>
-                    <IconButton
-                        testID={`${prefix}-close`}
-                        iconName="x"
-                        variant="plain"
-                        size={24}
-                        accessibilityLabel={t('homeSetup.close')}
-                        onPress={props.onClose}
-                    />
-                </View>
-            ) : null}
+            {close}
             <View style={sideBySide ? styles.sideBySide : styles.stacked}>
                 <PairingCodeBlock testIDPrefix={prefix} state={state} homeName={homeName} />
                 <View style={sideBySide ? styles.bodySide : styles.bodyStacked}>
                     {props.layout !== 'section' ? (
                         <>
                             <Text style={[styles.title, centred ? styles.centredText : null]}>
-                                {t(phone ? 'homeSetup.pairingPhoneTitle' : 'homeSetup.pairingComputerTitle')}
+                                {t('homeSetup.pairingComputerTitle')}
                             </Text>
                             <Text style={[styles.body, centred ? styles.centredText : null]}>
-                                {phone ? t('homeSetup.pairingPhoneBody', { home: homeName }) : t('homeSetup.pairingComputerBody', { home: homeName })}
+                                {t('homeSetup.pairingComputerBody', { home: homeName })}
                             </Text>
                         </>
                     ) : null}
-                    {props.layout !== 'modal' ? <PairingSteps purpose={props.purpose} /> : null}
+                    {props.layout !== 'modal' ? <ComputerPairingSteps /> : null}
                     <View style={[styles.actions, centred ? styles.actionsCentred : null]}>
-                        {phone ? (
-                            // At a computer a store button cannot reach the phone: the stores are codes the
-                            // phone's camera opens, quieter than the pairing code (a click opens the listing).
-                            <View style={styles.stores}>
-                                <StoreQr
-                                    testID={`${prefix}-app-store`}
-                                    store={t('homeSetup.appStore')}
-                                    qrLink={HAPPIER_APP_STORE_SHORT_URL}
-                                    listingUrl={HAPPIER_APP_STORE_URL}
-                                />
-                                <StoreQr
-                                    testID={`${prefix}-google-play`}
-                                    store={t('homeSetup.googlePlay')}
-                                    qrLink={HAPPIER_GOOGLE_PLAY_SHORT_URL}
-                                    listingUrl={HAPPIER_GOOGLE_PLAY_URL}
-                                />
-                            </View>
-                        ) : (
-                            <RoundButton
-                                testID={`${prefix}-desktop-download`}
-                                size="small"
-                                display="secondary"
-                                title={t('homeSetup.getDesktopApp')}
-                                onPress={() => { void requestOpenExternalUrl(HAPPIER_DESKTOP_DOWNLOAD_URL); }}
-                            />
-                        )}
+                        <RoundButton
+                            testID={`${prefix}-desktop-download`}
+                            size="small"
+                            display="secondary"
+                            title={t('homeSetup.getDesktopApp')}
+                            onPress={() => { void requestOpenExternalUrl(HAPPIER_DESKTOP_DOWNLOAD_URL); }}
+                        />
                         {sideBySide ? <View style={styles.grow} /> : null}
                         {props.layout !== 'page' ? <CopyLinkButton testIDPrefix={prefix} link={link} writeClipboard={writeClipboard} /> : null}
                     </View>
@@ -434,18 +462,12 @@ function PairingCodeBlock(props: Readonly<{ testIDPrefix: string; state: PanelSt
     );
 }
 
-function PairingSteps(props: Readonly<{ purpose: HomePairingPurpose }>) {
-    const steps: readonly SetupStep[] = props.purpose === 'phone'
-        ? [
-            { key: 'install', title: t('homeSetup.pairingPhoneStepInstall') },
-            { key: 'scan', title: t('homeSetup.pairingPhoneStepScan') },
-            { key: 'join', title: t('homeSetup.pairingPhoneStepJoin') },
-        ]
-        : [
-            { key: 'install', title: t('homeSetup.pairingComputerStepInstall') },
-            { key: 'open', title: t('homeSetup.pairingComputerStepOpen') },
-            { key: 'join', title: t('homeSetup.pairingComputerStepJoin') },
-        ];
+function ComputerPairingSteps() {
+    const steps: readonly SetupStep[] = [
+        { key: 'install', title: t('homeSetup.pairingComputerStepInstall') },
+        { key: 'open', title: t('homeSetup.pairingComputerStepOpen') },
+        { key: 'join', title: t('homeSetup.pairingComputerStepJoin') },
+    ];
     return (
         <View style={styles.steps}>
             <SetupSteps plain steps={steps} />

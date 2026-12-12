@@ -47,7 +47,7 @@ export const AddPhoneSettingsView = React.memo(function AddPhoneSettingsView() {
 
     return (
         <ItemList>
-            <SettingsPageHeader description={t('connect.addPhonePage.description')} />
+            <SettingsPageHeader />
 
             {!isAuthenticated ? (
                 <ItemGroup title={t('connect.addPhonePage.qrTitle')}>

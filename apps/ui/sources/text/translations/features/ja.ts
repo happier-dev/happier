@@ -10012,7 +10012,7 @@ const homeSetupTranslations = { ja: {
         pairingPhoneTitle: 'スマートフォンでスキャン',
         pairingPhoneBody: ({ home }) => `スマートフォンのカメラをコードに向けてください。Happier が開き、${home} に参加します。`,
         pairingPhoneStepInstall: 'スマートフォンに Happier をインストールします。',
-        pairingPhoneStepScan: 'カメラを開いてコードをスキャンします。',
+        pairingPhoneStepScan: 'Happier アプリでこのコードをスキャン',
         pairingPhoneStepJoin: 'このまま開いておいてください。スキャンするとすぐに参加します。',
         pairingComputerTitle: '別のマシンから参加',
         pairingComputerBody: ({ home }) => `このリンクを別のマシンに送ってください。Happier で開くと ${home} に参加します。`,
