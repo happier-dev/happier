@@ -13,6 +13,12 @@ In Design Home, choose **Blank** from **New design** or from the starter list. K
 
 When browsing your library in Design Home, choose **New folder** to create a personal folder. Open a folder first to create the new folder inside it.
 
+## Set up a template
+
+In **Design**, select a layer. Open the **Inspector** on desktop or the **Style** sheet on your phone. Choose **Declare parameter**, give the field a key and label, and select its kind. Use the same key as the column heading in Bulk. Choose an existing parameter from the list to edit it or bind it to the selected layer.
+
+Use a Switch as the **Show when** setting for dependent fields. Fill hides those fields while the switch is off, and skips fields whose bound layers are fully locked.
+
 ## Fill one design
 
 Start with a Design Work that has parameters. The **Fill** switch appears on Works with parameters.
@@ -21,12 +27,18 @@ Start with a Design Work that has parameters. The **Fill** switch appears on Wor
 2. Enter the values the template exposes. Each format previews the same values. On your phone, swipe across the formats above the form.
 3. Choose **Create design**. Studio creates a new Work from a template stored in Happier. For a Work backed by a repository, the same command updates the Work in the checkout.
 
+Choose **Send to Social** to review the filled formats in the Social Composer. Design needs a connected Machine to capture the formats. You can review the images while setting up a publishing account.
+
 ## Create slides in bulk
 
-1. In **Fill**, choose **Bulk**. Open a CSV or JSON file, or choose **Paste rows**. Include a header row for CSV. For JSON, use an array of objects with one object per slide.
+1. In **Fill**, choose **Bulk**. Choose **Add row** to start a list, open a CSV or JSON file, or choose **Paste rows**. Include a header row for CSV. For JSON, use an array of objects with one object per slide.
 2. Studio matches source columns to parameter keys. On desktop, you can review or change the mapping and set extra columns to **Not used**.
-3. On desktop, choose the format for the slides if the Work has multiple formats. On your phone, Bulk uses the first format. Review the previews and select a row to see its slide.
-4. Fix any flagged values before choosing **Create slides**. On desktop you can press a cell to edit it. Studio points to the row and parameter when a value is missing or invalid.
+3. Choose the format if the Work has multiple formats. Select any row to see its slide. On desktop, press a cell to edit it. On your phone, select a row in the **Rows** sheet to edit its values.
+4. Fix flagged values, then choose **Create slides**. With a template stored in Happier, choose **One Work per row** if each slide should open as its own Work. Studio points to the row and parameter when a value is missing or invalid.
+
+Choose **Ask agent to fill rows** to open Side Chat with the template’s parameter keys. Give the agent your brief, then copy its JSON into **Paste rows**.
+
+Choose **Download PNGs** to save one PNG per row in a ZIP file.
 
 Changing values and looking through previews leaves the original Work unchanged.
 
