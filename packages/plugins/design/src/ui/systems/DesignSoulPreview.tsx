@@ -90,6 +90,7 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
     const [tab, setTab] = useState<'specimens' | 'tokens' | 'soul' | 'source'>(phone ? 'specimens' : props.initialTab ?? 'soul');
     const [menu, setMenu] = useState<DesignAspectV1 | null>(props.initialMenu ?? null);
     const [busy, setBusy] = useState(false);
+    const [duplicating, setDuplicating] = useState(false);
     const [message, setMessage] = useState<string>();
     const [target, setTarget] = useState<(typeof PREVIEW_TARGETS)[number][0]>('app');
     const { result, evidence, references } = outcome;
@@ -226,6 +227,12 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
                 {props.onShare ? <button type="button" className="dce-btn secondary" onClick={() => {
                     void props.onShare?.().catch(error => setMessage(errorMessage(error, 'Sharing could not be opened.')));
                 }}>Share</button> : null}
+                {props.onDuplicate ? <button type="button" className="dce-btn secondary" aria-label="Duplicate to my Systems" disabled={duplicating} aria-busy={duplicating} onClick={() => {
+                    setDuplicating(true);
+                    setMessage(undefined);
+                    void props.onDuplicate!().catch(error => setMessage(errorMessage(error, 'This design system could not be duplicated.')))
+                        .finally(() => setDuplicating(false));
+                }}><DesignIcon name="copy" />{phone ? 'Duplicate' : 'Duplicate to my Systems'}</button> : null}
                 {props.onSave ? <button type="button" className="dce-btn primary" disabled={busy} onClick={save}><DesignIcon name="check" />{phone ? 'Save' : props.saveLabel}</button> : null}
             </header>
             {phone ? <div className="dss-phhd">{badge}</div> : null}

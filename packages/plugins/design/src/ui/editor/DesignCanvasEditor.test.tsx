@@ -1991,3 +1991,57 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
     } finally { await editor.unmount(); }
   });
 });
+
+describe('Duplicate a read-only Work', () => {
+  const duplicateButton = (container: HTMLElement) =>
+    [...container.querySelectorAll<HTMLButtonElement>('.dce-band button')].find(button => button.textContent?.includes('Duplicate'));
+
+  it('offers Duplicate to my Works in the band only when the host gives the duplicate callback', async () => {
+    const without = await mount({ work: createPricingWork(), chrome: 'studio', canEdit: false });
+    try { expect(duplicateButton(without.container)).toBeUndefined(); } finally { await without.unmount(); }
+    let finish: () => void = () => undefined;
+    const onDuplicate = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    const viewer = await mount({ work: createPricingWork(), chrome: 'studio', canEdit: false, onDuplicate });
+    try {
+      const button = duplicateButton(viewer.container)!;
+      expect(button.textContent).toBe('Duplicate to my Works');
+      await act(async () => button.click());
+      expect(onDuplicate).toHaveBeenCalledTimes(1);
+      expect(duplicateButton(viewer.container)!.disabled).toBe(true);
+      expect(duplicateButton(viewer.container)!.getAttribute('aria-busy')).toBe('true');
+      await act(async () => duplicateButton(viewer.container)!.click());
+      expect(onDuplicate).toHaveBeenCalledTimes(1);
+      await act(async () => { finish(); await Promise.resolve(); });
+      expect(duplicateButton(viewer.container)!.disabled).toBe(false);
+    } finally { await viewer.unmount(); }
+  });
+
+  it('offers it in the phone More sheet, which stays open until the copy settles', async () => {
+    let finish: () => void = () => undefined;
+    const onDuplicate = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    const viewer = await mount({ work: createPricingWork(), chrome: 'touch', canEdit: false, onDuplicate });
+    const inSheet = () => [...viewer.container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent === 'Duplicate to my Works');
+    try {
+      expect(inSheet()).toBeUndefined();
+      await act(async () => viewer.container.querySelector<HTMLButtonElement>('.dce-ttop button[aria-label="More"]')!.click());
+      await act(async () => inSheet()!.click());
+      expect(onDuplicate).toHaveBeenCalledTimes(1);
+      expect(inSheet()!.disabled).toBe(true);
+      await act(async () => { finish(); await Promise.resolve(); });
+      expect(inSheet()).toBeUndefined();
+    } finally { await viewer.unmount(); }
+  });
+
+  it('says why a duplicate failed through the editor status and lets the person try again', async () => {
+    const onEditError = vi.fn();
+    const onDuplicate = vi.fn(async () => { throw new Error('Your Home could not make the copy.'); });
+    const viewer = await mount({ work: createPricingWork(), chrome: 'studio', canEdit: false, onDuplicate, onEditError });
+    try {
+      await act(async () => duplicateButton(viewer.container)!.click());
+      await act(async () => { await Promise.resolve(); });
+      expect(onEditError).toHaveBeenCalledWith('Your Home could not make the copy.');
+      expect(duplicateButton(viewer.container)!.disabled).toBe(false);
+    } finally { await viewer.unmount(); }
+  });
+});

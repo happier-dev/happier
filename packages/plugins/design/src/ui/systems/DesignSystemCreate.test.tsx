@@ -327,6 +327,34 @@ describe('Design system sources and the run', () => {
     });
 });
 
+describe('Duplicate a read-only Design System', () => {
+    it('offers Duplicate to my Systems only with the duplicate callback, stays busy while it runs and shows a failure', async () => {
+        const evidence = [repoEvidence];
+        const result = readBlendResult(blendDesignSystem({ evidence }));
+        const outcome: DesignBlendOutcome = { result, evidence, references: [repoReference('happier-web')], evidenceOf: { 'repo-happier-web': repoEvidence.id } };
+        const props = { outcome, executeAction: async () => undefined, signal: new AbortController().signal, title: 'happier-web design system',
+            phone: false, initialMode: 'light' as const, saveLabel: 'Save', onBack: () => undefined };
+        const plain = render(<DesignSoulPreview {...props} />);
+        await plain.render();
+        expect([...plain.container.querySelectorAll('button')].some(button => button.textContent?.includes('Duplicate'))).toBe(false);
+        await plain.unmount();
+
+        let fail: (error: Error) => void = () => undefined;
+        const onDuplicate = vi.fn(() => new Promise<void>((_resolve, reject) => { fail = reject; }));
+        const view = render(<DesignSoulPreview {...props} onDuplicate={onDuplicate} />);
+        await view.render();
+        const duplicate = () => view.button('Duplicate to my Systems') as HTMLButtonElement;
+        await act(async () => duplicate().click());
+        expect(onDuplicate).toHaveBeenCalledTimes(1);
+        expect(duplicate().disabled).toBe(true);
+        await act(async () => { fail(new Error('Your Home could not make the copy.')); });
+        await flush();
+        expect(duplicate().disabled).toBe(false);
+        expect(view.container.querySelector('.dss-err')?.textContent).toBe('Your Home could not make the copy.');
+        await view.unmount();
+    });
+});
+
 describe('ProjectDesignSystemFlow', () => {
     const checkout = { serverId: 'home', workspaceId: 'ws-1', machineId: 'm-1', rootPath: '/repo' };
     const project = { projectKey: 'landing', name: 'Landing', sourceId: 'src-1', checkout };

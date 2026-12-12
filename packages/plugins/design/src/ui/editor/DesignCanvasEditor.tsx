@@ -81,6 +81,7 @@ import { rasterizeMountedDesignFrame } from '../../render/mountedDesignRender.js
 import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import { resolveDesignRenderScene, resolveDesignSceneTokens } from '../../render/resolveDesignRenderScene.js';
 import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistory.js';
+import { errorMessage } from '../designMessages.js';
 import { DesignMenu } from './DesignMenu.js';
 import { DESIGN_LIBRARY_CSS, DesignLibraryBlockSection, DesignLibraryUpdates, DesignSaveToLibrary, type DesignLibraryControls } from './DesignLibrary.js';
 import { DesignColorWell, DesignTokenPicker, swatchOf, tokenOf } from './designColorControls.js';
@@ -575,6 +576,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const importInput = useRef<HTMLInputElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const studioMenu = useRef<HTMLDivElement>(null);
+  const [duplicating, setDuplicating] = useState(false);
   const studioMenuId = useId();
   const [tokenView, setTokenView] = useState<'list' | 'grid'>(props.initialTokenView ?? 'list');
   const [selectedToken, setSelectedToken] = useState<string | null>(props.initialToken ?? null);
@@ -1407,6 +1409,14 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       checkoutRefresh.onRefresh();
     }}>{checkoutRefresh.pending ? 'Refreshing checkout…' : 'Refresh checkout'}</button>
   ) : null;
+  const duplicateButton = (className: string, close?: () => void) => props.onDuplicate ? (
+    <button type="button" className={className} disabled={duplicating} aria-busy={duplicating} onClick={() => {
+      setDuplicating(true);
+      void props.onDuplicate!()
+        .catch(error => props.onEditError?.(errorMessage(error, 'This design could not be duplicated.')))
+        .finally(() => { setDuplicating(false); close?.(); });
+    }}><DesignIcon name="copy" />Duplicate to my Works</button>
+  ) : null;
   const variantNumber = (frameId: string) => nav?.variants.find((variant) => variant.frameId === frameId)?.index ?? null;
   // What floats over the canvas (Details drawers, unpinned panels): frames fit, and the selection pans, clear of it.
   const floating = studio && !focus;
@@ -1451,7 +1461,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     const threadOpen = Boolean(thread) && !sheet;
     const quickBar = selectedId && !sheet && !threadOpen && !strokes.length && live;
     const canExport = Boolean(live && exportPlacement);
-    const openMore = canExport || props.history || share || props.onRegenerate || figmaInput || libraryBehind || checkoutRefresh
+    const openMore = canExport || props.onDuplicate || props.history || share || props.onRegenerate || figmaInput || libraryBehind || checkoutRefresh
       ? () => setSheet('more') : undefined;
     function askAboutSelection(frameId: string, nodeId: string) {
       const existing = comments.find(comment => comment.frameId === frameId && comment.nodeId === nodeId);
@@ -1525,6 +1535,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         )}
         {sheet === 'more' ? <DesignSheet label="More" detent="fit" onClose={() => setSheet(null)}>
           {props.onEditWithAgent ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onEditWithAgent?.(); }}>Edit with an agent</button> : null}
+          {duplicateButton('dce-btn ghost', () => setSheet(null))}
           {canExport ? <button type="button" className="dce-btn ghost" onClick={() => { setInspectorTab('export'); setSheet('inspector'); }}>Export / Code</button> : null}
           {props.onCommitCheckout ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onCommitCheckout?.(); }}>Commit…</button> : null}
           {checkoutRefreshButton(() => setSheet(null))}
@@ -1633,6 +1644,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
               Share
             </button>
           ) : null}
+          {duplicateButton('dce-btn secondary')}
           {figmaInput ? <button type="button" className="dce-btn secondary dce-band-secondary"
             onClick={() => importInput.current?.click()}>Import Figma</button> : null}
           {props.onCommitCheckout ? <button type="button" className="dce-btn ghost dce-band-secondary" onClick={props.onCommitCheckout}>Commit…</button> : null}
