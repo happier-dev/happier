@@ -15,6 +15,7 @@ import { MachineServicesDetailResultV1Schema, MachineServicesListResultV1Schema,
 import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
     DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createDeploymentEnvironmentHeaderV1,
     createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
@@ -57,7 +58,7 @@ import { createDaemonDeploymentActionDeps } from '../../createDaemonDeploymentAc
 import { createOwnServerDeploymentRuntimeForHost } from './ownServerDeploymentHostRuntime';
 import { resolvePrivateServiceReferenceForHost } from './privateServiceReference';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
-import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { createArtifactOwnerRecipientFixture, readArtifactMutationKind, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { readOwnedNoticeArtifactV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -200,7 +201,7 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
     let inventoryReads = 0;
     const unreadableReads: string[] = [];
     const noticeRows = new Map<string, { id: string } & Record<string, unknown>>();
-    const healthLog = vi.spyOn(logger, 'infoFile');
+    const healthLog = vi.spyOn(logger, 'warnLocalFile');
     const openedReceiptArtifacts: string[] = [];
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', jti: home })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token, encryption: homeInventoryMode === 'e2ee'
@@ -214,6 +215,9 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
     let requester: Awaited<ReturnType<typeof createDeploymentChildRequesterHarness>> | undefined;
     if (homeInventoryMode) {
         const mode = homeInventoryMode;
+        const sealRecipient = credentials.encryption?.type === 'legacy' ? await createArtifactOwnerRecipientFixture({
+            homeId: identity.homeServerIdentityId, accountId: 'owner', accountSecret: credentials.encryption.secret,
+        }) : null;
         const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
         const encode = (value: unknown) => key.mode === 'plain' ? encodePlainArtifactStoredContent(value)
             : encodeBase64(encryptWithDataKey(value, key.dataKey));
@@ -257,7 +261,7 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
             throw new Error(`Unexpected Home deployment read: ${path}`);
         });
         vi.spyOn(axios, 'get').mockImplementation(async url => {
-            const path = new URL(url).pathname;
+            const { pathname: path, search } = new URL(url);
             if (path === `/v1/artifacts/${unreadableReceipt.contentArtifactId}`) unreadableReads.push('artifact');
             if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, [...noticeRows.values()]) };
             const noticeRow = noticeRows.get(path.split('/')[3]!);
@@ -277,8 +281,11 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
                         capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
                     storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'recovery-read-role', mode: 'plain',
                         content: { v: 1, name: 'Read role', kind: 'token', value: 'fixture-read-role-password' } }) }] } };
-            if (path === '/v1/account/encryption/currentness') return { status: 200,
-                data: requester?.currentness ?? createAccountEncryptionCurrentnessFixture({ mode }) };
+            if (path === '/v1/account/encryption/currentness') {
+                const currentness = requester?.currentness ?? createAccountEncryptionCurrentnessFixture({ mode });
+                return { status: 200, data: path + search === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 && sealRecipient
+                    ? { ...currentness, ...sealRecipient } : currentness };
+            }
             if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
             if (referencePublication && path === `/v1/machines/${target.machineId}`) return { status: 200, data: { machine: {
                 id: target.machineId, kind: 'persistent', revokedAt: null, replacedByMachineId: null,
@@ -329,7 +336,9 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
             const id = typeof mutation.id === 'string' ? mutation.id : new URL(url).pathname.split('/').at(-1)!;
             const prior = noticeRows.get(id);
             const version = Number(prior?.bodyVersion ?? 0) + 1;
+            const kind = readArtifactMutationKind(input, mutation);
             noticeRows.set(id, { ...prior, ...mutation, id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
+                kind: kind.kind ?? prior?.kind ?? null, kindHint: kind.kind === null ? prior?.kindHint ?? null : kind.kindHint,
                 encryptionMode: mode, headerVersion: version, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version });
             return { status: 200, data: { id, success: true, headerVersion: version, bodyVersion: version } };
         });
