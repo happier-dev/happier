@@ -308,8 +308,8 @@ export function validateResolvedCandidateIdentities(input) {
   }
 }
 
-/** @param {string} url @param {string} token */
-async function githubJson(url, token) {
+/** @param {string} url @param {string} token @param {boolean} [allowMissing] */
+async function githubJson(url, token, allowMissing = false) {
   const response = await fetch(url, {
     signal: AbortSignal.timeout(30_000),
     headers: {
@@ -319,6 +319,7 @@ async function githubJson(url, token) {
       'User-Agent': 'happier-release-candidate-verification',
     },
   });
+  if (allowMissing && response.status === 404) return null;
   if (!response.ok) {
     throw new Error(`[release] candidate identity lookup failed (${response.status})`);
   }
@@ -416,8 +417,33 @@ async function readAuthenticatedManifest(baseUrl, repository, tag, token, produc
   return { bytes, manifest: parseReleaseManifestV1(JSON.parse(bytes.toString('utf8'))) };
 }
 
-/** @param {string[]} [argv] */
-export async function main(argv = process.argv.slice(2)) {
+/**
+ * A published immutable release can be reused only at its admitted source.
+ * Drafts remain with the publisher, which owns completing partial uploads.
+ * @param {{ repository: string; channel: string; product: string; version: string; sourceSha: string }} input
+ * @param {Record<string, string | undefined>} [environment]
+ */
+export async function resolvePublishedCandidate(input, environment = process.env) {
+  const product = input.product === 'hstack' ? 'stack' : input.product;
+  const identity = resolveImmutableCandidateIdentity({ product, version: input.version });
+  const token = String(environment.GITHUB_TOKEN || environment.GH_TOKEN || '').trim();
+  if (!token) throw new Error('[release] GITHUB_TOKEN or GH_TOKEN is required to inspect an existing candidate');
+  const release = await githubJson(
+    `https://api.github.com/repos/${input.repository}/releases/tags/${encodeURIComponent(identity.sourceTag)}`,
+    token, true,
+  );
+  if (release === null || release.draft === true) return null;
+  if (release.draft !== false) throw new Error('[release] candidate publication state is invalid');
+  await main([
+    '--repository', input.repository, '--channel', input.channel,
+    '--candidate-product', product, '--candidate-version', input.version,
+    '--candidate-source-sha', input.sourceSha,
+  ], { ...environment, GITHUB_TOKEN: token });
+  return { version: input.version, sourceSha: input.sourceSha, tag: identity.sourceTag };
+}
+
+/** @param {string[]} [argv] @param {Record<string, string | undefined>} [environment] */
+export async function main(argv = process.argv.slice(2), environment = process.env) {
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -491,7 +517,7 @@ export async function main(argv = process.argv.slice(2)) {
     if (!/^[a-f0-9]{40}$/.test(candidateSourceSha)) {
       throw new Error('[release] candidate source SHA must be a full lowercase commit ID');
     }
-    const token = String(process.env.GITHUB_TOKEN ?? '').trim();
+    const token = String(environment.GITHUB_TOKEN ?? '').trim();
     if (!token) throw new Error('[release] GITHUB_TOKEN is required');
     const baseUrl = String(values['api-base-url'] ?? '').replace(/\/+$/u, '');
     const key = /** @type {'cli' | 'stack' | 'server' | 'runner' | 'ui-web'} */ (product);
@@ -559,7 +585,7 @@ export async function main(argv = process.argv.slice(2)) {
     tags: targets.tags,
     manifests: targets.manifests,
   });
-  const token = String(process.env.GITHUB_TOKEN ?? '').trim();
+  const token = String(environment.GITHUB_TOKEN ?? '').trim();
   if (!token) throw new Error('[release] GITHUB_TOKEN is required');
   const baseUrl = String(values['api-base-url'] ?? '').replace(/\/+$/u, '');
   const retained = validateCandidateVersions({ channel: String(values.channel ?? ''), versions: {
