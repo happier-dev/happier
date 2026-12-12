@@ -267,10 +267,12 @@ the selected Machine or uses compute on a managed Sandbox. Use **Test step**
 to inspect its result. When you pin an earlier step's output, it is available
 as a mock for tests on this device.
 
-For classification or routing without tool calls, a Workflow definition can set
-`decisionMode` on an Agent step. The `yesno`, `choice`, and `score` modes run
-with zero tools and validate the typed output against the declared choices or
-bounds.
+For classification or routing in 0.3 development builds, open an Agent step’s
+**Output** tab and choose its **Decision mode**. Use **Yes/no** for a boolean,
+**Choice** for a list of allowed answers, or **Score** for a number within the
+bounds you set. These steps run without tools. Later steps can branch on the
+typed value and use the optional reason. In Workflow definitions, these modes
+are `yesno`, `choice`, and `score`.
 Sessions and Runs started from external Event, Webhook, Channel, or Workflow
 sources default to the built-in **External / Restricted** approval profile,
 which holds mutating Actions for your approval until you choose a different
