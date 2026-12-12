@@ -5088,12 +5088,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
             </ComposerAuxiliaryFrame>
         ) : null}
         {!cloudSelected && targetServerId && selectedMachineId && selectedPath && !managedMachineSelection && !managedPlacementPreset && !managedWake
-            ? <SameFolderWorktreeHint key={draftId} serverId={targetServerId} machineId={selectedMachineId}
+            ? <SameFolderWorktreeHint key={`worktree-hint:${draftId}`} serverId={targetServerId} machineId={selectedMachineId}
                 path={selectedPath} machineHomeDir={selectedMachineHomeDir}
                 machinePlatform={selectedMachine?.metadata?.platform ?? null} snapshot={repoScmSnapshot}
                 checkoutCreationDraft={checkoutCreationDraft} quickCreateWorktreeRef={quickCreateWorktreeRef}
                 sameFolderSelectedRef={sameFolderSelectedRef} /> : null}
-        {draftScope && hasActionDefault ? <NewSessionActionDefaults key={draftId} scope={draftScope} draftId={draftId}
+        {draftScope && hasActionDefault ? <NewSessionActionDefaults key={`action-defaults:${draftId}`} scope={draftScope} draftId={draftId}
             getCurrentDraft={buildCurrentPersistedDraft} execute={authoringExecution.executeValue} onProfileSaved={setSelectedProfileId} /> : null}
     </>, [authoringExecution.executeValue, automationAvailability, buildCurrentPersistedDraft, checkoutCreationDraft, cloudSelected, draftId, draftScope,
         hasActionDefault, input?.composerBottomContent, managedMachineSelection, managedPlacementPreset, managedWake,
