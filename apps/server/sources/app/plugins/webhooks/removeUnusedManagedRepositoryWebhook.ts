@@ -1,4 +1,5 @@
 import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1, readGithubRepositoryIdFromEventSourceV1, readManagedGithubRepositoryEventV1 } from '@happier-dev/protocol/automations/event-setup-result';
+import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import type { ManagedPluginWebhookRequestV1 } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
 
 import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
