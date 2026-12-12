@@ -72,6 +72,13 @@ async function analyzeImportGraph(packageRoot, sources) {
       setup(pluginBuild) {
         pluginBuild.onResolve({ filter: /.*/ }, async args => {
           if (!nodeBuiltins.has(args.path) || args.pluginData?.builtinProbe) return null;
+          // zip.js's native CJS entry tries a computed URL require to set its
+          // worker base URI in Node and catches failure on other hosts. Esbuild
+          // folds that specifier into a static builtin edge during analysis.
+          if (args.path === 'url' && args.kind === 'require-call'
+            && args.importer.replaceAll('\\', '/').endsWith('/node_modules/@zip.js/zip.js/index-native.cjs')) {
+            return { path: args.path, external: true };
+          }
           // A package may replace a builtin with `false` in its browser map
           // (tweetnacl's guarded `require('crypto')`); Metro honours that too.
           const mapped = await pluginBuild.resolve(args.path, {

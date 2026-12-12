@@ -1,6 +1,7 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { expect, test } from 'vitest';
 import { deriveHostProvidedProtocolModules, HOST_PROVIDED_SUBPATHS_FILE } from './hostProvidedModules.mjs';
 
@@ -32,5 +33,28 @@ test('analyzes runtime subpaths from workspace source and keeps the shared demo 
     for (const file of files) expect(file.next).not.toContain('@happier-dev/protocol/demo/story');
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('keeps the ZIP native entry host-loadable while refusing ordinary Node URL imports', async () => {
+  const packageRoot = await mkdtemp(join(tmpdir(), 'protocol-host-provided-zip-'));
+  try {
+    const zipScope = join(packageRoot, 'node_modules/@zip.js');
+    const zipRoot = dirname(createRequire(import.meta.url).resolve('@zip.js/zip.js/package.json'));
+    await mkdir(zipScope, { recursive: true });
+    await symlink(zipRoot, join(zipScope, 'zip.js'), 'junction');
+    await mkdir(join(packageRoot, 'src/plugins/ui'), { recursive: true });
+    await writeFile(join(packageRoot, HOST_PROVIDED_SUBPATHS_FILE), "'@happier-dev/protocol/archive'\n");
+    await writeFile(join(packageRoot, 'src/archive.ts'), "export const loadZip = () => import('@zip.js/zip.js');\n");
+    await writeFile(join(packageRoot, 'src/nodeUrl.ts'), "export const loadUrl = () => require('url');\n");
+
+    const { files } = await deriveHostProvidedProtocolModules({
+      packageRoot, publicSources: new Set(['archive', 'nodeUrl']), exports: {},
+    });
+    const subpaths = files.find(file => file.path === join(packageRoot, HOST_PROVIDED_SUBPATHS_FILE));
+    expect(subpaths?.next).toContain('@happier-dev/protocol/archive');
+    expect(subpaths?.next).not.toContain('@happier-dev/protocol/nodeUrl');
+  } finally {
+    await rm(packageRoot, { recursive: true, force: true });
   }
 });
