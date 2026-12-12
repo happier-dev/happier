@@ -4,7 +4,7 @@ import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
 import type { crawlSite, Page } from './crawler.js';
 import { noindex } from './robots.js';
-import { collectPages, insertCrawl, insertSeoRows, jsonRow, pageJson, readJsonPage, SEO_HISTORY_ORDER } from './database.js';
+import { collectPages, insertCrawl, insertSeoRows, jsonRow, pageJson, readJsonPage, SEO_HISTORY_ORDER, type SeoHistoryTable } from './database.js';
 import { canonicalTargets, evidence } from './pageEvidence.js';
 import { httpUrl } from './sites.js';
 export type Crawl = {
@@ -254,8 +254,8 @@ export async function listCloudHistory(service: CloudHistoryReader, siteId: stri
 export function crawlMemberPrefix(...key: (number | string)[]) {
     return JSON.stringify(key).slice(0, -1) + ',';
 }
-export function transferPrefix(table: 'crawls' | 'crawl_pages' | 'crawl_links' | 'search_daily' | 'search_dimensions', crawlId?: string) {
-    return crawlMemberPrefix(SEO_HISTORY_ORDER.indexOf(table), table, ...(crawlId ? [crawlId] : []));
+export function transferPrefix(table: SeoHistoryTable, ...keys: (number | string)[]) {
+    return crawlMemberPrefix(SEO_HISTORY_ORDER.indexOf(table), table, ...keys);
 }
 
 export async function cloudCrawlHeaders(service: CloudHistoryReader, siteId: string, signal: AbortSignal) {

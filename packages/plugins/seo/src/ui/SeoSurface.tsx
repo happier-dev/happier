@@ -489,7 +489,8 @@ export function SeoSiteSurface(
           onAgent={openAgent}
         />
       ) : null}
-      learning={tab === 'learning' ? <SeoSiteLearning siteId={siteId} machineName={machineName} /> : null}
+      learning={tab === 'learning' ? <SeoSiteLearning siteId={siteId} machineName={machineName}
+        connectedAccount={connectedAccount} latestLearningArtifactId={site.latestLearningArtifactId} /> : null}
       overview={
         <Stack gap="medium">
         {hasSelection && filteredReport.kind === 'failed' ? <ErrorState title="Search filter could not be applied"

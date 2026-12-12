@@ -1,0 +1,106 @@
+import { PluginError } from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolUnion,
+    growthPlacementHasCloudHistory, type GrowthRow } from '@happier-dev/plugin-sdk/protocol';
+import { listCloudHistory, transferPrefix, type CloudHistoryReader } from './crawlRepository.js';
+import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
+import { httpUrl, readHistoryPlacement, readSite, text, type Site } from './sites.js';
+
+const closed = { policy: 'closed' } as const;
+const formFactor = defineProtocolUnion([defineProtocolLiteral('ALL'), defineProtocolLiteral('PHONE'),
+    defineProtocolLiteral('DESKTOP'), defineProtocolLiteral('TABLET')]);
+const scope = defineProtocolUnion([defineProtocolLiteral('origin'), defineProtocolLiteral('url')]);
+export const cwvTargetFields = { siteId: text, url: text.optional(), formFactor: formFactor.optional() };
+export const cwvInput = defineProtocolObject({ ...cwvTargetFields, scope: scope.optional() }, closed);
+
+export function cwvTarget(input: ReturnType<typeof cwvInput.parse>, site: Site) {
+    const url = httpUrl(input.url ?? site.baseUrl, site.baseUrl);
+    if (!url || url.origin !== new URL(site.baseUrl).origin) throw new PluginError({ code: 'seo_invalid_target_url' });
+    // Vendor requests and history use the page location without query secrets.
+    url.search = '';
+    const factor = input.formFactor ?? 'ALL';
+    const scope = input.scope ?? 'origin';
+    const lab = factor === 'TABLET' ? null : {
+        strategy: factor === 'DESKTOP' ? 'desktop' as const : 'mobile' as const,
+        allStrategies: factor === 'ALL',
+    };
+    return { url, factor, scope, location: scope === 'origin' ? url.origin : url.href, lab };
+}
+
+const number = defineProtocolNumber();
+const nullableNumber = defineProtocolUnion([number, defineProtocolLiteral(null)]);
+const nullableText = defineProtocolUnion([text, defineProtocolLiteral(null)]);
+const fieldMetrics = { lcp: nullableNumber, inp: nullableNumber, cls: nullableNumber, ttfb: nullableNumber };
+const labMetrics = { lcp: nullableNumber, tbt: nullableNumber, cls: nullableNumber, fcp: nullableNumber,
+    si: nullableNumber, ttfb: nullableNumber, score: nullableNumber };
+const labMetricsSchema = defineProtocolObject(labMetrics, closed);
+export type LabMetrics = ReturnType<typeof labMetricsSchema.parse>;
+const strategy = defineProtocolUnion([defineProtocolLiteral('mobile'), defineProtocolLiteral('desktop')]);
+const source = defineProtocolUnion([defineProtocolLiteral('local'), defineProtocolLiteral('psi')]);
+const labRunFields = { id: text, url: text, source, strategy, deployId: nullableText, commitSha: nullableText.optional(),
+    observedAt: number, metrics: labMetricsSchema, lcpElement: nullableText,
+    diagnostics: defineProtocolArray(defineProtocolObject({ id: text, savingsMs: number }, closed)),
+    payloadSummary: defineProtocolObject({ auditCount: number, version: nullableText }, closed) };
+const labRunSchema = defineProtocolObject(labRunFields, closed);
+export type LabRun = ReturnType<typeof labRunSchema.parse>;
+const labDiffSchema = defineProtocolObject({ previousDeployId: nullableText, previousRunId: text, metrics: labMetricsSchema }, closed);
+export type LabDiff = ReturnType<typeof labDiffSchema.parse>;
+const labHistorySchema = defineProtocolObject({ ...labRunFields,
+    diff: defineProtocolUnion([labDiffSchema, defineProtocolLiteral(null)]) }, closed);
+export type LabHistory = ReturnType<typeof labHistorySchema.parse>;
+export type CwvPeriod = { start: string; end: string; lcp: number | null; inp: number | null; cls: number | null; ttfb: number | null };
+
+const fieldRow = defineProtocolObject({ site_id: text, scope, location: text, form_factor: formFactor,
+    period_start: text, period_end: text, ...fieldMetrics }, closed);
+const labRow = defineProtocolObject({ site_id: text, id: text, url: text, source, strategy,
+    deploy_id: nullableText, observed_at: number, value: text }, closed);
+type SpeedTable = 'cwv_crux_weekly' | 'cwv_lab_runs';
+
+function transferredRow<T extends { site_id: string }>(item: GrowthRow, table: SpeedTable, siteId: string,
+    schema: { parse(value: unknown): T }) {
+    if (item.kind !== 'seoHistory' || item.value.table !== table) throw new PluginError({ code: 'seo_history_row_invalid' });
+    const row = schema.parse(item.value.row);
+    if (row.site_id !== siteId) throw new PluginError({ code: 'seo_history_row_invalid' });
+    return row;
+}
+
+function descending(left: string, right: string) {
+    return left === right ? 0 : left < right ? 1 : -1;
+}
+
+async function readCloudCwv(input: ReturnType<typeof cwvInput.parse>, site: Site, service: CloudHistoryReader, signal: AbortSignal) {
+    const { url, factor, scope, location, lab: labSelection } = cwvTarget(input, site);
+    const [fieldRows, labRows] = await Promise.all([
+        listCloudHistory(service, site.id, 'seoHistory', signal, transferPrefix('cwv_crux_weekly', site.id, scope, location, factor)),
+        labSelection ? listCloudHistory(service, site.id, 'seoHistory', signal, transferPrefix('cwv_lab_runs')) : [],
+    ]);
+    try {
+        const field: CwvPeriod[] = fieldRows.map(item => {
+            const row = transferredRow(item, 'cwv_crux_weekly', site.id, fieldRow);
+            if (row.scope !== scope || row.location !== location || row.form_factor !== factor) {
+                throw new PluginError({ code: 'seo_history_row_invalid' });
+            }
+            return { start: row.period_start, end: row.period_end, lcp: row.lcp, inp: row.inp, cls: row.cls, ttfb: row.ttfb };
+        });
+        field.sort((a, b) => descending(a.end, b.end));
+        const lab = labSelection ? labRows.flatMap(item => {
+            const row = transferredRow(item, 'cwv_lab_runs', site.id, labRow);
+            if (row.url !== url.href || (!labSelection.allStrategies && row.strategy !== labSelection.strategy)) return [];
+            return [labHistorySchema.parse(JSON.parse(row.value))];
+        }) : [];
+        lab.sort((a, b) => b.observedAt - a.observedAt || descending(a.id, b.id));
+        return { scope, formFactor: factor, field, lab };
+    } catch {
+        throw new PluginError({ code: 'seo_history_row_invalid' });
+    }
+}
+
+export async function readPlacedCwv(input: ReturnType<typeof cwvInput.parse>, context: PluginAccountActionContext) {
+    const { value: site } = await readSite(input.siteId, context);
+    const { service, placement } = await readHistoryPlacement(input.siteId, context);
+    if (growthPlacementHasCloudHistory(placement)) return readCloudCwv(input, site, service, context.signal);
+    if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
+    return context.services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.cwvReadLocal }, input, {
+        signal: context.signal, machineId: placement?.placement.kind === 'machine' ? placement.placement.machineId : site.homeMachineId,
+    });
+}

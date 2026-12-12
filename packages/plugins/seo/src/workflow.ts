@@ -44,9 +44,13 @@ export const deployImpactLearning: Omit<PluginWorkflowContributionV1, 'id'> = {
     title: 'Learn from recent SEO deployments',
     description: 'Review changed pages 14 to 28 days after deployment and save editable takeaways.',
     definition: {
-        version: 1, defaults: {}, inputs: [{ name: 'siteId', valueType: 'string', required: true }],
+        version: 1, defaults: {}, inputs: [
+            { name: 'siteId', valueType: 'string', required: true },
+            { name: 'connectedAccount', valueType: 'json', required: false, default: null,
+                description: 'Optional Search Console Connected Account for the selected site.' },
+        ],
         blocks: [{ kind: 'action', id: 'learn', name: 'Write deploy takeaways', actionId: seoActionId(SEO_ACTION_IDS.deployLearning),
-            input: { siteId: input('siteId') } }],
+            input: { siteId: input('siteId'), connectedAccount: input('connectedAccount') } }],
     },
 };
 

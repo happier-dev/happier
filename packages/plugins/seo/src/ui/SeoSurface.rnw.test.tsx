@@ -489,6 +489,37 @@ describe('the site surface', () => {
 });
 
 describe('the Growth v2 tabs on the mounted site page', () => {
+  it('passes the selected Search Console account and opens the saved deploy takeaways', async () => {
+    const boundary = handlers(false, []);
+    const openResource = vi.fn(async () => {});
+    const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      if (call.action === 'account.plan.get') return json({ offers: { plans: [] } });
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.sitesList) return json({
+        items: [{ ...SITES[0], gscConnectedAccountId: connectedAccount.accountId, latestLearningArtifactId: 'retained' }],
+        nextCursor: null,
+      });
+      if (localId === SEO_ACTION_IDS.deployLearning) return json({
+        status: 'written', artifactId: 'new-review', changedPages: 2, insufficientSample: false,
+      });
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction, openResource }, { siteId: SITES[0]!.id });
+    await settle(mounted, '11.7k');
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Learning' })));
+    await mounted.pressByName('Run deploy review');
+    expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
+      action: expect.objectContaining({ localId: SEO_ACTION_IDS.deployLearning }),
+      input: { siteId: SITES[0]!.id, connectedAccount },
+    }));
+    await settle(mounted, '2 changed pages compared');
+    await mounted.pressByName('Open');
+    expect(openResource).toHaveBeenCalledWith(expect.objectContaining({
+      resource: { kind: 'artifact', artifactId: 'new-review' },
+    }));
+  });
+
   it('opens Learning and reads the Always-On offer from the Home', async () => {
     const boundary = handlers(false, []);
     const executeAction = vi.fn(async (call: { action: unknown }) => {

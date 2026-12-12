@@ -177,7 +177,7 @@ export function keywordCannibalization(rows: readonly { keyword: string; url: st
     });
 }
 
-export async function trackedKeywords(siteId: string, context: PluginInvocationContext) {
+export async function trackedKeywords(siteId: string, context: KeywordReadContext) {
     const { items } = await listKeywords({ siteId }, context);
     return new Set(items.flatMap(list => list.terms.map(item => normalizePhrase(item.keyword))));
 }

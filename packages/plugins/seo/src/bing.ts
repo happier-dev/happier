@@ -55,8 +55,10 @@ const numeric = (value: unknown) => typeof value === 'number' && Number.isFinite
 
 function readDate(value: unknown) {
     if (typeof value !== 'string') return null;
-    const match = /^\/Date\((-?\d+)(?:[+-]\d{4})?\)\/$/.exec(value);
-    const date = new Date(match ? Number(match[1]) : value);
+    const match = /^\/Date\((-?\d+)(?:([+-])(\d{2})(\d{2}))?\)\/$/.exec(value);
+    // The WCF timestamp is UTC milliseconds. Recover Bing's reported calendar day when its offset is present.
+    const offsetMinutes = match?.[2] ? (match[2] === '+' ? 1 : -1) * (Number(match[3]) * 60 + Number(match[4])) : 0;
+    const date = new Date(match ? Number(match[1]) + offsetMinutes * 60_000 : value);
     return Number.isFinite(+date) ? date.toISOString().slice(0, 10) : null;
 }
 
@@ -83,7 +85,8 @@ export async function fetchBing(site: Site, selection: ReturnType<typeof bingAcc
     async function request(method: 'GetRankAndTrafficStats' | 'GetQueryStats' | 'GetPageStats') {
         const url = new URL('/webmaster/api.svc/json/' + method, BING_ORIGIN);
         url.search = new URLSearchParams({ siteUrl: property, apikey: key || '' }).toString();
-        const response = await services.http.request({ url: url.href, method: 'GET', redirect: 'error' }, { signal });
+        const response = await services.http.request({ url: url.href, method: 'GET', redirect: 'error',
+            headers: { 'content-type': 'application/json; charset=utf-8' } }, { signal });
         if (response.status === 429) throw new PluginError({ code: 'rate_limited' });
         if (response.status === 401 || response.status === 403) throw new PluginError({ code: 'bing_access_denied' });
         if (response.status !== 200) throw new PluginError({ code: 'bing_unavailable' });
@@ -99,10 +102,12 @@ export async function fetchBing(site: Site, selection: ReturnType<typeof bingAcc
             if (!date) throw new PluginError({ code: 'invalid_provider_response' });
             return { date, ...readMetricRow(row) };
         }),
-        dimensions: [queries, pages].flatMap((values, i) => values.map(row => {
-            const key = record(row).Query;
-            if (typeof key !== 'string' || !key) throw new PluginError({ code: 'invalid_provider_response' });
-            return { dimension: i === 0 ? 'query' : 'page', key, windowStart: '', windowEnd: '', incomplete: true, ...readMetricRow(row) };
+        dimensions: ([['query', queries], ['page', pages]] as const).flatMap(([dimension, rows]) => rows.map(row => {
+            const { Query: key, Date: rawDate } = record(row);
+            const date = readDate(rawDate);
+            if (typeof key !== 'string' || !key || !date) throw new PluginError({ code: 'invalid_provider_response' });
+            // Bing supplies a date label for each top-row observation. It supplies no requested coverage window.
+            return { dimension, key, windowStart: date, windowEnd: date, incomplete: true, ...readMetricRow(row) };
         })),
     };
 }

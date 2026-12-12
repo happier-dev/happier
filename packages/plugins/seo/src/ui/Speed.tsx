@@ -450,8 +450,8 @@ export function SeoLabRunDetail(
             surface="none"
             description={
               run.diff
-                ? 'Compared with the last run before this deploy, same page, device and runner.'
-                : 'The first run since this deploy. The next deploy compares with it.'
+                ? 'Compared on the same page, device and runner.'
+                : 'A comparison needs a lab run from the previous deploy.'
             }
           >
             {diff.map((row) => (

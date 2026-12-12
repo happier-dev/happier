@@ -37,6 +37,7 @@ export type SeoLearningResult =
       kind: 'written';
       changedPages: number;
       insufficientSample: boolean;
+      artifactId?: string;
     }>;
 
 /** Team seats from the Home's published plan catalog, as "$24 a seat"; null when the Home sells no Team seat. */
@@ -180,7 +181,12 @@ export function SeoLearning(props: SeoLearningProps) {
   );
 }
 
-export function SeoSiteLearning({ siteId, machineName }: Readonly<{ siteId: string; machineName: string }>) {
+export function SeoSiteLearning({ siteId, machineName, connectedAccount, latestLearningArtifactId }: Readonly<{
+  siteId: string;
+  machineName: string;
+  connectedAccount: NonNullable<Parameters<typeof learnDeployImpact>[0]['connectedAccount']> | null;
+  latestLearningArtifactId?: string;
+}>) {
   const host = usePluginHostApi();
   const [result, setResult] = useState<SeoLearningResult>({ kind: 'none' });
   const [planRead] = useSeoRead(
@@ -194,23 +200,31 @@ export function SeoSiteLearning({ siteId, machineName }: Readonly<{ siteId: stri
   const review = useExecutePluginAction({ pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.deployLearning });
 
   async function runReview() {
-    const outcome = await review.execute({ siteId });
+    const outcome = await review.execute({ siteId, connectedAccount });
     if (outcome.status !== 'success') return;
     const value = outcome.result as Awaited<ReturnType<typeof learnDeployImpact>>;
     if ('status' in value && value.status === 'written') {
-      setResult({ kind: 'written', changedPages: value.changedPages, insufficientSample: value.insufficientSample });
+      setResult({ kind: 'written', changedPages: value.changedPages, insufficientSample: value.insufficientSample,
+        artifactId: value.artifactId });
     } else if ('status' in value && value.status === 'no_eligible_deploys') {
       setResult({ kind: 'noEligibleDeploys' });
     }
   }
 
+  const artifactId = (result.kind === 'written' ? result.artifactId : undefined) ?? latestLearningArtifactId;
   return (
     <SeoLearning
       offer={offer}
       seatLine={teamSeatLine(plan?.offers?.teams)}
       machineName={machineName}
       result={result}
-      takeaways={null}
+      takeaways={artifactId ? {
+        title: 'Deploy takeaways',
+        onOpen: async () => {
+          try { await host.openResource({ kind: 'artifact', artifactId }); }
+          catch { await host.notify('Deploy takeaways could not be opened.', { severity: 'error' }); }
+        },
+      } : null}
       reviewAction={
         <Stack gap="small" align="flex-start">
           <Button title="Run deploy review" onPress={runReview} busy={review.execution.status === 'pending'} />

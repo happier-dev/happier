@@ -14,10 +14,11 @@ import { GSC_PURPOSE, GSC_SERVICE } from './gscContract.js';
 import { gscAccount } from './gscAccount.js';
 import { BING_ORIGIN, BING_PURPOSE, BING_SERVICE, bingAccount } from './bing.js';
 import { reportSearchPerformance, searchPerformanceProtocol, searchReportInput, searchReportResult, searchSyncInput, syncBing } from './searchPerformance.js';
-import { CRUX_ORIGIN, PSI_ORIGIN, cwvInput, labInput, readCwv, runLab, syncCrux } from './cwv.js';
+import { CRUX_ORIGIN, PSI_ORIGIN, labInput, readCwv, runLab, syncCrux } from './cwv.js';
+import { cwvInput } from './cwvHistory.js';
 import { INDEXNOW_ORIGIN, indexNowInput, indexNowReceiptsInput, readIndexNowReceipts, submitIndexNow } from './indexNow.js';
 import { auditKeywordTargets, removeKeywords, removeKeywordsInput, saveKeywords, saveKeywordsInput } from './keywords.js';
-import { learnDeployImpact } from './deployLearning.js';
+import { deployLearningInput, learnDeployImpact } from './deployLearning.js';
 import { composeSeoProjectContext } from './projectContext.js';
 import { CRAWL_AFTER_DEPLOY, SEO_DEPLOY_IMPACT_LEARNING, crawlAfterDeploy, deployImpactLearning } from './workflow.js';
 import { beginHistoryImport, exportHistory, finishHistoryImport, historyExportInput, historyImportInput,
@@ -55,11 +56,14 @@ const actions = {
         hostAccess: [BING_PURPOSE, 'bing-api'],
         connectedAccountPurposeBindings: [{ path: 'bingAccount', purpose: BING_PURPOSE }],
         run: trackMachineHistoryAction((input: ReturnType<typeof searchSyncInput.parse>, context: PluginInvocationContext) => syncBing(input, context, publish)) },
-    [ids.searchReport]: { ...safe, title: 'Read search performance', inputSchema: searchReportInput,
+    [ids.searchReport]: accountDefinition.actions[ids.searchReport],
+    [ids.searchReportLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Read local search performance', inputSchema: searchReportInput,
         resultSchema: searchReportResult, run: trackMachineHistoryAction(reportSearchPerformance) },
     [ids.gscInspect]: { ...safe, title: 'Inspect a URL in Search Console', inputSchema: gscInspectInput,
         hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings, run: inspectUrl },
-    [ids.cwvRead]: { ...safe, title: 'Read Core Web Vitals', inputSchema: cwvInput, run: trackMachineHistoryAction(readCwv) },
+    [ids.cwvRead]: accountDefinition.actions[ids.cwvRead],
+    [ids.cwvReadLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Read local Core Web Vitals',
+        inputSchema: cwvInput, run: trackMachineHistoryAction(readCwv) },
     [ids.cwvSync]: { ...cwvSyncAction, cli: { path: ['seo', 'cwv', 'sync'] } },
     [ids.cwvCruxSync]: cwvSyncAction,
     [ids.cwvLabRun]: { ...global, dangerLevel: 'externalSideEffect' as const, title: 'Measure lab performance', inputSchema: labInput,
@@ -73,7 +77,8 @@ const actions = {
         hostAccess: ['indexnow-api'], run: trackMachineHistoryAction(submitIndexNow) },
     [ids.indexNowReceipts]: { ...safe, title: 'Read IndexNow submission receipts', inputSchema: indexNowReceiptsInput,
         cli: { path: ['seo', 'indexnow', 'receipts'] }, run: trackMachineHistoryAction(readIndexNowReceipts) },
-    [ids.deployLearning]: { ...global, dangerLevel: 'writesRemote' as const, title: 'Write deploy impact takeaways', inputSchema: siteInput,
+    [ids.deployLearning]: { ...global, dangerLevel: 'writesRemote' as const, title: 'Write deploy impact takeaways', inputSchema: deployLearningInput,
+        hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings,
         confirmation: { title: 'Save deploy takeaways', body: 'Create an editable Markdown Artifact in your Account.' },
         run: trackMachineHistoryAction(learnDeployImpact) },
     [ids.keywordsList]: accountDefinition.actions[ids.keywordsList],
