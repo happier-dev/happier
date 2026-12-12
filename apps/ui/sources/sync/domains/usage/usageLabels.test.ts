@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { USAGE_COACH_PREFERENCES_READ_SOURCE } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { AgentUiBehaviorDeclarationV1Schema } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
 import { clearProjectedAgentUiBehaviorDescriptors, publishProjectedAgentUiBehaviorDescriptors } from '@/agents/registry/agentUiBehaviorProjection';
 import { usageAgentTitle, usageModelLabel, usageSourceAgentId, usageSourceTitle } from './usageLabels';
@@ -31,6 +32,9 @@ describe('model labels', () => {
 });
 
 describe('declared accounting source presentation', () => {
+    it('uses the localized Coach title for its preferences dependency', () => {
+        expect(usageSourceTitle(USAGE_COACH_PREFERENCES_READ_SOURCE)).toBe(t('usage.widgets.usage_coach'));
+    });
     it('names the host ACP runtime captures in words, never as humanized event ids', () => {
         for (const source of ['acp-usage-update', 'acp-session-update-usage', 'acp-prompt-usage']) {
             expect(usageSourceTitle(source)).not.toMatch(/acp/i);
