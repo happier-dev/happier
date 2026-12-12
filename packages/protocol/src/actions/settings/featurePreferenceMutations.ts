@@ -193,6 +193,9 @@ export const UI_FEATURE_REGISTRY = {
             subtitleKey: 'settingsFeatures.featureOptOutSubtitle',
         },
     },
+    'sessions.reactions': {
+        settingsToggle: undefined,
+    },
     'sessions.autonomousExchange': {
         settingsToggle: undefined,
     },

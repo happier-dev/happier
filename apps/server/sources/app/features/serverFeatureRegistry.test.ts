@@ -109,6 +109,23 @@ describe('features/serverFeatureRegistry', () => {
         expect(readServerEnabledBit(sessionsDenied, 'sessions.following')).toBe(false);
     });
 
+    it('advertises Session reactions only when the Home enables them and supports Sessions', () => {
+        for (const [env, expected] of [
+            [{}, true],
+            [{ HAPPIER_FEATURE_SESSIONS_REACTIONS__ENABLED: '0' }, false],
+            [{ HAPPIER_BUILD_FEATURES_DENY: 'sessions' }, false],
+        ] as const) {
+            const payload = resolveServerFeaturePayload(env, serverFeatureRegistry);
+            expect(readServerEnabledBit(payload, 'sessions.reactions')).toBe(expected);
+        }
+        const advertised = resolveServerFeaturePayload({}, serverFeatureRegistry);
+        const malformed = featuresSchema.parse({ ...advertised, features: { ...advertised.features, sessions: {
+            ...advertised.features.sessions, reactions: { enabled: 'true' },
+        } } });
+        expect(readServerEnabledBit(malformed, 'sessions')).toBe(true);
+        expect(readServerEnabledBit(malformed, 'sessions.reactions')).toBe(false);
+    });
+
     it('keeps Session Board closed only while System Records v1 is inactive', () => {
         const systemRecordsInactive = resolveServerFeaturePayload({}, serverFeatureRegistry);
 

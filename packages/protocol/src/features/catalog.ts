@@ -238,6 +238,12 @@ const FEATURE_CATALOG_DEFINITION = {
     dependencies: ['sessions'],
     representation: 'server',
   },
+  'sessions.reactions': {
+    description: 'Reactions on Session messages with Agent wake delivery for people who can send input.',
+    defaultFailMode: 'fail_closed',
+    dependencies: ['sessions'],
+    representation: 'server',
+  },
   'sessions.autonomousExchange': {
     description: 'Exact accepted-start custody and Account check-in controls for autonomous Session exchanges.',
     defaultFailMode: 'fail_closed',

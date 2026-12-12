@@ -118,6 +118,10 @@ export const serverFeatureRegistry = Object.freeze([
     register(['sessions'], (env) => resolveSessionDraftsFeature(env)),
     register(['sessions'], (env) => resolveSessionBoardFeature(env)),
     register(['sessions'], (env) => resolveSessionFollowingFeature(env)),
+    register(['sessions'], (env) => ({ features: { sessions: {
+        enabled: true,
+        reactions: { enabled: readServerConfig(env, FEATURE_CONFIG.sessionsReactionsEnabled) },
+    } } })),
     register(['sessions'], (env) => resolveSessionConversationsFeature(env)),
     register(['sessions'], () => resolveSessionAutonomousExchangeFeature()),
     register(['sessions'], (env) => resolveSessionFilteredListingFeature(env)),
