@@ -22,7 +22,7 @@ import type { PluginInvocationCaller } from '@happier-dev/plugin-sdk';
 import { ManagedServiceNativeLogResultV1Schema } from '@happier-dev/protocol/local/services/nativeLogsV1';
 
 import type { ResolvedActionContribution, ResolvedActionDefinition } from '@/plugins/projection/registry/types';
-import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
+import { readResolvedActionContribution, resolveActionContribution } from '@/plugins/projection/registry/actions';
 import type { TargetActionCurrentIntentRequest, TargetActionCurrentIntentResult } from '../actionExecutor';
 import {
   acquireAuthoritativePluginRuntimeRegistryLease,
@@ -338,7 +338,7 @@ export function createCommittedContributedActionDefinitionLister(input: Readonly
   onLeaseReleaseError?: () => void;
 }> = {}): NonNullable<ActionExecutorDeps['listContributedActionDefinitions']> {
   const tryAcquire = input.tryAcquireRuntimeRegistryLease ?? tryAcquireAuthoritativePluginRuntimeRegistryLease;
-  return (selection) => {
+  const list: NonNullable<ActionExecutorDeps['listContributedActionDefinitions']> = (selection) => {
     const lease = tryAcquire();
     if (!lease) return [];
     try {
@@ -347,6 +347,24 @@ export function createCommittedContributedActionDefinitionLister(input: Readonly
       void lease.release().catch(() => input.onLeaseReleaseError?.());
     }
   };
+  return Object.assign(list, { resolveExact: (id: Parameters<NonNullable<typeof list.resolveExact>>[0]) => {
+    const lease = tryAcquire();
+    if (!lease) return { status: 'unknown' as const };
+    try { return resolveRuntimeContributedActionDefinition(lease.registry, id); }
+    finally { void lease.release().catch(() => input.onLeaseReleaseError?.()); }
+  } });
+}
+
+export function resolveRuntimeContributedActionDefinition(
+  registry: Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes' | 'targetActionInvocations'> | null | undefined,
+  id: Parameters<NonNullable<NonNullable<ActionExecutorDeps['listContributedActionDefinitions']>['resolveExact']>>[0],
+): ReturnType<NonNullable<NonNullable<ActionExecutorDeps['listContributedActionDefinitions']>['resolveExact']>> {
+  const identity = parseQualifiedPluginActionId(id);
+  if (!registry || !identity) return { status: 'unknown' };
+  const resolution = resolveActionContribution(registry.contributes, identity);
+  if (resolution.status !== 'available') return resolution;
+  const definition = projectRuntimeActionDefinition(registry, resolution.action);
+  return definition ? { status: 'available', definition } : { status: 'unknown' };
 }
 
 /** The committed lease and in-runtime SDK dispatcher share the same declaration projection. */
@@ -360,11 +378,19 @@ export function listRuntimeContributedActionDefinitions(
   const selected = identity ? readResolvedActionContribution(registry.contributes, identity) : null;
   const actions = selection ? selected ? [selected] : [] : registry.contributes.actions;
   return Object.freeze(actions.flatMap(action => {
-    const identity = action.identity;
-    if (!identity || identity.localId !== action.definition.id
-      || targetActionInvocations.evaluateCatalogPolicy(identity.pluginId, identity.localId).outcome !== 'visible') return [];
-    return [projectDefinition(action.definition, identity, registry.contributes.subjectKinds ?? [])];
+    const definition = projectRuntimeActionDefinition(registry, action);
+    return definition ? [definition] : [];
   }));
+}
+
+function projectRuntimeActionDefinition(
+  registry: Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes' | 'targetActionInvocations'>,
+  action: ResolvedActionContribution,
+): ActionDefinitionV1 | null {
+  const identity = action.identity;
+  if (!identity || identity.localId !== action.definition.id
+    || registry.targetActionInvocations?.evaluateCatalogPolicy(identity.pluginId, identity.localId).outcome !== 'visible') return null;
+  return projectDefinition(action.definition, identity, registry.contributes.subjectKinds ?? []);
 }
 
 /** Re-read the same current, policy-filtered catalog used by discovery. */

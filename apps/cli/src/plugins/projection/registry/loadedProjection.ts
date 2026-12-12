@@ -1103,6 +1103,7 @@ export function projectLoadedPluginRegistry(
         introspectionContributions: collectNormalizedRegistryIntrospectionCandidates(pluginRegistry),
         pluginDeclarations: Object.freeze([...loadResult.loadedPlugins]),
         unavailablePlugins: pluginRegistry.admittedGraph.unavailablePlugins,
+        disabledActionIdentitiesByPluginId: pluginRegistry.admittedGraph.disabledActionIdentitiesByPluginId,
         uiViewsV2: Object.freeze(uiViewV2Candidates),
         openableContentViewers: Object.freeze(openableContentViewerCandidates),
         uiSettingsGroupsV2: Object.freeze(uiSettingsGroupV2Candidates),

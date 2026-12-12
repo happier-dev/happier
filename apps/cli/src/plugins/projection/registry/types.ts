@@ -841,6 +841,8 @@ export type UnavailableAgentPlugin = ResolvedPluginEnablement & Readonly<{
 }>;
 
 export type ResolvedContributionInputs = Readonly<{
+    /** Host-private identity diagnostics; never projected as declarations. */
+    disabledActionIdentitiesByPluginId?: Readonly<Record<string, readonly PluginContributionIdentityV1[]>>;
     unavailablePlugins?: readonly import('@happier-dev/protocol/plugins/manifest/ingest').PluginUnavailableSourceDiagnostic[];
     /** One bundled admission result shared by runtime, catalog and recovery. */
     pluginEnablementById?: Readonly<Record<string, ResolvedPluginEnablement>>;
@@ -924,6 +926,12 @@ export type ResolvedContributionInputs = Readonly<{
 }>;
 
 export type ResolvedContributionRegistry = Readonly<{
+    /** Host-private identity diagnostics; never projected as declarations. */
+    disabledActionIdentitiesByPluginId?: Readonly<Record<string, readonly PluginContributionIdentityV1[]>>;
+    resolveActionContribution?: (identity: PluginContributionIdentityV1) =>
+        | Readonly<{ status: 'available'; action: ResolvedActionContribution }>
+        | Readonly<{ status: 'unavailable'; errorCode: 'plugin_disabled' }>
+        | Readonly<{ status: 'unknown' }>;
     unavailablePlugins?: readonly import('@happier-dev/protocol/plugins/manifest/ingest').PluginUnavailableSourceDiagnostic[];
     pluginEnablementById?: Readonly<Record<string, ResolvedPluginEnablement>>;
     unavailableAgentPluginsByBackendId?: Readonly<Record<string, UnavailableAgentPlugin>>;

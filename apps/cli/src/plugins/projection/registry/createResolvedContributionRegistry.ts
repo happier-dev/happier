@@ -307,6 +307,7 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
     }
     const activationTargets = Object.freeze([...(inputs.activationTargets ?? [])].sort(compareActivationTargets));
     const actionsById = new Map<string, ResolvedActionContribution>();
+    const disabledActionIds = new Set(Object.values(inputs.disabledActionIdentitiesByPluginId ?? {}).flat().map(buildQualifiedPluginContributionKey));
     const resourcesById = new Map<string, ResolvedResourceContribution>();
     const promptAssetsById = new Map<string, ResolvedPromptAssetContribution>();
     const structuredMessagesById = new Map<string, ResolvedStructuredMessageContribution>();
@@ -573,6 +574,14 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
         immutableGenerationIdsByPluginId,
         occurrenceIdsByPluginId,
         actionsById: Object.freeze(actionsById),
+        disabledActionIdentitiesByPluginId: inputs.disabledActionIdentitiesByPluginId,
+        resolveActionContribution(identity: Parameters<NonNullable<ResolvedContributionRegistry['resolveActionContribution']>>[0]):
+            ReturnType<NonNullable<ResolvedContributionRegistry['resolveActionContribution']>> {
+            const key = buildQualifiedPluginContributionKey(identity);
+            const action = actionsById.get(key);
+            if (action) return { status: 'available', action };
+            return disabledActionIds.has(key) ? { status: 'unavailable', errorCode: 'plugin_disabled' } : { status: 'unknown' };
+        },
         resourcesById: Object.freeze(resourcesById),
         promptAssetsById: Object.freeze(promptAssetsById),
         structuredMessagesById: Object.freeze(structuredMessagesById),
@@ -1003,6 +1012,7 @@ export function selectPluginContributionInputs(
             && typeof value === 'object'
             && (key === 'pluginDiagnosticsByPluginId'
                 || key === 'pluginEnablementById'
+                || key === 'disabledActionIdentitiesByPluginId'
                 || key === 'materializationIdsByPluginId'
                 || key === 'immutableGenerationIdsByPluginId'
                 || key === 'occurrenceIdsByPluginId')
@@ -1025,7 +1035,8 @@ export function createMergedContributionRegistry(
     plugin: ResolvedContributionInputs,
     fallback: ResolvedContributionInputs,
 ): ResolvedContributionRegistry {
-    const selectedPluginIds = new Set((plugin.pluginDeclarations ?? []).map(declaration => declaration.pluginId));
+    const selectedPluginIds = new Set([...(plugin.pluginDeclarations ?? []).map(declaration => declaration.pluginId),
+        ...Object.keys(plugin.disabledActionIdentitiesByPluginId ?? {})]);
     for (const [pluginId, diagnostics] of Object.entries(plugin.pluginDiagnosticsByPluginId ?? {})) {
         if (diagnostics.some(isPluginAdmissionExclusion)) selectedPluginIds.add(pluginId);
     }
@@ -1136,6 +1147,7 @@ export function createMergedContributionRegistry(
         activationTargets: Object.freeze([...(builtIn.activationTargets ?? []), ...(plugin.activationTargets ?? [])]),
         pluginDeclarations: Object.freeze([...(builtIn.pluginDeclarations ?? []), ...(plugin.pluginDeclarations ?? [])]),
         unavailablePlugins: Object.freeze([...(builtIn.unavailablePlugins ?? []), ...(plugin.unavailablePlugins ?? [])]),
+        disabledActionIdentitiesByPluginId: Object.freeze({ ...(builtIn.disabledActionIdentitiesByPluginId ?? {}), ...(plugin.disabledActionIdentitiesByPluginId ?? {}) }),
         pluginEnablementById: Object.freeze({ ...(fallback.pluginEnablementById ?? {}), ...(plugin.pluginEnablementById ?? {}) }),
         unavailableAgentPluginsByBackendId: Object.freeze({ ...(fallback.unavailableAgentPluginsByBackendId ?? {}), ...(plugin.unavailableAgentPluginsByBackendId ?? {}) }),
         materializationIdsByPluginId: Object.freeze({

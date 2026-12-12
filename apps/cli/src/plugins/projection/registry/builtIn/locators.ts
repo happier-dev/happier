@@ -357,7 +357,7 @@ export function loadCurrentBundledPluginLocatorResult(params?: Readonly<{
         ? admittedBundledPlugins.result : null;
     if (params?.pluginIds) {
         const requested = new Set(params.pluginIds);
-        const selected = new Set(enabledLocators.filter(locator => requested.has(locator.pluginId))
+        const selected = new Set(generatedBundledPluginManifests.BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.filter(locator => requested.has(locator.pluginId))
             .map(locator => locator.pluginId));
         const fromAdmitted = (full: ReturnType<typeof loadBundledPluginLocatorResult>) => {
             const loadedPlugins = Object.freeze(full.loadedPlugins.filter(plugin => selected.has(plugin.pluginId)));
@@ -366,6 +366,7 @@ export function loadCurrentBundledPluginLocatorResult(params?: Readonly<{
                 pluginFailures: Object.freeze(full.pluginFailures.filter(failure => selected.has(failure.pluginId))),
                 admittedGraph: Object.freeze({ loadedPlugins,
                     unavailablePlugins: full.admittedGraph.unavailablePlugins,
+                    disabledActionIdentitiesByPluginId: Object.fromEntries(Object.entries(full.admittedGraph.disabledActionIdentitiesByPluginId ?? {}).filter(([pluginId]) => requested.has(pluginId))),
                     diagnosticsByPluginId: Object.freeze(Object.fromEntries(Object.entries(full.admittedGraph.diagnosticsByPluginId)
                         .filter(([pluginId]) => selected.has(pluginId)))),
                 }),
@@ -384,7 +385,7 @@ export function loadCurrentBundledPluginLocatorResult(params?: Readonly<{
         if (retained) return retained;
         const enabledById = new Map(enabledLocators.map(locator => [locator.pluginId, locator]));
         const result = fromAdmitted(loadBundledPluginLocatorResult(
-            enabledLocators.filter(locator => selected.has(locator.pluginId)),
+            generatedBundledPluginManifests.BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.filter(locator => selected.has(locator.pluginId)),
             defaultCanImportFirstPartyPluginSource()
                 ? [] : readCurrentBundledPluginPublicationFailures().filter(failure => enabledById.has(failure.pluginId)),
             BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS.filter(binding => enabledById.has(binding.identity.pluginId)),
@@ -404,7 +405,7 @@ export function loadCurrentBundledPluginLocatorResult(params?: Readonly<{
     // just as package runtimes carry their own publication inventory.
     const enabledPluginIds = new Set(enabledLocators.map(locator => locator.pluginId));
     const result = loadBundledPluginLocatorResult(
-        enabledLocators,
+        generatedBundledPluginManifests.BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS,
         defaultCanImportFirstPartyPluginSource()
             ? [] : readCurrentBundledPluginPublicationFailures().filter(failure => enabledPluginIds.has(failure.pluginId)),
         BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS.filter(binding => enabledPluginIds.has(binding.identity.pluginId)),

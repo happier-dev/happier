@@ -1883,7 +1883,13 @@ export type ActionExecutorDeps = Readonly<{
    * with the static host catalog. Listings carry no schemas. An exact selection
    * reads only that admitted declaration; omitted selection requests discovery.
    */
-  listContributedActionDefinitions?: (selection?: Readonly<{ id: QualifiedPluginActionId }>) => readonly ActionDefinitionSummaryV1[];
+  listContributedActionDefinitions?: ((selection?: Readonly<{ id: QualifiedPluginActionId }>) => readonly ActionDefinitionSummaryV1[]) & Readonly<{
+    /** Exact private resolution can diagnose withdrawal without disclosing a declaration. */
+    resolveExact?: (id: QualifiedPluginActionId) =>
+      | Readonly<{ status: 'available'; definition: ActionDefinitionSummaryV1 }>
+      | Readonly<{ status: 'unavailable'; errorCode: 'plugin_disabled' }>
+      | Readonly<{ status: 'unknown' }>;
+  }>;
 
   /**
    * Reads one listed contributed Action's declared schemas on demand for

@@ -36,6 +36,7 @@ import type {
   ResolvedContributionRegistry,
 } from '@/plugins/projection/registry/types';
 import { projectPluginFailureText } from '@/plugins/runtime/lifecycle/utils';
+import { resolveActionContribution } from '@/plugins/projection/registry/actions';
 import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
 import { logger } from '@/ui/logger';
 import { contributedActionFailureResult } from './contributedActionFailure';
@@ -459,7 +460,12 @@ export async function executeContributedAction(params: Readonly<{
     return { matched: false };
   }
   const contributes = readContributionRegistry(registry);
-  const action = contributes.actionsById?.get(actionId);
+  const requestedIdentity = parseQualifiedPluginContributionKey(actionId);
+  const resolution = requestedIdentity ? resolveActionContribution(contributes, requestedIdentity) : { status: 'unknown' as const };
+  if (resolution.status === 'unavailable') {
+    return { matched: true, result: actionHandlerNotStartedFailure(resolution.errorCode, resolution.errorCode) };
+  }
+  const action = resolution.status === 'available' ? resolution.action : undefined;
   if (!action) {
     const identity = parseQualifiedPluginContributionKey(actionId);
     const admission = identity && contributes.pluginEnablementById?.[identity.pluginId];

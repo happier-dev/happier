@@ -5,8 +5,11 @@ import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
 import { excludeReplacedPluginIdentities } from './pluginIdentities';
 import type { ResolvedPluginEnablement } from '../types';
+import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 
 export type AdmittedPluginContributionGraph = Readonly<{
+  disabledActionIdentitiesByPluginId?: Readonly<Record<string, readonly PluginContributionIdentityV1[]>>;
   loadedPlugins: readonly LoadedPlugin[];
   diagnosticsByPluginId: Readonly<Record<string, readonly PluginCompatibilityDiagnostic[]>>;
   unavailablePlugins?: readonly PluginUnavailableSourceDiagnostic[];
@@ -33,6 +36,13 @@ export function admitPluginContributionGraph(params: Readonly<{
     : { loadedPlugins: [], diagnosticsByPluginId: {}, unavailablePlugins: [] });
   const enabled = (plugin: LoadedPlugin) => params.pluginEnablementById?.[plugin.pluginId]?.enabled !== false;
   const loadedPlugins = params.loadedPlugins.filter(enabled);
+  // Retain identities only. Withdrawn declarations never enter executable or discovery catalogs.
+  const disabledActionIdentitiesByPluginId: NonNullable<AdmittedPluginContributionGraph['disabledActionIdentitiesByPluginId']> = Object.fromEntries(params.loadedPlugins.flatMap(plugin => {
+    const fact = params.pluginEnablementById?.[plugin.pluginId];
+    return fact && !fact.enabled && !fact.unavailableCode
+      ? [[plugin.pluginId, Object.freeze(plugin.manifest.contributes.actions.map(action => createPluginContributionIdentity({ pluginId: plugin.pluginId, localId: action.id })))]]
+      : [];
+  }));
   const fallback = excludeReplacedPluginIdentities(references.loadedPlugins.filter(enabled), loadedPlugins);
   const selectedIds = new Set(loadedPlugins.map(plugin => plugin.pluginId));
   const unavailablePlugins = new Map((references.unavailablePlugins ?? []).map(source => [source.pluginId, source]));
@@ -77,6 +87,7 @@ export function admitPluginContributionGraph(params: Readonly<{
     });
   }
   return Object.freeze({ loadedPlugins: Object.freeze(remaining.filter(plugin => selectedIds.has(plugin.pluginId))),
+    disabledActionIdentitiesByPluginId: Object.freeze(disabledActionIdentitiesByPluginId),
     diagnosticsByPluginId: Object.freeze(diagnosticsByPluginId),
     ...(unavailablePlugins.size ? { unavailablePlugins: Object.freeze([...unavailablePlugins.values()]) } : {}) });
 }

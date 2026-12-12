@@ -1195,11 +1195,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
   const getContributedActionDefinition = (
     id: string,
     ctx: ActionExecutorContext,
+    resolved?: ActionDefinitionSummaryV1 | null,
   ): ActionDefinitionSummaryV1 | null => {
     const identity = parseQualifiedPluginActionId(id);
     if (!identity) return null;
-    const definition = listContributedActionDefinitions({ id: formatQualifiedPluginActionId(identity) })
-      .find((candidate) => candidate.id === id) ?? null;
+    const definition = resolved === undefined
+      ? listContributedActionDefinitions({ id: formatQualifiedPluginActionId(identity) }).find((candidate) => candidate.id === id) ?? null
+      : resolved;
     return definition && resolveAvailabilityForContext(definition, ctx)?.reason !== 'unsupported_surface'
       ? definition
       : null;
@@ -7212,7 +7214,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               includeOutputSchema,
             }));
           } else {
-            const contributedDefinition = getContributedActionDefinition(requestedId, ctx);
+            const identity = parseQualifiedPluginActionId(requestedId);
+            const resolution = identity ? deps.listContributedActionDefinitions?.resolveExact?.(formatQualifiedPluginActionId(identity)) : undefined;
+            if (resolution?.status === 'unavailable') {
+              const credentialFailure = credentialScopeFailure(requestedId, ctx, undefined, true);
+              return credentialFailure ?? { ok: false, errorCode: resolution.errorCode, error: resolution.errorCode };
+            }
+            const candidate = resolution?.status === 'available' ? resolution.definition : null;
+            const contributedDefinition = getContributedActionDefinition(requestedId, ctx, resolution ? candidate : undefined);
             if (!contributedDefinition) {
               return actionInputIssueFailure({ code: 'unknown_action', path: ['id'] });
             }

@@ -23,6 +23,11 @@ describe('bundled plugin admission enablement', () => {
         machine[ids[3]!] = false;
         account.set(ids[4]!, false);
         const disabled = admitted();
+        const withdrawnActions = enabled.actions.filter(action => action.identity && ids.includes(action.identity.pluginId));
+        expect(withdrawnActions.length).toBeGreaterThan(0);
+        for (const action of withdrawnActions) {
+            expect(disabled.resolveActionContribution?.(action.identity!)).toEqual({ status: 'unavailable', errorCode: 'plugin_disabled' });
+        }
         for (const pluginId of ids) {
             expect(disabled.pluginEnablementById?.[pluginId]?.enabled).toBe(false);
             expect(disabled.pluginDeclarations?.some(plugin => plugin.pluginId === pluginId)).toBe(false);

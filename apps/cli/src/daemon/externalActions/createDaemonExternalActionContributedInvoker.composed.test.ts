@@ -1,3 +1,4 @@
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
 import {
@@ -125,6 +126,7 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import {
+  createMergedContributionRegistry,
   createResolvedContributionRegistry,
 } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import {
@@ -372,6 +374,67 @@ function createExternalActionIngressExecutor(scope: 'global' | 'session' = 'sess
 }
 
 describe('createDaemonExternalActionContributedInvoker', () => {
+  it.each(['Machine', 'Account'] as const)('preserves exact %s-disabled Action diagnostics without disclosing declarations', async disabledScope => {
+    let invocations = 0;
+    const runtime = createExternalActionRuntime('global', 'acme.external', () => { invocations += 1; });
+    const plugin: LoadedPlugin = { ...runtime.contributes.activationTargets[0]!,
+      pluginRootPath: '/plugins/acme.external', manifest: runtime.manifest, devDaemonEntryPath: null };
+    // An installed replacement owns its identities even while disabled; the
+    // bundled predecessor's local IDs must not become diagnostic matches.
+    const predecessor: LoadedPlugin = { ...plugin, manifest: { ...plugin.manifest, contributes: {
+      ...plugin.manifest.contributes, actions: plugin.manifest.contributes.actions.map(action => ({ ...action, id: 'unknown' })),
+    } } };
+    const select = (enabled: boolean) => {
+      const enablement = { accountEnabled: disabledScope === 'Account' ? enabled : true,
+        machineEnabled: disabledScope === 'Machine' ? enabled : true, enabled };
+      return { ...runtime, contributes: createMergedContributionRegistry({
+        ...projectLoadedPluginContributes({ provenance: 'external', loadResult: { loadedPlugins: [plugin], diagnosticsByPluginId: {} },
+          pluginEnablementById: { 'acme.external': enablement } }),
+        pluginEnablementById: { 'acme.external': enablement },
+      }, projectLoadedPluginContributes({ provenance: 'first_party',
+        loadResult: { loadedPlugins: [predecessor], diagnosticsByPluginId: {} },
+        pluginEnablementById: { 'acme.external': enablement } })) };
+    };
+    let current = select(true);
+    const lease = () => ({ registry: current, source: 'ephemeral' as const, durableRevision: -1, release: async () => {} });
+    const list = createDaemonExternalActionContributedDefinitionLister({ tryAcquireRuntimeRegistryLease: lease });
+    const executor = createActionExecutor({ listContributedActionDefinitions: list,
+      readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
+      invokeContributedAction: createDaemonExternalActionContributedInvoker({ acquireRuntimeRegistryLease: async () => lease() }),
+    } as unknown as ActionExecutorDeps);
+    const discover = (id = 'acme.external/actions/inspect') => executor.execute('action.spec.get', { id }, { surface: 'cli' });
+    const invoke = (pluginId = 'acme.external', localId = 'inspect') => executor.execute('action.invoke',
+      { action: { pluginId, localId }, input: {} }, { surface: 'cli' });
+    try {
+      expect(await discover()).toMatchObject({ ok: true, result: { actionSpec: { id: 'acme.external/actions/inspect' } } });
+      expect(await invoke()).toMatchObject({ ok: true });
+      // Feed approved intent into real admission; the other scope stays enabled.
+      current = select(false);
+      expect(current.contributes.actions).toEqual([]);
+      const failures = [await discover(), await invoke()];
+      for (const failure of failures) {
+        expect(failure).toMatchObject({ ok: false, errorCode: 'plugin_disabled' });
+        expect(failure).not.toHaveProperty('result');
+        expect(JSON.stringify(failure)).not.toMatch(/inputSchema|outputSchema|actionSpec/);
+      }
+      for (const [pluginId, localId] of [['acme.unknown', 'inspect'], ['acme.external', 'unknown']]) {
+        expect(await discover(`${pluginId}/actions/${localId}`)).toMatchObject({ ok: false, errorCode: 'invalid_parameters',
+          details: { issues: [{ code: 'unknown_action', path: ['id'] }] } });
+        expect(await invoke(pluginId, localId)).toMatchObject({ ok: false, errorCode: 'contributed_action_unavailable' });
+      }
+      expect(list()).toEqual([]);
+      const search = await executor.execute('action.spec.search', { query: 'acme.external' }, { surface: 'cli' });
+      expect(search).toMatchObject({ ok: true });
+      expect(search).not.toMatchObject({ result: { actionSpecs: expect.arrayContaining([
+        expect.objectContaining({ id: 'acme.external/actions/inspect' }),
+      ]) } });
+      expect(invocations).toBe(1);
+      current = select(true);
+      expect(await discover()).toMatchObject({ ok: true, result: { actionSpec: { id: 'acme.external/actions/inspect' } } });
+      expect(await invoke()).toMatchObject({ ok: true });
+      expect(invocations).toBe(2);
+    } finally { await runtime.dispose(); }
+  });
   it('publishes a Session Ask to its Account when another Account owns the Machine', async () => {
     const home = 'https://session-approval.example.test';
     const makeCredentials = (accountId: string) => ({
