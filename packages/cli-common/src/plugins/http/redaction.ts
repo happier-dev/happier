@@ -25,23 +25,44 @@ export type ProviderStreamingSanitizer = Readonly<{
   flushBytes: () => Uint8Array;
 }>;
 
+const utf8Encoder = new TextEncoder();
+const utf8DecoderIgnoreBom = new TextDecoder('utf-8', { ignoreBOM: true });
+const utf8FatalDecoder = new TextDecoder('utf-8', { fatal: true });
+const EMPTY_BYTES = new Uint8Array(0);
+
 /** Preserve binary bytes unless a registered value is actually present. */
 export function redactPluginHttpResponse(response: HttpResponse, redact: (value: string) => string): HttpResponse {
-  const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(response.body);
+  const text = utf8DecoderIgnoreBom.decode(response.body);
   const sanitized = redact(text);
-  if (sanitized !== text) new TextDecoder('utf-8', { fatal: true }).decode(response.body);
+  if (sanitized !== text) utf8FatalDecoder.decode(response.body);
   return { ...response, finalUrl: redact(response.finalUrl),
     headers: Object.fromEntries(Object.entries(response.headers).map(([name, value]) => [redact(name), redact(value)])),
-    body: sanitized === text ? response.body : new TextEncoder().encode(sanitized) };
+    body: sanitized === text ? response.body : utf8Encoder.encode(sanitized) };
 }
 
 function bytesToLatin1(bytes: Uint8Array): string {
+  if (bytes.byteLength === 0) return '';
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('latin1');
+  }
   let value = '';
-  for (const byte of bytes) value += String.fromCharCode(byte);
+  for (let i = 0; i < bytes.byteLength; i += 1) value += String.fromCharCode(bytes[i]!);
   return value;
 }
+
 function latin1ToBytes(value: string): Uint8Array {
-  return Uint8Array.from(value, character => character.charCodeAt(0));
+  const length = value.length;
+  if (length === 0) return EMPTY_BYTES;
+  if (typeof Buffer !== 'undefined' && length >= 4096) {
+    const buffer = Buffer.from(value, 'latin1');
+    if (buffer.byteOffset === 0 && buffer.byteLength === buffer.buffer.byteLength) {
+      return new Uint8Array(buffer.buffer, 0, buffer.byteLength);
+    }
+    return new Uint8Array(buffer);
+  }
+  const out = new Uint8Array(length);
+  for (let i = 0; i < length; i += 1) out[i] = value.charCodeAt(i);
+  return out;
 }
 
 function buildProviderRedactor(values: readonly string[]): (value: string) => string {
@@ -59,40 +80,118 @@ function buildProviderStreamingSanitizer(
 ): ProviderStreamingSanitizer {
   const knownValues = new Set<string>();
   const decoder = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true });
+  let lastValuesRef: readonly string[] | null = null;
+  let cachedOrdered: readonly string[] = [];
   let pending = '';
   let flushed = false;
 
   const readOrderedValues = (): readonly string[] => {
+    const current = readValues();
+    if (current === lastValuesRef) return cachedOrdered;
+    lastValuesRef = current;
+    const beforeSize = knownValues.size;
     // A reversible one-code-unit-per-byte representation lets the existing
     // split-value matcher operate without decoding arbitrary response bytes.
-    for (const value of readValues()) knownValues.add(bytesToLatin1(new TextEncoder().encode(value)));
-    return [...knownValues].sort((left, right) => right.length - left.length);
+    for (let i = 0; i < current.length; i += 1) {
+      knownValues.add(bytesToLatin1(utf8Encoder.encode(current[i]!)));
+    }
+    if (knownValues.size !== beforeSize) {
+      cachedOrdered = [...knownValues].sort((left, right) => right.length - left.length);
+    }
+    return cachedOrdered;
   };
 
   const emitSafePrefix = (final = false): string => {
     const ordered = readOrderedValues();
+    const pendingLength = pending.length;
+    if (pendingLength === 0) return '';
+    if (ordered.length === 0) {
+      onSpan?.(pendingLength, false);
+      const output = pending;
+      pending = '';
+      return output;
+    }
+
+    const maxSecretLen = ordered[0]!.length;
+    const safeLimit = final ? pendingLength : Math.max(0, pendingLength - (maxSecretLen - 1));
     let cursor = 0;
     let output = '';
     let safeStart = 0;
-    while (cursor < pending.length) {
-      // Only a suffix that could still become a registered value needs more
-      // bytes. Safe bytes must not wait for another chunk or EOF.
-      if (!final && ordered.some(value => value.length > pending.length - cursor
-        && value.startsWith(pending.slice(cursor)))) break;
-      const match = ordered.find((value) => pending.startsWith(value, cursor));
-      if (match) {
-        if (cursor > safeStart) onSpan?.(cursor - safeStart, false);
+
+    // Fast path: jump directly between native SIMD `indexOf` hits across the bulk
+    // prefix where no partial trailing secret prefix can possibly occur.
+    while (cursor < safeLimit) {
+      let bestIndex = -1;
+      let bestMatch = '';
+      for (let i = 0; i < ordered.length; i += 1) {
+        const value = ordered[i]!;
+        const idx = pending.indexOf(value, cursor);
+        if (idx !== -1 && idx < safeLimit && (bestIndex === -1 || idx < bestIndex)) {
+          bestIndex = idx;
+          bestMatch = value;
+          if (idx === cursor) break;
+        }
+      }
+      if (bestIndex === -1) {
+        cursor = safeLimit;
+        break;
+      }
+      if (bestIndex > safeStart) {
+        output += pending.slice(safeStart, bestIndex);
+        onSpan?.(bestIndex - safeStart, false);
+      }
+      onSpan?.(bestMatch.length, true);
+      output += PROVIDER_REDACTION_REPLACEMENT;
+      cursor = bestIndex + bestMatch.length;
+      safeStart = cursor;
+    }
+
+    // Exact tail scan over at most `maxSecretLen - 1` trailing bytes for split-chunk secrets.
+    while (cursor < pendingLength) {
+      const remaining = pendingLength - cursor;
+      const firstCode = pending.charCodeAt(cursor);
+      if (!final) {
+        let hasPendingPrefix = false;
+        let tail: string | undefined;
+        for (let i = 0; i < ordered.length; i += 1) {
+          const value = ordered[i]!;
+          if (value.length > remaining && value.charCodeAt(0) === firstCode) {
+            tail ??= pending.slice(cursor);
+            if (value.startsWith(tail)) {
+              hasPendingPrefix = true;
+              break;
+            }
+          }
+        }
+        if (hasPendingPrefix) break;
+      }
+      let match: string | undefined;
+      for (let i = 0; i < ordered.length; i += 1) {
+        const value = ordered[i]!;
+        if (value.length <= remaining && value.charCodeAt(0) === firstCode && pending.startsWith(value, cursor)) {
+          match = value;
+          break;
+        }
+      }
+      if (match !== undefined) {
+        if (cursor > safeStart) {
+          output += pending.slice(safeStart, cursor);
+          onSpan?.(cursor - safeStart, false);
+        }
         onSpan?.(match.length, true);
         output += PROVIDER_REDACTION_REPLACEMENT;
         cursor += match.length;
         safeStart = cursor;
       } else {
-        output += pending[cursor];
         cursor += 1;
       }
     }
-    if (cursor > safeStart) onSpan?.(cursor - safeStart, false);
-    pending = pending.slice(cursor);
+
+    if (cursor > safeStart) {
+      output += safeStart === 0 && cursor === pendingLength ? pending : pending.slice(safeStart, cursor);
+      onSpan?.(cursor - safeStart, false);
+    }
+    pending = cursor === pendingLength ? '' : pending.slice(cursor);
     return output;
   };
 
@@ -102,7 +201,7 @@ function buildProviderStreamingSanitizer(
     return latin1ToBytes(emitSafePrefix());
   };
   const flushBytes = (): Uint8Array => {
-    if (flushed) return new Uint8Array();
+    if (flushed) return EMPTY_BYTES;
     flushed = true;
     const output = emitSafePrefix(true);
     pending = '';
@@ -112,7 +211,7 @@ function buildProviderStreamingSanitizer(
     pushBytes,
     flushBytes,
     push(chunk) {
-      return decoder.decode(pushBytes(typeof chunk === 'string' ? new TextEncoder().encode(chunk) : chunk), { stream: true });
+      return decoder.decode(pushBytes(typeof chunk === 'string' ? utf8Encoder.encode(chunk) : chunk), { stream: true });
     },
     flush() {
       return decoder.decode(flushBytes());
