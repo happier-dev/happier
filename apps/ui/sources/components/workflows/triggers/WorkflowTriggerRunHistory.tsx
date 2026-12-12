@@ -217,7 +217,7 @@ const dispositionStyles = StyleSheet.create((theme) => ({
         borderColor: theme.colors.text.primary,
     },
     chipLabel: {
-        ...Typography.variant('meta', 'strong'),
+        ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.text.secondary,
     },
     chipLabelActive: {
@@ -266,7 +266,7 @@ const dispositionStyles = StyleSheet.create((theme) => ({
         flexShrink: 0,
     },
     outcomeText: {
-        ...Typography.variant('meta', 'strong'),
+        ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.text.primary,
     },
     outcomeMuted: {
@@ -274,11 +274,11 @@ const dispositionStyles = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
     },
     outcomeWarning: {
-        ...Typography.variant('meta', 'strong'),
+        ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.state.warning.textForeground,
     },
     outcomeDanger: {
-        ...Typography.variant('meta', 'strong'),
+        ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.state.danger.textForeground,
     },
     bodyColumn: {
@@ -287,7 +287,7 @@ const dispositionStyles = StyleSheet.create((theme) => ({
         gap: theme.space.s2,
     },
     subjectText: {
-        ...Typography.variant('body', 'strong'),
+        ...Typography.variant('body', 'semiBold'),
         color: theme.colors.text.primary,
     },
     lockedRow: {
@@ -356,7 +356,7 @@ const dispositionStyles = StyleSheet.create((theme) => ({
         gap: theme.space.s6,
     },
     chainStepLabel: {
-        ...Typography.variant('meta', 'strong'),
+        ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.text.primary,
     },
     chainStepNote: {

@@ -87,7 +87,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         gap: theme.space.s4,
     },
     pillCount: {
-        ...Typography.variant('meta', 'strong'),
+        ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.text.primary,
         fontVariant: ['tabular-nums'],
     },
@@ -113,7 +113,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         gap: theme.space.s2,
     },
     popoverTitle: {
-        ...Typography.variant('body', 'strong'),
+        ...Typography.variant('body', 'semiBold'),
         color: theme.colors.text.primary,
     },
     popoverSubtitle: {
@@ -170,7 +170,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         gap: theme.space.s6,
     },
     rowName: {
-        ...Typography.variant('body', 'strong'),
+        ...Typography.variant('body', 'semiBold'),
         color: theme.colors.text.primary,
         flexShrink: 1,
     },
@@ -207,7 +207,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         backgroundColor: theme.colors.surface.elevated,
     },
     secondaryActionLabel: {
-        ...Typography.variant('meta', 'strong'),
+        ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.text.primary,
     },
     ghostAction: {
@@ -220,7 +220,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderRadius: theme.borderRadius.sm,
     },
     ghostActionLabel: {
-        ...Typography.variant('meta', 'strong'),
+        ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.text.secondary,
     },
     actionDisabled: {
@@ -233,7 +233,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         gap: theme.space.s4,
     },
     emptyTitle: {
-        ...Typography.variant('body', 'strong'),
+        ...Typography.variant('body', 'semiBold'),
         color: theme.colors.text.primary,
     },
     emptyDescription: {
@@ -262,7 +262,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingVertical: theme.space.s2,
     },
     stopAllLabel: {
-        ...Typography.variant('meta', 'strong'),
+        ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.text.primary,
     },
 }));

@@ -323,7 +323,7 @@ const styles = StyleSheet.create((theme) => ({
         gap: theme.space.s12,
     },
     heading: {
-        ...Typography.variant('heading', 'strong'),
+        ...Typography.variant('heading', 'semiBold'),
         color: theme.colors.text.primary,
     },
     surface: {
@@ -350,7 +350,7 @@ const styles = StyleSheet.create((theme) => ({
         flexShrink: 1,
     },
     sessionTitle: {
-        ...Typography.variant('body', 'strong'),
+        ...Typography.variant('body', 'semiBold'),
         color: theme.colors.text.primary,
     },
     sessionMeta: {

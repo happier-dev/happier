@@ -258,7 +258,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexShrink: 0,
     },
     triggerLabel: {
-        ...Typography.variant('meta', 'strong'),
+        ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.text.primary,
         flexShrink: 1,
     },
@@ -304,7 +304,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         gap: theme.space.s2,
     },
     optionTitle: {
-        ...Typography.variant('body', 'strong'),
+        ...Typography.variant('body', 'semiBold'),
         color: theme.colors.text.primary,
     },
     optionConsequence: {
