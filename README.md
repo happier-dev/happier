@@ -28,6 +28,7 @@
     <a href="https://happier.dev/download"><img alt="Downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fstats.happier.dev%2Fdownloads-badge.json" /></a>
     <a href="https://discord.gg/W6Pb8KuHfg"><img alt="Discord" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fstats.happier.dev%2Fdiscord-badge.json" /></a>
     <a href="https://docs.happier.dev/releases"><img alt="Latest stable release" src="https://img.shields.io/npm/v/%40happier-dev%2Fcli?label=stable&color=2ea043" /></a>
+    <a href="https://cloud.happier.dev"><img alt="Happier Cloud status" src="https://healthchecks.io/b/2/a5c2c79d-8540-4e3b-8584-63fec45d7563.svg" /></a>
   </p>
 
   <a href="https://github.com/happier-dev/happier/discussions/226"><strong>Latest Happier project update</strong></a>
