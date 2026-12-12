@@ -2201,7 +2201,7 @@ describe('Environment Telemetry capability views', () => {
     };
     const hostedCalls: ReturnType<typeof HostedAnalyticsQueryInputV1Schema.parse>[] = [];
     let eventName = 'signup';
-    let receiveBatch = () => { throw new Error('The active Product view did not subscribe'); };
+    let receiveBatch: () => void = () => { throw new Error('The active Product view did not subscribe'); };
     const subscribe: typeof observeHostedChanges = (address, onChanged) => {
       expect(address).toMatchObject({ serverId, environmentId: hostedDetail.environment.id });
       receiveBatch = onChanged;
