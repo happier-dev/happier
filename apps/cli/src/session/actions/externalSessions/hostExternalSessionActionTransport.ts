@@ -1,5 +1,6 @@
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET_ACTION_ID, EXTERNAL_SESSION_STATUS_GET_ACTION_ID, EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ExternalSessionTranscriptReadAfterRequestSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { projectExternalSessionReadAfterAddressV1, type ExternalActionTargetV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -25,6 +26,7 @@ type PreparedHostExternalSessionAction = Parameters<HostExternalSessionAction>[0
 /** The local owner and remote transport share the same public Action semantics. */
 export function createHostExternalSessionActionAdapter(params: Readonly<{
   credentials: StoredCredentials;
+  receivingMachineId?: string;
   execute: (input: PreparedHostExternalSessionAction) => ReturnType<HostExternalSessionAction>;
 }>): HostExternalSessionAction {
   return async ({ actionId, input, context, signal }) => {
@@ -38,32 +40,38 @@ export function createHostExternalSessionActionAdapter(params: Readonly<{
     const { cloud, sessionTarget } = address;
     // A linked reference comes from the admitted Session target or a declared
     // selector parsed by the Action schema.
-    const request = semantic && typeof semantic === 'object' && 'request' in semantic ? semantic.request : undefined;
+    const fields = semantic && typeof semantic === 'object' ? semantic : undefined;
+    const request = fields && 'request' in fields ? fields.request : undefined;
     const nestedSessionId = request && typeof request === 'object' && 'sessionId' in request ? request.sessionId : undefined;
-    const directSessionId = semantic && typeof semantic === 'object' && 'sessionId' in semantic ? semantic.sessionId : undefined;
+    const directSessionId = fields && 'sessionId' in fields ? fields.sessionId : undefined;
     const sessionId = sessionTarget?.sessionId ?? (typeof nestedSessionId === 'string' ? nestedSessionId
       : typeof directSessionId === 'string' ? directSessionId : null);
+    const detachesViewer = spec.bindings?.rpcMethod === RPC_METHODS.DAEMON_EXTERNAL_SESSION_DETACH;
+    const viewerAction = detachesViewer || spec.bindings?.rpcMethod === RPC_METHODS.DAEMON_EXTERNAL_SESSION_ATTACH
+      || actionId === EXTERNAL_SESSION_STATUS_GET_ACTION_ID;
     let transportValue: unknown = semantic;
     let ownerMachineId: string | undefined;
     // A signed cloud read consumes the receiving host's exact indexed Link.
     // Originating callers still resolve the linked Machine for transport placement.
     if (sessionId && !(cloud && context.externalActionExecutionAuthorization)
-        && (readAfter || actionId === EXTERNAL_SESSION_STATUS_GET_ACTION_ID || actionId === EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID)) {
+        && (readAfter || viewerAction || actionId === EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID)) {
       const linked = await loadPersistedLinkedExternalSession({ credentials: params.credentials, sessionId,
+        ...(viewerAction && params.receivingMachineId ? { machineId: params.receivingMachineId } : {}),
         ...(readAfter ? { expectedIdentity: readAfter } : {}),
         ...(signal ? { signal } : {}) });
       if (!linked.ok) return { ok: false, errorCode: linked.errorCode, error: linked.error };
       ownerMachineId = linked.session.machineId;
-      if (readAfter || actionId === EXTERNAL_SESSION_STATUS_GET_ACTION_ID) {
-        transportValue = { ...(readAfter ?? { sessionId }), machineId: linked.session.machineId, agentId: linked.session.agentId,
-          remoteSessionId: linked.session.remoteSessionId, source: linked.session.source };
-      } else {
+      if (actionId === EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID) {
         transportValue = captureExternalSessionTakeoverStartInputV1(
           ExternalSessionTakeoverActionInputV1Schema.parse(semantic),
           readNonAuthoritativeLinkedExternalSessionV1FromMetadata(linked.session.metadata),
         );
         if (!transportValue) return { ok: true, result: { ok: false,
           error: { code: 'source_unavailable', message: 'Linked session source is unavailable' } } };
+      } else {
+        transportValue = { ...fields, machineId: ownerMachineId, ...(detachesViewer ? {} : {
+          agentId: linked.session.agentId, remoteSessionId: linked.session.remoteSessionId, source: linked.session.source,
+        }) };
       }
     }
     const response = await params.execute({ actionId, input: transportValue, context,

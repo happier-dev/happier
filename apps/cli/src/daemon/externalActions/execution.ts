@@ -472,7 +472,9 @@ resolveServerFeaturesSnapshot?: () =>
       const localExternalSessionAction =
         params.resolveExternalSessionHostAction?.();
       const hostExternalSessionAction = localExternalSessionAction
-        ? createHostExternalSessionActionAdapter({ credentials, execute: localExternalSessionAction })
+        ? createHostExternalSessionActionAdapter({
+          credentials, receivingMachineId: params.machineId, execute: localExternalSessionAction,
+        })
         : undefined;
       const currentSessionSpawnDirectTargetTransport =
         params.resolveSessionSpawnDirectTargetTransport?.();

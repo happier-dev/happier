@@ -8,13 +8,14 @@ import { AccountEncryptionCurrentnessResponseSchema, EXTERNAL_AGENT_OBSERVATION_
 import { createCurrentSessionProjectionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { loadPersistedLinkedExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
-import { createHostExternalSessionActionTransport } from './hostExternalSessionActionTransport';
+import { createHostExternalSessionActionAdapter, createHostExternalSessionActionTransport } from './hostExternalSessionActionTransport';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { socketRpcCodec } from '@happier-dev/sync-client/rpc/socketRpcCodec';
 import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createExternalSessionFollowLeaseManager } from '@/api/session/external/leases/createExternalSessionFollowLeaseManager';
 import { createExternalSessionObservationReconciler } from '@/api/session/external/leases/createExternalSessionObservationReconciler';
 import { createExternalSessionObservationProjection } from '@/api/session/external/leases/createExternalSessionObservationProjection';
+import type { ExternalSessionObservationLinkInput } from '@/api/session/external/leases/resolveExternalSessionObservationLinkInput';
 import { startExternalSessionPassiveObservation } from '@/api/session/external/leases/startExternalSessionPassiveObservation';
 import { executeExternalSessionFollowPolicySetAction } from './backgroundFollowAction';
 import { executePluginExternalSessionAction } from './pluginExternalSessionActionExecutor';
@@ -148,6 +149,30 @@ describe('host External Session follow semantic continuation', () => {
       method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_STATUS_GET,
       request: { sessionId, machineId, agentId: 'codex', remoteSessionId,
         source: { kind: 'codexHome', home: '/tmp/follow-home' } } }));
+  });
+  it.each([
+    { actionId: 'sessions.external.follow', input: { sessionId, ttlMs: 45_000 },
+      output: { ok: true, leaseId: 'viewer-lease', expiresAtMs: 120_000, renewed: false },
+      method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_ATTACH, request: { sessionId, machineId, ttlMs: 45_000,
+        agentId: 'codex', remoteSessionId, source: { kind: 'codexHome', home: '/tmp/follow-home' } } },
+    { actionId: 'sessions.external.unfollow', input: { sessionId, leaseId: 'viewer-lease' },
+      output: { ok: true, detached: true }, method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_DETACH,
+      request: { sessionId, machineId, leaseId: 'viewer-lease' } },
+  ] as const)('executes $actionId on the linked Machine', async ({ actionId, input, output, method, request }) => {
+    boundary.rpc.mockResolvedValue(output);
+    const context = { surface: 'api', externalActionTarget: { kind: 'machine', machineId } } as const;
+    await expect(transport()({ actionId, input, context })).resolves.toEqual({ ok: true, result: output });
+    expect(boundary.rpc).toHaveBeenCalledWith(expect.objectContaining({ machineId, method, request }));
+  });
+  it('refuses to open a Viewer lease on a different receiving Machine', async () => {
+    const execute = vi.fn(async () => ({ ok: true as const, result: {
+      ok: true, leaseId: 'wrong-machine-lease', expiresAtMs: 120_000, renewed: false,
+    } }));
+    const invocation = { credentials, execute, receivingMachineId: 'another-machine' };
+    await expect(createHostExternalSessionActionAdapter(invocation)({
+      actionId: 'sessions.external.follow', input: { sessionId }, context: { surface: 'api' },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'invalid_request', error: 'machine_mismatch' });
+    expect(execute).not.toHaveBeenCalled();
   });
   it('captures the current linked takeover source and preserves the semantic failure without inventing caller provenance', async () => {
     const request = { v: 1, idempotencyKey: 'takeover-1', sessionId, plan: 'takeover',
@@ -319,10 +344,10 @@ describe('host External Session follow semantic continuation', () => {
     const observation = {
       resource: { pluginId: 'example.codex', agentLocalId: 'codex', occurrenceId: resource.occurrenceId, resourceKey: 'native-home' },
       link: { sessionId, linkGeneration: linked.linkGeneration, linkKey: remoteSessionId,
-        linkedSource: { source: linked.source, remoteSessionId, linkData: {} }, changeObservation: 'observe_resource' as const },
-      target: { qualifiedLinkIdentity: { v: 1 as const, agent: { pluginId: 'example.codex', localId: 'codex' },
+        linkedSource: { source: linked.source, remoteSessionId, linkData: {} }, changeObservation: 'observe_resource' },
+      target: { qualifiedLinkIdentity: { v: 1, agent: { pluginId: 'example.codex', localId: 'codex' },
         source: { kind: 'codexHome', contractVersion: 1 } }, linkGeneration: linked.linkGeneration },
-    };
+    } satisfies ExternalSessionObservationLinkInput;
     const followLeaseManager = createExternalSessionFollowLeaseManager();
     let acquisitions = 0;
     await followLeaseManager.setBackgroundFollowEnabled({ sessionId, enabled: true, resource,
