@@ -1,3 +1,5 @@
+import { ReadableStream } from 'node:stream/web';
+
 import { hasExactPluginHttpCredentialScope, wrapPluginHttpStream, type HttpService } from '@happier-dev/cli-common/plugins/http';
 import type { ConnectedAccountMaterializationRequest } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
