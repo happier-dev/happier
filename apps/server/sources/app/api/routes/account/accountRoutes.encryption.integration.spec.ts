@@ -582,7 +582,7 @@ describe("accountRoutes (encryption mode integration)", () => {
                 || layout === "initial proof with retained history and JSON-null rotation";
             const recoverySecret = new Uint8Array(32).fill(60);
             const incumbent = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
-            const contentPublicKey = tweetnacl.box.keyPair().publicKey;
+            const contentPublicKey = Uint8Array.from(tweetnacl.box.keyPair().publicKey);
             const account = await db.account.create({ data: {
                 publicKey: Buffer.from(incumbent.publicKey).toString("hex"),
                 encryptionMode: "e2ee", contentPublicKey,
@@ -608,7 +608,7 @@ describe("accountRoutes (encryption mode integration)", () => {
                 await db.account.update({ where: { id: account.id }, data: {
                     pqSigningPublicKey: decodeBase64(binding.mlDsa65Pk, "base64url"),
                     xWingContentPublicKey: layout === "missing recipient"
-                        ? null : otherRecipient?.publicKey ?? decodeBase64(binding.xWingDraft11Pk, "base64url"),
+                        ? null : Uint8Array.from(otherRecipient?.publicKey ?? decodeBase64(binding.xWingDraft11Pk, "base64url")),
                     pqEnrollmentIncumbentSignature: layout === "partial" || layout === "no surviving attestations"
                         ? null : decodeBase64(incumbentSignature, "base64url"),
                     pqEnrollmentPossessionSignature: layout === "malformed" || layout === "no surviving attestations"
