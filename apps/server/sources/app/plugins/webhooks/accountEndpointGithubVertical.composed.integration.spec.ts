@@ -850,7 +850,7 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             };
             expect(await loadOwnTriggers()).toEqual([expect.not.objectContaining({ webhookRenewalWarning: expect.anything() })]);
             const renewOnHome = vi.fn(async () => ({}));
-            await expect(sweepSep3415WebhookSubscriptionRenewalsV1({ renewSubscription: renewOnHome })).resolves.toMatchObject({ warned: 1, renewed: 0 });
+            await expect(sweepSep3415WebhookSubscriptionRenewalsV1({ batchSize: 10, now: new Date(), renewSubscription: renewOnHome })).resolves.toMatchObject({ warned: 1, renewed: 0 });
             expect(renewOnHome).not.toHaveBeenCalled();
             const persisted = () => db.pluginWebhookEndpoint.findFirstOrThrow({ where: { accountId } });
             expect((await persisted()).routingPolicy).toMatchObject({

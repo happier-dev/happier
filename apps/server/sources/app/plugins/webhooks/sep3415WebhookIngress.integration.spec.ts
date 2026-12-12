@@ -32,6 +32,7 @@ import {
     createPluginWebhookProcessAdmissionV1,
 } from "./admission";
 import { createInitialPluginWebhookCredentialV1 } from "./credentialStore";
+import { resolveActivePluginWebhookEndpointV1 } from "./routeStore";
 import {
     admitVerifiedSep3415WebhookEndpointV1,
     buildSep3415EventSourceIdentityV1,
@@ -79,8 +80,11 @@ function signStandardWebhook(params: Readonly<{
     return `v1,${digest}`;
 }
 
-async function seedOfflineAutomationTriggerFixture(filter: AutomationEventFilterV1 | null = null) {
-    const account = await db.account.create({
+async function seedOfflineAutomationTriggerFixture(
+    filter: AutomationEventFilterV1 | null = null,
+    existingAccount?: Readonly<{ id: string }>,
+) {
+    const account = existingAccount ?? await db.account.create({
         data: { publicKey: randomUUID(), encryptionMode: "plain" },
     });
     const machineId = randomUUID();
@@ -172,6 +176,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 subscriptionId: "sub_1",
                 expiresAt: undefined,
                 requiresMachineOnlySecret: false,
+                targetMachineId: null,
                 now,
             }),
         ).toEqual({ kind: "fresh" });
@@ -181,6 +186,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 subscriptionId: "sub_1",
                 expiresAt: farFuture,
                 requiresMachineOnlySecret: false,
+                targetMachineId: null,
                 now,
             }),
         ).toEqual({ kind: "fresh" });
@@ -190,6 +196,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 subscriptionId: "sub_home",
                 expiresAt: soon,
                 requiresMachineOnlySecret: false,
+                targetMachineId: null,
                 now,
             }),
         ).toEqual({
@@ -203,6 +210,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 subscriptionId: "sub_machine_secret",
                 expiresAt: soon,
                 requiresMachineOnlySecret: true,
+                targetMachineId: null,
                 now,
             }),
         ).toEqual({
@@ -215,6 +223,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
 
     it("admits an MCP webhook event into one Run with the same occurrence identity as Machine delivery", async () => {
         const fixture = await seedOfflineAutomationTriggerFixture();
+        const other = await seedOfflineAutomationTriggerFixture(null, fixture.account);
         const sourceIdentity = buildSep3415EventSourceIdentityV1({
             serverId: "linear-server",
             eventName: "issues.opened",
@@ -296,6 +305,16 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 cursor: "cur_http_1",
             };
             const rawBody = Buffer.from(JSON.stringify(event));
+            const endpoint = await resolveActivePluginWebhookEndpointV1({ routeId: route.id, routingKind: "accountEndpoint" });
+            if (!endpoint) throw new Error("Expected the verified endpoint to resolve");
+            const { endpointId: _endpointId, ...missingEndpoint } = endpoint;
+            await expect(admitVerifiedSep3415WebhookEndpointV1({
+                // Exercise malformed verified ingress without an endpoint or a cursor write.
+                endpoint: missingEndpoint as typeof endpoint,
+                rawBody: Buffer.from(JSON.stringify({ ...event, cursor: undefined })),
+            })).resolves.toEqual({ kind: "rejected", statusCode: 404, code: "not_found" });
+            await expect(db.automationRun.count({ where: { accountId: fixture.account.id } })).resolves.toBe(0);
+
             const postSigned = async (webhookId: string, body: Buffer = rawBody, overrideSig?: string, timestamp = webhookTimestamp) =>
                 await app.inject({
                     method: "POST",
@@ -321,6 +340,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             expect(firstRes.statusCode).toBe(202);
             const runsAfterFirst = await db.automationRun.findMany({ where: { automationId: fixture.automation.id } });
             expect(runsAfterFirst).toHaveLength(1);
+            await expect(db.automationRun.count({ where: { automationId: other.automation.id } })).resolves.toBe(0);
             const storedEvidence = JSON.parse(runsAfterFirst[0]!.triggerEvidenceEnvelope!);
             expect(McpUntrustedExternalEventEnvelopeV1Schema.parse(storedEvidence.v.payload)).toEqual({
                 ...event,
@@ -354,6 +374,12 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             const badBodyRes = await postSigned("msg_http_bad_body", badBody);
             expect(badBodyRes.statusCode).toBe(400);
             expect(await db.automationRun.findMany({ where: { automationId: fixture.automation.id } })).toHaveLength(1);
+
+            // The default overlap policy still admits a distinct occurrence.
+            const nextEvent = Buffer.from(JSON.stringify({ ...event, eventId: "evt_http_route_002", cursor: "cur_http_2" }));
+            expect((await postSigned("msg_http_2", nextEvent)).statusCode).toBe(202);
+            await expect(db.automationRun.count({ where: { automationId: fixture.automation.id } })).resolves.toBe(2);
+            await expect(db.automationRun.count({ where: { automationId: other.automation.id } })).resolves.toBe(0);
         } finally {
             await app.close();
         }
@@ -700,6 +726,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         // Run the Home maintenance sweep: renews Home-eligible endpoint and warns Machine-secret endpoint.
         const renewedIds: string[] = [];
         const sweep = await sweepSep3415WebhookSubscriptionRenewalsV1({
+            batchSize: 10,
             now,
             renewSubscription: async (input) => {
                 renewedIds.push(input.subscriptionId);
@@ -742,6 +769,8 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         const machineSubscription = await setup(machine, true);
 
         await sweepSep3415WebhookSubscriptionRenewalsV1({
+            batchSize: 10,
+            now: new Date(),
             renewSubscription: async ({ endpointId }) => {
                 if (endpointId === homeSubscription.endpointId) {
                     // This independent provider call keeps the sweep's older warning snapshot in flight.
@@ -769,6 +798,24 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         const now = new Date("2026-12-09T14:00:00.000Z");
         const soonExpiresAt = new Date(now.getTime() + 5 * 60_000).toISOString();
         const extendedExpiresAt = new Date(now.getTime() + 24 * 60 * 60_000).toISOString();
+
+        // Earlier eligible endpoint rows are fresh and consume the first maintenance pages.
+        for (const index of [1, 2]) {
+            const fresh = await seedOfflineAutomationTriggerFixture();
+            await setupSep3415WebhookSubscriptionV1({
+                accountId: fresh.account.id,
+                automationId: fresh.automation.id,
+                triggerId: fresh.triggerId,
+                triggerRevision: 1,
+                serverId: "linear-fresh",
+                eventName: "issues.updated",
+                publicBaseUrl: "https://home.happier.example",
+                subscribe: async () => ({
+                    subscription: { id: `sub_fresh_${index}`, refreshBefore: extendedExpiresAt },
+                    requiresMachineOnlySecret: false,
+                }),
+            });
+        }
 
         let capturedSigningSecret = "";
         const setup = await setupSep3415WebhookSubscriptionV1({
@@ -828,7 +875,12 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         try {
             expect(await runRetentionDryRun({ env, now })).toMatchObject({ status: "ok" });
             expect(fetchSpy).not.toHaveBeenCalled();
-            const result = await runRetentionSweep({ policy: readRetentionPolicyFromEnv(env), env, now, scheduled: true });
+            const policy = { ...readRetentionPolicyFromEnv(env), batchSize: 1, maxCandidatesPerRulePerRun: 1 };
+            const cycleLength = 1 + await db.pluginWebhookEndpoint.count();
+            let result = await runRetentionSweep({ policy, env, now, scheduled: true });
+            for (let tick = 1; tick < cycleLength && fetchSpy.mock.calls.length === 0; tick += 1) {
+                result = await runRetentionSweep({ policy, env, now, scheduled: true });
+            }
             expect(fetchSpy).toHaveBeenCalledTimes(1);
             expect(result.byRule.sep3415WebhookSubscriptionRenewal).toBe(0);
 

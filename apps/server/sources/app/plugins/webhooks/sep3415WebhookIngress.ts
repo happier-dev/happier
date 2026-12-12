@@ -51,7 +51,7 @@ import {
 export type { Sep3415StoredSubscriptionMetadataV1 } from "./sep3415SubscriptionMetadata";
 
 export { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from "@happier-dev/protocol/mcp/protocol2026V1";
-const DEFAULT_SEP3415_RENEWAL_LEAD_MS_V1 = 15 * 60_000;
+const SEP3415_RENEWAL_LEAD_MS_V1 = 15 * 60_000;
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 function parseEventOccurredAtMs(timestamp: string, fallback: Date): number {
@@ -262,19 +262,17 @@ export function evaluateSep3415WebhookSubscriptionRenewalV1(params: Readonly<{
     subscriptionId: string;
     expiresAt?: string;
     requiresMachineOnlySecret: boolean;
-    transportRequiresMachine?: boolean;
-    renewBeforeMs?: number;
-    now?: Date;
+    targetMachineId: string | null;
+    mcpEndpointUrl?: string;
+    now: Date;
 }>): Sep3415WebhookSubscriptionRenewalDecisionV1 {
     if (!params.expiresAt) return { kind: "fresh" };
     const expiresAtMs = Date.parse(params.expiresAt);
     if (!Number.isFinite(expiresAtMs)) return { kind: "fresh" };
-    const nowMs = (params.now ?? new Date()).getTime();
-    const renewBeforeMs = params.renewBeforeMs ?? DEFAULT_SEP3415_RENEWAL_LEAD_MS_V1;
-    if (expiresAtMs - nowMs > renewBeforeMs) {
+    if (expiresAtMs - params.now.getTime() > SEP3415_RENEWAL_LEAD_MS_V1) {
         return { kind: "fresh" };
     }
-    if (params.requiresMachineOnlySecret || params.transportRequiresMachine) {
+    if (params.requiresMachineOnlySecret || (params.targetMachineId !== null && !params.mcpEndpointUrl)) {
         return {
             kind: "warnAndRenewOnNextMachineOnline",
             subscriptionId: params.subscriptionId,
@@ -368,7 +366,7 @@ export async function renewManagedSep3415WebhooksOnMachineOnline(params: Readonl
     const due = endpoints.flatMap(endpoint => {
         const metadata = readStoredSep3415SubscriptionMetadata(endpoint.routingPolicy);
         if (!metadata || !endpoint.targetMaterializationId) return [];
-        const decision = evaluateSep3415WebhookSubscriptionRenewalV1({ ...metadata, now, transportRequiresMachine: !metadata.mcpEndpointUrl });
+        const decision = evaluateSep3415WebhookSubscriptionRenewalV1({ ...metadata, now, targetMachineId: machineId });
         return decision.kind === "warnAndRenewOnNextMachineOnline"
             ? [{ endpoint, metadata, decision, materializationId: endpoint.targetMaterializationId }] : [];
     });
@@ -714,20 +712,22 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
  * Zero idle work when no `happier.mcp.events` endpoints exist.
  */
 export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly<{
-    batchSize?: number;
-    now?: Date;
-    renewSubscription?: (input: Sep3415WebhookRenewalRequestV1) => Promise<Sep3415WebhookRenewalResultV1>;
-}> = {}): Promise<Readonly<{ examined: number; renewed: number; warned: number }>> {
-    const now = params.now ?? new Date();
-    const take = Math.max(1, Math.min(params.batchSize ?? 100, 500));
+    batchSize: number;
+    afterEndpointId?: string;
+    now: Date;
+    renewSubscription: (input: Sep3415WebhookRenewalRequestV1) => Promise<Sep3415WebhookRenewalResultV1>;
+}>): Promise<Readonly<{ examined: number; renewed: number; warned: number; nextEndpointId?: string }>> {
+    const { batchSize, afterEndpointId, now, renewSubscription } = params;
     const endpoints = await db.pluginWebhookEndpoint.findMany({
         where: {
+            ...(afterEndpointId === undefined ? {} : { id: { gt: afterEndpointId } }),
             pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
             enabled: true,
             revokedAt: null,
             releasedAt: null,
         },
-        take,
+        orderBy: { id: "asc" },
+        take: batchSize,
         select: {
             id: true,
             routeId: true,
@@ -736,28 +736,20 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
             routingPolicy: true,
         },
     });
-    if (endpoints.length === 0) {
-        return { examined: 0, renewed: 0, warned: 0 };
-    }
-
     const evaluated = endpoints.flatMap((endpoint) => {
         const meta = readStoredSep3415SubscriptionMetadata(endpoint.routingPolicy);
         if (!meta || !endpoint.accountId) return [];
         const decision = evaluateSep3415WebhookSubscriptionRenewalV1({
-            subscriptionId: meta.subscriptionId,
-            expiresAt: meta.expiresAt,
-            requiresMachineOnlySecret: meta.requiresMachineOnlySecret,
-            transportRequiresMachine: endpoint.targetMachineId !== null && !meta.mcpEndpointUrl,
+            ...meta,
+            targetMachineId: endpoint.targetMachineId,
             now,
         });
         if (decision.kind === "fresh") return [];
         return [{ endpoint, accountId: endpoint.accountId, meta, decision }] as const;
     });
-    const renewRouteIds = params.renewSubscription
-        ? evaluated
-            .filter(({ decision }) => decision.kind === "renewOnHomeSweep")
-            .map(({ endpoint }) => endpoint.routeId)
-        : [];
+    const renewRouteIds = evaluated
+        .filter(({ decision }) => decision.kind === "renewOnHomeSweep")
+        .map(({ endpoint }) => endpoint.routeId);
     const credentialsByRouteId = renewRouteIds.length > 0
         ? await readPluginWebhookVerificationCredentialsBatchV1({ routeIds: renewRouteIds, now }).catch(() => new Map())
         : new Map<string, ReadonlyArray<Readonly<{ credentialVersionId: string; secret: string }>>>();
@@ -785,13 +777,10 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
             }
             continue;
         }
-        if (params.renewSubscription) {
-            renewableItems.push(item);
-        }
+        renewableItems.push(item);
     }
 
-    if (params.renewSubscription && renewableItems.length > 0) {
-        const renewFn = params.renewSubscription;
+    if (renewableItems.length > 0) {
         const workerCount = Math.min(6, renewableItems.length);
         let nextIndex = 0;
         const renewedUpdates: Array<Sep3415SubscriptionPolicyUpdate | null> = new Array(renewableItems.length).fill(null);
@@ -808,7 +797,7 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
                     const activeSigningSecret = verificationCredentials[0]?.secret;
                     let renewedResult: Sep3415WebhookRenewalResultV1;
                     try {
-                        renewedResult = await renewFn({
+                        renewedResult = await renewSubscription({
                             endpointId: endpoint.id,
                             accountId,
                             subscriptionId: decision.subscriptionId,
@@ -845,5 +834,10 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
     }
 
     await updateSep3415SubscriptionPolicies(pendingUpdates);
-    return { examined: endpoints.length, renewed, warned };
+    return {
+        examined: endpoints.length,
+        renewed,
+        warned,
+        ...(endpoints.length === batchSize ? { nextEndpointId: endpoints.at(-1)!.id } : {}),
+    };
 }

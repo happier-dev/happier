@@ -1348,8 +1348,7 @@ async function admitVerifiedWebhookIngressEventInTx(params: Readonly<{
 }
 
 export type VerifiedSep3415WebhookEventInputV1 = Readonly<{
-    endpointId?: string;
-    triggerId?: string;
+    endpointId: string;
     sourceIdentity: string;
     routingSourceInstanceId: string;
     eventId: string;
@@ -1371,6 +1370,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
     event: VerifiedSep3415WebhookEventInputV1;
 }>): Promise<VerifiedSep3415WebhookEventAdmissionResultV1> {
     const { tx, accountId, event } = params;
+    if (!event.endpointId) return { kind: "noMatchingTrigger" };
     const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "exclusive");
     if (accountFence.status !== "ready" || accountFence.account.currentness.encryptionMode !== "plain") {
         // Fail closed for E2EE / unavailable accounts: never reinterpret encrypted
@@ -1380,8 +1380,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
 
     const triggers = await tx.automationTrigger.findMany({
         where: {
-            ...(event.endpointId ? { webhookEndpointId: event.endpointId } : {}),
-            ...(event.triggerId ? { id: event.triggerId } : {}),
+            webhookEndpointId: event.endpointId,
             kind: "pluginEvent",
             observationTransport: "durablePush",
             enabled: true,

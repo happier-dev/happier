@@ -15,6 +15,9 @@ import {
 import type { RetentionRule, RetentionRuleResult } from '@/app/retention/runtime/retentionRuleRegistry';
 import { log } from '@/utils/logging/log';
 
+// Scheduled ticks run under the retention lock. Resume a scan if a tick uses up its budget.
+let afterSep3415EndpointId: string | undefined;
+
 /** The webhook stores accept at most this many rows per pass. */
 const MAX_WEBHOOK_BATCH_SIZE = 500;
 
@@ -84,11 +87,16 @@ export function createIntrinsicExpiryRetentionRules(): readonly RetentionRule[] 
         intrinsicRule('sep3415WebhookSubscriptionRenewal', async (batchSize, now) => {
             const result = await sweepSep3415WebhookSubscriptionRenewalsV1({
                 batchSize,
+                ...(afterSep3415EndpointId === undefined ? {} : { afterEndpointId: afterSep3415EndpointId }),
                 now,
                 renewSubscription: renewSep3415WebhookSubscriptionOverHttpV1,
             });
-            const changed = result.renewed + result.warned;
-            return { changed, full: result.examined >= batchSize && changed > 0, examined: result.examined };
+            afterSep3415EndpointId = result.nextEndpointId;
+            return {
+                changed: result.renewed + result.warned,
+                full: result.nextEndpointId !== undefined,
+                examined: result.examined,
+            };
         }, true),
         intrinsicRule('accountEncryptionTransitionExpiry', async () => {
             // One bounded chunk of the earliest expired transition per call; the sweep
