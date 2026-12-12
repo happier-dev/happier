@@ -161,13 +161,26 @@ export async function finalizeFrozenCommit({
   const [, base, ...mergeParents] = git(['rev-list', '--parents', '-1', candidate]).trim().split(' ');
   if (!base) throw new Error('a candidate must have a parent');
   const targetRef = git(['rev-parse', '--symbolic-full-name', ref]).trim();
+  const gatePath = 'scripts/workspaces/commitGate.mjs';
+  const checkTooling = head => {
+    if (targetRef !== 'refs/heads/v0.3' || !git(['ls-tree', '--name-only', head, '--', gatePath]).trim()) return;
+    // Compare the function Node actually loaded. Reading its checkout file
+    // again could see a replacement while this writer still runs the old code.
+    const published = git(['show', `${head}:${gatePath}`]);
+    if (published.includes(finalizeFrozenCommit.toString())) return;
+    return { gate: { verdict: 'incomplete', check: 'publication tooling',
+      reason: { code: 'stale_publication_tooling', message: 'Replay on current tooling', head } } };
+  };
+  const currentTooling = () => checkTooling(git(['rev-parse', '--verify', targetRef]).trim());
+  const toolingAtStart = currentTooling();
+  if (toolingAtStart) return toolingAtStart;
   const lane = commitLane(git, candidate);
   if (targetRef === 'refs/heads/v0.3' && !lane) {
     return { gate: refusal('commit lane', ['Add one Lane: <board name> trailer to the commit message.']) };
   }
   const originalTree = git(['rev-parse', `${candidate}^{tree}`]).trim();
   const gate = await runCommitGate({ repo, base, tree: originalTree });
-  if (gate.verdict !== 'pass') return { gate };
+  if (gate.verdict !== 'pass') return currentTooling() ?? { gate };
   const changedPaths = commitChangedPaths({ repo, base, tree: originalTree }).map(({ path }) => path);
   const sdkApi = !mergeParents.length && sdkApiPathsTouched(changedPaths);
   const sdkApiEntry = `${SDK_ROOT}/scripts/apiSurfaceCli.mjs`;
@@ -223,6 +236,8 @@ export async function finalizeFrozenCommit({
 
   const publish = async ({ prepareOnly = false } = {}) => {
     const head = git(['rev-parse', '--verify', targetRef]).trim();
+    const staleTooling = checkTooling(head);
+    if (staleTooling) return staleTooling;
     let commit = candidate;
     let tree = originalTree;
     const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index') };
@@ -261,7 +276,7 @@ export async function finalizeFrozenCommit({
     if (prepareOnly) return;
     if (head !== base) {
       const replayGate = await runCommitGate({ repo, base: head, tree });
-      if (replayGate.verdict !== 'pass') return { gate: replayGate };
+      if (replayGate.verdict !== 'pass') return currentTooling() ?? { gate: replayGate };
     }
     if (regenerateSdkApi) {
       const inputsMoved = !sdkApiPacket || (tree !== originalTree
@@ -333,12 +348,17 @@ export async function finalizeFrozenCommit({
     const attempt = () => dry ? publish() : withPublicationLock({ repo, lane }, publish);
     // Prepare the replay and its manifest before joining the publication lock.
     const prepared = renderManifests ? await publish({ prepareOnly: true }) : undefined;
+    if (prepared?.gate?.check === 'publication tooling') return prepared;
     if (prepared?.renderManifest) manifests = await renderManifestPacket(prepared.renderManifest);
     result = await attempt();
     while (result.renderManifest) {
       manifests = await renderManifestPacket(result.renderManifest);
       result = await attempt();
     }
+  } catch (error) {
+    const staleTooling = currentTooling();
+    if (staleTooling) return staleTooling;
+    throw error;
   } finally {
     removeScratch();
   }
@@ -360,6 +380,10 @@ async function main(args) {
   const option = name => args.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
   const report = result => {
     if (result.verdict === 'pass') return 0;
+    if (result.verdict === 'incomplete') {
+      console.error(formatCommitGateIncomplete(result));
+      return COMMIT_GATE_EXIT.incomplete;
+    }
     console.error(formatCommitGateRefusal(result));
     return COMMIT_GATE_EXIT.refused;
   };

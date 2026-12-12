@@ -135,6 +135,37 @@ test('a different migration directory cannot reuse an existing migration timesta
   assert.equal(git('rev-parse', 'HEAD'), base);
 });
 
+test('publication with superseded gate code returns a replay status before judging the candidate', t => {
+  const gatePath = 'scripts/workspaces/commitGate.mjs';
+  const { base, git, commit, publish } = fixture(t, { [gatePath]: '// published replacement gate\n' });
+  const candidate = commit('apps/cli/assets/bundled-plugin-manifests/design.json', 'invalid JSON');
+  git('update-ref', 'refs/heads/v0.3', base);
+
+  const result = publish(candidate, 'refs/heads/v0.3');
+  assert.equal(result.status, 11, result.stderr);
+  assert.match(result.stderr, /replay on current tooling/i);
+  assert.equal(git('rev-parse', 'refs/heads/v0.3'), base);
+});
+
+test('publication waiting for its lock detects a gate replacement before publishing', async t => {
+  const gatePath = 'scripts/workspaces/commitGate.mjs';
+  const { repo, base, git, commit } = fixture(t, { [gatePath]: readFileSync(gate) });
+  const candidate = commit('additional.txt', 'queued candidate\n');
+  git('read-tree', base);
+  const newer = commit(gatePath, '// published replacement gate\n');
+  git('update-ref', 'refs/heads/v0.3', base);
+
+  const result = await finalizeFrozenCommit({
+    repo, candidate, ref: 'refs/heads/v0.3',
+  }, undefined, async (_, publish) => {
+    git('update-ref', 'refs/heads/v0.3', newer, base);
+    return await publish();
+  });
+  assert.equal(result.gate?.verdict, 'incomplete', JSON.stringify(result));
+  assert.equal(result.gate?.check, 'publication tooling');
+  assert.equal(git('rev-parse', 'refs/heads/v0.3'), newer);
+});
+
 test('a queued candidate replays from Git objects onto a new parent and conflicts settle as stale_base', t => {
   const { git, base, commit, publish } = fixture(t);
   const disjoint = commit('disjoint.txt', 'landed\n');
