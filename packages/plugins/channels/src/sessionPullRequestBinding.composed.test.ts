@@ -23,6 +23,12 @@ import { startConversationDeliveryAttempt } from './deliveryCustody.js';
 import { manageSessionPullRequestBindingForInvocation } from './management.js';
 import { channelsOperationOnlyTargetedContributionsFixture } from './testkit/operationOnlyTargetedContributionsFixture.js';
 
+function expectLinkedPullRequests(result: unknown, numbers: number[]): void {
+  const links = SessionPullRequestBindingResultV1Schema.parse(result);
+  if (links.kind !== 'links') throw new Error('Expected retained Session PR links');
+  expect(links.pullRequestLinks.map(link => link.number).sort((left, right) => left - right)).toEqual(numbers);
+}
+
 describe('registered Session PR URL attach', () => {
   it('attaches the detected URL with exact Account credentials and retains its original relationship clock', async () => {
     let currentMachineId = 'machine-1';
@@ -359,7 +365,7 @@ describe('registered Session PR URL attach', () => {
         pullRequests: [...[12, 13, 14, 15].map(number => ({ repository: 'acme/widgets', number })),
           { repository: 'ACME/Widgets', number: 13 }],
       }, { surface: 'mcp', services }));
-      expect(bulk).toMatchObject({ kind: 'links', pullRequestLinks: [12, 13, 14, 15].map(number => ({ number })) });
+      expectLinkedPullRequests(bulk, [12, 13, 14, 15]);
       // Request admission and repository setup are shared; only endpoint work
       // scales with distinct PRs. A recursive singular Action would multiply both.
       expect(execute.mock.calls.filter(([id, input]) => id === 'session.transcript.get'
@@ -368,10 +374,10 @@ describe('registered Session PR URL attach', () => {
       expect(requests.filter(request => new URL(request.url).pathname === '/repos/acme/widgets')).toHaveLength(1);
       expect(requests.filter(request => new URL(request.url).pathname === '/repos/acme/widgets/issues/13')).toHaveLength(1);
       expect(peerCompletions).toHaveLength(beforeBulkCompletion + 1);
-      expect(await core.invokeAction('session-pull-request-binding-v1', {
+      expectLinkedPullRequests(await core.invokeAction('session-pull-request-binding-v1', {
         kind: 'attach', sessionId: 'session-1', credentialRef: rejoinCredential,
         pullRequestUrls: ['https://github.com/acme/widgets/pull/13', 'https://github.com/acme/widgets/pull/14'],
-      }, { surface: 'mcp', services })).toMatchObject({ kind: 'links', pullRequestLinks: [12, 13, 14, 15].map(number => ({ number })) });
+      }, { surface: 'mcp', services }), [12, 13, 14, 15]);
       const beforeInvalidAttach = requests.length;
       await expect(core.invokeAction('session-pull-request-binding-v1', {
         kind: 'attach', sessionId: 'session-1', credentialRef: rejoinCredential,
@@ -403,8 +409,8 @@ describe('registered Session PR URL attach', () => {
       }, { surface: 'mcp', services })).toEqual({ kind: 'removed' });
       expect(execute.mock.calls.filter(([id]) => id === 'session.transcript.get')).toHaveLength(1);
       expect(requests).toHaveLength(beforeFilteredUnlink);
-      expect(await core.invokeAction('session-pull-request-binding-v1', { kind: 'list', sessionId: 'session-1' },
-        { surface: 'mcp', services })).toMatchObject({ kind: 'links', pullRequestLinks: [{ number: 14 }, { number: 15 }] });
+      expectLinkedPullRequests(await core.invokeAction('session-pull-request-binding-v1', { kind: 'list', sessionId: 'session-1' },
+        { surface: 'mcp', services }), [14, 15]);
       const remaining = bulkRelations.links.filter(link => link.pullRequest.number >= 14);
       const operands = await Promise.all(remaining.map(async link => ({ bindingId: link.bindingId,
         expectedRevision: (await state.get(link.bindingId))!.revision })));
@@ -414,8 +420,8 @@ describe('registered Session PR URL attach', () => {
       await expect(core.invokeAction('session-pull-request-binding-v1', { kind: 'unlink', sessionId: 'session-1',
         bindings: operands.map((operand, index) => index === 1 ? { ...operand, expectedRevision: operand.expectedRevision + 1 } : operand),
       }, { surface: 'mcp', services })).rejects.toMatchObject({ code: 'channels_pr_link_conflict' });
-      expect(await core.invokeAction('session-pull-request-binding-v1', { kind: 'list', sessionId: 'session-1' },
-        { surface: 'mcp', services })).toMatchObject({ kind: 'links', pullRequestLinks: [{ number: 14 }, { number: 15 }] });
+      expectLinkedPullRequests(await core.invokeAction('session-pull-request-binding-v1', { kind: 'list', sessionId: 'session-1' },
+        { surface: 'mcp', services }), [14, 15]);
       const heldLink = remaining.find(link => link.pullRequest.number === 15);
       if (!heldLink) throw new Error('Missing PR 15 relationship');
       const heldBindingRow = await state.get(heldLink.bindingId);
@@ -587,7 +593,7 @@ describe('registered Session PR URL attach', () => {
         kind: 'attach', sessionId: 'session-1', credentialRef: credential,
         pullRequests: [{ repository: 'acme/widgets', number: 21 }, { repository: 'acme/widgets', number: 22 }],
       }, { surface: 'mcp', services }));
-      expect(bulk).toMatchObject({ kind: 'links', pullRequestLinks: [{ number: 21 }, { number: 22 }] });
+      expectLinkedPullRequests(bulk, [21, 22]);
       const relations = SessionPullRequestBindingResultV1Schema.parse(await core.invokeAction('session-pull-request-binding-v1', {
         kind: 'readRelations', sessionId: 'session-1', credentialRef: credential,
       }, { surface: 'plugin', services }));
