@@ -21,6 +21,7 @@ import {
     listActionSpecMcpToolBindings,
     resolveActionExecutionPlacementForInput,
 } from "@happier-dev/protocol/actions/actionSpecs";
+import { isHomeDomainActionIdV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
 import { isSignedRootActionSpec } from "@happier-dev/protocol/actions/actionSpecNormalization";
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
 import { zodSchemaToJsonSchemaObject } from "@happier-dev/protocol/actions/actionInputJsonSchema";
@@ -326,10 +327,11 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     actionId: ActionId;
     args: unknown;
     machineId?: string;
+    generic?: true;
     dispatch: ExternalActionDaemonDispatcher | undefined;
     signal: AbortSignal;
 }>) {
-    const { app, request, actionId, args, machineId, dispatch, signal } = params;
+    const { app, request, actionId, args, machineId, generic, dispatch, signal } = params;
 
     const principal = readExternalActionRequestPrincipal(request, actionId);
     if (principal === "present_user_required") {
@@ -344,19 +346,15 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     if (!parsedInput.success) {
         return formatMcpActionFailure(actionInputValidationFailure(parsedInput.error));
     }
-    const placement = resolveActionExecutionPlacementForInput(spec, parsedInput.data, undefined, "mcp");
-    const readPort = placement === "account" ? resolveHomeAccountRead(actionId) : undefined;
-    const machineCatalog = machineId !== undefined && readPort?.machineCatalog === true;
-    if (machineId !== undefined && placement === "account" && !machineCatalog) {
-        return formatMcpToolError("invalid_parameters", { message: "This Account Action does not accept a Machine target." });
-    }
-    const homeAccountRead = machineCatalog ? undefined : readPort;
-    // Account inventory has no Machine or Session selector that can witness a PAT target grant.
+    const tryHome = machineId === undefined
+        && resolveActionExecutionPlacementForInput(spec, parsedInput.data, undefined, "mcp") === "account";
+    const homeAccountRead = tryHome ? resolveHomeAccountRead(actionId) : undefined;
+    const homeDomain = tryHome && !homeAccountRead && spec.serverTransport !== undefined && isHomeDomainActionIdV1(actionId);
     const target = machineId !== undefined ? { kind: "machine" as const, machineId }
-        : homeAccountRead ? undefined : await resolveRemoteMcpActionTarget(actionId, args, principal.accountId);
-    // Machine admission owns the exact qualified identity and target grant.
-    const machineOwned = actionId === ACTION_INVOKE_ACTION_ID_V1 || machineCatalog;
-    if (request.apiTokenPrincipal && !machineOwned) {
+        : homeAccountRead ? undefined : await resolveRemoteMcpActionTarget(actionId, parsedInput.data, principal.accountId);
+    // Generic calls without a Home port use the same dispatcher admission as exact HTTP.
+    const receiverOwned = actionId === ACTION_INVOKE_ACTION_ID_V1 || (generic && !homeAccountRead && !homeDomain);
+    if (request.apiTokenPrincipal && !receiverOwned) {
         const grantCheck = evaluateApiTokenGrantV1({
             grant: request.apiTokenPrincipal.grant,
             actionId,
@@ -370,7 +368,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     }
 
     const admission = await admitHeadlessAction({ actionId, actionInput: parsedInput.data, principal, surface: "mcp",
-        ...(machineOwned ? { approvalOwner: "receiver" } : {}),
+        ...(receiverOwned ? { approvalOwner: "receiver" } : {}),
     });
     if (!admission.ok) {
         if (admission.errorCode === "approval_required") {
@@ -438,7 +436,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     // Native Home handlers own their credential and content admission.
     // Carry the exact admitted input into execution rather than raw args.
     const admittedInput = parsedInput.data;
-    if (placement === "account" && !readPort) {
+    if (homeDomain) {
         const result = await executeAdmittedHomeDomainAction(
             app,
             request,
@@ -477,7 +475,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
             actionId,
             envelope,
             principal,
-            ...(machineOwned ? { homeMcp: true } : {}),
+            ...(receiverOwned ? { homeMcp: true } : {}),
         },
         { signal },
     );
@@ -593,7 +591,7 @@ export function registerRemoteMcpRoutes(
                 return executeRemoteMcpToolCall({
                     app, request, actionId: spec.id,
                     args: contribution ? { action: contribution, input } : input === undefined ? {} : input,
-                    machineId, dispatch, signal: mcpReq.signal,
+                    machineId, generic: true, dispatch, signal: mcpReq.signal,
                 });
             }
             const actionId = resolveStandaloneRemoteMcpActionId(params.name);

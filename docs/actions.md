@@ -5533,9 +5533,11 @@ Accounts without a Machine. The generic `action_execute` tool accepts an
 `actionId` and its `input`. Use `machineId` with `action.spec.search` or
 `action.spec.get` to read the selected Machine's installed Actions, then use
 that Machine and the returned qualified Action id to invoke a contribution.
-This path requires matching 0.3 Home and daemon builds. The daemon uses the
-connection's authenticated requester, token scope, and MCP Action policy for
-the selected contribution. Protected plaintext requests from E2EE Accounts
+For a generic call with `machineId`, Home resolves the selected Machine and
+checks the API token grant through the same admission path as an exact HTTP
+Action request. This path requires matching 0.3 Home and daemon builds. The
+daemon uses the connection's authenticated requester, token scope, and MCP
+Action policy for the selected contribution. Protected plaintext requests from E2EE Accounts
 return `e2ee_machine_required` through this transport.
 
 Standalone MCP admits External Session Actions through the shared CLI executor before

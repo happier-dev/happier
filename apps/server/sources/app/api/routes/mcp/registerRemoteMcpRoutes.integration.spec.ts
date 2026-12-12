@@ -7,7 +7,7 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 import { remoteMcpTestRequest } from "./remoteMcpTestWire";
 
 import { API_TOKEN_FULL_GRANT_V1, decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
-import { ACCOUNT_PLAN_GET_ACTION_ID } from "@happier-dev/protocol/actions/actionIds";
+import { ACCOUNT_PLAN_GET_ACTION_ID, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
 import { APPROVAL_ARTIFACT_KINDS_V1 } from "@happier-dev/protocol/approvals/approvalArtifactKindV1";
 import { ApiTokenGrantV1Schema } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID, PluginAvailabilityActionHttpPathsV1 } from "@happier-dev/protocol/plugins/availability/actions";
@@ -22,6 +22,7 @@ import {
 } from "@happier-dev/protocol/mcp/protocol2026V1";
 
 import { registerWorkflowRunStorageRoutes } from "@/app/api/routes/automations/registerWorkflowRunStorageRoutes";
+import { registerExternalActionRoutes } from "@/app/api/routes/actions/registerExternalActionRoutes";
 import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
 import { registerDeploymentRoutes } from "@/app/api/routes/deployments/deploymentRoutes";
 import { registerDiscussionRoutes } from "@/app/api/routes/discussions/registerDiscussionRoutes";
@@ -703,9 +704,11 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         }
     });
 
-    it("dispatches a Plain Account's admitted target to its daemon and preserves the E2EE refusal", async () => {
+    it("dispatches admitted targets and keeps generic Workflow Machine selection in parity with HTTP", async () => {
         const io = new Server({ transports: ["websocket"] });
-        const app = createTestApp(createExternalActionDaemonDispatcher({ io }));
+        const dispatch = createExternalActionDaemonDispatcher({ io });
+        const app = createTestApp(dispatch);
+        registerExternalActionRoutes(app, { dispatch });
         io.attach(app.server);
         let daemon: ReturnType<typeof connectSocket> | undefined;
         try {
@@ -838,6 +841,49 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             expect(received.slice(2)).toMatchObject([
                 { actionId: "action.spec.search", executionAuthorization: { binding: { homeMcp: true } } },
                 { actionId: "action.spec.get", executionAuthorization: { binding: { homeMcp: true } } },
+            ]);
+
+            const workflowActionId = WORKFLOW_DEFINITION_LIST_ACTION_ID_V1;
+            const otherMachine = await db.machine.create({ data: {
+                id: crypto.randomUUID(), accountId: plain.id, installationId: crypto.randomUUID(),
+                metadata: machine.metadata, dataEncryptionKey: machine.dataEncryptionKey,
+                active: true, operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+                operationProtocolCapabilitiesRevision: 1,
+            } });
+            const workflowPat = await auth.createApiToken({
+                accountId: plain.id, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(plain.id, "Exact Workflow Machine parity"),
+                grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+                    actions: { families: [], ids: [workflowActionId] },
+                    targets: { machines: [machine.id], sessions: [] },
+                }),
+            });
+            const callBoth = async (machineId?: string) => {
+                const input = { limit: 1 };
+                const http = await app.inject({
+                    method: "POST", url: `/v1/actions/${workflowActionId}`,
+                    headers: { authorization: `Bearer ${workflowPat.token}` },
+                    payload: { v: 1, requestId: crypto.randomUUID(), input,
+                        ...(machineId ? { target: { kind: "machine", machineId } } : {}) },
+                });
+                const mcp = await call(workflowPat.token, "action_execute", {
+                    actionId: workflowActionId, input, ...(machineId ? { machineId } : {}),
+                });
+                return { http: http.json(), mcp };
+            };
+            const selected = await callBoth(machine.id);
+            expect(selected.http.execution).toEqual({ ok: true, result: { admittedTargetConfirmed: true } });
+            expect(selected.mcp).toEqual({ isError: undefined, payload: selected.http.execution.result });
+            const denied = await callBoth(otherMachine.id);
+            expect(denied.http.error).toBe("credential_scope_denied");
+            expect(denied.mcp).toMatchObject({ isError: true, payload: { errorCode: denied.http.error } });
+            const absent = await callBoth();
+            expect(absent.http.execution).toMatchObject({ ok: false, errorCode: "target_required" });
+            expect(absent.mcp).toMatchObject({ isError: true, payload: { errorCode: absent.http.execution.errorCode } });
+            expect(received.slice(4)).toMatchObject([
+                { actionId: workflowActionId, envelope: { target: { kind: "machine", machineId: machine.id } } },
+                { actionId: workflowActionId, envelope: { target: { kind: "machine", machineId: machine.id } },
+                    executionAuthorization: { binding: { homeMcp: true } } },
             ]);
         } finally {
             daemon?.disconnect();
