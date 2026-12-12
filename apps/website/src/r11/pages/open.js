@@ -83,7 +83,7 @@ const currencyName = (cur) => {
 };
 const pos = (v) => Math.max(0, v);
 const GOAL_NAME = { servers: 'Servers', ai: 'AI tools', everything: 'Everything' };
-const LEAD = 'Costs are what it takes to build and run Happier; income is what people chose to pay.';
+const LEAD = 'Costs are what it takes to build and run Happier. Income shows what reached the bank.';
 
 let finances = null;
 let chart = null; // { shown, future, scale } while figures are on the page
@@ -104,17 +104,17 @@ function renderMoney() {
   const srvN = F.goals.find((g) => g.id === 'servers')?.plusMembersToCover ?? null; const allN = everything?.plusMembersToCover ?? null;
   const note = srvN !== null && allN !== null ? `Servers are covered at ${srvN} Plus members; everything at about ${allN}.` : srvN !== null ? `Servers are covered at ${srvN} Plus members.` : '';
   const p = last.people;
-  const people = p ? [`${p.supporters} Supporter Pack`, ...(p.lite !== null ? [`${p.lite} Lite`] : []), `${p.plus} Plus`, `${p.teamSeats} team seats`].join(' · ') : '';
+  const people = p ? [`Supporter and sponsor contributions (${p.supporters})`, ...(p.lite !== null ? [`${p.lite} Lite`] : []), `${p.plus} Plus`, `${p.teamSeats} team seats`].join(' · ') : '';
   const fx = F.fx ? `<p class="fx">Converted to ${esc(currencyName(cur))} at ${F.fx.sourceUrl ? `<a class="ul" href="${esc(F.fx.sourceUrl)}" rel="noopener">${esc(F.fx.source)}</a>` : esc(F.fx.source)}.</p>` : '';
   const rows = shown.map((m) => `<tr><th scope="row">${monthName(m.month, 'long')}</th><td>${money(m.costs.servers, cur)}</td><td>${money(m.costs.ai, cur)}</td><td>${money(m.costsTotal, cur)}</td><td>${money(m.incomeReceived, cur)}</td></tr>`).join('');
   host.innerHTML = `<div class="msheet sheet">
-    <section class="mcell mcell--gauge"><div class="wh"><b>Covered this month</b><span>income pays the servers first</span></div>
+    <section class="mcell mcell--gauge"><div class="wh"><b>Estimated coverage</b><span>income pays the servers first</span></div>
       <div class="gauge"><canvas data-cover="${(everything?.coveredPercent ?? 0) / 100}" data-size="148" aria-hidden="true"></canvas>
         <div class="lim">${F.goals.map((g) => `<div><span>${GOAL_NAME[g.id]}</span><span class="track" role="meter" aria-label="${GOAL_NAME[g.id]}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(g.coveredPercent)}"><b style="--v:${g.coveredPercent}%"></b></span><span class="pc">${Math.round(g.coveredPercent)}%</span></div>`).join('')}</div>
       </div>${note ? `<p class="lim-note">${note}</p>` : ''}</section>
-    <section class="mcell mcell--paid"><div class="wh"><b>Paid this month</b><span>${monthName(last.month, 'long')}</span></div>
-      <div class="big">${money(last.earned, cur)}<small>earned</small></div>
-      ${people ? `<p class="lim-note">Paying people: ${people}</p>` : ''}</section>
+    <section class="mcell mcell--paid"><div class="wh"><b>Provider earnings</b><span>${monthName(last.month, 'long')}</span></div>
+      <div class="big">${money(last.earned, cur)}<small>estimated</small></div>
+      ${people ? `<p class="lim-note">${people}</p>` : ''}</section>
     <section class="mcell mcell--full"><div class="wh"><b>Operating and development costs</b><span>monthly${shown.length < COLUMNS ? ' · the months ahead fill in as they happen' : ''}</span></div>
       <div class="chart" data-chart role="img" aria-label="Operating and development costs, ${shown.length} months, in ${esc(currencyName(cur))}">${[...shown, ...future].map(() => '<canvas></canvas>').join('')}</div>
       <div class="xl" aria-hidden="true">${[...shown.map((m) => m.month), ...future].map((m) => `<span>${monthName(m, 'short')}</span>`).join('')}</div>
