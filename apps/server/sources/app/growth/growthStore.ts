@@ -370,12 +370,12 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         });
     }
 
-    function acknowledgeMachineImport(siteId: string, revision: number): Promise<WriteResult> {
+    function markMoveImported(siteId: string, revision: number, targetKind: GrowthPlacementDestination['kind']): Promise<WriteResult> {
         return inTx(async tx => {
             const key = placementKey(siteId);
             const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
             if (!current || current.revision !== revision || current.placement.kind !== 'moving'
-                || current.placement.to.kind !== 'machine') return conflict;
+                || current.placement.to.kind !== targetKind) return conflict;
             if (current.placement.imported) return { ok: true };
             await tx.userKVStore.update({
                 where: { accountId_key: { accountId, key } },
@@ -508,15 +508,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             });
             return { ok: true };
         }),
-        finishCloudImport: (siteId, revision) => inTx(async tx => {
-            const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
-            if (!current || current.revision !== revision || current.placement.kind !== 'moving'
-                || current.placement.to.kind !== 'cloud') return conflict;
-            if (current.placement.imported) return { ok: true };
-            await tx.userKVStore.update({ where: { accountId_key: { accountId, key: placementKey(siteId) } },
-                data: { value: placementBytes({ ...current.placement, imported: true }) } });
-            return { ok: true };
-        }),
+        finishCloudImport: (siteId, revision) => markMoveImported(siteId, revision, 'cloud'),
         finishMove,
         async moveSitePlacement({ siteId, revision, destination, transfer, termsAcceptance }) {
             if (transfer && (transfer.revision !== revision + 1 || transfer.kind !== destination.kind)) return conflict;
@@ -533,7 +525,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 || !sameDestination(moving.placement.to, destination)) return conflict;
             if (!moving.placement.imported) {
                 if (!transfer) return moving;
-                const imported = await acknowledgeMachineImport(siteId, moving.revision);
+                const imported = await markMoveImported(siteId, moving.revision, 'machine');
                 if (!imported.ok) return imported;
             }
             return finishMove(siteId, moving.revision);
