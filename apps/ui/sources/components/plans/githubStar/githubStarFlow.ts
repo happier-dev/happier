@@ -24,10 +24,9 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
  * record the close here.
  */
 export type SupporterAsk = 'star' | 'supporter_prompt';
-export type GithubStarAnswer = Extract<
-  GithubStarStatusResultV1,
-  { status: 'starred' | 'unstarred' }
->;
+export type GithubStarAnswer =
+  | Readonly<{ status: 'starred' }>
+  | Extract<GithubStarStatusResultV1, { status: 'unstarred' }>;
 
 const execute = createFrontDoorActionExecute();
 let markers: MMKV | undefined;
@@ -99,7 +98,7 @@ export async function readGithubStarStatus(
 
 /**
  * Plans & Supporters has no Session to name a Machine: ask the Home's owned Machines, most recently
- * active first, until one answers. Null when none does, so the caller opens GitHub instead.
+ * active first and those with no known activity last, until one answers. Null when none does, so the caller opens GitHub instead.
  */
 export async function readOwnedMachineGithubStarStatus(
   lifetime: ActiveServerAccountScopeLifetime,
@@ -107,11 +106,11 @@ export async function readOwnedMachineGithubStarStatus(
   const candidates = resolveVisibleMachinesForActiveServerFromState(
     getStorage().getState(),
   )
-    .filter((machine) => !machine.isShared)
+    .filter((machine) => machine.isShared === false)
     .map((machine) => ({
       id: machine.id,
       presence: resolveMachinePresence(machine),
-      activeAt: readMachineActivity(machine).activeAt,
+      activeAt: readMachineActivity(machine).activeAt ?? 0,
     }))
     .filter((machine) => machine.presence !== 'offline')
     .sort(
@@ -123,7 +122,9 @@ export async function readOwnedMachineGithubStarStatus(
     if (!lifetime.isCurrent()) return null;
     try {
       const answer = await readGithubStarStatus(lifetime, candidate.id);
-      if (answer.status === 'starred' || answer.status === 'unstarred')
+      if (answer.status === 'starred')
+        return { machineId: candidate.id, answer: { status: 'starred' } };
+      if (answer.status === 'unstarred')
         return { machineId: candidate.id, answer };
     } catch {
       log.log('GitHub star status unavailable on a Machine');
