@@ -21,10 +21,7 @@ import type { HappierProcessRootSource } from '@/daemon/processes/roots/listHapp
 export type VoiceInferenceWorkerHandle = Readonly<
   VoiceInferenceWorkerLifecycleHandle
   & VoiceInferenceWorkerExecutionHandle
-  & {
-    readProcessRoots(): readonly HappierProcessRootSource[];
-    getPublicModelPacks(): Promise<DaemonPublicVoiceModelPackRuntime | null>;
-  }
+  & { readProcessRoots(): readonly HappierProcessRootSource[] }
 >;
 
 export async function startVoiceInferenceWorker(params?: Readonly<{
@@ -90,7 +87,6 @@ export async function startVoiceInferenceWorker(params?: Readonly<{
   const worker: VoiceInferenceWorkerHandle = {
     ...publicLifecycle,
     ...executionHandle,
-    getPublicModelPacks: async () => params?.publicModelPacks ?? null,
     readProcessRoots: () => forkedHandle?.readProcessRoots(() => worker.stop()) ?? [],
     stop: async () => {
       try {

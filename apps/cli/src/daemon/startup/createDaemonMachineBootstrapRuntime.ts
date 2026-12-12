@@ -13,7 +13,7 @@ import { logger } from '@/ui/logger';
 import type { AutomationWorkerHandle, startAutomationWorker } from '../automation/automationWorker';
 import type { MemoryWorkerHandle } from '../memory/memoryWorker';
 import type { VoiceInferenceWorkerHandle } from '../voiceInference/voiceInferenceWorker';
-import { createDeferredVoiceInferenceWorker } from '../voiceInference/createDeferredVoiceInferenceWorker';
+import { createDeferredInferenceWorker, type DeferredInferenceWorker } from '../inference/createDeferredInferenceWorker';
 import type { DaemonPublicVoiceModelPackRuntime } from '../voiceInference/publicModelPacks/runtime';
 import { configuration } from '@/configuration';
 import { watchLastCliUpdateResult } from '@happier-dev/cli-common/firstPartyRuntime';
@@ -346,7 +346,10 @@ export function createDaemonMachineBootstrapRuntime(
       close(): Promise<void>;
     }>>;
   }>,
-): BootstrapRuntime & Pick<ApiMachineClient, 'retireProjectFiniteExecution'> {
+): BootstrapRuntime & Pick<ApiMachineClient, 'retireProjectFiniteExecution'> & Readonly<{
+  readInferenceWorker: () => DeferredInferenceWorker | null;
+  stopInferenceWorker: () => Promise<void>;
+}> {
   // The same authenticated constructor facts used by Machine work-summary
   // composition. A later claim cannot choose its Account, Home or installation.
   const automationHomeId = params.requesterServerId ?? configuration.activeServerId;
@@ -404,25 +407,25 @@ export function createDaemonMachineBootstrapRuntime(
     workspaceSyncReadiness = readiness;
     publishWorkspaceSyncEvent();
   };
-  let worker: VoiceInferenceWorkerHandle | null = null;
+  let worker: DeferredInferenceWorker | null = null;
   let workerMachineId: string | null = null;
-  function readOrStartInferenceWorker(runtimeMachineId: string, accountId: string | null): VoiceInferenceWorkerHandle {
+  function readOrStartInferenceWorker(runtimeMachineId: string, accountId: string | null): DeferredInferenceWorker {
     if (worker && workerMachineId === runtimeMachineId) return worker;
     if (worker) throw new Error('inference_worker_machine_identity_changed');
     workerMachineId = runtimeMachineId;
-    worker = createDeferredVoiceInferenceWorker(async () => {
-        const [{ startVoiceInferenceWorker }, { createDaemonPublicVoiceModelPackRuntime }, { readVoiceInferencePaths }] = await Promise.all([
-          import('../voiceInference/voiceInferenceWorker'),
-          import('../voiceInference/publicModelPacks/runtime'),
-          import('../voiceInference/voiceInferencePaths'),
-        ]);
-        const publicModelPacks = accountId ? createDaemonPublicVoiceModelPackRuntime({
-          accountId, machineId: runtimeMachineId, happyHomeDir: configuration.happyHomeDir,
-          paths: readVoiceInferencePaths(),
-        }) : undefined;
-        const worker = await startVoiceInferenceWorker({ publicModelPacks });
-        return { worker, publicModelPacks: publicModelPacks ?? null };
-      }, params.onPublicVoiceModelPackRuntimeReady);
+    worker = createDeferredInferenceWorker(async () => {
+      const [{ startVoiceInferenceWorker }, { createDaemonPublicVoiceModelPackRuntime }, { readVoiceInferencePaths }] = await Promise.all([
+        import('../voiceInference/voiceInferenceWorker'),
+        import('../voiceInference/publicModelPacks/runtime'),
+        import('../voiceInference/voiceInferencePaths'),
+      ]);
+      const publicModelPacks = accountId ? createDaemonPublicVoiceModelPackRuntime({
+        accountId, machineId: runtimeMachineId, happyHomeDir: configuration.happyHomeDir,
+        paths: readVoiceInferencePaths(),
+      }) : undefined;
+      const worker = await startVoiceInferenceWorker({ publicModelPacks });
+      return { worker, publicModelPacks: publicModelPacks ?? null };
+    }, params.onPublicVoiceModelPackRuntimeReady);
     return worker;
   }
   let workspaceSyncService: ApiMachineClientLifecycleDependencies['workspaceSync'];
@@ -1010,7 +1013,6 @@ export function createDaemonMachineBootstrapRuntime(
     loadLocalSessionMetadataForHandoff: params.loadLocalSessionMetadataForHandoff,
     beforeShutdown: async () => {
       workflowRecoveryCancellation.abort();
-      params.onPublicVoiceModelPackRuntimeReady?.(null, null);
       unsubscribeResourcePublication?.();
       unsubscribeResourcePublication = null;
       unsubscribeLocalServiceSummary?.();

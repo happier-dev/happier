@@ -1,15 +1,20 @@
 import { logger } from '@/ui/logger';
 
-import type { DaemonPublicVoiceModelPackRuntime } from './publicModelPacks/runtime';
-import type { VoiceInferenceWorkerHandle } from './voiceInferenceWorker';
-import { createRuntimeUnavailableError, createVoiceInferenceError } from './voiceInferenceWorker.shared';
+import type { DaemonPublicVoiceModelPackRuntime } from '../voiceInference/publicModelPacks/runtime';
+import type { VoiceInferenceWorkerHandle } from '../voiceInference/voiceInferenceWorker';
+import { createRuntimeUnavailableError, createVoiceInferenceError } from '../voiceInference/voiceInferenceWorker.shared';
 
-export function createDeferredVoiceInferenceWorker(
+export type DeferredInferenceWorker = VoiceInferenceWorkerHandle & Readonly<{
+  getPublicModelPacks(): Promise<DaemonPublicVoiceModelPackRuntime | null>;
+}>;
+
+export function createDeferredInferenceWorker(
   start: () => Promise<{ worker: VoiceInferenceWorkerHandle; publicModelPacks: DaemonPublicVoiceModelPackRuntime | null }>,
   onReady?: (runtime: DaemonPublicVoiceModelPackRuntime | null, worker: VoiceInferenceWorkerHandle | null) => void,
-): VoiceInferenceWorkerHandle {
+): DeferredInferenceWorker {
   let initialization: Promise<VoiceInferenceWorkerHandle> | undefined;
   let readyWorker: VoiceInferenceWorkerHandle | undefined;
+  let readyPublicModelPacks: DaemonPublicVoiceModelPackRuntime | null = null;
   let stopping: Promise<void> | undefined;
 
   const getWorker = async () => {
@@ -21,6 +26,7 @@ export function createDeferredVoiceInferenceWorker(
     }).then(({ worker, publicModelPacks }) => {
       if (!stopping) {
         readyWorker = worker;
+        readyPublicModelPacks = publicModelPacks;
         onReady?.(publicModelPacks, worker);
       }
       return worker;
@@ -34,6 +40,7 @@ export function createDeferredVoiceInferenceWorker(
     stop: () => stopping ??= (async () => {
       const ready = readyWorker;
       readyWorker = undefined;
+      readyPublicModelPacks = null;
       try {
         if (ready) onReady?.(null, null);
       } finally {
@@ -41,7 +48,10 @@ export function createDeferredVoiceInferenceWorker(
         await worker?.stop();
       }
     })(),
-    getPublicModelPacks: async () => (await getWorker()).getPublicModelPacks(),
+    getPublicModelPacks: async () => {
+      await getWorker();
+      return readyPublicModelPacks;
+    },
     getStatus: async () => (await getWorker()).getStatus(),
     listModels: async () => (await getWorker()).listModels(),
     getModelsStatus: async (...args) => (await getWorker()).getModelsStatus(...args),

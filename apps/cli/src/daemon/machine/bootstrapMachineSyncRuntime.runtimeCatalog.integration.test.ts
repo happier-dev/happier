@@ -141,7 +141,6 @@ function requireManagedConnectionStateListener(
 function createVoiceInferenceWorkerHandle(): VoiceInferenceWorkerHandle {
     return {
         readProcessRoots: () => [],
-        getPublicModelPacks: async () => null,
         stop: vi.fn(async () => {}),
         getStatus: vi.fn(async () => ({
             serviceState: 'ready' as const,

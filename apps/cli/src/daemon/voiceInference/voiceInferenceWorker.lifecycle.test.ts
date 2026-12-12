@@ -458,12 +458,12 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     const homeDir = await createHomeDir();
     await importLifecycleModuleForHome(homeDir);
     const { createLocalInferenceService } = await import('../inference/createLocalInferenceService');
-    const { createDeferredVoiceInferenceWorker } = await import('./createDeferredVoiceInferenceWorker');
+    const { createDeferredInferenceWorker } = await import('../inference/createDeferredInferenceWorker');
     const { BIREFNET_LITE_MODEL_PACK_ID } = await import('@happier-dev/protocol/modelPacks/catalog');
     const { readVoiceInferencePaths } = await import('./voiceInferencePaths');
     const stats = vi.mocked(stat);
     stats.mockClear();
-    const worker = createDeferredVoiceInferenceWorker(async () => ({
+    const worker = createDeferredInferenceWorker(async () => ({
       worker: await startVoiceInferenceWorker(), publicModelPacks: null,
     }));
     disposeRuntimes.push(worker.stop);

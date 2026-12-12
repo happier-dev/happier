@@ -1269,7 +1269,6 @@ describe('ApiMachineClient transports', () => {
     // The native inference/model worker is the OS boundary; RPC registration and policy remain real.
     const voiceInference: VoiceInferenceWorkerHandle = {
       readProcessRoots: () => [],
-      getPublicModelPacks: async () => null,
       stop: vi.fn(async () => {}),
       getStatus: vi.fn(async () => ({
         serviceState: 'ready' as const,
