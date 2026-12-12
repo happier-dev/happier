@@ -131,10 +131,21 @@ export async function resolveStackRuntimeLaunchContext({ argv = [], env = proces
       return { launch: { entrypoint: built.entrypoint, cliDir: built.cliDir, env: built.env ?? {} }, identity: built.identity };
     };
     if (purpose === 'daemon-start') {
-      const selected = liveSource ? null : await readSelected();
-      const sourceRuntimeLaunchUpdate = selected?.sourceTree || selected?.sourceCapture?.revision
-        ? { launch: { entrypoint: selected.entrypoint, cliDir: selected.cliDir, env: selected.env ?? {} }, identity: selected.identity }
-        : await prepareSource(false);
+      // Start and restart consume the Stack's selection. An explicit capture
+      // boundary belongs to the producer that can satisfy it.
+      const selected = sourceCapturedAfter == null ? await readSelected() : null;
+      if (selected) {
+        const launch = { entrypoint: selected.entrypoint, cliDir: selected.cliDir, env: selected.env ?? {} };
+        try {
+          const cliLaunchSpec = await resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: launch, env });
+          return { ...sourceContext, sourceRuntimeLaunchUpdate: { launch, identity: selected.identity }, cliLaunchSpec };
+        } catch (error) {
+          const pinned = !liveSource && (selected.sourceTree || selected.sourceCapture?.revision);
+          if (pinned || error?.code !== 'SOURCE_RUNTIME_RELOAD_REQUIRED') throw error;
+          console.error(`[source-bundle] selected daemon dependencies require reload (${error.subtype}); preparing current source`);
+        }
+      }
+      const sourceRuntimeLaunchUpdate = await prepareSource(false);
       return { ...sourceContext, sourceRuntimeLaunchUpdate,
         cliLaunchSpec: await resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: sourceRuntimeLaunchUpdate.launch, env }) };
     }

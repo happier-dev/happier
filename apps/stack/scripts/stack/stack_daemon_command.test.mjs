@@ -11,6 +11,7 @@ import { prepareStubHappierCliDependencies } from '../testkit/core/stub_happier_
 import { resolveStackDaemonCommandContext } from './stack_daemon_command.mjs';
 import { sanitizeStackTestRunnerEnv } from '../utils/test/test_env.mjs';
 import { stopLocalDaemon } from '../daemon.mjs';
+import { resolveStackAuthCliLaunch } from '../utils/auth/stack_guided_login.mjs';
 import { recordStackRuntimeStart } from '../utils/stack/runtime_state.mjs';
 import { resolveStackBaseDir } from '../utils/paths/paths.mjs';
 
@@ -71,13 +72,46 @@ test('daemon stop reaches retained cleanup while stale source status stays refus
     { code: 'SOURCE_RUNTIME_RELOAD_REQUIRED' });
 });
 
+test('named start and restart use the selected checkout daemon without a source producer', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-selected-checkout-daemon-' });
+  const stackName = 'selected-checkout-daemon';
+  const rootDir = fixture.path('unavailable-producer/apps/stack');
+  const env = { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root,
+    repoDir: fixture.path('unavailable-producer') }), HAPPIER_STACK_STACK: stackName,
+    HAPPIER_STACK_CLI_HOME_DIR: fixture.path('cli'), HAPPIER_STACK_RUNTIME_MODE: 'live' };
+  const { baseDir } = resolveStackBaseDir(stackName, env);
+  const bundleDir = join(dirname(baseDir), 'source-bundles', 'runtime-selected-checkout');
+  const cliDir = join(bundleDir, 'apps', 'cli');
+  const entrypoint = join(cliDir, 'src', 'index.mjs');
+  const markerPath = fixture.path('installed/node_modules/.happier-stack-dependencies-ready');
+  const generationPath = fixture.path('installed/dependency-install.lock.generation');
+  const install = { identity: 'current-install', generation: 'g1', completedGeneration: 'g1', writerActive: false };
+  await mkdir(join(cliDir, 'src'), { recursive: true });
+  await mkdir(dirname(markerPath), { recursive: true });
+  await mkdir(join(baseDir, 'source-runtime'), { recursive: true });
+  await writeFile(entrypoint, 'export const selected = true;\n');
+  await writeFile(markerPath, JSON.stringify(install));
+  await writeFile(generationPath, JSON.stringify(install));
+  await writeFile(join(bundleDir, 'source-bundle.json'), JSON.stringify({ identity: 'checkout-identity', entrypoint, cliDir,
+    dependencyPublication: { ...install, markerPath, generationPath }, runtimeDependencyClosure: { identity: 'linked', imports: [] } }));
+  await writeFile(join(baseDir, 'source-runtime', 'selected-daemon.json'), JSON.stringify({ entrypoint }));
+  assert.equal((await resolveStackAuthCliLaunch({ rootDir, env })).cliLaunchSpec?.entrypoint, entrypoint);
+
+  for (const [argv, identity] of [[['start'], 'named'], [['restart'], 'default'], [['restart', '--if-source-stale'], 'named']]) {
+    const activeRuntimeState = { script: 'dev.mjs', sourceRuntimeIdentities: { daemon: { loaded: 'checkout-identity' } } };
+    const context = await resolveStackDaemonCommandContext({ rootDir, stackName, env, identity, argv, activeRuntimeState });
+    assert.equal(context.cliEntrypoint, entrypoint);
+    assert.equal(context.sourceRuntimeLaunchUpdate?.identity, 'checkout-identity');
+  }
+});
+
 // P03-INFRA-ASKS (FLEET DISPATCH 11-18): repo-dev is a live (`stack dev`) Stack. Its
 // selected daemon capture links the moving dependency installation, so each
 // dependency publication makes it refuse (`closure_changed`). A named daemon start
 // must prepare current source like the default daemon, not join that selection.
 test('a named daemon on a live Stack prepares current source instead of joining a stale selection', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-live-named-daemon-' });
-  const repoDir = fileURLToPath(new URL('../../../../', import.meta.url));
+  const repoDir = fixture.path('unavailable-producer');
   const stackName = 'live-named-daemon';
   const env = { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root, repoDir }),
     HAPPIER_STACK_CLI_HOME_DIR: fixture.path('cli'), HAPPIER_STACK_STACK: stackName, HAPPIER_STACK_RUNTIME_MODE: 'live' };
@@ -98,13 +132,9 @@ test('a named daemon on a live Stack prepares current source instead of joining 
     runtimeDependencyClosure: { identity: 'previous-closure', imports: [] } }));
   await mkdir(join(stackBaseDir, 'source-runtime'), { recursive: true });
   await writeFile(join(stackBaseDir, 'source-runtime', 'selected-daemon.json'), JSON.stringify({ entrypoint }));
-  // The fixture checkout has no sources, so current-source preparation fails at the
-  // producer: the point is that the start reaches preparation instead of refusing.
-  const emptyRoot = fixture.path('empty-checkout/apps/stack');
-  await mkdir(emptyRoot, { recursive: true });
-  const error = await resolveStackDaemonCommandContext({ rootDir: emptyRoot, stackName, identity: 'qa-named', env,
-    argv: ['start', '--runtime=source'], activeRuntimeState: null }).then(() => null, caught => caught);
-  assert.notEqual(error?.code, 'SOURCE_RUNTIME_RELOAD_REQUIRED', 'a live named start must not join the stale selection');
+  await assert.rejects(resolveStackDaemonCommandContext({ rootDir: join(repoDir, 'apps/stack'), stackName,
+    identity: 'qa-named', env, argv: ['start', '--runtime=source'], activeRuntimeState: { script: 'dev.mjs' } }),
+  { code: 'source_runtime_producer_unavailable', reason: 'ENOENT' });
 });
 
 const revision = 'a'.repeat(40);
@@ -144,7 +174,7 @@ for (const [representation, revisionMetadata] of [
 }
 
 for (const action of ['start', 'restart']) {
-test(`live source daemon ${action} prepares current source while status retains the incumbent launch`, async t => {
+test(`live source daemon ${action} builds once when unselected and adopts the completed bundle on repeat`, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-source-daemon-refresh-', registerCleanup: false });
   t.after(async () => {
     const makeWritable = async directory => {
@@ -207,8 +237,20 @@ test(`live source daemon ${action} prepares current source while status retains 
   const emitted = await import(pathToFileURL(restart.cliEntrypoint).href);
   assert.equal(emitted.sourceReload, 'current-source');
   assert.equal(emitted.transportRevision, 'first-route');
+  const bundleDir = dirname(dirname(restart.sourceRuntimeLaunchUpdate.launch.cliDir));
+  const bundleRoot = dirname(bundleDir);
+  const readOutputDirectories = async () => (await readdir(bundleRoot, { withFileTypes: true }))
+    .filter(entry => entry.isDirectory() && /^(?:bundle|runtime)-/.test(entry.name)).map(entry => join(bundleRoot, entry.name));
+  assert.deepEqual(await readOutputDirectories(), [bundleDir], 'no selection produces exactly one bundle');
   await writeFile(transportSource, 'export const transportRevision = "current-route";');
-  const refreshed = await resolveStackDaemonCommandContext({ ...input, argv: [action, '--runtime=source'],
+  const reused = await resolveStackDaemonCommandContext({ ...input, argv: [action, '--runtime=source'],
+    activeRuntimeState: { ...input.activeRuntimeState, script: 'dev.mjs' } });
+  assert.equal(reused.cliEntrypoint, restart.cliEntrypoint, 'ordinary daemon lifecycle consumes its selection');
+  assert.deepEqual(await readOutputDirectories(), [bundleDir], 'selection reuse produces no bundle');
+
+  const record = JSON.parse(await readFile(join(bundleDir, 'source-bundle.json'), 'utf8'));
+  const after = new Date(Date.parse(record.sourceCapture.capturedAt) + 1).toISOString();
+  const refreshed = await resolveStackDaemonCommandContext({ ...input, argv: [action, '--runtime=source', `--source-after=${after}`],
     activeRuntimeState: { ...input.activeRuntimeState,
       sourceRuntimeLaunch: restart.sourceRuntimeLaunchUpdate?.launch ?? input.activeRuntimeState.sourceRuntimeLaunch } });
   assert.notEqual(refreshed.cliEntrypoint, restart.cliEntrypoint);

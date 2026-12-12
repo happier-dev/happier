@@ -2204,6 +2204,13 @@ Completed captures still adopt without build admission.
 boundary, forwarded unchanged to every execution host and any explicit UI
 export.
 
+Daemon-only `start` and `restart` use the Stack's selected source daemon for
+the default and named CLI identities. This includes checkout captures with
+current linked dependencies. With no usable live selection, the normal
+producer prepares the daemon. A daemon start with `--source-after` asks the
+producer for a capture that meets that boundary. Whole-Stack startup and
+reload still select their components together.
+
 Daemon replacement admission also requires the canonical bundled-plugin
 publication failures to be empty or unchanged from the incumbent. Missing,
 malformed or changed replacement failure evidence refuses preparation before
