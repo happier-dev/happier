@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ProviderContributionV1Schema } from '@happier-dev/plugin-sdk/providers';
+import { ProviderConnectionIdSchema, ProviderContributionV1Schema } from '@happier-dev/plugin-sdk/providers';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -30,7 +30,7 @@ describe('Cloudflare Messages pass-through contribution', () => {
   it('admits the real Provider and retains both credential references and public policy through Account Actions and reload', async () => {
     const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     try {
-      const provider = ProviderContributionV1Schema.parse(PLUGIN_MANIFEST.contributes.providers[0]);
+      const provider = ProviderContributionV1Schema.parse(PLUGIN_MANIFEST.contributes.providers?.[0]);
       let catalog: ProviderConnectionsCatalogV1 = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
       // The persistent Account-row boundary is in memory; admission, declarations,
       // mutations and read projections are the real owners.
@@ -40,7 +40,7 @@ describe('Cloudflare Messages pass-through contribution', () => {
         readDefinitions: async () => [{ contributionKey: `${PLUGIN_MANIFEST.id}/${provider.id}`,
           definition: provider, provenance: 'first_party' }],
       });
-      const connectionId = 'pc_cloudflare_journey';
+      const connectionId = ProviderConnectionIdSchema.parse('pc_cloudflare_journey');
       expect(await execute(parseProviderActionRequestV1('providers.connections.create_contribution', {
         action: 'createContribution', connectionId, contributionKey: `${PLUGIN_MANIFEST.id}/${provider.id}`,
         displayName: null, savedSecretId: null, enable: false,
