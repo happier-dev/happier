@@ -29,6 +29,7 @@ import { ArtifactSignedInLinkCreateRequestV1Schema } from '@happier-dev/protocol
 import { StoredContentPublicShareCreateRequestV1Schema } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { useDocumentPublicLinkController } from './useDocumentPublicLinkController';
+import { DocumentPublicLinkSection } from './DocumentPublicLinkSection';
 import { buildWidgetDefinitionArtifactHeaderV1, buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, WidgetAreaLayoutV1Schema, WidgetAreaLayoutV1StoredSchema, WidgetDefinitionV1Schema, type WidgetDefinitionV1, type WidgetInputBindingsV1 } from '@happier-dev/protocol/widgets';
 import { widgetInstalledPackage, widgetProjectionEntry } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -1770,6 +1771,32 @@ describe('DocumentShareSheet', () => {
         await screen.pressByTestIdAsync('document-share-public-link');
         await settle();
         expect(screen.findByTestId('document-share-public-link-update-preview')).not.toBeNull();
+        expect(host.publicRequests.map(request => request.method)).toEqual(['GET']);
+    });
+
+    it('lets the owner inspect the typed refusal when a Design preview update fails', async () => {
+        host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+        function PreviewLink() {
+            const link = useDocumentPublicLinkController({
+                scope: { serverId: host.serverId, accountId: 'owner' }, artifactId: 'wf-1', enabled: true, canManage: true,
+            });
+            return <DocumentPublicLinkSection link={link} idPrefix="" kind="design_preview.v1"
+                updatePreview={async () => ({ ok: false, code: 'database_transaction_timeout', reason: 'database_transaction_timeout',
+                    requestId: 'preview-update-request', effectAttempted: false,
+                    failureCause: { phase: 'home.database.transaction', errorCode: 'database_transaction_timeout', httpStatus: 503 } })} />;
+        }
+        const screen = await renderScreen(<PreviewLink />);
+        await settle();
+        await screen.pressByTestIdAsync('document-share-public-link-update-preview');
+        await settle();
+        const choices = modal.alert.mock.lastCall?.[2];
+        const details = choices?.find((choice: { text: string }) => choice.text === t('approvals.technicalDetails'));
+        expect(details).toBeDefined();
+        details?.onPress();
+        expect(modal.alert.mock.lastCall?.[1]).toContain('preview-update-request');
+        expect(modal.alert.mock.lastCall?.[1]).toContain('home.database.transaction');
         expect(host.publicRequests.map(request => request.method)).toEqual(['GET']);
     });
 

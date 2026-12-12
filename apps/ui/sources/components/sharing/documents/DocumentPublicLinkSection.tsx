@@ -23,6 +23,7 @@ import type { useDocumentPublicLinkController } from './useDocumentPublicLinkCon
 import type { DocumentShareKind } from './documentShareAdapter';
 import { describePublicLinkNetworkConsequence } from '@/components/sharing/PublicLinkNetworkConfirmation';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1, type PublicShareCommentSettingsV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 
@@ -63,11 +64,15 @@ export function DocumentPublicLinkSection(props: Readonly<{
         try {
             const outcome = await props.updatePreview(() => mounted.current);
             if (mounted.current && !outcome.ok && outcome.code !== 'approval_canceled') {
-                const failure = link.presentFailure({ ok: false, errorCode: outcome.code, error: outcome.message ?? outcome.reason });
-                Modal.alert(t('common.error'), failure.message);
+                alertActionExecutionFailure({ ...outcome, errorCode: outcome.code, error: outcome.message ?? outcome.reason }, {
+                    fallbackMessage: t('session.collaboration.pane.linkLoadFailed'),
+                });
             }
         } catch (error) {
-            if (mounted.current) Modal.alert(t('common.error'), link.presentFailure(error).message);
+            if (!mounted.current) return;
+            const failure = parseActionExecuteFailure(error);
+            if (failure) alertActionExecutionFailure(failure, { fallbackMessage: t('session.collaboration.pane.linkLoadFailed') });
+            else Modal.alert(t('common.error'), link.presentFailure(error).message);
         } finally {
             if (mounted.current) setPreviewPending(false);
         }
