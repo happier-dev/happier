@@ -3,6 +3,7 @@ import type {
   HomePlansEditorReadV1,
 } from '@happier-dev/protocol/home/governance';
 import {
+  PlanSubscriberCapV1Schema,
   PlansConfigV1Schema,
   type PlansConfigV1,
 } from '@happier-dev/protocol/plans/accountPlanV1';
@@ -50,7 +51,7 @@ export const EMPTY_HOME_PLANS_DRAFT: HomePlansDraft = Object.freeze({
   entries: Object.freeze({}),
 });
 
-export type HomePlansRowId = PlanFactId | 'grace';
+export type HomePlansRowId = PlanFactId | 'subscriberCap' | 'teamSubscriberCap' | 'grace';
 /** How a cell's number is typed: a bare count, days with their unit in the field, or bytes edited in GB. */
 type FieldKind = 'count' | 'days' | 'storage';
 
@@ -62,6 +63,7 @@ const GIGABYTE = 1_000_000_000;
 export const HOME_PLANS_OVERRIDES_ENV_KEY = 'HAPPIER_PLANS__OVERRIDES';
 export const HOME_PLANS_CONFIG_ENV_KEY = 'HAPPIER_PLANS__CONFIG';
 const GRACE_PATH = 'graceDays';
+const SUBSCRIBER_CAP_KEY = 'maxActiveSubscribers' satisfies keyof PlansConfigV1['plans'][number];
 
 /** The page's sections, in reading order; a limit with no plan fact has no row (Hosted Homes are not offered). */
 const SECTIONS: readonly Readonly<{
@@ -85,9 +87,15 @@ export const HOME_PLANS_SECTION_SHAPE: readonly Readonly<{
   rows: number;
 }>[] = [
   ...SECTIONS.map((section) => ({ id: section.id, rows: section.rows.length })),
+  { id: 'subscriberCaps', rows: 1 },
+  { id: 'teamSubscriberCap', rows: 1 },
   { id: 'grace', rows: 1 },
 ];
-export type HomePlansSectionId = (typeof SECTIONS)[number]['id'] | 'grace';
+export type HomePlansSectionId = (typeof SECTIONS)[number]['id'] | 'subscriberCaps' | 'teamSubscriberCap' | 'grace';
+
+export function homePlansSectionHasPlanColumns(id: HomePlansSectionId): boolean {
+  return id !== 'grace' && id !== 'teamSubscriberCap';
+}
 
 const DAY_ROWS: ReadonlySet<HomePlansRowId> = new Set([
   'history',
@@ -106,6 +114,10 @@ export function homePlansSectionTitle(id: HomePlansSectionId): string {
       return t('homeGovernance.plansEditor.sections.alwaysOn');
     case 'growth':
       return t('homeGovernance.plansEditor.sections.growth');
+    case 'subscriberCaps':
+      return t('homeGovernance.plansEditor.subscriberCaps');
+    case 'teamSubscriberCap':
+      return t('homeGovernance.plansEditor.teamSubscriberCap');
     case 'grace':
       return t('homeGovernance.plansEditor.sections.grace');
   }
@@ -161,6 +173,9 @@ function rowSub(id: HomePlansRowId): string {
       return t('homeGovernance.plansEditor.rows.searchConsole');
     case 'social':
       return t('homeGovernance.plansEditor.rows.social');
+    case 'subscriberCap':
+    case 'teamSubscriberCap':
+      return t('homeGovernance.plansEditor.subscriberCapDescription');
     case 'grace':
       return t('homeGovernance.plansEditor.rows.grace');
   }
@@ -169,7 +184,7 @@ function rowSub(id: HomePlansRowId): string {
 /** One editable field of the Home's answer, with what the page needs to draw and check it. */
 export type HomePlansField = Readonly<{
   path: string;
-  /** Null for the grace days, which belong to no plan. */
+  /** Null for fields outside the personal plan catalog. */
   planId: string | null;
   planName: string | null;
   rowId: HomePlansRowId;
@@ -209,8 +224,11 @@ export type HomePlansFields = Readonly<{
 function canHold(
   catalog: PlansConfigV1,
   path: string,
+  rowId: HomePlansRowId,
   value: number | null,
 ): boolean {
+  if (rowId === 'subscriberCap' || rowId === 'teamSubscriberCap')
+    return PlanSubscriberCapV1Schema.safeParse(value).success;
   if (path === GRACE_PATH)
     return PlansConfigV1Schema.safeParse({ ...catalog, graceDays: value })
       .success;
@@ -261,7 +279,7 @@ export function buildHomePlansFields(
       rowTitle,
       kind:
         rowId === 'grace' ? 'days' : rowId === 'files' ? 'storage' : 'count',
-      allowsNoLimit: canHold(read.catalog, path, null),
+      allowsNoLimit: canHold(read.catalog, path, rowId, null),
       read: field,
       waiting:
         waitingValue !== undefined && waitingValue !== field.effectiveValue
@@ -288,20 +306,24 @@ export function buildHomePlansFields(
     });
     if (rows.length > 0) sections.push({ id: section.id, rows });
   }
-  const graceTitle = t('homeGovernance.plansEditor.graceTitle');
-  const grace = describe(GRACE_PATH, null, null, 'grace', graceTitle);
-  if (grace)
+  const subscriberTitle = t('homeGovernance.plansEditor.subscriberCap');
+  const subscriberFields = columns.map((column) =>
+    describe(`plans.${column.id}.${SUBSCRIBER_CAP_KEY}`, column.id, column.name, 'subscriberCap', subscriberTitle),
+  );
+  if (subscriberFields.some((field) => field !== null)) {
     sections.push({
-      id: 'grace',
-      rows: [
-        {
-          id: 'grace',
-          title: graceTitle,
-          sub: rowSub('grace'),
-          fields: [grace],
-        },
-      ],
+      id: 'subscriberCaps',
+      rows: [{ id: 'subscriberCap', title: subscriberTitle, sub: rowSub('subscriberCap'), fields: subscriberFields }],
     });
+  }
+  const standalone = [
+    { rowId: 'teamSubscriberCap', path: `teams.${SUBSCRIBER_CAP_KEY}`, title: subscriberTitle },
+    { rowId: 'grace', path: GRACE_PATH, title: t('homeGovernance.plansEditor.graceTitle') },
+  ] as const;
+  for (const { rowId, path, title } of standalone) {
+    const field = describe(path, null, null, rowId, title);
+    if (field) sections.push({ id: rowId, rows: [{ id: rowId, title, sub: rowSub(rowId), fields: [field] }] });
+  }
   const rendered = new Set(
     sections
       .flatMap((section) => section.rows.flatMap((row) => row.fields))
@@ -529,7 +551,7 @@ export function resolveHomePlansCell(
       if (parsed === null)
         error = t('homeGovernance.plansEditor.errors.wholeNumber');
       // Only what the protocol positively cannot hold is refused here; anything else is the Home's to decide.
-      else if (parsed === 0 && !canHold(fields.catalog, field.path, 0))
+      else if (parsed === 0 && !canHold(fields.catalog, field.path, field.rowId, 0))
         error = t('homeGovernance.plansEditor.errors.atLeastOneDay');
       else target = valueTarget(parsed);
     }
@@ -659,8 +681,9 @@ export type HomePlansStaged = Readonly<{
   notDefaultByPlan: ReadonlyMap<string, number>;
 }>;
 
-/** A field named away from its row: "Sessions on Pro"; the grace days by their row title alone. */
+/** A field named away from its row, including its scope. */
 function fieldLabel(field: HomePlansField): string {
+  if (field.rowId === 'teamSubscriberCap') return homePlansSectionTitle('teamSubscriberCap');
   return field.planName === null
     ? field.rowTitle
     : t('homeGovernance.plansEditor.limitOnPlan', {
@@ -698,9 +721,12 @@ export function summarizeHomePlansDraft(
       draft.resetAll &&
       moved.every((cell) => cell.state === 'pendingReset') &&
       invalid.length === 0,
-    places: moved.some((cell) => cell.field.planId === null)
-      ? [...planNames, homePlansSectionTitle('grace')]
-      : planNames,
+    places: [
+      ...planNames,
+      ...(['teamSubscriberCap', 'grace'] as const).flatMap((rowId) =>
+        moved.some((cell) => cell.field.rowId === rowId) ? [homePlansSectionTitle(rowId)] : [],
+      ),
+    ],
     invalid:
       invalid.length > 0
         ? { count: invalid.length, first: fieldLabel(invalid[0]!.field) }
@@ -715,7 +741,7 @@ export type HomePlansReviewLine = Readonly<{
   now: string;
   next: string;
 }>;
-/** What the review sheet compares, from the draft alone: each plan's limits that move, and the grace days. */
+/** What the review sheet compares, from the draft alone. */
 export type HomePlansReview = Readonly<{
   input: HomePlansChangeInput;
   count: number;
@@ -724,6 +750,7 @@ export type HomePlansReview = Readonly<{
     name: string;
     lines: readonly HomePlansReviewLine[];
   }>[];
+  teamCap: HomePlansReviewLine | null;
   grace: HomePlansReviewLine | null;
 }>;
 
@@ -749,9 +776,10 @@ export function buildHomePlansReview(
         field,
         line: {
           rowId: field.rowId,
-          label:
-            field.rowId === 'grace'
-              ? t('homeGovernance.plansEditor.review.graceKey')
+          label: field.rowId === 'grace'
+            ? t('homeGovernance.plansEditor.review.graceKey')
+            : field.rowId === 'subscriberCap' || field.rowId === 'teamSubscriberCap'
+              ? field.rowTitle
               : facts[field.rowId].key,
           now: limitWords(field, now, locale),
           next: limitWords(field, next, locale),
@@ -771,7 +799,8 @@ export function buildHomePlansReview(
           .map((entry) => entry.line),
       }))
       .filter((plan) => plan.lines.length > 0),
-    grace: lines.find((entry) => entry.field.planId === null)?.line ?? null,
+    teamCap: lines.find((entry) => entry.field.rowId === 'teamSubscriberCap')?.line ?? null,
+    grace: lines.find((entry) => entry.field.rowId === 'grace')?.line ?? null,
   };
 }
 

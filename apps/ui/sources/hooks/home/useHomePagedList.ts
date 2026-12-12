@@ -10,8 +10,9 @@ import { applyHomeActivityObservation, getHomeActivityObservation, homeActivityQ
 
 type HomePagedListStatus = 'loading' | 'refreshing' | 'loading_more' | 'ready';
 
-export type HomePagedList<Row> = Readonly<{
+export type HomePagedList<Row, PageData = undefined> = Readonly<{
     rows: readonly Row[];
+    pageData: PageData | undefined;
     status: HomePagedListStatus;
     /**
      * The last read's failure, kept until the Home answers again. The rows already shown stay with it,
@@ -25,10 +26,15 @@ export type HomePagedList<Row> = Readonly<{
     reload: () => void;
 }>;
 
-export type HomePage<Row> = Readonly<{ items: readonly Row[]; nextCursor: string | null }>;
+export type HomePage<Row, PageData = undefined> = Readonly<{
+    items: readonly Row[];
+    nextCursor: string | null;
+    pageData?: PageData | undefined;
+}>;
 
-type PagedState<Row> = Readonly<{
+type PagedState<Row, PageData = undefined> = Readonly<{
     rows: readonly Row[];
+    pageData: PageData | undefined;
     status: HomePagedListStatus;
     failure: HomeActionFailure | null;
     readAt: number | null;
@@ -36,8 +42,9 @@ type PagedState<Row> = Readonly<{
     cursor: string | null;
 }>;
 
-const EMPTY: PagedState<never> = Object.freeze({
+const EMPTY: PagedState<never, never> = Object.freeze({
     rows: Object.freeze([]),
+    pageData: undefined,
     status: 'loading' as const,
     failure: null,
     readAt: null,
@@ -51,13 +58,13 @@ const EMPTY: PagedState<never> = Object.freeze({
  * superseded reload or a credential that is no longer current are dropped. `retained` rows (an earlier visit's answer) show while the
  * first read runs; `observe` hears each answer and each withdrawal so their owner can keep them.
  */
-export function useHomePagedList<Row>(input: Readonly<{
+export function useHomePagedList<Row, PageData = undefined>(input: Readonly<{
     key: string | null;
-    read: (cursor: string | null) => Promise<HomeGovernanceQueryOutcome<HomePage<Row>>>;
+    read: (cursor: string | null) => Promise<HomeGovernanceQueryOutcome<HomePage<Row, PageData>>>;
     lifetime?: ServerAccountScopeLifetime | null;
     retained?: readonly Row[];
     observe?: (rows: readonly Row[] | null) => void;
-}>): HomePagedList<Row> {
+}>): HomePagedList<Row, PageData> {
     const { key, retained } = input;
     // The rows follow the Account's credential, not the reader bound to it: a return visit shows them under the
     // Account's own lifetime before its reader binds, and that hand-over is the same credential, so it reads once.
@@ -68,7 +75,7 @@ export function useHomePagedList<Row>(input: Readonly<{
     const observeRef = React.useRef(input.observe);
     observeRef.current = input.observe;
     const current = key !== null && (lifetime === undefined || lifetime?.isCurrent() === true);
-    const seed = React.useMemo<PagedState<Row>>(() => retained === undefined ? EMPTY
+    const seed = React.useMemo<PagedState<Row, PageData>>(() => retained === undefined ? EMPTY
         : { ...EMPTY, rows: retained, status: 'refreshing' }, [retained]);
     const [sequence, setSequence] = React.useState(() => ({ key, lifetime, state: seed }));
     const state = !current ? EMPTY : sequence.key === key && sequence.lifetime === lifetime ? sequence.state : seed;
@@ -82,7 +89,7 @@ export function useHomePagedList<Row>(input: Readonly<{
     const latest = React.useRef(state);
     const seedRef = React.useRef(seed);
     seedRef.current = seed;
-    const publish = React.useCallback((next: PagedState<Row>) => {
+    const publish = React.useCallback((next: PagedState<Row, PageData>) => {
         latest.current = next;
         setSequence({ key, lifetime, state: next });
     }, [key, lifetime]);
@@ -109,7 +116,8 @@ export function useHomePagedList<Row>(input: Readonly<{
             }
             const rows = mode === 'more' ? [...previous.rows, ...outcome.value.items] : outcome.value.items;
             observe?.(rows);
-            publish({ rows, status: 'ready', failure: null, readAt: Date.now(), cursor: outcome.value.nextCursor });
+            const pageData = mode === 'more' ? previous.pageData : outcome.value.pageData;
+            publish({ rows, pageData, status: 'ready', failure: null, readAt: Date.now(), cursor: outcome.value.nextCursor });
         });
     }, [current, lifetime, publish]);
 
@@ -123,6 +131,7 @@ export function useHomePagedList<Row>(input: Readonly<{
 
     return React.useMemo(() => Object.freeze({
         rows: state.rows,
+        pageData: state.pageData,
         status: state.status,
         failure: state.failure,
         readAt: state.readAt,

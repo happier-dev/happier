@@ -220,10 +220,11 @@ export type HomeBillingQueueSection = Readonly<{
 /** Groups the loaded queue rows into sections in priority order; empty sections are left out. */
 export function buildHomeBillingQueueSections(
   rows: readonly HomeBillingQueueRow[],
+  selectedIssue?: HomeBillingQueueIssue,
 ): readonly HomeBillingQueueSection[] {
   const byIssue = new Map<HomeBillingQueueIssue, HomeBillingQueueRow[]>();
   for (const row of rows) {
-    const issue = HOME_BILLING_QUEUE_ORDER.find((candidate) =>
+    const issue = selectedIssue ?? HOME_BILLING_QUEUE_ORDER.find((candidate) =>
       row.issueReasons.includes(candidate),
     );
     if (!issue) continue;

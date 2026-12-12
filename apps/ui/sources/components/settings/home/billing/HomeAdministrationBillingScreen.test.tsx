@@ -99,6 +99,37 @@ afterEach(() => {
 });
 
 describe('HomeAdministrationBillingScreen', () => {
+    it('filters the provider-recovery queue and keeps Resync all available after it clears', async () => {
+        const home = await addHome({ plans: true });
+        const recovery = queueRow('rui', 'Rui Costa', ['provider_recovery']);
+        const grace = queueRow('gia', 'Gia Moretti', ['grace']);
+        let reconciled = false;
+        harness.answer(home, QUEUE_PATH, { select: (input) => {
+            const filtered = (input as { issue?: Reason }).issue === 'provider_recovery';
+            const items = filtered ? (reconciled ? [] : [recovery]) : (reconciled ? [grace] : [recovery, grace]);
+            return { body: { items, nextCursor: null } };
+        } });
+        harness.answer(home, RESYNC_PATH, { select: () => {
+            reconciled = true;
+            return { body: { attempted: 1, changed: 1, failed: 0, recoveryNeeded: 0 } };
+        } });
+        const screen = await renderBilling(home);
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-row:gia'));
+
+        await screen.pressByTestIdAsync('home-billing-filter:provider_recovery');
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-row:rui'));
+        expect(ids(screen)).not.toContain('home-billing-row:gia');
+        expect(harness.requestsFor(QUEUE_PATH).at(-1)?.input).toMatchObject({ issue: 'provider_recovery' });
+
+        await screen.pressByTestIdAsync('home-billing-resync-all');
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-empty'));
+        expect(ids(screen)).toContain('home-billing-resync-all');
+        expect(harness.requestsFor(RESYNC_PATH).map((request) => request.input)).toEqual([{ queue: true }]);
+        await screen.pressByTestIdAsync('home-billing-filter:all');
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-row:gia'));
+        expect(ids(screen)).not.toContain('home-billing-row:rui');
+    });
+
     it('puts each account in the section of its most urgent reason, most urgent section first', async () => {
         const home = await addHome({ plans: true });
         harness.answer(home, QUEUE_PATH, { body: { items: [
@@ -110,7 +141,7 @@ describe('HomeAdministrationBillingScreen', () => {
         const screen = await renderBilling(home);
         await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-row:dan'));
 
-        expect(harness.requestsFor(QUEUE_PATH).map((request) => request.input)).toEqual([{ issuesOnly: true }]);
+        expect(harness.requestsFor(QUEUE_PATH).map((request) => request.input)).toEqual([{ issuesOnly: true, includeCounts: true }]);
         const sections = ids(screen).filter((id) => id.startsWith('home-billing-section:'));
         expect(sections).toEqual([
             'home-billing-section:duplicate_subscriptions',

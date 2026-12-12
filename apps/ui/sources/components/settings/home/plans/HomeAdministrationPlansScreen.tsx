@@ -56,6 +56,7 @@ import {
   HOME_PLANS_CONFIG_ENV_KEY,
   HOME_PLANS_SECTION_SHAPE,
   homePlansSectionDescription,
+  homePlansSectionHasPlanColumns,
   homePlansSectionTitle,
   homePlansWaitingPoints,
   resolveHomePlansCell,
@@ -655,8 +656,8 @@ const PlansMatrix = React.memo(function PlansMatrix(
         </ItemGroup>
       ) : null}
       {fields.sections.map((section) => {
-        const grace = section.id === 'grace';
-        const sectionColumns = grace ? GRACE_COLUMN : columns;
+        const hasPlanColumns = homePlansSectionHasPlanColumns(section.id);
+        const sectionColumns = hasPlanColumns ? columns : STANDALONE_COLUMN;
         return (
           <ItemGroup
             key={section.id}
@@ -664,12 +665,12 @@ const PlansMatrix = React.memo(function PlansMatrix(
             title={homePlansSectionTitle(section.id)}
             description={homePlansSectionDescription(section.id)}
           >
-            {grace || onePlan ? null : (
+            {!hasPlanColumns || onePlan ? null : (
               <PlanLimitMatrixHead cells="fields" columns={sectionColumns} />
             )}
             {section.rows.map((row) => {
               const fieldOf = (column: PlanLimitMatrixColumn) =>
-                grace
+                !hasPlanColumns
                   ? (row.fields[0] ?? null)
                   : (row.fields[
                       fields.columns.findIndex(
@@ -709,9 +710,9 @@ const PlansMatrix = React.memo(function PlansMatrix(
   );
 });
 
-/** The grace days belong to no plan: one field, no head. */
-const GRACE_COLUMN: readonly PlanLimitMatrixColumn[] = Object.freeze([
-  { id: 'grace', name: '' },
+/** Fields that belong to the Home or to Team subscriptions have no personal plan column. */
+const STANDALONE_COLUMN: readonly PlanLimitMatrixColumn[] = Object.freeze([
+  { id: 'standalone', name: '' },
 ]);
 
 /** How many plans the loading shape stands for until the Home says which it sells: the Happier Cloud catalog's three. */
@@ -764,15 +765,16 @@ function PlansPlaceholder() {
         </ItemGroup>
       ) : null}
       {HOME_PLANS_SECTION_SHAPE.map((section) => {
+        const hasPlanColumns = homePlansSectionHasPlanColumns(section.id);
         const columns =
-          section.id === 'grace' || phone ? GRACE_COLUMN : PENDING_COLUMNS;
+          !hasPlanColumns || phone ? STANDALONE_COLUMN : PENDING_COLUMNS;
         return (
           <ItemGroup
             key={section.id}
             title={homePlansSectionTitle(section.id)}
             description={homePlansSectionDescription(section.id)}
           >
-            {section.id === 'grace' || phone ? null : (
+            {!hasPlanColumns || phone ? null : (
               <PlanLimitMatrixHead cells="fields" columns={columns} />
             )}
             {Array.from({ length: section.rows }, (_, index) => (

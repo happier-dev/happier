@@ -235,6 +235,33 @@ afterEach(() => {
 });
 
 describe('HomeAdministrationPlansScreen', () => {
+  it('reviews paid subscriber caps from the Home projection without applying them', async () => {
+    const home = await addHome();
+    const read = homePlansEditorReadFixture();
+    const paths = ['plans.lite.maxActiveSubscribers', 'plans.plus.maxActiveSubscribers',
+      'plans.pro.maxActiveSubscribers', 'teams.maxActiveSubscribers'];
+    // The loaded Home lists these four fields even when their default is unlimited.
+    harness.answer(home, READ_PATH, { body: { ...read, fields: [
+      ...read.fields,
+      ...paths.map((path) => ({ path, protocolDefault: null, effectiveValue: null, isOverridden: false })),
+    ] } });
+    harness.answer(home, PREVIEW_PATH, { body: COUNTED });
+    const screen = await renderLoaded(home);
+
+    expect(ids(screen)).toEqual(expect.arrayContaining(paths.map(cellId)));
+    await type(screen, paths[2]!, '0');
+    await type(screen, paths[3]!, '12');
+    const { sheet } = await openReview(screen);
+
+    await waitForHomeGovernance(() => expect(inputs(PREVIEW_PATH)).toEqual([{
+      changes: [{ path: paths[2], value: 0 }, { path: paths[3], value: 12 }],
+    }]));
+    expect(ids(sheet)).toContain('home-plans-review-plan:pro-subscriberCap');
+    expect(ids(sheet)).toContain('home-plans-review-team-teamSubscriberCap');
+    expect(inputs(APPLY_PATH)).toEqual([]);
+    await sheet.unmount();
+  });
+
   it('reads the limits once for an owner of a Home that sells plans, defaults standing as placeholders and overrides as values', async () => {
     const home = await addHome();
     harness.answer(home, READ_PATH, {

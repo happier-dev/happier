@@ -42,6 +42,7 @@ import {
   buildHomePlansFields,
   buildHomePlansReview,
   formatHomePlansDay,
+  homePlansSectionTitle,
   HOME_PLANS_OVERRIDES_ENV_KEY,
   parseHomePlansDay,
   type HomePlansDraft,
@@ -407,7 +408,9 @@ export function HomePlansReviewSheet(
             name={
               line.rowId === 'grace'
                 ? 'clock-counter-clockwise'
-                : PLAN_FACT_GLYPHS[line.rowId]
+                : line.rowId === 'subscriberCap' || line.rowId === 'teamSubscriberCap'
+                  ? 'users'
+                  : PLAN_FACT_GLYPHS[line.rowId]
             }
             size={13}
             color={theme.colors.text.secondary}
@@ -481,6 +484,11 @@ export function HomePlansReviewSheet(
             </View>
           );
         })}
+        {review.teamCap ? (
+          <View style={styles.block}>
+            {compare(homePlansSectionTitle('teamSubscriberCap'), [review.teamCap], 'home-plans-review-team')}
+          </View>
+        ) : null}
         {review.grace ? (
           <View style={styles.block}>
             {compare(
