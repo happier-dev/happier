@@ -13,19 +13,22 @@ export const WORK_BOARD_ACTION_TITLES: Readonly<Record<WorkBoardActionIdV1, stri
   'boards.apply': 'Edit Board',
 };
 
+function workBoardIntentNeedsReview(input: unknown): boolean {
+  const parsed = WorkBoardActionInputSchemasV1['boards.apply'].safeParse(input);
+  if (!parsed.success) return true;
+  // Delete removes the Artifact and widget network access widens what a guest can reach.
+  return parsed.data.intent.kind === 'delete' || parsed.data.intent.kind === 'widget_network';
+}
+
 export const WORK_BOARD_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazyActionSpecArray(() => WORK_BOARD_ACTION_IDS_V1.map((id): PreNormalizedActionSpec => ({
   id, approval: { result: 'required' },
-  ...(id === 'boards.apply' ? { approvalPolicy: {
-    uiConfirmation: 'direct' as const,
-    uiConfirmationForInput: (input: unknown) => {
-      const parsed = WorkBoardActionInputSchemasV1['boards.apply'].safeParse(input);
-      if (!parsed.success) return true;
-      // Board and widget edits are reversible and keep their referenced work, as the same widget
-      // edits through widgets.item.* do. Delete removes the Artifact and a widget's network access
-      // widens what a guest may reach, so those two confirm.
-      return parsed.data.intent.kind === 'delete' || parsed.data.intent.kind === 'widget_network';
+  ...(id === 'boards.apply' ? {
+    safetyForInput: (input: unknown) => workBoardIntentNeedsReview(input) ? 'danger' as const : 'safe' as const,
+    approvalPolicy: {
+      uiConfirmation: 'direct' as const,
+      uiConfirmationForInput: workBoardIntentNeedsReview,
     },
-  } } : {}),
+  } : {}),
   title: WORK_BOARD_ACTION_TITLES[id],
   description: id === 'boards.list'
     ? 'List this Home Account’s saved Boards, including their names, item references and layout. This reads Home Boards; session.board.get reads a Session’s own Board.'

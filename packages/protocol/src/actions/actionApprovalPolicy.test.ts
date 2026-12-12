@@ -18,6 +18,7 @@ import { NOTIFICATION_CONFIGURATION_ACTION_IDS } from './notificationConfigurati
 import { MCP_SERVER_ACTION_SPECS_V1 } from './specs/mcpServers.js';
 import { qualifyPooledSimulatorResourceIdV1 } from '../devices/simulator/v1.js';
 import { BROWSER_RECORDING_ACTION_IDS_V1, COMPUTER_RECORDING_ACTION_IDS_V1 } from './recordingActionIds.js';
+import { WORK_BOARD_ACTION_IDS_V1 } from '../boards/actionIdsV1.js';
 import {
   AGENT_INITIATED_APPROVAL_REQUIRED_ACTION_IDS,
   isAgentInitiatedApprovalRequiredByDefault,
@@ -572,10 +573,11 @@ describe('isApprovalRequiredByActionsSettings', () => {
       presentUserConfirmation: { actionId } }, settings: EMPTY_SETTINGS }).required).toBe(false);
   });
   it('never evaluates a UI confirmation waiver for an Agent request', () => {
-    const actionId = 'boards.apply';
-    const input = { get intent(): never { throw new Error('Agent approval read UI-only input'); } };
+    const [, actionId] = WORK_BOARD_ACTION_IDS_V1;
+    const input = { intent: { kind: 'delete', boardId: 'board-1' } };
     expect(resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), input,
-      settings: EMPTY_SETTINGS, context: { surface: 'agent', authority: 'account_automation' },
+      settings: EMPTY_SETTINGS, defaultUiConfirmation: false,
+      context: { surface: 'agent', authority: 'account_automation' },
     }).required).toBe(true);
   });
 
@@ -1570,7 +1572,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
   ] as const)(
     'confirms the Board intent consequence through shared policy: %j',
     (input, expected) => {
-      const actionId = 'boards.apply';
+      const [, actionId] = WORK_BOARD_ACTION_IDS_V1;
       const spec = getActionSpec(actionId);
       const context = { surface: 'ui', authority: 'present_user' } as const;
       if (input?.intent.kind.startsWith('widget_'))
@@ -1585,7 +1587,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
             settings,
           }).required,
         ).toBe(false);
-        for (const surface of ['agent', 'mcp', 'cli'] as const) {
+        for (const surface of ['agent', 'mcp', 'cli', 'api'] as const) {
           expect(
             resolveActionApprovalRouting({
               actionId,
@@ -1595,7 +1597,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
               context: { surface, authority: 'account_automation' },
             }).required,
             surface,
-          ).toBe(true);
+          ).toBe(expected);
         }
       }
       const waived = normalizeActionsSettingsV1({
