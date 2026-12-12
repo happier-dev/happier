@@ -37,7 +37,7 @@ export async function persistPastedRepositorySource(
   const controller = createProjectSourcesController(
     { serverId: lifetime.scope.serverId, accountId: lifetime.scope.accountId },
     execute,
-    () => [],
+    undefined,
     catalog.read,
   );
   try {
