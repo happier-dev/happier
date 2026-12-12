@@ -65,7 +65,7 @@ export function DeploymentWorkbenchProductionBackup({ target, scope }: Readonly<
     const input = configuration && detail ? deploymentBackupTargetOperands(detail, configuration) : null;
     const backup = useDeploymentBackupFacts(actions, input, presented, null, { includeMissedSchedules: false });
     const operations = useDeploymentBackupOperations({
-        actions: detail?.environment.capabilities.role === 'manager' ? actions : null,
+        actions: detail?.environment.capabilities.manage ? actions : null,
         configuration, detail: detail ?? null, review, onSettled: backup.reload,
     });
     const { lastGood } = deploymentBackupAttention(backup.facts);
@@ -94,7 +94,7 @@ export function DeploymentWorkbenchWriteSetup({ target, code, onConfigured, scop
     const { actions, detail, lifetime, record, review } = useReviewEnvironment(target, scope, () => {
         if (bindingReviewed.current) setConfigured(true);
     });
-    const manager = detail?.environment.capabilities.role === 'manager';
+    const manager = detail?.environment.capabilities.manage === true;
     const readOnly = code === 'read_role_setup_required';
     const ownServer = code !== 'write_connection_setup_required';
     const catalog = useSavedSecretCatalog({ scope: manager && ownServer ? lifetime?.scope ?? null : null, includeMaterial: false });

@@ -113,7 +113,7 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
   );
   const needsShare = existingExports.length === 0;
   const sharing = React.useMemo(
-    () => privateServiceExportAuthoring(source, source.environment.capabilities.role === 'manager'),
+    () => privateServiceExportAuthoring(source, source.environment.capabilities.manage),
     [source],
   );
   const sharingBlocked = sharing.kind === 'unavailable' ? privateServiceExportUnavailableReason(sharing.reason) : null;

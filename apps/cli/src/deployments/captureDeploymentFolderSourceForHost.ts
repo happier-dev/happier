@@ -12,6 +12,7 @@ import createGitIgnore from 'ignore';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { isIgnorableWorkspaceExportAccessError, listWorkspaceExportFallbackEntries } from '@/scm/workspace/workspaceExportFallbackEntries';
 import { resolveWorkspaceReplicationSourceInputsWithScmWorkspace } from '@/scm/workspace/workspaceTransferResolution';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import {
     buildScmWorkspaceIntegrationWorkspaceExportArtifactsWithBlobProviderFromTransferEntries,
     type ScmWorkspaceIntegrationWorkspaceExportTransferEntry,
@@ -31,31 +32,6 @@ function isWithin(root: string, path: string): boolean {
 }
 
 const CAPTURE_CONCURRENCY = 16;
-
-async function mapWithBoundedConcurrency<T, R>(
-    items: readonly T[],
-    limit: number,
-    worker: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-    if (items.length === 0) return [];
-    const results = new Array<R>(items.length);
-    let cursor = 0;
-    let failed = false;
-    const workerCount = Math.min(limit, items.length);
-    await Promise.all(Array.from({ length: workerCount }, async () => {
-        while (!failed) {
-            const index = cursor++;
-            if (index >= items.length) return;
-            try {
-                results[index] = await worker(items[index]!, index);
-            } catch (error) {
-                failed = true;
-                throw error;
-            }
-        }
-    }));
-    return results;
-}
 
 /** The Deployment boundary is the one owner of the files covered by a folder review. */
 export async function captureDeploymentFolderSourceForHost(input: Readonly<{
@@ -143,7 +119,7 @@ export async function captureDeploymentFolderSourceForHost(input: Readonly<{
                     return kept;
                 },
             });
-            await mapWithBoundedConcurrency(candidates, CAPTURE_CONCURRENCY, async (relativePath) => {
+            await mapWithConcurrency(candidates, CAPTURE_CONCURRENCY, async (relativePath) => {
                 input.signal?.throwIfAborted();
                 const candidate = join(root, relativePath);
                 try {
@@ -170,7 +146,7 @@ export async function captureDeploymentFolderSourceForHost(input: Readonly<{
             }
             toCapture.push({ relativePath: entry.relativePath, segments });
         }
-        const capturedEntries = await mapWithBoundedConcurrency(toCapture, CAPTURE_CONCURRENCY, async ({ relativePath, segments }) => {
+        const capturedEntries = await mapWithConcurrency(toCapture, CAPTURE_CONCURRENCY, async ({ relativePath, segments }) => {
             const physicalParent = dirname(join(root, ...segments));
             const acquired = await acquire(relativePath, expected => {
                 if (expected.kind === 'file') return true;
@@ -190,7 +166,7 @@ export async function captureDeploymentFolderSourceForHost(input: Readonly<{
             });
             // Git selects index paths too. A tracked file deleted from the working tree has no bytes to stage.
             return acquired.materialPath ? { relativePath, sourcePath: acquired.materialPath } : null;
-        });
+        }, { signal: input.signal });
         const retained: ScmWorkspaceIntegrationWorkspaceExportTransferEntry[] = capturedEntries.filter(
             (entry): entry is ScmWorkspaceIntegrationWorkspaceExportTransferEntry => entry !== null,
         );
@@ -231,7 +207,7 @@ export async function captureRetainedDeploymentFolderForHost(input: Readonly<{
     const dispose = () => removeHappierTempDirAsync(captureDirectory);
     try {
         const fileEntries = input.manifest.filter(entry => entry.kind !== 'directory');
-        const entries = await mapWithBoundedConcurrency(fileEntries, CAPTURE_CONCURRENCY, async ({ kind, relativePath }, index) => {
+        const entries = await mapWithConcurrency(fileEntries, CAPTURE_CONCURRENCY, async ({ kind, relativePath }, index) => {
             const expected = await observeWorkspaceSyncEntryAtRoot({ ...input, relativePath });
             if (expected.kind !== kind) return refuseSource();
             const { materialPath } = await captureWorkspaceSyncEntryAtRoot({ ...input, relativePath, expected,

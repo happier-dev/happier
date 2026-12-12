@@ -207,7 +207,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
   ) {
     const { theme } = useUnistyles();
     const router = useRouter();
-    const editing = props.detail.environment.capabilities.role === 'manager' ? props.editing ?? null : null;
+    const editing = props.detail.environment.capabilities.manage ? props.editing ?? null : null;
     const change = useDeploymentChangePress(editing?.review ?? null, editing?.onChanged ?? noop);
     // One reveal for whichever section the address names; only that section's host takes its ref.
     // Keyed by the section, so a second link to another section while Settings is open reveals that one too.
@@ -791,7 +791,7 @@ function BackupRows(props: SectionProps) {
   const { theme } = useUnistyles();
   const backups = useDeploymentEnvironmentBackups(props.controller, props.detail.environment.id, props.demand);
   const backup = backups.result.items[0];
-  const manager = props.detail.environment.capabilities.role === 'manager';
+  const manager = props.detail.environment.capabilities.manage;
   const { lifetime } = props;
   const projectSourceId = props.detail.environment.projectSourceId;
   // The backup Actions run under the page's captured Home/Account; a viewer who cannot manage sees the facts only.
@@ -922,7 +922,7 @@ function BackupRows(props: SectionProps) {
         ) : undefined}
         mode="info"
       /> : null}
-      {operationsHere && props.lifetime && props.review && props.detail.environment.capabilities.role === 'manager' ? (
+      {operationsHere && props.lifetime && props.review && props.detail.environment.capabilities.manage ? (
         <DeploymentBackupControls operations={backupOperations} facts={backupFacts.facts}
           machineName={props.machineName} testID={props.testID} />
       ) : null}

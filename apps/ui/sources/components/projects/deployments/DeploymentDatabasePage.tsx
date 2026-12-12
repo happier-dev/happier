@@ -535,7 +535,7 @@ export function DeploymentDatabasePage(
       && isPrivateServiceExport(entry))
     : [];
   // Sharing is authored in Settings › Private sharing; its owner decides whether this viewer can do it here.
-  const sharing = privateServiceExportAuthoring(detail, detail.environment.capabilities.role === 'manager');
+  const sharing = privateServiceExportAuthoring(detail, detail.environment.capabilities.manage);
   // A repository-defined Environment shares from its Compose file; Settings › Private sharing holds the agent that edits
   // it, so Share leads there too instead of stopping at the reason (PAGE-ACCEPT-176 R9-D2).
   const openSharing = sharing.kind === 'ready' || (sharing.kind === 'unavailable' && sharing.reason === 'repository')

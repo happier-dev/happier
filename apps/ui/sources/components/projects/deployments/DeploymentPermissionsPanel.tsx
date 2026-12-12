@@ -79,7 +79,7 @@ export const DeploymentPermissionsPanel = React.memo(
     const controller = controllerMachineId === null ? null : {
       id: controllerMachineId, name: props.machineName(controllerMachineId),
     };
-    const editing = environment.capabilities.role === 'manager' ? props.editing ?? null : null;
+    const editing = environment.capabilities.manage ? props.editing ?? null : null;
     const change = useDeploymentChangePress(editing?.review ?? null, editing?.onChanged ?? noop);
     const settingsScope = useAccountSettingsScope();
     const accountScope = props.lifetime?.scope ?? settingsScope;

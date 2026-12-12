@@ -617,3 +617,53 @@ describe('Environment → Permissions: target-link Artifact sharing (Q020)', () 
     }
   });
 });
+
+describe('Environment → Permissions: deleted Environment manage gate', () => {
+  it('hides deployer edit controls when capabilities.manage is false on a deleted Environment while keeping the manager role label', async () => {
+    const { t } = await import('@/text');
+    const { SegmentedChoiceItem } =
+      await import('@/components/ui/lists/SegmentedChoiceItem');
+    const base = manager({
+      owner: { kind: 'team', teamId: 'team-a' },
+      deployerMode: 'chosen',
+      deployerPrincipals: [{ kind: 'account', accountId: 'account-ana' }],
+      deletedAtMs: 1_700_000_000_000,
+    });
+    const detail = {
+      ...base,
+      environment: {
+        ...base.environment,
+        capabilities: {
+          ...base.environment.capabilities,
+          role: 'manager' as const,
+          manage: false,
+          manageBindings: false,
+          manageTargets: false,
+          delete: false,
+        },
+      },
+    };
+    const screen = await renderScreen(
+      <DeploymentPermissionsPanel
+        detail={detail as never}
+        machineName={() => 'vps-1'}
+        editing={editing().value as never}
+      />,
+    );
+    try {
+      expect(screen.getTextContent()).toContain(
+        t('projects.deployments.roleManager'),
+      );
+      expect(
+        screen
+          .findAllByType(SegmentedChoiceItem)
+          .find((node) => node.props.testID === `${prefix}.deployers`),
+      ).toBeUndefined();
+      expect(
+        screen.findByTestId(`${prefix}.chosen.account.account-ana.remove`),
+      ).toBeNull();
+    } finally {
+      await screen.unmount();
+    }
+  });
+});

@@ -576,7 +576,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
   const readLogBody = React.useCallback((id: string) => active && reads ? reads.logBody(id) : Promise.reject(new Error('telemetry_unavailable')), [active, reads]);
 
   // An Environment-linked check requires a controller, even when the collector observes it.
-  const checkSetup = environment.capabilities.role === 'manager' && lifetime && environment.controllerMachineId !== null
+  const checkSetup = environment.capabilities.manage && lifetime && environment.controllerMachineId !== null
     ? { lifetime, controllerMachineId: environment.controllerMachineId } : null;
   const canAddCheck = checkSetup !== null;
   const endpointDemand = active && tab === 'endpoints' ? reads : null;

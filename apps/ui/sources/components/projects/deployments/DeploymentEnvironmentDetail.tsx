@@ -1704,10 +1704,10 @@ export const DeploymentEnvironmentDetail = React.memo(
                 revision={detail.content.definition.contentRevision}
                 deployedRevision={active.snapshot.value?.content?.sourceIntent?.kind === 'stored'
                   ? active.snapshot.value.content.sourceIntent.contentRevision : null}
-                editable={environmentEditing !== null && detail.environment.capabilities.role === 'manager'}
+                editable={environmentEditing !== null && detail.environment.capabilities.manage}
                 onOpen={() => openTab('settings')}
                 onCompare={openServingReceipt}
-                onMove={environmentEditing?.actions.moveToRepository && detail.environment.capabilities.role === 'manager'
+                onMove={environmentEditing?.actions.moveToRepository && detail.environment.capabilities.manage
                   ? () => openTab('settings') : null} /> : null}
               {/* A repository's deployed commit against its branch stays with its comparison; a stored definition's
                   deployed revision is compared from the Definition section. */}

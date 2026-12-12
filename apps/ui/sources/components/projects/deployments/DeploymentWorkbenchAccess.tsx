@@ -106,7 +106,7 @@ export function DeploymentWorkbenchAccessSettings({ target, policy, onEditingAll
             title={t('common.unavailable')} details={record.snapshot.failure?.code}
             onRetry={record.refresh} retryLabel={t('common.retry')} /> : null;
     }
-    const manager = environment.capabilities.role === 'manager';
+    const manager = environment.capabilities.manage;
     return <Stack gap="small">
         <ItemGroup>
             <Item title={t(`${copy}.editors`)} detail={deploymentDatabaseEditorsLabel(environment.dataEditorMode ?? 'off')} />
