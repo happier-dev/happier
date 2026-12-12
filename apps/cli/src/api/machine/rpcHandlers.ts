@@ -986,7 +986,7 @@ export function registerMachineRpcHandlers(params: Readonly<{
       const options: SpawnSessionOptions = {
         ...buildBaseSpawnOptions(resolvedDirectory),
         existingSessionId,
-        approvedNewDirectoryCreation: true,
+        approvedNewDirectoryCreation: approvedNewDirectoryCreation !== false,
       };
       // Resume reuses the existing session id, but its caller still needs the
       // accepted identity before releasing pending custody.

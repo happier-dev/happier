@@ -1426,13 +1426,16 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         await screen.unmount();
     });
 
-    it('retries explicit Resume in the chosen machine directory and replaces the stale workspace identity', async () => {
+    it.each([true, false])('retries explicit Resume in the chosen directory when still available: %s', async (directoryStillExists) => {
+        const selectedDirectory = '/mnt/c/Users/me/project ';
         resumeSessionSpy.mockResolvedValueOnce({
             type: 'error',
             errorCode: 'DIRECTORY_CREATE_FAILED',
             errorMessage: 'Choose a working directory on this machine.',
             errorDetail: { kind: 'workspace_path_platform_mismatch' },
-        } as ResumeSessionResult).mockResolvedValueOnce({ type: 'success', sessionId: 's1' });
+        } as ResumeSessionResult).mockResolvedValueOnce(directoryStillExists
+            ? { type: 'success', sessionId: 's1' }
+            : { type: 'requestToApproveDirectoryCreation', directory: selectedDirectory });
         const screen = await renderSessionView();
 
         let resumePromise: Promise<boolean> | undefined;
@@ -1445,18 +1448,20 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         expect(resumeSessionSpy).toHaveBeenCalledTimes(1);
         let resumed: boolean | undefined;
         await act(async () => {
-            shown?.props?.onResolve('/mnt/c/Users/me/project');
+            shown?.props?.onResolve(selectedDirectory);
             resumed = await resumePromise;
         });
 
         expect(resumeSessionSpy.mock.lastCall?.[0]).toMatchObject({
             sessionId: 's1',
             machineId: 'm-target',
-            directory: '/mnt/c/Users/me/project',
+            directory: selectedDirectory,
             preferRequestedMachineTarget: true,
+            approvedNewDirectoryCreation: false,
             attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
         });
-        expect(resumed).toBe(true);
+        expect(resumed).toBe(directoryStillExists);
+        expect(modalMockState.current?.spies.alert).toHaveBeenCalledTimes(directoryStillExists ? 0 : 1);
         await screen.unmount();
     });
 

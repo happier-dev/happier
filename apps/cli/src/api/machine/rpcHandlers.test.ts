@@ -611,7 +611,7 @@ describe('registerMachineRpcHandlers', () => {
     expect(spawnSession).toHaveBeenCalledWith(expect.objectContaining({ modelId: undefined, modelUpdatedAt: 456 }));
   });
 
-  it('passes through environmentVariables when resuming a session', async () => {
+  it.each([undefined, false])('preserves resume environment and directory creation consent: %s', async (approval) => {
     const registered = new Map<string, (params: any) => Promise<any>>();
     const rpcHandlerManager = {
       registerHandler: (method: string, handler: (params: any) => Promise<any>) => {
@@ -634,9 +634,10 @@ describe('registerMachineRpcHandlers', () => {
 
     await handler!({
       type: 'resume-session',
-      directory: '/tmp',
+      directory: '/tmp/existing-workspace ',
       sessionId: 'sess_old',
       backendTarget: { kind: 'builtInAgent', agentId: 'opencode' },
+      ...(approval === undefined ? {} : { approvedNewDirectoryCreation: approval }),
       environmentVariables: {
         HAPPIER_OPENCODE_BACKEND_MODE: 'server',
         HAPPIER_OPENCODE_SERVER_URL: 'http://127.0.0.1:4096/',
@@ -645,6 +646,8 @@ describe('registerMachineRpcHandlers', () => {
 
     expect(spawnSession).toHaveBeenCalledWith(expect.objectContaining({
       existingSessionId: 'sess_old',
+      directory: '/tmp/existing-workspace ',
+      approvedNewDirectoryCreation: approval ?? true,
       environmentVariables: {
         HAPPIER_OPENCODE_BACKEND_MODE: 'server',
         HAPPIER_OPENCODE_SERVER_URL: 'http://127.0.0.1:4096/',

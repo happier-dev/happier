@@ -24,6 +24,7 @@ export type ResumeHappySessionRpcParams = CodexBackendTransportFields & {
     type: 'resume-session';
     sessionId: string;
     directory: string;
+    approvedNewDirectoryCreation?: boolean;
     backendTarget: BackendTargetRefV1;
     resume?: string;
     agentRuntimeDescriptorV1?: AgentRuntimeDescriptorV1;
@@ -54,6 +55,7 @@ const ResumeHappySessionRpcParamsSchema = z.object({
     type: z.literal('resume-session'),
     sessionId: z.string().min(1),
     directory: z.string().min(1),
+    approvedNewDirectoryCreation: z.boolean().optional(),
     backendTarget: BackendTargetRefSchema,
     resume: z.string().min(1).optional(),
     agentRuntimeDescriptorV1: AgentRuntimeDescriptorV1Schema.optional(),

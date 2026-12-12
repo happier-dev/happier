@@ -1,5 +1,6 @@
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol';
+import { readNonBlankPath } from '@/utils/path/pathUtils';
 
 import { findMachineInCollection, type MachineCollection } from './machineCollection';
 import { normalizeMachineIdentityString, type MachineTargetResolution } from './machineIdentityTypes';
@@ -15,13 +16,13 @@ export function resolveSessionBasePathForMachine(input: Readonly<{
     targetMachineId?: string | null;
 }>): string | null {
     const targetMachineId = normalizeMachineIdentityString(input.targetMachineId);
-    const sessionPath = normalizeMachineIdentityString(input.sessionPath)
+    const sessionPath = readNonBlankPath(input.sessionPath)
         ?? (targetMachineId ? resolveSessionWorkspaceRootForMachine({
             metadata: input.sessionWorkspaceMetadata,
             machineId: targetMachineId,
             candidatePath: '',
         }).agentPath ?? null : null);
-    const projectPath = normalizeMachineIdentityString(input.projectPath);
+    const projectPath = readNonBlankPath(input.projectPath);
     const projectMachineId = normalizeMachineIdentityString(input.projectMachineId);
     const originMachineId = normalizeMachineIdentityString(input.originMachineId);
 

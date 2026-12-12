@@ -1,7 +1,7 @@
 import type { Session } from '@/sync/domains/state/storageTypes';
 
 import { projectManager, type Project } from './projectManager';
-import { resolveProjectMachineScopeId } from './projectKeyIdentity';
+import { resolveSessionProjectKey } from './projectKeyIdentity';
 
 export type ProjectKeyLookupResult =
     | Project
@@ -17,8 +17,7 @@ export type ProjectKeyLookupResult =
  * runs over every session on every store publish, which is what the recent-path projection
  * (`useSessionRecentPathEntries`, evaluated inside zustand's snapshot-equality check) does.
  *
- * It does not need to register. `addSession` keys a record by
- * `{ machineId: resolveProjectMachineScopeId(metadata), path: metadata.path }` — derived entirely
+ * It does not need to register. `addSession` uses the shared `resolveSessionProjectKey` result, derived entirely
  * from the metadata this resolver is handed. The manager holds something the record does not in
  * exactly one case: a session that *had* a path and no longer does, where `addSession`
  * early-returns and the previous mapping survives. That case, and only that case, consults it.
@@ -30,12 +29,8 @@ export function resolveProjectForSession(
     sessions: Readonly<Record<string, Session>>,
     sessionId: string,
 ): ProjectKeyLookupResult {
-    const metadata = sessions[sessionId]?.metadata ?? null;
-    const path = typeof metadata?.path === 'string' ? metadata.path.trim() : '';
-    if (metadata && path) {
-        return { key: { machineId: resolveProjectMachineScopeId(metadata), path } };
-    }
-    return projectManager.getProjectForSession(sessionId);
+    const key = resolveSessionProjectKey(sessions[sessionId]?.metadata ?? null);
+    return key ? { key } : projectManager.getProjectForSession(sessionId);
 }
 
 export function createProjectForSessionResolver(

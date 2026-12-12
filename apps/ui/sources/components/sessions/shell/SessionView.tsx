@@ -4866,6 +4866,7 @@ function SessionViewLoaded({
                         ...(selectedDirectory ? {
                             directory: selectedDirectory,
                             preferRequestedMachineTarget: true,
+                            approvedNewDirectoryCreation: false,
                             attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
                         } : {}),
                     });
@@ -4881,6 +4882,10 @@ function SessionViewLoaded({
                 result = await attemptResume(directory);
             }
 
+            if (result.type === 'requestToApproveDirectoryCreation') {
+                maybeAlert(t('newSession.directoryDoesNotExist'));
+                return false;
+            }
             if (result.type === 'error') {
                 const message = formatResumeSessionFailureMessage(result);
                 if (silent || !canContinueFailedResumeWithHistory(result)) {

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { appendFile, mkdir, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 
@@ -462,6 +462,24 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
         { timeoutMs: 30_000, context: 'daemon releases the converted session runner before queued resume' },
       );
 
+      const resumeIn = (directory: string) => machineRpc.call(`${seeded.machineId}:${RPC_METHODS.SPAWN_HAPPY_SESSION}`, {
+        type: 'resume-session',
+        sessionId,
+        directory,
+        approvedNewDirectoryCreation: false,
+        backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        terminal: { mode: 'plain' },
+      }, 60_000);
+      if (foreignWorkspace) {
+        const missingDirectory = join(workspaceDir, 'missing-at-resume');
+        const missing = await resumeIn(missingDirectory);
+        expect(unwrapRpcResult(missing, 'resume after the selected directory disappears')).toEqual({
+          type: 'requestToApproveDirectoryCreation',
+          directory: missingDirectory,
+        });
+        await expect(stat(missingDirectory)).rejects.toMatchObject({ code: 'ENOENT' });
+      }
+
       const localId = `persisted-post-${randomUUID()}`;
       const postPersistPrompt = await fetchJson<any>(`${server.baseUrl}/v2/sessions/${sessionId}/pending`, {
         method: 'POST',
@@ -494,19 +512,8 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
       });
       expect(postPersistPrompt.status).toBe(200);
 
-      const resumed = await daemonControlPostJson<{ success: boolean; sessionId?: string }>({
-        port: daemon.state.httpPort,
-        path: '/spawn-session',
-        controlToken: daemon.state.controlToken,
-        body: {
-          directory: workspaceDir,
-          existingSessionId: sessionId,
-          backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
-          terminal: { mode: 'plain' },
-        },
-      });
-      expect(resumed.status).toBe(200);
-      expect(resumed.data).toMatchObject({ success: true, sessionId });
+      const resumed = await resumeIn(workspaceDir);
+      expect(unwrapRpcResult(resumed, 'resume in the selected workspace')).toMatchObject({ type: 'success', sessionId });
 
       const deliveredText = await waitForFakeClaudeUserText(
         fakeClaudeLogPath,

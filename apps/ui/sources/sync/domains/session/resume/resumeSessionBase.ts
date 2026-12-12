@@ -8,6 +8,7 @@ import { readAcpConfiguredBackendV1FromMetadata, SessionAuthoringValueV1Schema }
 import type { PermissionModeOverrideForSpawn } from '@/sync/domains/permissions/permissionModeOverride';
 import type { ModelOverrideForSpawn } from '@/sync/domains/models/modelOverride';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
+import { readNonBlankPath } from '@/utils/path/pathUtils';
 
 export type ResumeSessionBaseOptions = ResumeSessionOptions;
 
@@ -44,8 +45,7 @@ export function buildResumeSessionBaseOptionsFromSession(opts: {
     const reachableTarget = readMachineControlTargetForSession(sessionId);
     const machineId = normalizeNonEmptyString(resumeTargetOverride?.machineId)
         ?? normalizeNonEmptyString(reachableTarget?.machineId);
-    const directory = normalizeNonEmptyString(resumeTargetOverride?.directory)
-        ?? normalizeNonEmptyString(reachableTarget?.basePath);
+    const directory = readNonBlankPath(resumeTargetOverride?.directory) ?? readNonBlankPath(reachableTarget?.basePath);
     const flavor = session.metadata?.flavor;
     if (!machineId || !directory) return null;
 
