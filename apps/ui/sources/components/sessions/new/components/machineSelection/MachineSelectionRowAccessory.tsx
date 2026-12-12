@@ -1,5 +1,8 @@
 import * as React from 'react';
+import { useMachinePublishedHeadlineReason } from '@/components/machines/summary/MachineListRowSummary';
 import { MachineSummaryStrip } from '@/components/machines/summary/MachineSummaryStrip';
+import { describeMachineAttentionWord } from '@/components/machines/summary/machineResourceSentences';
+import { resolveMachineAttentionWordColor } from '@/components/machines/summary/machineSummaryStripModel';
 import { useMachineResourceSummary } from '@/sync/domains/machines/resources/useMachineResourceSummary';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -16,6 +19,8 @@ import { SelectionListExplicitRowFocusContext, SelectionListOptionStateContext, 
 import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { useItemSubtitleTextStyle } from '@/components/ui/lists/ItemSubtitleText';
+import { ITEM_STATUS_SUBTITLE_MAX_LINES } from '@/components/ui/lists/itemTextClamp';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { useManagedProvisionerPresentation } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
@@ -24,6 +29,26 @@ import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph'
 import { MachineSelectionRowColumns } from './MachineSelectionRowColumns';
 
 type AccessoryPressEvent = Readonly<{ stopPropagation?: () => void; nativeEvent?: unknown }>;
+
+export function MachinePickerStatusLine({ serverId, machineId, line }: Readonly<{
+    serverId: string;
+    machineId: string;
+    line: string;
+}>): React.ReactElement {
+    const reason = useMachinePublishedHeadlineReason(serverId, machineId);
+    const rowSubtitleStyle = useItemSubtitleTextStyle();
+    const { theme } = useUnistyles();
+    return (
+        <Text numberOfLines={ITEM_STATUS_SUBTITLE_MAX_LINES} style={rowSubtitleStyle}>
+            {line}
+            {reason ? (
+                <Text useDefaultTypography={false} style={{ color: resolveMachineAttentionWordColor(theme.colors) }}>
+                    {`${line ? ' · ' : ''}${describeMachineAttentionWord(reason)}`}
+                </Text>
+            ) : null}
+        </Text>
+    );
+}
 
 /**
  * The presence dot leading a machine row's status line ("● Online · …"). It carries the row's

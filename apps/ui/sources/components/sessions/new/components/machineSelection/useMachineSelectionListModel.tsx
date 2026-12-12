@@ -31,7 +31,7 @@ import {
     type MachineSelectionBucketId,
     type MachineSelectionFavoriteGroupPlacement,
 } from './buildMachineSelectionBuckets';
-import { MachineFavoriteStar, MachinePresenceDot, MachineRowMark, MachineSelectionRowAccessory, MachineStateTag } from './MachineSelectionRowAccessory';
+import { MachineFavoriteStar, MachinePickerStatusLine, MachinePresenceDot, MachineRowMark, MachineSelectionRowAccessory, MachineStateTag } from './MachineSelectionRowAccessory';
 import { MachinePickerColumnCaptions } from './MachineSelectionRowColumns';
 import { describeMachinePresenceLine, describeMachineRuntimePresence, projectMachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import { formatLastSeen } from '@/utils/sessions/sessionUtils';
@@ -318,7 +318,7 @@ function machineSubtitle(machine: MachineDisplayRenderable): string | undefined 
  */
 function machineStatusParts(machine: MachineDisplayRenderable, scope: MachineReachabilityScope | null | undefined, detail: string | undefined,
     managedMachine: ManagedMachineV1 | undefined, ownerNamedByGroup: boolean, outcome: string | null | undefined,
-    stateBesideName: boolean): Readonly<{ state: string | null; line: string }> {
+    stateBesideName: boolean): Readonly<{ state: string | null; line: string; online: boolean }> {
     const presence = describeMachineRuntimePresence(machine, undefined, projectMachineManagedPresence(machine, managedMachine), scope);
     const shortState = presence.nativeState === 'stopped' ? presence.nativeWord ?? null
         : !presence.nativeWord && presence.lastSeenAt !== null ? t('machineDetailPage.offline') : null;
@@ -327,7 +327,7 @@ function machineStatusParts(machine: MachineDisplayRenderable, scope: MachineRea
         const seen = presence.nativeWord || presence.lastSeenAt === null ? null
             : t('allMachines.lastSeen', { when: formatLastSeen(presence.lastSeenAt, false) });
         const line = [ownership, detail, seen].filter(Boolean).join(' · ');
-        return { state: shortState, line: line ? line.charAt(0).toLocaleUpperCase() + line.slice(1) : '' };
+        return { state: shortState, line: line ? line.charAt(0).toLocaleUpperCase() + line.slice(1) : '', online: false };
     }
     // An online machine says what it is ("Online · Linux", lab m-pick); an offline one keeps its
     // last-seen time as its only fact, so the line stays short.
@@ -338,7 +338,7 @@ function machineStatusParts(machine: MachineDisplayRenderable, scope: MachineRea
     // away one keeps its last-seen time alone.
     const clause = presence.online ? outcome : null;
     const platform = presence.online && !ownership && !clause ? formatOSPlatform(machine.metadata?.platform ?? undefined) : '';
-    return { state: null, line: [presence.label, ownership, platform, detail, clause].filter(Boolean).join(' · ') };
+    return { state: null, line: [presence.label, ownership, platform, detail, clause].filter(Boolean).join(' · '), online: presence.online };
 }
 
 function buildOptionTestID(testIdPrefix: string | undefined, machine: MachineDisplayRenderable): string | undefined {
@@ -1256,7 +1256,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                         availability.selectable, availability.reason, copySetupKey, params.workerPlacement?.workspace,
                         machinesByEnrolledMachineIdByServerId[group.serverId]?.[machine.id], bucket.id === 'shared', isFavorite,
                         params.showCliGlyphs, params.autoDetectCliGlyphs, params.showFavorites, favoriteToggle, params.testIdPrefix, scopeForServer(group.serverId),
-                        outcomeClauseFor(group.serverId, machine.id), pickerColumns, status.state, status.line,
+                        outcomeClauseFor(group.serverId, machine.id), pickerColumns, status.state, status.line, status.online,
                     ], () => {
                         return {
                         id: machine.id,
@@ -1266,6 +1266,9 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                         ...(!presentation?.title && isMachineDisplayNamePending(machine) ? { labelContent: MACHINE_NAME_PENDING_TITLE } : {}),
                         labelEllipsizeMode: 'middle',
                         subtitle: status.line,
+                        ...(pickerColumns && status.online ? { subtitleContent: (
+                            <MachinePickerStatusLine serverId={group.serverId} machineId={machine.id} line={status.line} />
+                        ) } : {}),
                         ...(status.state !== null ? { titleAccessory: (
                             <MachineStateTag machine={machine} serverId={group.serverId} word={status.state}
                                 readinessTestID={buildReadinessTestID(params.testIdPrefix, machine)} />
@@ -1426,7 +1429,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                         machine, group.serverId, presentation?.title, presentation?.subtitle, machineNames.get(machine.id),
                         availability.selectable, availability.reason, JSON.stringify(availability.copySetupAction ?? null), params.workerPlacement?.workspace,
                         machinesByEnrolledMachineIdByServerId[group.serverId]?.[machine.id], params.testIdPrefix, scopeForServer(group.serverId),
-                        outcomeClauseFor(group.serverId, machine.id), pickerColumns, status.state, status.line,
+                        outcomeClauseFor(group.serverId, machine.id), pickerColumns, status.state, status.line, status.online,
                     ], () => {
                         return {
                         id: `${group.serverId}::${machine.id}`,
@@ -1436,6 +1439,9 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                         ...(!presentation?.title && isMachineDisplayNamePending(machine) ? { labelContent: MACHINE_NAME_PENDING_TITLE } : {}),
                         labelEllipsizeMode: 'middle',
                         subtitle: status.line,
+                        ...(pickerColumns && status.online ? { subtitleContent: (
+                            <MachinePickerStatusLine serverId={group.serverId} machineId={machine.id} line={status.line} />
+                        ) } : {}),
                         // The composer picker reads the same on every Home (machine-pick-1204 p-cols): the state beside the
                         // name, then CPU · Memory · Disk free through the row accessory's columns.
                         ...(status.state !== null ? { titleAccessory: (

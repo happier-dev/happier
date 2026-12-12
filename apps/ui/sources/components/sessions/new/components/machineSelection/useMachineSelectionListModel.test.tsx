@@ -4,8 +4,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { act } from 'react-test-renderer';
 
 import { renderHook, renderScreen } from '@/dev/testkit';
+import { findTestInstanceByTypeContainingText } from '@/dev/testkit/render/renderScreen';
 import { synthesizeSelectionListRenderPlan } from '@/components/ui/selectionList/SelectionListRenderPlan';
-import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, recordMachineRequestSucceeded, resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { linkMachineActivity } from '@/sync/domains/machines/machineActivity';
@@ -329,6 +330,42 @@ describe('useMachineSelectionListModel', () => {
             const options = rendered.getCurrent().rootStep.sections.flatMap(section => section.kind === 'static' ? section.options : []);
             expect(options.map(option => option.id)).toEqual(['asleep-docker', 'offline:all']);
             expect(rendered.getCurrent().offlineOnlyMachineIdsByServerId['server-a']).toEqual(['offline-a', 'offline-b']);
+        } finally { await rendered.unmount(); }
+    });
+
+    it.each([1, 2])('shows held Machine attention in the New Session row across %s Homes', async homeCount => {
+        const calm = { v: 1, vitals: { state: 'reporting' }, host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 },
+            attention: { level: 'calm', reasons: [] } };
+        const needsAttention = { ...calm, attention: { level: 'needs_you', reasons: [{
+            key: 'memory', level: 'needs_you', since: 1, metric: 'memory',
+            kind: 'memory_pressure', pressure: 'critical', swapping: false,
+        }] } };
+        const first = { ...createMachine('same-machine'), daemonState: { resources: needsAttention } };
+        const second = { ...first, daemonState: { resources: calm } };
+        const fixture = createFixture([first]);
+        await publishMachineInventoryForTest(fixtureScope, [first]);
+        const groups = [...fixture.groups];
+        if (homeCount === 2) {
+            await publishMachineInventoryForTest(fixtureScopes.get('server-b')!, [second]);
+            const row = { ...second, serverId: 'server-b', serverName: 'Server B' };
+            linkMachineActivity(second, row);
+            groups.push({ ...groups[0]!, serverId: 'server-b', serverName: 'Server B', machines: [row] });
+        }
+        const rendered = await renderScreen(<NewSessionMachineSelectionContent
+            {...buildParams(fixture, makeHandlers())} testIdPrefix={undefined}
+            groups={groups} recentMachines={[]} favoriteMachines={[]} showCliGlyphs={false} />);
+        try {
+            const word = t('machineAttention.words.memoryCritical');
+            const readAttention = (id: string) => {
+                const row = rendered.findByTestId(`new-session-machine-list:machine-root:option:${id}`);
+                expect(row).toBeTruthy();
+                return findTestInstanceByTypeContainingText(row!, 'Text', word);
+            };
+            const firstId = homeCount === 1 ? 'same-machine' : 'server-a::same-machine';
+            expect(readAttention(firstId)).toBeTruthy();
+            if (homeCount === 2) expect(readAttention('server-b::same-machine')).toBeUndefined();
+            await act(async () => publishMachineInventoryForTest(fixtureScope, [{ ...second, daemonStateVersion: 2 }]));
+            expect(readAttention(firstId)).toBeUndefined();
         } finally { await rendered.unmount(); }
     });
 

@@ -13,7 +13,7 @@ import { describeMachineAttentionFigure, describeMachineAttentionWord, readMachi
 import { buildMachineSummaryInstruments, resolveMachineAttentionWordColor } from './machineSummaryStripModel';
 
 /** Published attention can be useful before sampled host vitals are available. */
-function useMachinePublishedHeadlineReason(serverId: string, machineId: string) {
+export function useMachinePublishedHeadlineReason(serverId: string, machineId: string) {
     const targets = React.useMemo(() => [{ serverId, machineId }], [serverId, machineId]);
     const resources = useServerScopedMachineRecordSelection(targets, state =>
         resolveServerScopedMachine(state, serverId, machineId)?.daemonState?.resources ?? null);
