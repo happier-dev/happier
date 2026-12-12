@@ -17,6 +17,7 @@ import {
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { SheetDismissProvider } from '@/modal/components/card/sheetDragDismiss';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 
@@ -181,20 +182,25 @@ const editorRequests = () =>
   );
 
 /** The review sheet the page handed to the modal host, rendered as that host would with its own chrome callbacks. */
-async function openReview(screen: Screen) {
+async function openReview(screen: Screen, isBottomSheet = false) {
   await screen.pressByTestIdAsync('home-plans-review');
   const shown = modal.show!.mock.calls.at(-1)?.[0] as ShownModal | undefined;
   if (!shown) throw new Error('the page opened no review sheet');
   const onClose = vi.fn();
   const setChrome = vi.fn();
   const Sheet = shown.component;
+  const withModalPresentation = (child: React.ReactElement) => (
+    <SheetDismissProvider isBottomSheet={isBottomSheet} onDismiss={onClose}>
+      {child}
+    </SheetDismissProvider>
+  );
   const sheet = await renderScreen(
-    <Sheet {...shown.props} onClose={onClose} setChrome={setChrome} />,
+    withModalPresentation(<Sheet {...shown.props} onClose={onClose} setChrome={setChrome} />),
   );
   const footerPress = async (testID: string) => {
     const footer = setChrome.mock.calls.at(-1)?.[0]
       ?.footer as React.ReactElement;
-    const rendered = await renderScreen(footer);
+    const rendered = await renderScreen(withModalPresentation(footer));
     const button = rendered.findByTestId(testID);
     if (!button) throw new Error(`the sheet's footer has no ${testID}`);
     const disabled = button.props.disabled === true;
@@ -208,7 +214,7 @@ async function openReview(screen: Screen) {
   /** The actions the sheet's footer offers right now. */
   const footerIds = async () => {
     const footer = setChrome.mock.calls.at(-1)?.[0]?.footer as React.ReactElement;
-    const rendered = await renderScreen(footer);
+    const rendered = await renderScreen(withModalPresentation(footer));
     const found = collectRenderedTestIds(rendered.tree.toJSON());
     await rendered.unmount();
     return found;
@@ -489,7 +495,10 @@ describe('HomeAdministrationPlansScreen', () => {
     await sheet.unmount();
   });
 
-  it('keeps the edits when someone else changed the Home first, and applies them against the limits it reads again', async () => {
+  it.each([
+    { layout: 'desktop dialog', isBottomSheet: false },
+    { layout: 'phone sheet', isBottomSheet: true },
+  ])('keeps the edits in the $layout after a stale revision and applies them against the refreshed limits', async ({ isBottomSheet }) => {
     const home = await addHome();
     harness.answer(home, READ_PATH, {
       body: homePlansEditorReadFixture({ revision: 7, overrides: OVERRIDES }),
@@ -502,7 +511,7 @@ describe('HomeAdministrationPlansScreen', () => {
     const screen = await renderLoaded(home);
     await type(screen, PRO_MONITORS, '20');
 
-    const { sheet, onClose, primary } = await openReview(screen);
+    const { sheet, onClose, primary } = await openReview(screen, isBottomSheet);
     await waitForHomeGovernance(() =>
       expect(ids(sheet)).toContain('home-plans-review-reach:pro'),
     );
@@ -510,6 +519,10 @@ describe('HomeAdministrationPlansScreen', () => {
     await waitForHomeGovernance(() =>
       expect(ids(sheet)).toContain('home-plans-review-stale'),
     );
+    expect(inputs(APPLY_PATH)).toEqual([{
+      expectedRevision: 7,
+      changes: [{ path: PRO_MONITORS, value: 20 }],
+    }]);
     expect(onClose).not.toHaveBeenCalled();
     expect(field(screen, PRO_MONITORS)).toMatchObject({ value: '20' });
 
