@@ -125,7 +125,7 @@ export function DesignSettingsPage({
       const page = result.sessions.flatMap(row => 'serverId' in row && row.serverId === serverId
         ? [{ value: row.id, label: row.title ?? row.id }] : []);
       setSessions(previous => cursor && previous ? [...previous, ...page] : page);
-      setNextCursor(result.nextCursor ?? undefined);
+      setNextCursor(result.nextCursor ?? null);
     } catch (error) {
       setSessionError(errorText(error, 'Sessions could not be listed.'));
     } finally { setSessionBusy(false); }
