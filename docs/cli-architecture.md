@@ -45,6 +45,16 @@ graph TB
 - **Persistence/config:** `src/persistence.ts` + `src/configuration.ts` manage local state in `~/.happy`.
 - **Agents:** `src/claude`, `src/codex`, `src/gemini` provide provider-specific runners.
 
+## CLI session dispatch (development)
+
+CLI dispatch resolves the registered command from argv after removing the tmux
+wrapper option. The same session command classification controls tmux admission,
+daemon autostart, and inherited terminal detection. Interactive default-agent
+sessions still accept positional prompts. A bare word in a noninteractive launch
+requires an explicit session or provider operation, and dispatch checks that
+before starting the tmux host. The host receives the effective argv and puts its
+internal startup options before the `--` terminator.
+
 ## Session message provenance and references (development)
 
 Session-bound Happier action and MCP tools bind their sender independently of the

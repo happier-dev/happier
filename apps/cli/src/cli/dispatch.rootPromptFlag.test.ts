@@ -117,7 +117,7 @@ describe('dispatchCli --prompt', () => {
   });
 
   it('keeps the positional prompt separate from a variadic option when consuming the session model', async () => {
-    await dispatch(['--tools', 'Read', '--model', 'sonnet', 'Explain the code']);
+    await dispatch(['claude', '--tools', 'Read', '--model', 'sonnet', 'Explain the code']);
     expect(runClaudeSpy.mock.calls[0]?.[1]?.model).toBe('sonnet');
     expect(extractClaudeTerminalInitialPrompt(claudeArgs())).toEqual({
       prompt: 'Explain the code',

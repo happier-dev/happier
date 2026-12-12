@@ -17,32 +17,6 @@ import {
   readDaemonStartWaitTimeoutMs,
 } from '@/daemon/startupWaitDefaults';
 
-export function shouldEnsureDaemonForInvocation(params: Readonly<{ args: string[] }>): boolean {
-  const args = Array.isArray(params.args) ? params.args : [];
-  if (args.includes('-h') || args.includes('--help')) return false;
-  if (args.includes('-v') || args.includes('--version')) return false;
-
-  const subcommand = args[0];
-  const nonSession = new Set([
-    'auth',
-    'doctor',
-    'daemon',
-    'notify',
-    'connect',
-    'logout',
-    'attach',
-    'capabilities',
-    'self',
-    'server',
-    'session',
-    'sessions',
-  ]);
-  if (subcommand && nonSession.has(subcommand)) return false;
-
-  // Default invocation (no explicit subcommand) starts a session.
-  return true;
-}
-
 export function shouldAutoStartDaemonAfterAuth(
   params: Readonly<{
     env: NodeJS.ProcessEnv;
@@ -58,8 +32,8 @@ export function shouldAutoStartDaemonAfterAuth(
   return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'y';
 }
 
-export function applyDaemonAutostartEnvForInvocation(params: Readonly<{
-  args: string[];
+export function applyDaemonAutostartEnvForSession(params: Readonly<{
+  args: readonly string[];
   env: NodeJS.ProcessEnv;
   autostartInInteractiveTerminal?: boolean;
 }>): void {
@@ -70,8 +44,7 @@ export function applyDaemonAutostartEnvForInvocation(params: Readonly<{
     && process.stdin.isTTY && process.stdout.isTTY) {
     params.env.HAPPIER_SESSION_AUTOSTART_DAEMON = '0';
   }
-  if (!shouldEnsureDaemonForInvocation({ args: params.args })) return;
-  if (readStartedByArg(params.args).value === 'daemon') return;
+  if (startedBy.value === 'daemon') return;
   if ((params.env.HAPPIER_SESSION_AUTOSTART_DAEMON ?? '').toString().trim().length > 0) return;
   params.env.HAPPIER_SESSION_AUTOSTART_DAEMON = '1';
 }

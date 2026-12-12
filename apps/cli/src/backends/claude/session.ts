@@ -45,11 +45,9 @@ import {
     CLAUDE_CONTINUE_FLAGS,
     CLAUDE_RESUME_FLAGS,
     CLAUDE_SESSION_ID_FLAGS,
-    readClaudeSessionOptionAt,
+    stripClaudeSessionOptions,
     readExplicitClaudeResumeSessionIdFromArgs,
 } from './utils/claudeResumeArgs';
-import { argvOptionIndices } from '@/cli/commands/shared/argvFlags';
-import { countClaudeCliOptionValues } from './cli/flagArity';
 import { extractClaudeTerminalInitialPrompt } from './cli/terminalInitialPrompt';
 import {
     createClaudeProviderActivityLedger,
@@ -1149,14 +1147,9 @@ export class Session {
     consumeOneTimeFlags = (): void => {
         this.consumeInitialPrompt();
         if (!this.claudeArgs) return;
-        const removed = new Set<number>();
-        const oneTimeFlags = [...CLAUDE_CONTINUE_FLAGS, ...CLAUDE_RESUME_FLAGS, ...CLAUDE_SESSION_ID_FLAGS];
-        for (const index of argvOptionIndices(this.claudeArgs, countClaudeCliOptionValues)) {
-            const option = readClaudeSessionOptionAt(this.claudeArgs, index, oneTimeFlags);
-            if (!option) continue;
-            for (let i = index; i < index + option.length; i += 1) removed.add(i);
-        }
-        const filteredArgs = this.claudeArgs.filter((_, index) => !removed.has(index));
+        const filteredArgs = stripClaudeSessionOptions(this.claudeArgs, [
+            ...CLAUDE_CONTINUE_FLAGS, ...CLAUDE_RESUME_FLAGS, ...CLAUDE_SESSION_ID_FLAGS,
+        ]);
         this.claudeArgs = filteredArgs.length > 0 ? filteredArgs : undefined;
     }
 }
