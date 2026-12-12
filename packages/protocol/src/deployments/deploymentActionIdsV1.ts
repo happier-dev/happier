@@ -116,6 +116,17 @@ export function isDeploymentApprovalMetadataPreparationActionIdV1(value: string)
 export const DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1 = 'deployments.environments.delete';
 export const DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 = 'deployments.targets.check';
 export const DEPLOYMENT_TARGET_UNLINK_ACTION_ID_V1 = 'deployments.targets.unlink';
+export const DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1 = 'deployments.broker.credentials.withdraw';
+export const DEPLOYMENT_BROKER_CREDENTIAL_SET_ACTION_ID_V1 = 'deployments.broker.credentials.set';
+
+export const DEPLOYMENT_BROKER_CREDENTIAL_ACTION_IDS_V1 = [
+    DEPLOYMENT_BROKER_CREDENTIAL_SET_ACTION_ID_V1, DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1,
+] as const;
+export type DeploymentBrokerCredentialActionIdV1 = typeof DEPLOYMENT_BROKER_CREDENTIAL_ACTION_IDS_V1[number];
+
+export function isDeploymentBrokerCredentialActionIdV1(id: string): id is DeploymentBrokerCredentialActionIdV1 {
+    return id === DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1 || id === DEPLOYMENT_BROKER_CREDENTIAL_SET_ACTION_ID_V1;
+}
 
 export const DEPLOYMENT_ACTION_IDS_V1 = [
   DEPLOYMENT_DOMAIN_PAGE_ACTION_ID_V1, DEPLOYMENT_DATA_PAGE_ACTION_ID_V1,

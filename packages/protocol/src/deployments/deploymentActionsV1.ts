@@ -634,6 +634,27 @@ export const DeploymentBrokerOptionsInputV1Schema = lazyZodSchema(() => z.strict
 export const DeploymentBrokerCredentialResultV1Schema = lazyZodSchema(() => z.strictObject({
     ok: z.literal(true), resourceRevision: DeploymentRevisionV1Schema,
 }));
+const DeploymentBrokerCredentialActionInputV1Schema = lazyZodSchema(() => z.strictObject({
+    serverId: DeploymentIdentifierV1Schema,
+    projectSourceId: DeploymentIdentifierV1Schema,
+    brokerCredential: SignedPrivateBrokerOperationV1Schema,
+}));
+export const DeploymentBrokerCredentialSetInputV1Schema = lazyZodSchema(() =>
+    DeploymentBrokerCredentialActionInputV1Schema.check(z.refine(({ brokerCredential: { request }, projectSourceId }) =>
+        request.projectSourceId === projectSourceId && (request.operation === 'enroll' || request.operation === 'rotate'))));
+export const DeploymentBrokerCredentialWithdrawInputV1Schema = lazyZodSchema(() =>
+    DeploymentBrokerCredentialActionInputV1Schema.check(z.refine(({ brokerCredential: { request }, projectSourceId }) =>
+        request.projectSourceId === projectSourceId && request.operation === 'withdraw')));
+export const DeploymentBrokerCredentialSetResultV1Schema = lazyZodSchema(() => z.strictObject({
+    status: z.literal('enrolled'), resourceRevision: DeploymentRevisionV1Schema,
+}));
+export const DeploymentBrokerCredentialWithdrawResultV1Schema = lazyZodSchema(() => z.strictObject({
+    status: z.literal('withdrawn'), resourceRevision: DeploymentRevisionV1Schema,
+    localEnrollment: z.enum(['removed', 'unchanged', 'failed']),
+}));
+export type DeploymentBrokerCredentialActionInputV1 = z.infer<typeof DeploymentBrokerCredentialActionInputV1Schema>;
+export type DeploymentBrokerCredentialActionResultV1 = z.infer<typeof DeploymentBrokerCredentialSetResultV1Schema>
+    | z.infer<typeof DeploymentBrokerCredentialWithdrawResultV1Schema>;
 export type DeploymentBrokerInspectionInputV1 = z.infer<typeof DeploymentBrokerInspectionInputV1Schema>;
 
 export const DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1 = '/v1/deployments/targets/check';

@@ -4221,6 +4221,7 @@ function deferActionPort<T>(create: () => T): () => T {
     get projectSourcesMoveToTeam() { return readProjectSourceTeamMove()?.projectSourcesMoveToTeam; },
     get deploymentAction() { return readDeploymentActionDeps?.()?.deploymentAction; },
     get deploymentTargetCheck() { return readDeploymentActionDeps?.()?.deploymentTargetCheck; },
+    get deploymentBrokerCredential() { return readDeploymentActionDeps?.()?.deploymentBrokerCredential; },
     get deploymentSuggestionTargets() { return readDeploymentActionDeps?.()?.deploymentSuggestionTargets; },
     get deploymentSuggestionForges() { return readDeploymentActionDeps?.()?.deploymentSuggestionForges; },
     get resolveEnvironmentApprovalScope() { return readDeploymentActionDeps?.()?.resolveEnvironmentApprovalScope; },

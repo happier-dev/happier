@@ -3,7 +3,7 @@
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_018437f8f05070dd, ActionDtoShape_11574700c7eb01af, ActionDtoShape_117d6137ce55c4ec, ActionDtoShape_12bbfd990caac010, ActionDtoShape_1eb71fe3d50135eb, ActionDtoShape_2671802692acc1d9, ActionDtoShape_2fe6006562f0c18f, ActionDtoShape_3325621bb5e693ff, ActionDtoShape_3e00d61ead5141ee, ActionDtoShape_442ce1a90e0f3366, ActionDtoShape_5a484aff20434dab, ActionDtoShape_679bc43f11196ece, ActionDtoShape_731723e8c29b7659, ActionDtoShape_7d917989e67547d1, ActionDtoShape_8ff43e0e44977d01, ActionDtoShape_9a9481e9a359afbe, ActionDtoShape_9bd52cb8774da89a, ActionDtoShape_a72513205e583987, ActionDtoShape_c13f2f18eafce19a, ActionDtoShape_c66ea42c81e4eaf0, ActionDtoShape_cbfa97b8aa3d1361, ActionDtoShape_da872101393cd06a, ActionDtoShape_e9e9c992468c1793, ActionDtoShape_ed9ee8f9081374f1, ActionDtoShape_f31e35ff8b396997, ActionDtoShape_f34f01cf94ab096f } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_018437f8f05070dd, ActionDtoShape_11574700c7eb01af, ActionDtoShape_117d6137ce55c4ec, ActionDtoShape_12bbfd990caac010, ActionDtoShape_1eb71fe3d50135eb, ActionDtoShape_2671802692acc1d9, ActionDtoShape_2fe6006562f0c18f, ActionDtoShape_3325621bb5e693ff, ActionDtoShape_3e00d61ead5141ee, ActionDtoShape_442ce1a90e0f3366, ActionDtoShape_5a484aff20434dab, ActionDtoShape_679bc43f11196ece, ActionDtoShape_731723e8c29b7659, ActionDtoShape_7d917989e67547d1, ActionDtoShape_8c79b1983d389187, ActionDtoShape_8ff43e0e44977d01, ActionDtoShape_99ee36117ee5c70a, ActionDtoShape_9a9481e9a359afbe, ActionDtoShape_9bd52cb8774da89a, ActionDtoShape_a72513205e583987, ActionDtoShape_c13f2f18eafce19a, ActionDtoShape_cbfa97b8aa3d1361, ActionDtoShape_da872101393cd06a, ActionDtoShape_e9e9c992468c1793, ActionDtoShape_f31e35ff8b396997, ActionDtoShape_f34f01cf94ab096f } from './pluginActionDtoShapes.generated.js';
 import type { SessionTargetV1 } from './pluginActionDtoSupport.generated.js';
 
 export type SessionTranscriptsActionInputById = {
@@ -285,11 +285,11 @@ export type SessionTranscriptsActionResultById = {
                     requests: Record<string, {
                         tool: 'Happier Action confirmation';
                         kind: 'user_action';
-                        arguments: ActionDtoShape_c66ea42c81e4eaf0;
+                        arguments: ActionDtoShape_8c79b1983d389187;
                         createdAt: number;
                         turnId: string;
                         source: 'happier_action';
-                        responseTarget: ActionDtoShape_ed9ee8f9081374f1;
+                        responseTarget: ActionDtoShape_99ee36117ee5c70a;
                         sidechainId?: string | undefined;
                         permissionResponseClaimV1?: undefined | {
                             version: 1;
@@ -303,14 +303,14 @@ export type SessionTranscriptsActionResultById = {
                     completedRequests: Record<string, {
                         tool: 'Happier Action confirmation';
                         kind: 'user_action';
-                        arguments: ActionDtoShape_c66ea42c81e4eaf0;
+                        arguments: ActionDtoShape_8c79b1983d389187;
                         createdAt: number;
                         completedAt: number;
                         status: 'approved' | 'canceled' | 'denied';
                         decision: 'abort' | 'approved' | 'denied';
                         turnId: string;
                         source: 'happier_action';
-                        responseTarget: ActionDtoShape_ed9ee8f9081374f1;
+                        responseTarget: ActionDtoShape_99ee36117ee5c70a;
                         reason?: string | undefined;
                         sidechainId?: string | undefined;
                         permissionDecisionActorV1?: undefined | ActionDtoShape_a72513205e583987;

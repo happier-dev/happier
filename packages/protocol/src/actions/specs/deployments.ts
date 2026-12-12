@@ -11,6 +11,8 @@ import { deploymentTeardownOperationReentryV1 } from '../operations/v1.js';
 import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from './definition.js';
 import { createDeploymentDeployActionCompletionV1 } from '../actionCompletion.js';
 import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentTargetCheckInputV1Schema, DeploymentTargetCheckResultV1Schema, isDeploymentEnvironmentUpdateControllerPlacedInputV1, type DeploymentActionIdV1 } from '../../deployments/deploymentActionsV1.js';
+import { DeploymentBrokerCredentialSetInputV1Schema, DeploymentBrokerCredentialSetResultV1Schema,
+  DeploymentBrokerCredentialWithdrawInputV1Schema, DeploymentBrokerCredentialWithdrawResultV1Schema } from '../../deployments/deploymentActionsV1.js';
 import { deploymentBindingSelectionNarrowing } from '../../deployments/deploymentBindingSelectionNarrowing.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { actionInputServerId } from './definition.js';
@@ -521,12 +523,38 @@ type DeploymentHostedAnalyticsQueryActionSpec = ActionSpecProjectionMetadata & R
   requiredAuthority: 'account_automation';
 }>;
 
+const deploymentBrokerCredentialSpecs = [
+  {
+    id: deploymentActionIds.DEPLOYMENT_BROKER_CREDENTIAL_SET_ACTION_ID_V1,
+    title: 'Save a private Vercel credential',
+    description: 'Enroll or rotate the credential sealed for the selected Vercel target using the installed Account signer.',
+    inputSchema: DeploymentBrokerCredentialSetInputV1Schema,
+    outputSchema: DeploymentBrokerCredentialSetResultV1Schema,
+  },
+  {
+    id: deploymentActionIds.DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1,
+    title: 'Withdraw private Vercel access',
+    description: 'Withdraw the selected private Vercel credential binding using the installed Account signer.',
+    inputSchema: DeploymentBrokerCredentialWithdrawInputV1Schema,
+    outputSchema: DeploymentBrokerCredentialWithdrawResultV1Schema,
+  },
+] as const;
+
+const deploymentBrokerCredentialApproval = {
+  approval: { result: 'required' }, approvalPolicy: { uiConfirmation: 'policy' },
+  safety: 'danger', sideEffectClass: 'danger', requiredAuthority: 'present_user', executionPlacement: 'client',
+  placements: [], surfaces: { ui: true, voice: false, agent: false, mcp: false, cli: false, rpc: false },
+  approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('brokerCredential'),
+  approvalPresentation: { technicalInputPaths: ['serverId', 'brokerCredential'] },
+} as const;
+
 // Name the per-id schema union so declaration emission does not serialize the
 // factory's entire inferred array of spread Action metadata and schemas.
 export type DeploymentActionSpecsV1 = ReadonlyArray<
   { [TId in DeploymentActionIdV1]: DeploymentActionSpec<TId> }[DeploymentActionIdV1]
   | DeploymentTargetCheckActionSpec
   | DeploymentHostedAnalyticsQueryActionSpec
+  | (typeof deploymentBrokerCredentialSpecs[number] & typeof deploymentBrokerCredentialApproval)
   | (Omit<DeploymentActionSpec<typeof deploymentActionIds.DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1>, 'approval'>
     & { approval: { result: 'none' } })
 >;
@@ -534,6 +562,7 @@ export type DeploymentActionSpecsV1 = ReadonlyArray<
 /** Storage declarations and real daemon effects share this single Action front door. */
 function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
   return [
+  ...deploymentBrokerCredentialSpecs.map(spec => ({ ...spec, ...deploymentBrokerCredentialApproval })),
   {
     ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1, 'Turn on or off the maintenance page',
       undefined, 'Serve or stop serving a maintenance page on this Environment’s own-server Domains. Each Domain retains its normal review and result.'),

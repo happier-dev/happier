@@ -558,7 +558,7 @@ import { FileSaveInputSchema } from './fileSaveActionFamily.js';
 import { executeFileSave } from './executor/fileSave.js';
 import { executeDeploymentAction, executeEnvironmentMaintenance } from './executor/deploymentAction.js';
 import { readDeploySuggestionCatalogV1 } from './executor/deploySuggestions.js';
-import { DEPLOYMENT_SUGGESTIONS_CATALOG_ACTION_ID_V1, DEPLOYMENT_SUGGESTIONS_CHECK_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
+import { DEPLOYMENT_SUGGESTIONS_CATALOG_ACTION_ID_V1, DEPLOYMENT_SUGGESTIONS_CHECK_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, isDeploymentBrokerCredentialActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { checkDeploySuggestionV1 } from '../deployments/suggestions/deploySuggestionsV1.js';
 import { isInternalActionId } from './pluginActionSurface.js';
 import {
@@ -7945,6 +7945,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           return { ok: true, result: await readDeploySuggestionCatalogV1(ctx, deps,
             (childId, childInput) => executeHostChild(childId, childInput, ctx),
             data as AdmittedActionInputById[typeof DEPLOYMENT_SUGGESTIONS_CATALOG_ACTION_ID_V1]) };
+        }
+        if (isDeploymentBrokerCredentialActionIdV1(actionId)) {
+          if (!deps.deploymentBrokerCredential) return clientActionUnavailable(actionId);
+          const result = await deps.deploymentBrokerCredential(actionId, admittedInput as AdmittedActionInputById[typeof actionId], ctx);
+          return completeActionResult(result);
         }
         if (actionId === DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1) {
           if (!deps.deploymentTargetCheck) return { ok: false, errorCode: 'client_required', error: 'client_required' };

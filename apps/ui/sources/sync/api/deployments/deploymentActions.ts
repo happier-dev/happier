@@ -6,6 +6,7 @@ import { DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYM
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { DeploymentEnvironmentUpdateStorageInputV1Schema, type DeploymentEnvironmentUpdateStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import { DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentHostedTelemetrySetStorageInputV1Schema,
     withDeploymentHostedEventsV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -83,38 +84,27 @@ export async function readHostedDeploymentTargetOptions(input: HostedDeploymentT
     }
 }
 
-/** The installed Vercel form keeps the signed request before dispatch so it can replay an uncertain acknowledgement. */
-export async function preparePrivateDeploymentBrokerRequest(params: Readonly<{
+/** Prepare only the signed envelope. The installed form retains it across an uncertain acknowledgement. */
+export async function signPrivateDeploymentBrokerRequest(params: Readonly<{
     lifetime: ServerAccountScopeLifetime;
     signal: AbortSignal;
-}> & Readonly<
-    | { signed: SignedPrivateBrokerOperationV1 }
-    | { enrollment: DeploymentBrokerEnrollmentPackageV1; source: ReviewedPrivateBrokerSource; intent: PrivateBrokerOperationIntent;
-        onSigned: (signed: SignedPrivateBrokerOperationV1) => void }
->) {
+    enrollment: DeploymentBrokerEnrollmentPackageV1;
+    source: ReviewedPrivateBrokerSource;
+    intent: PrivateBrokerOperationIntent;
+}>): Promise<SignedPrivateBrokerOperationV1> {
     const { lifetime, signal } = params;
     const unavailable = () => { throw new WorkflowActionError({ rawCode: 'broker_signer_unavailable', message: 'broker_signer_unavailable' }); };
     if (Platform.OS === 'web' || !lifetime.isCurrent() || signal.aborted) return unavailable();
     const account = await captureLazyActionAccountContext(lifetime.scope.serverId, signal, undefined, lifetime.scope);
     try {
-        const signed = 'signed' in params ? params.signed : await preparePrivateBrokerOperation({
+        if (account.credentialAuthorityKind !== 'account') return unavailable();
+        const signed = await preparePrivateBrokerOperation({
             homeId: account.serverIdentityId, accountId: account.accountId, credentials: account.credentials,
             isCurrent: () => !signal.aborted && lifetime.isCurrent(),
         }, params.enrollment, params.source, params.intent);
         account.assertCurrent();
         if (!signed) return unavailable();
-        if ('signed' in params && (account.credentialAuthorityKind !== 'account'
-            || signed.request.homeId !== account.serverIdentityId || signed.request.accountId !== account.accountId)) return unavailable();
-        if ('onSigned' in params) params.onSigned(signed);
-        if (signed.request.operation === 'vercel.inspect') return { kind: 'inspection' as const, signed };
-        const response = await requestHomeDomain({ scope: lifetime.scope, requestAuthority: account,
-            path: DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, method: 'POST', effect: 'write', signal,
-            schema: DeploymentBrokerCredentialResultV1Schema, errorSchema: ActionExecuteFailureSchema.shape.errorCode, input: signed });
-        if (!response.ok) {
-            const refusal = homeDomainActionFailureFromDomainFailure(DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, response.failure);
-            throw new WorkflowActionError({ rawCode: refusal.errorCode ?? null, message: refusal.error, actionFailure: refusal });
-        }
-        return { kind: 'credential' as const, resourceRevision: response.value.resourceRevision };
+        return signed;
     } finally {
         account.dispose();
     }
@@ -198,7 +188,8 @@ export function resolveKnownDeploymentDataSizeMachineId(
 /** Account-bound storage and the existing Machine Action transport; no UI native effects. */
 export function createUiDeploymentActionDeps(account: LazyActionAccountContext): Pick<ActionExecutorDeps,
     'deploymentAction' | 'deploymentTargetCheck' | 'deploymentSuggestionTargets' | 'deploymentSuggestionForges' | 'resolveEnvironmentApprovalScope' | 'prepareDeploymentEnvironmentCreate'
-    | 'deploymentPrepare' | 'deploymentTemplateInstantiate' | 'prepareDeploymentTemplateInstantiation' | 'deploymentMoveToRepository'> & Readonly<{
+    | 'deploymentPrepare' | 'deploymentTemplateInstantiate' | 'prepareDeploymentTemplateInstantiation' | 'deploymentMoveToRepository'
+    | 'deploymentBrokerCredential'> & Readonly<{
         readEnvironmentCreateController(input: DeploymentEnvironmentCreateInputV1 | DeploymentEnvironmentCreateIntentInputV1, context: ActionExecutorContext):
             ReturnType<typeof resolveDeploymentPreviewExecutionMachineIdV1>;
         readEnvironmentController(input: Readonly<{ serverId: string; environmentId: string }>, context: ActionExecutorContext):
@@ -398,6 +389,31 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext):
         // captured Account and signal again before disclosing the retained response.
         resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(storage, undefined,
             context => account.assertResultCurrent('read', context.signal)),
+        deploymentBrokerCredential: async (actionId, input, context) => {
+            const { brokerCredential } = input;
+            const { request } = brokerCredential;
+            if (!areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)
+                || Platform.OS === 'web' || account.credentialAuthorityKind !== 'account'
+                || request.homeId !== account.serverIdentityId || request.accountId !== account.accountId) {
+                return failure('broker_signer_unavailable');
+            }
+            const answer = await requestHomeDomain({ scope: account.accountLifetime.scope, requestAuthority: account,
+                path: DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, method: 'POST', effect: 'write', signal: context.signal,
+                schema: DeploymentBrokerCredentialResultV1Schema, errorSchema: ActionExecuteFailureSchema.shape.errorCode, input: brokerCredential });
+            if (!answer.ok) return homeDomainActionFailureFromDomainFailure(actionId, answer.failure);
+            const { resourceRevision } = answer.value;
+            if (actionId !== DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1) return { status: 'enrolled', resourceRevision };
+            const key = privateDeploymentEnrollmentKey(account.accountLifetime, input.projectSourceId);
+            try {
+                const retained = privateDeploymentEnrollments.read(key);
+                if (!retained || retained.binding.resourceId !== request.resourceId || retained.binding.brokerId !== request.brokerId
+                    || retained.binding.resourceRevision >= request.resourceRevision) return { status: 'withdrawn', resourceRevision, localEnrollment: 'unchanged' };
+                privateDeploymentEnrollments.remove(key);
+                return { status: 'withdrawn', resourceRevision, localEnrollment: 'removed' };
+            } catch {
+                return { status: 'withdrawn', resourceRevision, localEnrollment: 'failed' };
+            }
+        },
         deploymentTargetCheck: async (input, context, inspect) => {
             if (!areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)) return failure('action_account_scope_changed');
             if ('brokerInspection' in input) {

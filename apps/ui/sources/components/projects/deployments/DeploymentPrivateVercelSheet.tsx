@@ -4,9 +4,11 @@ import { useUnistyles } from 'react-native-unistyles';
 import { HappierField } from '@happier-dev/plugin-ui/presentation';
 import {
     DeploymentBrokerEnrollmentPackageV1Schema, type DeploymentBrokerEnrollmentPackageV1,
+    DeploymentBrokerCredentialSetResultV1Schema, DeploymentBrokerCredentialWithdrawResultV1Schema,
     type SignedPrivateBrokerOperationV1,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { DEPLOYMENT_BROKER_CREDENTIAL_SET_ACTION_ID_V1, DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
@@ -18,9 +20,11 @@ import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import type { CustomModalInjectedProps } from '@/modal/types';
-import { preparePrivateDeploymentBrokerRequest } from '@/sync/api/deployments/deploymentActions';
+import { signPrivateDeploymentBrokerRequest } from '@/sync/api/deployments/deploymentActions';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { privateDeploymentEnrollmentKey, privateDeploymentEnrollments as enrollments } from '@/sync/api/deployments/privateDeploymentEnrollment';
+import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
+import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { t } from '@/text';
 
 import { DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
@@ -60,6 +64,7 @@ export function DeploymentPrivateVercelSheet({ lifetime, projectSourceId, enviro
     const [outcome, setOutcome] = React.useState<PlatformInspectOutcome | null>(null);
     const running = React.useRef<AbortController | null>(null);
     const attempted = React.useRef<SignedPrivateBrokerOperationV1 | null>(null);
+    const admitted = React.useRef(false);
     const source = useProjectSource(lifetime, projectSourceId);
     React.useEffect(() => () => running.current?.abort(), []);
 
@@ -82,10 +87,9 @@ export function DeploymentPrivateVercelSheet({ lifetime, projectSourceId, enviro
         setSaved(null);
         setOutcome(null);
     };
-    const saveEnrollment = (next: DeploymentBrokerEnrollmentPackageV1 | null) => {
+    const saveEnrollment = (next: DeploymentBrokerEnrollmentPackageV1) => {
         try {
-            if (next) enrollments.set(key, next);
-            else enrollments.remove(key);
+            enrollments.set(key, next);
         } catch { setStorageFailed(true); }
     };
     const run = async () => {
@@ -110,18 +114,17 @@ export function DeploymentPrivateVercelSheet({ lifetime, projectSourceId, enviro
             }
             const reviewed = source.status === 'ready' ? source.source?.source : null;
             const repository = readProjectSourceRepositoryIdentityV1(reviewed?.repository);
-            const answer = previous?.request.operation === 'vercel.inspect' ? { kind: 'inspection' as const, signed: previous }
-                : await preparePrivateDeploymentBrokerRequest(previous ? { lifetime, signal, signed: previous } : {
+            const signed = previous ?? await signPrivateDeploymentBrokerRequest({
                     lifetime, enrollment, signal,
                     source: { projectSourceId, ...(reviewed && repository ? { sourceRevision: reviewed.revision, repository } : {}) },
                     intent: mode === 'check' ? { operation: 'vercel.inspect' } : mode === 'withdraw' ? { operation: 'withdraw' }
                         : { operation: mode, token },
-                    onSigned: signed => { attempted.current = signed; },
                 });
             if (!current()) return;
-            if (answer.kind === 'inspection') {
+            attempted.current = signed;
+            if (signed.request.operation === 'vercel.inspect') {
                 const result = await check({ target, projectSourceId, environmentId, fields: {}, controllerMachineId: null,
-                    brokerInspection: answer.signed }, { signal });
+                    brokerInspection: signed }, { signal });
                 attempted.current = null;
                 if (!current()) return;
                 saveEnrollment(enrollment);
@@ -129,18 +132,38 @@ export function DeploymentPrivateVercelSheet({ lifetime, projectSourceId, enviro
                 else setOutcome(result);
                 return;
             }
+            const withdrawing = signed.request.operation === 'withdraw';
+            const execute = scopedHomeActionExecutor(lifetime.scope);
+            const invoke = withdrawing || (previous && admitted.current) ? execute.confirmed : execute;
+            const actionId = withdrawing ? DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1 : DEPLOYMENT_BROKER_CREDENTIAL_SET_ACTION_ID_V1;
+            const result = await invoke(actionId,
+                { serverId: lifetime.scope.serverId, projectSourceId, brokerCredential: signed },
+                { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, signal });
+            if (!result.ok && (result.effectAttempted === true || result.errorCode === 'broker_operation_outcome_uncertain')) {
+                admitted.current = true;
+            }
+            requireActionSuccess(result, actionId);
+            const answer = withdrawing ? DeploymentBrokerCredentialWithdrawResultV1Schema.parse(result.result)
+                : DeploymentBrokerCredentialSetResultV1Schema.parse(result.result);
             attempted.current = null;
+            admitted.current = false;
+            if (!current()) return;
             setToken('');
-            const next = mode === 'withdraw' ? null : { ...enrollment, binding: { ...enrollment.binding, resourceRevision: answer.resourceRevision } };
+            const next = answer.status === 'withdrawn' ? null : { ...enrollment, binding: { ...enrollment.binding, resourceRevision: answer.resourceRevision } };
             setEnrollment(next);
             setMode('check');
             setSaved(next ? 'enrolled' : 'withdrawn');
-            saveEnrollment(next);
+            if (next) saveEnrollment(next);
+            if (answer.status === 'withdrawn' && answer.localEnrollment === 'failed') setStorageFailed(true);
         } catch (error) {
             if (!current()) return;
             const refusal = readDeploymentActionError(error);
             const code = refusal.kind === 'refused' ? refusal.code : 'broker_operation_unavailable';
-            if (!isUncertainBrokerOutcome(code)) attempted.current = null;
+            if (!isUncertainBrokerOutcome(code)) {
+                attempted.current = null;
+                admitted.current = false;
+            }
+            if (code === 'approval_canceled') return;
             setIssue(code);
         } finally {
             running.current = null;

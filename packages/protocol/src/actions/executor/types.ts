@@ -2524,6 +2524,11 @@ export type ActionExecutorDeps = Readonly<{
     context: ActionExecutorContext, executeInspect: (action: Readonly<{ pluginId: string; localId: string }>,
       input: unknown, machineId?: string) => Promise<ActionExecuteResult>,
   ) => Promise<import('../../deployments/deploymentActionsV1.js').DeploymentTargetCheckResultV1 | ActionExecuteFailure>;
+  deploymentBrokerCredential?: (
+    actionId: import('../../deployments/deploymentActionIdsV1.js').DeploymentBrokerCredentialActionIdV1,
+    input: import('../../deployments/deploymentActionsV1.js').DeploymentBrokerCredentialActionInputV1,
+    context: ActionExecutorContext,
+  ) => Promise<import('../../deployments/deploymentActionsV1.js').DeploymentBrokerCredentialActionResultV1 | ActionExecuteFailure>;
   /** Header-only Artifact port under the invoking Account; list presentation never opens bodies. */
   deploymentReadArtifactHeaders?: (artifactIds: readonly string[], context: ActionExecutorContext) =>
     Promise<readonly PromiseSettledResult<import('../../deployments/deploymentArtifactContentReferenceV1.js').OpenedDeploymentArtifactV1 | null>[]>;
