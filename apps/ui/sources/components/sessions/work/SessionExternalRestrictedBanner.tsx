@@ -5,11 +5,13 @@ import { isExternalRestrictedApprovalProfileIdV1 } from '@happier-dev/protocol/a
 
 import { ApprovalProfileAction, type ApprovalProfileActionRequest } from '@/components/approvals/ApprovalProfileAction';
 import { WarningActionBanner } from '@/components/sessions/shell/view/WarningActionBanner';
+import { isStaleSessionIntent, SessionIntentConflictLine } from './SessionIntentConflictLine';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 export type SessionExternalRestrictedBannerProps = Readonly<{
@@ -112,21 +114,29 @@ const SessionExternalRestrictedBannerContent = React.memo(function SessionExtern
 ): React.ReactElement {
     const { sessionId, metadataVersion, serverId, approvalProfileId, canManage, isRestricted, trustedUndoProfileId } = props;
     const [pending, setPending] = React.useState<ApprovalProfileActionRequest | null>(null);
-    const [saveFailed, setSaveFailed] = React.useState(false);
+    const [issue, setIssue] = React.useState<
+        | Readonly<{ kind: 'conflict'; nextProfileId: string | null }>
+        | Readonly<{ kind: 'refused'; reason: string }>
+        | null
+    >(null);
 
     const sessionKey = `${serverId}:${sessionId}`;
     const lastSessionKeyRef = React.useRef(sessionKey);
     if (lastSessionKeyRef.current !== sessionKey) {
         lastSessionKeyRef.current = sessionKey;
         if (pending !== null) setPending(null);
-        if (saveFailed) setSaveFailed(false);
+        if (issue !== null) setIssue(null);
     }
 
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
 
-    const submitProfileChange = (nextProfileId: string | null, previousRestrictedId: string | null) => {
+    const submitProfileChange = (nextProfileId: string | null) => {
         if (pending !== null || !binding) return;
-        setSaveFailed(false);
+        setIssue(null);
+        const showRefusal = (failure: unknown) => setIssue({
+            kind: 'refused',
+            reason: resolveActionExecutionErrorMessage(failure, t('common.requestFailed'), { closedCodesOnly: true }),
+        });
         setPending({
             binding,
             run: async (execute) => {
@@ -138,12 +148,14 @@ const SessionExternalRestrictedBannerContent = React.memo(function SessionExtern
                         approvalProfileId: nextProfileId,
                     });
                     if (result.ok) {
-                        props.onTrustedUndoProfileIdChange(nextProfileId === null ? previousRestrictedId : null);
+                        props.onTrustedUndoProfileIdChange(nextProfileId === null ? approvalProfileId : null);
+                    } else if (isStaleSessionIntent(result)) {
+                        setIssue({ kind: 'conflict', nextProfileId });
                     } else {
-                        setSaveFailed(true);
+                        showRefusal(result);
                     }
-                } catch {
-                    setSaveFailed(true);
+                } catch (error) {
+                    showRefusal(error);
                 } finally {
                     setPending(null);
                 }
@@ -154,6 +166,7 @@ const SessionExternalRestrictedBannerContent = React.memo(function SessionExtern
     const sourcePhrase = props.sourceLabel?.trim() || t('session.externalRestricted.defaultSource');
     const restrictedTitle = t('session.externalRestricted.bannerTitle', { source: sourcePhrase });
     const trustActionLabel = t('session.externalRestricted.trustAction');
+    const changeDisabled = pending !== null || issue?.kind === 'conflict';
 
     return (
         <View>
@@ -170,8 +183,8 @@ const SessionExternalRestrictedBannerContent = React.memo(function SessionExtern
                               actionAccessibilityLabel: trustActionLabel,
                               actionTestID: 'session-external-restricted-trust',
                               actionBusy: pending !== null,
-                              disabled: pending !== null,
-                              onActionPress: () => submitProfileChange(null, approvalProfileId),
+                              disabled: changeDisabled,
+                              onActionPress: () => submitProfileChange(null),
                           }
                         : {})}
                 />
@@ -188,19 +201,23 @@ const SessionExternalRestrictedBannerContent = React.memo(function SessionExtern
                               actionAccessibilityLabel: t('common.undo'),
                               actionTestID: 'session-external-restricted-undo',
                               actionBusy: pending !== null,
-                              disabled: pending !== null,
-                              onActionPress: () => submitProfileChange(trustedUndoProfileId, null),
+                              disabled: changeDisabled,
+                              onActionPress: () => submitProfileChange(trustedUndoProfileId),
                           }
                         : {})}
                 />
             )}
             {pending && <ApprovalProfileAction request={pending} />}
-            {saveFailed && (
-                <SurfaceFreshnessLine
-                    testID="session-external-restricted-save-failed"
-                    tone="warning"
-                    reason={t('workflows.triggers.guided.profile.saveFailed')}
+            {issue?.kind === 'conflict' && canManage && (
+                <SessionIntentConflictLine
+                    testID="session-external-restricted-conflict"
+                    subject={t('workflows.triggers.guided.profile.title')}
+                    onApply={() => submitProfileChange(issue.nextProfileId)}
+                    onKeep={() => setIssue(null)}
                 />
+            )}
+            {issue?.kind === 'refused' && (
+                <SurfaceFreshnessLine testID="session-external-restricted-save-failed" tone="warning" reason={issue.reason} />
             )}
         </View>
     );

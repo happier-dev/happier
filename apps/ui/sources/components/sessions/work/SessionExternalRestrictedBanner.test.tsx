@@ -2,6 +2,7 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -131,8 +132,13 @@ describe('SessionExternalRestrictedBanner (U2)', () => {
         });
     });
 
-    it('surfaces failure feedback when direct Trust thread action fails', async () => {
-        executeActionMock.mockResolvedValueOnce({ ok: false });
+    it('keeps the restricted notice and names the Action owner’s permission refusal', async () => {
+        executeActionMock.mockResolvedValueOnce({
+            ok: false,
+            errorCode: 'action_forbidden',
+            error: 'action_forbidden',
+            effectAttempted: false,
+        } satisfies ActionExecuteFailure);
         const screen = await renderScreen(
             <SessionExternalRestrictedBanner
                 session={makeSession(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)}
@@ -141,8 +147,49 @@ describe('SessionExternalRestrictedBanner (U2)', () => {
         );
 
         await pressTestInstanceAsync(screen.findByTestId('session-external-restricted-trust'));
-        expect(screen.findByTestId('session-external-restricted-save-failed')).not.toBeNull();
+
+        const { t } = await import('@/text');
+        expect(screen.findByTestId('session-external-restricted-save-failed-text')?.props.children)
+            .toBe(t('errors.permissionDenied'));
         expect(screen.findByTestId('session-external-restricted-banner')).not.toBeNull();
+        expect(screen.findByTestId('session-external-restricted-undo')).toBeNull();
+        expect(executeActionMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('holds a stale Trust attempt for review and applies it with the updated revision only on request', async () => {
+        const conflict = {
+            ok: false,
+            errorCode: 'conflict',
+            error: 'Session metadata changed',
+            effectAttempted: false,
+        } satisfies ActionExecuteFailure;
+        executeActionMock.mockResolvedValueOnce(conflict).mockResolvedValueOnce(conflict);
+        const session = makeSession(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID);
+        const screen = await renderScreen(
+            <SessionExternalRestrictedBanner session={session} serverId="server-1" />,
+        );
+
+        await pressTestInstanceAsync(screen.findByTestId('session-external-restricted-trust'));
+        expect(screen.findByTestId('session-external-restricted-conflict')).not.toBeNull();
+        expect(screen.findByTestId('session-external-restricted-banner')).not.toBeNull();
+        expect(screen.findByTestId('session-external-restricted-undo')).toBeNull();
+        await pressTestInstanceAsync(screen.findByTestId('session-external-restricted-conflict.keep'));
+        expect(screen.findByTestId('session-external-restricted-conflict')).toBeNull();
+        expect(executeActionMock).toHaveBeenCalledTimes(1);
+
+        await pressTestInstanceAsync(screen.findByTestId('session-external-restricted-trust'));
+        await screen.update(
+            <SessionExternalRestrictedBanner session={{ ...session, metadataVersion: 8 }} serverId="server-1" />,
+        );
+        expect(executeActionMock).toHaveBeenCalledTimes(2);
+        await pressTestInstanceAsync(screen.findByTestId('session-external-restricted-conflict.apply'));
+        expect(executeActionMock).toHaveBeenLastCalledWith('session.approval_profile.set', {
+            sessionId: session.id,
+            serverId: 'server-1',
+            expectedMetadataRevision: 8,
+            approvalProfileId: null,
+        });
+        expect(screen.findByTestId('session-external-restricted-conflict')).toBeNull();
     });
 
     it('hides the Trust thread action for read-only viewers who cannot change the Session approval profile', async () => {

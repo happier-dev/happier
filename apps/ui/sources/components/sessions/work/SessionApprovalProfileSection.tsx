@@ -10,6 +10,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { resolveApprovalProfileMachineDefault, useApprovalProfiles } from '@/hooks/approvals/useApprovalProfiles';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 export function SessionApprovalProfileSection(props: Readonly<{ session: Session; serverId: string }>) {
@@ -26,20 +27,23 @@ function SessionApprovalProfileBody({ session, serverId }: Readonly<{ session: S
         [source.displayProfiles, source.machineApprovalProfiles, machineId]); // eslint-disable-line react-hooks/exhaustive-deps
     const [pending, setPending] = React.useState<(ApprovalProfileActionRequest & Readonly<{ value: string | null }>) | null>(null);
     const [held, setHeld] = React.useState<Readonly<{ value: string | null }> | null>(null);
-    const [refused, setRefused] = React.useState(false);
+    const [refusalReason, setRefusalReason] = React.useState<string | null>(null);
     const change = (next: string | null) => {
         if (pending !== null || !source.binding) return;
         setHeld(null);
-        setRefused(false);
+        setRefusalReason(null);
+        const showRefusal = (failure: unknown) => setRefusalReason(
+            resolveActionExecutionErrorMessage(failure, t('common.requestFailed'), { closedCodesOnly: true }),
+        );
         setPending({ binding: source.binding, value: next, run: async execute => {
             try {
                 const result = await execute('session.approval_profile.set', {
                     sessionId: session.id, serverId, expectedMetadataRevision: session.metadataVersion, approvalProfileId: next,
                 });
                 if (isStaleSessionIntent(result)) setHeld({ value: next });
-                else if (!result.ok) setRefused(true);
-            } catch {
-                setRefused(true);
+                else if (!result.ok) showRefusal(result);
+            } catch (error) {
+                showRefusal(error);
             } finally {
                 setPending(null);
             }
@@ -54,8 +58,7 @@ function SessionApprovalProfileBody({ session, serverId }: Readonly<{ session: S
         {held ? <SessionIntentConflictLine testID="session-approval-profile-conflict"
             subject={t('workflows.triggers.guided.profile.title')}
             current={approvalProfileChoiceTitle('session', value, source.profiles, machineDefault)}
-            onApply={() => change(held.value)} onKeep={() => setHeld(null)} /> : refused
-            ? <SurfaceFreshnessLine testID="session-approval-profile-refused" tone="warning"
-                reason={t('workflows.triggers.guided.profile.saveFailed')} /> : null}
+            onApply={() => change(held.value)} onKeep={() => setHeld(null)} /> : refusalReason !== null
+            ? <SurfaceFreshnessLine testID="session-approval-profile-refused" tone="warning" reason={refusalReason} /> : null}
     </View>;
 }
