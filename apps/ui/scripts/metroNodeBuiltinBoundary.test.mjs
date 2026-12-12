@@ -4,7 +4,6 @@ import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import './metroPrivateEntityDependencies.test.mjs';
 
 const require = createRequire(import.meta.url);
 const uiRoot = fileURLToPath(new URL('..', import.meta.url));
