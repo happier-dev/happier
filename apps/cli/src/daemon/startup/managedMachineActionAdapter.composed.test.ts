@@ -16,6 +16,7 @@ import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, AccountApiTokensListActionOutputV
 import { ACCOUNT_SECURITY_PATH_V1, AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { MANAGED_PRESET_ACQUISITION_FAILURE_PATH_V1, managedPresetAcquisitionFailureProofPayloadV1,
     ManagedPresetAcquisitionFailureRequestV1Schema, ManagedPolicyAdmissionInputV1Schema,
     ManagedPolicyAdmissionOutputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
@@ -374,7 +375,7 @@ describe('daemon managed Machine Action factory', () => {
         const writes: number[] = [];
         const roots: string[] = [];
         const approvalRequests: ReturnType<typeof StoredApprovalRequestSchema.parse>[] = [];
-        const approvalArtifacts = new Map<string, Readonly<Record<string, unknown>>>();
+        const approvalArtifacts = new Map<string, Readonly<{ id: string } & Record<string, unknown>>>();
         const nativeRoles: string[] = [];
         const artifact = { contributionRef: provider, schemaVersion: 1, value: { launch: { name: 'prepared' } } };
         const replacementArtifact = { ...artifact, contributionRef: { ...provider, localId: 'replacement' } };
@@ -494,6 +495,7 @@ describe('daemon managed Machine Action factory', () => {
         });
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             const path = new URL(String(url)).pathname;
+            if (path === '/v1/artifacts/read') return artifactReadResponse(body, id => approvalArtifacts.get(id) ?? null);
             if (reconnected && path === '/v1/plugins/availability/intents/list') {
                 const pluginIds = readRequestedIntentPluginIds(body);
                 return { status: 200, data: PluginAvailabilityIntentsListActionOutputV1Schema.parse({ availabilityCursor: 1,
