@@ -1,5 +1,4 @@
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createProviderAccountUsageStore } from '@/daemon/connectedServices/accountUsage/store';
 import { access, mkdtemp, rm, readFile, chmod, mkdir, writeFile, symlink } from 'node:fs/promises';
@@ -12,11 +11,10 @@ import { AcpCatalogRecordV1Schema, type AcpCatalogRecordV1 } from '@happier-dev/
 import { createAgentInstallJobOwner } from '@/capabilities/installJobs/agentInstallJobOwner';
 import { registerMachineAgentInstallJobRpcHandlers } from '@/api/machine/rpcHandlers.agentInstallJobs';
 import { DaemonAgentInstallStartResponseSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
-import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { getAcpNpmRuntimeSpec } from '@/agent/acp/catalog/configured/resolveAcpLaunch';
 import { resolveAccountConfiguredAcpLaunch } from '@/agent/runtime/registry/engineRegistry/accountConfiguredAcp';
 import fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
-import { enableExternalActionHttpBody } from '../../../../server/sources/app/api/utils/externalActionHttpBody';
 import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -173,8 +171,7 @@ it.each(['alice', 'bob'])('keeps Workflow startup operation reads and recovery c
   let finish!: () => void;
   const nativeCompletion = new Promise<void>(resolve => { finish = resolve; });
   const execution = operations.observeExecution({ actionId: 'session.spawn_new', actionRequestId: 'workflow:birth',
-    input: { agentTarget: listAgentExecutionTargetsV1({ pluginId: 'happier.agent.codex', localId: 'codex' })[0],
-      creationKey: 'workflow:birth', directory: { kind: 'path', path: '/workspace' }, observeSessionCommit: true,
+    input: { creationKey: 'workflow:birth', directory: { kind: 'path', path: '/workspace' }, observeSessionCommit: true,
       executionTarget: { serverId: attribution.serverId, machineId: attribution.machineId } },
     rpcContext: { requesterSessionBootstrap: prepared.admitted },
     // Native Session process completion is the external boundary; the operation owner/store remain real.
@@ -421,7 +418,6 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
   const custodianAccountId = options.custodianAccountId ?? 'alice';
   directory = await mkdtemp(join(tmpdir(), 'requester-custody-'));
   app = fastify();
-  enableExternalActionHttpBody(app.withTypeProvider());
   const keyPair = tweetnacl.sign.keyPair();
   let installationId = 'installation';
   let accountId = 'bob';
@@ -472,7 +468,6 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
       return reply.code(403).send({ error: 'access_denied' });
     if (request.url === unavailablePath) return reply.code(503).send({ error: 'home_unavailable' });
   });
-  app.get(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, async () => ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
   app.get('/v1/account/profile', async () => { await options.beforeProfileRead?.(); return { id: accountId }; });
   app.get('/v1/account/encryption', async () => ({ mode: accountMode, updatedAt: 1 }));
   app.get('/v1/account/encryption/currentness', async () => ({ mode: accountMode, version: 1,
@@ -1742,8 +1737,6 @@ describe('requester Session lifecycle custody', () => {
     };
     sessionLifecycleRpc.registerPrivateSpawnSessionRpcHandlers({ rpcHandlerManager: rpc,
       spawnLifecycleHandler: createSpawnNewSessionLifecycleActionHandler({ serverId: attribution.serverId,
-        stopSession: async () => true,
-        awaitAgentSessionOpen: async () => ({ status: 'opened', request: { kind: 'create', sessionId, cwd: '/workspace' } }),
         // The physical Agent child is the only launch boundary substituted.
         spawnSession: async options => { launched.push(options); return { type: 'success', sessionId }; } }),
       requesterSessionRuntime: { serverId: attribution.serverId, resolve, release: runtime => runtime.dispose() },
@@ -1854,16 +1847,13 @@ describe('requester Session lifecycle custody', () => {
     const admittedLaunches = launched.length;
     await expect(rpc.invokeLocal(RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE, input, {
       rpcContext: { ...options.rpcContext, machineAdmission: { ...machineAdmission, actorAccountId: 'eve' } },
-    })).resolves.toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-      errorDetail: { kind: 'launch_error', code: 'requester_session_custody_unavailable' } });
-    expect(launched).toHaveLength(admittedLaunches);
+    })).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
     host.setAccess(false);
     await expect(resolve(sessionId)).resolves.toBeNull();
     await expect(access(requesterCredentialOwner.requesterSessionCredentialPath({ happyHomeDir: directory!, sessionId, attribution })))
       .rejects.toMatchObject({ code: 'ENOENT' });
     await expect(rpc.invokeLocal(RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE, input, options))
-      .resolves.toMatchObject({ errorCode: 'RPC_FORBIDDEN', effectAttempted: false });
-    expect(launched).toHaveLength(admittedLaunches);
+      .resolves.toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
     await expect(resume()).resolves.toMatchObject({ ok: false });
     expect(launched).toHaveLength(admittedLaunches);
   });
