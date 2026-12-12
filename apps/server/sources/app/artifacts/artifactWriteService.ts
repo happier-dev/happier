@@ -970,6 +970,8 @@ export async function createArtifact(params: {
 type CreateArtifactTxParams = {
     /** Issued only by the Home Account notice writer under the Account content fence. */
     homeSealedNotice?: true;
+    /** A Home-issued sign-in notice may exceed the Account limit, but still counts toward usage. */
+    allowAccountBudgetOverflow?: true;
     /** Only the hosted deployment owner may explicitly disclose these two kinds. */
     hostedDeploymentContent?: true;
     actorUserId: string;
@@ -1228,6 +1230,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
     // Qualified plugin publication is governed by its own availability budgets.
     if (!params.markChanged) {
         const quota = await checkArtifactStorageBudgetInTx(tx, { accountId: params.actorUserId, freshCreate: true,
+            ...(params.allowAccountBudgetOverflow ? { allowAccountBudgetOverflow: true } : {}),
             nextKind: kind.kind, nextHeaderBytes: storedHeader.byteLength, nextBodyBytes: storedBody.byteLength,
             nextProvenanceBytes: storedProvenance?.byteLength ?? 0,
             candidateBlobBytes: Number(params.preparedBlob?.row.storedSizeBytes ?? 0) });

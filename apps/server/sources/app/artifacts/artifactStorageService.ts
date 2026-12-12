@@ -470,22 +470,23 @@ type ExistingArtifactBudgetProjection = Readonly<{
 export async function checkArtifactStorageBudgetInTx(tx: Tx, input: Readonly<{
     accountId: string;
     nextKind: string | null;
-}> & ((ArtifactNextWriteBytes & Readonly<{ freshCreate: true }>) | ExistingArtifactBudgetProjection), env?: NodeJS.ProcessEnv): Promise<ArtifactQuotaExceeded | null> {
+}> & ((ArtifactNextWriteBytes & Readonly<{ freshCreate: true; allowAccountBudgetOverflow?: true }>) | ExistingArtifactBudgetProjection), env?: NodeJS.ProcessEnv): Promise<ArtifactQuotaExceeded | null> {
     const budget = await readArtifactBudgetInTx(tx, input.accountId, env ?? await readHomeEffectiveEnv({ tx }));
     const { config, limitBytes } = budget;
-    const nextBilled = !isApprovalStoredKind(input.nextKind);
-    if (config.documentLimitBytes === null && (!nextBilled || limitBytes === null)) return null;
+    const enforceAccountLimit = !isApprovalStoredKind(input.nextKind)
+        && !('freshCreate' in input && input.allowAccountBudgetOverflow);
+    if (config.documentLimitBytes === null && (!enforceAccountLimit || limitBytes === null)) return null;
     if ('kindOnly' in input) {
-        if (!isApprovalStoredKind(input.currentKind) || !nextBilled || limitBytes === null) return null;
+        if (!isApprovalStoredKind(input.currentKind) || !enforceAccountLimit || limitBytes === null) return null;
         const sizes = await readArtifactStoredSizesInTx(tx, [input.artifactId]);
         const documentBytes = sizes.get(input.artifactId) ?? 0;
-        return checkProjectedArtifactLimitsInTx(tx, input.accountId, budget, documentBytes, documentBytes, nextBilled);
+        return checkProjectedArtifactLimitsInTx(tx, input.accountId, budget, documentBytes, documentBytes, enforceAccountLimit);
     }
     const headBytes = storageSize(input.nextHeaderBytes + input.nextBodyBytes + (input.nextProvenanceBytes ?? 0));
     if ('freshCreate' in input) {
         // The caller proved the parent absent in this transaction, so neither child table can contribute bytes.
         const documentBytes = storageSize(headBytes + storageSize(input.candidateBlobBytes ?? 0));
-        return checkProjectedArtifactLimitsInTx(tx, input.accountId, budget, documentBytes, documentBytes, nextBilled);
+        return checkProjectedArtifactLimitsInTx(tx, input.accountId, budget, documentBytes, documentBytes, enforceAccountLimit);
     }
     const revisionRetentionCount = retainedRevisionCount(config.revisionRetentionCount, input.approvalState);
     const { sql, identifier, bytes } = storageSql();
@@ -529,16 +530,16 @@ export async function checkArtifactStorageBudgetInTx(tx: Tx, input: Readonly<{
     const currentBytes = (input.currentHeaderBytes ?? 0) + (input.currentBodyBytes ?? 0) + (input.currentProvenanceBytes ?? 0)
         + currentRevisionBytes + currentBlobBytes;
     return checkProjectedArtifactLimitsInTx(tx, input.accountId, budget, documentBytes,
-        documentBytes - (isApprovalStoredKind(input.currentKind) ? 0 : currentBytes), nextBilled);
+        documentBytes - (isApprovalStoredKind(input.currentKind) ? 0 : currentBytes), enforceAccountLimit);
 }
 
 async function checkProjectedArtifactLimitsInTx(tx: Tx, accountId: string, budget: ArtifactBudget,
-    documentBytes: number, billedBytesDelta: number, billsAccount: boolean): Promise<ArtifactQuotaExceeded | null> {
+    documentBytes: number, billedBytesDelta: number, enforceAccountLimit: boolean): Promise<ArtifactQuotaExceeded | null> {
     const { config, limitBytes } = budget;
     if (config.documentLimitBytes !== null && documentBytes > config.documentLimitBytes) {
         return { error: "quota_exceeded", budget: "document", limitBytes: config.documentLimitBytes, usedBytes: documentBytes };
     }
-    if (!billsAccount || limitBytes === null) return null;
+    if (!enforceAccountLimit || limitBytes === null) return null;
     const usage = await countArtifactStorageInTx(tx, accountId, budget);
     const usedBytes = storageSize(usage.usedBytes + billedBytesDelta);
     return usedBytes > limitBytes

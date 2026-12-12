@@ -2,7 +2,9 @@ import Fastify from "fastify";
 import { type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { acceptPasswordTextV1, encodePasswordCredentialFieldV1, NativeEmailPasswordPreloginResponseV1Schema,
-    PASSWORD_ENVELOPE_SUPPORTED_WRITER_PROFILES_V1 } from "@happier-dev/protocol";
+    PASSWORD_ENVELOPE_SUPPORTED_WRITER_PROFILES_V1, ARTIFACT_PLAIN_DATA_KEY_MARKER,
+    decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from "@happier-dev/protocol";
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactHeaderV1Schema } from "@happier-dev/protocol/activity/usageNoticeArtifactV1";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
@@ -15,6 +17,9 @@ import { resolveEffectiveHomeAuthMethods } from "@/app/auth/methods/effectiveHom
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { enforceLoginEligibility, invalidateLoginEligibilityPositiveCache } from "@/app/auth/enforceLoginEligibility";
 import { readHomeConfigEnv, setHomeSettings } from "@/app/home/settings/homeSettings";
+import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
+import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { writeAccountNotice } from "@/app/activity/writeAccountNotice";
 
 describe("native password authentication through the registered method", () => {
     let harness: LightSqliteHarness;
@@ -32,6 +37,61 @@ describe("native password authentication through the registered method", () => {
         });
     }, 120_000);
     afterAll(async () => { await harness.close(); });
+
+    it("publishes a readable sign-in Inbox notice when the Account storage budget is full", async () => {
+        const accepted = acceptPasswordTextV1(password);
+        if (!accepted.accepted) throw new Error("invalid test password");
+        const app = createAuthenticatedTestApp({ authentication: "real" });
+        emailPasswordAuthMethodModule.registerRoutes(app);
+        artifactsRoutes(app);
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const email = "full-inbox@example.test";
+        const header = Buffer.from(encodePlainArtifactStoredContent({ title: "Retained document" }), "base64");
+        const body = Buffer.from(encodePlainArtifactStoredContent({ body: "Retained content" }), "base64");
+        const limitBytes = header.byteLength + body.byteLength;
+        vi.stubEnv("HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES", String(limitBytes));
+        vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST", "none");
+        try {
+            await db.accountIdentity.create({ data: { accountId: account.id, provider: "email", providerUserId: email, profile: {} } });
+            await db.accountPasswordCredential.create({ data: {
+                accountId: account.id,
+                credential: { v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(accepted.utf8) },
+            } });
+            await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: account.id, header, body,
+                dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, "base64") } });
+            const login = await app.inject({ method: "POST", url: "/v1/auth/email/login", payload: { v: 1, email, password } });
+            expect(login.statusCode).toBe(200);
+            const headers = { authorization: `Bearer ${login.json<{ token: string }>().token}` };
+            const { id: signInId } = await db.accountSignIn.findFirstOrThrow({ where: { accountId: account.id } });
+            const kinds = encodeURIComponent(JSON.stringify([ACCOUNT_NOTICE_ARTIFACT_KIND_V1]));
+            await expect(writeAccountNotice({
+                accountId: account.id, title: "Backup Vault", logModule: "backup-vault-notices",
+                body: { v: 1, source: { kind: "host", topic: "backup_vault" }, type: "update", resolved: false, body: "Backup Vault notice" },
+            })).resolves.toBeNull();
+            // Login publishes after commit. Observe the existing Inbox transport without joining login to delivery.
+            await vi.waitFor(async () => {
+                const notices = await app.inject({ method: "GET", url: `/v1/artifacts?kinds=${kinds}`, headers });
+                expect(notices.statusCode).toBe(200);
+                const { items: rows } = notices.json<{ items: Array<{ header: string }> }>();
+                expect(rows).toHaveLength(1);
+                expect(AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(rows[0]!.header)))
+                    .toMatchObject({ signInId, source: { kind: "host", topic: "account_sign_in" } });
+            });
+            const usage = await app.inject({ method: "GET", url: "/v1/artifacts/storage/usage", headers });
+            expect(usage.statusCode).toBe(200);
+            expect(usage.json()).toMatchObject({ limitBytes });
+            expect(usage.json().usedBytes).toBeGreaterThan(limitBytes);
+            const refused = await app.inject({ method: "POST", url: "/v1/artifacts", headers, payload: {
+                id: crypto.randomUUID(), header: encodePlainArtifactStoredContent({ title: "Ordinary document" }),
+                body: encodePlainArtifactStoredContent("Over the limit"), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            } });
+            expect(refused.statusCode).toBe(413);
+            expect(refused.json()).toMatchObject({ error: "quota_exceeded", budget: "account", limitBytes });
+        } finally {
+            vi.unstubAllEnvs();
+            await app.close();
+        }
+    });
 
     it("preserves existing-Account login when Home policy narrows future provisioning modes", async () => {
         const accepted = acceptPasswordTextV1(password);

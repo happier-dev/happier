@@ -730,6 +730,10 @@ The Artifact budget includes current content, retained versions and stored
 file blobs counted once per Artifact. Pets and plugin collections use their
 own budgets. See [Artifact and storage Actions](./actions.md#ordinary-account-artifacts-development).
 
+A Home-generated Account sign-in notice can be written at the Account's Artifact
+limit. Its bytes count toward usage, and the per-document limit still applies.
+Backup Vault and moderation notices follow ordinary Account limit admission.
+
 ### Redis
 A Redis client is initialized in `main.ts` and pinged at startup. It can be expanded for caching or pub/sub if needed.
 

@@ -44,6 +44,8 @@ export async function writeAccountNotice(input: Readonly<{
                 artifactId,
                 kind,
                 homeSealedNotice: true,
+                ...(body.source.kind === 'host' && body.source.topic === 'account_sign_in'
+                    ? { allowAccountBudgetOverflow: true } : {}),
                 header: key ? await sealSessionDataKeyBundleV0(header, key) : Buffer.from(encodePlainArtifactStoredContent(header), 'base64'),
                 body: key ? await sealSessionDataKeyBundleV0(bodyEnvelope, key) : Buffer.from(encodePlainArtifactStoredContent(bodyEnvelope), 'base64'),
                 dataEncryptionKey: key && recipient.kind !== 'plain'
