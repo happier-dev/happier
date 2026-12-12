@@ -18764,7 +18764,6 @@ settingsSession: {
             weatherTitle: "Previsão de capacidade",
             weatherResult: ({ percent }: { percent: string | number }) => `${percent} uso previsto na redefinição`,
             modelHeadroomTitle: "Capacidade do modelo",
-            modelHeadroomResult: ({ model, percent }: { model: string | number; percent: string | number }) => `${model} · ${percent} restante na cota específica do modelo`,
             pricePerResetTitle: "Preço por redefinição registrada",
             pricePerResetResult: ({ amount, count }: { amount: string | number; count: string | number }) => `${amount} por redefinição entre ${count} ${plural({ count: Number(count), singular: 'redefinição registrada', plural: 'redefinições registradas' })}; histórico parcial`,
             recordedWeekTitle: "Sua semana registrada",

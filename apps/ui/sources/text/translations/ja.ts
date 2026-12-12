@@ -18937,7 +18937,6 @@ settingsSession: {
             weatherTitle: "容量の見通し",
             weatherResult: ({ percent }: { percent: string | number }) => `${percent} リセット時の予測使用率`,
             modelHeadroomTitle: "モデルの残り容量",
-            modelHeadroomResult: ({ model, percent }: { model: string | number; percent: string | number }) => `${model} · ${percent} モデル専用枠の残り`,
             pricePerResetTitle: "記録済みリセット当たりの価格",
             pricePerResetResult: ({ amount, count }: { amount: string | number; count: string | number }) => `${amount} リセット当たり、対象 ${count} 記録済みリセット（履歴は一部）`,
             recordedWeekTitle: "記録された今週",

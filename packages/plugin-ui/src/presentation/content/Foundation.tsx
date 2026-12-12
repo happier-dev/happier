@@ -360,6 +360,8 @@ function HappierPlainMetadata(
             justifyContent: 'space-between',
             gap: props.theme.spacing.medium,
             minHeight: HAPPIER_PAGE_METRICS.controlHeightPx,
+            // A fact that wraps keeps air from its hairlines; one line sits inside the minimum height.
+            paddingVertical: props.theme.spacing.xsmall,
             // Ink hairlines between facts, never above the first.
             ...(index === 0 ? {} : { borderTopWidth: 1, borderTopColor: props.theme.colors.divider }),
           }}

@@ -18606,7 +18606,6 @@ settingsSession: {
             weatherTitle: "Прогноз лимита",
             weatherResult: ({ percent }: { percent: string | number }) => `${percent} прогноз использования к сбросу`,
             modelHeadroomTitle: "Запас модели",
-            modelHeadroomResult: ({ model, percent }: { model: string | number; percent: string | number }) => `${model} · ${percent} осталось в лимите этой модели`,
             pricePerResetTitle: "Цена за записанный сброс",
             pricePerResetResult: ({ amount, count }: { amount: string | number; count: string | number }) => `${amount} за сброс по ${count} ${plural({ count: Number(count), one: 'записанному сбросу', few: 'записанным сбросам', many: 'записанным сбросам' })}; неполная история`,
             recordedWeekTitle: "Ваша записанная неделя",

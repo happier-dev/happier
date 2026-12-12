@@ -18655,7 +18655,6 @@ settingsSession: {
             weatherTitle: "Previsión de capacidad",
             weatherResult: ({ percent }: { percent: string | number }) => `${percent} uso previsto al reinicio`,
             modelHeadroomTitle: "Capacidad del modelo",
-            modelHeadroomResult: ({ model, percent }: { model: string | number; percent: string | number }) => `${model} · ${percent} restante en la cuota específica del modelo`,
             pricePerResetTitle: "Precio por reinicio registrado",
             pricePerResetResult: ({ amount, count }: { amount: string | number; count: string | number }) => `${amount} por reinicio entre ${count} ${plural({ count: Number(count), singular: 'reinicio registrado', plural: 'reinicios registrados' })}; historial parcial`,
             recordedWeekTitle: "Tu semana registrada",

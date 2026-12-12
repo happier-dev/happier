@@ -21478,7 +21478,6 @@ const enUsage = {
       weatherTitle: "Capacity weather",
       weatherResult: ({ percent }: { percent: string | number }) => `${percent} projected used at reset`,
       modelHeadroomTitle: "Model headroom",
-      modelHeadroomResult: ({ model, percent }: { model: string | number; percent: string | number }) => `${model} · ${percent} left in its model-specific allowance`,
       pricePerResetTitle: "Price per recorded reset",
       pricePerResetResult: ({ amount, count }: { amount: string | number; count: string | number }) => `${amount} per reset across ${count} ${plural({ count: Number(count), singular: 'recorded reset', plural: 'recorded resets' })}; partial history`,
       recordedWeekTitle: "Your recorded week",

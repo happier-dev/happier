@@ -404,7 +404,7 @@ export function UsagePlanIdentity(
     />
   );
   const mark = (
-    <View style={styles.identityMark}>
+    <View style={[styles.identityMark, { height: text.title.lineHeight }]}>
       <ConnectedServiceMark
         service={props.name.service}
         legacyServiceId={props.name.legacyServiceId}
@@ -564,13 +564,14 @@ const styles = StyleSheet.create((theme) => ({
   nothingRead: { gap: theme.space.s12 },
   identity: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: theme.space.s8,
     minWidth: 0,
     // In a wrapping row (a Used-first title) the name and its detail wrap inside the row instead of running under the value.
     maxWidth: '100%',
   },
-  identityMark: { flexShrink: 0 },
+  // Centred on the first line, so a name that wraps keeps its mark beside its start.
+  identityMark: { flexShrink: 0, justifyContent: 'center' },
   identityStack: { minWidth: 0, gap: theme.space.s2 },
   heldBack: { gap: theme.space.s4 },
   identityText: {
@@ -629,6 +630,7 @@ const styles = StyleSheet.create((theme) => ({
   disclosureTitle: { flexShrink: 0 },
   dependencyLine: { ...Typography.default(), color: theme.colors.text.secondary, flexShrink: 1 },
   disclosureRow: { alignSelf: 'stretch', flex: 1, minWidth: 0, alignItems: 'flex-start' },
+  disclosureMark: { justifyContent: 'center' },
   disclosureRowLabel: { flex: 1, minWidth: 0, gap: theme.space.s4 },
   disclosureRowHead: { flexDirection: 'row-reverse', alignItems: 'flex-start', gap: theme.space.s16 },
   disclosureBody: { paddingTop: theme.space.s8 },
@@ -750,12 +752,15 @@ export function UsagePlanDisclosure(
             focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
           ]}
         >
-          <HappierDisclosureChevron
-            expanded={expanded}
-            color={theme.colors.text.secondary}
-            size={12}
-            reducedMotion={reducedMotion}
-          />
+          {/* Beside a row of several lines the chevron centres on the first one, its title. */}
+          <View style={props.label ? [styles.disclosureMark, { height: text.title.lineHeight }] : null}>
+            <HappierDisclosureChevron
+              expanded={expanded}
+              color={theme.colors.text.secondary}
+              size={12}
+              reducedMotion={reducedMotion}
+            />
+          </View>
           {/* The title never wraps beside its meta: where both do not fit (a phone) the meta moves beneath it. */}
           {props.label ? <View style={styles.disclosureRowLabel}>{props.label}</View> : <View style={styles.disclosureLabel}>
             {props.dependency

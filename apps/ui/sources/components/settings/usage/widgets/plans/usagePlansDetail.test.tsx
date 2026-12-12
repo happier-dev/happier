@@ -1675,6 +1675,8 @@ it('shows attributed API-equivalent account value and a qualified price multiple
   expect(value!.props.accessibilityLabel).toContain('API-equivalent');
   expect(value!.props.accessibilityLabel).not.toContain('$20.00');
   expect(value!.props.accessibilityLabel).not.toContain('saved');
+  // The details are facts with their own labels, and the price among them is said once.
+  expect(screen.getTextContent().split('$2.00')).toHaveLength(2);
 });
 
 it('refreshes the mounted plan price and ending when the quota reading stays the same', async () => {

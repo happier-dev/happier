@@ -351,6 +351,7 @@ export function UsageCoachWidget(props: UsageBodyProps) {
   // When a read's coverage names no count, the period's own Sessions read is the same fact the Overview shows.
   // Preferences are rare: a quiet disclosure after the findings, never a bar above them (lab d2coach).
   const configuration = <UsagePlanDisclosure title={t('usage.board.coach.configure')} testID={`${props.testID}.configure`}>
+    <Text style={styles.quiet}>{t('usage.board.coach.checksDescription')}</Text>
     <UsageCoachSettingsGroup serverId={props.serverId} testID={`${props.testID}.preferences`} />
   </UsagePlanDisclosure>;
   const nowMs = Date.now();

@@ -14,7 +14,7 @@ import { useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocatio
 
 const MODEL_MODES = ['off', 'suggest_with_estimates', 'complete_only'] as const;
 
-/** Mounted only while configuration is open; the Account declaration owns all persistence/approval. */
+/** The rows of Coach's Configure checks disclosure, which names them. Mounted only while it is open; the Account declaration owns all persistence/approval. */
 export function UsageCoachSettingsGroup(props: Readonly<{ serverId: string; testID: string }>) {
     const preferences = useSetting('usageCoachPreferencesV1');
     const { setSetting, isCurrent } = useSettingActionFeedback({ serverId: props.serverId });
@@ -46,7 +46,7 @@ export function UsageCoachSettingsGroup(props: Readonly<{ serverId: string; test
             } })) : []),
     ]);
     return <SettingAnchor setting={USAGE_SETTINGS.settings.coachPreferences}>
-        <ItemGroup title={t('usage.board.coach.configure')} description={t('usage.board.coach.checksDescription')}>
+        <ItemGroup header="none" surface="none" accessibilityLabel={t('usage.board.coach.configure')}>
             {checks.map(id => {
                 const enabled = !preferences.disabledChecks.includes(id);
                 const choose = (value: boolean) => { void commands.invoke(`check:${id}`, value); };

@@ -19031,7 +19031,6 @@ settingsSession: {
             weatherTitle: "Previsione di capacità",
             weatherResult: ({ percent }: { percent: string | number }) => `${percent} utilizzo previsto al ripristino`,
             modelHeadroomTitle: "Capacità del modello",
-            modelHeadroomResult: ({ model, percent }: { model: string | number; percent: string | number }) => `${model} · ${percent} rimanente nella quota specifica del modello`,
             pricePerResetTitle: "Prezzo per ripristino registrato",
             pricePerResetResult: ({ amount, count }: { amount: string | number; count: string | number }) => `${amount} per ripristino su ${count} ${plural({ count: Number(count), singular: 'ripristino registrato', plural: 'ripristini registrati' })}; cronologia parziale`,
             recordedWeekTitle: "La tua settimana registrata",

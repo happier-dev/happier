@@ -61,10 +61,10 @@ export function UsageSourceCoverageWidget(props: UsageBodyProps) {
             onPress: () => setDetailOpen(open => !open) } } : {})} /> : null}
       {/* Detail under the rows, so it reads at their caption size, never above the widget's own title (r223 #53). Which
           captures each Agent's usage comes from is one disclosure, never a second line on each row (review J-B15). */}
-      {captured.length ? <UsagePlanDisclosure title={t('usage.board.sources.capturesTitle')} testID={`${props.testID}.captures`}
-        label={<Text style={[styles.capture, text.detail]} numberOfLines={1}>{t('usage.board.sources.capturesTitle')}</Text>}>
+      {captured.length ? <UsagePlanDisclosure title={t('usage.board.sources.capturesTitle')} testID={`${props.testID}.captures`} dependency>
         {captured.map(row => <Text key={row.title} style={[styles.capture, text.detail]} testID={`${props.testID}.captures.row`}>
-          {`${row.title}: ${row.captures}`}</Text>)}
+          {/* An Agent read from its one namesake source says its name once. */}
+          {row.captures === row.title ? row.title : `${row.title}: ${row.captures}`}</Text>)}
       </UsagePlanDisclosure> : null}
     </View> : null} />;
 }

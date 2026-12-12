@@ -19020,7 +19020,6 @@ settingsSession: {
       weatherTitle: "Prognoza limitów",
       weatherResult: ({ percent }: { percent: string | number }) => `przewidywane zużycie przy odnowieniu: ${percent}`,
       modelHeadroomTitle: "Zapas dla modelu",
-      modelHeadroomResult: ({ model, percent }: { model: string | number; percent: string | number }) => `${model} · pozostało ${percent} limitu tego modelu`,
       pricePerResetTitle: "Cena za zapisane odnowienie",
       pricePerResetResult: ({ amount, count }: { amount: string | number; count: string | number }) => `${amount} za odnowienie · zapisane odnowienia: ${count}; niepełna historia`,
       recordedWeekTitle: "Twój zapisany tydzień",

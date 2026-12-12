@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
-import { ChartDatum, formatHappierDataExactShare, formatHappierDataExactValue, HappierDataMetric } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, formatHappierDataExactShare, formatHappierDataExactValue, HappierDataMetric, HappierMetadata } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { Text } from '@/components/ui/text/Text';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -254,13 +254,11 @@ function PlanRow(
     </View>;
   }
   const fitWindow = fit.window?.label ?? null;
-  const fitText = fit.observed === 0
-    ? [fitWindow, t(
-        fit.reason === 'not_loaded' ? 'usage.board.plans.pastCyclesNotLoaded'
-          : fit.reason === 'unavailable' ? 'usage.board.plans.pastCyclesUnavailable'
-            : 'usage.board.plans.fitNoneEnded')].filter(Boolean).join(' · ')
+  const fitFacts = fit.observed === 0
+    ? t(fit.reason === 'not_loaded' ? 'usage.board.plans.pastCyclesNotLoaded'
+        : fit.reason === 'unavailable' ? 'usage.board.plans.pastCyclesUnavailable'
+          : 'usage.board.plans.fitNoneEnded')
     : [
-        fitWindow,
         t('usage.board.plans.fitUsedUp', { count: fit.usedUp, total: fit.observed }),
         t('usage.board.plans.fitLeftUnused', { count: fit.leftUnused, total: fit.observed }),
         fit.aboveTarget !== null && props.target !== null
@@ -268,6 +266,7 @@ function PlanRow(
           : null,
         fit.partial ? t('usage.board.plans.endedUnusedPartial') : null,
       ].filter(Boolean).join(' · ');
+  const fitText = [fitWindow, fitFacts].filter(Boolean).join(' · ');
   // Today's pace in the meter's own words (lab `p2budget`): what is left beside what an even pace leaves.
   const headline = account.headline;
   const paceText = headline?.remainingFraction != null
@@ -338,10 +337,11 @@ function PlanRow(
   // so a dated list price never squeezes the name to a sliver on a phone (review 77B V3).
   const amountText = selectedPrice ? formatUsageCost(selectedPrice.amount, selectedPrice.currency) : null;
   const keyFact = shownMultiple !== undefined ? `${shownMultiple}×` : known ? amountText : null;
-  const priceBasis = multiple !== null || !known ? null : entered ? t('usage.board.plans.planEnteredBasis')
+  const priceLabel = entered ? t('usage.board.plans.planEnteredBasis')
     : price.paid ? t('usage.board.plans.planPaidBasis')
       : price.list ? t('usage.board.plans.planListBasis', { date: formatWithCachedDateTimeFormatter(price.list.asOfMs,
         getPreferredLanguage(), { day: 'numeric', month: 'short', year: 'numeric' }) }) : null;
+  const priceBasis = multiple === null ? priceLabel : null;
   const exactPrice = selectedPrice ? formatHappierDataExactValue(selectedPrice.amount, getPreferredLanguage()) : null;
   const exactFigure = multiple !== null ? `${formatHappierDataExactValue(multiple, getPreferredLanguage())}×`
     : selectedPrice && exactPrice && !(amountText ?? '').includes(exactPrice) ? `${selectedPrice.currency} ${exactPrice}` : null;
@@ -391,19 +391,20 @@ function PlanRow(
             </HappierDataMetric>
           )}>
           <View style={styles.details}>
-            {/* Terms first (what it costs, when it ends), then how it is being used, then what you can do. */}
-            <View style={styles.terms}>
-              {exactFigure !== null ? <Text style={[styles.fit, text.detail]}>{exactFigure}</Text> : null}
-              <Text style={[known ? styles.fit : styles.quiet, text.detail]}>{priceText}</Text>
-              <Text style={[renewalKnown ? styles.fit : styles.quiet, text.detail]}>{periodText}</Text>
-            </View>
-            <View style={styles.usage}>
-              {paceText ? <Text style={[styles.fit, text.detail]}>{paceText}</Text> : null}
-              <Text style={[styles.fit, text.detail]}>
-                <Text style={styles.factLabel}>{t('usage.board.plans.fitTitle')}</Text>{` · ${fitText}`}
-              </Text>
-              {props.insights ? <PlanExtras value={props.insights} compact={false} testID={props.testID} /> : null}
-            </View>
+            {/* What the row above doesn't already say: its price and renewal are there, so they return here only when
+                the row leads with the multiple, hides precision, or had nothing to say. */}
+            <PlanFacts insights={props.insights} testID={props.testID} facts={[
+              ...(multiple !== null && priceLabel && amountText ? [{ label: priceLabel, value: amountText }]
+                : exactFigure !== null && priceLabel ? [{ label: priceLabel, value: exactFigure }] : []),
+              ...(known ? [] : [{ label: priceText, value: '' }]),
+              ...(renewalKnown ? [] : [{ label: periodText, value: '' }]),
+              ...(headline?.remainingFraction != null ? [{ label: headline.label, accessibilityLabel: paceText ?? undefined,
+                value: [t('usage.board.plans.cellLeft', { percent: formatPlanPercent(headline.remainingFraction) }),
+                  headline.pace ? t(headline.remainingFraction >= headline.pace.evenPaceRemainingFraction
+                    ? 'usage.board.plans.paceWithin' : 'usage.board.plans.paceFaster')
+                    : planPaceReasonText(headline.paceUnavailable ?? 'not_derived')].join(' · ') }] : []),
+              { label: [t('usage.board.plans.fitTitle'), fitWindow].filter(Boolean).join(' · '), value: fitFacts },
+            ]} />
             {account.source ? <View style={styles.actions}>
               <UsageBillingButton account={{ ...account, source: account.source }} serverId={props.serverId} testID={`${props.testID}.billing`} />
               <UsageSubscriptionPriceEditor account={{ ...account, source: account.source }} serverId={props.serverId}
@@ -415,67 +416,58 @@ function PlanRow(
   );
 }
 
-function PlanExtras(props: Readonly<{ value: UsagePlanInsights['accounts'][number]; compact: boolean; testID: string }>) {
-  const text = usePlanText();
-  const unavailable = t('usage.board.plans.insightUnavailable');
-  const value = props.value.value;
-  const multiple = value.status === 'available' ? value.priceMultiple : null;
-  const valueText = value.status === 'available' ? [
-    t('usage.board.plans.planValueApiEquivalent', { amount: formatUsageCost(value.amountUsd, value.currency) }),
-    value.coverage === 'partial' ? t('usage.board.plans.planValuePartial') : null,
-    multiple?.status === 'available' ? t('usage.board.plans.planValueMultiple', {
-      multiple: multiple.multiple.toLocaleString(getPreferredLanguage(), { maximumFractionDigits: 2 }),
-    }) : unavailable,
-    multiple?.status === 'available' ? multiple.priceKind === 'entered'
-      ? t('usage.board.plans.planEntered', { amount: formatUsageCost(multiple.priceAmount, multiple.currency) })
-      : multiple.priceKind === 'paid' ? t('usage.board.plans.planPaid', { amount: formatUsageCost(multiple.priceAmount, multiple.currency) })
-        : t('usage.board.plans.planList', { amount: formatUsageCost(multiple.priceAmount, multiple.currency),
-          date: formatWithCachedDateTimeFormatter(multiple.priceAsOfMs, getPreferredLanguage(), { day: 'numeric', month: 'short', year: 'numeric' }) }) : null,
-  ].filter(Boolean).join(' · ') : t('usage.board.plans.planValueInsufficient');
+/** The opened plan's facts, one label and value each; the exact readings stay one hover or a screen reader away. */
+function PlanFacts(props: Readonly<{ facts: React.ComponentProps<typeof HappierMetadata>['entries'];
+  insights?: UsagePlanInsights['accounts'][number]; testID: string }>) {
+  const theme = useUsagePluginTheme();
+  const { testID, insights } = props;
+  const exactValue = (amount: number) => formatHappierDataExactValue(amount, getPreferredLanguage());
   const percent = (fraction: number) => formatHappierDataExactShare(fraction, getPreferredLanguage());
-  const money = (amount: number, currency: string) => `${currency} ${formatHappierDataExactValue(amount, getPreferredLanguage())}`;
-  const numericFacts = [
-    ...(value.status === 'available' ? [{ label: t('usage.board.plans.planValueTitle'), exact: money(value.amountUsd, value.currency),
-      hidden: !formatUsageCost(value.amountUsd, value.currency).includes(formatHappierDataExactValue(value.amountUsd, getPreferredLanguage())) }] : []),
-    ...(multiple?.status === 'available' ? [{ label: t('usage.board.plans.planValueTitle'),
-      exact: `${formatHappierDataExactValue(multiple.multiple, getPreferredLanguage())}× · ${money(multiple.priceAmount, multiple.currency)}`,
-      hidden: !valueText.includes(formatHappierDataExactValue(multiple.multiple, getPreferredLanguage()))
-        || !formatUsageCost(multiple.priceAmount, multiple.currency).includes(formatHappierDataExactValue(multiple.priceAmount, getPreferredLanguage())) }] : []),
-    ...props.value.weather.filter(row => row.status === 'available').map(row => ({ label: `${t('usage.board.plans.weatherTitle')} · ${row.label}`,
+  const money = (amount: number, currency: string) => `${currency} ${exactValue(amount)}`;
+  const value = insights?.value.status === 'available' ? insights.value : null;
+  const multiple = value?.priceMultiple.status === 'available' ? value.priceMultiple : null;
+  const weather = insights?.weather.flatMap(row => row.status === 'available' ? [row] : []) ?? [];
+  const headroom = insights?.modelHeadroom.flatMap(row => row.status === 'available' ? [row] : []) ?? [];
+  const perReset = insights?.pricePerReset.flatMap(row => row.status === 'available' ? [row] : []) ?? [];
+  const multipleText = value && (multiple ? t('usage.board.plans.planValueMultiple', { multiple: exactValue(multiple.multiple) })
+    : t('usage.board.plans.insightUnavailable'));
+  const partialText = value?.coverage === 'partial' ? t('usage.board.plans.planValuePartial') : null;
+  const entries = [
+    ...props.facts,
+    ...(value ? [{ label: t('usage.board.plans.planValueTitle'), testID: `${testID}.value`,
+      value: [formatUsageCost(value.amountUsd, value.currency), t('usage.board.page.basisApiEquivalent'), multipleText, partialText].filter(Boolean).join(' · '),
+      accessibilityLabel: [t('usage.board.plans.planValueApiEquivalent', { amount: formatUsageCost(value.amountUsd, value.currency) }),
+        multipleText, partialText].filter(Boolean).join(' · ') }] : []),
+    ...weather.map(row => ({ label: `${t('usage.board.plans.weatherTitle')} · ${row.label}`, testID: `${testID}.weather.${row.meterId}`,
+      value: [t('usage.board.plans.weatherResult', { percent: formatPlanPercent(row.projectedUsedFraction) }),
+        t('usage.board.plans.estimatedFrom', { count: row.sampleCount })].join(' · ') })),
+    ...headroom.map(row => ({ label: `${t('usage.board.plans.modelHeadroomTitle')} · ${usageDimensionLabel('model', row.modelId)}`,
+      testID: `${testID}.modelHeadroom.${row.meterId}`,
+      value: t('usage.board.plans.cellLeft', { percent: formatPlanPercent(row.remainingFraction) }) })),
+    // The price it divides is the plan's own, stated with the plan.
+    ...perReset.map(row => ({ label: `${t('usage.board.plans.pricePerResetTitle')} · ${row.label}`, testID: `${testID}.pricePerReset.${row.meterId}`,
+      value: t('usage.board.plans.pricePerResetResult', { amount: formatUsageCost(row.amount, row.currency), count: row.recordedResetCount }) })),
+  ];
+  const exactFacts = [
+    ...(value ? [{ label: t('usage.board.plans.planValueTitle'), exact: money(value.amountUsd, value.currency),
+      hidden: !formatUsageCost(value.amountUsd, value.currency).includes(exactValue(value.amountUsd)) }] : []),
+    ...weather.map(row => ({ label: `${t('usage.board.plans.weatherTitle')} · ${row.label}`,
       exact: `${percent(row.projectedUsedFraction)} · ${t('usage.board.plans.estimatedFrom', { count: row.sampleCount })}`,
       hidden: formatPlanPercent(row.projectedUsedFraction) !== percent(row.projectedUsedFraction) })),
-    ...props.value.modelHeadroom.filter(row => row.status === 'available').map(row => ({ label: `${t('usage.board.plans.modelHeadroomTitle')} · ${usageDimensionLabel('model', row.modelId)}`,
+    ...headroom.map(row => ({ label: `${t('usage.board.plans.modelHeadroomTitle')} · ${usageDimensionLabel('model', row.modelId)}`,
       exact: percent(row.remainingFraction), hidden: formatPlanPercent(row.remainingFraction) !== percent(row.remainingFraction) })),
-    ...props.value.pricePerReset.filter(row => row.status === 'available').map(row => ({ label: `${t('usage.board.plans.pricePerResetTitle')} · ${row.label}`,
+    ...perReset.map(row => ({ label: `${t('usage.board.plans.pricePerResetTitle')} · ${row.label}`,
       exact: `${money(row.amount, row.currency)} · ${row.recordedResetCount} · ${money(row.priceAmount, row.currency)}`,
-      hidden: !formatUsageCost(row.amount, row.currency).includes(formatHappierDataExactValue(row.amount, getPreferredLanguage()))
-        || !formatUsageCost(row.priceAmount, row.currency).includes(formatHappierDataExactValue(row.priceAmount, getPreferredLanguage())) })),
+      hidden: !formatUsageCost(row.amount, row.currency).includes(exactValue(row.amount))
+        || !formatUsageCost(row.priceAmount, row.currency).includes(exactValue(row.priceAmount)) })),
   ];
-  const visual = <View style={styles.rowFit} accessible testID={`${props.testID}.values.exact`}
-    accessibilityLabel={[...numericFacts.map(fact => `${fact.label}: ${fact.exact}`), valueText].join(' · ')}>
-    {value.status === 'available' ? <Text testID={`${props.testID}.value`} accessibilityLabel={valueText}
-      style={[styles.note, text.detail]} numberOfLines={props.compact ? 2 : undefined}>{valueText}</Text> : null}
-    {props.value.weather.filter(row => row.status === 'available').map(row => <Text key={`weather:${row.meterId}`} testID={`${props.testID}.weather.${row.meterId}`}
-      style={[styles.note, text.detail]} numberOfLines={props.compact ? 2 : undefined}>
-      {`${t('usage.board.plans.weatherTitle')} · ${row.label} · ${[t(row.outlook === 'within_even_pace' ? 'usage.board.plans.paceWithin' : 'usage.board.plans.paceFaster'),
-          t('usage.board.plans.weatherResult', { percent: formatPlanPercent(row.projectedUsedFraction) }),
-          t('usage.board.plans.estimatedFrom', { count: row.sampleCount })].join(' · ')}`}
-    </Text>)}
-    {props.value.modelHeadroom.filter(row => row.status === 'available').map(row => <Text key={`model:${row.meterId}`} testID={`${props.testID}.modelHeadroom.${row.meterId}`}
-      style={[styles.note, text.detail]} numberOfLines={props.compact ? 2 : undefined}>
-      {`${t('usage.board.plans.modelHeadroomTitle')} · ${t('usage.board.plans.modelHeadroomResult', { model: usageDimensionLabel('model', row.modelId), percent: formatPlanPercent(row.remainingFraction) })}`}
-    </Text>)}
-    {props.value.pricePerReset.filter(row => row.status === 'available').map(row => <Text key={`price:${row.meterId}`} testID={`${props.testID}.pricePerReset.${row.meterId}`}
-      style={[styles.note, text.detail]} numberOfLines={props.compact ? 2 : undefined}>
-      {`${t('usage.board.plans.pricePerResetTitle')} · ${row.label} · ${[t('usage.board.plans.pricePerResetResult', { amount: formatUsageCost(row.amount, row.currency), count: row.recordedResetCount }),
-          row.priceKind === 'entered' ? t('usage.board.plans.planEntered', { amount: formatUsageCost(row.priceAmount, row.currency) })
-            : row.priceKind === 'paid' ? t('usage.board.plans.planPaid', { amount: formatUsageCost(row.priceAmount, row.currency) })
-              : t('usage.board.plans.planList', { amount: formatUsageCost(row.priceAmount, row.currency), date: formatWithCachedDateTimeFormatter(row.priceAsOfMs, getPreferredLanguage(), { day: 'numeric', month: 'short', year: 'numeric' }) })].join(' · ')}`}
-    </Text>)}
-  </View>;
-  return numericFacts.some(fact => fact.hidden)
-    ? <ChartDatum testID={`${props.testID}.values.detail`} datum={{ keyboard: false, label: t('usage.board.plans.planDetails'),
-      value: numericFacts.map(fact => `${fact.label}: ${fact.exact}`).join(' · '), subtitle: valueText }}>{visual}</ChartDatum> : visual;
+  const exactText = exactFacts.map(fact => `${fact.label}: ${fact.exact}`).join(' · ');
+  const rows = <HappierMetadata theme={theme} entries={entries} />;
+  if (!exactFacts.length) return rows;
+  const named = <View testID={`${testID}.values.exact`} accessibilityLabel={exactText}>{rows}</View>;
+  return exactFacts.some(fact => fact.hidden)
+    ? <ChartDatum testID={`${testID}.values.detail`} datum={{ keyboard: false, label: t('usage.board.plans.planDetails'), value: exactText }}>{named}</ChartDatum>
+    : named;
 }
 
 /** Only reasons more recorded history cures earn the "after a few weeks" promise. */
@@ -516,22 +508,18 @@ const styles = StyleSheet.create((theme) => ({
   },
   secondary: { ...Typography.default(), color: theme.colors.text.tertiary },
   details: { gap: theme.space.s12 },
-  terms: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s16, rowGap: theme.space.s2 },
-  usage: { gap: theme.space.s4 },
   actions: {
     gap: theme.space.s8,
     paddingTop: theme.space.s12,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: theme.colors.border.default,
   },
-  factLabel: { ...Typography.default('semiBold'), color: theme.colors.text.primary },
   rowFacts: {
     flexGrow: 1,
     flexBasis: 200,
     minWidth: 0,
     alignItems: 'flex-end',
   },
-  rowFit: { gap: theme.space.s2 },
   fit: {
     ...Typography.default(),
     color: theme.colors.text.secondary,

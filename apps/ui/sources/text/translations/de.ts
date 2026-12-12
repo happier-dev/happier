@@ -18822,7 +18822,6 @@ settingsSession: {
             weatherTitle: "Kapazitätsprognose",
             weatherResult: ({ percent }: { percent: string | number }) => `${percent} voraussichtlich bei Zurücksetzung genutzt`,
             modelHeadroomTitle: "Modellkapazität",
-            modelHeadroomResult: ({ model, percent }: { model: string | number; percent: string | number }) => `${model} · ${percent} im modellspezifischen Kontingent übrig`,
             pricePerResetTitle: "Preis je erfasster Zurücksetzung",
             pricePerResetResult: ({ amount, count }: { amount: string | number; count: string | number }) => `${amount} je Zurücksetzung bei ${count} ${plural({ count: Number(count), singular: 'erfasster Zurücksetzung', plural: 'erfassten Zurücksetzungen' })}; Teilverlauf`,
             recordedWeekTitle: "Deine erfasste Woche",

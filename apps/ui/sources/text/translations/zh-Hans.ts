@@ -18298,7 +18298,6 @@ settingsSession: {
             weatherTitle: "容量趋势",
             weatherResult: ({ percent }: { percent: string | number }) => `${percent} 重置时预计使用量`,
             modelHeadroomTitle: "模型余量",
-            modelHeadroomResult: ({ model, percent }: { model: string | number; percent: string | number }) => `${model} · ${percent} 模型专属配额剩余`,
             pricePerResetTitle: "每次已记录重置的价格",
             pricePerResetResult: ({ amount, count }: { amount: string | number; count: string | number }) => `${amount} 每次重置，基于 ${count} 次已记录重置；部分历史`,
             recordedWeekTitle: "你记录的一周",

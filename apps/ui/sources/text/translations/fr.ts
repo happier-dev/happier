@@ -18530,7 +18530,6 @@ settingsSession: {
             weatherTitle: "Prévision de capacité",
             weatherResult: ({ percent }: { percent: string | number }) => `${percent} utilisé prévu à la réinitialisation`,
             modelHeadroomTitle: "Capacité du modèle",
-            modelHeadroomResult: ({ model, percent }: { model: string | number; percent: string | number }) => `${model} · ${percent} restants dans le quota de ce modèle`,
             pricePerResetTitle: "Prix par réinitialisation enregistrée",
             pricePerResetResult: ({ amount, count }: { amount: string | number; count: string | number }) => `${amount} par réinitialisation sur ${count} ${plural({ count: Number(count), singular: 'réinitialisation enregistrée', plural: 'réinitialisations enregistrées' })} ; historique partiel`,
             recordedWeekTitle: "Ta semaine enregistrée",
