@@ -64,8 +64,9 @@ export type HappierCollectionListHost = Readonly<{
   Scroller: ComponentType<Readonly<{ style: HappierStyleProp; children: ReactNode }>>;
   /**
    * Set for a navigation column (the app shell's): on the web its head scrolls with its rows in the one scroller, the
-   * title row sticking at the top on the column's paint, with a rule under it only once rows pass beneath (owner,
-   * 2026-12-10). Lists whose rows own their scrolling (`scrollContent`) keep the head above them.
+   * title row sticking at the top, with a rule under it only once rows pass beneath (owner, 2026-12-10). `surface` is
+   * the ground that covers those rows: it arrives with the rule, so at rest the head paints nothing over the column's
+   * plane, whatever material the plane is. Lists whose rows own their scrolling (`scrollContent`) keep the head above them.
    */
   scrollHead?: Readonly<{ useStyle: () => Readonly<{ surface: HappierStyleProp; ruleColor: string }> }>;
   /** The host's search field. */
@@ -1012,18 +1013,19 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
 
 export const HappierCollectionList = memo(HappierCollectionListImpl);
 
-/** The scrolled distance over which the sticky head's rule fades in (Capy's recipe). */
-const STICKY_HEAD_RULE_FADE_PX = 12;
+/** The scrolled distance over which the sticky head's ground and rule fade in. */
+const STICKY_HEAD_FADE_PX = 12;
 const stickyHeadSentinelStyle: ViewStyle = { height: 0 };
 // React Native's types know no 'sticky'; react-native-web passes it to the DOM, and only the web draws this head.
 const stickyHeadStyle = { position: 'sticky', top: 0, zIndex: 1 } as unknown as ViewStyle;
-const stickyHeadRuleStyle: ViewStyle = { position: 'absolute', left: 0, right: 0, bottom: 0, height: 1, opacity: 0 };
+const stickyHeadGroundStyle: ViewStyle = { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, opacity: 0 };
+const stickyHeadRuleStyle: ViewStyle = { position: 'absolute', left: 0, right: 0, bottom: 0, height: 1 };
 
 /**
  * A column's title row at the top of the column's one scroller (web): stuck there by CSS when the list scrolls its own
- * rows (`pinned`), or pinned by the virtualizer that claimed it. Its rule follows the distance the content has scrolled
- * past the head's resting place (the sentinel at the end of the lead), written straight to the rule's style by a passive
- * scroll listener: no React render per frame, and nothing at rest.
+ * rows (`pinned`), or pinned by the virtualizer that claimed it. Its ground and rule follow the distance the content has
+ * scrolled past the head's resting place (the sentinel at the end of the lead), written straight to the ground's style by
+ * a passive scroll listener: no React render per frame, and nothing at rest.
  */
 function HappierColumnStickyHead(props: Readonly<{
   useStyle: () => Readonly<{ surface: HappierStyleProp; ruleColor: string }>;
@@ -1033,28 +1035,30 @@ function HappierColumnStickyHead(props: Readonly<{
 }>): ReactElement {
   const { useStyle, sentinelRef } = props;
   const { surface, ruleColor } = useStyle();
-  const ruleRef = useRef<View>(null);
+  const groundRef = useRef<View>(null);
   useEffect(() => {
-    const rule = ruleRef.current as unknown as HTMLElement | null;
-    if (!rule || typeof getComputedStyle !== 'function') return;
-    let scroller = rule.parentElement;
+    const ground = groundRef.current as unknown as HTMLElement | null;
+    if (!ground || typeof getComputedStyle !== 'function') return;
+    let scroller = ground.parentElement;
     while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
     if (!scroller) return;
     const target = scroller;
     const update = () => {
       const sentinel = sentinelRef.current as unknown as HTMLElement | null;
       const passed = sentinel ? target.getBoundingClientRect().top - sentinel.getBoundingClientRect().top : target.scrollTop;
-      rule.style.opacity = String(Math.min(1, Math.max(0, passed / STICKY_HEAD_RULE_FADE_PX)));
+      ground.style.opacity = String(Math.min(1, Math.max(0, passed / STICKY_HEAD_FADE_PX)));
     };
     update();
     target.addEventListener('scroll', update, { passive: true });
     return () => target.removeEventListener('scroll', update);
   }, [sentinelRef]);
   return (
-    <View testID="collection-list-sticky-head" style={props.pinned ? [stickyHeadStyle, surface as ViewStyle] : surface as ViewStyle}>
+    <View testID="collection-list-sticky-head" style={props.pinned ? stickyHeadStyle : undefined}>
+      <View ref={groundRef} testID="collection-list-sticky-head:ground" pointerEvents="none"
+        style={[surface as ViewStyle, stickyHeadGroundStyle]}>
+        <View testID="collection-list-sticky-head:rule" style={[stickyHeadRuleStyle, { backgroundColor: ruleColor }]} />
+      </View>
       {props.children}
-      <View ref={ruleRef} testID="collection-list-sticky-head:rule" pointerEvents="none"
-        style={[stickyHeadRuleStyle, { backgroundColor: ruleColor }]} />
     </View>
   );
 }

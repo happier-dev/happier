@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
-import { resolveSidebarPaint } from '@/components/navigation/shell/appRail/sidebarPaint';
+import { appShellColumnPlanePaint } from '@/components/navigation/shell/appRail/sidebarPaint';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
     HAPPIER_COLLECTION_LIST_ROW_STYLE,
@@ -48,7 +48,7 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { glassSurfaceBackgroundColor } from '@/components/ui/glass/glassSurfacePaint';
+import { glassSurfaceBackgroundColor, glassSurfacePlaneCoverStyle } from '@/components/ui/glass/glassSurfacePaint';
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import { CollectionRowNeedsYouLeading } from './CollectionRowNeedsYouHighlight';
@@ -343,13 +343,14 @@ const collectionListPlaneHost: HappierCollectionListHost = {
 
 /**
  * The app shell's column (`CollectionShellColumnScope`): on the web its head scrolls with its rows, the title row stuck
- * at the top on the column's own paint, with the divider rule fading in once rows pass under it (owner, 2026-12-10).
+ * at the top, with the divider rule fading in once rows pass under it (owner, 2026-12-10). At rest it
+ * paints nothing: the plane may be glass, where a second coat reads as a band. Passing rows go under the plane's cover.
  */
 function useShellColumnHeadStyle() {
     const { theme } = useUnistyles();
-    const ground = resolveSidebarPaint(theme, 'root').background.color;
+    const plane = appShellColumnPlanePaint(theme.colors).color;
     const ruleColor = theme.colors.border.divider;
-    return React.useMemo(() => ({ surface: { backgroundColor: ground }, ruleColor }), [ground, ruleColor]);
+    return React.useMemo(() => ({ surface: glassSurfacePlaneCoverStyle(plane, 'sidebar') as ViewStyle, ruleColor }), [plane, ruleColor]);
 }
 
 const collectionListShellColumnHost: HappierCollectionListHost = {

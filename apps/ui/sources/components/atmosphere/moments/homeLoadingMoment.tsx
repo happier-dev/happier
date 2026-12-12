@@ -259,11 +259,7 @@ function HomeLoadingGlyph(props: Readonly<{
       setKind(next.kind);
       if (next.kind === 'assembly' && !ready) onStage('waiting', false, still);
     }
-    if (next.kind === 'landed') {
-      if (next.fast || still || !target) onStage('landed', next.fast, still);
-      return;
-    }
-    if (!still && previous.kind === next.kind) drawAtRef.current?.(seconds);
+    if (next.kind !== 'landed' && !still && previous.kind === next.kind) drawAtRef.current?.(seconds);
   }, [coverOpacity, onStage, planetOpacity, ready, still, target]);
   const durationS = !ready && still ? GRACE : Infinity;
   const paused = props.paused || kind === 'landed';
@@ -282,7 +278,13 @@ function HomeLoadingGlyph(props: Readonly<{
       : phase.current;
     return loadingMarkLayers(loadingScene, visualPhase, props.origin ?? loadingMarkOrigin(pane), target, ink);
   }, [GRACE, ink, loadingScene, pane, props.origin, target]);
-  const onFinalPaint = React.useCallback(() => { onStage('landed', false, still); }, [onStage, still]);
+  // The clock stops on landing, however far the last drawn frame had travelled. The commit that lands draws Home's
+  // resting planet and hands over itself: nothing later repaints this surface, so waiting for a paint left it over Home.
+  React.useLayoutEffect(() => {
+    if (kind !== 'landed') return;
+    drawAtRef.current?.(elapsed.current);
+    onStage('landed', phase.current.kind === 'landed' && phase.current.fast, still);
+  }, [kind, onStage, still]);
   const travel = kind === 'travel' || kind === 'landed';
   const size = travel && target ? target.pane : pane;
   const hasPlanet = kind === 'assembly' || kind === 'travel'
@@ -296,7 +298,6 @@ function HomeLoadingGlyph(props: Readonly<{
       <GlyphSurface
         width={size.width} height={size.height} theme={props.theme} scene={scene}
         style={StyleSheet.absoluteFill} drawAtRef={drawAtRef} onReady={setBackend}
-        onPaint={kind === 'landed' ? onFinalPaint : undefined}
         testID={travel ? 'loading-planet.travel' : 'loading-planet.assembly'}
       />
     </Animated.View> : null}

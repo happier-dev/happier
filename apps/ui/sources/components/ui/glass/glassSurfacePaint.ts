@@ -220,3 +220,13 @@ export function glassNavigationBackgroundColor(canvas: string, environment: Glas
 export function glassSurfacePlaneStyle(color: string, group: GlassSurfaceGroup): Readonly<{ backgroundColor: string }> {
     return { backgroundColor: glassSurfaceBackgroundColor(color, group, false, true) };
 }
+
+/**
+ * The part of a web plane its own content passes beneath (a column's sticky head), shown only while something does. A
+ * solid plane's own paint covers that content. A glass plane frosts it and adds no second coat of tint, so the strip keeps
+ * the plane's colour and whatever is behind the window; the frost stays even where the plane's own blur is off.
+ */
+export function glassSurfacePlaneCoverStyle(color: string, group: GlassSurfaceGroup) {
+    const filter = `blur(${GLASS_BLUR_RADIUS_PX.strong}px)`;
+    return { backgroundColor: glassSurfaceBackgroundColor(color, group, true, true), backdropFilter: filter, WebkitBackdropFilter: filter };
+}

@@ -111,10 +111,17 @@ describe('HappierCollectionList (list presentation)', () => {
     expect(head.contains(scroller.querySelector('[data-testid="band"]'))).toBe(false);
     expect(getComputedStyle(head).position).toBe('sticky');
     expect(getComputedStyle(head).top).toBe('0px');
-    expect(getComputedStyle(head).backgroundColor).toBe('rgb(1, 2, 3)');
-    // No rule at rest.
-    const rule = head.querySelector('[data-testid="collection-list-sticky-head:rule"]') as HTMLElement;
-    expect(getComputedStyle(rule).opacity).toBe('0');
+    // At rest the head paints nothing over the column's plane, which may be glass: no ground of its own, no rule.
+    const ground = head.querySelector('[data-testid="collection-list-sticky-head:ground"]') as HTMLElement;
+    expect(getComputedStyle(head).backgroundColor).not.toBe('rgb(1, 2, 3)');
+    expect(getComputedStyle(ground).backgroundColor).toBe('rgb(1, 2, 3)');
+    expect(getComputedStyle(ground).opacity).toBe('0');
+    expect(ground.querySelector('[data-testid="collection-list-sticky-head:rule"]')).not.toBeNull();
+    // Once rows pass beneath, the ground covers them and the rule parts them from the title.
+    const sentinel = head.previousElementSibling as HTMLElement;
+    sentinel.getBoundingClientRect = () => ({ top: -40 }) as DOMRect;
+    scroller.dispatchEvent(new Event('scroll'));
+    expect(getComputedStyle(ground).opacity).toBe('1');
     mount.unmount();
   });
 
