@@ -74,8 +74,8 @@ export const OPEN_FUNDING = {
             id: 'cloud',
             title: 'Happier Cloud',
             body: plansRelease.teamsLive
-                ? 'Convenience, if you want it. We run the server, and Lite and Plus keep more of your history on it. Teams bigger than three pay for their extra seats.'
-                : 'Convenience, if you want it. We run the server, and Lite and Plus keep more of your history on it. With Happier 0.3, teams bigger than three will pay for their extra seats.',
+                ? 'Convenience, if you want it. We run the server, and Plus keeps more of your history on it. Teams bigger than three pay for their extra seats.'
+                : 'Convenience, if you want it. We run the server, and Plus keeps more of your history on it. With Happier 0.3, teams bigger than three will pay for their extra seats.',
             links: [{ label: 'See the plans', href: '/plans' }],
         },
         {

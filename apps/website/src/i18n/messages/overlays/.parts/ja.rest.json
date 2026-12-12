@@ -158,7 +158,7 @@
   "enterprise.ENTERPRISE_ZDR.0": "このページを読んでいるなら、すでに反対側から同じ壁にぶつかっているかもしれません。Anthropic 自身の Remote Control のドキュメントは明確です。Zero Data Retention のようなコンプライアンス要件のある組織は、それを有効にできません。その状態では Claude Code の管理コンソールのトグルはグレーアウトするので、Owner が別の判断を下せるものでもありません。また、Amazon Bedrock、Google Cloud の Agent Platform、Microsoft Foundry でも利用できず、トラフィックが api.anthropic.com ではなく LLM ゲートウェイに向けられているときは無効になります。",
   "enterprise.ENTERPRISE_ZDR.1": "これはどれも批判ではありません。Remote Control は、デバイスの間で同期できるようにセッションのトランスクリプトを Anthropic のサーバーに置いていて、データを保持しない契約をした組織は、正しくそれを選択肢から外しています。単に、違う問いに対する違う答えというだけです。あなたの組織がその立場にあるなら、残る答えの形は、自分で運用するリレーです。",
   "faq.FAQ_ITEMS.free.q": "Happier は無料ですか？",
-  "faq.FAQ_ITEMS.free.a.0": "はい。すべての機能は無料です。CLI、アプリ、リレーは MIT ライセンスです。自分でサーバーを運用するか、Happier Cloud を無料で使えます。オプションの Lite と Plus ではクラウドにより長く履歴を保存できます。",
+  "faq.FAQ_ITEMS.free.a.0": "はい。すべての機能は無料です。CLI、アプリ、リレーは MIT ライセンスです。自分でサーバーを運用するか、Happier Cloud を無料で使えます。オプションの Plus ではクラウドにより長く履歴を保存できます。",
   "faq.FAQ_ITEMS.free.a.1": "Happier は、あなたがすでに持っている CLI — Claude Code、Codex、OpenCode — を、あなた自身のコンピュータで、すでに支払っている Claude や ChatGPT のサブスクリプション、あるいは API キーに対して実行します。AI プロバイダーから直接請求されます。",
   "faq.FAQ_ITEMS.openSource.q": "オープンソースですか？",
   "faq.FAQ_ITEMS.openSource.a.0": "はい — MIT ライセンスで、すべてです。CLI、アプリ、リレーサーバー。github.com/happier-dev/happier。",

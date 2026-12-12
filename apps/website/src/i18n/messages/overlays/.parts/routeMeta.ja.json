@@ -162,9 +162,9 @@
   },
   "/plans": {
     "title": "プランとサポーター",
-    "description": "無料のセルフホストと Happier Cloud の履歴上限を比較できます。Lite と Plus の月額プランや、どのサーバーでも使えるサポーターパックの内容もご覧いただけます。",
+    "description": "無料のセルフホストと Happier Cloud の履歴上限を比較できます。Plus の月額プランや、どのサーバーでも使えるサポーターパックの内容もご覧いただけます。",
     "ogTitle": "Happier のプランとサポーターパック",
-    "ogDescription": "セルフホストと Happier Cloud の履歴の上限、Lite、Plus、サポーターパックを比較できます。",
+    "ogDescription": "セルフホストと Happier Cloud の履歴の上限、Plus、サポーターパックを比較できます。",
     "ogImageAlt": "Happier Cloud のプラン、セルフホスト、サポーターパックの比較"
   }
 }

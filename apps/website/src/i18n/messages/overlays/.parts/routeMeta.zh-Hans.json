@@ -162,9 +162,9 @@
   },
   "/plans": {
     "title": "套餐与支持者",
-    "description": "比较免费自行部署与 Happier Cloud 的历史记录上限，了解 Lite 和 Plus 月度套餐能多保留哪些记录，以及适用于任意服务器的支持者礼包。",
+    "description": "比较免费自行部署与 Happier Cloud 的历史记录上限，了解 Plus 月度套餐能多保留哪些记录，以及适用于任意服务器的支持者礼包。",
     "ogTitle": "Happier 套餐与支持者礼包",
-    "ogDescription": "比较自行部署和 Happier Cloud 的历史记录额度，了解 Lite、Plus 和支持者礼包。",
+    "ogDescription": "比较自行部署和 Happier Cloud 的历史记录额度，了解 Plus 和支持者礼包。",
     "ogImageAlt": "Happier Cloud 套餐、自行部署与支持者礼包一览"
   }
 }

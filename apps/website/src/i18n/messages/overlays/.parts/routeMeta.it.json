@@ -162,9 +162,9 @@
   },
   "/plans": {
     "title": "Piani e Sostenitore",
-    "description": "Confronta l’uso gratuito sul tuo server, i limiti di cronologia di Happier Cloud, i piani mensili Lite e Plus e il pacchetto Sostenitore.",
+    "description": "Confronta l’uso gratuito sul tuo server, i limiti di cronologia di Happier Cloud, il piano mensile Plus e il pacchetto Sostenitore.",
     "ogTitle": "Piani e Sostenitore",
-    "ogDescription": "Usa Happier gratis sul tuo server o nel cloud, confronta Lite e Plus e scopri il pacchetto Sostenitore.",
+    "ogDescription": "Usa Happier gratis sul tuo server o nel cloud, scopri il piano Plus e il pacchetto Sostenitore.",
     "ogImageAlt": "Piani di Happier e pacchetto Sostenitore"
   }
 }
