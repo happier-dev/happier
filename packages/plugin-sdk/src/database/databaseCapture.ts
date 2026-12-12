@@ -5,9 +5,10 @@ import { projectZodProtocolSchema } from '@happier-dev/protocol/plugins/actions/
 import { AutomationDatabaseFindingSubjectV1Schema } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { DatabaseFailureV1Schema } from './schemas/databaseOperations.js';
 import { databaseCaptureCostsSelection, DatabaseCaptureCostMetadataV1Schema, DatabaseCaptureCostsReadInputV1Schema, DatabaseCaptureCostsReadResultV1Schema } from './databaseCaptureCosts.js';
-import { DatabaseCaptureProjectV1Schema, DatabaseCaptureSourceV1Schema, DatabaseCaptureCoverageV1Schema } from './databaseCaptureSource.js';
+import { DatabaseCaptureProjectV1Schema, DatabaseCaptureSourceV1Schema, DatabaseCaptureCoverageV1Schema, DatabaseCaptureWorktreeSourceV1Schema } from './databaseCaptureSource.js';
 import {
     databaseCaptureQueryScope,
+    databaseCaptureWorktreeTarget,
     databaseCaptureSelectedPage as selectedPage,
     databaseCaptureSourceInput as sourceInput,
     captureTraceReadInput,
@@ -91,8 +92,34 @@ export const DatabaseCaptureStatusResultV1Schema = z.union([DatabaseFailureV1Sch
         metrics: z.nullable(time), appLlmCost: z.nullable(time), exceptions: z.nullable(time), events: z.optional(z.nullable(time)),
     })),
 })]);
-export const DatabaseCaptureQueriesListInputV1Schema = z.strictObject({ ...selectedPage, ...databaseCaptureQueryScope, traceId: z.optional(id) });
-export const DatabaseCaptureQueriesListResultV1Schema = z.union([DatabaseFailureV1Schema, summaryPage]);
+const captureQueryView = z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('groups'), offset: z.optional(count) }),
+    z.strictObject({ kind: z.literal('executions'), shape: z.nullable(z.string()) }),
+]);
+const capturedQueryGroup = z.strictObject({
+    shape: z.nullable(z.string()),
+    calls: count,
+    p95Ms: z.number(),
+    executionsPerRequest: z.nullable(z.number()),
+    likelyNPlusOne: z.boolean(),
+    callsite: z.nullable(z.string()),
+    exampleRequest: z.nullable(z.strictObject({
+        traceId: id, spanId: id, method: z.nullable(z.string()), route: z.nullable(z.string()),
+    })),
+});
+const flatQueryList = z.strictObject({ ...selectedPage, ...databaseCaptureQueryScope, traceId: z.optional(id) });
+export const DatabaseCaptureQueriesListInputV1Schema = z.union([
+    flatQueryList,
+    z.extend(flatQueryList, {
+        source: DatabaseCaptureWorktreeSourceV1Schema,
+        databaseTarget: databaseCaptureWorktreeTarget,
+        queryView: captureQueryView,
+    }),
+]);
+export const DatabaseCaptureQueriesListResultV1Schema = z.union([DatabaseFailureV1Schema, z.extend(summaryPage, {
+    groups: z.optional(z.array(capturedQueryGroup)),
+    nextGroupOffset: z.optional(count),
+})]);
 export const DatabaseCaptureQueryGetInputV1Schema = z.strictObject({
     ...sourceInput, ...databaseCaptureQueryScope, id, kind: z.optional(z.literal('log')),
 });

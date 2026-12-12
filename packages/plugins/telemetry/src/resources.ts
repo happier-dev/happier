@@ -177,18 +177,18 @@ const listCaptureKinds = {
 type FiniteCaptureDemand = Exclude<CaptureResourceDemand, { view: 'costs' | 'metrics' | 'status' }>
     | { view: 'costs'; input: database.DatabaseCaptureCostsReadInputV1 };
 
-async function readFiniteCapture(demand: FiniteCaptureDemand, readers: ReturnType<typeof createCaptureSelectedSourceReaders>) {
+async function readFiniteCapture(demand: FiniteCaptureDemand, readers: ReturnType<typeof createCaptureSelectedSourceReaders>, signal: AbortSignal) {
     switch (demand.view) {
         case 'costs': return { view: demand.view, result: await readers.readCapturedCosts(demand.input) };
         case 'endpoints': return { view: demand.view, result: await readers.listCapturedEndpoints(demand.input) };
         case 'logs': return { view: demand.view, result: await readers.listCapturedLogs(demand.input) };
         case 'traces': return { view: demand.view, result: await readers.listCapturedTraces(demand.input) };
-        case 'queries': return { view: demand.view, result: await readers.listCapturedQueries(demand.input) };
+        case 'queries': return { view: demand.view, result: await readers.listCapturedQueries(demand.input, signal) };
     }
 }
 
 async function readRollingCapturePage(demand: RollingCaptureDemand,
-    readers: ReturnType<typeof createCaptureSelectedSourceReaders>, admission: AdmittedCaptureSource, windowMs: number):
+    readers: ReturnType<typeof createCaptureSelectedSourceReaders>, admission: AdmittedCaptureSource, windowMs: number, signal: AbortSignal):
     Promise<Extract<database.DatabaseCaptureResourceSnapshotV1, { view: RollingCaptureDemand['view'] }>> {
     const until = Date.now();
     const window = { since: Math.max(0, until - windowMs), until };
@@ -199,7 +199,7 @@ async function readRollingCapturePage(demand: RollingCaptureDemand,
         case 'endpoints': return { view: demand.view, window, result: await readers.listCapturedEndpoints({ ...demand.input, ...window }) };
         case 'logs': return { view: demand.view, window, result: await readers.listCapturedLogs({ ...demand.input, ...window }) };
         case 'traces': return { view: demand.view, window, result: await readers.listCapturedTraces({ ...demand.input, ...window }) };
-        case 'queries': return { view: demand.view, window, result: await readers.listCapturedQueries({ ...demand.input, ...window }) };
+        case 'queries': return { view: demand.view, window, result: await readers.listCapturedQueries({ ...demand.input, ...window }, signal) };
     }
 }
 
@@ -261,11 +261,13 @@ export function createCaptureResourceRuntime(options: Readonly<{
                             await admission.release();
                             throw new PluginError({ code: 'plugin_resource_aborted' });
                         }
-                        stop = options.subscribe([admission.partition], () => invalidate?.(),
-                            follow.kind === 'status' ? undefined : {
-                                kinds: listCaptureKinds[follow.input.view],
-                                databaseMember: admission.databaseMember,
-                            });
+                        const readsRequestEvidence = follow.input.view === 'queries' && 'queryView' in follow.input.input
+                            && follow.input.input.queryView.kind === 'groups';
+                        // Request spans and OTLP ancestry can arrive after a wire row, without a member key.
+                        const selection = follow.kind === 'status' ? undefined : readsRequestEvidence
+                            ? { kinds: ['query', 'span'] as const }
+                            : { kinds: listCaptureKinds[follow.input.view], databaseMember: admission.databaseMember };
+                        stop = options.subscribe([admission.partition], () => invalidate?.(), selection);
                         return { readers: createCaptureSelectedSourceReaders(admission), admission };
                     });
                 // The host calls observe before its baseline read. Keep the first typed failure for that read.
@@ -279,12 +281,12 @@ export function createCaptureResourceRuntime(options: Readonly<{
                             return JSON.stringify({ view: follow.input.view, result: await readers.captureStatus(follow.input.input) });
                         }
                         if (follow.kind === 'all-retained-queries') {
-                            const result = await readers.listCapturedQueries(follow.input.input);
+                            const result = await readers.listCapturedQueries(follow.input.input, invocation.signal);
                             return JSON.stringify({ view: follow.input.view, result,
                                 coverage: await admission.runtime.ingest.readCoverage(admission.partition) });
                         }
-                        if (follow.kind === 'finite') return JSON.stringify(await readFiniteCapture(follow.input, readers));
-                        const page = await readRollingCapturePage(follow.input, readers, admission, follow.windowMs);
+                        if (follow.kind === 'finite') return JSON.stringify(await readFiniteCapture(follow.input, readers, invocation.signal));
+                        const page = await readRollingCapturePage(follow.input, readers, admission, follow.windowMs, invocation.signal);
                         return JSON.stringify('window' in page ? { ...page, coverage: await admission.runtime.ingest.readCoverage(admission.partition) } : page);
                     },
                     observe(callback) {

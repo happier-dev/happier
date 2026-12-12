@@ -231,9 +231,16 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
                 : observations.lastReceivedAt === null ? 'waiting_for_first_data' : 'receiving';
             return { ...status, ...observations, ...writeStatus, environmentReadiness };
         },
-        async listCapturedQueries(input: database.DatabaseCaptureQueriesListInputV1) {
-            return readSummaryPage({ ...input.page, since: input.since, until: input.until,
-                traceId: input.traceId, worktree: selected.partition, databaseMember: selected.databaseMember, kind: 'databaseActivity' });
+        async listCapturedQueries(input: database.DatabaseCaptureQueriesListInputV1, signal?: AbortSignal) {
+            const selection = { ...input.page, since: input.since, until: input.until,
+                traceId: input.traceId, worktree: selected.partition, databaseMember: selected.databaseMember };
+            if ('queryView' in input) {
+                if (!selection.databaseMember) throw new PluginError({ code: 'capture_source_unavailable',
+                    details: { reason: 'database_binding_unavailable' } });
+                return { ok: true as const, source: selected.source, ...await createCaptureReader(selected.runtime.store)
+                    .groupedQueries({ ...selection, databaseMember: selection.databaseMember }, input.queryView, signal) };
+            }
+            return readSummaryPage({ ...selection, kind: 'databaseActivity' });
         },
         async getCapturedQuery(input: database.DatabaseCaptureQueryGetInputV1) {
             const selection = selected.databaseMember ? { databaseMember: selected.databaseMember }
@@ -354,7 +361,7 @@ export function createCapturePublicActionProducers(options: Readonly<{
             });
         },
         async listCapturedQueries(input, context) {
-            return withSource(input, context, database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, readers => readers.listCapturedQueries(input));
+            return withSource(input, context, database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, readers => readers.listCapturedQueries(input, context.signal));
         },
         async getCapturedQuery(input, context) {
             return withSource(input, context, database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, readers => readers.getCapturedQuery(input));

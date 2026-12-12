@@ -17,8 +17,9 @@ export const DatabaseCapturePageV1Schema = z.strictObject({
     before: z.optional(DatabaseCaptureCursorV1Schema),
 });
 export const databaseCaptureSourceInput = { source: DatabaseCaptureSourceV1Schema };
+export const databaseCaptureWorktreeTarget = lazyZodSchema(() => DatabaseWorktreeTargetV1Schema);
 export const databaseCaptureQueryScope = {
-    databaseTarget: z.optional(lazyZodSchema(() => DatabaseWorktreeTargetV1Schema)),
+    databaseTarget: z.optional(databaseCaptureWorktreeTarget),
 };
 export const databaseCaptureSelectedPage = {
     ...databaseCaptureSourceInput, page: DatabaseCapturePageV1Schema, since: z.optional(time), until: z.optional(time),

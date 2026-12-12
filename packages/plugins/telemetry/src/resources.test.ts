@@ -562,8 +562,10 @@ describe('capture demanded Resource through real public Actions', () => {
         } finally { lifetime.abort(); await host.dispose(); await lease.release(); fixture.close(); }
     });
 
-    it.each(['rolling', 'all-retained'])('follows %s Worktree database queries with one access read and excludes other database rows', async range => {
+    it.each(['rolling', 'all-retained', 'grouped'])('follows %s Worktree database queries with one access read and excludes other database rows', async range => {
         const windowMs = range === 'rolling' ? 60_000 : undefined;
+        const grouped = range === 'grouped';
+        const traceId = 'a'.repeat(32);
         const fixture = createCaptureSqliteFixture();
         for (const migration of captureMigrations) await migration.up(fixture.db);
         // The daemon SQL handle and the Workbench Action transport are the host boundaries.
@@ -587,7 +589,7 @@ describe('capture demanded Resource through real public Actions', () => {
             chosenMachine: { machineId: source.machineId, installationId: 'installation' },
             daemonStorage: storage.daemon, readAction: admit,
             context: { kind: 'surface', mountInstanceKey: 'worktree-database', launchInput: {
-                view: 'queries', ...(windowMs === undefined ? {} : { windowMs }), input: { source, databaseTarget: target, page: { limit: 1 } },
+                view: 'queries', ...(windowMs === undefined ? {} : { windowMs }), input: { source, databaseTarget: target, page: { limit: 1 }, ...(grouped && { queryView: { kind: 'groups' } }) },
             } },
         });
         const row = (id: string, member: DatabaseWorktreeTargetV1 = target) => ({ id, kind: 'query' as const, source: 'wire' as const,
@@ -596,7 +598,7 @@ describe('capture demanded Resource through real public Actions', () => {
         const other = (id: string) => row(id, { ...target, source: { ...target.source, variable: 'OTHER_DATABASE_URL' } });
         try {
             const retained = { ...row('retained'), at: Date.now() - 120_000 };
-            const selected = { ...row('selected'), at: Date.now() - 100 };
+            const selected = { ...row('selected'), at: Date.now() - 100, traceId, parentSpanId: 'request' };
             await lease.runtime.store.write([selected, retained, other('other')]);
             const resource = host.registration('resources', database.DATABASE_CAPTURE_RESOURCE_ID_V1);
             if (!resource?.createProducer) throw new Error('Capture Resource is missing');
@@ -606,6 +608,21 @@ describe('capture demanded Resource through real public Actions', () => {
             try {
                 const read = async () => database.DatabaseCaptureResourceSnapshotV1Schema.parse(JSON.parse(String(await producer.read(options))));
                 const baseline = await read();
+                if (grouped) {
+                    expect(baseline).toMatchObject({ view: 'queries', result: { groups: [{
+                        shape: 'select ?', calls: 2, executionsPerRequest: null,
+                    }] } });
+                    await lease.runtime.store.write([{
+                        id: 'request', worktree: selected.worktree, kind: 'span', source: 'otlp',
+                        at: selected.at - 1, traceId, spanId: 'request', spanKind: 2, endpointRoute: '/widgets',
+                    }]);
+                    expect(notify).toHaveBeenCalledOnce();
+                    expect(await read()).toMatchObject({ view: 'queries', result: { groups: [{
+                        calls: 2, executionsPerRequest: 1, exampleRequest: { traceId, route: '/widgets' },
+                    }] } });
+                    expect(admit).toHaveBeenCalledOnce();
+                    return;
+                }
                 expect(baseline).toMatchObject({ view: 'queries', result: { ok: true, items: [{ id: 'selected' }] } });
                 if (baseline.view !== 'queries' || !baseline.result.ok) throw new Error('Expected an admitted query page');
                 expect(baseline.result.nextCursor).toEqual(windowMs === undefined ? { at: selected.at, id: selected.id } : undefined);

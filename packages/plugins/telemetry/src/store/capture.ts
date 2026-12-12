@@ -202,6 +202,10 @@ export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) 
    predicates.push('databaseMemberKey = ?'); params.push(createCanonicalJsonSigningInput(input.databaseMember));
   }
   if (input.traceId) { predicates.push('traceId = ?'); params.push(input.traceId); }
+  if (input.requestEvidenceTraceIds) {
+   predicates.push('traceId IN (SELECT value FROM json_each(?))', 'spanKind IS NOT NULL');
+   params.push(JSON.stringify(input.requestEvidenceTraceIds));
+  }
   if (input.spanKind !== undefined) { predicates.push('spanKind = ?'); params.push(input.spanKind); }
   if (input.serviceName !== undefined) { predicates.push('serviceName = ?'); params.push(input.serviceName); }
   if (input.endpoint) {
@@ -227,7 +231,8 @@ export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) 
   if (input.until !== undefined) { predicates.push('at < ?'); params.push(input.until); }
   if (input.before) { predicates.push('(at < ? OR (at = ? AND id < ?))'); params.push(input.before.at, input.before.at, input.before.id); }
   const requested = Math.min(input.limit, limits.maximumResultRows);
-  const includeLogs = (input.kind === undefined || input.kind === 'log') && input.spanKind === undefined;
+  const includeLogs = (input.kind === undefined || input.kind === 'log')
+   && input.spanKind === undefined && input.requestEvidenceTraceIds === undefined;
   const fields = input.appLlmCalls ? [...summaryFields, 'serviceVersion', 'genAi'] : summaryFields;
   // Look ahead one summary within this read, without projecting its body.
   const statementFor = (excludeServices: boolean) => {
@@ -819,6 +824,7 @@ export type CaptureExceptionGroupsInput = Readonly<{ worktree: string; limit: nu
  after?: Readonly<{ lastAt: number; fingerprint: string }> }>;
 export type CaptureExceptionOccurrencesInput = Readonly<{ worktree: string; fingerprint: string; limit: number; before?: Readonly<{ at: number; id: string }> }>;
 export type CaptureListInput = Readonly<{worktree: string; databaseMember?: DatabaseWorktreeTargetV1; applicationEvidenceOnly?: boolean; appLlmCalls?: DatabaseCaptureTracesListInputV1['appLlmCalls']; kind?: CaptureSummary['kind'] | 'databaseActivity'; traceId?: string; spanKind?: number; serviceName?: string; serviceVersion?: string;
+ requestEvidenceTraceIds?: readonly string[];
  endpoint?: CaptureEndpointCursor;
  excludeServiceNames?: ReadonlySet<string | undefined>;
  endpoints?: readonly Readonly<{ method: string; route: string }>[];

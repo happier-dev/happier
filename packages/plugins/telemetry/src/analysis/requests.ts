@@ -5,6 +5,8 @@ export interface RequestSpanEvidence {
     spanId: string;
     parentSpanId?: string;
     kind: number;
+    method?: string;
+    route?: string;
 }
 
 export interface DatabaseExecutionEvidence {
@@ -203,8 +205,13 @@ export function analyzeRequestQueries(
     spans: readonly RequestSpanEvidence[],
     executions: readonly DatabaseExecutionEvidence[],
 ): readonly RepeatedQueryEvidence[] {
+    return analyzeAttributedRequestQueries(attributeDatabaseExecutions(spans, executions));
+}
+
+/** Classify the same logical executions used by the grouped query read. */
+export function analyzeAttributedRequestQueries(executions: readonly AttributedDatabaseExecution[]): readonly RepeatedQueryEvidence[] {
     const grouped = new Map<string, { request: RequestSpanEvidence; shape: string; executions: LogicalDatabaseExecution[] }>();
-    for (const logical of attributeDatabaseExecutions(spans, executions)) {
+    for (const logical of executions) {
         const execution = logical.evidence;
         if (execution.statementKind !== 'select' || !execution.shape || execution.retryOf) continue;
         const request = logical.request;

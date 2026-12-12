@@ -7,7 +7,7 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type AccountKvTransaction, ty
     type PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { configureProjectCapture, createCaptureActions, createCaptureSelectedSourceReaders } from './actions.js';
-import { definePlugin, type PluginServiceLaunchEnvironmentRuntimeV1 } from '@happier-dev/plugin-sdk';
+import { createCanonicalJsonSigningInput, definePlugin, type PluginServiceLaunchEnvironmentRuntimeV1 } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import * as database from '@happier-dev/database-protocol';
 import { createCaptureBackgroundOwner, localCaptureBackground } from './background.js';
@@ -115,6 +115,73 @@ describe('capture Action producer bindings', () => {
             }
             expect(databaseOpens).toBe(0);
         } finally { await host.dispose(); fixture.close(); account.close(); }
+    });
+
+    it('groups the selected Worktree database across retained pages and keeps execution and request links', async () => {
+        const fixture = createCaptureSqliteFixture();
+        try {
+            for (const migration of captureMigrations) await migration.up(fixture.db);
+            const runtime = await createCaptureRuntime({ database: fixture.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
+            const source = { kind: 'worktree' as const, ...project, workspaceId: 'workspace' };
+            const databaseTarget = {
+                kind: 'worktree' as const, accountId: 'acc', installationId: 'inst', projectKey: project.projectId,
+                workspace: { serverId: project.serverId, machineId: project.machineId, workspaceId: source.workspaceId, rootPath: '/workspace' },
+                source: { kind: 'service' as const, serviceId: 'web', variable: 'DATABASE_URL' },
+            };
+            const databaseMemberKey = createCanonicalJsonSigningInput(databaseTarget);
+            const readers = createCaptureSelectedSourceReaders({ source, partition: 'selected', runtime, databaseMember: databaseTarget });
+            const shape = 'select name from users where id = ?';
+            const traceId = 'a'.repeat(32);
+            const base = { worktree: 'selected', at: 10, kind: 'query' as const, source: 'wire' as const, databaseMemberKey };
+            const first = { ...base, id: 'wire-a', shape, statementKind: 'select' as const, traceId,
+                spanId: 'sql-a', executionIdentity: 'tag-a', parameterIdentity: 'user-a', durationMs: 8 };
+            await runtime.store.write([
+                first,
+                { ...first, id: 'app-a', source: 'otlp', parentSpanId: 'request',
+                    spanKind: 3, durationMs: 13, callsite: 'users.ts:42' },
+                { ...first, id: 'wire-b', spanId: 'sql-b', parentSpanId: 'request', executionIdentity: undefined,
+                    parameterIdentity: 'user-b', durationMs: 4, at: 11 },
+                { id: 'request-row', worktree: 'selected', kind: 'span', source: 'otlp', at: 5, traceId,
+                    spanId: 'request', spanKind: 2, endpointMethod: 'GET', endpointRoute: '/users' },
+                ...Array.from({ length: PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows + 1 },
+                    (_, i) => ({ ...base, id: `begin-${i}`, shape: 'begin', statementKind: 'control' as const, at: 30 })),
+                { ...base, id: 'transaction', kind: 'transaction', at: 13 },
+                { ...first, id: 'other-database', databaseMemberKey: 'other', at: 15 },
+                { ...first, id: 'unattributed-query', databaseMemberKey: undefined, at: 16 },
+            ]);
+            runtime.observeWire([{ id: 'unknown', kind: 'execution', startedAt: 200, connectionId: 'pg', protocol: 'simple',
+                durationMs: 0, outcome: 'success', rawSql: '', sqlUnavailable: true, parameters: [],
+                role: 'query', statementIndex: 0 }],
+            { partition: 'selected' }, databaseMemberKey);
+            await runtime.ingest.settled();
+            const input = { source, databaseTarget, page: { limit: 1 } };
+            const grouped = { ...input, queryView: { kind: 'groups' as const } };
+            const flat = await readers.listCapturedQueries(input);
+            expect(flat.ok && flat.items[0]?.id).toBe('unknown');
+            const start = fixture.queryRows.length;
+            const admitted = database.DatabaseCaptureQueriesListInputV1Schema.parse(grouped);
+            const firstPage = database.DatabaseCaptureQueriesListResultV1Schema.parse(await readers.listCapturedQueries(admitted));
+            const cost = fixture.queryRows.slice(start);
+            expect(firstPage).toMatchObject({ ok: true, items: [], nextGroupOffset: 1, groups: [{
+                shape, calls: 2, p95Ms: 8, executionsPerRequest: 2, likelyNPlusOne: true,
+                callsite: 'users.ts:42', exampleRequest: { traceId, spanId: 'request', method: 'GET', route: '/users' },
+            }] });
+            const second = await readers.listCapturedQueries({ ...grouped, queryView: { kind: 'groups', offset: 1 } });
+            expect(second).toMatchObject({ groups: [{ shape: null, calls: 1, p95Ms: 0, executionsPerRequest: null, likelyNPlusOne: false }] });
+            expect(second).not.toHaveProperty('nextGroupOffset');
+            const drill = await readers.listCapturedQueries({ ...input, queryView: { kind: 'executions', shape } });
+            expect(drill).toMatchObject({ items: [{ id: 'wire-b' }], nextCursor: { id: 'wire-b', at: 11 } });
+            expect(await readers.listCapturedQueries({
+                ...input, page: { limit: 1, before: { id: 'wire-b', at: 11 } }, queryView: { kind: 'executions', shape },
+            })).toMatchObject({ items: [{ id: 'wire-a', callsite: 'users.ts:42' }] });
+            await runtime.store.write(Array.from({ length: 300 }, (_, i) =>
+                ({ ...first, worktree: `unrelated-${i}`, id: 'wire-a' })));
+            const afterUnrelatedWrites = fixture.queryRows.length;
+            expect(await readers.listCapturedQueries(grouped)).toEqual(firstPage);
+            expect(fixture.queryRows.slice(afterUnrelatedWrites)).toEqual(cost);
+            const detail = await readers.getCapturedQuery({ ...input, id: 'unknown' });
+            expect(detail).toMatchObject({ ok: true, detail: { sql: null } });
+        } finally { fixture.close(); }
     });
 
     it('returns one host-sized page and a usable cursor for wide retained query and trace summaries', async () => {
