@@ -8,12 +8,13 @@ import { z } from '../../zodRuntimePolicy.js';
 import { normalizeWorkflowActionTextBindingV1 } from '../../workflows/workflowActionTextV1.js';
 import { createSessionMembershipReadFixture } from '../../sessions/read/sessionReadBatchV1.testkit.js';
 import { randomBytes } from 'node:crypto';
-import { ed25519, x25519 } from '@noble/curves/ed25519';
-import { bytesToHex } from '@noble/hashes/utils.js';
-import { signAccountContentKeyBindingV1 } from '../../crypto/accountContentKeyBindingV1.js';
-import { computeContentPublicKeyFingerprint } from '../../machines/identity/contentPublicKeyFingerprint.js';
+import { x25519 } from '@noble/curves/ed25519';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../../crypto/accountPqEnrollment.js';
+import { deriveAccountContentRootV2 } from '../../crypto/keyDerivation.js';
+import { projectVerifiedOtherResourceRecipientV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import * as base64 from '../../crypto/base64.js';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '../../crypto/accountScopedCipher.js';
+import { createAccountScopedCryptoMaterialSnapshotV1, resolveAccountContentSecretKey, type AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
+import { sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '../../account/encryptionKeyFingerprintV1.js';
 import type { AvailableAutomationAccountEncryptionV1 } from '../../automations/automationAccountCurrentnessV1.js';
 import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1 } from '../../workflows/workflowRunDataKeyV1.js';
@@ -236,6 +237,44 @@ function runSnapshot() {
       dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
     }),
   };
+}
+
+const runFixtureHomeId = 'srv_00000000-0000-4000-8000-000000000001';
+
+function runFixtureEncryption(material: AccountScopedCryptoMaterial) {
+  const snapshot = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material });
+  return { kind: 'available', material: snapshot, witness: { mode: 'e2ee', version: 1,
+    contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint) } } satisfies AvailableAutomationAccountEncryptionV1;
+}
+
+async function currentE2eeRunAccountFixture() {
+  const census = runSnapshot().keyCensus;
+  const recoverySecret = randomBytes(32);
+  const encryption = runFixtureEncryption({
+    type: 'legacy', secret: recoverySecret, contentRoot: deriveAccountContentRootV2(recoverySecret),
+  });
+  const { binding } = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+    homeId: runFixtureHomeId, accountId: census.ownerAccountId, recoverySecret, randomBytes,
+  });
+  const recipient = projectVerifiedOtherResourceRecipientV1(binding);
+  return { encryption, census: WorkflowRunRecipientCensusResponseV1Schema.parse({
+    ...census, encryptionMode: 'e2ee', ownerAccountCurrentness: encryption.witness,
+    ownerWriteRecipient: { kind: 'other', publicKey: base64.encodeBase64(recipient.publicKey),
+      bindingFingerprint: recipient.bindingFingerprint },
+  }) };
+}
+
+async function currentRunAccountFixture(mode: 'plain' | 'e2ee') {
+  if (mode === 'e2ee') return currentE2eeRunAccountFixture();
+  return { encryption: { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } } satisfies AvailableAutomationAccountEncryptionV1, census: runSnapshot().keyCensus };
+}
+
+function retainedRunKeyFixture(encryption: ReturnType<typeof runFixtureEncryption>, dataKey = randomBytes(32)) {
+  return { runCrypto: { mode: 'e2ee' as const, runDataKey: dataKey },
+    encryptedDataKey: base64.encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'workflow-run', suite: 'legacy', dataKey, randomBytes,
+      recipientPublicKey: x25519.getPublicKey(resolveAccountContentSecretKey(encryption.material.material)),
+    })) };
 }
 
 function ownerDeps(storage: WorkflowAccountRunActionDeps['storage']): WorkflowAccountRunActionDeps {
@@ -935,24 +974,18 @@ describe('shared Account workflow run owner', () => {
 
   it.each([false, true])('defers existing Run recipient-key writes until admitted continuation (cancel=%s)', async cancel => {
     const snapshot = runSnapshot();
-    const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-      material: { type: 'legacy', secret: randomBytes(32) } });
-    const encryption: AvailableAutomationAccountEncryptionV1 = { kind: 'available', material,
-      witness: { mode: 'e2ee', version: 1, contentKeyFingerprint:
-        convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) } };
-    const key = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, randomBytes });
-    const signingSecret = randomBytes(32), signingPublic = ed25519.getPublicKey(signingSecret);
-    const contentPublic = x25519.getPublicKey(randomBytes(32));
-    snapshot.keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ ...snapshot.keyCensus,
-      encryptionMode: 'e2ee', ownerAccountCurrentness: encryption.witness,
+    const { encryption, census } = await currentE2eeRunAccountFixture();
+    const key = await prepareWorkflowRunDataKeyV1({ accountId: census.ownerAccountId, encryption, census, randomBytes });
+    const peer = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+      homeId: runFixtureHomeId, accountId: 'peer', recoverySecret: randomBytes(32), randomBytes,
+    });
+    snapshot.keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ ...census,
       dataEncryptionKey: key.recipientKeyEnvelopes[0]!.encryptedDataKey,
       callerDataEncryptionKey: key.recipientKeyEnvelopes[0]!.encryptedDataKey,
-      recipients: [{ recipientAccountId: 'peer', contentKey: { status: 'available',
-        accountSigningPublicKey: bytesToHex(signingPublic), contentPublicKey: base64.encodeBase64(contentPublic),
-        contentPublicKeySignature: base64.encodeBase64(signAccountContentKeyBindingV1({
-          accountSigningSecretKey: new Uint8Array([...signingSecret, ...signingPublic]), contentPublicKey: contentPublic })) },
-      contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentPublic),
-      encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }],
+      recipients: [{ recipientAccountId: 'peer', contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
+        signedXWingRecipient: peer, recipientEd25519Pk: peer.binding.ed25519Pk,
+        contentPublicKeyFingerprint: projectVerifiedOtherResourceRecipientV1(peer.binding).bindingFingerprint,
+        encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }],
     });
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
     snapshot.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
@@ -966,7 +999,7 @@ describe('shared Account workflow run owner', () => {
       if (operation.operation === 'run-key.commit') { writes.push(operation.operation);
         return { appliedRecipientAccountIds: ['peer'], skippedRecipientAccountIds: [] }; }
       throw new Error(`unexpected_storage_operation:${operation.operation}`);
-    } }), resolveEncryption: async () => encryption, randomBytes });
+    } }), resolveEncryption: async () => encryption, resolveSubjectServerId: async () => runFixtureHomeId, randomBytes });
     const controller = new AbortController();
     const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', defaultSessionId: 'origin-1',
       signal: controller.signal, externalActionTarget: { kind: 'machine', machineId: 'machine-a',
@@ -1088,12 +1121,8 @@ describe('shared Account workflow run owner', () => {
       const expectedRevision = usesApproval ? 6 : 2;
       const base = runSnapshot();
       base.run = { ...base.run, state: stopped ? 'running' : 'interrupted', revision: stopped ? 5 : expectedRevision };
-      const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-        material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } });
-      const encryption: AvailableAutomationAccountEncryptionV1 = entry === 'action-e2ee-retired-field'
-        ? { kind: 'available', material, witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: material.contentPublicKeyFingerprint } }
-        : { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } };
-      const prepared = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, randomBytes });
+      const { encryption, census: accountCensus } = await currentRunAccountFixture(entry === 'action-e2ee-retired-field' ? 'e2ee' : 'plain');
+      const prepared = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, census: accountCensus, randomBytes });
       const crypto = { ...prepared.runCrypto, randomBytes };
       if (prepared.runCrypto.mode === 'e2ee') {
         if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
@@ -1759,11 +1788,8 @@ describe('shared Account workflow run owner', () => {
       }, admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true } });
       if (!materialized.ok) throw new Error('snapshot_fixture_failed');
       // E2EE is the product read: the stored envelope is one opaque string.
-      const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-        material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } });
-      const encryption: AvailableAutomationAccountEncryptionV1 = { kind: 'available', material,
-        witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: material.contentPublicKeyFingerprint } };
-      const prepared = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, randomBytes });
+      const { encryption, census: accountCensus } = await currentE2eeRunAccountFixture();
+      const prepared = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, census: accountCensus, randomBytes });
       if (prepared.runCrypto.mode !== 'e2ee') throw new Error('run_key_fixture_failed');
       const snapshot = runSnapshot();
       snapshot.keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ ...snapshot.keyCensus,
@@ -3042,12 +3068,7 @@ describe('shared Account workflow run owner', () => {
   });
   it.each(['plain', 'e2ee'] as const)('decodes each large accepted snapshot once per Run list open (%s)', async mode => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
-    const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-      material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } });
-    const encryption: AvailableAutomationAccountEncryptionV1 = mode === 'plain'
-      ? { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }
-      : { kind: 'available', material, witness: { mode, version: 1,
-        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) } };
+    const { encryption, census: accountCensus } = await currentRunAccountFixture(mode);
     const largeDefinition = { ...definition, blocks: Array.from({ length: 100 }, (_, i) => ({
       kind: 'wait' as const, id: `review-${i}`, document: { text: 'Review the proposed implementation. '.repeat(30), references: [], attachments: [] },
       result: { kind: 'text' as const },
@@ -3064,7 +3085,7 @@ describe('shared Account workflow run owner', () => {
     const snapshots = await Promise.all(Array.from({ length: process.env.HAPPIER_PERF_C24_MEASURE === '1' ? 43 : 2 }, async (_, i) => {
       const snapshot = runSnapshot();
       const id = `perf-c24-run-${i}`;
-      const prepared = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, randomBytes });
+      const prepared = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, census: accountCensus, randomBytes });
       const key = prepared.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
       return { ...snapshot, run: { ...snapshot.run, id },
         keyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse({ ...snapshot.keyCensus, runId: id,
@@ -3117,14 +3138,10 @@ describe('shared Account workflow run owner', () => {
 
   it('opens an E2EE Run page from its batched census without depending on per-Run census reads', async () => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
-    const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-      material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } });
-    const encryption: AvailableAutomationAccountEncryptionV1 = { kind: 'available', material,
-      witness: { mode: 'e2ee', version: 1,
-        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) } };
+    const { encryption, census: accountCensus } = await currentE2eeRunAccountFixture();
     const snapshots = await Promise.all([runId, '22222222-2222-4222-8222-222222222222'].map(async id => {
       const snapshot = runSnapshot();
-      const prepared = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, randomBytes });
+      const prepared = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, census: accountCensus, randomBytes });
       const key = prepared.recipientKeyEnvelopes[0]!.encryptedDataKey;
       return { ...snapshot, run: { ...snapshot.run, id },
         keyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse({ ...snapshot.keyCensus, runId: id,
@@ -3493,15 +3510,10 @@ describe('shared Account workflow run owner', () => {
   it.each(['history_not_readable', 'encryption_setup_required', 'waiting_for_keys'] as const)(
     'preserves %s through accepted detail, exact invocation, content list and result reads', async reason => {
       const snapshot = runSnapshot();
-      const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-        material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } });
-      const encryption: AvailableAutomationAccountEncryptionV1 = { kind: 'available', material,
-        witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: material.contentPublicKeyFingerprint } };
-      const prepared = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, randomBytes });
+      const encryption = runFixtureEncryption({ type: 'legacy', secret: randomBytes(32) });
       snapshot.keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ ...snapshot.keyCensus,
-        encryptionMode: 'e2ee', ownerAccountCurrentness: { mode: 'e2ee', version: 1,
-          contentKeyFingerprint: material.contentPublicKeyFingerprint },
-        dataEncryptionKey: reason === 'history_not_readable' ? null : prepared.recipientKeyEnvelopes[0]!.encryptedDataKey,
+        encryptionMode: 'e2ee', ownerAccountCurrentness: encryption.witness,
+        dataEncryptionKey: reason === 'history_not_readable' ? null : retainedRunKeyFixture(encryption).encryptedDataKey,
         callerDataEncryptionKey: null,
       });
       const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
@@ -3825,13 +3837,8 @@ describe('shared Account workflow run owner', () => {
   });
 
   it('uses the same bound inline grant audience for E2EE census, keys and accepted content', async () => {
-    const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-      material: { type: 'legacy', secret: randomBytes(32) } });
-    const encryption: AvailableAutomationAccountEncryptionV1 = { kind: 'available', material,
-      witness: { mode: 'e2ee', version: 1,
-        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) } };
-    const census = { ...runSnapshot().keyCensus, encryptionMode: 'e2ee' as const,
-      ownerAccountCurrentness: encryption.witness, visibleTeamId: 'team-a' };
+    const { encryption, census: accountCensus } = await currentE2eeRunAccountFixture();
+    const census = { ...accountCensus, visibleTeamId: 'team-a' };
     const reviewed = validateWorkflowDefinition({ ...definition, blocks: ['Encrypted reviewed draft'] }).normalizedDefinition!;
     let admitted: Readonly<Record<string, unknown>> | undefined;
     const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
@@ -4337,14 +4344,7 @@ describe('shared Account workflow run owner', () => {
   it.each(([undefined, false, true] as const).flatMap(consent => (['plain', 'e2ee'] as const).map(mode => ({ consent, mode }))))(
     'carries fresh paid consent separately from retained options for direct Another round ($consent, $mode)', async ({ consent, mode }) => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
-    const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-      material: { type: 'legacy', secret: randomBytes(32) } });
-    const encryption: AvailableAutomationAccountEncryptionV1 = mode === 'plain'
-      ? { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }
-      : { kind: 'available', material, witness: { mode: 'e2ee', version: 1,
-        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) } };
-    const census = WorkflowRunRecipientCensusResponseV1Schema.parse({ ...runSnapshot().keyCensus,
-      encryptionMode: mode, ownerAccountCurrentness: encryption.witness });
+    const { encryption, census } = await currentRunAccountFixture(mode);
     const priorKey = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, census, randomBytes });
     const priorOwnerEnvelope = priorKey.recipientKeyEnvelopes.find(row => row.recipientAccountId === 'account-1')?.encryptedDataKey ?? null;
     const rounds = { ...definition, inputs: [
