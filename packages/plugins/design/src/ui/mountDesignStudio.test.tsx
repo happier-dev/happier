@@ -9,18 +9,19 @@ import { dirname, join } from 'node:path';
 import { act } from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { computeSha256HexDigest, PluginError, type JsonValue, type PluginMediaSourceAcquireResultV1 } from '@happier-dev/plugin-sdk';
-import { ArtifactActionInputSchemasV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactActionInputSchemasV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import type { ActionExecutionOptions, ActionsService, ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
 import { decodeBase64, encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import type { PluginHostedWebArtifactBinaryOperationV1 } from '@happier-dev/plugin-sdk/ui';
+import type { PluginHostedWebArtifactBinaryOperationV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { openLocalWorktreeCheckout } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import { copyDesignWorkToRepo } from '../actions/designRepoWork.js';
-import { encodeDesignRepoActionMedia } from '../actions/designRepoContracts.js';
+import { decodeDesignRepoActionMedia, DesignRepoActionMediaSchema, encodeDesignRepoActionMedia } from '../actions/designRepoContracts.js';
+import { exportDesignCode } from '../artifacts/designExport.js';
 import {
   createDesignPackageAssetV1,
   decodeDesignPackageV1,
@@ -30,7 +31,10 @@ import {
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { decodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
 import { DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
+import { freezeDesignPreview } from '../artifacts/freezeDesignPreview.js';
 import * as design from '../manifest.js';
+import designPreviewBrowser from '../render/designPreviewBrowser.js';
+import { compileDesignRenderSvg } from '../render/compileDesignRenderDocument.js';
 import { blendDesignSystem } from '../sources/blendDesignSystem.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
@@ -52,6 +56,7 @@ type StudioScenario = Readonly<{
   };
   comments?: (work: ReturnType<typeof createPricingWork>) => unknown;
   pickMediaSource?: () => Promise<{ label: string; providerId: string; result: PluginMediaSourceAcquireResultV1 } | null>;
+  pickLinkedMediaSource?: NonNullable<PluginUiHostApi['openMediaSourcePickerWithLinkedImages']>;
   pickExpression?: () => Promise<Readonly<{ kind: 'unicode'; emoji: string }> | null>;
   fileViewer?: { owner: 'session' | 'project'; checkout?: { workspaceId: string; machineId: string; path: string } };
 }>;
@@ -255,6 +260,13 @@ async function mountStudio(scenario: StudioScenario = {}) {
         ...(scenario.pickMediaSource ? {
           openMediaSourcePicker: scenario.pickMediaSource,
           version: () => ({ apiVersion: '1.7.0', wireVersion: 1, methods: ['openMediaSourcePicker'] }),
+        } : {}),
+        ...(scenario.pickLinkedMediaSource ? {
+          openMediaSourcePickerWithLinkedImages: scenario.pickLinkedMediaSource,
+          version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['openMediaSourcePickerWithLinkedImages'] }),
+        } : {}),
+        ...(scenario.actionFileUploads ? {
+          version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['executeAction'], actionFileUploads: true }),
         } : {}),
         watchContext,
       },
@@ -951,6 +963,85 @@ it('inserts a selected provider asset through the revision-bound Work edit', asy
     image: { mime: 'image/svg+xml', data: encodeBase64(svg) },
   });
   expect(JSON.stringify(mutation?.[1])).toContain('Artist');
+});
+
+it('retains the selected Unsplash photo and credit after repo reopen, offline viewing and export', async () => {
+  const imageBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGO4MSXiSJ4TQ56T4pIYcwAqkQVBjz5ZkAAAAABJRU5ErkJggg==';
+  const imageUrl = 'https://images.unsplash.com/photo-sand?ixid=fixture&auto=format';
+  const credit = {
+    text: 'Sam',
+    url: 'https://unsplash.com/@sam?utm_source=happier&utm_medium=referral',
+    providerUrl: 'https://unsplash.com/?utm_source=happier&utm_medium=referral',
+  };
+  const pickLinkedMediaSource: StudioScenario['pickLinkedMediaSource'] = async () => ({
+    label: 'Sand dunes', providerId: 'happier.unsplash', result: {
+      kind: 'linked_image', image: { photoId: 'sand', imageUrl, credit, mimeType: 'image/png', bytesBase64: imageBase64 },
+    },
+  });
+  const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-unsplash-'));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
+  if (!disk) throw new Error('Temporary checkout could not be opened.');
+  const checkout = { ...disk, async readFiles(paths: readonly string[]) {
+    return (await disk.readFiles(paths)).map(bytes => bytes && Uint8Array.from(bytes));
+  } };
+  await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Checkout Work', work: repoWork('From Git', 58) });
+  const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+    worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined, admitCheckout: async () => checkout },
+  } });
+  const accountScope = { serverId: 'home', accountId: 'designer' };
+  const actions = { async execute(id: string | { localId: string }, input: JsonValue) {
+    if (typeof id === 'string') throw new Error(`Unexpected Home Action ${id}`);
+    return daemon.invokeAction(id.localId, input, { surface: 'plugin', requesterAccount: { accountId: accountScope.accountId } });
+  } } as ActionsService;
+  const storage = { account: { kv: { async get() { return null; } } } } as StorageService;
+  const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+  onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
+  const workAction = (id: string, value: unknown) => account.invokeAction(id, value as JsonValue, { surface: 'ui', accountScope });
+  const saved = Promise.withResolvers<Awaited<ReturnType<typeof workAction>>>();
+  const studio = await mountStudio({ fileViewer: { owner: 'project', checkout: REPO }, pickLinkedMediaSource, workAction(id, value) {
+    const result = workAction(id, value);
+    if (id === DESIGN_ACTION_IDS.edit) saved.resolve(result);
+    return result;
+  } });
+  await act(async () => button(studio.root, 'Insert').click());
+  await act(async () => button(studio.root, 'Media sources…').click());
+  expect(studio.executeAction.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.edit), studio.root.querySelector('#status')?.textContent ?? '').toBe(true);
+  await act(async () => { await expect(saved.promise).resolves.toMatchObject({ frameRevision: expect.any(Number) }); });
+  const reopened = await workAction(DESIGN_ACTION_IDS.read, { ref: REPO, includeAssets: 'scene' });
+  const work = DesignWorkV1Schema.parse(reopened && typeof reopened === 'object' && 'work' in reopened ? reopened.work : undefined);
+  const media = decodeDesignRepoActionMedia(DesignRepoActionMediaSchema.parse(
+    reopened && typeof reopened === 'object' && 'media' in reopened ? reopened.media : undefined,
+  ));
+  expect([...media.assets.values()].map(asset => encodeBase64(asset.bytes))).toContain(imageBase64);
+  const livePhotos = [...studio.root.querySelectorAll('[data-dce-placement]')]
+    .map(frame => frame.shadowRoot?.querySelector('img[alt="Sand dunes"]'))
+    .filter(photo => photo !== undefined && photo !== null);
+  expect(livePhotos.map(photo => photo.getAttribute('src'))).toContain(imageUrl);
+  const frozen = freezeDesignPreview(work, media);
+  const guest = document.createElement('main');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const dispose = designPreviewBrowser.mount(guest, {
+    title: 'Shared design', header: { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 }, networkOff: true,
+    body: { kind: 'binary', mime: DESIGN_PACKAGE_MIME_V1, bytes: encodeDesignPackageV1({ snapshot: frozen.snapshot,
+      assets: [...frozen.media!.assets.values()], fontFaces: frozen.media!.fontFaces }) },
+    signal: new AbortController().signal,
+  });
+  onTestFinished(() => dispose?.());
+  const guestFrame = guest.querySelector('.design-preview__frame')?.shadowRoot;
+  const embedded = `data:image/png;base64,${imageBase64}`;
+  expect(guestFrame?.querySelector('img[alt="Sand dunes"]')?.getAttribute('src')).toBe(embedded);
+  expect(guestFrame?.textContent).toContain('Photo by Sam on Unsplash');
+  expect(Array.from(guestFrame?.querySelectorAll('a') ?? [], link => link.href)).toEqual([credit.url, credit.providerUrl]);
+  const render = { frame: work.frames[FRAME]!, viewport: { width: 390, height: 844 }, tokens: {}, ...media };
+  const html = exportDesignCode('html-css', render);
+  const svg = compileDesignRenderSvg(render);
+  expect(html.code).toContain(embedded);
+  expect(html.code).toContain('>Sam</a> on <a');
+  expect(svg).toContain(embedded);
+  expect(svg).toContain('>Sam</a> on <a');
+  expect(svg).not.toContain('images.unsplash.com');
 });
 
 it('extracts repository evidence from the checkout selected in the Home starter', async () => {

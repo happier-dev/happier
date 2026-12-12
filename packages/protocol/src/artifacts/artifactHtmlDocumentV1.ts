@@ -114,12 +114,16 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
     throw new Error('Invalid generated Artifact nonce');
   }
   const bundle = (generatedNonce === undefined ? ArtifactHtmlBundleV1Schema : GeneratedArtifactHtmlBundleV1Schema).parse(bundleInput);
+  const generatedImageOrigins = generatedNonce !== undefined && !egressCeiling && options.networkOff !== true
+    ? normalizeUiSurfaceCapabilityRequestV1(options.requestedCapabilities)?.networkOrigins ?? []
+    : [];
+  const generatedImageSources = ['data:', ...generatedImageOrigins].join(' ');
   // Local resource data URLs represent the verified archive. Script permission
   // is narrower: only the host bootstrap/import map and resolved archive srcs.
   const contentCsp = !egressCeiling && generatedNonce === undefined ? null : generatedNonce === undefined
     ? buildArtifactHtmlContentCspV1(options.networkOff === true ? { network: 'none' }
       : options.requestedCapabilities ?? bundle.requestedCapabilities)
-    : `default-src 'none'; script-src 'nonce-${generatedNonce}'; style-src data:; img-src data:; font-src data:; media-src 'none'; connect-src data:; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
+    : `default-src 'none'; script-src 'nonce-${generatedNonce}'; style-src data:; img-src ${generatedImageSources}; font-src data:; media-src 'none'; connect-src data:; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
   const textDecoder = new TextDecoder('utf-8', { fatal: true });
   const textEncoder = new TextEncoder();
   const text = (path: string): string => textDecoder.decode(decodeBase64(bundle.files[path].contentBase64));
@@ -373,7 +377,7 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
   // allowance cannot bypass the first policy's nonce requirement, while its
   // data-only script source cannot be bypassed by copying the mount nonce.
   const generatedUrlCeiling = generatedNonce === undefined ? ''
-    : `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_HTML_CONTENT_CSP_V1}">`;
+    : `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_HTML_CONTENT_CSP_V1.replace('img-src data:', `img-src ${generatedImageSources}`)}">`;
   // The page may follow the viewer's light or dark theme: one that styles `prefers-color-scheme` does, one that sets its
   // own colours keeps them, and the browser's default ink and controls match the theme. An author's own choice stands.
   const authoredColorScheme = head.childNodes.some(node => 'tagName' in node && node.tagName === 'meta'

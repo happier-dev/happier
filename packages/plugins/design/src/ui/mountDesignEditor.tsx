@@ -42,6 +42,7 @@ import {
   decodeDesignPackageV1, includeDesignWorkAssetIds, type DesignPackageAssetV1,
 } from '../artifacts/designPackageV1.js';
 import { importDesignSvg } from '../artifacts/designMarkup.js';
+import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, writeDesignUnsplashPhoto } from '../artifacts/designUnsplashPhoto.js';
 import {
   createDesignMediaSourceAsset,
   DESIGN_IMAGE_MIME_TYPES,
@@ -143,7 +144,7 @@ export type DesignEditorMountInput = Readonly<{
   element: HTMLElement;
   executeAction: ExecuteAction;
   hostApi?: Pick<PluginUiHostApi, 'openSideChat' | 'publishCurrentUiContext' | 'watchCurrentUiAction'>
-    & Partial<Pick<PluginUiHostApi, 'openSurface' | 'openMediaSourcePicker' | 'version'>>;
+    & Partial<Pick<PluginUiHostApi, 'openSurface' | 'openMediaSourcePicker' | 'openMediaSourcePickerWithLinkedImages' | 'version'>>;
   socialDraftText?: string;
   signal: AbortSignal;
   serverId: string;
@@ -1524,6 +1525,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         <DesignMixDraftObserver.Provider value={input.onMixDraft ?? null}>
           <DesignCanvasEditor
             work={displayWork}
+            useLinkedPhotoHotlinks={!input.frozenPreview}
             repoTokenModes={repoTokenModes}
             {...input.editorOptions}
             {...(input.appearance ? { appearance: input.appearance } : {})}
@@ -1618,7 +1620,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               ...(canWrite() ? {
                 onInsertImage: insertImage,
                 ...(mediaCheckout ? { onImportRepoFolder: importRepoFolder } : {}),
-                ...(input.hostApi?.version?.().methods.includes('openMediaSourcePicker') && input.hostApi.openMediaSourcePicker
+                ...(availableMediaSourcePicker()
                   ? { onPickMediaSource: pickMediaSource, onInsertMediaSource: insertMediaSourceItem } : {}),
                 ...(artifact ? {
                   removeBackground: {
@@ -2224,9 +2226,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   /** Place local files, media-source items and Store assets through one Work edit. */
+  function availableMediaSourcePicker(): PluginUiHostApi['openMediaSourcePickerWithLinkedImages'] {
+    const methods = input.hostApi?.version?.().methods;
+    if (methods?.includes('openMediaSourcePickerWithLinkedImages')) return input.hostApi?.openMediaSourcePickerWithLinkedImages;
+    if (methods?.includes('openMediaSourcePicker')) return input.hostApi?.openMediaSourcePicker;
+  }
+
   async function pickMediaSource(): Promise<DesignMediaSourceIntakeItem | undefined> {
     try {
-      const choice = await input.hostApi?.openMediaSourcePicker?.({ kinds: ['photo', 'illustration', 'icon'] }, options);
+      const choice = await availableMediaSourcePicker()?.({ kinds: ['photo', 'illustration', 'icon'] }, options);
       if (!choice || !root || input.signal.aborted) return;
       if (choice.result.kind === 'refused') {
         input.onStatus(choice.result.code);
@@ -2235,6 +2243,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (choice.result.kind === 'link') {
         input.onStatus('This source only supplies a link. Choose a source that supplies an image file.');
         return;
+      }
+      if (choice.result.kind === 'linked_image') {
+        const { imageUrl, credit, mimeType, bytesBase64 } = choice.result.image;
+        return { mime: mimeType, bytes: decodeBase64(bytesBase64), label: choice.label, unsplashPhoto: { imageUrl, credit } };
       }
       const result = choice.result;
       const mime = DESIGN_IMAGE_MIME_TYPES.find(type => type === result.mediaType);
@@ -2267,7 +2279,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const operation: DesignLayerEditV1 = replace && asset
         ? { op: 'set_asset', nodeId: replace, assetId: asset.assetId }
         : { op: 'insert_layers', parentId: target?.parentId ?? null, layerTree };
-      const operations = [operation];
+      const operations: DesignLayerEditV1[] = [operation];
+      if (replace && asset && item.unsplashPhoto) {
+        operations.push({ op: 'set_attributes', nodeId: replace, attributes: {
+          [DESIGN_UNSPLASH_PHOTO_ATTRIBUTE]: writeDesignUnsplashPhoto(item.unsplashPhoto, asset.assetId),
+        } });
+      }
       await enqueue(async snapshot => {
         if (!editable()) return;
         const frame = snapshot.frames[frameId];

@@ -2335,6 +2335,7 @@ async function prepareGeneratedHostedWebArtifactFrame(): Promise<void> {
 }
 
 async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
+    pluginId?: string;
     corruptBytes?: boolean;
     hostedWebEnabled?: boolean;
     daemonOnly?: boolean;
@@ -2383,7 +2384,7 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     const scope = pluginSurfaceAccountLifetime.value!.scope;
     const { storage } = await import('@/sync/domains/state/storage');
     act(() => storage.getState().applyMachines([], true, { sourceServerId: scope.serverId }));
-    const pluginId = 'acme.encrypted-web';
+    const pluginId = input.pluginId ?? 'acme.encrypted-web';
     const version = '1.2.3';
     const marker = 'verified-e2ee-account-plugin';
     const files = [
@@ -2509,7 +2510,10 @@ function createOpaquePluginFrameSource() {
     return source;
 }
 
-async function mountEncryptedAccountHostedWeb(fixture: Awaited<ReturnType<typeof prepareEncryptedAccountHostedWebFixture>>) {
+async function mountEncryptedAccountHostedWeb(
+    fixture: Awaited<ReturnType<typeof prepareEncryptedAccountHostedWebFixture>>,
+    iframeSource = createOpaquePluginFrameSource(),
+) {
     const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
     // Resolve the real lazy SDK module during setup. Its source transformation
     // is independent of the frame's observable readiness contract.
@@ -2519,7 +2523,6 @@ async function mountEncryptedAccountHostedWeb(fixture: Awaited<ReturnType<typeof
     vi.stubGlobal('window', new EventTarget());
     vi.stubGlobal('location', { origin: 'https://host.happier.test' });
     onTestFinished(() => { vi.stubGlobal('window', previousWindow); vi.stubGlobal('location', previousLocation); });
-    const iframeSource = createOpaquePluginFrameSource();
     return await renderScreen(<PluginSurfacePlacementHost placement={fixture.placement}
         pluginUiProjection={fixture.projection} platform="web" />,
     { createNodeMock: element => element.type === 'iframe' ? { contentWindow: iframeSource } : null });
@@ -7509,6 +7512,33 @@ describe('PluginSurfacePlacementHost', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('mounts generated Design with the exact Unsplash image origin in both browser policies', async () => {
+        const { DESIGN_PLUGIN_ID } = await import('@happier-dev/plugins-design/render-actions');
+        const { UNSPLASH_PHOTO_IMAGE_ORIGIN_V1 } = await import('@happier-dev/protocol/plugins/contributions/media-source');
+        const fixture = await prepareEncryptedAccountHostedWebFixture({ pluginId: DESIGN_PLUGIN_ID });
+        const proxy = createOpaquePluginFrameSource();
+        const screen = await mountEncryptedAccountHostedWeb(fixture, proxy);
+        try {
+            await vi.waitFor(() => expect(screen.root.findAllByType('iframe')).toHaveLength(1));
+            const ready = new Event('message');
+            Object.defineProperties(ready, {
+                origin: { value: 'null' },
+                source: { value: proxy },
+                data: { value: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-proxy-ready' } },
+            });
+            await act(async () => { window.dispatchEvent(ready); });
+            const delivery = proxy.postMessage.mock.calls.find(([message]) => message.method === 'ui/notifications/sandbox-resource-ready');
+            expect(delivery?.[0]?.params?.html).toContain(fixture.marker);
+            const policies = [...String(delivery?.[0]?.params?.html).matchAll(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/gu)]
+                .map(match => match[1]!);
+            expect(policies).toHaveLength(2);
+            for (const policy of policies) {
+                expect(policy).toContain(`img-src data: ${UNSPLASH_PHOTO_IMAGE_ORIGIN_V1};`);
+                expect(policy).toContain('connect-src data:;');
+            }
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps E2EE Account hosted-web adoption independent of a new physical-host feature gate', async () => {
         const fixture = await prepareEncryptedAccountHostedWebFixture({ hostedWebEnabled: false });
         const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -9531,6 +9561,7 @@ describe('PluginSurfacePlacementHost', () => {
                     && method !== 'openExpressionPicker'
                     && method !== 'resolveExpression'
                     && method !== 'openMediaSourcePicker'
+                    && method !== 'openMediaSourcePickerWithLinkedImages'
                     && method !== 'mutateDiscussionReaction'
                 ),
             ),

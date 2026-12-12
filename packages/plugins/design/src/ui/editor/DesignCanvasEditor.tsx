@@ -210,6 +210,7 @@ export type DesignCanvasEditorProps = Readonly<{
   /** Device-local preferences (rail widths, pin state, focus); absent in tests and previews. */
   preferences?: Storage | null;
   resolveAsset?: (assetId: string) => string | null;
+  useLinkedPhotoHotlinks?: boolean;
   fonts?: readonly DesignFontFace[];
   initialPageId?: string;
   initialSelection?: Readonly<{ frameId: string; layerId: string }> | null;
@@ -1513,6 +1514,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           compact
           agent={agent}
           resolveAsset={props.resolveAsset}
+          useLinkedPhotoHotlinks={props.useLinkedPhotoHotlinks}
           fonts={props.fonts}
           activeFrameRef={activeFrameRef}
           selectedViewportRef={viewportRef}
@@ -1841,6 +1843,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           compact={chrome === 'details'}
           agent={agent}
           resolveAsset={props.resolveAsset}
+          useLinkedPhotoHotlinks={props.useLinkedPhotoHotlinks}
           fonts={props.fonts}
           activeFrameRef={activeFrameRef}
           selectedViewportRef={viewportRef}
@@ -2328,6 +2331,7 @@ type CanvasProps = {
   compact: boolean;
   agent: DesignEditorAgent | null;
   resolveAsset?: (assetId: string) => string | null;
+  useLinkedPhotoHotlinks?: boolean;
   fonts?: readonly DesignFontFace[];
   activeFrameRef: React.MutableRefObject<string | null>;
   /** Set to the canvas paint while it runs, so the Inspector can ask for the resolved size once it mounts. */
@@ -2414,6 +2418,7 @@ function Canvas(props: CanvasProps) {
         map.set(placement.key, {
           renderer: attachDesignFrameRenderer(host, {
             resolveAsset: latest.current.resolveAsset,
+            useLinkedPhotoHotlinks: latest.current.useLinkedPhotoHotlinks,
           }),
           placement: placementsByKey.current.get(placement.key) ?? placement,
         });

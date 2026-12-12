@@ -25,6 +25,13 @@ export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
         description: 'Google Search Console confidential web OAuth client with clientId and clientSecret. The secret stays on Home.',
         docs: 'self-hosting/env#google-search-console-web-oauth-client',
     },
+    HAPPIER_UNSPLASH_ACCESS_KEY: {
+        type: 'string', sensitivity: 'secret', apply: 'restart', editable: 'bootstrap',
+        section: 'server', group: 'connectedServices',
+        description: 'Access key for the deployment’s approved Unsplash application. Unsplash search and placement are unavailable without it.',
+        readOnlyReason: 'invariant',
+        reason: 'The deployment holds the approved Unsplash application credential.',
+    },
     // Live Activity remote updates.
     HAPPIER_LIVE_ACTIVITY_REMOTE_UPDATES_ENABLED: {
         type: 'boolean',

@@ -83,6 +83,13 @@ describe('plugin UI host API wire envelope', () => {
     expect(isPluginUiHostMethodSupportedInVersionV1('openMediaSourcePicker', '1.6.0')).toBe(false);
     expect(isPluginUiHostMethodSupportedInVersionV1('openMediaSourcePicker', '1.7.0')).toBe(true);
   });
+  it('only carries linked image choices in the opted-in 1.9 picker', () => {
+    expect(resolvePluginUiHostApiVersionV1('^1.8.0')).toBe('1.8.0');
+    expect(isPluginUiHostMethodSupportedInVersionV1('openMediaSourcePickerWithLinkedImages', '1.8.0')).toBe(false);
+    expect(resolvePluginUiHostApiVersionV1('^1.9.0')).toBe('1.9.0');
+    expect(isPluginUiHostMethodSupportedInVersionV1('openMediaSourcePickerWithLinkedImages', '1.9.0')).toBe(true);
+    expect(isPluginUiHostMethodSupportedInVersionV1('openMediaSourcePicker', '1.9.0')).toBe(true);
+  });
   it('rejects another physical instance and a retired nonce of the same instance', () => {
     expect(pluginUiHostApiWireIdentitiesEqual(identity, { ...identity })).toBe(true);
     const differingByOneMember = {

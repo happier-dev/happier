@@ -26,7 +26,7 @@ import { PluginUiHostApiClientError } from './clientError.js';
 export { PluginUiHostApiClientError };
 import { projectNativeJsonValueForTransport } from '../protocol/strictJsonValue.js';
 import { resolvePluginUiHostApiVersionV1, isPluginUiHostMethodSupportedInVersionV1, PluginUiHostApiWireIdentityV1Schema } from '@happier-dev/protocol/plugins/ui/client';
-import { PluginUiMediaSourcePickV1Schema, PluginUiOpenMediaSourcePickerRequestV1Schema } from '@happier-dev/protocol/plugins/contributions/media-source';
+import { PluginUiMediaSourcePickV1Schema, PluginUiMediaSourcePickWithLinkedImagesV1Schema, PluginUiOpenMediaSourcePickerRequestV1Schema } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { PluginUiOpenSideChatRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenAutomationEventRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenManagedMachineConfigurationRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
@@ -1029,6 +1029,14 @@ export async function createPluginUiHostApiClientFromTransport(
             if (!payload.success) throw new PluginUiHostApiClientError('invalid_payload', 'Media source picker request is invalid.');
             const result = await request('openMediaSourcePicker', payload.data, options?.signal);
             const parsed = PluginUiMediaSourcePickV1Schema.safeParse(result);
+            if (!parsed.success) throw new PluginUiHostApiClientError('malformed_response', 'Media source choice is invalid.');
+            return parsed.data;
+        },
+        openMediaSourcePickerWithLinkedImages: async (input, options) => {
+            const payload = PluginUiOpenMediaSourcePickerRequestV1Schema.safeParse(input);
+            if (!payload.success) throw new PluginUiHostApiClientError('invalid_payload', 'Media source picker request is invalid.');
+            const result = await request('openMediaSourcePickerWithLinkedImages', payload.data, options?.signal);
+            const parsed = PluginUiMediaSourcePickWithLinkedImagesV1Schema.safeParse(result);
             if (!parsed.success) throw new PluginUiHostApiClientError('malformed_response', 'Media source choice is invalid.');
             return parsed.data;
         },

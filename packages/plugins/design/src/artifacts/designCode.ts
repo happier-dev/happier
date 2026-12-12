@@ -5,6 +5,7 @@ import { AttributeAction, parse, SelectorType, type Selector } from 'css-what';
 import { Document, Element, Text, type AnyNode, type ChildNode } from 'domhandler';
 import postcss from 'postcss';
 import { DESIGN_BLOCK_BASE_ATTRIBUTE, type DesignLayerV1, type DesignStylesV1, type DesignLayerTreeV1 } from './designMarkup.js';
+import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, designUnsplashCreditParts, readDesignUnsplashPhoto } from './designUnsplashPhoto.js';
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from './designPackageV1.js';
 import { projectDesignFrameReferenceScene, projectDesignReferences } from './designReferences.js';
 import { collectDesignLayerSubtree, type DesignFrameV1 } from './designWorkV1.js';
@@ -441,6 +442,7 @@ type DesignMarkupSerializer = Readonly<{
     text(value: string): string;
     start(layer: ElementLayer, id: string, attributes: Readonly<Record<string, string>>): string;
     end(layer: ElementLayer): string;
+    linkedPhoto(image: string, credit: ReturnType<typeof designUnsplashCreditParts>): string;
 }>;
 
 function designAssetResolver(assets: Media['assets']): (assetId: string) => string {
@@ -479,11 +481,17 @@ function serializeDesignLayers(
             const { [DESIGN_BLOCK_BASE_ATTRIBUTE]: _base, ...visible } = attributes;
             attributes = visible;
         }
+        if (Object.hasOwn(attributes, DESIGN_UNSPLASH_PHOTO_ATTRIBUTE)) {
+            const { [DESIGN_UNSPLASH_PHOTO_ATTRIBUTE]: _photo, ...visible } = attributes;
+            attributes = visible;
+        }
         if (layer.assetId !== undefined && resolveAsset) {
             const attribute = layer.namespace === 'svg' && layer.tag === 'image' ? 'href' : 'src';
             attributes = { ...attributes, [attribute]: resolveAsset(layer.assetId) };
         }
-        chunks.push(serializer.start(layer, id, attributes));
+        const opening = serializer.start(layer, id, attributes);
+        const photo = readDesignUnsplashPhoto(layer);
+        chunks.push(photo ? serializer.linkedPhoto(opening, designUnsplashCreditParts(photo.credit)) : opening);
         if (isVoid(layer) || layer.children.length === 0) chunks.push(serializer.end(layer));
         else {
             pending.push({ id, close: true });
@@ -529,6 +537,9 @@ export function serializeDesignMarkup(tree: DesignLayerTreeV1, options: Media & 
             return `<${layer.tag}${props}${end}`;
         },
         end: layer => isVoid(layer) ? '' : `</${layer.tag}>`,
+        linkedPhoto: (image, parts) => `<figure style="margin:0">${image}<figcaption>${parts.map(({ text, href }) => href === undefined
+            ? escape(text)
+            : `<a${serializeDesignAttributes({ href, target: '_blank', rel: 'noopener noreferrer' }, escape)}>${escape(text)}</a>`).join('')}</figcaption></figure>`,
     }, designAssetResolver(options.assets));
 }
 
@@ -579,6 +590,9 @@ export function generateDesignCode(
             return `<${layer.tag}${props(inline?.get(id) ?? layer.styles, attributes)}${isVoid(layer) || layer.children.length === 0 ? ' />' : '>'}`;
         },
         end: layer => isVoid(layer) || layer.children.length === 0 ? '' : `</${layer.tag}>`,
+        linkedPhoto: (image, parts) => `<figure style={{ margin: 0 }}>${image}<figcaption>${parts.map(({ text, href }) => href === undefined
+            ? `{${codeString(text)}}`
+            : `<a href={${codeString(href)}} target="_blank" rel="noopener noreferrer">{${codeString(text)}}</a>`).join('')}</figcaption></figure>`,
     }, options && designAssetResolver(options.assets));
     const dimensions: DesignStylesV1 = options ? { width: `${options.viewport.width}px`, height: `${options.viewport.height}px` } : {};
     const wrapper = props({

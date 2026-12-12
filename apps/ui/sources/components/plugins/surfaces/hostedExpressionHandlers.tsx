@@ -2,7 +2,9 @@ import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import {
     PluginUiOpenMediaSourcePickerRequestV1Schema,
-    type PluginUiMediaSourcePickV1,
+    UNSPLASH_MEDIA_SOURCE_ID_V1,
+    type PluginUiMediaSourcePickWithLinkedImagesV1,
+    type PluginUiUnsplashMediaSourcePickV1,
     type PluginMediaKindV1,
     type PluginMediaSourceSearchResultV1,
 } from '@happier-dev/protocol/plugins/contributions/media-source';
@@ -17,9 +19,10 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Text, TextInput } from '@/components/ui/text/Text';
-import { resolveLinkedGif, resolvePluginMediaSources, type PluginMediaSource, type PluginMediaSourceHostContext } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
+import { readHomeBuiltInMediaServicesEnabled, resolveLinkedGif, resolvePluginMediaSources, type PluginMediaSource, type PluginMediaSourceHostContext } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
 import { encodeBase64 } from '@/encryption/base64';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
+import { createUnsplashMediaClient } from '@/sync/api/mediaSources/unsplashMediaClient';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readAccountSettingsForScope } from '@/sync/domains/state/accountSettingsPersistence';
 import { getStorage } from '@/sync/domains/state/storageStore';
@@ -49,7 +52,32 @@ function HostedExpressionPicker(props: CustomModalInjectedProps & Readonly<{
         : <ExpressionPicker mode="compose" onClose={onClose} onPick={onPick} />;
 }
 
-type SourceChoice = Readonly<{ kind: PluginMediaKindV1; source: PluginMediaSource }>;
+type PickerSource = Pick<PluginMediaSource, 'id' | 'providerName' | 'search'> & Readonly<{
+    acquire(itemRef: string, signal?: AbortSignal): Promise<Awaited<ReturnType<PluginMediaSource['acquire']>>
+        | Readonly<{ ok: true; result: PluginUiUnsplashMediaSourcePickV1['result'] }>>;
+}>;
+type SourceChoice = Readonly<{ kind: PluginMediaKindV1; source: PickerSource }>;
+
+function createUnsplashPickerSource(lifetime: ServerAccountScopeLifetime): PickerSource {
+    const client = createUnsplashMediaClient(lifetime);
+    return {
+        id: UNSPLASH_MEDIA_SOURCE_ID_V1, providerName: 'Unsplash',
+        async search({ query, cursor }, signal) {
+            if (!query.trim()) return { ok: true, result: { kind: 'results', items: [] } };
+            const result = await client.search({ query, ...(cursor ? { cursor } : {}) }, signal);
+            if (result.kind === 'refused') return { ok: true, result };
+            return { ok: true, result: { kind: 'results',
+                items: result.value.items.map(photo => ({ itemRef: photo.photoId, label: photo.label, previewUrl: photo.previewUrl })),
+                ...(result.value.nextCursor ? { nextCursor: result.value.nextCursor } : {}),
+            } };
+        },
+        async acquire(photoId, signal) {
+            const result = await client.acquire(photoId, signal);
+            return result.kind === 'refused' ? { ok: true, result }
+                : { ok: true, result: { kind: 'linked_image', image: result.value } };
+        },
+    };
+}
 const mediaKindLabel = {
     icon: 'agentInput.expressions.mediaIcon',
     illustration: 'agentInput.expressions.mediaIllustration',
@@ -64,7 +92,7 @@ type SearchPage = Extract<PluginMediaSourceSearchResultV1, { kind: 'results' }>;
 function MediaSourceSearch(props: Readonly<{
     choice: SourceChoice;
     signal: AbortSignal;
-    onPick(choice: PluginUiMediaSourcePickV1): void;
+    onPick(choice: PluginUiMediaSourcePickWithLinkedImagesV1): void;
 }>) {
     const { source } = props.choice;
     const searchLifetime = React.useRef<AbortSignal>(props.signal);
@@ -101,7 +129,12 @@ function MediaSourceSearch(props: Readonly<{
         if (signal.aborted) return;
         if (!outcome.ok) { setError(outcome.message ?? outcome.reason); return; }
         if (outcome.result.kind === 'refused') { setError(outcome.result.code); return; }
-        props.onPick({ label: item.label, providerId: source.id, result: outcome.result });
+        const result = outcome.result;
+        if (result.kind === 'linked_image') {
+            props.onPick({ label: item.label, providerId: UNSPLASH_MEDIA_SOURCE_ID_V1, result });
+        } else {
+            props.onPick({ label: item.label, providerId: source.id, result });
+        }
     });
     return <View>
         <TextInput value={query} editable={!busy} accessibilityLabel={t('common.search')}
@@ -120,7 +153,7 @@ function MediaSourceSearch(props: Readonly<{
 function HostedMediaSourcePicker(props: CustomModalInjectedProps & Readonly<{
     sources: readonly SourceChoice[];
     signal: AbortSignal;
-    onPick(choice: PluginUiMediaSourcePickV1): void;
+    onPick(choice: PluginUiMediaSourcePickWithLinkedImagesV1): void;
 }>) {
     const [choice, setChoice] = React.useState<SourceChoice>();
     return <ScrollView keyboardShouldPersistTaps="handled">
@@ -177,14 +210,17 @@ export function createHostedExpressionHandlers(input: Readonly<{
             onRequestClose: () => finish(null), onHostUnmount: () => finish(null),
         }));
     };
-    const openMediaSourcePicker: PluginSurfaceHostApiHandlers['openMediaSourcePicker'] = (request, options) => {
+    const createMediaSourcePickerHandler = (linkedImages: boolean): NonNullable<PluginSurfaceHostApiHandlers['openMediaSourcePicker']> => (request, options) => {
         const parsed = PluginUiOpenMediaSourcePickerRequestV1Schema.safeParse(request.payload);
         if (!parsed.success) return createPluginSurfaceHostApiError('invalid_payload');
-        return openPicker<PluginUiMediaSourcePickV1>(options, (finish, signal) => {
+        return openPicker<PluginUiMediaSourcePickWithLinkedImagesV1>(options, (finish, signal) => {
             const media = readMediaContext();
             if (!areServerAccountScopesEqual(media.accountLifetime?.scope, accountLifetime.scope)) return;
-            const sources = parsed.data.kinds.flatMap(kind => resolvePluginMediaSources({ ...media, kind })
+            const sources: SourceChoice[] = parsed.data.kinds.flatMap(kind => resolvePluginMediaSources({ ...media, kind })
                 .map(source => ({ kind, source })));
+            if (linkedImages && parsed.data.kinds.includes('photo') && readHomeBuiltInMediaServicesEnabled(accountLifetime.scope.serverId)) {
+                sources.unshift({ kind: 'photo', source: createUnsplashPickerSource(accountLifetime) });
+            }
             return Modal.show({
                 component: HostedMediaSourcePicker, props: { sources, signal, onPick: finish },
                 chrome: { kind: 'card', title: t('agentInput.expressions.mediaSources'), testID: 'hosted-media-source-picker' },
@@ -228,5 +264,8 @@ export function createHostedExpressionHandlers(input: Readonly<{
         if (outcome.kind === 'approval_request_created') return createPluginSurfaceHostApiError('present_user_required');
         return projectNativeJsonValueForTransport({ ok: true, reactions: outcome.value });
     };
-    return { handlers: { openExpressionPicker, openMediaSourcePicker, resolveExpression, mutateDiscussionReaction }, dispose: () => closePicker?.() };
+    return { handlers: {
+        openExpressionPicker, openMediaSourcePicker: createMediaSourcePickerHandler(false),
+        openMediaSourcePickerWithLinkedImages: createMediaSourcePickerHandler(true), resolveExpression, mutateDiscussionReaction,
+    }, dispose: () => closePicker?.() };
 }

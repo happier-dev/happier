@@ -10,6 +10,7 @@ import { z } from 'zod/v4';
 import { createDesignPackageAssetV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from './designPackageV1.js';
 import { importDesignSvg, type DesignLayerTreeV1 } from './designMarkup.js';
 import { serializeDesignMarkup } from './designCode.js';
+import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, writeDesignUnsplashPhoto, type DesignUnsplashPhoto } from './designUnsplashPhoto.js';
 
 const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
 const UTF8_ENCODER = new TextEncoder();
@@ -84,6 +85,7 @@ export type DesignMediaSourceIntakeItem = Readonly<{
     label: string;
     providerId?: string;
     credit?: string;
+    unsplashPhoto?: DesignUnsplashPhoto;
     svgMode?: DesignSvgImportMode;
 }>;
 
@@ -102,6 +104,7 @@ export function createDesignMediaSourceAsset(
         alt: item.label,
         ...(item.credit ? { 'data-design-credit': item.credit } : {}),
         ...(item.providerId ? { 'data-design-media-provider': item.providerId } : {}),
+        ...(item.unsplashPhoto ? { [DESIGN_UNSPLASH_PHOTO_ATTRIBUTE]: writeDesignUnsplashPhoto(item.unsplashPhoto, asset.assetId) } : {}),
         ...(item.mime === 'image/svg+xml' && svgMode === 'keep-original' ? { 'data-design-svg-mode': 'keep-original' } : {}),
     };
     const layerTree: DesignLayerTreeV1 = {
@@ -113,7 +116,7 @@ export function createDesignMediaSourceAsset(
                 tag: 'img',
                 children: [],
                 attributes,
-                styles: {},
+                styles: item.unsplashPhoto ? { 'max-width': '100%' } : {},
                 assetId: asset.assetId,
             },
         },

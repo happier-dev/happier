@@ -89,6 +89,7 @@ import { V2_SESSION_LIST_SERVER_TIMING_REQUEST_HEADER } from "@/app/session/list
 import { registerExternalActionRoutes } from "./routes/actions/registerExternalActionRoutes";
 import { registerRemoteMcpRoutes } from "./routes/mcp/registerRemoteMcpRoutes";
 import { registerExternalProviderApiRoutes } from "./routes/providers/registerExternalProviderApiRoutes";
+import { registerUnsplashMediaSourceRoutes } from "./routes/mediaSources/registerUnsplashMediaSourceRoutes";
 import { registerTeamInvitationRoutes } from "@/app/teams/invitations/registerTeamInvitationRoutes";
 import { registerTeamGroupRoutes } from "@/app/teams/groups/registerTeamGroupRoutes";
 import { registerTeamMemberRoutes } from "@/app/teams/memberships/registerTeamMemberRoutes";
@@ -326,6 +327,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     registerExternalActionRoutes(typed);
     registerRemoteMcpRoutes(typed);
     registerExternalProviderApiRoutes(typed);
+    registerUnsplashMediaSourceRoutes(typed);
     registerReviewCommentRoutes(typed);
     registerReviewReadRoutes(typed);
     registerReviewHumanRoutes(typed);

@@ -115,6 +115,22 @@ describe('Artifact HTML bundle V1', () => {
     expect(html).not.toContain('<p nonce=');
     expect(html).not.toContain('nonce="authored"');
   });
+  it('permits declared image origins in both trusted generated policies and keeps offline documents offline', () => {
+    const bundle = artifactHtmlBundleFromBodyV1('<p>Photo editor</p>');
+    const origin = 'https://images.unsplash.com';
+    const options = { generatedArtifactNonce: 'mount-nonce', requestedCapabilities: { networkOrigins: [origin] } };
+    const policies = (html: string) => [...html.matchAll(/http-equiv="Content-Security-Policy" content="([^"]*)"/gu)].map(match => match[1]);
+    const online = policies(buildArtifactHtmlDocumentV1(bundle, { ...options, pluginAuthored: true }));
+    expect(online).toHaveLength(2);
+    for (const policy of online) {
+      expect(policy).toContain(`img-src data: ${origin};`);
+      expect(policy).toContain('connect-src data:;');
+    }
+    for (const policy of policies(buildArtifactHtmlDocumentV1(bundle, { ...options, pluginAuthored: true, networkOff: true }))) {
+      expect(policy).toContain('img-src data:;');
+    }
+    for (const policy of policies(buildArtifactHtmlDocumentV1(bundle, options))) expect(policy).toContain('img-src data:;');
+  });
   it('reads retained bundle annotations without relaxing executable authoring or known paths', () => {
     const saved = { ...bundle, requestedCapabilities: { network: 'open' } };
     const retained = { ...saved, retired: true, files: { 'index.html': {

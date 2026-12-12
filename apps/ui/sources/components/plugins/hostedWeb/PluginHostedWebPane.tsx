@@ -24,6 +24,8 @@ import {
     type UiSurfaceNetworkOriginV1,
 } from '@happier-dev/protocol/plugins/ui';
 import { PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1 } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
+import { UNSPLASH_PHOTO_IMAGE_ORIGIN_V1 } from '@happier-dev/protocol/plugins/contributions/media-source';
+import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/render-actions';
 
 import type { PluginSurfaceTarget, SurfaceContext, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -93,6 +95,7 @@ const INLINE_DOCUMENT_SANDBOX: PluginHostedWebSandboxPolicy = Object.freeze({
     scripts: true, sameOrigin: false, popups: false, topNavigation: false, mixedContent: false,
 });
 const INLINE_DOCUMENT_MESSAGES = Object.freeze(['ready', 'error', 'heightChanged', 'hostApi']);
+const DESIGN_GENERATED_IMAGE_ORIGINS = Object.freeze([UNSPLASH_PHOTO_IMAGE_ORIGIN_V1]);
 
 /**
  * Read-only structural view of the selected Artifact handle's existing
@@ -688,6 +691,8 @@ export function PluginHostedWebPane(props: Readonly<{
     const browserArtifactActivationPending = hasBrowserArtifactSource && !artifactFrameEnabled;
     const browserArtifactDocument = browserArtifactHandle && hasBrowserArtifactSource && artifactFrameEnabled
         ? browserArtifactHandle.bundle : undefined;
+    const designImageOrigins = browserArtifactDocument && props.surfaceContext.pluginId === DESIGN_PLUGIN_ID
+        ? DESIGN_GENERATED_IMAGE_ORIGINS : undefined;
     const frameDocument = inlineDocument ?? browserArtifactDocument;
     React.useLayoutEffect(() => {
         setNativeInlineDocumentUnavailable(false);
@@ -1356,8 +1361,8 @@ export function PluginHostedWebPane(props: Readonly<{
                 {...(frameDocument && bridgeIdentity && canonicalHostOrigin ? {
                     bundle: frameDocument,
                     generatedArtifact: browserArtifactDocument !== undefined,
-                    networkOrigins: browserArtifactDocument ? undefined : props.inlineDocumentNetworkOrigins,
-                    network: browserArtifactDocument ? 'none' : props.inlineDocumentNetwork,
+                    networkOrigins: browserArtifactDocument ? designImageOrigins : props.inlineDocumentNetworkOrigins,
+                    network: browserArtifactDocument ? (designImageOrigins ? undefined : 'none') : props.inlineDocumentNetwork,
                     bootstrapConfig: { identity: bridgeIdentity, frameOrigin: 'null', hostOrigin: canonicalHostOrigin },
                     // Inline and generated documents here are the trusted plugin's own UI.
                     pluginAuthored: true,

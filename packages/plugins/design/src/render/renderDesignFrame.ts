@@ -17,6 +17,7 @@ import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import { designStylesheetDataUri } from '../ui/DesignStylesheet.js';
 import type { DesignLayerV1 } from '../artifacts/designMarkup.js';
 import { DESIGN_BLOCK_BASE_ATTRIBUTE, DESIGN_TARGET_ATTRIBUTE } from '../artifacts/designMarkup.js';
+import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, designUnsplashCreditParts, readDesignUnsplashPhoto } from '../artifacts/designUnsplashPhoto.js';
 import type { DesignFrameV1 } from '../artifacts/designWorkV1.js';
 import { projectDesignFrameReferences } from '../artifacts/designCode.js';
 
@@ -63,6 +64,7 @@ export type DesignFrameRendererOptions = Readonly<{
   fonts?: DesignFontRegistry | null;
   /** The URL of a packaged image asset (a blob URL over the opened package), or `null` while it is unavailable. */
   resolveAsset?: (assetId: string) => string | null;
+  useLinkedPhotoHotlinks?: boolean;
 }>;
 
 export type DesignFrameRenderer = Readonly<{
@@ -102,6 +104,7 @@ type Drawn =
       kind: 'element';
       layer: Extract<DesignLayerV1, { kind: 'element' }>;
       node: HTMLElement | SVGElement;
+      figure?: HTMLElement;
       parent: Node;
     }
   | {
@@ -193,13 +196,13 @@ export function attachDesignFrameRenderer(
     return null;
   }
 
-  function setAssetSource(node: Element, assetId: string | undefined) {
+  function setAssetSource(node: Element, assetId: string | undefined, imageUrl?: string) {
     const attribute = node.namespaceURI === SVG_NS && node.localName === 'image' ? 'href' : 'src';
-    const url = assetId === undefined ? null : resolveAsset(assetId);
+    const url = imageUrl ?? (assetId === undefined ? null : resolveAsset(assetId));
     if (url === null) node.removeAttribute(attribute);
     else {
       if (node.getAttribute(attribute) !== url) node.setAttribute(attribute, url);
-      if (assetId !== undefined && attribute === 'src' && node.localName === 'img') {
+      if (imageUrl === undefined && assetId !== undefined && attribute === 'src' && node.localName === 'img') {
         (resolveAsset as { registerImage?: (id: string, image: HTMLImageElement) => void }).registerImage?.(
           assetId,
           node as HTMLImageElement,
@@ -224,13 +227,34 @@ export function attachDesignFrameRenderer(
         ? (doc.createElementNS(SVG_NS, layer.tag) as SVGElement)
         : doc.createElement(layer.tag);
     for (const [name, value] of Object.entries(layer.attributes)) {
-      if (name !== DESIGN_BLOCK_BASE_ATTRIBUTE) node.setAttribute(name, value);
+      if (name !== DESIGN_BLOCK_BASE_ATTRIBUTE && name !== DESIGN_UNSPLASH_PHOTO_ATTRIBUTE) node.setAttribute(name, value);
     }
     node.setAttribute(DESIGN_LAYER_ATTRIBUTE, id);
     for (const [property, value] of Object.entries(layer.styles))
       node.style.setProperty(property, value);
-    if (layer.assetId !== undefined) setAssetSource(node, layer.assetId);
-    const entry: Drawn = { kind: 'element', layer, node, parent };
+    const photo = readDesignUnsplashPhoto(layer);
+    let figure: HTMLElement | undefined;
+    if (photo) {
+      figure = doc.createElement('figure');
+      figure.style.margin = '0';
+      const caption = doc.createElement('figcaption');
+      for (const { text, href } of designUnsplashCreditParts(photo.credit)) {
+        if (href === undefined) caption.append(text);
+        else {
+          const link = doc.createElement('a');
+          link.href = href;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.textContent = text;
+          caption.append(link);
+        }
+      }
+      figure.append(node, caption);
+    }
+    const imageUrl = options.useLinkedPhotoHotlinks ? photo?.imageUrl : undefined;
+    if (imageUrl) node.setAttribute('referrerpolicy', 'no-referrer');
+    if (layer.assetId !== undefined) setAssetSource(node, layer.assetId, imageUrl);
+    const entry: Drawn = { kind: 'element', layer, node, parent, ...(figure ? { figure } : {}) };
     drawn.set(id, entry);
     return entry;
   }
@@ -259,6 +283,9 @@ export function attachDesignFrameRenderer(
     )
       return false;
     const before = entry.layer;
+    const beforePhoto = before.attributes[DESIGN_UNSPLASH_PHOTO_ATTRIBUTE];
+    const nextPhoto = next.attributes[DESIGN_UNSPLASH_PHOTO_ATTRIBUTE];
+    if (beforePhoto !== nextPhoto || (nextPhoto !== undefined && before.assetId !== next.assetId)) return false;
     const node = entry.node;
     patchRecord(
       before.attributes,
@@ -292,12 +319,13 @@ export function attachDesignFrameRenderer(
       let entry = drawn.get(id);
       if (entry && id === skip && entry.parent === parent) {
         // The person is typing into this element: keep it exactly as it is, in its place.
-        if (entry.node !== slot()) parent.insertBefore(entry.node, slot());
-        placed = entry.node;
+        const placedNode = entry.kind === 'element' ? entry.figure ?? entry.node : entry.node;
+        if (placedNode !== slot()) parent.insertBefore(placedNode, slot());
+        placed = placedNode;
         continue;
       }
       if (entry && (entry.parent !== parent || !patch(entry, next))) {
-        entry.node.remove();
+        (entry.kind === 'element' ? entry.figure ?? entry.node : entry.node).remove();
         forget(id);
         entry = undefined;
       } else if (entry?.kind === 'element' && id === skippedLast) {
@@ -306,8 +334,9 @@ export function attachDesignFrameRenderer(
         entry.node.replaceChildren();
       }
       if (!entry) entry = create(id, next, parent);
-      if (entry.node !== slot()) parent.insertBefore(entry.node, slot());
-      placed = entry.node;
+      const placedNode = entry.kind === 'element' ? entry.figure ?? entry.node : entry.node;
+      if (placedNode !== slot()) parent.insertBefore(placedNode, slot());
+      placed = placedNode;
       if (entry.kind === 'element' && next.kind === 'element')
         reconcile(entry.node, next.children, nodes);
     }

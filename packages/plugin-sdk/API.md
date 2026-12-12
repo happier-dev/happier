@@ -4789,6 +4789,9 @@
 | `./ui` | `UiResource` | type | any |
 | `./ui` | `UiTranslationBundle` | type | any |
 | `./ui` | `UiView` | type | any |
+| `./ui` | `UnsplashPhotoCreditV1` | type | any |
+| `./ui` | `UnsplashPhotoCreditV1Schema` | value | any |
+| `./ui` | `UnsplashPhotoImageUrlV1Schema` | value | any |
 | `./ui` | `UpdatedSelectionV1` | type | any |
 | `./ui` | `WIDGET_SIZE_POLICY_V1` | value | any |
 | `./ui` | `WidgetGroupWidthV1` | type | any |

@@ -2,6 +2,8 @@ import type { PluginUiDeviceStateRequestV1, PluginUiDeviceStateResultV1 } from '
 import type { PluginUiPresenceLocationV1, PluginUiPresenceSnapshotV1 } from '@happier-dev/protocol/plugins/ui/client';
 export type { PluginUiDeviceStateRequestV1, PluginUiDeviceStateResultV1 } from '@happier-dev/protocol/plugins/ui/client';
 export type { PluginUiPresenceLocationV1, PluginUiPresenceSnapshotV1 } from '@happier-dev/protocol/plugins/ui/client';
+export { UnsplashPhotoCreditV1Schema, UnsplashPhotoImageUrlV1Schema,
+    type UnsplashPhotoCreditV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import type { EntityDragItemV1 } from '../entityDragDrop.js';
 export type {
     PluginUiDownloadFileRequestV1,
@@ -623,6 +625,11 @@ export interface PluginUiHostApi {
         request: import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiOpenMediaSourcePickerRequestV1,
         options?: PluginCancellationOptions,
     ): Promise<import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiMediaSourcePickV1>;
+    /** Pick media while accepting linked photos that include an offline copy and attribution. */
+    openMediaSourcePickerWithLinkedImages?(
+        request: import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiOpenMediaSourcePickerRequestV1,
+        options?: PluginCancellationOptions,
+    ): Promise<import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiMediaSourcePickWithLinkedImagesV1>;
     /** Open Event authoring with omitted account/Machine left unselected; never configure or enroll on open. */
     openAutomationEvent(request: OpenAutomationEventRequest, options?: PluginCancellationOptions): Promise<void>;
     /** Settle this exact ephemeral mount once with strict input or cancellation. */
