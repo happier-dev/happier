@@ -8,6 +8,8 @@ import {
   PluginAvailabilityActionHttpPathsV1,
   PluginAvailabilityIntentReadActionInputV1Schema,
   PluginAvailabilityIntentReadActionOutputV1Schema,
+  PluginAvailabilityIntentsListActionInputV1Schema,
+  PluginAvailabilityIntentsListActionOutputV1Schema,
 } from '@happier-dev/protocol/plugins/availability/actions';
 
 import { createDaemonControlAuthGuard } from '@/daemon/controlAuth';
@@ -65,14 +67,14 @@ function readOptionalOption(args: readonly string[], name: string): string | nul
  * that test boundary explicit and deterministic: real storage logic is used,
  * while only its authenticated HTTP/system port is supplied by the harness.
  */
-function createPackedTestAccountStorageDependencies(): AccountPluginDataStorageHostDependencies {
+function createPackedTestAccountStorageDependencies(resolveBaseUrl: () => string): AccountPluginDataStorageHostDependencies {
   const fixtureCredentials = packedTestAccountCredentials;
 
   return {
     readCredentials: async () => fixtureCredentials,
     isCurrentAccount: (credentials) => credentials.token === fixtureCredentials.token,
     resolveAccountScopeKey: () => 'packed-test-account',
-    resolveBaseUrl: () => 'https://packed-test-account.invalid',
+    resolveBaseUrl,
     resolveAccountEncryptionCurrentness: async () => ({
       mode: 'plain' as const,
       version: 1,
@@ -126,9 +128,13 @@ export async function runPackedTestDaemonHost(args: readonly string[]): Promise<
     pluginId: connectedAccountsFixturePluginId ?? 'happier.packed.connected-accounts-unavailable',
     runtimeRegistry: pluginReloadController,
   });
-  const accountStorageDependencies = createPackedTestAccountStorageDependencies();
   const app = fastify({ logger: false });
   let capturedServerUrl: string | null = null;
+  const resolveAccountBaseUrl = () => {
+    if (!capturedServerUrl) throw new Error('Packed test HTTP boundary is not listening');
+    return capturedServerUrl;
+  };
+  const accountStorageDependencies = createPackedTestAccountStorageDependencies(resolveAccountBaseUrl);
   const managedResourceHomeId = 'packed-test-home';
   const managedResourceController = { machineId: 'packed-test-machine', installationId: 'packed-test-installation' };
   const runtimeOwner = createDaemonPluginRuntimeOwner({
@@ -140,14 +146,34 @@ export async function runPackedTestDaemonHost(args: readonly string[]): Promise<
     managedResourcePreflight: {
       credentials: packedTestAccountCredentials,
       get serverUrl() {
-        if (!capturedServerUrl) throw new Error('Packed test HTTP boundary is not listening');
-        return capturedServerUrl;
+        return resolveAccountBaseUrl();
       },
       homeId: managedResourceHomeId,
       controller: managedResourceController,
     },
     reconcileConnectedAccountPurposePublication:
       connectedAccounts.reconcileRegistryPublication,
+  });
+  const defaultPluginAvailability = {
+    availabilityCursor: 0,
+    hostingCapability: { enabled: false },
+    intent: null,
+    release: null,
+    uiArtifacts: [],
+    packageAssets: [],
+  };
+  // The fixture Account has no plugin preferences or published releases. Return
+  // its default facts through the same authenticated named-read path as a Home.
+  app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], async (request, reply) => {
+    if (request.headers.authorization !== `Bearer ${packedTestAccountCredentials.token}`) return reply.code(401).send();
+    const parsed = PluginAvailabilityIntentsListActionInputV1Schema.safeParse(request.body);
+    if (!parsed.success || !parsed.data.pluginIds) return reply.code(400).send();
+    return PluginAvailabilityIntentsListActionOutputV1Schema.parse({
+      availabilityCursor: defaultPluginAvailability.availabilityCursor,
+      pluginIds: parsed.data.pluginIds,
+      intentReads: parsed.data.pluginIds.map(pluginId => ({ pluginId, response: defaultPluginAvailability })),
+      failedPluginIds: [],
+    });
   });
   // The same isolated Account boundary supports canonical removal preflight.
   // It cannot model managed machines, so provider declarations fail closed.
@@ -161,8 +187,7 @@ export async function runPackedTestDaemonHost(args: readonly string[]): Promise<
       || input.controller.installationId !== managedResourceController.installationId) return reply.code(403).send();
     const plugin = (await runtimeOwner.readCatalog()).find(entry => entry.pluginId === input.pluginId);
     if (!plugin?.manifest || (plugin.manifest.contributes?.machineProvisioners?.length ?? 0) > 0) return reply.code(409).send();
-    return PluginAvailabilityIntentReadActionOutputV1Schema.parse({ availabilityCursor: 0,
-      hostingCapability: { enabled: false }, intent: null, release: null, uiArtifacts: [], packageAssets: [],
+    return PluginAvailabilityIntentReadActionOutputV1Schema.parse({ ...defaultPluginAvailability,
       managedResources: [], managedResourcesReviewed: true });
   });
   const requireControlAuth = createDaemonControlAuthGuard(controlToken);
@@ -209,9 +234,9 @@ export async function runPackedTestDaemonHost(args: readonly string[]): Promise<
     if (!daemonLockHandle) {
       throw new Error('Packed plugin daemon could not acquire exclusive home ownership');
     }
-    await runtimeOwner.initialize();
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
     capturedServerUrl = address;
+    await runtimeOwner.initialize();
     const parsedAddress = new URL(address);
     const httpPort = Number.parseInt(parsedAddress.port, 10);
     const ready: PackedTestDaemonReady = Object.freeze({
