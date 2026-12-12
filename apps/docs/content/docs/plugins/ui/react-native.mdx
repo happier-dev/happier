@@ -1425,6 +1425,36 @@ polling timer. Optional `barMotion` supplies `identity` (`bucket`/`slot`),
   ] }]} />
 ```
 
+### Daily usage and public records
+
+`UsageDailyChart` draws the series you supply and offers exact values using the
+same series. Keep a missing measurement as `null`. Supply zero only when you
+observed zero.
+
+```tsx
+import { UsageDailyChart, UsagePersonalRecords } from '@happier-dev/plugin-ui/components';
+
+<UsageDailyChart gap={8} testID="daily-requests" chart={{
+  label: 'Daily requests',
+  summary: 'Monday: 18 requests. Tuesday: unreported.',
+  series: [{ id: 'requests', label: 'Requests', points: [
+    { id: 'mon', x: 'Mon', y: 18 },
+    { id: 'tue', x: 'Tue', y: null },
+  ] }],
+}} />
+```
+
+`UsagePersonalRecords` can render a published profile or another public
+Resource. Project the admitted fields into labeled rows. Include the period when
+it is absent from the surrounding frame, and omit withheld records from the
+model.
+
+```tsx
+<UsagePersonalRecords label="Activity records" caption="Last 30 days"
+  paint={{ accent: theme.colors.accent, paper: theme.colors.surface, dark: false }}
+  model={[{ id: 'streak', title: 'Longest streak', detail: 'Observed activity', value: '5 days' }]} />
+```
+
 ### IntervalTimeline
 
 Import `IntervalTimeline` from `@happier-dev/plugin-ui/components` or the
@@ -1909,6 +1939,27 @@ Resource owner. A visible pane remains active even when another pane has focus;
 presentation activity is not keyboard authority. A standalone mount without
 host activity retains the existing live behavior. Raw imperative
 `watchResource` calls remain caller-owned until their unsubscribe function runs.
+
+For Account Usage, use the qualified host-read reference `{ hostRead:
+'usage.query', input: { queries: [query] } }`. The `query` is an item from
+`UsageActionInputById['usage.query']['queries']` in `@happier-dev/plugin-sdk/actions`.
+The host resolves the calling Account and normalizes the query. Use the same
+reference for a snapshot read and its watch. A watch event invalidates the
+snapshot, so re-read the reference to obtain the updated result. In a mounted
+surface, `useLivePluginResource(reference)` handles that lifecycle for you.
+
+```tsx
+import { useLivePluginResource } from '@happier-dev/plugin-ui';
+
+const usage = useLivePluginResource({
+  hostRead: 'usage.query',
+  input: { queries: [{ period: { relative: '30days' }, metric: 'tokens' }] },
+});
+```
+
+Read `results` from the decoded JSON Resource content. Each slice carries the
+shown query and source state alongside the data. Use those fields to label
+partial or unavailable data and preserve missing measurements in your chart.
 
 In 0.3 development source, the `connectedServices.quota.get` Resource accepts
 personal sources. `readResource` and `watchResource` return
