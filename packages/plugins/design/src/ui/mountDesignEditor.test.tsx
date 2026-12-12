@@ -385,6 +385,12 @@ describe('hosted Design editor mounted observation', () => {
             missingAlt = false;
             await click('Preflight');
             expect(host.textContent).toContain('The text backdrop could not be measured.');
+            const checks = () => host.querySelector('[aria-label="Design checks"]');
+            expect(checks()?.textContent).toContain('Contrast AA: Not checked');
+            expect(checks()?.textContent).toContain('Image resolution: Not checked');
+            await click('Send to Social');
+            expect(checks()?.textContent).toContain('Contrast AA: Not checked');
+            await click('Image');
             await click('Save as image');
             expect(host.textContent).toContain('Image saved to Artifacts.');
             expect(openSurface).not.toHaveBeenCalled();

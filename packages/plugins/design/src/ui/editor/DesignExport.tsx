@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { designPngArchive, saveDesignFile } from './designDownload.js';
 import { DESIGN_CODE_EXPORT_FORMATS, DESIGN_RASTER_SCALES, DESIGN_TOKEN_EXPORT_FORMATS, type DesignRasterScale } from '../../artifacts/designExport.js';
-import type { DesignLintIssueV1 } from '../../artifacts/designLint.js';
+import type { DesignLintChecksV1, DesignLintIssueV1 } from '../../artifacts/designLint.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { rasterizeMountedDesignFrame } from '../../render/mountedDesignRender.js';
 import { resolveDesignRenderScene } from '../../render/resolveDesignRenderScene.js';
@@ -15,10 +15,22 @@ type DesignExportTarget = Readonly<{ frameId: string; frameRevision: number; vie
 export type DesignExportIssue = Readonly<{ issue: DesignLintIssueV1; viewportId: string }>;
 export type DesignRenderExports = Readonly<{
   pdf(target: DesignExportTarget, pages?: readonly DesignExportTarget[]): Promise<Blob>;
-  preflight(target: DesignExportTarget, scale?: DesignRasterScale): Promise<readonly DesignExportIssue[]>;
+  preflight(target: DesignExportTarget, scale?: DesignRasterScale): Promise<{
+    issues: readonly DesignExportIssue[];
+    checks?: DesignLintChecksV1;
+  }>;
   saveImage?(target: DesignExportTarget): Promise<readonly DesignExportIssue[] | void>;
   sendToSocial?(targets: readonly DesignExportTarget[]): Promise<readonly DesignExportIssue[] | void>;
 }>;
+
+const DESIGN_CHECKS = {
+  contrast: 'Contrast AA',
+  safeZone: 'Safe zone',
+  imageResolution: 'Image resolution',
+  altText: 'ALT text',
+} satisfies Record<keyof DesignLintChecksV1, string>;
+
+const CHECK_STATUS = { passed: 'Passed', issues: 'Issues', not_checked: 'Not checked' } satisfies Record<DesignLintChecksV1[keyof DesignLintChecksV1], string>;
 
 type DownloadFile = Readonly<{ name: string; hint: string } & (
   | { format: DesignEditorExportFormat; type: string }
@@ -165,6 +177,9 @@ export function DesignExport({ work, placement, modeId, revision, readCode, rast
   const [fix, setFix] = useState<{ item: DesignExportIssue; alt: string }>();
   const [preview, setPreview] = useState<{ work: DesignWorkV1; key: string; image: Blob }>();
   const [status, setStatus] = useState<{ work: DesignWorkV1; key: string; message: string; issues?: readonly DesignExportIssue[]; failed?: boolean }>();
+  const [preflight, setPreflight] = useState<{ work: DesignWorkV1; key: string; checks: DesignLintChecksV1 }>();
+  const checkKey = JSON.stringify([placement.key, modeId, scale]);
+  const checks = preflight?.work === work && preflight.key === checkKey ? preflight.checks : undefined;
   const { frameId, viewport } = placement;
   const targetOf = (frameId: string, viewportId: string) => ({
     frameId, frameRevision: work.frames[frameId]!.frameRevision, viewportId, modeId,
@@ -281,7 +296,12 @@ export function DesignExport({ work, placement, modeId, revision, readCode, rast
           {renderExports?.saveImage ? <button type="button" className="dce-btn secondary sm" disabled={checking}
             onClick={() => void run('Saving image…', () => renderExports.saveImage!(targetOf(frameId, viewport.id)), 'Image saved to Artifacts.')}>Save as image</button> : null}
           {renderExports ? <button type="button" className="dce-btn secondary sm" disabled={checking}
-            onClick={() => void run('Checking frame…', () => renderExports.preflight(targetOf(frameId, viewport.id), scale), 'Preflight complete.')}>Preflight</button> : null}
+            onClick={() => void run('Checking frame…', async () => {
+              setPreflight(undefined);
+              const result = await renderExports.preflight(targetOf(frameId, viewport.id), scale);
+              if (result.checks) setPreflight({ work, key: checkKey, checks: result.checks });
+              return result.issues;
+            }, 'Preflight complete.')}>Preflight</button> : null}
           </div>
         </>
       ) : (
@@ -309,6 +329,14 @@ export function DesignExport({ work, placement, modeId, revision, readCode, rast
               'Images ready in Social.')}>Open Composer</button>
         </>
       )}
+      {pane !== 'Code' && checks ? (
+        <section aria-label="Design checks">
+          <small>Current frame · {scale}×</small>
+          <ul>{(Object.keys(DESIGN_CHECKS) as Array<keyof DesignLintChecksV1>).map(check => (
+            <li key={check}>{DESIGN_CHECKS[check]}: {CHECK_STATUS[checks[check]]}</li>
+          ))}</ul>
+        </section>
+      ) : null}
       {pane !== 'Code' && appliedAlt && onUndo ? <button type="button" className="dce-btn ghost sm" onClick={() => { onUndo(); setAppliedAlt(false); }}>Undo edit</button> : null}
       {current ? <div role={current.failed ? 'alert' : 'status'}>
         {current.failed && current.issues?.length ? null : current.message}

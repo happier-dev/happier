@@ -67,7 +67,7 @@ describe('Design Studio inner visual fidelity contracts', () => {
             readCode={async () => '<div />'}
             renderExports={{
               pdf: async () => new Blob(),
-              preflight: async () => [],
+              preflight: async () => ({ issues: [] }),
               saveImage: async () => {},
               sendToSocial: async () => {},
             }}

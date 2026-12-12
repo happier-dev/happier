@@ -296,7 +296,7 @@ describe('DesignCanvasEditor', () => {
     const saveImage = vi.fn(async () => undefined);
     const editor = await mount({
       work, chrome: 'touch', initialSelection: null,
-      renderExports: { pdf: async () => new Blob(), preflight: async () => [], saveImage },
+      renderExports: { pdf: async () => new Blob(), preflight: async () => ({ issues: [] }), saveImage },
     });
     await act(async () => editor.container.querySelector<HTMLButtonElement>('button[aria-label="More"]')!.click());
     await act(async () => editor.button('Export / Code')!.click());

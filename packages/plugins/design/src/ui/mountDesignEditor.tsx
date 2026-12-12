@@ -1540,7 +1540,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
     },
     async preflight(target, scale) {
-      return (await checkFrame(renderTarget(target), scale)).issues.map(issue => ({ issue, viewportId: target.viewportId }));
+      const result = await checkFrame(renderTarget(target), scale);
+      return { checks: result.checks, issues: result.issues.map(issue => ({ issue, viewportId: target.viewportId })) };
     },
     ...(!input.readOnly ? { saveImage: async (target: ExportTarget) => {
       const addressed = renderTarget(target);

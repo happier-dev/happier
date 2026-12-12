@@ -13,7 +13,18 @@ const issue = z.strictObject({
     nodeId: z.string(),
     message: z.string(),
 });
+const checkState = z.enum(['passed', 'issues', 'not_checked']);
+const checks = z.strictObject({
+    contrast: checkState,
+    safeZone: checkState,
+    imageResolution: checkState,
+    altText: checkState,
+});
+export type DesignLintChecksV1 = z.output<typeof checks>;
+
 export const DesignLintResultV1Schema = z.object({
+    // Earlier render workers returned issues and counts only.
+    checks: checks.optional(),
     issues: z.array(issue),
     summary: z.strictObject({ errors: z.number().int().nonnegative(), warnings: z.number().int().nonnegative() }),
 });
@@ -134,6 +145,9 @@ export function lintDesignGeometry(frameId: string, viewport: Viewport, observat
     const { issues, summary, reporter } = lintResult();
     reportParameterBindings(reporter, frameId, observation.parameterBindings ?? []);
     const { safeZone, minimum } = viewportRules(viewport);
+    let observedText = false;
+    let observedImage = false;
+    let imageWithoutDimensions = false;
     for (const { nodeId, bounds, text, image, missingAlt } of observation.nodes) {
         const report = reporter(frameId, nodeId);
         reportBounds(report, {
@@ -141,6 +155,7 @@ export function lintDesignGeometry(frameId: string, viewport: Viewport, observat
             y: { start: bounds.y, end: bounds.y + bounds.height },
         }, viewport, safeZone);
         if (text) {
+            observedText = true;
             const background = text.backgrounds.reduce<Paint['background']>((behind, value) => {
                 const color = solid(value);
                 if (!color) return undefined;
@@ -150,7 +165,19 @@ export function lintDesignGeometry(frameId: string, viewport: Viewport, observat
             }, undefined);
             reportText(report, { color: text.color, size: text.fontSize, weight: text.fontWeight, background }, minimum);
         }
-        if (image || missingAlt) reportImage(report, image?.hasAlt ?? false, image, bounds, scale);
+        if (image || missingAlt) {
+            observedImage ||= Boolean(image);
+            imageWithoutDimensions ||= !image;
+            reportImage(report, image?.hasAlt ?? false, image, bounds, scale);
+        }
     }
-    return { issues, summary };
+    const codes = new Set(issues.map(issue => issue.code));
+    const state = (code: DesignLintIssueV1['code'], measured: boolean) => codes.has(code)
+        ? 'issues' : measured ? 'passed' : 'not_checked';
+    return { issues, summary, checks: {
+        contrast: state('low_contrast', observedText && !codes.has('contrast_not_checked')),
+        safeZone: state('safe_zone_overflow', safeZone !== undefined && observation.nodes.length > 0),
+        imageResolution: state('low_resolution_image', observedImage && !imageWithoutDimensions),
+        altText: state('missing_alt', observedImage),
+    } satisfies DesignLintChecksV1 };
 }

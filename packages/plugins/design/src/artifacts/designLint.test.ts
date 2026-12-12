@@ -72,3 +72,23 @@ it('warns when the measured image is displayed above its native resolution allow
     expect(lint([{ nodeId: 'logo', bounds: { ...bounds, width: 151 }, image }]).issues.map(issue => issue.code))
         .toEqual(['low_resolution_image']);
 });
+
+it('reports which checks were measured without turning missing evidence into a pass', () => {
+    const result = lint([
+        { nodeId: 'readable', bounds, text: solidText },
+        { nodeId: 'unmeasured', bounds, text: { ...solidText, backgrounds: [] } },
+        { nodeId: 'missing-image', bounds: { ...bounds, y: 1 }, missingAlt: true },
+    ]);
+    expect(result).toMatchObject({ checks: {
+        contrast: 'not_checked',
+        safeZone: 'issues',
+        imageResolution: 'not_checked',
+        altText: 'issues',
+    } });
+    expect(lint([{ nodeId: 'readable', bounds, text: solidText }])).toMatchObject({ checks: {
+        contrast: 'passed',
+        safeZone: 'passed',
+        imageResolution: 'not_checked',
+        altText: 'not_checked',
+    } });
+});
