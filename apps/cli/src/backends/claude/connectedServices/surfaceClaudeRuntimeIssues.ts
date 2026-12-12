@@ -489,13 +489,14 @@ function buildClaudeRuntimeExtraUsageMeter(
  */
 function buildClaudeRuntimeQuotaSnapshot(params: Readonly<{
     windows: readonly [NormalizedProviderUsageLimitDetailsV1, ...NormalizedProviderUsageLimitDetailsV1[]];
-    fetchedAt: number;
+    receivedAtMs: number;
     serviceId: RuntimeIssueConnectedService['serviceId'];
     profileId: string;
     source?: ClaudeQuotaSnapshotSource;
     evidenceKind?: ClaudeQuotaSnapshotEvidenceKind;
 }>): ConnectedServiceQuotaSnapshotV1 {
     const [primaryWindow] = params.windows;
+    const observedAtMs = primaryWindow.providerObservedAtMs ?? params.receivedAtMs;
     const source = params.source ?? 'runtime_event';
     const evidenceKind = params.evidenceKind ?? 'claude_runtime_usage_limit';
     const exact = params.windows.every((window) => window.utilization !== null);
@@ -507,10 +508,10 @@ function buildClaudeRuntimeQuotaSnapshot(params: Readonly<{
         providerId: 'claude',
         ...(primaryWindow.sourceProviderAccountId ? { activeAccountId: primaryWindow.sourceProviderAccountId } : {}),
         ...(primaryWindow.sourceProviderOrganizationId ? { providerOrganizationId: primaryWindow.sourceProviderOrganizationId } : {}),
-        fetchedAt: params.fetchedAt,
-        fetchedAtMs: params.fetchedAt,
+        fetchedAt: observedAtMs,
+        fetchedAtMs: observedAtMs,
         staleAfterMs: 300_000,
-        staleAtMs: params.fetchedAt + 300_000,
+        staleAtMs: observedAtMs + 300_000,
         planLabel: primaryWindow.planType,
         accountLabel: null,
         source,
@@ -518,7 +519,7 @@ function buildClaudeRuntimeQuotaSnapshot(params: Readonly<{
         evidence: {
             kind: evidenceKind,
             providerLimitId: resolveClaudeQuotaProviderLimitId(primaryWindow),
-            observedAtMs: params.fetchedAt,
+            observedAtMs,
         },
         meters: [
             ...params.windows.map((window) => buildClaudeRuntimeQuotaMeter(window, source)),
@@ -562,6 +563,7 @@ export async function recordClaudeRateLimitQuotaEvidence(
     void logPrefix;
     const [observedPrimaryWindow] = windows;
     if (!observedPrimaryWindow) return;
+    const receivedAtMs = Date.now();
     // Retain the response before any identity/delivery await. All launchers share this
     // request context, reset at dispatch/UserPromptSubmit; sidechain errors are not a window snapshot.
     const issued = requestContextBySession.get(session);
@@ -579,7 +581,6 @@ export async function recordClaudeRateLimitQuotaEvidence(
         : 'transcriptPath' in session
             ? { ...primaryWindow, sourceProviderAccountId: null, sourceProviderOrganizationId: null }
             : await enrichClaudeRuntimeEvidenceWithAccountIdentity(primaryWindow);
-    const observedAt = Date.now();
     void claudeQuotaSnapshotDeliveryOutbox.enqueueAndFlush({
         sessionId: session.client.sessionId,
         serviceId: target.serviceId,
@@ -590,7 +591,7 @@ export async function recordClaudeRateLimitQuotaEvidence(
             : {}),
         snapshot: buildClaudeRuntimeQuotaSnapshot({
             windows: [enrichedPrimaryWindow, ...otherWindows],
-            fetchedAt: observedAt,
+            receivedAtMs,
             serviceId: target.serviceId,
             profileId: target.profileId,
             source: 'in_band_provider_snapshot',
@@ -787,7 +788,7 @@ export async function surfaceClaudeRateLimitRuntimeIssue(
                     sourceProviderAccountId: enrichedDetails.sourceProviderAccountId,
                     sourceProviderOrganizationId: enrichedDetails.sourceProviderOrganizationId,
                 }, ...windows.slice(1)],
-                fetchedAt: occurredAt,
+                receivedAtMs: occurredAt,
                 serviceId: connectedServiceId,
                 profileId,
             }),

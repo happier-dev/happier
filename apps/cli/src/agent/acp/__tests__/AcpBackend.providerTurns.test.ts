@@ -77,6 +77,9 @@ function agent(directory: string): string {
                         loadingRequest = null; holdLoad = false; ok(message.id, {});
                     }
                     else if (message.method === 'session/prompt') {
+                        if (message.params.prompt.some(content => content.type === 'text' && content.text === 'unanswered prompt')) {
+                            continue;
+                        }
                         const id = turn++ + ':background';
                         notify({ sessionUpdate: 'tool_call', toolCallId: id, title: 'Bash', kind: 'execute', status: 'in_progress', rawInput: { command: 'fixture' } });
                         notify({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'completed', rawOutput: 'started' });
@@ -693,6 +696,16 @@ it('closes native work before waiting for a held provider plan publication', asy
         await backend.waitForResponseComplete();
     });
 });
+
+it('allows a new prompt after native close acknowledges without answering the previous prompt', async () => {
+    await fixture(async ({ backend }) => {
+        await backend.sendPrompt('owned', 'unanswered prompt');
+        await backend.cancel('owned');
+
+        await backend.sendPrompt('owned', 'successor');
+        await backend.waitForResponseComplete();
+    });
+}, 10_000);
 
 it('restarts an unresponsive native close within the graceful teardown bound', async () => {
     await fixture(async ({ backend }) => {

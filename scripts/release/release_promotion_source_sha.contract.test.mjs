@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import { createReleaseCliDryRunEnv, RELEASE_CLI_DRY_RUN_TIMEOUT_MS } from './releaseCliDryRunTestkit.mjs';
 import { evaluate } from './releaseConditionsTestkit.mjs';
+import { validateReleaseDispatch } from '../pipeline/release/validate-release-dispatch.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
@@ -296,6 +297,36 @@ test('active channel snapshot binds issue eligibility to the cumulative candidat
       assert.doesNotMatch(line, /--base-sha/);
       assert.match(line, /--candidate-sha "\$CANDIDATE_SHA"/);
     }
+  }
+});
+
+test('stable completion promotes main from the source the release was admitted with', async () => {
+  const channel = parse(await readFile(resolve(repoRoot, '.github/workflows/release-channel.yml'), 'utf8'));
+  const promote = parse(await readFile(resolve(repoRoot, '.github/workflows/promote-branch.yml'), 'utf8'));
+  const validate = promote.jobs.promote.steps.find((step) => step.name === 'Validate inputs').run;
+  const sha = 'b'.repeat(40);
+  // A hotfix is admitted by exact SHA: its branch diverges from dev, so dev cannot vouch for it.
+  for (const [profile, confirm, source] of [
+    ['hotfix', 'release dev to main', sha],
+    ['stable', 'release dev to main', 'dev'],
+    ['stable', 'reset main from dev', 'dev'],
+  ]) {
+    const admitted = validateReleaseDispatch({
+      environment: 'production', confirm, validationProfile: profile, authorizedPromotionSourceSha: sha,
+      ...(profile === 'hotfix' ? { hotfixBaseRef: 'ui-web-v0.2.0' } : {}), releaseNotesId: '2026-12-06.1',
+      operationId: 'rel_release01', attemptId: 'attempt_1',
+    });
+    assert.equal(admitted.sourceRef, source);
+    const needs = { plan: { outputs: { value: JSON.stringify({ source_ref: admitted.sourceRef, source_sha: sha }) } } };
+    const inputs = { confirm, dry_run: false, environment: 'production' };
+    const wired = Object.fromEntries(Object.entries(channel.jobs.promote_main.with).map(([key, value]) => [key,
+      typeof value === 'string' && value.includes('${{') ? String(evaluate(value.trim(), inputs, needs)) : String(value)]));
+    assert.equal(wired.source, source, `${profile} / ${confirm}`);
+    assert.equal(wired.source_sha, sha);
+    const checked = spawnSync('bash', ['-c', validate], { encoding: 'utf8', env: { ...process.env,
+      INPUT_SOURCE: wired.source, INPUT_SOURCE_SHA: wired.source_sha, INPUT_TARGET: wired.target, INPUT_MODE: wired.mode,
+      INPUT_DRY_RUN: wired.dry_run, INPUT_ALLOW_RESET: wired.allow_reset, INPUT_CONFIRM: wired.confirm } });
+    assert.equal(checked.status, 0, checked.stderr);
   }
 });
 

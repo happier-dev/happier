@@ -7244,6 +7244,7 @@ export const es: TranslationStructure = {
     pendingRequests: "Solicitudes pendientes",
     activity: "Actividad",
     thinking: "Pensando",
+    thinkingGroupCount: ({ count }: { count: number }) => `Pensando ×${count}`,
     thinkingSince: "Pensando desde",
     thinkingLevel: "Nivel de pensamiento",
     peerReportFrom: ({ name }: { name: string }) => `Informe de ${name}`,

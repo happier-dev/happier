@@ -1,5 +1,10 @@
 import type { UsageData } from './schemas';
 
+const TURN_AGGREGATE_USAGE_KEYS: ReadonlySet<string> = new Set([
+    'acp-prompt-usage',
+    'acp-session-update-usage',
+]);
+
 function asRecord(value: unknown): Record<string, unknown> | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     return value as Record<string, unknown>;
@@ -66,10 +71,13 @@ export function buildUsageDataFromTokenCountMessage(raw: unknown): UsageData | n
 
     const contextUsedTokens = readContextUsedTokens(record) ?? (nestedTokens ? readContextUsedTokens(nestedTokens) : null);
     const contextWindowTokens = readContextWindowTokens(record) ?? (nestedTokens ? readContextWindowTokens(nestedTokens) : null);
+    const key = typeof record.key === 'string' ? record.key.trim() : '';
+    const isTurnAggregate = TURN_AGGREGATE_USAGE_KEYS.has(key);
 
     return {
         ...usage,
         ...(contextUsedTokens !== null ? { context_used_tokens: contextUsedTokens } : {}),
         ...(contextWindowTokens !== null ? { context_window_tokens: contextWindowTokens } : {}),
+        ...(isTurnAggregate ? { context_usage_scope: 'turn_aggregate' } : {}),
     };
 }

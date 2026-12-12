@@ -63,6 +63,54 @@ test('source CI requires the real native fingerprint/runtime comparison', async 
   assert.ok(job.steps.some((step) => step.name === 'Install baseline native inputs independently'));
 });
 
+test('source CI compares native inputs with the latest stable release, so a superseded push cannot hide a change', async (t) => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const { default: YAML } = await import('yaml');
+  const workflow = YAML.parse(fs.readFileSync(new URL('../../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
+  const steps = workflow.jobs['native-runtime-policy'].steps;
+  const baseline = steps.find((step) => step.id === 'baseline');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'native-runtime-baseline-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const commit = (file, contents) => {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), contents);
+    git('add', '.');
+    git('-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', file);
+    return git('rev-parse', 'HEAD');
+  };
+  const manifest = (runtime) => JSON.stringify({ happierExpoRuntimeVersion: runtime });
+  git('init', '-q');
+  // Use the real release-baseline owner; only Git/remote history is a fixture.
+  commit('scripts/pipeline/release/compute-versioned-component-changes.mjs',
+    `export { resolveLatestStableReleaseBaseline } from ${JSON.stringify(new URL('../release/compute-versioned-component-changes.mjs', import.meta.url).href)};`);
+  const stable = commit('apps/ui/package.json', manifest('runtime-a'));
+  git('branch', 'main');
+  git('tag', 'ui-web-v0.2.0');
+  const supersededNativeChange = commit('apps/ui/patches/native.patch', 'native change without a bump');
+  const unrelatedPush = commit('apps/cli/fix.ts', 'unrelated');
+  const bumped = commit('apps/ui/package.json', manifest('runtime-b'));
+  git('clone', '-q', '--bare', '.', path.join(root, 'remote.git'));
+  git('remote', 'add', 'origin', path.join(root, 'remote.git'));
+  const resolve = (head, before) => {
+    git('read-tree', '-u', '--reset', head);
+    const output = path.join(root, `output-${head}`);
+    execFileSync('bash', ['-c', baseline.run], { cwd: root, stdio: ['ignore', 'ignore', 'inherit'],
+      env: { ...process.env, HEAD_SHA: head, BASE_SHA: before, GITHUB_SHA: head, GITHUB_OUTPUT: output } });
+    return Object.fromEntries(fs.readFileSync(output, 'utf8').trim().split('\n').map((line) => line.split('=')));
+  };
+  assert.deepEqual(resolve(unrelatedPush, supersededNativeChange), { sha: stable, same_runtime: 'true' });
+  assert.deepEqual(resolve(bumped, unrelatedPush), { sha: stable, same_runtime: 'false' });
+
+  // A new runtime already separates old binaries from new JavaScript, so the paired install has nothing to decide.
+  const comparison = steps.slice(steps.indexOf(baseline) + 1);
+  assert.ok(comparison.some((step) => /check-native-runtime\.mjs/.test(step.run ?? '')));
+  for (const step of comparison) assert.equal(step.if, "${{ steps.baseline.outputs.same_runtime == 'true' }}", step.name ?? step.uses);
+});
+
 // Expo 0.15.4 labels the complete config require graph expoConfigPlugins.
 // Substitute only the external Expo CLI, leaving comparison and hashing real.
 for (const change of ['releaseRings', 'configDependency', 'nativeModule', 'expoConfig', 'nativeDir', 'pluginOutput', 'gradle', 'podfile', 'sharedNativeInput']) {

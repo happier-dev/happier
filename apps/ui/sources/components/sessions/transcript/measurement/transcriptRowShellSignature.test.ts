@@ -36,6 +36,19 @@ describe('resolveTranscriptItemActiveThinkingMessageId', () => {
         expect(resolveTranscriptItemActiveThinkingMessageId(messageItem('thinking-1'), null)).toBeNull();
     });
 
+    it('maps an active grouped thinking message back to the representative row message', () => {
+        const item: TranscriptRowShellItem = {
+            kind: 'message',
+            id: 'thinking-1',
+            messageId: 'thinking-1',
+            createdAt: 1,
+            seq: 1,
+            thinkingGroupMessageIds: ['thinking-1', 'thinking-2'],
+        };
+
+        expect(resolveTranscriptItemActiveThinkingMessageId(item, 'thinking-2')).toBe('thinking-1');
+    });
+
     it('recognizes active thinking messages nested inside turn rows', () => {
         const turn: TranscriptTurn = {
             id: 'turn-1',
@@ -730,6 +743,61 @@ describe('buildTranscriptRowShellSignature', () => {
             });
 
             expect(signature.rowState).toBe('stable');
+        });
+
+        it('invalidates a grouped thinking row when any grouped message revision changes', () => {
+            const item: TranscriptRowShellItem = {
+                kind: 'message',
+                id: 'thinking-1',
+                messageId: 'thinking-1',
+                createdAt: 1,
+                seq: 1,
+                thinkingGroupMessageIds: ['thinking-1', 'thinking-2'],
+            };
+            const messagesById = {
+                'thinking-1': thinkingMessage('thinking-1'),
+                'thinking-2': thinkingMessage('thinking-2'),
+            };
+
+            const before = buildSignature({
+                item,
+                messagesById,
+                revisionsById: { 'thinking-1': 1, 'thinking-2': 1 },
+                activeThinkingMessageId: null,
+                sessionActive: false,
+            });
+            const after = buildSignature({
+                item,
+                messagesById,
+                revisionsById: { 'thinking-1': 1, 'thinking-2': 2 },
+                activeThinkingMessageId: null,
+                sessionActive: false,
+            });
+
+            expect(after.structuralKey).not.toBe(before.structuralKey);
+        });
+
+        it.each([null, 'thinking-2'])('keeps grouped tail measurements while the second thought streams (pulse %s)', (activeThinkingMessageId) => {
+            const item: TranscriptRowShellItem = {
+                kind: 'message',
+                id: 'thinking-1',
+                messageId: 'thinking-1',
+                createdAt: 1,
+                seq: 1,
+                thinkingGroupMessageIds: ['thinking-1', 'thinking-2'],
+            };
+            const messagesById = {
+                'thinking-1': thinkingMessage('thinking-1'),
+                'thinking-2': thinkingMessage('thinking-2'),
+            };
+            const build = (revision: number) => buildSignature({
+                item, messagesById, activeThinkingMessageId,
+                revisionsById: { 'thinking-1': 1, 'thinking-2': revision },
+                latestCommittedActivityKey: 'thinking-2',
+                sessionActive: true,
+            });
+            expect(build(1).rowState).toBe('thinking');
+            expect(build(2).structuralKey).toBe(build(1).structuralKey);
         });
 
         it('keeps the ACTIVE thinking block growing-classified', () => {

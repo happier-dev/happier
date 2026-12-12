@@ -3404,13 +3404,30 @@ diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/ENRMSpoile
 diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/EmphasisRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/EmphasisRenderer.m
 --- a/node_modules/react-native-enriched-markdown/ios/renderer/EmphasisRenderer.m
 +++ b/node_modules/react-native-enriched-markdown/ios/renderer/EmphasisRenderer.m
-@@ -8,5 +8,5 @@
+@@ -1,4 +1,5 @@
+ #import "EmphasisRenderer.h"
++#import "CodeBackground.h"
+ #import "FontUtils.h"
+ #import "MarkdownASTNode.h"
+ #import "RenderContext.h"
+@@ -7,7 +8,7 @@
+ #import <React/RCTFont.h>
 
  @implementation EmphasisRenderer {
 -  RendererFactory *_rendererFactory;
 +  __weak RendererFactory *_rendererFactory;
    StyleConfig *_config;
  }
+
+@@ -50,7 +51,7 @@
+                                 attrs[NSFontAttributeName] ?: cachedFontFromBlockStyle(blockStyle, context);
+                             UIFont *resolvedFont = nil;
+
+-                            if (emphasisFontFamily.length > 0) {
++                            if (emphasisFontFamily.length > 0 && !attrs[CodeAttributeName]) {
+                               resolvedFont = [RCTFont updateFont:currentFont
+                                                       withFamily:emphasisFontFamily
+                                                             size:nil
 diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/HeadingRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/HeadingRenderer.m
 --- a/node_modules/react-native-enriched-markdown/ios/renderer/HeadingRenderer.m
 +++ b/node_modules/react-native-enriched-markdown/ios/renderer/HeadingRenderer.m
@@ -3424,13 +3441,30 @@ diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/HeadingRen
 diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/LinkRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/LinkRenderer.m
 --- a/node_modules/react-native-enriched-markdown/ios/renderer/LinkRenderer.m
 +++ b/node_modules/react-native-enriched-markdown/ios/renderer/LinkRenderer.m
-@@ -7,5 +7,5 @@
+@@ -1,4 +1,5 @@
+ #import "LinkRenderer.h"
++#import "CodeBackground.h"
+ #import "FontUtils.h"
+ #import "RenderContext.h"
+ #import "RendererFactory.h"
+@@ -6,7 +7,7 @@
+ #import <React/RCTFont.h>
 
  @implementation LinkRenderer {
 -  RendererFactory *_rendererFactory;
 +  __weak RendererFactory *_rendererFactory;
    StyleConfig *_config;
  }
+
+@@ -59,7 +60,7 @@
+                               newAttributes[NSUnderlineStyleAttributeName] = underlineStyle;
+                             }
+
+-                            if (linkFontFamily.length > 0) {
++                            if (linkFontFamily.length > 0 && !attrs[CodeAttributeName]) {
+                               UIFont *currentFont = attrs[NSFontAttributeName];
+                               if (currentFont) {
+                                 UIFont *linkFont = [RCTFont updateFont:currentFont
 diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/ListItemRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/ListItemRenderer.m
 --- a/node_modules/react-native-enriched-markdown/ios/renderer/ListItemRenderer.m
 +++ b/node_modules/react-native-enriched-markdown/ios/renderer/ListItemRenderer.m
@@ -3483,13 +3517,30 @@ diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/Strikethro
 diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/StrongRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/StrongRenderer.m
 --- a/node_modules/react-native-enriched-markdown/ios/renderer/StrongRenderer.m
 +++ b/node_modules/react-native-enriched-markdown/ios/renderer/StrongRenderer.m
-@@ -8,5 +8,5 @@
+@@ -1,4 +1,5 @@
+ #import "StrongRenderer.h"
++#import "CodeBackground.h"
+ #import "FontUtils.h"
+ #import "MarkdownASTNode.h"
+ #import "RenderContext.h"
+@@ -7,7 +8,7 @@
+ #import <React/RCTFont.h>
 
  @implementation StrongRenderer {
 -  RendererFactory *_rendererFactory;
 +  __weak RendererFactory *_rendererFactory;
    StyleConfig *_config;
  }
+
+@@ -48,7 +49,7 @@
+
+                             UIFont *resolvedFont = currentFont;
+
+-                            if (strongFontFamily.length > 0) {
++                            if (strongFontFamily.length > 0 && !attrs[CodeAttributeName]) {
+                               NSString *weight = useNormalWeight ? nil : @"bold";
+                               resolvedFont = [RCTFont updateFont:currentFont
+                                                       withFamily:strongFontFamily
 diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/UnderlineRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/UnderlineRenderer.m
 --- a/node_modules/react-native-enriched-markdown/ios/renderer/UnderlineRenderer.m
 +++ b/node_modules/react-native-enriched-markdown/ios/renderer/UnderlineRenderer.m
@@ -3503,7 +3554,7 @@ diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/UnderlineR
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt
-@@ -1,12 +1,13 @@
+@@ -1,12 +1,15 @@
  package com.swmansion.enriched.markdown.renderer
 
  import android.content.Context
@@ -3511,14 +3562,16 @@ diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/c
 +import android.text.Spannable
  import android.text.SpannableStringBuilder
  import com.swmansion.enriched.markdown.parser.MarkdownASTNode
++import com.swmansion.enriched.markdown.spans.CodeSpan
  import com.swmansion.enriched.markdown.spans.ImageSpan
++import com.swmansion.enriched.markdown.spans.LinkSpan
  import com.swmansion.enriched.markdown.spans.MarginBottomSpan
  import com.swmansion.enriched.markdown.styles.StyleConfig
 +import com.swmansion.enriched.markdown.utils.text.MarkdownSpannableFactory
 
  class Renderer {
    private var cachedFactory: RendererFactory? = null
-@@ -35,7 +36,7 @@
+@@ -35,7 +38,7 @@
      document: MarkdownASTNode,
      onLinkPress: ((String) -> Unit)? = null,
      onLinkLongPress: ((String) -> Unit)? = null,
@@ -3527,7 +3580,20 @@ diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/c
      val factory =
        requireNotNull(cachedFactory) {
          "Renderer must be configured with a style before calling renderDocument."
-@@ -52,7 +53,8 @@
+@@ -48,11 +51,21 @@
+     val builder = SpannableStringBuilder()
+
+     renderNode(document, builder, onLinkPress, onLinkLongPress, factory)
++    // Keep the link's decoration and the code's font in both measurement and drawing.
++    for (code in builder.getSpans(0, builder.length, CodeSpan::class.java)) {
++      val start = builder.getSpanStart(code)
++      val end = builder.getSpanEnd(code)
++      if (builder.getSpans(start, end, LinkSpan::class.java).isEmpty()) continue
++      val flags = builder.getSpanFlags(code)
++      builder.removeSpan(code)
++      builder.setSpan(code.withLinkColor(), start, end, flags)
++    }
+
      // Remove trailing margin from last block element
      removeTrailingMargin(builder)
 
@@ -3678,3 +3744,26 @@ new file mode 100644
 +
 +  override fun toString(): String = buffer.toString()
 +}
+diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeSpan.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeSpan.kt
+--- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeSpan.kt
++++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeSpan.kt
+@@ -9,15 +9,18 @@
+ class CodeSpan(
+   private val styleCache: SpanStyleCache,
+   private val blockStyle: BlockStyle,
++  private val linked: Boolean = false,
+ ) : MetricAffectingSpan() {
+   override fun updateDrawState(tp: TextPaint) {
+     applyMonospacedFont(tp)
+-    tp.color = styleCache.codeColor
++    tp.color = if (linked) styleCache.linkColor else styleCache.codeColor
+   }
+
+   override fun updateMeasureState(tp: TextPaint) {
+     applyMonospacedFont(tp)
+   }
++
++  fun withLinkColor(): CodeSpan = CodeSpan(styleCache, blockStyle, linked = true)
+
+   private fun applyMonospacedFont(paint: TextPaint) {
+     paint.textSize = if (styleCache.codeFontSize > 0) styleCache.codeFontSize else blockStyle.fontSize

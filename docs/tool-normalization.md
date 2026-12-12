@@ -123,6 +123,14 @@ its other details; collapsed summary text does not activate media loading. User
 message attachments retain their inline presentation. This requires both
 the corrected CLI writer and UI renderer; it introduces no new server wire format.
 
+### Claude SendUserFile (development source)
+
+The `SendUserFile` card lists Claude's confirmed delivery entries from native tool results,
+including the metadata wrapper used by SDK sessions. The existing session file viewer opens
+references that resolve within the session workspace when the transcript grants file access.
+Other confirmed entries appear as filenames. The card uses the file on the session machine
+and requires Claude to supply the delivery metadata in the transcript.
+
 ### 3) App rendering normalization (fallback)
 
 The app prefers V2 (`_happier.canonicalToolName`) when present. For sessions without `_happier` metadata (legacy + Claude local-control),

@@ -277,3 +277,18 @@ for (const mode of ['standard', 'nightly']) {
     assert.deepEqual(server.identity, { sourceSha: 'a'.repeat(40), verified: false, product: 'server', version: '0.2.21' });
   });
 }
+
+test('dev status does not wait on a channel promotion that only production performs', () => {
+  const dev = {
+    RELEASE_RUN: '42', RELEASE_RUN_URL: 'https://github.com/happier-dev/happier/actions/runs/42',
+    RELEASE_RUN_NAME: 'RELEASE', RELEASE_CHANNEL: 'dev', SOURCE_SHA: 'a'.repeat(40),
+    CANDIDATE_RESULT: 'success', IMMUTABLE_VERIFICATION_RESULT: 'success', RELEASE_VERIFY_RESULT: 'success',
+    REQUEST_SERVER: 'true', SERVER_CANDIDATE_RESULT: 'success', SERVER_VERSION: '1.2.3-dev.4', SERVER_RESULT: 'success',
+  };
+  const withoutPromotion = projectReleaseStatus('standard', dev);
+  // release-channel.yml reports 'skipped' for every non-production channel since preview publication retired.
+  const withSkippedPromotion = projectReleaseStatus('standard', { ...dev, CHANNEL_PROMOTION_RESULT: 'skipped' });
+  assert.equal(withSkippedPromotion.surfaces.find((surface) => surface.id === 'channel_promotion')?.state, 'not_requested');
+  assert.notEqual(withSkippedPromotion.terminal, 'partial');
+  assert.equal(withSkippedPromotion.terminal, withoutPromotion.terminal);
+});

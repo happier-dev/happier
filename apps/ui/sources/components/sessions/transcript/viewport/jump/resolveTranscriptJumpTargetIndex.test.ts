@@ -97,6 +97,18 @@ describe('resolveTranscriptJumpTargetIndex', () => {
         });
     });
 
+    it('finds a loaded non-leading thought by its own route and sequence', () => {
+        expect(resolveTranscriptJumpTargetIndex({
+            target: { kind: 'route-message-id', routeMessageId: 'server:msg-2300', seqHint: 2300 },
+            items: [{ kind: 'message', messageId: 'msg-2200', seq: 2200,
+                thinkingGroupMessageIds: ['msg-2200', 'msg-2300'] }],
+            resolveSeqForMessageId,
+            resolveRouteMessageIdForMessageId,
+            hasMoreOlder: true,
+            hasMoreNewer: false,
+        })).toMatchObject({ status: 'found', index: 0, seq: 2300, routeMessageId: 'server:msg-2300' });
+    });
+
     it('uses block and role identity when route and seq are shared by multiple mounted rows', () => {
         const result = resolveTranscriptJumpTargetIndex({
             target: {

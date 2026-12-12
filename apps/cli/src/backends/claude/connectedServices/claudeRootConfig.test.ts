@@ -53,7 +53,7 @@ describe('reconcileClaudeAccountScopedRootConfig', () => {
 
   it('preserves current provider-owned state for the exact same credential provenance', () => {
     const rootConfig = {
-      oauthAccount: { emailAddress: 'current@example.test' },
+      oauthAccount: { accountUuid: 'current-account', emailAddress: 'current@example.test' },
       additionalModelOptionsCache: [{ value: 'claude-fable-5' }],
     };
     expect(reconcileClaudeAccountScopedRootConfig({

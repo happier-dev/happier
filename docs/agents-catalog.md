@@ -93,8 +93,12 @@ delegation retain their existing semantics.
 The session-control compatibility reader derives an implicit Plan request from
 legacy permission metadata only when the advertised or static options actually
 contain that mode. Explicit requested modes retain their pending state even when
-discovery is unavailable. ACP usage notifications remain the authority for live
-context counts; a mode descriptor or model name cannot supply usage telemetry.
+discovery is unavailable.
+
+In development, Antigravity's composer reports active context from ACP
+`usage_update` occupancy. The transcript reducer keeps that reading when ACP
+sends turn totals in the prompt response or in a session update. Those totals
+remain available as token usage.
 
 ### ACP startup failures (development source)
 
@@ -710,15 +714,19 @@ Claude pool sessions can proactively switch accounts during a turn through the
 shared `CLAUDE_CONFIG_DIR` home. The catalog's provider-owned auth descriptor
 declares in-turn application; the shared generation writer and verifier prove
 the selected profile, generation and native auth using that account's current
-credential. Credential revisions fence token writes; a missing committed revision
-or a refresh after commit does not reject application to the same account. The current
-request finishes on the old account and the next request reads the new credentials
+credential. Spawn and shared generation application use the same Claude config
+reconciler to repair an account or organization mismatch and clear stale account
+caches while preserving workspace trust. Credential revisions fence token writes.
+A missing committed revision or a refresh after commit does not reject
+application to the same account. The current request finishes on the old account
+and the next request reads the new credentials
 (maintainer live proof, 2026-07-08). External token injection, such as Codex, still
 requires exact runtime identity and refresh-selection resync. The shared predictive
 policy retains suppression or turn-boundary deferral for descriptors that do not
 support in-turn application, and predictive switching cannot fall back to a restart.
 Quota suppression and request-failure reasons use the existing default-on daemon
-quota diagnostic file log.
+quota diagnostic file log. Claude runtime quota snapshots use the event's timestamp
+when supplied and fall back to receipt time for untimestamped evidence.
 
 Claude OAuth profile normalization belongs to
 `packages/protocol/src/providers/claude/oauthProfile.ts`; the agents package

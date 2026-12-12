@@ -1601,6 +1601,7 @@ export class AcpBackend implements AgentBackend {
     const connection = this.connection;
     this.process = null;
     this.connection = null;
+    this.activePromptRpc = null;
     this.acpSessionId = null;
     this.negotiatedSessionCapabilities = NO_NEGOTIATED_ACP_SESSION_CAPABILITIES;
     this.negotiatedSessionLoadSupport = null;
@@ -4853,7 +4854,8 @@ export class AcpBackend implements AgentBackend {
    * the plan publication barrier because an in-flight metadata write cannot be undone.
    */
   private async cancelProviderSession(sessionId: string, sessionEnding: boolean): Promise<void> {
-    const foregroundCancellation = this.activePromptRpc && this.connection
+    const activePromptRpc = this.activePromptRpc;
+    const foregroundCancellation = activePromptRpc && this.connection
       ? this.connection.peer.cancel({ sessionId })
         .catch((error) => logger.debug('[AcpBackend] Error cancelling foreground before session close:', error))
       : undefined;
@@ -4878,10 +4880,13 @@ export class AcpBackend implements AgentBackend {
     } else {
       try {
         const outcome = await withGracefulTeardownBound(Promise.all([
-          this.connection.peer.closeSession({ sessionId }), foregroundCancellation,
+          this.connection.peer.closeSession({ sessionId }),
+          foregroundCancellation,
+          // Close acknowledges the session, while the old prompt can still hold admission.
+          activePromptRpc?.settled,
         ]));
         if (outcome === 'timed_out') {
-          logger.debug('[AcpBackend] Provider session close exceeded the graceful teardown bound; restarting connection');
+          logger.warnFile('[AcpBackend] Native session close or foreground prompt did not settle; restarting connection');
           await this.cleanupInitializedProcessConnection({ graceMs: 250 });
           await sourceStopped;
           await this.loadSession(sessionId);
@@ -4976,9 +4981,6 @@ export class AcpBackend implements AgentBackend {
     if (!settledInTime) {
       logger.debug('[AcpBackend] Cancellation acknowledgement or prompt RPC did not settle; closing the ACP connection');
       await this.cleanupInitializedProcessConnection({ graceMs: 250 });
-      if (this.activePromptRpc === activePromptRpc) {
-        this.activePromptRpc = null;
-      }
     }
 
     this.emit({ type: 'status', status: 'stopped', detail: 'Cancelled by user' });
