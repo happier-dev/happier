@@ -29,7 +29,7 @@ import { formatAutomationTriggerObservationWarning } from '@/components/automati
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { createWorkflowDefinitionRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { presentScheduleHold, type ScheduleHold } from './scheduleHoldPresentation';
-import { formatWorkflowRunMissedCause } from '../presentation/workflowProblemPresentation';
+import { describeKnownWorkflowRunFailure, formatWorkflowRunMissedCause } from '../presentation/workflowProblemPresentation';
 import { WorkflowSkippedReasonV1Schema, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { formatQuietSkippedRunRowSubtitle } from '../run/workflowRunDetailPresentation';
 import { useWorkflowInlineRunControls } from '../run/useWorkflowInlineRunControls';
@@ -99,9 +99,11 @@ function buildDispositionChain(entry: AutomationTriggerDispositionEntryV1, quiet
         case 'admitted_ran':
             return [step('source', copy('observed'), 'done'), step('match', copy('matched'), 'done'),
                 step('decision', copy('admitted'), 'done'), step('effect', copy('ran'), 'done')];
-        case 'failed':
+        case 'failed': {
+            const problem = entry.reasonCode ? describeKnownWorkflowRunFailure(entry.reasonCode) : null;
             return [step('source', copy('observed'), 'done'), step('match', copy('matched'), 'done'),
-                step('decision', copy('admitted'), 'done'), step('effect', copy('failed'), 'failed')];
+                step('decision', copy('admitted'), 'done'), step('effect', problem?.message ?? copy('failed'), 'failed')];
+        }
     }
 }
 

@@ -477,3 +477,18 @@ it('presents quiet Run dispositions even when private event content is locked', 
     node => typeof node.type === 'string' && node.props.children === t('workflows.triggers.activity.history.admitted'),
   ).length).toBeGreaterThan(0);
 });
+
+it('explains a typed Run failure while keeping the observed Event private', async () => {
+  answerDispositions([{
+    v: 1, id: 'invalid-template', triggerId, automationId: 'hourly',
+    disposition: 'failed', observedAt: 10_000, runId: 'run-invalid-template',
+    reasonCode: 'invalid_template', contentLocked: true, payloadExcerpt: 'private event body',
+  }]);
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+
+  await waitForHomeGovernance(() => {
+    expect(screen.getTextContent()).toContain(t('automations.detail.runDetail.invalidTemplate'));
+    expect(screen.getTextContent()).toContain(t('workflows.contentUnavailable'));
+  });
+  expect(screen.getTextContent()).not.toContain('private event body');
+});
