@@ -17,6 +17,7 @@ export type DesignImageBackgroundRemoval = Readonly<{
   error?: string | null;
   onStart: () => void;
   onCancel?: () => void;
+  onRestore?: () => void;
 }>;
 
 const ROWS = ['Top', 'Middle', 'Bottom'] as const;
@@ -185,10 +186,9 @@ export function DesignImageSection({
               <button
                 type="button"
                 className="dce-btn secondary"
-                aria-label="Remove background"
-                onClick={removeBackground.onStart}
+                onClick={removeBackground.onRestore ?? removeBackground.onStart}
               >
-                Remove background
+                {removeBackground.onRestore ? 'Restore background' : 'Remove background'}
               </button>
             )
           ) : null}

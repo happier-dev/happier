@@ -506,9 +506,19 @@ describe('Studio component library', () => {
     let resolveRemove!: (value: unknown) => void;
     const refusal = new PluginError({ code: 'machine_offline' });
     const presentFailure = vi.fn(async () => 'Choose an online Machine to remove the background.');
+    let editCount = 0;
     const { host } = await mount(
       workWithImg,
-      async (id) => {
+      async (id, payload) => {
+        if (id === DESIGN_ACTION_IDS.edit) {
+          const restoring = editCount++ === 0;
+          const assetId = restoring ? original.assetId : cutout.assetId;
+          expect(payload).toMatchObject({
+            frameId, operations: [{ op: 'set_asset', nodeId: imgId, assetId }],
+          });
+          return { revision: { headerVersion: 1, bodyVersion: 2 + editCount }, frameRevision: 2 + editCount,
+            rebased: false, result: { inverse: [{ op: 'set_asset', nodeId: imgId, assetId: restoring ? cutout.assetId : original.assetId }] } };
+        }
         if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
         if (id === DESIGN_ACTION_IDS.assetsRemoveBackground) {
           if (scenario === 'offline') throw refusal;
@@ -558,6 +568,15 @@ describe('Studio component library', () => {
     expect(reopen).toHaveBeenCalledOnce();
     expect(imageSource()).toBe('data:image/png;base64,Ag==');
     expect(host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')?.disabled).toBe(false);
+    const restore = button(host, 'Restore background');
+    expect(restore).toBeDefined();
+    await act(async () => restore!.click());
+    expect(imageSource()).toBe('data:image/png;base64,AQ==');
+    expect(button(host, 'Restore background')).toBeUndefined();
+    await act(async () => host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Redo"]')!.click());
+    expect(imageSource()).toBe('data:image/png;base64,Ag==');
+    expect(button(host, 'Restore background')).toBeDefined();
+    expect(editCount).toBe(2);
   });
 
   it('DESIGN-C7: exposes Reset overrides, Detach, and Swap block controls for a selected placed block with Undo support', async () => {

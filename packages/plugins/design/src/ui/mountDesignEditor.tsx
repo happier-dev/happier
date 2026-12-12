@@ -1578,6 +1578,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   };
 
   function render() {
+    const undoEntry = layerHistory.peek('undo');
     const unconfirmedMarkup = repo?.diagnostics.filter(item => !repo.confirmedFiles.has(item.file)) ?? [];
     const framesWithMarkup = unconfirmedMarkup.length
       ? new Set(unconfirmedMarkup.flatMap(item => item.frameId === undefined ? [] : [item.frameId])) : undefined;
@@ -1690,7 +1691,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             } : {})}
             {...(editable() ? {
               ...(artifact ? { history } : {}),
-              canUndo: Boolean(layerHistory.peek('undo')),
+              canUndo: Boolean(undoEntry),
               canRedo: Boolean(layerHistory.peek('redo')),
               onUndo: () => replay('undo'),
               onRedo: () => replay('redo'),
@@ -1704,6 +1705,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
                     state: bgRemovalState,
                     onStart: (frameId: string, nodeId: string) => { void removeBackground(frameId, nodeId); },
                     onCancel: () => { bgRemovalAbort?.abort(); },
+                    ...(undoEntry?.cutoutNodeId ? { restore: {
+                      frameId: undoEntry.frameId, nodeId: undoEntry.cutoutNodeId, run: () => { void replay('undo', undoEntry); },
+                    } } : {}),
                   },
                 } : {}),
                 onCreatePage: addPage,
@@ -2038,7 +2042,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return next;
   }
 
-  async function adoptLayerWrite(frameId: string, result: unknown, allowLocked = false, draft?: LayerWriteDraft) {
+  async function adoptLayerWrite(frameId: string, result: unknown, allowLocked = false, draft?: LayerWriteDraft,
+    cutoutNodeId = draft?.replaying?.entry.cutoutNodeId) {
     if (!isRecord(result) || typeof result.frameRevision !== 'number') throw new Error('The saved layer edit could not be read.');
     const { frameRevision } = result;
     if (repo) {
@@ -2077,6 +2082,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       // Replaying a lock change uses the same Action confirmation, including the inverse of an initial lock.
       layerHistory.record({
         frameId, inverse: inverse.data, allowLocked: allowLocked || inverse.data.some(designLayerEditChangesBrandLock),
+        ...(cutoutNodeId ? { cutoutNodeId } : {}),
       }, draft?.replaying);
     } else {
       layerHistory.invalidate(entry => entry.frameId === frameId);
@@ -2142,9 +2148,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
 
-  function replay(direction: DesignHistoryDirection) {
+  function replay(direction: DesignHistoryDirection, requested?: DesignLayerHistoryEntry) {
     const entry = layerHistory.peek(direction);
-    if (!editable() || !entry) return;
+    if (!editable() || !entry || (requested && requested !== entry)) return;
     if (repo?.failure) {
       if (entry.allowLocked) {
         input.onStatus('Refresh the checkout before changing a lock.');
@@ -2165,7 +2171,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
     return enqueue(async snapshot => {
       const entry = layerHistory.peek(direction);
-      if (!entry || !editable()) return;
+      if (!entry || !editable() || (requested && requested !== entry)) return;
       const steps = designHistorySteps(entry);
       if (steps.length === 1) {
         const step = steps[0]!;
@@ -2255,10 +2261,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         return;
       }
       // A settled write is published through the same Work and Undo owner as other layer edits.
-      await enqueue(async () => { await adoptLayerWrite(frameId, result); });
+      let entry: DesignLayerHistoryEntry | undefined;
+      await enqueue(async () => {
+        if (await adoptLayerWrite(frameId, result, false, undefined, nodeId)) {
+          entry = layerHistory.peek('undo');
+        }
+      });
       if (!root || input.signal.aborted) return;
       bgRemovalState = null;
       render();
+      if (entry?.cutoutNodeId === nodeId) {
+        input.onStatus('Background removed.', { label: 'Undo', run: async () => { await replay('undo', entry); } });
+      }
     } catch (error) {
       if (!root || input.signal.aborted) return;
       if (controller.signal.aborted || (isPluginError(error) && error.code === 'plugin_operation_aborted')) {

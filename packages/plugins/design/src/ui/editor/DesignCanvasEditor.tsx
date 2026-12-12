@@ -274,6 +274,7 @@ export type DesignCanvasEditorProps = Readonly<{
     state?: Readonly<{ frameId: string; nodeId: string; busy: boolean; progressLabel?: string | null; error?: string | null }> | null;
     onStart: (frameId: string, nodeId: string) => void;
     onCancel?: () => void;
+    restore?: Readonly<{ frameId: string; nodeId: string; run: () => void }>;
   }>;
   onPresentedFrames?: (placements: readonly DesignFramePlacement[], modeId: string | null) => void;
   /** How this Work can be shared: one choice shares at once; several open the Share menu. */
@@ -4062,11 +4063,13 @@ function StyleSections({
     ? (() => {
       const active = removeBackground.state && removeBackground.state.frameId === frameId && removeBackground.state.nodeId === layerId
         ? removeBackground.state : null;
+      const restore = removeBackground.restore;
       return {
         busy: Boolean(active?.busy),
         progressLabel: active?.progressLabel ?? null,
         error: active?.error ?? null,
         onStart: () => removeBackground.onStart(frameId, layerId),
+        ...(restore?.frameId === frameId && restore.nodeId === layerId ? { onRestore: restore.run } : {}),
         ...(removeBackground.onCancel ? { onCancel: removeBackground.onCancel } : {}),
       };
     })()

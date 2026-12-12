@@ -5,6 +5,7 @@ export type DesignLayerHistoryStep = Readonly<{ frameId: string; inverse: Design
 export type DesignLayerHistoryEntry = DesignLayerHistoryStep & Readonly<{
   /** Ordered frame steps belonging to one atomic user gesture (e.g., library Update all). */
   group?: readonly DesignLayerHistoryStep[];
+  cutoutNodeId?: string;
 }>;
 export type DesignHistoryDirection = 'undo' | 'redo';
 
