@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
+import { encodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import {
     buildAccountStoredContentCompatibilityHttpHeadersV1,
     buildAccountStoredContentCompatibilitySocketAuthV1,
@@ -23,7 +24,6 @@ import { eventRouter, type ClientConnection } from '@/app/events/eventRouter';
 import { evaluateAccountStoredContentSocketCompatibility, writeAccountStoredContentCompatibilityForSocket } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { createFakeSocket } from '../../testkit/socketHarness';
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
-import { encodeBase64, encrypt } from '../../../../../../cli/src/api/encryption';
 import { sessionRoutes } from './sessionRoutes';
 
 const authentication = { authentication: 'real' } as const;
@@ -35,14 +35,14 @@ async function createAccount(encryptionMode: 'plain' | 'e2ee' = 'plain') {
     const token = await createAccountTokenForTests(id, { kind: 'account', authority: 'present_user' });
     return {
         id,
-        birth(tag: string, recordAssociationKey?: string) {
+        async birth(tag: string, recordAssociationKey?: string) {
             const plain = birthPayload(tag, recordAssociationKey);
             if (!binding || !accountContentKey) return plain;
             const sessionDataKey = randomBytes(32);
             return {
                 ...plain,
                 encryptionMode,
-                sharedMetadata: { ciphertext: encodeBase64(encrypt(sessionDataKey, 'dataKey', { v: 1 })) },
+                sharedMetadata: { ciphertext: encodeBase64(await sealSessionDataKeyBundleV0({ v: 1 }, sessionDataKey)) },
                 ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: { v: 1 },
                     material: { type: 'legacy', secret: accountContentKey }, randomBytes,
                     writePolicy: admitAccountWritePolicy({ mode: encryptionMode, accountScopedWriteV2At: null }) }),
@@ -97,8 +97,8 @@ describe('record Session history over the ordinary Session routes', () => {
         try {
             await withAuthenticatedTestApp(sessionRoutes, async app => {
                 const births = [
-                    await app.inject({ method: 'POST', url: '/v1/sessions', headers: owner.headers, payload: owner.birth(tag, key) }),
-                    await app.inject({ method: 'POST', url: '/v1/sessions', headers: owner.headers, payload: owner.birth(tag, key) }),
+                    await app.inject({ method: 'POST', url: '/v1/sessions', headers: owner.headers, payload: await owner.birth(tag, key) }),
+                    await app.inject({ method: 'POST', url: '/v1/sessions', headers: owner.headers, payload: await owner.birth(tag, key) }),
                 ];
                 for (const birth of births) expect(birth.statusCode, birth.body).toBe(200);
                 const { id, createdAt } = births[0]!.json<{ session: { id: string; createdAt: number } }>().session;
@@ -125,7 +125,7 @@ describe('record Session history over the ordinary Session routes', () => {
         await withAuthenticatedTestApp(sessionRoutes, async app => {
             const wrongMode = { ...association, accountContentKey: mode === 'plain' ? randomBytes(32) : undefined };
             const mismatchedMode = await app.inject({ method: 'POST', url: '/v1/sessions', headers: owner.headers,
-                payload: owner.birth(`wrong-mode-${crypto.randomUUID()}`, deriveSessionRecordAssociationKeyV1(wrongMode)) });
+                payload: await owner.birth(`wrong-mode-${crypto.randomUUID()}`, deriveSessionRecordAssociationKeyV1(wrongMode)) });
             expect(mismatchedMode.statusCode, mismatchedMode.body).toBe(400);
 
             for (const [prefix, associationKey, account] of [
@@ -134,7 +134,7 @@ describe('record Session history over the ordinary Session routes', () => {
                 ['ordinary', undefined, owner],
             ] as const) {
                 const tag = `${prefix}-${crypto.randomUUID()}`;
-                const payload = account.birth(tag, associationKey);
+                const payload = await account.birth(tag, associationKey);
                 const birth = await app.inject({ method: 'POST', url: '/v1/sessions', headers: account.headers, payload });
                 expect(birth.statusCode, birth.body).toBe(200);
                 const { id } = birth.json<{ session: { id: string } }>().session;
