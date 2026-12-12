@@ -15,7 +15,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { createAuthenticatedRouteRequest } from '@/app/api/testkit/requestFixtures';
 import { createPluginAvailabilityOperations } from '@/app/plugins/availability/operations';
 import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
-import { seedBundledManagedAvailability } from './managedProjectionVolume.testkit';
+import { seedBundledManagedAvailability } from './managedProjectionVolume.composed.testkit';
 import { readManagedProjectionFactsInTx } from './managedRows';
 import { admitManagedAcquire } from './managedAcquire';
 import { admitManagedControl, linkManagedEnrollmentInTx, reportManagedAcquire, reportManagedIntent, submitManagedAcquire, submitManagedIntent } from './managedMutations';

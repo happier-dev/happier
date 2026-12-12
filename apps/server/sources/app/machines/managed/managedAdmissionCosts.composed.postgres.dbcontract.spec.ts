@@ -15,7 +15,7 @@ import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { readMachineDevcontainerWorkspaceSyncEndpointInTx } from './managedRows';
 import { bindPresetAcquiredMachineToWebhookDeliveryInTx, readManagedWakeTargets } from './managedWake';
-import { measurePostgresCreate } from './managedProjectionVolume.testkit';
+import { measurePostgresCreate } from './managedProjectionVolume.composed.testkit';
 
 const homeId = `srv_${'e'.repeat(32)}`;
 const pluginId = 'fixture.managed-webhook';

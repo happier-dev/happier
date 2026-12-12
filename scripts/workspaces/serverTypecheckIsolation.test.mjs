@@ -60,21 +60,29 @@ test('server compiler roots keep cross-app composition in the test-only project'
   const vitest = readProject('tsconfig.vitest.json');
   const crossAppEdges = [];
   const browserRoots = [];
+  const serverSources = resolve(serverRoot, 'sources');
+  const cliSource = resolve(repoRoot, 'apps/cli/src');
   for (const file of server.fileNames) {
     const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
     if (source.libReferenceDirectives.some(directive => directive.fileName === 'dom')) {
       browserRoots.push(relative(repoRoot, file));
     }
     function visit(node) {
-      if (ts.isStringLiteralLike(node) && node.text.startsWith('.')) {
-        const target = resolve(dirname(file), node.text);
+      if (ts.isStringLiteralLike(node) && (node.text.startsWith('.') || node.text.startsWith('@/'))) {
+        const target = node.text.startsWith('@/') ? resolve(serverSources, node.text.slice(2)) : resolve(dirname(file), node.text);
         const isInside = (root) => {
           const path = relative(root, target);
           return Boolean(path) && path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path);
         };
         // Another app, or TypeScript source from any other workspace package,
         // would join the server program outside its rootDir.
-        if (isInside(repoRoot) && !isInside(serverRoot) && resolvesToTypeScriptSource(target)) {
+        const isCliDeclaration = isInside(cliSource) && target.endsWith('.mjs')
+          && existsSync(target.replace(/\.mjs$/, '.d.mts'));
+        const crossesWorkspace = isInside(repoRoot) && !isInside(serverRoot)
+          && (resolvesToTypeScriptSource(target) || isCliDeclaration);
+        const reachesComposedFixture = isInside(serverRoot) && target.includes('.composed.')
+          && resolvesToTypeScriptSource(target);
+        if (crossesWorkspace || reachesComposedFixture) {
           const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
           crossAppEdges.push(`${relative(repoRoot, file)}:${line + 1} -> ${node.text}`);
         }

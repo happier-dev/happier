@@ -17,7 +17,7 @@ import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalA
 import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { seedBundledManagedAvailability } from '@/app/machines/managed/managedProjectionVolume.testkit';
+import { seedBundledManagedAvailability } from '@/app/machines/managed/managedProjectionVolume.composed.testkit';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 import { managedQb56Input } from './managedQb56Input.testkit';
 

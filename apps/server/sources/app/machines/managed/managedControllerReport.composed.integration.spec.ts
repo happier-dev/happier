@@ -29,7 +29,7 @@ import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { snapshotEnv, restoreEnv } from '@/testkit/env';
-import { measure, seedBundledManagedAvailability } from './managedProjectionVolume.testkit';
+import { measure, seedBundledManagedAvailability } from './managedProjectionVolume.composed.testkit';
 import { readManagedAdmissionState } from './managedRows';
 import { managedQb56Input } from '@/app/api/routes/actions/managedQb56Input.testkit';
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";

@@ -55,9 +55,12 @@ test('a packet adding relative CLI source imports to server code and composed sp
   git('config', 'user.name', 'Boundary Test');
   git('config', 'user.email', 'boundary@example.invalid');
   await write('apps/server/sources/existing.ts', "import '../../cli/src/existing';\n");
+  await write('apps/server/sources/existingBridge.integration.spec.ts', "import '../../cli/src/bridge';\n");
   git('add', '-A');
   git('commit', '--quiet', '-m', 'base');
   const base = git('rev-parse', 'HEAD').trim();
+  git('mv', 'apps/server/sources/existingBridge.integration.spec.ts',
+    'apps/server/sources/existingBridge.composed.integration.spec.ts');
   await write('apps/server/sources/existing.ts', "import '../../cli/src/existing';\nexport const existing = 1;\n");
   await write('apps/server/sources/host.ts', "export { storage } from '../../cli/src/storage.js';\n");
   await write('apps/server/sources/storage.composed.integration.spec.ts', "export const host = () => import('../../cli/src/storage');\n");

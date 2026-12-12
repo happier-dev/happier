@@ -142,8 +142,14 @@ function serverCliImports(git, base, tree, changed) {
   const findings = [];
   for (const path of changed) {
     if (!path.startsWith('apps/server/') || !SOURCE.test(path)) continue;
-    const before = relativeImportsInto(path, showSource(git, base, path), 'apps/cli/src/');
-    const after = relativeImportsInto(path, showSource(git, tree, path), 'apps/cli/src/');
+    const prior = showSource(git, base, path);
+    const source = showSource(git, tree, path);
+    const uncomposed = path.replace('.composed.', '.');
+    // An unchanged fixture moved out of the Server compiler keeps its existing edges.
+    if (!prior && uncomposed !== path && source && source === showSource(git, base, uncomposed)
+      && !showSource(git, tree, uncomposed)) continue;
+    const before = relativeImportsInto(path, prior, 'apps/cli/src/');
+    const after = relativeImportsInto(path, source, 'apps/cli/src/');
     for (const spec of after.keys()) {
       if (!before.has(spec)) findings.push(`server imports apps/cli source by relative path: ${path} -> ${spec}`);
     }

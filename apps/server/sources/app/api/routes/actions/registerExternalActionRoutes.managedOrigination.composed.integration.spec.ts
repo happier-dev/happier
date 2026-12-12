@@ -98,7 +98,7 @@ import { resolveAccountSettingsScopeKey } from '../../../../../../cli/src/settin
 import { createAccountServerActionDeps } from '../../../../../../cli/src/api/accountServerActionDeps';
 import { createActionExecutor, type ActionExecuteResult, type ActionExecutorDeps, type ActionExecutorContext } from '@happier-dev/protocol';
 import { prepareReviewedChildAuthorization } from './reviewedChildAuthorization.composed.testkit';
-import { seedBundledManagedAvailability } from '@/app/machines/managed/managedProjectionVolume.testkit';
+import { seedBundledManagedAvailability } from '@/app/machines/managed/managedProjectionVolume.composed.testkit';
 import { managedQb56Input, managedQb56RequestId } from './managedQb56Input.testkit';
 import { snapshotEnv, restoreEnv } from '@/testkit/env';
 import { prepareManagedOpaquePresetAcquireV1, prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed';

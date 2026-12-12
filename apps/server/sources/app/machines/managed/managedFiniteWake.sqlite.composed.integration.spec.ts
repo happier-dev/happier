@@ -79,7 +79,7 @@ import { PendingActivationHoldReasonV1Schema, ManagedPendingActivationFailureReq
 import { markPendingActivationAuthorizationFailedInTx, mapPendingActivationAuthorization } from '@/app/session/pending/pendingActivationAuthorization';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { measure } from './managedProjectionVolume.testkit';
+import { measure } from './managedProjectionVolume.composed.testkit';
 import { eventRouter } from '@/app/events/eventRouter';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -529,7 +529,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
     });
 
     it.runIf(process.env.HAPPIER_DB_PROVIDER === 'postgres')('reads the signed managed policy census and wake worklist in one snapshot', async () => {
-        const { measurePostgresCreate } = await import('./managedProjectionVolume.testkit');
+        const { measurePostgresCreate } = await import('./managedProjectionVolume.composed.testkit');
         const test = await setup();
         const controller = { machineId: test.controller.id, installationId: test.controller.installationId! };
         const proof = createManagedPolicyCensusProofV1({ homeId, controller, custodianAccountId: test.account.id,
@@ -549,7 +549,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
     });
 
     it.runIf(process.env.HAPPIER_DB_PROVIDER === 'postgres')('serves authenticated controller reads within one PostgreSQL snapshot each', async () => {
-        const { measurePostgresCreate } = await import('./managedProjectionVolume.testkit');
+        const { measurePostgresCreate } = await import('./managedProjectionVolume.composed.testkit');
         const test = await setup();
         await publishWakeDeclaration(test);
         const correlation = { homeId, managedId: test.row.id, controller: test.target.controller,

@@ -19,7 +19,7 @@ import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { createSocketRoomDiscoveryHarness } from '../../testkit/socketHarness';
 import { getMachineSocketRoom, getSignInRevocationSocketRoom } from '@/app/api/socketRooms';
 import { machinesRoutes } from "./machinesRoutes";
-import { seedBundledManagedAvailability } from '@/app/machines/managed/managedProjectionVolume.testkit';
+import { seedBundledManagedAvailability } from '@/app/machines/managed/managedProjectionVolume.composed.testkit';
 import { admitManagedControl } from '@/app/machines/managed/managedMutations';
 import { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 

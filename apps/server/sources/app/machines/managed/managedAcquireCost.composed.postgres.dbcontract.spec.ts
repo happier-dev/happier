@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, it } from 'vitest';
 import { db, initDbPostgres } from '@/storage/db';
-import { exerciseManagedPresetAcquireCost } from './managedProjectionVolume.testkit';
+import { exerciseManagedPresetAcquireCost } from './managedProjectionVolume.composed.testkit';
 
 describe('managed preset Create cost on disposable PostgreSQL', () => {
     beforeAll(async () => {

@@ -5,7 +5,7 @@ import { ManagedControllerReportV1Schema } from '@happier-dev/protocol/machines/
 import { db, initDbPostgres } from '@/storage/db';
 import { admitManagedAcquire } from './managedAcquire';
 import { reportManagedAcquire, submitManagedAcquire } from './managedMutations';
-import { measurePostgresCreate, seedBundledManagedAvailability } from './managedProjectionVolume.testkit';
+import { measurePostgresCreate, seedBundledManagedAvailability } from './managedProjectionVolume.composed.testkit';
 
 beforeAll(async () => {
     if (!process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL

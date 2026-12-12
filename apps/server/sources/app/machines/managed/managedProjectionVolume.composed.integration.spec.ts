@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, it } from 'vitest';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { exerciseManagedProjectionVolume } from './managedProjectionVolume.testkit';
+import { exerciseManagedProjectionVolume } from './managedProjectionVolume.composed.testkit';
 
 describe('managed projection volume on disposable SQLite', () => {
     let harness: LightSqliteHarness;

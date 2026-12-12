@@ -3,7 +3,7 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { readManagedWakePublicationAccountIdsInTx } from './managedWake';
-import { measurePostgresCreate } from './managedProjectionVolume.testkit';
+import { measurePostgresCreate } from './managedProjectionVolume.composed.testkit';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { createManagedPolicyCensusProofV1, ManagedPolicyCensusOutputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import tweetnacl from 'tweetnacl';

@@ -9,7 +9,7 @@ import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { storeOpaquePresetLaunch } from './managedRows';
 import { listMachinePresets, readMachinePresetRecipientCensus, readOwedMachinePresetRecipientCensuses } from './machinePresetService';
-import { seedBundledManagedAvailability } from './managedProjectionVolume.testkit';
+import { seedBundledManagedAvailability } from './managedProjectionVolume.composed.testkit';
 
 /** Counts real database reads while keeping authority, declarations and projection real. */
 async function measurePresetReads<T>(operation: () => Promise<T>) {

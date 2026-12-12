@@ -14,7 +14,7 @@ import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { seedBundledManagedAvailability } from './managedProjectionVolume.testkit';
+import { seedBundledManagedAvailability } from './managedProjectionVolume.composed.testkit';
 import { admitManagedAcquire } from './managedAcquire';
 import { listManagedMachines } from './managedRead';
 import { registerManagedMachineRoutes } from './managedRoutes';

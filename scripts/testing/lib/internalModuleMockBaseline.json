@@ -876,7 +876,7 @@
   "apps/server/sources/app/api/socket/artifactUpdateHandler.changes.integration.spec.ts": 7,
   "apps/server/sources/app/api/socket/externalActionCarrier.composed.integration.spec.ts": 1,
   "apps/server/sources/app/api/socket/machineLiveStreamRelayHandler.integration.spec.ts": 1,
-  "apps/server/sources/app/api/socket/machineLiveStreamRelayHandler.test.ts": 1,
+  "apps/server/sources/app/api/socket/machineLiveStreamRelayHandler.composed.test.ts": 1,
   "apps/server/sources/app/api/socket/machineSocketOwnershipRegistry.test.ts": 1,
   "apps/server/sources/app/api/socket/machineTransferHandler.integration.spec.ts": 1,
   "apps/server/sources/app/api/socket/machineUpdateHandler.aliveIdentity.spec.ts": 12,
