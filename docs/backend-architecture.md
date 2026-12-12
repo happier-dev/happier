@@ -389,7 +389,12 @@ Account cursors. Transcript creation, pending admission, and publisher materiali
 use Read Committed so concurrent updates can wait for the latest Account cursor.
 Share mutations use the same Session lock. Collaborator sends also lock the existing
 share grant while verifying access, so downgrades and revocations from older servers
-are ordered with the send during an upgrade. Pending mutations use a nonblocking
+are ordered with the send during an upgrade. Read Committed publications verify the
+recipient set after advancing its Account cursors. A share change that committed
+while the publisher waited rolls back and replays the publication with current recipients.
+Older servers publish share changes in actor-first order, so across sessions a mixed
+deployment can still encounter a deadlock and use the existing transaction retry budget.
+Pending mutations use a nonblocking
 row lock before changing an existing Pending row. If an older server already holds
 that row and still needs the Session lock, the current transaction releases its locks
 and uses the existing retry budget. Session deletion and cloud-copy retention use

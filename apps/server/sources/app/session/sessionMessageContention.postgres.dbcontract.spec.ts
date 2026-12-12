@@ -6,6 +6,7 @@ import { sessionPendingRoutes } from "@/app/api/routes/session/pendingRoutes";
 import { registerPublicShareOwnerRoutes } from "@/app/api/routes/share/registerPublicShareOwnerRoutes";
 import { shareRoutes } from "@/app/api/routes/share/shareRoutes";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { mutateSessionDraft } from "@/app/account/sessionDrafts/sessionDraftService";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
@@ -270,31 +271,40 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         }
     });
 
-    it.each(["share update", "cloud-copy retention"] as const)("reserves shared-session Account cursors in order during %s", async mutation => {
-        const [recipient, owner] = (await Promise.all([
+    it.each(["share update", "share revocation with a draft", "cloud-copy retention"] as const)("reserves shared-session Account cursors in order during %s", async mutation => {
+        const [first, second] = (await Promise.all([
             db.account.create({ data: { publicKey: randomUUID() } }),
             db.account.create({ data: { publicKey: randomUUID() } }),
         ])).sort((a, b) => a.id < b.id ? -1 : 1);
+        const [owner, recipient] = mutation === "share revocation with a draft" ? [first, second] : [second, first];
         const session = await db.session.create({
             data: { accountId: owner.id, tag: randomUUID(), metadata: "{}" },
         });
         const share = await db.sessionShare.create({ data: {
             sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: recipient.id, accessLevel: "edit",
         } });
+        if (mutation === "share revocation with a draft") {
+            await expect(mutateSessionDraft({
+                accountId: recipient.id,
+                address: { kind: "session", sessionId: session.id },
+                expectedRevision: "absent",
+                content: { t: "encrypted", c: "opaque-existing-session-draft" },
+            })).resolves.toMatchObject({ status: "updated" });
+        }
         let change: Promise<{ statusCode: number } | boolean> | undefined;
         try {
             await inTx(async tx => {
-                await tx.$queryRaw`SELECT "id" FROM "Account" WHERE "id" = ${recipient.id} FOR NO KEY UPDATE`;
-                change = mutation === "share update"
-                    ? app.inject({
-                        method: "PATCH",
+                await tx.$queryRaw`SELECT "id" FROM "Account" WHERE "id" = ${first.id} FOR NO KEY UPDATE`;
+                change = mutation === "cloud-copy retention"
+                    ? inTx(tx => removeSessionCloudCopyInTx(tx, {
+                        sessionId: session.id, eligible: { active: false, cloudCopyLeftAt: null }, now: new Date(),
+                    }))
+                    : app.inject({
+                        method: mutation === "share update" ? "PATCH" : "DELETE",
                         url: `/v1/sessions/${session.id}/shares/${share.id}`,
                         headers: { "x-test-user-id": owner.id },
-                        payload: { accessLevel: "view" },
-                    }).then(result => result)
-                    : inTx(tx => removeSessionCloudCopyInTx(tx, {
-                        sessionId: session.id, eligible: { active: false, cloudCopyLeftAt: null }, now: new Date(),
-                    }));
+                        ...(mutation === "share update" ? { payload: { accessLevel: "view" } } : {}),
+                    }).then(result => result);
                 void change.catch(() => undefined);
                 await expect.poll(async () => {
                     const [waiting] = await db.$queryRaw<{ count: bigint }[]>`
@@ -304,17 +314,23 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
                     return Number(waiting.count);
                 }).toBeGreaterThan(0);
                 await expect(tx.$queryRaw`
-                    SELECT "id" FROM "Account" WHERE "id" = ${owner.id} FOR NO KEY UPDATE NOWAIT
+                    SELECT "id" FROM "Account" WHERE "id" = ${second.id} FOR NO KEY UPDATE NOWAIT
                 `).resolves.toHaveLength(1);
             });
         } finally {
             await Promise.allSettled([change]);
         }
-        if (mutation === "share update") {
-            await expect(change).resolves.toMatchObject({ statusCode: 200 });
-        } else {
+        if (mutation === "cloud-copy retention") {
             await expect(change).resolves.toBe(true);
+        } else {
+            await expect(change).resolves.toMatchObject({ statusCode: 200 });
+        }
+        if (mutation !== "share update") {
             expect(await db.sessionShare.count({ where: { sessionId: session.id } })).toBe(0);
+        }
+        if (mutation === "share revocation with a draft") {
+            const draftChange = await db.accountChange.findFirstOrThrow({ where: { accountId: recipient.id, kind: "account" } });
+            expect(draftChange.hint).toMatchObject({ status: "deleted" });
         }
     });
 
@@ -640,6 +656,112 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
             });
             expect(changes.map(change => change.entityId).sort()).toEqual([...sessions].sort());
             expect(changes[0]?.cursor).toBe(48);
+        }
+    });
+
+    it("excludes a recipient whose share an older server revokes before publication", async () => {
+        const owner = await createAccountAndSession();
+        const collaborator = await db.account.create({ data: { publicKey: randomUUID() } });
+        const currentRecipient = await db.account.create({ data: { publicKey: randomUUID() } });
+        const sessionId = owner.sessionId;
+        const createShare = (sharedWithUserId: string) => ({
+            sessionId, sharedWithUserId, sharedByUserId: owner.actorUserId, accessLevel: "view" as const,
+        });
+        await db.sessionShare.create({ data: createShare(currentRecipient.id) });
+        const revokedShare = await db.sessionShare.create({ data: createShare(collaborator.id) });
+
+        const legacyWritePublished = latch();
+        const release = latch();
+        let legacyPid: number | undefined;
+        const legacyShareChange = inTx(async tx => {
+            // The released share deletion updates the grant and Account rows without taking a Session write lock.
+            const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+            legacyPid = pid;
+            await tx.sessionShare.delete({ where: { id: revokedShare.id } });
+            await markAccountChanged(tx, { accountId: owner.actorUserId, kind: "share", entityId: sessionId });
+            await markAccountChanged(tx, { accountId: collaborator.id, kind: "share", entityId: sessionId });
+            await markAccountChanged(tx, { accountId: collaborator.id, kind: "session", entityId: sessionId });
+            legacyWritePublished.resolve();
+            await release.promise;
+        });
+        void legacyShareChange.catch(() => undefined);
+
+        let send: ReturnType<typeof createSessionMessage> | undefined;
+        try {
+            await Promise.race([legacyWritePublished.promise, legacyShareChange]);
+            send = createSessionMessage({ ...owner, localId: randomUUID(), ciphertext: "new transcript message" });
+            await expect.poll(async () => {
+                const [{ count }] = await db.$queryRaw<{ count: bigint }[]>`
+                    SELECT COUNT(*) AS count FROM pg_stat_activity WHERE datname = current_database()
+                        AND ${legacyPid}::integer = ANY(pg_blocking_pids(pid))
+                `;
+                return Number(count);
+            }).toBe(1);
+            release.resolve();
+            await legacyShareChange;
+            const result = await send;
+            expect(result).toMatchObject({ ok: true, didWrite: true });
+            if (!result.ok) throw new Error("Expected transcript write to succeed");
+            expect(result.participantCursors.map(cursor => cursor.accountId).sort())
+                .toEqual([owner.actorUserId, currentRecipient.id].sort());
+            const change = await db.accountChange.findUniqueOrThrow({ where: { accountId_kind_entityId: {
+                accountId: collaborator.id, kind: "session", entityId: sessionId,
+            } } });
+            expect(change.hint).toBeNull();
+        } finally {
+            release.resolve();
+            await Promise.allSettled([legacyShareChange, send]);
+        }
+    });
+
+    it("commits an older owner-first share downgrade and a newer send to another session", async () => {
+        const owner = await db.account.create({ data: { id: `z-owner-${randomUUID()}`, publicKey: randomUUID() } });
+        const collaborator = await db.account.create({ data: { id: `a-viewer-${randomUUID()}`, publicKey: randomUUID() } });
+        const [sharing, sending] = await Promise.all(Array.from({ length: 2 }, async () => db.session.create({
+            data: { accountId: owner.id, tag: randomUUID(), metadata: "{}" },
+        })));
+        await db.sessionShare.createMany({ data: [sharing, sending].map(session => ({
+            sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: collaborator.id, accessLevel: "edit",
+        })) });
+        const grantWhere = { sessionId_sharedWithUserId: { sessionId: sharing.id, sharedWithUserId: collaborator.id } };
+        const ownerCursorWritten = latch();
+        const release = latch();
+        let legacyPid: number | undefined;
+        const downgrade = inTx(async tx => {
+            const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+            legacyPid = pid;
+            await tx.sessionShare.update({ where: grantWhere, data: { accessLevel: "view" } });
+            // v0.2.28 publishes the actor first, even when the recipient sorts earlier.
+            await markAccountChanged(tx, { accountId: owner.id, kind: "share", entityId: sharing.id });
+            ownerCursorWritten.resolve();
+            await release.promise;
+            await markAccountChanged(tx, { accountId: collaborator.id, kind: "share", entityId: sharing.id });
+            await markAccountChanged(tx, { accountId: collaborator.id, kind: "session", entityId: sharing.id });
+        });
+        void downgrade.catch(() => undefined);
+
+        const localId = randomUUID();
+        let send: ReturnType<typeof createSessionMessage> | undefined;
+        try {
+            await Promise.race([ownerCursorWritten.promise, downgrade]);
+            send = createSessionMessage({ actorUserId: owner.id, sessionId: sending.id, localId, ciphertext: "new transcript message" });
+            await expect.poll(async () => {
+                const [{ count }] = await db.$queryRaw<{ count: bigint }[]>`
+                    SELECT COUNT(*) AS count FROM pg_stat_activity WHERE datname = current_database()
+                        AND ${legacyPid}::integer = ANY(pg_blocking_pids(pid))
+                `;
+                return Number(count);
+            }).toBe(1);
+            release.resolve();
+            await downgrade;
+            await expect(send).resolves.toMatchObject({ ok: true, didWrite: true });
+            await expect(db.sessionShare.findUniqueOrThrow({ where: grantWhere })).resolves.toMatchObject({ accessLevel: "view" });
+            await expect(db.sessionMessage.count({ where: { sessionId: sending.id, localId } })).resolves.toBe(1);
+            await expect(db.account.findUniqueOrThrow({ where: { id: owner.id } })).resolves.toMatchObject({ seq: 2 });
+            await expect(db.account.findUniqueOrThrow({ where: { id: collaborator.id } })).resolves.toMatchObject({ seq: 3 });
+        } finally {
+            release.resolve();
+            await Promise.allSettled([downgrade, send]);
         }
     });
 });

@@ -17,10 +17,13 @@ import { tombstoneSessionDraftForLifecycleInTx } from "@/app/account/sessionDraf
 
 type SessionShareRow = Awaited<ReturnType<typeof db.sessionShare.findFirst>>;
 
-async function markSessionShareChanged(tx: Tx, sessionId: string, actorId: string, recipientId: string): Promise<number> {
+async function markSessionShareChanged(tx: Tx, sessionId: string, actorId: string, recipientId: string, beforeRecipient?: () => Promise<unknown>): Promise<number> {
     const markActor = () => markAccountChanged(tx, { accountId: actorId, kind: 'share', entityId: sessionId });
     // A different Session can have the same audience, so follow the Account order used by sends.
-    if (actorId <= recipientId) await markActor();
+    if (actorId < recipientId) await markActor();
+    // A revocation's draft tombstone locks its KV row before advancing the recipient's cursor, as draft saves do.
+    if (beforeRecipient) await beforeRecipient();
+    if (actorId === recipientId) await markActor();
     await markAccountChanged(tx, { accountId: recipientId, kind: 'share', entityId: sessionId });
     const cursor = await markAccountChanged(tx, { accountId: recipientId, kind: 'session', entityId: sessionId });
     if (actorId > recipientId) await markActor();
@@ -371,12 +374,10 @@ export function shareRoutes(app: Fastify) {
                 where: { id: shareId }
             });
 
-            await tombstoneSessionDraftForLifecycleInTx(tx, {
+            const recipientCursor = await markSessionShareChanged(tx, sessionId, userId, share.sharedWithUserId, () => tombstoneSessionDraftForLifecycleInTx(tx, {
                 accountId: share.sharedWithUserId,
                 sessionId,
-            });
-
-            const recipientCursor = await markSessionShareChanged(tx, sessionId, userId, share.sharedWithUserId);
+            }));
 
             afterTx(tx, async () => {
                 // Participant list changed: cached relay fan-out targets for this session are stale.
