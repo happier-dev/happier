@@ -1232,6 +1232,16 @@ current tag. Home selects the Run by Automation ID and occurrence key before
 checking its immutable cause and either supplied tag. A pre-rotation replay
 with only the current tag can return an occurrence conflict and leave the
 checkpoint pending. Home's unique occurrence key prevents a second Run.
+
+In unreleased 0.3, the same SEP-3415 provider Event can rejoin its Run after
+delivery switches between Machine polling and a signed webhook. The replay
+comparison uses the same immutable provider evidence in Plain and E2EE
+Accounts. The transport cursor and receipt time stay in stored evidence and
+are excluded from the comparison. Earlier development E2EE tags included
+those fields. Home can still compare those tags on already sealed requests.
+Fresh replays of those retained Runs can conflict until an Account content
+migration regenerates the tag from the retained evidence.
+
 Follow rule sealing (`follow.set`), Follow personal
 receiver traversal/progress, and the requester Session admission Settings floor
 retain fresh authority reads.

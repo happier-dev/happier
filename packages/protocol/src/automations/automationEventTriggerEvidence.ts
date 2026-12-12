@@ -336,7 +336,7 @@ function deriveOccurrenceEqualityTag(
   });
 }
 
-/** Reproduces the historical tag when migrating an already retained occurrence. */
+/** Derives the equality tag in the predecessor Account key domain, including for migration. */
 export function deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1(
   params: OccurrenceEqualityBinding & Readonly<{ material: AccountScopedCryptoMaterial }>,
 ): AutomationOccurrenceEvidenceEqualityTagV1 {

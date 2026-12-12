@@ -60,6 +60,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import type { AutomationSubjectContextV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { declareMachineMcpEvents } from '@/mcp/events/declaredMachineMcpEvents';
+import { createSep3415EventObserverManager } from '@/mcp/events/sep3415EventObserver';
 import { buildMcpEventContributionLocalId } from '@/mcp/events/projectMcpEventsToAutomationCatalog';
 import { runWithPluginWebhookInvocationReferenceV1 } from '../webhooks/pluginWebhookInvocationReference';
 
@@ -230,9 +231,9 @@ async function collectPreparedAdmissionRequests(
 }
 
 describe('Automation Event adopted-definition host factory', () => {
-  it('prepares matched and rejected encrypted admissions for the declared MCP webhook handler', async () => {
+  it('keeps one encrypted occurrence identity across Machine poll and the declared MCP webhook handler', async () => {
     const pluginId = SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
-    const sourceConfig = { serverId: 'linear', eventName: 'issues.opened', delivery: 'webhook' };
+    const sourceConfig = { serverId: 'linear', eventName: 'issues.opened', input: { project: 'happier' } };
     const sourceInstanceId = buildSep3415EventSourceInstanceIdV1(sourceConfig);
     const eventRef = { pluginId, localId: buildMcpEventContributionLocalId(sourceConfig.serverId, sourceConfig.eventName) };
     const declared = declareMachineMcpEvents({
@@ -253,20 +254,22 @@ describe('Automation Event adopted-definition host factory', () => {
     const snapshot = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
       material: { type: 'legacy', secret: credentials.encryption.secret } });
     const privateValue = 'private-issue-team';
-    const definition = { ...selected, eventRef,
-      observationTransport: { kind: 'durablePush' as const, webhookEndpointId: endpoint.webhookEndpointId,
-        endpointMaterializationRef: materialization, observationStartsAt: 1 },
+    const createDefinition = (observationTransport: AutomationEventStoredDefinitionProjectionV1['observationTransport'],
+      delivery: 'poll' | 'webhook'): AutomationEventStoredDefinitionProjectionV1 => ({
+      ...selected, eventRef, observationTransport,
       storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
         mode: 'e2ee', material: snapshot.material, randomBytes: length => new Uint8Array(length).fill(4),
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         binding: { v: 1, ...selector, triggerKind: 'pluginEvent', eventRef },
-        definition: { v: 1, sourceInstanceId, sourceConfig, displayLabel: 'MCP Issues', maximumObservationAgeMs: null,
+        definition: { v: 1, sourceInstanceId, sourceConfig: { ...sourceConfig, delivery },
+          displayLabel: 'MCP Issues', maximumObservationAgeMs: null,
           filter: { v: 1, all: [{ op: 'eq', field: '/data/team', value: privateValue }] } },
       }),
-    };
+    });
     const release = { ...eventDeclarationRelease, release: { pluginId, version: '1.0.0' } };
-    const owner = createAutomationEventAdoptedDefinitionSetHostV1({ credentials, caller: materialization, occurrenceId, sourceCustody,
-      transport: { kind: 'durablePush' }, occurrenceSignal: new AbortController().signal,
+    const createOwner = (definition: AutomationEventStoredDefinitionProjectionV1) => createAutomationEventAdoptedDefinitionSetHostV1({
+      credentials, caller: materialization, occurrenceId, sourceCustody,
+      transport: { kind: definition.observationTransport.kind }, occurrenceSignal: new AbortController().signal,
       isOccurrenceCurrent: () => true, revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
       readStoredDefinitions: async ({ input }) => input.knownRevision === '9'
         ? { kind: 'unchanged', revision: '9', scope: durableScopeCurrent, eventDeclarationRelease: release }
@@ -277,6 +280,39 @@ describe('Automation Event adopted-definition host factory', () => {
           convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint),
         updatedAt: 9, recipientEnvelopeReadiness: { status: 'available' } }),
       resolveAccountEncryptionMaterial: async () => snapshot,
+    });
+    const owner = createOwner(createDefinition({ kind: 'durablePush', webhookEndpointId: endpoint.webhookEndpointId,
+      endpointMaterializationRef: materialization, observationStartsAt: 1 }, 'webhook'));
+    const pollOwner = createOwner(createDefinition({ kind: 'checkpointedPull', watcherMaterializationRef: materialization }, 'poll'));
+    const matchedEvent = { eventId: 'delivery-matched', name: sourceConfig.eventName,
+      timestamp: new Date(15).toISOString(), data: { team: privateValue } };
+    const pollRequest = Promise.withResolvers<AutomationEventAdmitHttpRequestV1>();
+    const pollObserver = createSep3415EventObserverManager({
+      resolveTransport: () => ({
+        async listEvents() { return { events: [{ name: sourceConfig.eventName, delivery: ['poll'] }] }; },
+        async pollEvents({ arguments: args }) {
+          expect(args).toEqual(sourceConfig.input);
+          return { events: [{ ...matchedEvent, cursor: 'poll-cursor' }], cursor: 'poll-cursor', hasMore: false };
+        },
+      }),
+      checkpointStore: { async loadCursor() { return null; }, async saveCursor() {} },
+      now: () => 16,
+      async admitOccurrence(observed) {
+        try {
+          const { occurrenceId, occurredAt, observationReceivedAt, payload } = observed;
+          const requests = await collectPreparedAdmissionRequests(await pollOwner.prepareAdmission({
+            accountId: 'account-1', caller: ownerCaller,
+            input: { eventRef, occurrenceId, occurredAt, observationReceivedAt, payload, definitions: [selector] },
+            randomBytes: length => new Uint8Array(length).fill(7),
+          }));
+          expect(requests).toHaveLength(1);
+          pollRequest.resolve(requests[0]!);
+          return { kind: 'checkpointSafe' };
+        } catch (error) {
+          pollRequest.reject(error);
+          return { kind: 'unsettled', reason: 'unsettled_admission' };
+        }
+      },
     });
     const kit = await createPluginTestkit({ manifest: declared.module.manifest, module: declared.module });
     const sent: AutomationEventAdmitHttpRequestV1[] = [];
@@ -304,17 +340,20 @@ describe('Automation Event adopted-definition host factory', () => {
           return {};
         } } },
       } as unknown as PluginInvocationContext;
-      for (const [eventId, team] of [['delivery-rejected', 'other'], ['delivery-matched', privateValue]]) {
-        const body = new TextEncoder().encode(JSON.stringify({ eventId, name: sourceConfig.eventName,
-          timestamp: new Date(15).toISOString(), data: { team } }));
+      for (const [deliveryId, event] of [
+        ['delivery-rejected', { ...matchedEvent, eventId: 'event-rejected', data: { team: 'other' } }],
+        ['delivery-matched', { ...matchedEvent, cursor: 'webhook-cursor' }],
+        ['delivery-conflict', { ...matchedEvent, cursor: 'webhook-cursor', data: { team: privateValue, priority: 'urgent' } }],
+      ] as const) {
+        const body = new TextEncoder().encode(JSON.stringify(event));
         const { lease, ...referenceWithoutLease } = reference;
         await expect(runWithPluginWebhookInvocationReferenceV1({
-          referenceWithoutLease: { ...referenceWithoutLease, deliveryId: eventId },
+          referenceWithoutLease: { ...referenceWithoutLease, deliveryId },
           readLease: () => lease,
           signal: context.signal,
         }, () => handle({ v: 1, endpoint: { webhookEndpointId: endpoint.webhookEndpointId, sourceInstanceId,
           webhookContribution: endpoint.webhookContribution },
-          delivery: { deliveryId: eventId, attempt: 1, replay: 0, receivedAtMs: 16, providerDeliveryId: eventId },
+          delivery: { deliveryId, attempt: 1, replay: 0, receivedAtMs: 16, providerDeliveryId: deliveryId },
           request: { contentType: 'application/json', headers: [], rawBodyBytes: body.byteLength, rawBodyBase64: encodeBase64(body, 'base64') },
           verified: { verifier: 'standard_webhooks_v1' } }, context))).resolves.toEqual({ kind: 'settled', disposition: 'accepted' });
       }
@@ -323,9 +362,36 @@ describe('Automation Event adopted-definition host factory', () => {
           definitions: [{ outcome: { kind: 'skipped', reason: 'filtered' } }] },
         { t: 'encrypted', webhookInvocationReference: { ...reference, deliveryId: 'delivery-matched' },
           definitions: [{ outcome: { kind: 'matched' } }] },
+        { t: 'encrypted', webhookInvocationReference: { ...reference, deliveryId: 'delivery-conflict' },
+          definitions: [{ outcome: { kind: 'matched' } }] },
       ]);
-      expect(JSON.stringify(sent)).not.toContain(privateValue);
-    } finally { await kit.dispose(); }
+      await pollObserver.reconcileSubscriptions([{ ...sourceConfig, subscriptionId: triggerId, mode: 'poll' }]);
+      const polled = await pollRequest.promise;
+      const replayed = sent[1]!;
+      const changed = sent[2]!;
+      if (polled.hostEvidence.t !== 'encrypted' || replayed.hostEvidence.t !== 'encrypted'
+        || changed.hostEvidence.t !== 'encrypted') {
+        throw new Error('Expected encrypted admissions from both transports');
+      }
+      const [original] = polled.hostEvidence.definitions;
+      const [replay] = replayed.hostEvidence.definitions;
+      const [conflict] = changed.hostEvidence.definitions;
+      expect(original).toMatchObject({ observationTransport: 'checkpointedPull', outcome: { kind: 'matched' } });
+      expect(replay).toMatchObject({ observationTransport: 'durablePush', occurrenceKey: original!.occurrenceKey,
+        occurrenceEvidenceEqualityTag: original!.occurrenceEvidenceEqualityTag });
+      expect(conflict).toHaveProperty('occurrenceKey', original!.occurrenceKey);
+      expect(conflict?.occurrenceEvidenceEqualityTag).not.toBe(original!.occurrenceEvidenceEqualityTag);
+      expect(JSON.stringify([polled, ...sent])).not.toContain(privateValue);
+      if (!replay?.triggerEvidenceEnvelope) throw new Error('Expected sealed replay evidence');
+      expect(openAccountScopedBlobCiphertext({
+        kind: AUTOMATION_TRIGGER_EVIDENCE_ACCOUNT_SCOPED_BLOB_KIND_V1,
+        material: snapshot.material,
+        ciphertext: replay.triggerEvidenceEnvelope.c,
+      })).toMatchObject({ value: { payload: { cursor: 'webhook-cursor', data: matchedEvent.data } } });
+    } finally {
+      await pollObserver.dispose();
+      await kit.dispose();
+    }
   });
 
   it.each([

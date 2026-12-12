@@ -2946,15 +2946,44 @@ describe("Automation Event admission", () => {
             },
         });
 
-        await expect(admitAutomationEventV1Raw({
-            accountId: ACCOUNT_ID,
-            caller,
-            input: originalInput,
+        const keyPair = tweetnacl.sign.keyPair();
+        await db.machine.update({ where: { accountId_id: { accountId: ACCOUNT_ID, id: MACHINE_ID } },
+            data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+        const app = createAuthenticatedTestApp();
+        registerAutomationEventRoutes(app as never);
+        const path = AutomationEventActionHttpPathsV1["automation.event.admit"];
+        const sealedRequest = AutomationEventActionHttpRequestSchemasV1["automation.event.admit"].parse({
+            v: 1,
+            caller: {
+                pluginId: caller.pluginId, occurrenceId: "retained-encrypted-submission",
+                sourceCustody: caller.sourceCustody,
+                materialization: { pluginId: caller.pluginId, machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID },
+            },
             hostEvidence,
-        })).resolves.toEqual({
-            results: [{ kind: "rejoined", runId: existingRunId, checkpointSafe: true }],
-            continuation: { kind: "ready", accountCurrentness: e2ee.accountCurrentness },
         });
+        const sealedBytes = JSON.stringify(sealedRequest);
+        const sendRetainedRequest = async (payload: string) => await app.inject({
+            method: "POST", url: path,
+            headers: { "content-type": "application/json", "x-test-user-id": ACCOUNT_ID,
+                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPublisherHeader({ body: sealedRequest, keyPair, path }) },
+            payload,
+        });
+        try {
+            await app.ready();
+            expect(sealedRequest).not.toHaveProperty("input");
+            const tampered = JSON.stringify({ ...sealedRequest, hostEvidence: { ...hostEvidence,
+                definitions: [{ ...hostEvidence.definitions[0]!, occurrenceEvidenceEqualityTag: "A".repeat(43) }] } });
+            expect((await sendRetainedRequest(tampered)).statusCode).toBe(401);
+            for (const replay of [await sendRetainedRequest(sealedBytes), await sendRetainedRequest(sealedBytes)]) {
+                expect(replay.statusCode, replay.body).toBe(200);
+                expect(AutomationEventAdmitHttpResultV1Schema.parse(replay.json())).toEqual({
+                    results: [{ kind: "rejoined", runId: existingRunId, checkpointSafe: true }],
+                    continuation: { kind: "ready", accountCurrentness: e2ee.accountCurrentness },
+                });
+            }
+        } finally {
+            await app.close();
+        }
 
         const originallyAdmitted = hostEvidence.definitions[0]!;
         const rotatedTag = encryptedHostEvidence({
@@ -4438,24 +4467,28 @@ describe("Automation Event admission", () => {
                     return { subscription: { id: "release-subscription" }, requiresMachineOnlySecret: false };
                 },
             });
-            if (!providerSigningKey) throw new Error("Missing signing key in provider subscription");
-            const deliveryId = "release-delivery-1";
-            const signedAt = String(Math.floor(Date.now() / 1_000));
+            const signingKey = providerSigningKey;
+            if (!signingKey) throw new Error("Missing signing key in provider subscription");
+            const sendWebhook = async (deliveryId: string, cursor: string, data: typeof externalData) => {
+                const signedAt = String(Math.floor(Date.now() / 1_000));
+                const body = JSON.stringify({ eventId, name: source.eventName, timestamp, data, cursor });
+                const signature = createHmac("sha256", signingKey).update(`${deliveryId}.${signedAt}.${body}`).digest("base64");
+                return await app.inject({
+                    method: "POST",
+                    url: new URL(subscription.callbackUrl).pathname,
+                    headers: {
+                        "content-type": "application/json",
+                        "webhook-id": deliveryId,
+                        "webhook-timestamp": signedAt,
+                        "webhook-signature": `v1,${signature}`,
+                    },
+                    payload: body,
+                });
+            };
             const cursor = "after-webhook-replay";
-            const body = JSON.stringify({ eventId, name: source.eventName, timestamp, data: externalData, cursor });
-            const signature = createHmac("sha256", providerSigningKey).update(`${deliveryId}.${signedAt}.${body}`).digest("base64");
-            const delivery = await app.inject({
-                method: "POST",
-                url: new URL(subscription.callbackUrl).pathname,
-                headers: {
-                    "content-type": "application/json",
-                    "webhook-id": deliveryId,
-                    "webhook-timestamp": signedAt,
-                    "webhook-signature": `v1,${signature}`,
-                },
-                payload: body,
-            });
-            expect(delivery.statusCode).toBe(202);
+            expect((await sendWebhook("release-delivery-1", cursor, externalData)).statusCode).toBe(202);
+            expect((await sendWebhook("release-delivery-2", "conflict-cursor", { text: "Conflicting provider data" })).statusCode)
+                .toBe(503);
             expect(await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: subscription.endpointId } }))
                 .toHaveProperty("routingPolicy.sep3415ReplayCursor", cursor);
             expect(await db.automationRun.findMany({ where: { automationId: AUTOMATION_ID }, select: { id: true } }))

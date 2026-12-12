@@ -15,6 +15,7 @@ import {
   encodeCanonicalLengthDelimited,
 } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { McpUntrustedExternalEventEnvelopeV1Schema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '../mcp/protocol2026V1.js';
 import {
   PluginContributionIdentityV1Schema,
   PluginContributionLocalIdSchema,
@@ -448,6 +449,20 @@ export function deriveAutomationOccurrenceKeyV1(
   );
 }
 
+export function projectImmutableAutomationOccurrenceEvidenceV1(
+  evidence: AutomationOccurrenceEvidenceV1,
+): unknown {
+  if (evidence.kind !== 'pluginEvent' || evidence.eventRef.pluginId !== SEP3415_MCP_EVENTS_PLUGIN_ID_V1) {
+    return evidence;
+  }
+  const parsed = McpUntrustedExternalEventEnvelopeV1Schema.safeParse(evidence.payload);
+  if (!parsed.success) return evidence;
+
+  // Cursor and receipt time belong to the transport delivering this provider event.
+  const { cursor, receivedAtMs, ...event } = parsed.data;
+  return { ...evidence, payload: event };
+}
+
 function encodeAutomationOccurrenceEvidenceEqualityInputV1(
   input: z.input<typeof AutomationOccurrenceEvidenceEqualityInputV1Schema>,
 ): Uint8Array {
@@ -465,7 +480,7 @@ function encodeAutomationOccurrenceEvidenceEqualityInputV1(
     parsed.automationId,
     'triggerId' in parsed ? parsed.triggerId : '',
     parsed.occurrenceKey,
-    createCanonicalJsonSigningInput(parsed.evidence),
+    createCanonicalJsonSigningInput(projectImmutableAutomationOccurrenceEvidenceV1(parsed.evidence)),
   ]);
 }
 
