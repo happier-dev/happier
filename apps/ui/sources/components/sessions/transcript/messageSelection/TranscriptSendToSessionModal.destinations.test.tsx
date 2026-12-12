@@ -11,10 +11,13 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 afterEach(async () => { await standardCleanup(); await homes.reset(); });
 
-it('offers the incumbent New Session row only when the destination permits creation and resolves without sending', async () => {
+it.each(['snapshot', 'paged'] as const)('offers New Session in the %s chooser only when the destination permits creation', async (mode) => {
     const serverId = await homes.addHome({ name: 'Review destination', serverUrl: 'https://review-destination.test', accountId: 'alice', currentAccount: true });
     const onResolve = vi.fn();
-    const props = { sourceServerId: serverId, sessionCandidates: [], onResolve, onClose: vi.fn() };
+    const readPage = async () => ({ rows: [], nextCursor: null });
+    const props = { sourceServerId: serverId, sessionCandidates: [], onResolve, onClose: vi.fn(),
+        ...(mode === 'paged' ? { readPage } : {}),
+    };
     const screen = await renderScreen(<TranscriptSendToSessionModal {...props} selectionOnly />);
     try {
         expect(screen.findByTestId('transcript-send-to-session-option-new-session')).toBeNull();

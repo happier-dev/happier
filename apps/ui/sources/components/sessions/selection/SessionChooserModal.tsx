@@ -103,6 +103,8 @@ function PagedChooserModal(props: SessionChooserModalProps & Readonly<{ readPage
                 searchPlaceholder={props.searchPlaceholder}
                 emptyStateLabel={props.emptyStateLabel}
                 maxHeight={layout.listMaxHeight}
+                leadingOptions={props.leadingOptions}
+                onSelectOption={id => { props.onSelectOption?.(id); props.onClose(); }}
                 onSelectSession={address => { void props.onSelectSession(address); props.onClose(); }}
                 onRequestClose={() => { props.onDismiss(); props.onClose(); }}
             />
