@@ -282,4 +282,62 @@ describe('reviewed private Vercel inspection signer', () => {
         await expect(verify({ ...proof.request, branch: 'substituted-branch' })).resolves.toBe(false);
         await expect(verify({ ...proof.request, targetLinkId: 'other-target' })).resolves.toBe(false);
     });
+    it('signs the reviewed maintenance occurrence only for the current Machine installation', async () => {
+        const { authority, expected, controller } = await fixture();
+        const { preparePrivateRepairBrokerReboot } = await import('./actionAccountAutomationArming');
+        const { verifyMachineRepairBrokerOperationV1 } = await import('@happier-dev/protocol/machines/managed/repairBrokerV1');
+        const key = expected.requesterBinding.binding.mlDsa65Pk;
+        const repairPublicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJXmQhNPw7NtvqN7BA5pjk3OmlG6GgD2uXfMWLNa7z5h';
+        const enrollment = { v: 1 as const, homeId, accountId, brokerId: 'broker',
+            bindingId: '70111ae5-2285-4afe-b100-1521de365aae', machineId: 'reviewed-machine',
+            installationId: 'current-installation', credentialRevision: 3, proofLifetimeMs: 60_000, repairPublicKey,
+            brokerDispatchPublicKey: encodeBase64(controller.publicKey, 'base64url'), dispatchKeyId: 'broker-dispatch',
+            repairTarget: { address: 'repair.example', port: 22, hostKey: repairPublicKey },
+            signature: encodeBase64(new Uint8Array(64).fill(5), 'base64url'),
+        };
+        const at = Date.UTC(2026, 11, 12, 1, 0);
+        const policy = { v: 1, window: { v: 1, schedule: { kind: 'daily', startTime: '23:00', endTime: '02:00', timeZone: 'UTC' } },
+            grants: { reboot: 'automatic', osUpdates: 'ask', happierUpdates: 'ask' } } as const;
+        const review = { machineId: enrollment.machineId, installationId: enrollment.installationId,
+            occurrenceStartDate: '2026-12-11', policy };
+        await expect(preparePrivateRepairBrokerReboot(authority, enrollment, key, { ...review, installationId: 'replaced' }, () => at))
+            .resolves.toBeNull();
+        await expect(preparePrivateRepairBrokerReboot(authority, enrollment, key, { ...review, occurrenceStartDate: '2026-12-12' }, () => at))
+            .resolves.toBeNull();
+        const signed = await preparePrivateRepairBrokerReboot(authority, enrollment, key, review, () => at);
+        expect(signed?.request).toMatchObject({ operation: 'machine.repair.reboot', occurrenceStartDate: '2026-12-11',
+            homeId, accountId, bindingId: enrollment.bindingId, installationId: review.installationId, policy });
+        await expect(verifyMachineRepairBrokerOperationV1({ signed, accountSigningPublicKey: key })).resolves.toBe(true);
+    });
+
+    it('signs only the reviewed Machine and current Account at the pinned credential revision', async () => {
+        const { authority, expected, controller } = await fixture();
+        const { preparePrivateRepairBrokerWithdrawal } = await import('./actionAccountAutomationArming');
+        const { createMachineRepairBrokerCredentialMutationSigningInputV1 } =
+            await import('@happier-dev/protocol/machines/managed/repairBrokerV1');
+        const { verifyAccountMlDsa65 } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+        const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+        const enrollment = { v: 1 as const, homeId, accountId, brokerId: 'broker',
+            bindingId: '70111ae5-2285-4afe-b100-1521de365aae', machineId: 'reviewed-machine',
+            installationId: 'current-installation', credentialRevision: 3, proofLifetimeMs: 60_000,
+            brokerDispatchPublicKey: encodeBase64(controller.publicKey, 'base64url'), dispatchKeyId: 'broker-dispatch',
+            repairPublicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJXmQhNPw7NtvqN7BA5pjk3OmlG6GgD2uXfMWLNa7z5h',
+            repairTarget: { address: 'repair.example', port: 22,
+                hostKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJXmQhNPw7NtvqN7BA5pjk3OmlG6GgD2uXfMWLNa7z5h' },
+            signature: encodeBase64(new Uint8Array(64).fill(5), 'base64url'),
+        };
+        const key = expected.requesterBinding.binding.mlDsa65Pk;
+        await expect(preparePrivateRepairBrokerWithdrawal(authority, enrollment, key, 'another-machine')).resolves.toBeNull();
+        await expect(preparePrivateRepairBrokerWithdrawal(authority, { ...enrollment, accountId: 'another-account' },
+            key, enrollment.machineId)).resolves.toBeNull();
+
+        const signed = await preparePrivateRepairBrokerWithdrawal(authority, enrollment, key, enrollment.machineId);
+        if (!signed) throw new Error('Expected the installed Account to sign its reviewed Machine withdrawal');
+        expect(signed.request).toMatchObject({ operation: 'machine.repair.withdraw', homeId, accountId,
+            bindingId: enrollment.bindingId, machineId: enrollment.machineId, installationId: enrollment.installationId,
+            credentialRevision: enrollment.credentialRevision });
+        expect(signed.request.expiresAt - signed.request.issuedAt).toBe(enrollment.proofLifetimeMs);
+        await expect(verifyAccountMlDsa65(createMachineRepairBrokerCredentialMutationSigningInputV1(signed.request),
+            decodeBase64(signed.signature, 'base64url'), decodeBase64(key, 'base64url'))).resolves.toBe(true);
+    });
 });

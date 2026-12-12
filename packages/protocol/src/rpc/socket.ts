@@ -646,6 +646,7 @@ export type SocketRpcAuthorizationContext =
   | SocketRpcLocalServicesPreviewAdmissionServerOriginAuthorizationContext
   | typeof HANDOFF_FINITE_EXPORT_SERVER_ORIGIN
   | SocketRpcMachineReadServerOriginAuthorizationContextV1
+  | typeof import('../machines/managed/repairBrokerV1.js').MACHINE_REPAIR_BROKER_RELAY_RPC_ORIGIN_V1
   | SocketRpcCurrentSessionPresentationOriginAuthorizationContext;
 
 const SOCKET_RPC_AUTHORIZATION_SESSION_ID_MAX_LENGTH = 512;

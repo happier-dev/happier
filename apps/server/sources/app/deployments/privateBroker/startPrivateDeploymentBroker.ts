@@ -7,8 +7,11 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import { DeploymentBrokerEnrollmentPackageV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { PrivateBrokerDataViewEnrollmentPackageV1Schema } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { DeploymentIdentifierV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
+import { MachineRepairBrokerGuestEnrollmentPinV1Schema } from '@happier-dev/protocol/machines/managed/repairBrokerV1';
 import { awaitShutdown, onShutdown } from '@/utils/process/shutdown';
+import { connectPrivateBrokerStore } from './privateBrokerStore';
 import { createPrivateDeploymentBroker, registerPrivateBrokerCredential } from './privateDeploymentBroker';
+import { pinPrivateRepairBrokerFromOperator } from './privateRepairBrokerFamily';
 
 export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Promise<void> {
     const databaseUrl = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_DB_URL?.trim();
@@ -42,7 +45,22 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
         const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(seed);
         try {
             if (pinFile) {
-                const pinned = await registerPrivateBrokerCredential(databaseUrl, JSON.parse(await readFile(pinFile, 'utf8')), brokerId);
+                const operatorInput: unknown = JSON.parse(await readFile(pinFile, 'utf8'));
+                const kind = operatorInput && typeof operatorInput === 'object' && 'kind' in operatorInput ? operatorInput.kind : undefined;
+                if (kind === 'machine_repair') {
+                    const store = await connectPrivateBrokerStore(databaseUrl);
+                    try {
+                        const enrollment = await pinPrivateRepairBrokerFromOperator(store.pool, { brokerId, env, instructions: operatorInput });
+                        const guestPin = MachineRepairBrokerGuestEnrollmentPinV1Schema.parse({
+                            v: 1, operatorBrokerPublicKey: enrollment.brokerDispatchPublicKey, enrollment,
+                        });
+                        process.stdout.write(`${JSON.stringify(guestPin)}\n`);
+                        return;
+                    } finally {
+                        await store.close();
+                    }
+                }
+                const pinned = await registerPrivateBrokerCredential(databaseUrl, operatorInput, brokerId);
                 const schema = 'kind' in pinned.target ? PrivateBrokerDataViewEnrollmentPackageV1Schema : DeploymentBrokerEnrollmentPackageV1Schema;
                 const enrollment = schema.parse({
                     ...pinned, v: 1,
@@ -58,6 +76,7 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
                     HAPPIER_ANALYTICS_RETENTION_DAYS: env.HAPPIER_ANALYTICS_RETENTION_DAYS,
                 },
                 databaseEnv: { HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST: env.HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST },
+                repairEnv: env,
             });
             try {
                 await broker.app.listen({ host: '127.0.0.1', port });

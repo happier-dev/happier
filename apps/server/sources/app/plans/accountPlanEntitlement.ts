@@ -7,7 +7,6 @@ import type { Prisma } from '@prisma/client';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readManagedWakeTargetBindingsInTx } from '@/app/machines/managed/managedWakeBinding';
-import { repairSetupStatusForMachine } from '@/app/machines/repairCredentialState';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { log, warn } from '@/utils/logging/log';
@@ -299,34 +298,14 @@ function managedServerEnrollmentRows(accountId: string) {
 
 export async function readAccountManagedServerEnrollmentsInTx(tx: Tx, accountId: string) {
     const { sql, id, scope, enrolled } = managedServerEnrollmentRows(accountId);
-    const rows = await tx.$queryRaw<{ machineId: string; installationId: string | null }[]>(sql.sql`
-        SELECT machine.${id('id')} AS ${id('machineId')}, machine.${id('installationId')} AS ${id('installationId')}
+    const rows = await tx.$queryRaw<{ machineId: string }[]>(sql.sql`
+        SELECT machine.${id('id')} AS ${id('machineId')}
         ${scope} AND ${enrolled} ORDER BY machine.${id('id')}
     `);
-    const machineIds = rows.map(({ machineId }) => machineId);
     const bindings = await readManagedWakeTargetBindingsInTx(tx, rows.map(({ machineId }) => ({
         actorAccountId: accountId, machineId,
     })));
-    const credentials: Array<{
-        machineId: string;
-        installationId: string | null;
-        activatedAt: Date | null;
-        address: string | null;
-        hostKey: string | null;
-    }> = [];
-    for (const chunk of portableQueryChunks({ values: machineIds, bindingsPerValue: 1 })) {
-        credentials.push(...await tx.machineRepairCredential.findMany({
-            where: { machineId: { in: [...chunk] } },
-            select: { machineId: true, installationId: true, activatedAt: true, address: true, hostKey: true },
-        }));
-    }
-    const credentialByMachine = new Map(credentials.map(credential => [credential.machineId, credential]));
-    return rows.map(({ machineId, installationId }, index) => {
-        const credential = credentialByMachine.get(machineId);
-        const repairSetupStatus = repairSetupStatusForMachine(credential, installationId);
-        return { machineId, canControlPower: bindings[index]?.canControlPower === true,
-            ...(repairSetupStatus ? { repairSetupStatus } : {}) };
-    });
+    return rows.map(({ machineId }, index) => ({ machineId, canControlPower: bindings[index]?.canControlPower === true }));
 }
 
 /** Count distinct Machines with active enrollment, independent of their DeploymentEnvironments. */

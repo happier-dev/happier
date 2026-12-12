@@ -8694,6 +8694,31 @@ analytics Data Views.
    installed client's private enrollment. Keep old Home backups subject to
    the handling required for their historical credential access.
 
+#### Enroll a Linux guest for repair
+
+The 0.3 development pilot uses a dedicated Linux repair account. Pin the
+Account signing key, Machine installation key, SSH host key, and repair key
+through the broker operator channel. Deliver the signed enrollment pin to
+the guest through the trusted operator channel. The guest checks the pin
+before applying the reviewed machine setup. Replace any previous Home-owned
+repair key on the guest when moving it to the broker.
+
+Each repair request carries an Account signature for one maintenance
+occurrence. The broker consumes that occurrence before dispatch. A live
+daemon signs a challenge for its current process before it accepts the reboot.
+An uncertain reply after dispatch leaves the occurrence consumed. The Linux
+SSH path requires a trusted stopped-state proof for the guest's pinned system
+service. SSH stays unavailable for user-mode daemon installations.
+
+Reboot and cleanup retry in Always-On ask for approval. Withdrawing repair
+access disables new broker authorizations immediately. On a reachable guest,
+the installed daemon accepts the broker-signed removal for the enrolled key
+and uses the reviewed native removal recipe. The broker reports removal only
+after the installation attests that the exact key is absent. If the guest is
+offline, reconnect it and retry from the installed app using the Machine
+owner's Account. A host administrator can also use the reviewed removal in
+the Machine's Setup tab before retrying verification.
+
 #### Re-arm a scheduled Data View
 
 Open the View in the installed Account client and renew Cloud Schedule consent

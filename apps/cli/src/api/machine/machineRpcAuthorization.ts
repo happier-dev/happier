@@ -106,6 +106,10 @@ import {
   type ExternalActionExecutionAuthorizationV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isSocketRpcActionApiServerOriginAuthorizationContext } from '@happier-dev/protocol/socketRpc';
+import {
+  MACHINE_REPAIR_BROKER_RELAY_RPC_METHODS_V1, MACHINE_REPAIR_BROKER_RELAY_RPC_ORIGIN_V1,
+  MachineRepairBrokerRelayRpcOriginV1Schema,
+} from '@happier-dev/protocol/machines/managed/repairBrokerV1';
 
 import type {
   RpcAuthorizationResult,
@@ -1478,6 +1482,14 @@ export async function authorizeMachineRpcRequest(
   machine?: MachineRpcAdmissionBoundary,
   source?: 'authenticated_home_socket',
 ): Promise<RpcAuthorizationResult> {
+  const repairMethod = MACHINE_REPAIR_BROKER_RELAY_RPC_METHODS_V1.find(method =>
+    request.method === method || request.method.endsWith(`:${method}`));
+  if (repairMethod || request.authorization?.kind === MACHINE_REPAIR_BROKER_RELAY_RPC_ORIGIN_V1.kind) {
+    return repairMethod && machine && source === 'authenticated_home_socket'
+      && request.method === `${machine.machineId}:${repairMethod}`
+      && MachineRepairBrokerRelayRpcOriginV1Schema.safeParse(request.authorization).success
+      ? { ok: true } : forbidden();
+  }
   // Fresh SCM calls share this ingress. A handler already past admission
   // retains its execution and transport through the existing drain.
   if (machine?.isDaemonShuttingDown?.() && request.method.startsWith(`${machine.machineId}:`)) {

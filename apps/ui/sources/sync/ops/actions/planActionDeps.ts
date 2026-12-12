@@ -1,5 +1,5 @@
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
-import { APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, MACHINE_REPAIR_BROKER_REBOOT_ACTION_ID_V1, MACHINE_REPAIR_BROKER_WITHDRAW_ACTION_ID_V1, SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_REFRESH_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1, SUPPORTER_GITHUB_LINK_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
@@ -133,6 +133,14 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
             const plan = offered ? (refresh ? await readFocusedPlan(active) : getAccountPlanEntry().data) : null;
             return { supporterPerks: hasSupporterPerks(plan), supporterIconsOffered: offered };
         }),
+        [MACHINE_REPAIR_BROKER_REBOOT_ACTION_ID_V1]: async ({ input, context }) => {
+            const { bindMachineRepairBrokerAction } = await import('@/sync/api/machines/privateRepairBroker');
+            return bindMachineRepairBrokerAction(account)({ actionId: MACHINE_REPAIR_BROKER_REBOOT_ACTION_ID_V1, input }, context.signal);
+        },
+        [MACHINE_REPAIR_BROKER_WITHDRAW_ACTION_ID_V1]: async ({ input, context }) => {
+            const { bindMachineRepairBrokerAction } = await import('@/sync/api/machines/privateRepairBroker');
+            return bindMachineRepairBrokerAction(account)({ actionId: MACHINE_REPAIR_BROKER_WITHDRAW_ACTION_ID_V1, input }, context.signal);
+        },
         [TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1]: openTeamBillingLink(postTeamBillingCheckout, 'checkout_unavailable', 'checkout_open_failed'),
         [TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1]: openTeamBillingLink(postTeamBillingPortal, 'portal_unavailable', 'portal_open_failed'),
         [BILLING_CHECKOUT_OPEN_ACTION_ID_V1]: ({ input: { offerId, interval, amountMinor, storeProductId }, context }) =>

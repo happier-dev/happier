@@ -1,6 +1,5 @@
 import { prepareMachineSetupSecretEnvironment } from './secretEnvironment';
-import { projectRepairSetupReceipts } from './repairAccessResult';
-import { REPAIR_ACCESS_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
+import { isRepairAccessRecipeSelection, matchesPrivateRepairBrokerEnrollmentForRepairSetup, projectRepairSetupReceipts } from './repairAccessResult';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { observeMachineSetupInitialPresence } from './initialPresence';
@@ -23,6 +22,8 @@ import type { ApiMachineClient } from '@/api/apiMachine';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { configuration } from '@/configuration';
+import { readPrivateRepairBrokerGuestEnrollment } from '@/daemon/lifecycle/privateRepairBrokerDaemon';
 import { createProjectNativeInvocationCustody, type ProjectSetupOperationContext } from '@/workspaces/projectSetup/projectSetupExecution';
 import { applyMachineSetup, removeMachineSetup, prepareMachineSetupStages, isMachineSetupResultUnsettled } from './applyMachineSetup';
 import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
@@ -513,6 +514,16 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
           currentExclusions: current.policy.exclusions, sources, candidateSourceIndex: candidateScope?.index,
           mode: candidateScope?.mode ?? (continuingScripts || input.removeItemKeys === undefined
             ? 'recovery' as const : 'update' as const) };
+        const administrator = params.apiMachine.captureMachineAdminAccess();
+        if (mode === 'apply') {
+          const repairEnrollmentMatches = await matchesPrivateRepairBrokerEnrollmentForRepairSetup({ entries: reviewedRecipePlans,
+            readEnrollment: async () => (await readPrivateRepairBrokerGuestEnrollment(configuration.happyHomeDir))?.enrollment ?? null,
+            readDaemonService: async () => (await administrator.observe()).daemonService,
+            scope: { homeId: params.homeId, accountId: custodianAccountId,
+              machineId: params.machineId, installationId: params.installation.installationId } });
+          if (cancellationSignal.aborted) return fail('cancelled');
+          if (!repairEnrollmentMatches) return fail('plan_changed');
+        }
         const prepared = mode === 'remove' ? undefined
           : prepareMachineSetupStages(setups, reviewedRecipePlans, exclusions, sourceChange);
         for (const [index, source] of sources.entries()) {
@@ -555,7 +566,6 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
           creation = origin.creation;
         }
         if (cancellationSignal.aborted) return fail('cancelled');
-        const administrator = params.apiMachine.captureMachineAdminAccess();
         const readElevation = () => ({ ...administrator, installationId: params.installation.installationId,
           ...resolveMachineEffectCli(), verifyCurrent: isActive });
         let credentialSelection: AccessProviderSelectionV1 | undefined;
@@ -730,15 +740,13 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
           const backupReceivers = projectBackupReceiverPlanResults({ machineId: params.machineId,
             installationId: params.installation.installationId, entries: input.recipePlans,
             nativeHostKeys: receiverHostKeys, planIndexOffset: planned.removalPlans?.length ?? 0 });
-          const repairRequested = input.recipePlans.some(entry => {
-            const selection = entry.plan.basis.kind === 'setup' ? entry.plan.basis.selection : undefined;
-            return selection?.ref.pluginId === REPAIR_ACCESS_RECIPE_REF_V1.pluginId
-              && selection.ref.recipeId === REPAIR_ACCESS_RECIPE_REF_V1.recipeId
-              && selection.ref.revision === REPAIR_ACCESS_RECIPE_REF_V1.revision;
-          });
+          const repairRequested = input.recipePlans.some(entry => isRepairAccessRecipeSelection(
+            entry.plan.basis.kind === 'setup' ? entry.plan.basis.selection : undefined,
+          ));
           const repairBodies = repairRequested ? projectRepairSetupReceipts({ machineId: params.machineId,
             installationId: params.installation.installationId, entries: input.recipePlans,
-            nativeHostKeys: receiverHostKeys, planIndexOffset: planned.removalPlans?.length ?? 0 }) : [];
+            nativeHostKeys: receiverHostKeys, planIndexOffset: planned.removalPlans?.length ?? 0,
+            daemonObservation: { kind: 'dedicated-linux-v1' } }) : [];
           let repairSetups: Array<{ machineId: string; status: 'active' | 'unavailable' }> = [];
           if (repairRequested) {
             let status: 'active' | 'unavailable' = 'unavailable';

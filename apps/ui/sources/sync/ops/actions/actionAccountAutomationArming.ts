@@ -31,7 +31,16 @@ import {
     type TeamControllerArmingKeyProof,
 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
-
+import { admitMachineMaintenanceJobV1, type MachineMaintenancePolicyV1 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
+import {
+    createMachineRepairBrokerCredentialMutationSigningInputV1,
+    createMachineRepairBrokerOperationSigningInputV1,
+    MachineRepairBrokerCredentialMutationRequestV1Schema,
+    MachineRepairBrokerRebootRequestV1Schema,
+    type MachineRepairBrokerPublicEnrollmentV1,
+    type SignedMachineRepairBrokerCredentialMutationV1,
+    type SignedMachineRepairBrokerOperationV1,
+} from '@happier-dev/protocol/machines/managed/repairBrokerV1';
 import { verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { ResourceCurrentAccountRecipientV1Schema } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
@@ -86,6 +95,49 @@ export async function signInstalledPrivateBrokerProof(authority: InstalledAccoun
     } finally {
         recoverySecret.fill(0);
     }
+}
+
+export async function preparePrivateRepairBrokerWithdrawal(authority: InstalledAccountSigningAuthority,
+    enrollment: MachineRepairBrokerPublicEnrollmentV1, accountSigningPublicKey: string,
+    reviewedMachineId: string): Promise<SignedMachineRepairBrokerCredentialMutationV1 | null> {
+    const { brokerId, bindingId, homeId, accountId, machineId, installationId, credentialRevision, proofLifetimeMs } = enrollment;
+    if (homeId !== authority.homeId || accountId !== authority.accountId || machineId !== reviewedMachineId) return null;
+    const issuedAt = Date.now();
+    const request = MachineRepairBrokerCredentialMutationRequestV1Schema.safeParse({
+        v: 1, operation: 'machine.repair.withdraw', brokerId, bindingId, homeId, accountId, machineId, installationId,
+        credentialRevision, operationId: randomUUID(), issuedAt, expiresAt: issuedAt + proofLifetimeMs,
+    });
+    if (!request.success) return null;
+    const signature = await signInstalledPrivateBrokerProof(authority, accountSigningPublicKey,
+        createMachineRepairBrokerCredentialMutationSigningInputV1(request.data));
+    return signature && Date.now() < request.data.expiresAt ? { request: request.data, signature } : null;
+}
+
+export type ReviewedMachineRepairOccurrence = Readonly<{
+    machineId: string;
+    installationId: string;
+    occurrenceStartDate: string;
+    policy: MachineMaintenancePolicyV1;
+}>;
+
+export async function preparePrivateRepairBrokerReboot(authority: InstalledAccountSigningAuthority,
+    enrollment: MachineRepairBrokerPublicEnrollmentV1, accountSigningPublicKey: string,
+    review: ReviewedMachineRepairOccurrence, now: () => number = Date.now): Promise<SignedMachineRepairBrokerOperationV1 | null> {
+    const { brokerId, bindingId, homeId, accountId, machineId, installationId, credentialRevision, proofLifetimeMs } = enrollment;
+    if (homeId !== authority.homeId || accountId !== authority.accountId
+        || machineId !== review.machineId || installationId !== review.installationId) return null;
+    const issuedAt = now();
+    const admission = admitMachineMaintenanceJobV1({ policy: review.policy, job: 'reboot', atMs: issuedAt });
+    if (!admission.admitted || admission.occurrenceStartDate !== review.occurrenceStartDate) return null;
+    const request = MachineRepairBrokerRebootRequestV1Schema.safeParse({
+        v: 1, operation: 'machine.repair.reboot', brokerId, bindingId, homeId, accountId, machineId, installationId,
+        credentialRevision, operationId: randomUUID(), occurrenceStartDate: review.occurrenceStartDate,
+        policy: review.policy, issuedAt, expiresAt: issuedAt + proofLifetimeMs,
+    });
+    if (!request.success) return null;
+    const signature = await signInstalledPrivateBrokerProof(authority, accountSigningPublicKey,
+        createMachineRepairBrokerOperationSigningInputV1(request.data));
+    return signature && now() < request.data.expiresAt ? { request: request.data, signature } : null;
 }
 
 export type ReviewedPrivateBrokerSource = Pick<PrivateBrokerTargetPinV1, 'projectSourceId'>

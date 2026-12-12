@@ -7,6 +7,9 @@ import { MachineSetupPlanInputV1Schema, MachineSetupPlanResultV1Schema } from '@
 import { REPAIR_ACCESS_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
 import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
+import { MACHINE_REPAIR_BROKER_HOME_ENROLLMENT_HTTP_PATH_V1 } from '@happier-dev/protocol/machines/managed/repairBrokerV1';
 import { lookedAfterByChoiceId, type LookedAfterByChoice } from '@happier-dev/plugin-ui/components';
 
 import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -59,6 +62,18 @@ const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/p
 const { Modal } = await import('@/modal');
 const { t } = await import('@/text');
 await import('@/sync/ops/actions/defaultActionExecutor');
+
+function activeRepairEnrollment(homeId: string) {
+  const publicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJXmQhNPw7NtvqN7BA5pjk3OmlG6GgD2uXfMWLNa7z5h';
+  return { v: 1, brokerId: 'private-broker', bindingId: '70111ae5-2285-4afe-b100-1521de365aae',
+    homeId, accountId: 'alice', machineId: 'vps', installationId: 'vps-installation',
+    credentialRevision: 1, proofLifetimeMs: 60_000, repairPublicKey: publicKey,
+    repairTarget: { address: 'repair.example', port: 22, hostKey: publicKey }, dispatchKeyId: 'dispatch-key',
+    brokerDispatchPublicKey: encodeBase64(deriveEd25519KeyPair(new Uint8Array(32).fill(11)).publicKey, 'base64url'),
+    signature: encodeBase64(new Uint8Array(64).fill(5), 'base64url') };
+}
+
+const REPAIR_STATUS_PATH = MACHINE_REPAIR_BROKER_HOME_ENROLLMENT_HTTP_PATH_V1.replace(':id', 'vps');
 
 const ENROLLMENT_PATH = '/v1/machines/always-on/enrollment/set';
 const ADD_ON_PATH = '/v1/billing/always-on/add-ons/set';
@@ -127,6 +142,9 @@ async function mount(state: HomeState, provider: Readonly<{ name: string; canCon
     serverIdentityId: `srv_${mountIndex.toString(16).padStart(32, 'a')}`, currentAccount: true,
   });
   homes.answer(serverId, '/v1/account/plan', { body: plan(state, repairSupported) });
+  homes.answer(serverId, REPAIR_STATUS_PATH, { body: state === 'proReadyRepair'
+    ? { kind: 'active', enrollment: activeRepairEnrollment(`srv_${mountIndex.toString(16).padStart(32, 'a')}`) }
+    : { kind: 'not_enrolled' } });
   homes.answer(serverId, 'POST /v1/billing/checkout', { body: { url: CHECKOUT_URL } });
   homes.answer(serverId, '/v1/account/entity-rows/remote-hosts', { body: linkedRemoteHost
     ? { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, hosts: [{
@@ -180,6 +198,28 @@ async function mount(state: HomeState, provider: Readonly<{ name: string; canCon
 }
 
 describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
+  it('resumes leaving Always-On after broker withdrawal and retains the pending guest cleanup', async () => {
+    const view = await mount('proEnrolled');
+    const mountIndex = mounts;
+    homes.answer(view.serverId, REPAIR_STATUS_PATH, {
+      body: { kind: 'withdrawn', remoteCleanup: { kind: 'pending' },
+        enrollment: activeRepairEnrollment(`srv_${mountIndex.toString(16).padStart(32, 'a')}`) },
+    });
+    homes.answer(view.serverId, ENROLLMENT_PATH, { body: { ok: true, machineId: 'vps', enabled: false, canControlPower: false } });
+    const { resolveAlwaysOnOffer } = await import('@happier-dev/plugin-ui/components');
+    const { setMachineLookedAfterByHome } = await import('@/sync/ops/plans/alwaysOnLookAfter');
+    const planResponse = plan('proEnrolled');
+    const managedServers = planResponse.offers?.alwaysOn?.managedServers;
+    if (!managedServers) throw new Error('Expected the Cloud Always-On offer');
+    managedServers.repairAccessSupported = true;
+    const offer = resolveAlwaysOnOffer({ homeName: 'Fathom Cloud', plan: planResponse });
+    await act(async () => {
+      await expect(setMachineLookedAfterByHome({ scope: view.scope, offer, machineId: 'vps', enabled: false }))
+        .resolves.toEqual({ kind: 'done', repairCleanupPending: true });
+    });
+    expect(view.actionRequests()).toEqual([{ path: ENROLLMENT_PATH, input: { machineId: 'vps', enabled: false } }]);
+  });
+
   it('Free: choosing the Home prices Pro and its press opens that plan\'s checkout, enrolling nothing', async () => {
     Platform.OS = 'web';
     const open = vi.fn();
@@ -332,7 +372,7 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     expect(view.actionRequests()).toEqual([]);
   });
 
-  it('shows the Home-confirmed repair readiness without another setup prompt', async () => {
+  it('shows the broker-confirmed repair readiness without another setup prompt', async () => {
     const view = await mount('proReadyRepair', null, false, true);
     await view.settle(() => expect(view.has('machine-detail.alwaysOn.repairSetup.ready')).toBe(true));
     expect(view.has('machine-detail.alwaysOn.repairSetup.review')).toBe(false);

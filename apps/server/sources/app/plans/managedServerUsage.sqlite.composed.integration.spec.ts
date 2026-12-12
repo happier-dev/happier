@@ -1,8 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import tweetnacl from 'tweetnacl';
 import { AccountPlanResponseV1Schema, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { computeMachineRepairSetupReceiptDigestV1 } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 import { db } from '@/storage/db';
@@ -11,7 +8,6 @@ import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationH
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { registerAccountPlanRoute } from './registerAccountPlanRoute';
-import { decryptString } from '@/modules/encrypt';
 
 import { countAccountManagedServersInTx, setManagedServerEnrollmentInTx } from './accountPlanEntitlement';
 
@@ -32,11 +28,10 @@ it('toggles enrollment through its Machine Action with the configured slot limit
     const homeId = `srv_${'e'.repeat(32)}`;
     vi.stubEnv('HAPPIER_SERVER_IDENTITY_ID', homeId);
     vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
+    vi.stubEnv('HAPPIER_PRIVATE_REPAIR_BROKER_RELAY_TOKEN', undefined);
+    vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
     await db.machine.createMany({ data: machines.map(id => ({ id, accountId: owner.id, metadata: '{}', active: true })) });
-    const installed = tweetnacl.sign.keyPair();
-    const installationId = randomUUID();
-    await db.machine.update({ where: { id: first }, data: { installationId,
-        installationPublicKey: Buffer.from(installed.publicKey) } });
+    await db.machine.update({ where: { id: first }, data: { installationId: randomUUID(), installationPublicKey: Buffer.alloc(32, 2) } });
     const controller = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, active: true,
         installationId: randomUUID(), installationPublicKey: Buffer.alloc(32, 1),
         dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -74,10 +69,11 @@ it('toggles enrollment through its Machine Action with the configured slot limit
             const expectEnrollments = async (expected: readonly { machineId: string; canControlPower: boolean }[]) => {
                 const plan = await readPlan();
                 expect(plan.offers?.alwaysOn?.managedServers).toMatchObject({
-                    active: expected.length, repairAccessSupported: true,
+                    active: expected.length,
                     enrolledMachines: expect.arrayContaining(expected.map(entry => expect.objectContaining(entry))),
                 });
                 expect(plan.usage.managedServers).toBe(expected.length);
+                expect(plan.offers?.alwaysOn?.managedServers.repairAccessSupported).toBeUndefined();
                 expect(plan.offers?.alwaysOn?.managedServers.enrolledMachines).toHaveLength(expected.length);
             };
             await expectEnrollments([]);
@@ -97,42 +93,13 @@ it('toggles enrollment through its Machine Action with the configured slot limit
             expect(missingTerms.statusCode).toBe(403);
             expect(missingTerms.json()).toEqual({ ok: false, error: 'terms_acceptance_required' });
             await expectEnrollments([]);
-            let repairPublicKey = '';
             for (const machineId of machines.slice(0, 3)) {
                 const enabled = await set(machineId, true, owner.id,
                     machineId === first ? { version: '2026-12-06' } : undefined, machineId === first);
                 expect(enabled.statusCode, enabled.body).toBe(200);
-                expect(enabled.json()).toEqual({ ok: true, machineId, enabled: true, canControlPower: false,
-                    ...(machineId === first ? { repairPublicKey: expect.stringMatching(/^ssh-ed25519 /u) } : {}) });
-                if (machineId === first) repairPublicKey = enabled.json().repairPublicKey;
+                expect(enabled.json()).toEqual({ ok: true, machineId, enabled: true, canControlPower: false });
             }
-            expect(await db.machineRepairCredential.count()).toBe(1);
-            expect((await readPlan()).offers?.alwaysOn?.managedServers.enrolledMachines?.find(entry => entry.machineId === machines[1])
-                ?.repairSetupStatus).toBeUndefined();
-            const pending = await db.machineRepairCredential.findUniqueOrThrow({ where: { machineId: first } });
-            expect(pending.activatedAt).toBeNull();
-            expect((await readPlan()).offers?.alwaysOn?.managedServers.enrolledMachines?.find(entry => entry.machineId === first)
-                ?.repairSetupStatus).toBe('needs_setup');
-            expect(pending.encryptedPrivateKey).not.toEqual(Buffer.from(repairPublicKey));
-            expect(decryptString(['machine-repair', first], pending.encryptedPrivateKey)).toContain('OPENSSH PRIVATE KEY');
-            const receiptBody = { machineId: first, installationId, publicKey: repairPublicKey,
-                address: 'server.example', port: 2202,
-                hostKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJXmQhNPw7NtvqN7BA5pjk3OmlG6GgD2uXfMWLNa7z5h' };
-            const proof = signMachineInstallationProof({ privateKey: installed.secretKey, payload: {
-                version: 1, machineId: first, installationId, accountId: owner.id,
-                machineRepairSetup: { requestBodyDigest: computeMachineRepairSetupReceiptDigestV1(receiptBody) },
-            } });
-            const sendReceipt = (payload: unknown, accountId = owner.id) => app.inject({ method: 'POST',
-                url: `/v1/machines/${first}/repair/setup-receipt`, headers: { 'x-test-user-id': accountId }, payload });
-            expect((await sendReceipt({ ...receiptBody, address: 'attacker.example', proof })).statusCode).toBe(403);
-            expect((await sendReceipt({ ...receiptBody, proof }, outsider.id)).statusCode).toBe(403);
-            expect((await sendReceipt({ ...receiptBody, proof })).statusCode).toBe(200);
-            expect(await db.machineRepairCredential.findUniqueOrThrow({ where: { machineId: first } })).toMatchObject({
-                installationId, address: 'server.example', port: 2202, hostKey: receiptBody.hostKey,
-                activatedAt: expect.any(Date),
-            });
-            expect((await readPlan()).offers?.alwaysOn?.managedServers.enrolledMachines?.find(entry => entry.machineId === first)
-                ?.repairSetupStatus).toBe('ready');
+            expect(await db.machineRepairCredential.count()).toBe(0);
             expect(await db.accountLegalAcceptance.findMany({ where: { accountId: owner.id } })).toEqual([
                 expect.objectContaining({ termsVersion: '2026-12-06', context: 'always_on', acceptedAt: expect.any(Date) }),
             ]);
@@ -150,14 +117,10 @@ it('toggles enrollment through its Machine Action with the configured slot limit
             expect(full.statusCode, full.body).toBe(409);
             expect(full.json()).toMatchObject({ error: 'managed_server_limit', included: 3, current: 3, pricePreview });
             expect((await set(first, false)).json()).toMatchObject({ ok: true, enabled: false });
-            expect(await db.machineRepairCredential.count({ where: { machineId: first } })).toBe(1);
             const reenabled = await set(first, true, owner.id, undefined, true);
             expect(reenabled.statusCode, reenabled.body).toBe(200);
             expect(reenabled.json()).toEqual({ ok: true, machineId: first, enabled: true, canControlPower: true });
-            expect((await db.machineRepairCredential.findUniqueOrThrow({ where: { machineId: first } })).publicKey)
-                .toBe(repairPublicKey);
-            expect((await readPlan()).offers?.alwaysOn?.managedServers.enrolledMachines?.find(entry => entry.machineId === first)
-                ?.repairSetupStatus).toBe('ready');
+            expect(await db.machineRepairCredential.count({ where: { machineId: first } })).toBe(0);
             expect((await set(first, false)).statusCode).toBe(200);
             expect((await set(fourth, true)).json()).toMatchObject({ ok: true, enabled: true });
             expect(await inTx(tx => countAccountManagedServersInTx(tx, owner.id))).toBe(3);

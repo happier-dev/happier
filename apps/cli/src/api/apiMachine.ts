@@ -81,6 +81,9 @@ import type { MachineDaemonRightsV1 } from '@happier-dev/protocol';
 import type { MachineElevationDependencies } from '@/machines/adminAccess/runElevatedEffect';
 import { resolveMachineEffectCli } from '@/machines/adminAccess/machineEffectCli';
 import { createMachineRebootAction, type DaemonMachineRebootRoutes, type MachineRebootDirectTargetInvocation } from '@/daemon/lifecycle/machineReboot';
+import { createPrivateRepairBrokerDaemon, readPrivateRepairBrokerGuestEnrollment } from '@/daemon/lifecycle/privateRepairBrokerDaemon';
+import { observePrivateRepairBrokerKeyRemoval, removePrivateRepairBrokerKey } from '@/machines/setup/repairAccessWithdrawal';
+import { MACHINE_REPAIR_BROKER_CHALLENGE_RPC_METHOD_V1, MACHINE_REPAIR_BROKER_LIVE_RPC_METHOD_V1 } from '@happier-dev/protocol/machines/managed/repairBrokerV1';
 import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
 import { MachineSecurityInspectInputV1Schema } from '@happier-dev/protocol/machines/security/machineSecurityInspectV1';
 import type { MachineMetadataFieldReadV1, MachineMetadataFieldPortV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
@@ -2181,7 +2184,7 @@ export class ApiMachineClient {
                         ? { serverId: this.machineRuntimeServerId, machineId: this.machine.id, installationId, custodianAccountId } : null;
                 },
             };
-            this.machineRebootAction = createMachineRebootAction({ routes, operations: this.actionOperationRuntime,
+            const machineRebootAction = createMachineRebootAction({ routes, operations: this.actionOperationRuntime,
                 captureElevation: () => {
                     const installationId = routes.target()?.installationId;
                     if (!installationId) throw new Error('admission_unavailable');
@@ -2189,6 +2192,30 @@ export class ApiMachineClient {
                         ...(reboot.spawnElevation ? { spawn: reboot.spawnElevation } : {}) };
                 },
             });
+            this.machineRebootAction = machineRebootAction;
+            const repair = createPrivateRepairBrokerDaemon({
+                readPin: () => readPrivateRepairBrokerGuestEnrollment(configuration.happyHomeDir),
+                readInstallation: async (homeId, signal) => {
+                    const target = routes.target();
+                    if (!target || !await isServerProfileHomeIdentity(target.serverId, homeId) || signal.aborted) return null;
+                    const installation = readInstallationIdentityIfExistsSync();
+                    return installation?.installationId === target.installationId ? { homeId, machineId: target.machineId,
+                        accountId: target.custodianAccountId, installationId: target.installationId, privateKey: installation.privateKey } : null;
+                },
+                observeKeyRemoval: (enrollment, signal) => observePrivateRepairBrokerKeyRemoval({ enrollment, signal }),
+                removeKey: (enrollment, signal) => removePrivateRepairBrokerKey({ enrollment, signal }),
+                reboot: ({ homeId, accountId, machineId, installationId, operationId }, signal) =>
+                    machineRebootAction({
+                        input: { serverId: homeId, machineId, expectedInstallationId: installationId }, signal,
+                        context: { signal, runtimeAccountId: accountId, serverId: homeId, actionRequestId: operationId,
+                            machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId,
+                                machineId, installationId, role: 'manage', encryptionMode: this.machineContentCodec.mode } },
+                    }),
+            });
+            this.rpcHandlerManager.registerHandler(MACHINE_REPAIR_BROKER_CHALLENGE_RPC_METHOD_V1,
+                (raw, context) => repair.challenge(raw, context?.signal ?? AbortSignal.abort()));
+            this.rpcHandlerManager.registerHandler(MACHINE_REPAIR_BROKER_LIVE_RPC_METHOD_V1,
+                (raw, context) => repair.dispatch(raw, context?.signal ?? AbortSignal.abort()));
         }
         // Always register independently of service observation/launcher presence.
         // Resolution is late through the incumbent receiving credential factory;

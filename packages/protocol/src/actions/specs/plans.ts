@@ -13,6 +13,8 @@ import { ACCOUNT_PLAN_GET_ACTION_ID, ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_O
   BILLING_RESTORE_ACTION_ID_V1, BILLING_REFRESH_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1,
   HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1, MACHINE_DRIVE_REACH_GET_ACTION_ID_V1, MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
   MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
+  MACHINE_REPAIR_BROKER_REBOOT_ACTION_ID_V1,
+  MACHINE_REPAIR_BROKER_WITHDRAW_ACTION_ID_V1,
   MACHINE_MAINTENANCE_SET_ACTION_ID_V1, PLANS_RESET_REDEEM_ACTION_ID, CUSTOMER_REFERRAL_LINK_ACTION_ID, CUSTOMER_REFERRAL_CLAIM_ACTION_ID } from '../actionIds.js';
 import {
   ACCOUNT_MACHINE_DRIVE_REACH_PATH_V1,
@@ -30,6 +32,12 @@ import {
   MachineMaintenanceSetInputV1Schema,
   MachineMaintenanceSetResultV1Schema,
 } from '../../machines/maintenanceWindowV1.js';
+import {
+  MachineRepairBrokerRebootActionInputV1Schema,
+  MachineRepairBrokerRebootResultV1Schema,
+  MachineRepairBrokerWithdrawActionInputV1Schema,
+  MachineRepairBrokerWithdrawActionResultV1Schema,
+} from '../../machines/managed/repairBrokerV1.js';
 import { HomeMonitorPlacementSetInputV1Schema, HomeMonitorPlacementSetResultV1Schema } from '../../automations/automationApiV3.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
 import { SupporterCodeV1Schema } from '../../plans/supporterV1.js';
@@ -93,6 +101,26 @@ const RetentionTickSchema = z.object({ atMs: natural, messages: natural, pinned:
 const UI_SURFACES = { ui: true, voice: false, agent: false, mcp: false, cli: false, rpc: false, api: false } as const;
 
 export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
+  {
+    id: MACHINE_REPAIR_BROKER_REBOOT_ACTION_ID_V1,
+    title: 'Reboot through Repair Access',
+    description: 'Request a Machine reboot for the reviewed maintenance occurrence using the installed Account signer.',
+    approval: { result: 'required' },
+    approvalPolicy: { uiConfirmation: 'policy' },
+    safety: 'danger', sideEffectClass: 'danger', requiredAuthority: 'present_user', executionPlacement: 'client',
+    placements: [], surfaces: UI_SURFACES,
+    inputSchema: MachineRepairBrokerRebootActionInputV1Schema, outputSchema: MachineRepairBrokerRebootResultV1Schema,
+  },
+  {
+    id: MACHINE_REPAIR_BROKER_WITHDRAW_ACTION_ID_V1,
+    title: 'Withdraw Repair Access',
+    description: 'Withdraw a Machine repair binding or retry removal of its remote repair key using the installed Account signer.',
+    approval: { result: 'required' },
+    approvalPolicy: { uiConfirmation: 'policy' },
+    safety: 'danger', sideEffectClass: 'danger', requiredAuthority: 'present_user', executionPlacement: 'client',
+    placements: [], surfaces: UI_SURFACES,
+    inputSchema: MachineRepairBrokerWithdrawActionInputV1Schema, outputSchema: MachineRepairBrokerWithdrawActionResultV1Schema,
+  },
   homeDomainActionRow({
     id: ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
     title: 'Set Always-On for a Machine',

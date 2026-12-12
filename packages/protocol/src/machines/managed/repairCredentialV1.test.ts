@@ -14,4 +14,11 @@ describe('repair receipt SSH target', () => {
         expect(MachineRepairSetupReceiptBodyV1Schema.safeParse({ ...receipt, address: 'root@host.example' }).success).toBe(false);
         expect(MachineRepairSetupReceiptBodyV1Schema.safeParse({ ...receipt, address: '-oProxyCommand=bad' }).success).toBe(false);
     });
+
+    it('binds broker repair eligibility to the dedicated Linux daemon topology', () => {
+        expect(MachineRepairSetupReceiptBodyV1Schema.safeParse({
+            ...receipt,
+            daemonObservation: { kind: 'dedicated-linux-v1' },
+        }).success).toBe(true);
+    });
 });

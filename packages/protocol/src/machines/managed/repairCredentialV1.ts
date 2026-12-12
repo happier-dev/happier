@@ -14,6 +14,8 @@ export const MachineRepairSetupReceiptBodyV1Schema = z.strictObject({
     address: z.string().check(z.minLength(1), z.regex(new RegExp(MACHINE_REPAIR_SSH_ADDRESS_PATTERN_V1, 'u'))),
     port: z.number().check(z.int(), z.minimum(1), z.maximum(65535)),
     hostKey: z.string().check(z.regex(/^(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) [A-Za-z0-9+/]+={0,2}$/u)),
+    /** Present only when the installed receipt producer proved the fixed dedicated Linux daemon topology. */
+    daemonObservation: z.optional(z.strictObject({ kind: z.literal('dedicated-linux-v1') })),
 });
 export type MachineRepairSetupReceiptBodyV1 = z.infer<typeof MachineRepairSetupReceiptBodyV1Schema>;
 

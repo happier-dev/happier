@@ -27,6 +27,7 @@ import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machi
 import { prepareHostedDeploymentTargetRead } from '@/app/workers/hostedDeploymentTargetRead';
 import { connectPrivateBrokerStore } from './privateBrokerStore';
 import { registerPrivateBrokerDataViewRoutes } from './privateBrokerDataView';
+import { installPrivateRepairBrokerFamily } from './privateRepairBrokerFamily';
 import { brokerFailure as failure, brokerUnavailable as unavailable, brokerUncertain as uncertain, runPrivateBrokerOperation, verifyBrokerRequest } from './runPrivateBrokerOperation';
 import { projectPrivateBrokerVercelInspection, runPrivateBrokerDeploymentEffect } from '@/app/workers/hostedDeploymentEffect';
 
@@ -48,6 +49,7 @@ type WorkerBrokerSettings = Readonly<{
     fetchProvider?: typeof fetch;
     analyticsEnv?: NodeJS.ProcessEnv;
     databaseEnv?: NodeJS.ProcessEnv;
+    repairEnv?: NodeJS.ProcessEnv;
 }>;
 
 const brokerPinFields = {
@@ -117,6 +119,16 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
     app.setErrorHandler((_error, _request, reply) => reply.code(503).send(unavailable()));
     const authenticatedHome = (request: FastifyRequest) => authenticatedHomes.get(request);
     registerPrivateBrokerDataViewRoutes(app, store, { ...settings, authenticatedHome });
+    try {
+        if (settings.repairEnv) {
+            await installPrivateRepairBrokerFamily(app, {
+                pool: store.pool, brokerId: settings.brokerId, env: settings.repairEnv, authenticatedHome,
+            });
+        }
+    } catch (error) {
+        await app.close().catch(() => undefined);
+        throw error;
+    }
 
     function runInspection(input: PrivateBrokerInspectionRequestV1, digest: string, signal: AbortSignal) {
         return runPrivateBrokerOperation({

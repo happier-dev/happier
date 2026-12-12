@@ -56,6 +56,7 @@ import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openPro
 import { computeExternalActionSocketRpcRequestDigestV1, isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isHandoffFiniteExportServerOrigin, isSocketRpcLocalServicesPreviewAdmissionServerOriginAuthorizationContext } from '@happier-dev/protocol/socketRpc';
 import { isSocketRpcMachineReadServerOriginAuthorizationContext, SOCKET_RPC_SERVER_ORIGIN_MACHINE_READ_METHODS } from '@happier-dev/protocol/socketRpc';
+import { MACHINE_REPAIR_BROKER_RELAY_RPC_METHODS_V1, MachineRepairBrokerRelayRpcOriginV1Schema } from '@happier-dev/protocol/machines/managed/repairBrokerV1';
 import { WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSourceExecutionV1Schema, WorkspaceSyncTargetRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema,
     WorkspaceSyncSeedRoutingV1Schema, isWorkspaceSyncSourceWriterTargetMethodV1, isWorkspaceSyncTargetMethodV1 } from '@happier-dev/protocol/socketRpc';
 import { WorkspaceSyncHandoffSourcePhaseRequestV1Schema, WorkspaceSyncPrepareBetweenRequestV1Schema, WorkspaceSyncTargetBootstrapPrepareV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -170,6 +171,8 @@ const SERVER_ORIGIN_RPC_FAMILIES: readonly Readonly<{
     { methods: [RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_ADMISSION], isAuthorization: isSocketRpcLocalServicesPreviewAdmissionServerOriginAuthorizationContext, serverOnly: true, requiresMachineAdmission: true },
     { methods: [RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE], isAuthorization: isHandoffFiniteExportServerOrigin, serverOnly: false, requiresMachineAdmission: true },
     { methods: SOCKET_RPC_SERVER_ORIGIN_MACHINE_READ_METHODS, isAuthorization: isSocketRpcMachineReadServerOriginAuthorizationContext, serverOnly: false, bindsMachineRead: true },
+    { methods: MACHINE_REPAIR_BROKER_RELAY_RPC_METHODS_V1,
+        isAuthorization: value => MachineRepairBrokerRelayRpcOriginV1Schema.safeParse(value).success, serverOnly: true },
     { methods: [RPC_METHODS.CAPABILITIES_INVOKE], isAuthorization: value => ManagedInstallationServerOriginV1Schema.safeParse(value).success
         || TeamControllerArmingKeyServerOriginV1Schema.safeParse(value).success,
         serverOnly: false, bindsManagedInstallation: true },

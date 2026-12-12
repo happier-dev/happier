@@ -1656,6 +1656,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/machines/managed/managedResourceDependencyV1',
     '@happier-dev/protocol/machines/managed/nativeResourceIdentityCommitmentV1',
     '@happier-dev/protocol/machines/managed/providerFactsV1',
+    '@happier-dev/protocol/machines/managed/repairBrokerV1',
     '@happier-dev/protocol/machines/managed/repairCredentialV1',
     '@happier-dev/protocol/machines/managed/repositoryPresenceV1',
     '@happier-dev/protocol/machines/managed/requesterMachineNotice',
