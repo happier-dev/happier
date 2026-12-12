@@ -14,7 +14,7 @@ import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1
 import { createDeploymentEnvironmentHeaderV1,
     createDeploymentSecretVariableBindingV1,
     createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { encodeBase64, decodeBase64 } from '@/encryption/base64';
 import { openEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
@@ -741,6 +741,104 @@ describe('Source admission through the default Account Action host', () => {
         // is issued, and no retained preview becomes child execution authority.
         expect(requests.filter(request => request.path === ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1)).toHaveLength(1);
         expect(requests.some(request => request.path.includes('/v1/machines/decommissioned-'))).toBe(false);
+    });
+
+    it('recovers all 1,000 receipt grants in a 20-Environment Move after a midway refusal', async () => {
+        const serverId = await homes.addHome({ name: 'Large Move Home', serverUrl: 'https://large-source-move.test',
+            accountId: 'account-owner', currentAccount: true });
+        let source = ProjectSourceV1Schema.parse({ id: 'source-app', revision: 4, name: 'App',
+            createdByAccountId: 'account-owner', owner: { kind: 'account', accountId: 'account-owner' }, audience: [] });
+        answerMoveDefaults(serverId, source.id, source.revision);
+        await requireMoveReview(serverId);
+        homes.answer(serverId, '/v1/projects/sources/source-app', { select: () => ({ body: { ok: true, source, canManage: true } }) });
+        homes.answer(serverId, 'PATCH /v1/projects/sources/source-app', { select: raw => {
+            const input = ProjectSourcesUpdateInputV1Schema.parse(raw);
+            expect(input.expectedRevision).toBe(source.revision);
+            source = ProjectSourceV1Schema.parse({ ...source, ...input.patch, revision: source.revision + 1 });
+            return { body: { ok: true, source, canManage: true } };
+        } });
+        answerMoveMachine(serverId, 'machine-a');
+        homes.answer(serverId, 'PUT /v1/machines/machine-a/access', { select: raw => {
+            const input = MachineAccessGrantSetInputV1Schema.parse({ serverId, machineId: 'machine-a',
+                ...(raw && typeof raw === 'object' ? raw : {}) });
+            return { body: { kind: 'saved', grant: { machineId: input.machineId, principal: input.principal, level: input.level },
+                readiness: 'ready', canPrepareKeys: false } };
+        } });
+        homes.answer(serverId, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, { body: { tokens: [] } });
+        const workflow = createWorkflowAutomationHttpBoundary();
+        homes.answer(serverId, 'POST /v3/automations/query', { select: async (_raw, request) => {
+            const response = await workflow.handle(new URL(request.url), request.init);
+            if (!response) throw new Error('Unrecognized Automation boundary request');
+            return { status: response.status, body: await response.json() };
+        } });
+        const environments = Array.from({ length: 20 }, (_, index) =>
+            createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({
+                serverId, id: `env-${index}`, contentArtifactId: `environment-content-${index}`, runtimeTargetLinkId: undefined,
+            }), targetLinks: [] }));
+        homes.answer(serverId, '/v1/deployments/environments', {
+            body: { ok: true, items: environments.map(detail => detail.environment), nextCursor: null },
+        });
+        const receipts = environments.flatMap(({ environment }) => {
+            const items = Array.from({ length: 50 }, (_, index) => {
+                const id = `${environment.id}-receipt-${index}`;
+                return createDeploymentReceiptHeaderV1({ id, environmentId: environment.id, actionOperationId: id,
+                    contentArtifactId: `${id}-content` });
+            });
+            homes.answer(serverId, `/v1/deployments/environments/${environment.id}`, {
+                body: { ok: true, environment, targetLinks: [], retainedTargetLinkCleanupCompleteIds: [] },
+            });
+            homes.answer(serverId, `/v1/deployments/environments/${environment.id}/deployments`, {
+                body: { ok: true, items, nextCursor: null },
+            });
+            return items.map(item => item.contentArtifactId!);
+        });
+        const artifacts = homes.artifacts(serverId);
+        const { captureLazyActionAccountContext } = await import('./actionAccountContext');
+        const writer = await captureLazyActionAccountContext(serverId);
+        try {
+            for (const { environment, content } of environments) await writer.createArtifactDocument({
+                artifactId: environment.contentArtifactId, header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: content.name },
+                body: JSON.stringify(content),
+            });
+            const receiptBody = JSON.stringify(createDeploymentReceiptDetailV1().content);
+            for (const artifactId of receipts) await writer.createArtifactDocument({ artifactId,
+                header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'History' }, body: receiptBody });
+        } finally { writer.dispose(); }
+        const failingGrant = `/v1/artifacts/${receipts[500]}/access/grants`;
+        let fail = true;
+        homes.answer(serverId, `PUT ${failingGrant}`, { select: async (_raw, request) => {
+            if (fail) return { status: 403, body: { error: 'artifact_access_forbidden' } };
+            const response = await artifacts.handle(failingGrant, request.init);
+            if (!response) throw new Error('Expected the Artifact grant route');
+            return { status: response.status, body: await response.json() };
+        } });
+        const allGrantRequests = () => homes.requests.filter(request =>
+            request.method === 'PUT' && /^\/v1\/artifacts\/[^/]+\/access\/grants$/.test(request.path));
+        let reviews = 0;
+        const move = () => executeReviewedMove({ serverId, sourceId: source.id, expectedRevision: source.revision,
+            teamId: 'team', requestKey: 'move-large-history' }, async () => { reviews++; return true; });
+        const before = allGrantRequests().length;
+        const partial = await move();
+        expect(partial, JSON.stringify(partial).slice(0, 250)).toMatchObject({ ok: true, result: { kind: 'partial',
+            source: { owner: { kind: 'account', accountId: 'account-owner' } } } });
+        expect(source.owner).toEqual({ kind: 'account', accountId: 'account-owner' });
+        expect(reviews).toBe(1);
+        const firstAttempts = allGrantRequests().slice(before);
+        expect(firstAttempts.filter(request => request.path.includes('-receipt-')),
+            `Last attempted grant: ${firstAttempts.at(-1)?.path}`).toHaveLength(501);
+        const teamGrant = { principal: { kind: 'team', teamId: 'team' }, accessLevel: 'admin' };
+        const granted = () => receipts.filter(id => artifacts.readGrants(id).some(grant =>
+            grant.principal.kind === 'team' && grant.principal.teamId === 'team' && grant.accessLevel === 'admin'));
+        expect(granted()).toHaveLength(500);
+
+        fail = false;
+        const completed = await move();
+        expect(completed, JSON.stringify(completed).slice(0, 250)).toMatchObject({ ok: true, result: { kind: 'completed',
+            source: { owner: teamGrant.principal } } });
+        expect(reviews).toBe(2);
+        const retryAttempts = allGrantRequests().slice(before + firstAttempts.length);
+        expect(retryAttempts.filter(request => request.path.includes('-receipt-'))).toHaveLength(1000);
+        expect(granted()).toEqual(receipts);
     });
 
     it('settles unavailable Move inventory before confirmation without effects', async () => {
