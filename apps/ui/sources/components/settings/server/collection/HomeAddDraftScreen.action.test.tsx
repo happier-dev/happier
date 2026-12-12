@@ -9,6 +9,7 @@ import {
     installProviderSettingsRpcBoundary,
 } from '@/dev/testkit/harness/providerSettingsHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { AuthProvider } from '@/auth/context/AuthContext';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import { t } from '@/text';
 
@@ -53,13 +54,13 @@ async function mountDraft(disabled: boolean, automatic = false) {
     const setup = await prepareHomeConnection(disabled);
     if (!automatic) {
         // A typed address is the Add a Home sheet's; its footer draws Connect.
-        const screen = await renderScreen(<ModalChromeHost>{(setChrome) => (
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}><ModalChromeHost>{(setChrome) => (
             <AddHomeSheetContent initialPath="direct" initialAddress={address} setChrome={setChrome} onClose={() => {}} />
-        )}</ModalChromeHost>);
+        )}</ModalChromeHost></AuthProvider>);
         return { ...setup, screen };
     }
     routes.state.router.setParams({ address, path: 'direct', auto: '1', source: 'notification' });
-    const screen = await renderScreen(<HomeAddDraftScreen />);
+    const screen = await renderScreen(<AuthProvider initialCredentials={null}><HomeAddDraftScreen /></AuthProvider>);
     return { ...setup, screen };
 }
 
@@ -75,7 +76,7 @@ it.each([true, false])('applies the signed-in Account policy when Connect is pre
     expect(probes).toEqual([]);
     await screen.pressByTestIdAsync('add-home-sheet.primary');
     if (disabled) {
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('errors.operationFailed')));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('actionConfirmations.turnedOffUnnamedMessage')));
         expect(probes).toEqual([]);
         expect(savedHomes()).toHaveLength(0);
     } else {
@@ -87,7 +88,7 @@ it.each([true, false])('applies the signed-in Account policy when Connect is pre
 it.each([true, false])('applies the signed-in Account policy to a notification add (disabled: %s)', async (disabled) => {
     const { activeHome, probes, screen } = await mountDraft(disabled, true);
     if (disabled) {
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('errors.operationFailed')));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('actionConfirmations.turnedOffUnnamedMessage')));
         expect(probes).toEqual([]);
         expect(savedHomes()).toHaveLength(0);
     } else {

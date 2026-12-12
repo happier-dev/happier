@@ -8,6 +8,7 @@ import {
     homeConnectFailureMessage,
 } from '@/components/homes/add/homeConnectPresentation';
 import { useHomeAddressConnection } from '@/components/homes/add/useHomeAddressConnection';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 type RouteHomeConnectionState = Readonly<{
@@ -71,9 +72,10 @@ export function useServerAutoAddFromRoute(params: Readonly<{
             setState({ isConnecting: false, result, error });
         })(), {
             tag: 'useServerAutoAddFromRoute.autoAdd',
-            onError: () => {
+            onError: (error) => {
                 if (!mountedRef.current) return;
-                const message = t('errors.operationFailed');
+                // The Action's typed refusal reaches the person as the same message the Add a Home sheet shows.
+                const message = resolveActionExecutionErrorMessage(error, t('errors.operationFailed'));
                 setState({ isConnecting: false, result: null, error: message });
             },
         });
