@@ -8,6 +8,7 @@ import { useMachineServiceResource, type MachineResourceClientFactory } from '@/
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { NativeCacheFileShareResult } from '@/sync/runtime/files/nativeCacheFileSink';
 import { formatActionFailureDetails } from '@/utils/errors/alertActionFailure';
+import { deploymentEnvironmentRoute } from '../deploymentNavigation';
 import type { TelemetryCaptureReads } from '../telemetryCaptureReads';
 import { telemetryCaptureFailure } from '../telemetryCaptureReads';
 import type { ProductBreakdownSegment } from './ProductBreakdownCard';
@@ -133,6 +134,8 @@ export function ProductAnalyticsTab(
     refreshRevision?: number;
     collectorReadiness: ProductReadiness | null;
     lifetime?: ServerAccountScopeLifetime | null;
+    projectSourceId?: string;
+    environmentId?: string;
     createResourceClient?: MachineResourceClientFactory;
     servingDeploymentId?: string | null;
     endpoint: ProductEventsEndpoint;
@@ -140,15 +143,21 @@ export function ProductAnalyticsTab(
   }>,
 ) {
   const { reads, active, refreshKey, collectorReadiness } = props;
-  const { servingDeploymentId } = props;
+  const { servingDeploymentId, lifetime, projectSourceId, environmentId } = props;
   const [markers, setMarkers] = React.useState(NO_MARKERS);
   const [receiptFailure, setReceiptFailure] = React.useState<string | null>(null);
   const filterParam = useDestinationParamsSelector(selectProductFilters);
   const filters = React.useMemo(() => readProductFilterRouteParam(filterParam), [filterParam]);
-  const { setParams } = useRouter();
+  const { push, setParams } = useRouter();
   const setFilters = React.useCallback((next: readonly ProductFilter[]) => {
     setParams({ productFilters: next.length ? JSON.stringify(next) : undefined });
   }, [setParams]);
+  const onOpenRelease = React.useCallback((marker: ProductDeployMarker) => {
+    if (!lifetime?.isCurrent() || !projectSourceId || !environmentId) return;
+    push(deploymentEnvironmentRoute({
+      serverId: lifetime.scope.serverId, projectSourceId, environmentId, deploymentId: marker.id,
+    }));
+  }, [lifetime, projectSourceId, environmentId, push]);
   const [read, setRead] = React.useState<Read | null>(null);
   const [funnel, setFunnel] = React.useState<Awaited<ReturnType<typeof readProductFunnel>> | null>(null);
   const [funnelFailure, setFunnelFailure] = React.useState<Readonly<{ code: string }> | null>(null);
@@ -330,6 +339,7 @@ export function ProductAnalyticsTab(
       now={read?.selection.now ?? Date.now()}
       filters={filters}
       onFiltersChange={setFilters}
+      onOpenRelease={onOpenRelease}
       readImpact={readImpact}
       readBreakdown={active ? readBreakdown : undefined}
       readEventNames={active ? readEventNames : undefined}

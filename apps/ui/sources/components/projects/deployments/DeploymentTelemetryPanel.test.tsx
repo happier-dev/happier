@@ -165,7 +165,7 @@ function panel(
   invoke: ReturnType<typeof collector>['invoke'],
   detail: ReturnType<typeof setUpDetail>,
   demand?: Partial<Pick<React.ComponentProps<typeof DeploymentTelemetryPanel>,
-    'telemetryApplied' | 'hostedServingDeploymentId' | 'active' | 'lifetime' | 'initialTelemetryTab'>>,
+    'telemetryApplied' | 'servingDeploymentId' | 'hostedDeployment' | 'active' | 'lifetime' | 'initialTelemetryTab'>>,
   transport?: ReturnType<typeof createTelemetryCaptureFixtureTransport>,
 ) {
   return (
@@ -618,22 +618,22 @@ describe('Environment Telemetry tabs', () => {
           lastReceivedAt: environmentReadiness === 'receiving' ? request.at : null }
       : answers(call));
     const detail = setUpDetail();
-    const screen = await renderScreen(panel(invoke, detail, { active: false, hostedServingDeploymentId: null }));
+    const screen = await renderScreen(panel(invoke, detail, { active: false, hostedDeployment: true, servingDeploymentId: null }));
     const status = () => screen.findByTestId('project-deployments.telemetry.collector')?.props.children;
     try {
       await settle();
       expect(calls).toHaveLength(0);
-      await screen.update(panel(invoke, detail, { hostedServingDeploymentId: null }));
+      await screen.update(panel(invoke, detail, { hostedDeployment: true, servingDeploymentId: null }));
       await settle();
       expect(status()).toContain('Changes apply at the next deploy.');
       environmentReadiness = 'waiting_for_first_data';
-      await screen.update(panel(invoke, detail, { hostedServingDeploymentId: 'serving' }));
+      await screen.update(panel(invoke, detail, { hostedDeployment: true, servingDeploymentId: 'serving' }));
       await settle();
       expect(status()).toContain('Waiting for first data');
       expect(status()).toContain('Changes apply at the next deploy.');
-      await screen.update(panel(invoke, detail, { active: false, hostedServingDeploymentId: 'serving' }));
+      await screen.update(panel(invoke, detail, { active: false, hostedDeployment: true, servingDeploymentId: 'serving' }));
       environmentReadiness = 'receiving';
-      await screen.update(panel(invoke, detail, { hostedServingDeploymentId: 'serving' }));
+      await screen.update(panel(invoke, detail, { hostedDeployment: true, servingDeploymentId: 'serving' }));
       await settle();
       expect(status()).toContain('Receiving');
       expect(calls.filter(call => call.actionId === DATABASE_CAPTURE_STATUS_ACTION_ID_V1)).toHaveLength(3);
@@ -2214,7 +2214,10 @@ describe('Environment Telemetry capability views', () => {
     homes.answer(serverId, `POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`, { select: rawInput => {
       const request = HostedAnalyticsQueryInputV1Schema.parse(rawInput);
       hostedCalls.push(request);
-      const trend = { totalEvents: 12, uniqueActors: 5, buckets: [{ at: now - 60_000, events: 12, uniqueActors: 5 }] };
+      const trend = { totalEvents: 12, uniqueActors: 5, buckets: [
+        { at: now - 660_000, events: 3, uniqueActors: 2 },
+        { at: now - 60_000, events: 9, uniqueActors: 3 },
+      ] };
       const breakdown = (key: string) => ({ rows: [{ key, events: 12, uniqueActors: 5 }], hasMore: false });
       const before = request.operation === 'overview' && request.input.until === releaseStart;
       const compared = request.operation === 'overview' && (before || request.input.since === releaseStart);
@@ -2287,7 +2290,7 @@ describe('Environment Telemetry capability views', () => {
                 lifetime={{ ...lifetime, scope }}
                 environmentName="Production"
                 active
-                hostedServingDeploymentId={receipt.id}
+                servingDeploymentId={receipt.id}
                 eventsEndpoint={{ origin: 'https://api.happier.dev', publicKey: 'pub_hosted_123', serverTokenVariable: 'HAPPIER_TELEMETRY_TOKEN', hosted: true }}
                 onChanged={() => {}}
               />
@@ -2324,6 +2327,11 @@ describe('Environment Telemetry capability views', () => {
       await act(async () => {
         invokeTestInstanceHandler(chart, 'onLayout', { nativeEvent: { layout: { x: 0, y: 0, width: 1200, height: 280 } } }, 'trend chart');
       });
+      await screen.pressByTestIdAsync(`${testId}.trend.tag.${previous.id}`);
+      expect(router.spies.push).toHaveBeenLastCalledWith({ pathname: '/deployments/[projectSourceId]', params: {
+        serverId, projectSourceId: hostedDetail.environment.projectSourceId,
+        deploymentEnvironment: hostedDetail.environment.id, deployment: previous.id,
+      } });
       await screen.pressByTestIdAsync(`${testId}.trend.tag.${nonServing.id}`);
       await waitForHomeGovernance(() => {
         expect(screen.findByTestId(`${testId}.impact-line`)).not.toBeNull();

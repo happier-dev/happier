@@ -11,7 +11,7 @@ import { useDeploymentEnvironmentDomains } from './useDeploymentReads';
 
 type PanelProps = React.ComponentProps<typeof DeploymentTelemetryPanel>;
 type Props = Omit<PanelProps, 'detail' | 'appAuthoredSampling' | 'appCollectorServices' | 'servicesWithoutOtlp'
-    | 'hostedServingDeploymentId' | 'telemetryApplied' | 'eventsEndpoint' | 'lastDeployAtMs'> & Readonly<{
+    | 'servingDeploymentId' | 'hostedDeployment' | 'telemetryApplied' | 'eventsEndpoint' | 'lastDeployAtMs'> & Readonly<{
     detail: DeploymentEnvironmentReadDetailV1;
     servingReceipt: DeploymentReceiptReadDetailV1 | null;
     controller: DeploymentReadControllerV1 | null;
@@ -95,7 +95,8 @@ export const DeploymentEnvironmentTelemetry = React.memo(function DeploymentEnvi
         appAuthoredSampling={sampling.some(fact => fact.provenance === 'authored')}
         appCollectorServices={collectorServices}
         servicesWithoutOtlp={servicesWithoutOtlp}
-        hostedServingDeploymentId={hosted ? activeId : undefined}
+        servingDeploymentId={activeId}
+        hostedDeployment={hosted}
         telemetryApplied={hosted ? undefined : activeId === null || managedCredentialPending ? false : members?.some(member =>
             member.activation === 'succeeded' && member.currentDeploymentId === activeId
             && member.telemetryMachineId === detail.environment.telemetryMachineId && Boolean(member.telemetryTokenHash))}

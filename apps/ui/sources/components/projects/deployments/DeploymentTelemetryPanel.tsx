@@ -108,8 +108,10 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
     openTelemetrySetup?: boolean;
     /** Whether the serving native deployment delivered this collector's bindings, when observed. */
     telemetryApplied?: boolean;
-    /** The hosted selection also demands status while a serving deployment is pending. */
-    hostedServingDeploymentId?: string | null;
+    /** The Environment's serving release, when its runtime link is available. */
+    servingDeploymentId?: string | null;
+    /** Hosted deployment also demands collector status while its serving release is pending. */
+    hostedDeployment?: boolean;
     lastDeployAtMs?: number;
     appAuthoredSampling?: boolean;
     appCollectorServices?: readonly string[];
@@ -160,7 +162,7 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
           onOpenSettings={canManage ? open : null}
           active={props.active ?? true}
           environmentName={props.environmentName}
-          hostedServingDeploymentId={props.hostedServingDeploymentId}
+          servingDeploymentId={props.servingDeploymentId}
           eventsEndpoint={eventsEndpoint}
         />
       );
@@ -196,7 +198,8 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
       active={props.active ?? true}
       initialTelemetryTab={props.initialTelemetryTab}
       telemetryApplied={props.telemetryApplied}
-      hostedServingDeploymentId={props.hostedServingDeploymentId}
+      servingDeploymentId={props.servingDeploymentId}
+      hostedDeployment={props.hostedDeployment === true}
       lastDeployAtMs={props.lastDeployAtMs}
       appCollectorLabel={appCollectorLabel}
       servicesWithoutOtlp={props.servicesWithoutOtlp}
@@ -226,7 +229,7 @@ function HostedProductAnalyticsPanel(
     lifetime: ServerAccountScopeLifetime;
     active: boolean;
     environmentName: string;
-    hostedServingDeploymentId?: string | null;
+    servingDeploymentId?: string | null;
     eventsEndpoint: ProductEventsEndpoint;
     onChanged: () => void;
     onOpenSettings: (() => void) | null;
@@ -253,7 +256,7 @@ function HostedProductAnalyticsPanel(
         serverIdentityId: serverId,
         environmentId,
         telemetryFunnel: detail.content?.telemetryFunnel ?? null,
-        servingDeploymentId: props.hostedServingDeploymentId,
+        servingDeploymentId: props.servingDeploymentId,
       },
       {
         queryHostedAnalytics: transportOverride.queryHostedAnalytics,
@@ -268,7 +271,7 @@ function HostedProductAnalyticsPanel(
         },
       },
     ),
-    [detail.content?.telemetryFunnel, environment, environmentId, lifetime, props.hostedServingDeploymentId, props.onChanged, serverId,
+    [detail.content?.telemetryFunnel, environment, environmentId, lifetime, props.servingDeploymentId, props.onChanged, serverId,
       transportOverride.queryHostedAnalytics, transportOverride.readReceipts],
   );
   return (
@@ -296,7 +299,9 @@ function HostedProductAnalyticsPanel(
             refreshKey={refreshRevision === undefined ? undefined : null}
             refreshRevision={refreshRevision}
             lifetime={lifetime}
-            servingDeploymentId={props.hostedServingDeploymentId}
+            projectSourceId={environment.projectSourceId}
+            environmentId={environment.id}
+            servingDeploymentId={props.servingDeploymentId}
             collectorReadiness={null}
             endpoint={props.eventsEndpoint}
             canEditFunnel={environment.capabilities.manage}
@@ -461,7 +466,8 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
   active: boolean;
   initialTelemetryTab?: TelemetryTab;
   telemetryApplied: boolean | undefined;
-  hostedServingDeploymentId: string | null | undefined;
+  servingDeploymentId: string | null | undefined;
+  hostedDeployment: boolean;
   lastDeployAtMs?: number;
   appCollectorLabel?: string;
   servicesWithoutOtlp?: readonly string[];
@@ -469,8 +475,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
   eventsEndpoint: ProductEventsEndpoint;
   onOpenSettings: ((readStatus?: TelemetryCaptureReads['status']) => void) | null;
 }>) {
-  const { detail, lifetime, collectorId, active, telemetryApplied, hostedServingDeploymentId } = props;
-  const hosted = hostedServingDeploymentId !== undefined;
+  const { detail, lifetime, collectorId, active, telemetryApplied, servingDeploymentId, hostedDeployment: hosted } = props;
   const demandCollectorStatus = hosted || telemetryApplied === true;
   const environment = detail.environment;
   const serverId = lifetime?.scope.serverId ?? null;
@@ -520,7 +525,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
     accountLifetime: lifetime,
     reference: active && (demandCollectorStatus || tab === 'product') ? reads?.statusReference() ?? null : null,
     targetMachineId: reads?.targetMachineId,
-    admissionKey: JSON.stringify([environment.revision, hostedServingDeploymentId]),
+    admissionKey: JSON.stringify([environment.revision, hosted ? servingDeploymentId : undefined]),
     active,
     follow: true,
     projection: CAPTURE_STATUS_PROJECTION,
@@ -680,7 +685,8 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
       reads={reads} active={active} environmentName={props.environmentName} collectorName={machine}
       window={{ label: windowTabs.find(entry => entry.id === windowId)?.label ?? '', ms: WINDOW_MS[windowId] }}
       refreshKey={collectorStatus?.pending === 'initial' ? undefined : status?.capabilityLastSampleAt?.events ?? null}
-      lifetime={lifetime} createResourceClient={createResourceClient} servingDeploymentId={hostedServingDeploymentId}
+      lifetime={lifetime} createResourceClient={createResourceClient} servingDeploymentId={servingDeploymentId}
+      projectSourceId={environment.projectSourceId} environmentId={environment.id}
       collectorReadiness={waitsForDeploy ? 'redeploy_required' : null}
       endpoint={props.eventsEndpoint} canEditFunnel={environment.capabilities.manage} />
   ) : tab === 'metrics' && reads ? (
