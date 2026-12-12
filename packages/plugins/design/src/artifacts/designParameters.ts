@@ -1,13 +1,14 @@
 import { z } from 'zod/v4';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+import { designBlockParameterKey, readDesignBlockProvenance } from './designBlocks.js';
 import { DESIGN_TARGET_ATTRIBUTE, designId, isDesignCssProperty, isDesignCssValue } from './designMarkup.js';
 import { isDesignColorValue } from './designParameterSchema.js';
 import { createDesignPackageAssetV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from './designPackageV1.js';
 import { DESIGN_RASTER_MIME_TYPES, isRasterImage } from './designMediaImport.js';
 import {
-    designLayerLocks, isDesignLayerEditLocked, isDesignParameterRangeValue,
-    type DesignFrameV1, type DesignLayerTreeV1, type DesignParameterV1, type DesignWorkV1,
+    collectDesignLayerSubtree, designLayerLocks, designPlacementScopedKey, isDesignLayerEditLocked, isDesignParameterRangeValue,
+    type DesignFrameV1, type DesignLayerEditV1, type DesignLayerTreeV1, type DesignParameterV1, type DesignWorkV1,
 } from './designWorkV1.js';
 
 const assetInput = z.strictObject({ kind: z.literal('asset'), assetId: designId, alt: z.string().optional() });
@@ -62,7 +63,7 @@ function invalidValue(rowIndex: number, key: string, reason: string): never {
     });
 }
 
-function defaultValue(parameter: DesignParameterV1): string | number | boolean | { kind: 'asset'; assetId: string } | undefined {
+export function designParameterDefaultValue(parameter: DesignParameterV1): string | number | boolean | { kind: 'asset'; assetId: string } | undefined {
     if (parameter.kind === 'image') {
         return parameter.defaultAssetId === undefined ? undefined : { kind: 'asset', assetId: parameter.defaultAssetId };
     }
@@ -135,7 +136,7 @@ function resolveRow(workAssets: ReadonlySet<string>, existingAssets: DesignParam
     for (const [key, parameter] of parameters) {
         const supplied = Object.hasOwn(row.values, key);
         const value = supplied ? row.values[key] : parameter.kind === 'mode' && row.modeId !== undefined
-            ? row.modeId : defaultValue(parameter);
+            ? row.modeId : designParameterDefaultValue(parameter);
         if (value === undefined) {
             if ('required' in parameter && parameter.required) invalidValue(rowIndex, key, 'A value is required.');
             continue;
@@ -155,6 +156,132 @@ function resolveRow(workAssets: ReadonlySet<string>, existingAssets: DesignParam
 }
 
 type DesignElement = Extract<DesignLayerTreeV1['nodes'][string], { kind: 'element' }>;
+type PlacementParameter = Exclude<DesignParameterV1, { kind: 'mode' }>;
+
+type LayerBindingEffect =
+    | Extract<Binding, { kind: 'text' | 'image' }>
+    | { kind: 'style'; property: string; value: string | null };
+
+function directParameterTextIds(tree: DesignLayerTreeV1, layer: DesignElement): string[] {
+    return layer.children.filter(child => tree.nodes[child]?.kind === 'text');
+}
+
+function layerBindingEffect(tree: DesignLayerTreeV1, layer: DesignElement, binding: Binding,
+    lock: Parameters<typeof isDesignLayerEditLocked>[0],
+    key: string, rowIndex: number): LayerBindingEffect | undefined {
+    const image = layer.namespace === 'html' && layer.tag === 'img';
+    if (binding.kind === 'text' || binding.kind === 'image') {
+        if (isDesignLayerEditLocked(lock, true)) return;
+        if (binding.kind === 'text' && image) invalidValue(rowIndex, key, 'Text parameters require a text-bearing layer.');
+        if (binding.kind === 'image' && !image) invalidValue(rowIndex, key, 'Image parameters require an HTML image layer.');
+        return binding;
+    }
+    if (binding.kind === 'boolean') {
+        if (isDesignLayerEditLocked(lock, false)) return;
+        const value = binding.visible ? null : 'none';
+        if ((value === null && layer.styles.display === 'none') || (value !== null && layer.styles.display !== value)) {
+            return { kind: 'style', property: 'display', value };
+        }
+        return;
+    }
+    if (binding.placementScoped) {
+        if (isDesignLayerEditLocked(lock, false)) return;
+        if (!isDesignCssProperty(binding.property) || !isDesignCssValue(binding.value)) {
+            invalidValue(rowIndex, key, 'The frame does not support this CSS property or value.');
+        }
+        return binding;
+    }
+    if (binding.replaceText && !isDesignLayerEditLocked(lock, true) && directParameterTextIds(tree, layer).length > 0) {
+        return { kind: 'text', text: binding.value };
+    }
+}
+
+function placementParameterTargets(work: DesignWorkV1, frameId: string, rootId: string) {
+    const frame = work.frames[frameId];
+    if (!frame || !readDesignBlockProvenance(frame.layerTree.nodes[rootId]) || !work.parameters?.length) return;
+    const suffix = designPlacementScopedKey('', rootId);
+    const fields = new Map<string, { parameter: PlacementParameter; targets: [string, DesignElement][] }>();
+    for (const parameter of work.parameters) {
+        if (parameter.kind !== 'mode' && parameter.key.endsWith(suffix)) fields.set(parameter.key, { parameter, targets: [] });
+    }
+    if (fields.size === 0) return;
+    const locks = designLayerLocks(frame.layerTree);
+    const tree = collectDesignLayerSubtree(frame.layerTree, rootId);
+    for (const [nodeId, layer] of Object.entries(tree.nodes)) {
+        if (layer.kind !== 'element') continue;
+        const key = designBlockParameterKey(layer);
+        const field = key === undefined ? undefined : fields.get(key);
+        field?.targets.push([nodeId, layer]);
+    }
+    return { fields, tree, locks };
+}
+
+export function projectDesignPlacementParameters(work: DesignWorkV1, frameId: string, rootId: string) {
+    const placement = placementParameterTargets(work, frameId, rootId);
+    if (!placement) return [];
+    return [...placement.fields.values()].flatMap(({ parameter, targets }) => {
+        const content = parameter.kind === 'text' || parameter.kind === 'image'
+            || ((parameter.kind === 'enum' || parameter.kind === 'range') && parameter.token === undefined);
+        const layer = targets.find(([id]) => !isDesignLayerEditLocked(placement.locks.get(id), content))?.[1];
+        if (!layer) return [];
+        const readText = () => directParameterTextIds(placement.tree, layer).map(id => {
+            const node = placement.tree.nodes[id];
+            return node?.kind === 'text' ? node.text : '';
+        }).join('');
+        let value: ReturnType<typeof designParameterDefaultValue>;
+        if (parameter.kind === 'text') value = readText();
+        else if (parameter.kind === 'image') value = layer.assetId ? { kind: 'asset', assetId: layer.assetId } : undefined;
+        else if (parameter.kind === 'boolean') value = layer.styles.display !== 'none';
+        else {
+            const raw = layer.styles[parameter.token ?? `--param-${parameter.key}`]
+                ?? (parameter.kind === 'color' ? undefined : readText());
+            if (parameter.kind !== 'range') value = raw || parameter.defaultValue;
+            else {
+                const unit = parameter.unit ?? '';
+                const number = raw && raw.endsWith(unit) ? Number(unit ? raw.slice(0, -unit.length) : raw) : NaN;
+                value = isDesignParameterRangeValue(parameter, number) ? number : parameter.defaultValue;
+            }
+        }
+        return [{ parameter, value }];
+    });
+}
+
+/** Use the same typed binding as Fill, applied to this placement's layers through the regular Undo-capable edit. */
+export function planDesignPlacementParameterEdit(work: DesignWorkV1, frameId: string, rootId: string, key: string,
+    value: unknown, media?: DesignParameterMedia) {
+    const placement = placementParameterTargets(work, frameId, rootId);
+    const field = placement?.fields.get(key);
+    if (!placement || !field?.targets.length) invalidValue(0, key, 'The parameter is no longer editable on this placement.');
+    const added = new Map<string, DesignPackageAssetV1>();
+    const binding = resolveBinding(field.parameter, value, media?.assets, added, 0);
+    const operations: DesignLayerEditV1[] = [];
+    for (const [nodeId, layer] of field.targets) {
+        const effect = layerBindingEffect(placement.tree, layer, binding, placement.locks.get(nodeId), key, 0);
+        if (!effect) continue;
+        if (effect.kind === 'style') {
+            if ((layer.styles[effect.property] ?? null) !== effect.value) {
+                operations.push({ op: 'set_styles', nodeId, styles: { [effect.property]: effect.value } });
+            }
+        } else if (effect.kind === 'image') {
+            if (effect.assetId !== layer.assetId) operations.push({ op: 'set_asset', nodeId, assetId: effect.assetId });
+            if (effect.alt !== undefined && effect.alt !== layer.attributes.alt) {
+                operations.push({ op: 'set_attributes', nodeId, attributes: { alt: effect.alt } });
+            }
+        } else {
+            const [first, ...others] = directParameterTextIds(placement.tree, layer);
+            if (first === undefined) {
+                const id = globalThis.crypto.randomUUID();
+                operations.push({ op: 'insert_layers', parentId: nodeId, index: 0,
+                    layerTree: { roots: [id], nodes: { [id]: { kind: 'text', text: effect.text } } } });
+            } else {
+                const text = placement.tree.nodes[first];
+                if (text?.kind === 'text' && text.text !== effect.text) operations.push({ op: 'set_text', nodeId: first, text: effect.text });
+                for (const id of others) operations.push({ op: 'delete', nodeId: id });
+            }
+        }
+    }
+    return { operations, asset: added.values().next().value };
+}
 
 type TemplateFramePlan = Readonly<{
     source: DesignFrameV1;
@@ -174,7 +301,7 @@ function planTemplateFrame(source: DesignFrameV1): TemplateFramePlan {
 }
 
 function replaceText(tree: DesignLayerTreeV1, layer: DesignElement, text: string) {
-    const existing = layer.children.filter(child => tree.nodes[child]?.kind === 'text');
+    const existing = directParameterTextIds(tree, layer);
     const first = existing[0];
     if (first === undefined) {
         const id = globalThis.crypto.randomUUID();
@@ -228,43 +355,21 @@ function fillFrame(plan: TemplateFramePlan, frameId: string, row: ReturnType<typ
             mutable().attributes[DESIGN_TARGET_ATTRIBUTE] = destination;
         }
 
-        const key = original.attributes['data-design-param'];
+        const key = designBlockParameterKey(original);
         if (key === undefined) continue;
         const binding = row.bindings.get(key);
         if (binding === undefined) continue;
-        const image = original.namespace === 'html' && original.tag === 'img';
-        switch (binding.kind) {
-            case 'text':
-                if (isDesignLayerEditLocked(lock, true)) break;
-                if (image) invalidValue(rowIndex, key, 'Text parameters require a text-bearing layer.');
-                replaceText(tree, mutable(), binding.text);
-                break;
-            case 'image': {
-                if (isDesignLayerEditLocked(lock, true)) break;
-                if (!image) invalidValue(rowIndex, key, 'Image parameters require an HTML image layer.');
-                const nextLayer = mutable();
-                nextLayer.assetId = binding.assetId;
-                if (binding.alt !== undefined) nextLayer.attributes.alt = binding.alt;
-                break;
-            }
-            case 'boolean':
-                if (isDesignLayerEditLocked(lock, false)) break;
-                if (!binding.visible) mutable().styles.display = 'none';
-                else if (original.styles.display === 'none') delete mutable().styles.display;
-                break;
-            case 'style':
-                if (binding.placementScoped) {
-                    if (!isDesignLayerEditLocked(lock, false)) {
-                        if (!isDesignCssProperty(binding.property) || !isDesignCssValue(binding.value)) {
-                            invalidValue(rowIndex, key, 'The frame does not support this CSS property or value.');
-                        }
-                        mutable().styles[binding.property] = binding.value;
-                    }
-                } else if (binding.replaceText && original.children.some(child => nodes[child]?.kind === 'text')) {
-                    if (!isDesignLayerEditLocked(lock, true)) replaceText(tree, mutable(), binding.value);
-                    textBindings.add(key);
-                }
-                break;
+        if (binding.kind === 'style' && !binding.placementScoped && binding.replaceText
+            && directParameterTextIds(tree, original).length > 0) textBindings.add(key);
+        const effect = layerBindingEffect(tree, original, binding, lock, key, rowIndex);
+        if (effect?.kind === 'text') replaceText(tree, mutable(), effect.text);
+        else if (effect?.kind === 'image') {
+            const nextLayer = mutable();
+            nextLayer.assetId = effect.assetId;
+            if (effect.alt !== undefined) nextLayer.attributes.alt = effect.alt;
+        } else if (effect?.kind === 'style') {
+            if (effect.value === null) delete mutable().styles[effect.property];
+            else mutable().styles[effect.property] = effect.value;
         }
     }
     for (const [key, binding] of row.bindings) {

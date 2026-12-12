@@ -84,7 +84,7 @@ import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistor
 import { errorMessage } from '../designMessages.js';
 import { DesignForm } from '../DesignForm.js';
 import { DesignMenu } from './DesignMenu.js';
-import { DESIGN_LIBRARY_CSS, DesignInsertFromLibrary, DesignLibraryBlockSection, DesignLibraryUpdates, DesignSaveToLibrary, type DesignLibraryControls } from './DesignLibrary.js';
+import { DESIGN_LIBRARY_CSS, DesignInsertFromLibrary, DesignLibraryBlockParameters, DesignLibraryBlockSection, DesignLibraryUpdates, DesignSaveToLibrary, type DesignLibraryControls } from './DesignLibrary.js';
 import { DesignColorWell, DesignTokenPicker, swatchOf, tokenOf } from './designColorControls.js';
 import { Field } from './designField.js';
 import { paintDesignLayerPreview, restoreDesignLayerPreview, type DesignLayerPreviewOriginals } from '../../render/designLayerPreview.js';
@@ -3892,7 +3892,14 @@ function InspectorBody(props: InspectorProps) {
                 (candidate) => candidate.frameId === frameId && candidate.nodeId === layerId,
               );
               return placement && props.library ? (
-                <DesignLibraryBlockSection placement={placement} library={props.library} />
+                <>
+                  <DesignLibraryBlockSection placement={placement} library={props.library} />
+                  {props.onEdit && props.library.onParameter ? (
+                    <DesignLibraryBlockParameters key={`${frameId}:${layerId}`} work={work} placement={placement}
+                      resolveAsset={props.resolveAsset}
+                      onParameter={(key, value) => props.library!.onParameter!(placement, key, value)} />
+                  ) : null}
+                </>
               ) : null;
             })()}
             <StyleSections

@@ -8,6 +8,8 @@ import {
   useMemo,
   useRef,
   useState,
+  type FocusEvent,
+  type KeyboardEvent,
   type ReactNode,
 } from 'react';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
@@ -15,6 +17,7 @@ import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 
 import {
   applyDesignParameters,
+  designParameterDefaultValue as defaultOf,
   type DesignParameterMedia,
 } from '../../artifacts/designParameters.js';
 import { DESIGN_RASTER_MIME_TYPES } from '../../artifacts/designMediaImport.js';
@@ -125,17 +128,6 @@ function viewportOf(work: DesignWorkV1, frameId: string) {
   );
 }
 
-/** The value a control shows when the row leaves it to the template. */
-function defaultOf(parameter: DesignParameterV1): DesignParameterValue | undefined {
-  if (parameter.kind === 'image')
-    return parameter.defaultAssetId === undefined
-      ? undefined
-      : { kind: 'asset', assetId: parameter.defaultAssetId };
-  return parameter.kind === 'mode'
-    ? parameter.defaultModeId
-    : parameter.defaultValue;
-}
-
 /** A text value for the new Work's title: the row's first non-empty text parameter. */
 function rowTitle(
   parameters: readonly DesignParameterV1[],
@@ -195,7 +187,7 @@ function formatWidth(
 
 /* ───────── Single: one field per parameter, in its kind's control ───────── */
 
-function ParameterField(props: {
+export function DesignParameterField(props: {
   parameter: DesignParameterV1;
   work: DesignWorkV1;
   value: DesignParameterValue | undefined;
@@ -204,6 +196,8 @@ function ParameterField(props: {
   resolveAsset?: (assetId: string) => string | null;
   onValue: (value: DesignParameterValue) => void;
   onImage: (file: File) => void;
+  /** Fill previews every keystroke. A mounted placement commits a field once on blur. */
+  placement?: boolean;
 }) {
   const { parameter, value } = props;
   const label = parameter.label;
@@ -218,6 +212,19 @@ function ParameterField(props: {
   switch (parameter.kind) {
     case 'text': {
       const text = typeof value === 'string' ? value : '';
+      const textInput = props.placement ? {
+        defaultValue: text,
+        onBlur: (event: FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+          if (event.currentTarget.value !== text) props.onValue(event.currentTarget.value);
+        },
+        onKeyDown: (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+          if (event.key === 'Escape') event.currentTarget.value = text;
+          else if (event.key === 'Enter' && !parameter.multiline) event.currentTarget.blur();
+        },
+      } : {
+        value: text,
+        onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => props.onValue(event.target.value),
+      };
       return (
         <div className="dcf-fld">
           <span className="l">
@@ -230,17 +237,17 @@ function ParameterField(props: {
               rows={2}
               aria-label={label}
               aria-invalid={Boolean(props.error)}
-              value={text}
-              onChange={(event) => props.onValue(event.target.value)}
+              key={props.placement ? text : undefined}
+              {...textInput}
             />
           ) : (
             <input
               className="dcf-in"
               aria-label={label}
               aria-invalid={Boolean(props.error)}
-              value={text}
               autoComplete="off"
-              onChange={(event) => props.onValue(event.target.value)}
+              key={props.placement ? text : undefined}
+              {...textInput}
             />
           )}
           {error}
@@ -410,10 +417,10 @@ function ParameterField(props: {
             )}
             <span className="x">
               <b>
-                {props.fileName ?? (thumb ? 'Template image' : 'No image')}
+                {props.fileName ?? (thumb ? (props.placement ? 'Current image' : 'Template image') : 'No image')}
               </b>
               <span>
-                {props.fileName
+                {props.placement ? 'This placement' : props.fileName
                   ? 'Replaces it everywhere'
                   : 'In every format'}
               </span>
@@ -1230,7 +1237,7 @@ export function DesignFill(props: {
     />
   );
   const fields = parameters.map((parameter) => (
-    <ParameterField
+              <DesignParameterField
       key={parameter.key}
       parameter={parameter}
       work={work}
@@ -1537,14 +1544,7 @@ export function DesignFill(props: {
   );
 }
 
-/** Fill's own layout; controls, fields and sheets come from the editor's stylesheet (`--dce-*`). */
-export const DESIGN_FILL_CSS = `
-.dcf.dce-main{min-height:0}
-.dcf-pane{flex:none;width:316px;display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--dce-divider);background:var(--dce-base)}
-.dcf-body{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:14px;padding:16px 16px 20px;scrollbar-width:thin}
-.dcf-head{display:flex;flex-direction:column;gap:2px;margin-top:2px}
-.dcf-head b{font-size:var(--dce-label-size);line-height:var(--dce-label-line);font-weight:var(--dce-semi)}
-.dcf-head span,.dcf-cap{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
+export const DESIGN_PARAMETER_FIELD_CSS = `
 .dcf-fld{display:flex;flex-direction:column;gap:6px;min-width:0}
 .dcf-fld > .l{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);font-weight:var(--dce-medium);color:var(--dce-text2)}
 .dcf-fld > .l em{font-style:normal;font-weight:var(--dce-regular);color:var(--dce-text3);font-variant-numeric:tabular-nums}
@@ -1568,6 +1568,17 @@ textarea.dcf-in{min-height:76px;padding:8px 12px;line-height:18px}
 .dcf-pick .x{flex:1;min-width:0;display:flex;flex-direction:column}
 .dcf-pick .x b{font-size:var(--dce-body-size);font-weight:var(--dce-medium);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dcf-pick .x span{font-size:var(--dce-meta-size);color:var(--dce-text2)}
+`;
+
+/** Fill's own layout; controls, fields and sheets come from the editor's stylesheet (`--dce-*`). */
+export const DESIGN_FILL_CSS = `
+.dcf.dce-main{min-height:0}
+.dcf-pane{flex:none;width:316px;display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--dce-divider);background:var(--dce-base)}
+.dcf-body{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:14px;padding:16px 16px 20px;scrollbar-width:thin}
+.dcf-head{display:flex;flex-direction:column;gap:2px;margin-top:2px}
+.dcf-head b{font-size:var(--dce-label-size);line-height:var(--dce-label-line);font-weight:var(--dce-semi)}
+.dcf-head span,.dcf-cap{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
+${DESIGN_PARAMETER_FIELD_CSS}
 .dcf-foot{flex:none;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:1px solid var(--dce-divider)}
 .dcf-foot .dce-btn.primary{flex:1;justify-content:center}
 .dcf-stage{overflow:auto;touch-action:auto}

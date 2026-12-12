@@ -7,8 +7,12 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 
 import { collectDesignBlockLayer, designBlockParameters } from '../../artifacts/designBlocks.js';
 import type { DesignParameterV1 } from '../../artifacts/designParameterSchema.js';
+import { projectDesignPlacementParameters } from '../../artifacts/designParameters.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import { DesignStylesheet } from '../DesignStylesheet.js';
+import { DESIGN_PARAMETER_FIELD_CSS, DesignParameterField } from './DesignFill.js';
 import type { DesignLayerInsertTarget } from './designLayerCommands.js';
+import type { DesignParameterValue } from './designBulkRows.js';
 import { DesignIcon, type DesignIconName } from './designIcons.js';
 import { DesignMenu } from './DesignMenu.js';
 import type { DesignLibraryPlacement } from './designLibraryPlacements.js';
@@ -53,6 +57,7 @@ export type DesignLibraryControls = Readonly<{
   onUpdate(placements: readonly DesignLibraryPlacement[]): Promise<void>;
   /** Resets a placed block instance's local overrides to its library defaults. */
   onReset?(placement: DesignLibraryPlacement): Promise<DesignLibraryBlockActionResult | void>;
+  onParameter?(placement: DesignLibraryPlacement, key: string, value: DesignParameterValue | File): Promise<void>;
   /** Detaches a placed block instance from its library while keeping its current layers. */
   onDetach?(placement: DesignLibraryPlacement): Promise<void>;
   /** Swaps a placed block instance to another block from a Design system. */
@@ -610,8 +615,41 @@ export function DesignLibraryBlockSection({
   );
 }
 
+export function DesignLibraryBlockParameters({ work, placement, resolveAsset, onParameter }: {
+  work: DesignWorkV1;
+  placement: DesignLibraryPlacement;
+  resolveAsset?: (assetId: string) => string | null;
+  onParameter: (key: string, value: DesignParameterValue | File) => Promise<void>;
+}) {
+  const { frameId, nodeId } = placement;
+  const fields = useMemo(() => projectDesignPlacementParameters(work, frameId, nodeId), [work, frameId, nodeId]);
+  const [failure, setFailure] = useState<{ key: string; message: string }>();
+  if (!fields.length) return null;
+  const commit = (key: string, value: DesignParameterValue | File) => {
+    setFailure(undefined);
+    void onParameter(key, value).catch((error: unknown) => setFailure({ key,
+      message: error instanceof Error ? error.message : 'The parameter could not be saved.',
+    }));
+  };
+  return (
+    <div className="dce-sec dce-libparams" role="region" aria-label="Parameters">
+      <DesignStylesheet css={DESIGN_PARAMETER_FIELD_CSS} />
+      <div className="dce-sh"><span className="t">Parameters</span></div>
+      <p className="dce-hint">This placement only. Library updates keep these values.</p>
+      {fields.map(({ parameter, value }) => (
+        <DesignParameterField key={parameter.key} parameter={parameter} work={work} value={value}
+          error={failure?.key === parameter.key ? failure.message : undefined}
+          resolveAsset={resolveAsset} placement
+          onValue={next => commit(parameter.key, next)} onImage={file => commit(parameter.key, file)} />
+      ))}
+    </div>
+  );
+}
+
 /** Pill, popover and sheet geometry on the Studio's own control metrics (DESIGN.md flow sheet: 560 wide, question head). */
 export const DESIGN_LIBRARY_CSS = `
+.dce-libparams{display:flex;flex-direction:column;gap:12px}
+.dce-libparams > .dce-hint{margin:0}
 .dce-libpill{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:999px;background:var(--dce-row-sel);font-size:var(--dce-label-size);font-weight:var(--dce-medium);white-space:nowrap}
 .dce-libpill:hover{background:color-mix(in srgb,var(--dce-text) 9%,transparent)}
 .dce-libpill i{width:6px;height:6px;border-radius:50%;background:var(--happier-plugin-color-orange,#E0890B);flex:none}

@@ -27,6 +27,133 @@ import { mountDesignEditor, type DesignArtifactEditorOpened } from './mountDesig
 const emptyDiscussions = { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
 
 describe('hosted Design editor mounted observation', () => {
+    it('edits typed parameters on only the selected Library placement and undoes the layer edit', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const source = createPricingWork();
+        const frameId = 'pricing-page';
+        const gif = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'), char => char.charCodeAt(0));
+        const initialImage = createDesignPackageAssetV1('image/gif', gif);
+        const blockLayers = importDesignHtml('<article><h2 data-design-param="headline">Default headline</h2><p data-design-param="badge">Badge</p><p data-design-param="accent" style="color:var(--param-accent)">Accent</p><p data-design-param="size">12px</p><p data-design-param="label">Short</p><img data-design-param="image" alt="A card"></article>');
+        const imageLayer = Object.values(blockLayers.nodes).find(layer => layer.kind === 'element' && layer.tag === 'img');
+        if (imageLayer?.kind !== 'element') throw new Error('The Library fixture needs its image layer.');
+        imageLayer.assetId = initialImage.assetId;
+        const block = {
+            id: 'hero', title: 'Hero', revision: 1,
+            layerTree: blockLayers,
+            parameters: DesignWorkV1Schema.shape.parameters.unwrap().parse([
+                { key: 'headline', label: 'Headline', kind: 'text' },
+                { key: 'badge', label: 'Show badge', kind: 'boolean' },
+                { key: 'accent', label: 'Accent', kind: 'color', swatches: ['red', 'blue'] },
+                { key: 'size', label: 'Size', kind: 'range', min: 12, max: 24, step: 2, unit: 'px' },
+                { key: 'label', label: 'Label', kind: 'enum', options: ['Short', 'Long'] },
+                { key: 'image', label: 'Hero image', kind: 'image', defaultAssetId: initialImage.assetId },
+            ]),
+        };
+        const first = placeDesignBlock(block, 'system', id => `first-${id}`);
+        const second = placeDesignBlock(block, 'system', id => `second-${id}`);
+        source.parameters = [...first.parameters, ...second.parameters];
+        source.assets.push(initialImage.assetId);
+        source.frames[frameId]!.layerTree = { roots: [...first.layerTree.roots, ...second.layerTree.roots],
+            nodes: { ...first.layerTree.nodes, ...second.layerTree.nodes } };
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        let packageBytes = encodeDesignPackageV1({ snapshot: JSON.stringify(source), assets: [initialImage] });
+        let opened: DesignArtifactEditorOpened = { artifactId: 'work', revision, title: 'Pricing', work: source, canEdit: true,
+            media: decodeDesignPackageV1(packageBytes) };
+        const system = { v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '', tokenModes: [], provenance: [], assets: [initialImage.assetId], blocks: [block] };
+        const statuses: string[] = [];
+        const boundary = { signal: lifetime.signal, accountScope: { serverId: 'home', accountId: 'owner' },
+            services: { actions: { async execute(id: string, value: unknown, options?: { artifactBinaryTransfer?: NonNullable<
+                import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']> }) {
+                if (id === 'artifact.get') {
+                    const { artifactId } = value as { artifactId: string };
+                    const snapshot = artifactId === 'system' ? system : opened.work;
+                    if (artifactId === 'work') options?.artifactBinaryTransfer?.opened?.('work', packageBytes);
+                    return { artifact: { artifactId, header: { kind: snapshot.kind }, access: 'owner',
+                        body: artifactId === 'system' ? JSON.stringify(snapshot) : { mime: DESIGN_PACKAGE_MIME_V1 },
+                        revision: artifactId === 'system' ? revision : opened.revision } };
+                }
+                if (id !== 'artifact.update') throw new Error(id);
+                const update = value as { uploadHandle: string; expectedRevision: typeof opened.revision };
+                packageBytes = options!.artifactBinaryTransfer!.consume!({ artifactId: 'work', ...update })!.bytes;
+                const media = decodeDesignPackageV1(packageBytes);
+                opened = { ...opened, work: DesignWorkV1Schema.parse(JSON.parse(media.snapshot)), media,
+                    revision: { ...opened.revision, bodyVersion: opened.revision.bodyVersion + 1 } };
+                return { artifactId: 'work', revision: opened.revision };
+            } } } } as unknown as PluginAccountActionContext;
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            await act(async () => detach?.());
+            lifetime.abort();
+            host.remove();
+            vi.unstubAllGlobals();
+        });
+        await act(async () => { detach = mountDesignEditor({ element: host, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
+            opened, reopen: async () => opened, onStatus: message => { statuses.push(message); },
+            editorOptions: { initialSelection: { frameId, layerId: first.layerTree.roots[0]! } },
+            async executeAction(id, value) {
+                if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+                if (id === DESIGN_BLOCK_ACTION_IDS.list) return designBlockActions[id].run(value, boundary);
+                if (id === DESIGN_ACTION_IDS.edit) return designActions[id].run(value, boundary);
+                throw new Error(id);
+            },
+        }); });
+        const parameters = host.querySelector('[aria-label="Parameters"]');
+        expect(parameters).not.toBeNull();
+        const headline = parameters!.querySelector<HTMLInputElement>('[aria-label="Headline"]')!;
+        expect(headline?.value).toBe('Default headline');
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(headline, 'Local headline');
+            headline.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect(opened.revision.bodyVersion).toBe(1);
+        await act(async () => headline.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+        const nodes = () => opened.work.frames[frameId]!.layerTree.nodes;
+        const textByCopy = (copy: string) => Object.entries(nodes()).filter(([id]) => id.startsWith(`${copy}-`))
+            .flatMap(([, node]) => node.kind === 'text' ? [node.text] : []);
+        expect(textByCopy('first')).toContain('Local headline');
+        expect(textByCopy('second')).toContain('Default headline');
+        await act(async () => parameters!.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Show badge"]')!.click());
+        await act(async () => parameters!.querySelector<HTMLButtonElement>('[role="radio"][aria-label="blue"]')!.click());
+        const range = parameters!.querySelector<HTMLInputElement>('input[aria-label="Size"]')!;
+        await act(async () => {
+            range.value = '18';
+            range.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        const long = [...parameters!.querySelectorAll('button')].find(button => button.textContent === 'Long')!;
+        await act(async () => long.click());
+        const stylesByCopy = (copy: string) => Object.entries(nodes()).flatMap(([id, node]) =>
+            id.startsWith(`${copy}-`) && node.kind === 'element' ? Object.values(node.styles) : []);
+        expect(stylesByCopy('first')).toEqual(expect.arrayContaining(['none', 'blue']));
+        expect(stylesByCopy('second')).not.toContain('none');
+        expect(stylesByCopy('second')).not.toContain('blue');
+        expect(textByCopy('first')).toEqual(expect.arrayContaining(['18px', 'Long']));
+        expect(textByCopy('second')).toEqual(expect.arrayContaining(['12px', 'Short']));
+        const replacement = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 0);
+        const replacementAsset = createDesignPackageAssetV1('image/png', replacement);
+        const picker = parameters!.querySelector<HTMLInputElement>('input[aria-label="Replace Hero image"]')!;
+        await act(async () => {
+            const file = new File([replacement], 'new.png', { type: 'image/png' });
+            Object.defineProperty(file, 'arrayBuffer', { value: async () => replacement.buffer });
+            Object.defineProperty(picker, 'files', { value: [file] });
+            picker.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        const imageByCopy = (copy: string) => Object.entries(nodes()).find(([id, node]) =>
+            id.startsWith(`${copy}-`) && node.kind === 'element' && node.tag === 'img')?.[1];
+        expect(imageByCopy('first')).toMatchObject({ assetId: replacementAsset.assetId, attributes: { alt: 'A card' } });
+        expect(imageByCopy('second')).toMatchObject({ assetId: initialImage.assetId });
+        expect(opened.media?.assets.get(replacementAsset.assetId)?.bytes).toEqual(replacement);
+        const undo = host.querySelector<HTMLButtonElement>('button[aria-label="Undo"]')!;
+        expect(undo.disabled).toBe(false);
+        await act(async () => undo.click());
+        expect(stylesByCopy('first')).toContain('none');
+        expect(imageByCopy('first')).toMatchObject({ assetId: initialImage.assetId });
+        expect(textByCopy('first')).toContain('Local headline');
+        expect(statuses.filter(Boolean)).toEqual([]);
+    });
+
     it('shows a refused library update in Studio and reports removed parameters after retry', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');

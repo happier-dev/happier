@@ -44,9 +44,11 @@ import { importDesignSvg } from '../artifacts/designMarkup.js';
 import {
   createDesignMediaSourceAsset,
   DESIGN_IMAGE_MIME_TYPES,
+  DESIGN_RASTER_MIME_TYPES,
   type DesignMediaSourceIntakeItem,
   type DesignSvgImportMode,
 } from '../artifacts/designMediaImport.js';
+import { planDesignPlacementParameterEdit } from '../artifacts/designParameters.js';
 import { designImageResolver } from './designPanelCard.js';
 import { createDesignLayerHistory, designHistoryOverlaps, designHistorySteps, type DesignHistoryDirection, type DesignLayerHistoryEntry } from './editor/designLayerHistory.js';
 import type { DesignAppearanceSource } from './designAppearance.js';
@@ -69,6 +71,7 @@ import {
   type DesignShareChoice,
 } from './editor/DesignCanvasEditor.js';
 import type { DesignFillControls, DesignFillCreateRequest } from './editor/DesignFill.js';
+import type { DesignParameterValue } from './editor/designBulkRows.js';
 import { designNextViewports, designWorkWithEffectiveViewports, type DesignFramePlacement } from './editor/designWorkProjection.js';
 import {
   buildDesignCommentParts,
@@ -1035,6 +1038,35 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return libraryPlacements;
   }
 
+  async function editLibraryParameter(placement: DesignLibraryPlacement, key: string, value: DesignParameterValue | File) {
+    let parameterValue: DesignParameterValue;
+    if (value instanceof File) {
+      const mime = DESIGN_RASTER_MIME_TYPES.find(type => type === value.type);
+      if (!mime) throw new Error('Choose a PNG, JPEG, WebP, or GIF image.');
+      parameterValue = { kind: 'base64', mime, data: encodeBase64(new Uint8Array(await value.arrayBuffer())) };
+    } else parameterValue = value;
+    let failure: unknown;
+    await enqueue(async snapshot => {
+      const { frameId, nodeId } = placement;
+      const frame = snapshot.frames[frameId];
+      if (!frame) return;
+      let plan: ReturnType<typeof planDesignPlacementParameterEdit>;
+      try {
+        plan = planDesignPlacementParameterEdit(snapshot, frameId, nodeId, key, parameterValue, media);
+      } catch (error) {
+        failure = error;
+        return;
+      }
+      const { operations, asset } = plan;
+      if (operations.length > 0) {
+        await writeLayers(snapshot, frameId, frame.frameRevision, operations, {
+          asset: asset && !snapshot.assets.includes(asset.assetId) ? asset : undefined,
+        });
+      }
+    });
+    if (failure !== undefined) throw failure;
+  }
+
   function swapTargetsForSystem(systemId: string) {
     const library = libraries.get(systemId);
     if (!library) return [];
@@ -1542,6 +1574,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
                 behind: behindLibraries(),
                 placements: allLibraryPlacements(),
                 onUpdate: updateLibraryPlacements,
+                onParameter: editLibraryParameter,
                 onReset: (placement: DesignLibraryPlacement) => refreshLibraryPlacement(placement, 'reset'),
                 onDetach: async (placement: DesignLibraryPlacement) => {
                   await refreshLibraryPlacement(placement, 'detach');
