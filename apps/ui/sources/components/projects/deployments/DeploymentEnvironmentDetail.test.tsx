@@ -1600,12 +1600,15 @@ describe('Project deployments page', () => {
         throw new Error(`Unexpected Run storage operation: ${operation.operation}`);
       } },
     });
+    // A Run start reads the Machine's published access first (92ad22d3f83); an own Machine is custodied by this Account.
+    const ownReadyAccess = { custodian: { accountId: scope.accountId, displayName: 'Test Account' },
+      role: 'manage' as const, resourceMode: 'plain' as const, accessState: 'ready' as const };
     await answerExternalActionAccountForHome(homes, scope.serverId, { actionId: 'workflow.run.start', machineId: 'machine-a', tokenEpoch: 0,
       execute: input => owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse(input),
         context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
           externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } } }) });
     await publishMachineInventoryForTest(scope, [
-      createMachineFixture({ id: 'machine-a', installationId: 'installation-a', activeAt: Date.now() }),
+      createMachineFixture({ id: 'machine-a', installationId: 'installation-a', activeAt: Date.now(), access: ownReadyAccess }),
       createMachineFixture({ id: 'destination', installationId: 'destination-install', activeAt: Date.now() }),
       createMachineFixture({ id: 'existing-member', installationId: 'existing-install', activeAt: Date.now() }),
     ]);
