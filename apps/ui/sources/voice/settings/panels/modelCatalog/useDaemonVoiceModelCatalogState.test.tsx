@@ -110,8 +110,11 @@ function externalStatus(materialization = false) {
             accepted: false,
         } });
 }
-function TestHarness(props: Readonly<{ enabled?: boolean; refreshKey?: string; suspendAfterHook?: Promise<never>; mutationOwner?: 'target' }>) {
-    const owner = useDaemonVoiceModelCatalogState({ enabled: props.enabled, refreshKey: props.refreshKey, mutationOwner: props.mutationOwner });
+function TestHarness(props: Readonly<{
+    enabled?: boolean; refreshKey?: string; suspendAfterHook?: Promise<never>;
+    target?: NonNullable<Parameters<typeof useDaemonVoiceModelCatalogState>[0]>['target'];
+}>) {
+    const owner = useDaemonVoiceModelCatalogState({ enabled: props.enabled, refreshKey: props.refreshKey, target: props.target });
     if (props.suspendAfterHook) throw props.suspendAfterHook;
     const rows = buildModelCatalogRows({ statuses: owner.state.statuses, selectedSttPackId: null, selectedTtsPackId: null });
     const current = owner.state.statuses.find(candidate => candidate.packId === STT_PACK);
@@ -200,7 +203,7 @@ describe('useDaemonVoiceModelCatalogState', () => {
             }
             return reply(request, context);
         };
-        const tree = await mount({ refreshKey: 'machine-b', mutationOwner: 'target' });
+        const tree = await mount({ target: { machineId: 'machine-b', serverIdentityId: account.serverId! } });
         expect(listingRequests().map(request => request.method)).toEqual(['machine-b:daemon.inference.models.status']);
         await act(async () => { await state(tree).install(STT_PACK); });
         await settle();
