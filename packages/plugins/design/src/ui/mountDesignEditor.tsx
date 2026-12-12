@@ -1224,7 +1224,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       rows.push(...page.rows);
       cursor = page.cursor;
     } while (cursor);
-    const newPersonalLibrary = { title: PERSONAL_DESIGN_LIBRARY_TITLE };
+    const newPersonalLibrary: DesignLibraryDestination = { title: PERSONAL_DESIGN_LIBRARY_TITLE };
     const toDestination = (row: DesignCatalogRow): DesignLibraryDestination => ({ artifactId: row.id, title: row.title });
     if (!input.readProjectLibrary) return rows.length ? rows.map(toDestination) : [newPersonalLibrary];
     const projectSystemId = await input.readProjectLibrary(signal);
