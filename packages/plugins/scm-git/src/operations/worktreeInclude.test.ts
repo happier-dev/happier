@@ -29,7 +29,7 @@ async function createRepoFixture() {
     git(repo, 'init', '-b', 'main');
     git(repo, 'config', 'user.name', 'Fixture');
     git(repo, 'config', 'user.email', 'fixture@example.invalid');
-    await writeFile(join(repo, '.gitignore'), '.env.local\n.env.symlink\napps/*/.env.local\nlinked-dir/\n');
+    await writeFile(join(repo, '.gitignore'), '.env.local\n.env.symlink\napps/*/.env.local\nnested/**/local.cfg\nlinked-dir/\n');
     await writeFile(join(repo, 'tracked.txt'), 'tracked-original\n');
     git(repo, 'add', '.');
     git(repo, 'commit', '-m', 'initial');
@@ -48,6 +48,11 @@ describe('.worktreeinclude safe copy on worktree creation', () => {
         await writeFile(join(repo, '.env.local'), 'API_KEY=local-dev\n');
         await mkdir(join(repo, 'apps', 'web'), { recursive: true });
         await writeFile(join(repo, 'apps', 'web', '.env.local'), 'WEB_KEY=123\n');
+
+        await mkdir(join(repo, 'nested', 'team', 'app'), { recursive: true });
+        await writeFile(join(repo, 'nested', 'team', 'app', 'local.cfg'), 'nested app config\n');
+        await writeFile(join(repo, 'nested', 'local.cfg'), 'top-level config\n');
+        await writeFile(join(repo, 'nested', 'team', 'notes.txt'), 'not ignored\n');
 
         // Symlinked file inside repo
         await symlink(outsideSecret, join(repo, '.env.symlink'));
@@ -68,6 +73,7 @@ describe('.worktreeinclude safe copy on worktree creation', () => {
                 '',
                 '.env.local',
                 'apps/*/.env.local',
+                'nested/**/local.cfg',
                 '../outside-secret.txt',
                 '/etc/passwd',
                 '.env.symlink',
@@ -96,6 +102,10 @@ describe('.worktreeinclude safe copy on worktree creation', () => {
         expect(await readFile(join(created.worktreePath, '.env.local'), 'utf8')).toBe('API_KEY=local-dev\n');
         expect(await readFile(join(created.worktreePath, 'apps', 'web', '.env.local'), 'utf8')).toBe('WEB_KEY=123\n');
 
+        expect(await readFile(join(created.worktreePath, 'nested', 'team', 'app', 'local.cfg'), 'utf8')).toBe('nested app config\n');
+        expect(await readFile(join(created.worktreePath, 'nested', 'local.cfg'), 'utf8')).toBe('top-level config\n');
+        await expect(access(join(created.worktreePath, 'nested', 'team', 'notes.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+
         // Tracked file was NOT overwritten and is skipped
         expect(await readFile(join(created.worktreePath, 'tracked.txt'), 'utf8')).toBe('tracked-original\n');
 
@@ -106,7 +116,7 @@ describe('.worktreeinclude safe copy on worktree creation', () => {
 
         // Structured summary returned
         expect(created.worktreeInclude).toBeDefined();
-        expect(created.worktreeInclude?.copiedPaths).toEqual(['.env.local', 'apps/web/.env.local']);
+        expect(created.worktreeInclude?.copiedPaths).toEqual(['.env.local', 'apps/web/.env.local', 'nested/local.cfg', 'nested/team/app/local.cfg']);
         expect(created.worktreeInclude?.skippedPaths).toEqual(expect.arrayContaining(['tracked.txt', 'not-ignored.txt']));
         expect(created.worktreeInclude?.refusedPaths).toEqual(expect.arrayContaining([
             { path: '../outside-secret.txt', reason: 'path_traversal' },
