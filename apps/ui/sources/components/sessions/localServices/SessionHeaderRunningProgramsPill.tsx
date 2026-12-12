@@ -319,7 +319,8 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
         <>
             <SessionRunningProgramsPill
                 programs={programs}
-                connectionState={machine.online === false ? 'disconnected' : 'connected'}
+                connectionState={machine.reachability === 'unreachable' ? 'disconnected' : 'connected'}
+                lastSeenAt={machine.lastSeenAt}
                 onOpenPreview={handleOpenPreview}
                 onStop={handleStop}
                 onRestart={handleRestart}

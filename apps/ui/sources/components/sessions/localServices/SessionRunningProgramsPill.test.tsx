@@ -149,7 +149,7 @@ describe('SessionRunningProgramsPill', () => {
             <SessionRunningProgramsPill
                 programs={[httpProgram, workerProgram]}
                 connectionState="disconnected"
-                lastSeenAgeMs={240_000}
+                lastSeenAt={Date.now() - 240_000}
                 open
                 onStop={onStop}
                 onStopAll={onStopAll}

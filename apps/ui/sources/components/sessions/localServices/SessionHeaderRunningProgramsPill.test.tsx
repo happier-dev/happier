@@ -1,8 +1,13 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { formatElapsedDuration } from '@/components/machines/durationWords';
+import type { MachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
+import { t } from '@/text';
 
 const hasRunningMock = vi.fn<() => boolean | null>(() => false);
+const onlinePresence: MachinePresenceSummary = { reachability: 'reachable', name: 'devbox', homeDir: null };
+let machinePresence = onlinePresence;
 const useLiveFeedsMock = vi.fn(() => ({
     inventoryState: {
         summary: null,
@@ -43,7 +48,7 @@ vi.mock('@/sync/domains/local/services/inventory/useLocalServiceInventoryRunning
     useLocalServiceInventoryHasRunningServices: () => hasRunningMock(),
 }));
 vi.mock('@/components/sessions/model/useMachinePresenceSummary', () => ({
-    useMachinePresenceSummary: () => ({ online: true, name: 'devbox' }),
+    useMachinePresenceSummary: () => machinePresence,
 }));
 vi.mock('./useLocalServicePublicPreviewFeature', () => ({
     useLocalServicePresentationFeatures: () => ({ localServicesArm: 'available' }),
@@ -106,6 +111,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
         onStartLauncherTargetMock.mockReset();
         openInBrowserMock.mockReset();
         mockReviewElement = null;
+        machinePresence = onlinePresence;
     });
 
     afterEach(() => {
@@ -161,6 +167,24 @@ describe('SessionHeaderRunningProgramsPill', () => {
         expect(pill).not.toBeNull();
         expect(screen.getTextContent()).toContain('1');
         expect(screen.getTextContent()).toContain(':5173');
+    });
+
+    it('keeps last-known Session workers visible when the machine is unreachable and disables Stop', async () => {
+        machinePresence = { ...onlinePresence, reachability: 'unreachable', lastSeenAt: Date.now() - 240_000 };
+        const screen = await renderScreen(
+            <SessionHeaderRunningProgramsPill
+                sessionId="sess-1"
+                serverId="server-1"
+                machineId="machine-1"
+                backgroundPrograms={[{ id: 'worker-occurrence', sessionId: 'sess-1', pid: 4101, command: 'sleep 600', label: 'Worker', status: 'running' }]}
+            />,
+        );
+
+        await screen.pressByTestIdAsync('session-running-programs-pill');
+        expect(screen.findByTestId('session-program-row-worker-occurrence')).not.toBeNull();
+        expect(screen.findByTestId('session-running-programs-disconnected')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('localServices.runningPrograms.disconnectedLastSeen', { count: 1, age: formatElapsedDuration(240_000) }));
+        expect(screen.findByTestId('session-program-stop-worker-occurrence')?.props.disabled).toBe(true);
     });
 
     it('mounts entryActions.review, omits a missing PID, and hides Restart for healthy programs', async () => {

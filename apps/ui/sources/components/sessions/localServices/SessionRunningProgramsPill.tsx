@@ -38,8 +38,8 @@ export type SessionRunningProgramsPillProps = Readonly<{
     programs: readonly SessionRunningProgramItem[];
     /** Connection/reachability state of the Machine hosting these programs. */
     connectionState?: 'connected' | 'disconnected';
-    /** Age in ms since the programs were last seen when disconnected. */
-    lastSeenAgeMs?: number;
+    /** The Machine’s last-seen timestamp, in epoch milliseconds. */
+    lastSeenAt?: number | null;
     /** When true (e.g. opened from the Session "..." menu), renders the empty-state popover. */
     forceOpenEmpty?: boolean;
     /** Optional controlled popover open state. */
@@ -280,11 +280,11 @@ function mapProgramStatusToDot(status: SessionRunningProgramStatus): ServiceRowS
     }
 }
 
-function formatDisconnectedSummary(count: number, lastSeenAgeMs?: number): string {
-    if (typeof lastSeenAgeMs === 'number' && Number.isFinite(lastSeenAgeMs) && lastSeenAgeMs >= 0) {
+function formatDisconnectedSummary(count: number, lastSeenAt?: number | null): string {
+    if (typeof lastSeenAt === 'number' && Number.isFinite(lastSeenAt)) {
         return t('localServices.runningPrograms.disconnectedLastSeen', {
             count,
-            age: formatElapsedDuration(lastSeenAgeMs),
+            age: formatElapsedDuration(Math.max(0, Date.now() - lastSeenAt)),
         });
     }
     return t('localServices.runningPrograms.disconnectedOffline', { count });
@@ -293,7 +293,7 @@ function formatDisconnectedSummary(count: number, lastSeenAgeMs?: number): strin
 type PopoverBodyProps = Readonly<{
     programs: readonly SessionRunningProgramItem[];
     disconnected: boolean;
-    lastSeenAgeMs?: number;
+    lastSeenAt?: number | null;
     runningCount: number;
     onOpenPreview?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
     onStop?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
@@ -336,7 +336,7 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
             {props.disconnected ? (
                 <View testID="session-running-programs-disconnected" style={styles.disconnectedBanner}>
                     <Text style={styles.disconnectedText}>
-                        {formatDisconnectedSummary(props.programs.length, props.lastSeenAgeMs)}
+                        {formatDisconnectedSummary(props.programs.length, props.lastSeenAt)}
                     </Text>
                 </View>
             ) : null}
@@ -575,7 +575,7 @@ export function SessionRunningProgramsPill(
                     accessibilityRole="button"
                     accessibilityLabel={
                         disconnected
-                            ? formatDisconnectedSummary(props.programs.length, props.lastSeenAgeMs)
+                            ? formatDisconnectedSummary(props.programs.length, props.lastSeenAt)
                             : portsSummary
                                 ? t('localServices.runningPrograms.runningWithPortsA11y', {
                                       count: props.programs.length,
@@ -596,7 +596,7 @@ export function SessionRunningProgramsPill(
                     />
                     {disconnected ? (
                         <Text style={styles.pillMuted}>
-                            {formatDisconnectedSummary(props.programs.length, props.lastSeenAgeMs)}
+                            {formatDisconnectedSummary(props.programs.length, props.lastSeenAt)}
                         </Text>
                     ) : errorPrograms.length > 0 ? (
                         <>
@@ -650,7 +650,7 @@ export function SessionRunningProgramsPill(
                         <SessionRunningProgramsPopoverBody
                             programs={props.programs}
                             disconnected={disconnected}
-                            lastSeenAgeMs={props.lastSeenAgeMs}
+                            lastSeenAt={props.lastSeenAt}
                             runningCount={runningPrograms.length}
                             onOpenPreview={props.onOpenPreview}
                             onStop={props.onStop}
