@@ -19,7 +19,7 @@ import { createDeploymentArtifactForHost } from '../createArtifactForHost';
 import { createPrepareDeploymentBackupConfigurationDestinationForHost } from '../targets/ownServer/backupDestination';
 import { executeDeploymentBackupConfigurationNativeForHost } from '../targets/ownServer/backupConfigurationNative';
 import { createDeploymentBackupConfigureActionForHost, type DeploymentBackupConfigureHost } from './backupConfigure';
-import { projectDeploymentFailure } from '../deploymentFailure';
+import { projectDeploymentFailure, readHomeStorageRefusal } from '../deploymentFailure';
 import { ApiClient } from '@/api/api';
 import { resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -115,6 +115,8 @@ export function createDeploymentBackupConfigureForHost(host: Host) {
                     data: body, headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...headers },
                     signal: currentContext.signal, validateStatus: () => true });
                 await host.assertCurrent(currentContext);
+                const storageRefusal = readHomeStorageRefusal(response);
+                if (storageRefusal) return storageRefusal;
                 const parsed = DeploymentEnvironmentUpdateResultV1Schema.safeParse(response.data);
                 if (!parsed.success) return response.status === 401 || response.status === 403
                     ? projectUnsignedHomeAuthorizationHttpFailure(response.status)

@@ -29,6 +29,7 @@ it.each([
     { mode: 'plain', label: 'older-revision', delta: -1, status: 200, wrongEnvironment: false, accepted: false },
     { mode: 'plain', label: 'wrong-environment', delta: 1, status: 200, wrongEnvironment: true, accepted: false },
     { mode: 'plain', label: 'wrong-status', delta: 1, status: 201, wrongEnvironment: false, accepted: false },
+    { mode: 'plain', label: 'confirmed-rollback', delta: 0, status: 503, wrongEnvironment: false, accepted: false },
 ] as const)('handles $label save responses through the $mode daemon backup writer before any Target exists', async ({ mode, delta, status, wrongEnvironment, accepted }) => {
     const detail = createDeploymentEnvironmentDetailV1();
     delete detail.content.backup;
@@ -74,6 +75,7 @@ it.each([
             environment: detail.environment, targetLinks: [] } };
         expect(request.url).toBe(`https://home.test/v1/deployments/environments/${detail.environment.id}/backup`);
         writes.push(request.data);
+        if (status === 503) return { status, data: { error: 'database_transaction_conflict_exhausted', statusCode: status } };
         return { status, data: { ok: true, environmentId: wrongEnvironment ? 'other-environment' : detail.environment.id, revision: detail.environment.revision + delta } };
     });
     const artifacts = createCredentialedAccountArtifactStore(credentials);
@@ -85,6 +87,12 @@ it.each([
         runtime: { async acquire() { nativeAcquisitions++; throw new Error('notNeeded cannot acquire native custody'); } } });
     const result = await deps.deploymentAction('deployments.backups.configure', { serverId: 'home',
         environmentId: detail.environment.id, expectedRevision: detail.environment.revision, intent: 'markNotNeeded' }, {});
+    if (status === 503) {
+        expect(result).toMatchObject({ ok: false, errorCode: 'database_transaction_conflict_exhausted', effectAttempted: false,
+            failureCause: { phase: 'home.database.transaction', errorCode: 'database_transaction_conflict_exhausted', httpStatus: 503 } });
+        expect(writes).toHaveLength(1);
+        return;
+    }
     if (!accepted) {
         expect(result).toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
         return;
