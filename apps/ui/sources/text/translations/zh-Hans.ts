@@ -12805,7 +12805,7 @@ export const zhHans: TranslationStructure = {
         policyInvalid: '公开预览策略不完整。',
         previewNotEligible: '此本地预览不符合公开链接条件。',
         previewServerDisabled: 'Home已关闭本地服务预览。',
-        publicBaseUrlUnavailable: '公开预览基础 URL 未配置。',
+        publicBaseUrlUnavailable: '此 Home 没有可用的公开地址。',
         rateLimitProfileUnconfigured: 'Home未配置公开预览的限流配置。',
         rateLimitUnavailable: '公开预览速率限制不可用。',
         rateLimited: '此公开预览链接已被速率限制。',

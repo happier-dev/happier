@@ -13471,7 +13471,7 @@ localTailscale: {
         policyInvalid: '公開プレビューポリシーが不完全です。',
         previewNotEligible: 'このローカルプレビューは公開リンクの対象外です。',
         previewServerDisabled: 'ローカルサービスのプレビューはHomeで無効になっています。',
-        publicBaseUrlUnavailable: '公開プレビューのベース URL が設定されていません。',
+        publicBaseUrlUnavailable: 'この Home には使用できる公開アドレスがありません。',
         rateLimitProfileUnconfigured: 'Homeに公開プレビューのレート制限プロファイルが設定されていません。',
         rateLimitUnavailable: '公開プレビューのレート制限を利用できません。',
         rateLimited: 'この公開プレビューリンクはレート制限されています。',

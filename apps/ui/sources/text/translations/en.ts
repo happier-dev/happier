@@ -14329,7 +14329,7 @@ const enLocalServices = {
         'This local preview is not eligible for a public link.',
       previewServerDisabled:
         'Local service previews are turned off on the Home.',
-      publicBaseUrlUnavailable: 'Public preview base URL is not configured.',
+      publicBaseUrlUnavailable: 'This Home has no working public address.',
       rateLimitProfileUnconfigured:
         'No public preview rate limit profile is configured on the Home.',
       rateLimitUnavailable: 'Public preview rate limiting is unavailable.',

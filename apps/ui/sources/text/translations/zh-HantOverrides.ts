@@ -10782,7 +10782,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 policyInvalid: '公開預覽政策不完整。',
                 previewNotEligible: '此本機預覽不符合公開連結條件。',
                 previewServerDisabled: 'Home已關閉本機服務預覽。',
-                publicBaseUrlUnavailable: '公開預覽基礎 URL 未設定。',
+                publicBaseUrlUnavailable: '此 Home 沒有可用的公開地址。',
                 rateLimitProfileUnconfigured: 'Home未設定公開預覽的速率限制設定檔。',
                 rateLimitUnavailable: '公開預覽速率限制不可用。',
                 rateLimited: '此公開預覽連結已被速率限制。',
