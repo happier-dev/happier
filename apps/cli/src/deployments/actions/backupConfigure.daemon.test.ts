@@ -40,6 +40,7 @@ it.each([
     { mode: 'plain', label: 'confirmed-rollback', delta: 0, status: 503, wrongEnvironment: false, accepted: false },
 ] as const)('handles $label save responses through the $mode daemon backup writer before any Target exists', async ({ mode, delta, status, wrongEnvironment, accepted }) => {
     const serverId = 'srv_backup_configure_test';
+    const homeOrigin = 'https://home.test';
     const detail = createDeploymentEnvironmentDetailV1();
     delete detail.content.backup;
     detail.targetLinks = [];
@@ -56,13 +57,13 @@ it.each([
     const created = new Map<string, ReturnType<typeof ArtifactJsonCreateHttpInputV1Schema.parse>>();
     const savedSecretRequests: string[] = [];
     const recordSavedSecretRequest = (url: unknown) => {
-        const path = new URL(String(url)).pathname;
-        if (path.includes('/saved-secrets/')) savedSecretRequests.push(path);
-        return path;
+        const resolved = new URL(String(url), homeOrigin);
+        if (resolved.pathname.includes('/saved-secrets/')) savedSecretRequests.push(resolved.pathname);
+        return resolved;
     };
     // Home HTTP is the boundary. Account codecs, Artifact publication, the daemon and configure coordinator remain real.
     vi.spyOn(axios, 'get').mockImplementation(async url => {
-        const path = recordSavedSecretRequest(url);
+        const { pathname: path } = recordSavedSecretRequest(url);
         if (path.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: currentness };
         if (path.endsWith('/v1/account/encryption')) return { status: 200, data: { mode, updatedAt: 0 } };
         const id = path.split('/').at(-1)!;
@@ -81,10 +82,10 @@ it.each([
     });
     const writes: unknown[] = [];
     vi.spyOn(axios, 'request').mockImplementation(async request => {
-        recordSavedSecretRequest(request.url);
+        const url = recordSavedSecretRequest(request.url);
         if (request.method?.toUpperCase() === 'GET') return { status: 200, data: { ok: true,
             environment: detail.environment, targetLinks: [] } };
-        expect(request.url).toBe(`https://home.test/v1/deployments/environments/${detail.environment.id}/backup`);
+        expect(url.href).toBe(`${homeOrigin}/v1/deployments/environments/${detail.environment.id}/backup`);
         writes.push(request.data);
         if (status === 503) return { status, data: { error: 'database_transaction_conflict_exhausted', statusCode: status } };
         return { status, data: { ok: true, environmentId: wrongEnvironment ? 'other-environment' : detail.environment.id, revision: detail.environment.revision + delta } };
@@ -92,7 +93,7 @@ it.each([
     const artifacts = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: serverId });
     let nativeAcquisitions = 0;
     const deps = createDaemonDeploymentActionDeps({ credentials, accountArtifacts: artifacts, serverId,
-        serverHttpBaseUrl: 'https://home.test', machineId: 'controller',
+        serverHttpBaseUrl: homeOrigin, machineId: 'controller',
         resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
         readActiveBackupAutomationIds: async () => [],
         runtime: { async acquire() { nativeAcquisitions++; throw new Error('notNeeded cannot acquire native custody'); } } });
@@ -111,7 +112,7 @@ it.each([
     expect(result).toMatchObject({ kind: 'notNeeded', environmentId: detail.environment.id, revision: detail.environment.revision + delta });
     expect(writes).toEqual([{ serverId, environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
         contentArtifactId: [...created.keys()][0], contentHeaderVersion: 1, contentBodyVersion: 1 }]);
-    const saved = await runWithServerHttpBaseUrl('https://home.test', () => artifacts.read([...created.keys()][0]!, {
+    const saved = await runWithServerHttpBaseUrl(homeOrigin, () => artifacts.read([...created.keys()][0]!, {
         prepareRecipients: false, includeSharedAudience: false }));
     expect(parseInlineBody(saved)).toEqual({ ...detail.content, backup: { notNeeded: true } });
     const candidate = DeploymentBackupConfigureInputV1Schema.parse({ serverId,
