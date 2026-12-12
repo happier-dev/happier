@@ -32,7 +32,11 @@ test('active release selections share one channel tree and exact source evidence
     prepare_release_candidate: { outputs: {} } };
   assert.equal(evaluateCondition(publish.with.shared_source_validation_sha, {}, needs), sourceSha);
   assert.equal(evaluateCondition(publish.with.authorized_promotion_source_sha, {}, needs), sourceSha);
-  assert.equal(publish.with.resume_run_id, '${{ inputs.resume_run_id }}');
+  assert.deepEqual(Object.keys(publish.with).filter(name => !channel.on.workflow_call.inputs[name]), [], 'every forwarded value is declared by the channel');
+  const channelSource = JSON.stringify([channel.jobs, channel.concurrency]);
+  const unread = Object.keys(channel.on.workflow_call.inputs).filter(name => !channelSource.includes(`inputs.${name}`)
+    && !/^shared_(?:source_contracts|binary_smoke)_/.test(name));
+  assert.deepEqual(unread, [], 'the channel declares only values it reads; planning facts arrive in shared_plan_json');
   assert.equal(channel.on.workflow_dispatch, undefined);
   assert.equal(channel.concurrency.group, 'release-channel-${{ inputs.environment }}');
   assert.equal(channel.on.workflow_call.inputs.combined_preview_production, undefined);

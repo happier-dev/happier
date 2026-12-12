@@ -393,9 +393,12 @@ JavaScript to those older binaries. The target list lives in
 `scripts/pipeline/expo/mobile-release-environments.mjs`. Remove a legacy runtime
 only after EAS shows no launches on it following a new store build. Explicit
 `ota-update.mjs --runtime-version <id>` still targets only that runtime.
-Source CI compares canonical production iOS and Android fingerprints from independent
-base/head dependency installations and refuses a native change without a fixed runtime
-bump (`NATIVE_RUNTIME_BUMP_REQUIRED`). Both sources use the current fingerprint
+Source CI compares canonical production iOS and Android fingerprints of the latest stable
+release and the current source, from independent dependency installations, and refuses a
+native change without a fixed runtime bump (`NATIVE_RUNTIME_BUMP_REQUIRED`). The stable
+release is the baseline on every push, so a superseded run cannot hide a change, and one
+bump covers every native change until the next stable release. Once the runtime differs
+from stable, there is nothing left to compare. Both sources use the current fingerprint
 normalization so release labels and counters do not require a store build. A fixed
 runtime change itself requires a store build so that binaries can receive that runtime.
 The bump comparison excludes files sourced only from the app-config require graph
@@ -650,8 +653,10 @@ the initial SDK are operator prerequisites, not actions performed by source CI.
 
 ### Release scheduling and dependency caches
 
-On the next dispatch, desktop finalization and setup validation may overlap
-candidate verification; desktop publication and rolling promotion wait for both.
+Standard and dev desktop finalization may overlap candidate verification;
+desktop publication and rolling promotion wait for both. The dev iOS build runs
+as its own `BUILD — UI Mobile` run, started once the candidates verify. It
+reports its own result and does not hold the dev release or delay the next one.
 Unsigned candidate preparation may overlap source validation; signing,
 candidate verification and publication retain their source-validation gates.
 Docker publication consumes verified immutable candidates independently of their

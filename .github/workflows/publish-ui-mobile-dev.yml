@@ -37,6 +37,10 @@ on:
         default: ""
         type: string
   workflow_call:
+    outputs:
+      android_apk_published:
+        description: "true only when this run published a new rolling APK; an unchanged native fingerprint ships OTA only"
+        value: ${{ jobs.android_local.outputs.android_apk_published }}
     inputs:
       preparation_only:
         description: "Prepare same-run OTA artifacts without native build or publication"

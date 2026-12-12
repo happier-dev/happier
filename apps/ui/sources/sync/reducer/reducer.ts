@@ -695,18 +695,24 @@ function processUsageData(state: ReducerState, usage: UsageData, timestamp: numb
     if (!state.latestUsage || timestamp > state.latestUsage.timestamp) {
         const reportedContextWindowTokens = readContextWindowTokensFromUsage(usage);
         const reportedContextUsedTokens = readContextUsedTokensFromUsage(usage);
+        const preserveContextSize =
+            reportedContextUsedTokens === null &&
+            (reportedContextWindowTokens !== null || usage.context_usage_scope === 'turn_aggregate');
         const contextWindowTokens = reportedContextWindowTokens ?? state.latestUsage?.contextWindowTokens ?? null;
         const derivedContextSize = (usage.cache_creation_input_tokens || 0) + (usage.cache_read_input_tokens || 0) + usage.input_tokens;
         const contextSize =
             reportedContextUsedTokens ??
-            (reportedContextWindowTokens !== null ? state.latestUsage?.contextSize ?? 0 : derivedContextSize);
+            (preserveContextSize ? state.latestUsage?.contextSize ?? 0 : derivedContextSize);
+        const contextSizeIsReported =
+            reportedContextUsedTokens !== null ||
+            (preserveContextSize && state.latestUsage?.contextSizeIsReported === true);
         state.latestUsage = {
             inputTokens: usage.input_tokens,
             outputTokens: usage.output_tokens,
             cacheCreation: usage.cache_creation_input_tokens || 0,
             cacheRead: usage.cache_read_input_tokens || 0,
             contextSize,
-            contextSizeIsReported: reportedContextUsedTokens !== null,
+            contextSizeIsReported,
             ...(contextWindowTokens !== null ? { contextWindowTokens } : {}),
             timestamp: timestamp
         };

@@ -1,9 +1,7 @@
-import { parser, GFM } from '@lezer/markdown';
+import { parseMarkdownSyntax } from '../markdownSyntax';
 import { readIncompleteMarkdownBlockKind, type IncompleteMarkdownBlockKind } from './isIncompleteMarkdownBlockSource';
 import type { MarkdownBlock } from '../parseMarkdown';
 import { containsMarkdownCode, readMarkdownCodeBlock, readMarkdownContainerBlock, type MarkdownContainerBlock } from './readMarkdownContainerBlock';
-
-const markdownBlockParser = parser.configure(GFM);
 
 export type MarkdownBlockSource = Readonly<{
     index: number;
@@ -18,7 +16,7 @@ export type MarkdownBlockSource = Readonly<{
 
 /** One grammar owns boundaries for both grouped rendering and source-range measurement. */
 export function splitMarkdownIntoBlockSources(markdown: string): MarkdownBlockSource[] {
-    const tree = markdownBlockParser.parse(markdown);
+    const tree = parseMarkdownSyntax(markdown);
     const definitions: string[] = [];
     tree.iterate({ enter(node) {
         if (node.name !== 'LinkReference') return;

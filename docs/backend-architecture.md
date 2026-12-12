@@ -364,7 +364,7 @@ erDiagram
 ```mermaid
 flowchart TD
     Start([inTx call]) --> Begin[Begin Transaction]
-    Begin --> |Serializable| Exec[Execute Operations]
+    Begin --> Exec[Execute Operations]
     Exec --> Commit{Commit}
 
     Commit --> |Success| After[afterTx callbacks]
@@ -377,11 +377,38 @@ flowchart TD
 ```
 
 `inTx()` wraps Prisma transactions with:
-- Serializable isolation.
+- Serializable isolation by default on PostgreSQL and MySQL.
 - Automatic retry on `P2034` (serialization failures).
 - `afterTx()` to emit socket updates after commit.
 
 This pattern is used for multi-write operations like batch KV mutation and session deletion.
+
+PostgreSQL transcript creation, pending queue writes, publisher materialization, and
+session deletion use `inSessionWriteTx` to lock the Session before its child rows and
+Account cursors. Transcript creation, pending admission, and publisher materialization
+use Read Committed so concurrent updates can wait for the latest Account cursor.
+Share mutations use the same Session lock. Collaborator sends also lock the existing
+share grant while verifying access, so downgrades and revocations from older servers
+are ordered with the send during an upgrade. Read Committed publications verify the
+recipient set after advancing its Account cursors. A share change that committed
+while the publisher waited rolls back and replays the publication with current recipients.
+Older servers publish share changes in actor-first order, so a mixed deployment can
+still encounter a deadlock across sessions. Upgraded workers replay their aborted
+transaction within the existing retry budget. If PostgreSQL aborts a v0.2.28 worker
+and Prisma returns an opaque model-query error, that request rolls back and the
+caller may need to retry it.
+Pending mutations use a nonblocking
+row lock before changing an existing Pending row. If an older server already holds
+that row and still needs the Session lock, the current transaction releases its locks
+and uses the existing retry budget. Session deletion and cloud-copy retention use
+the same recipient order for Account cursor publication.
+Message or queue state, cursor increments, and `AccountChange` rows commit together.
+Trusted publisher writes also hold a shared lock on the Machine row before
+checking its current grant, so revocation and replacement are ordered with the publication.
+For deadline-bound PostgreSQL transactions, `inTx` applies the attempt budget as a
+transaction-local timeout for each SQL statement, so PostgreSQL can cancel a row
+lock wait. A shorter timeout configured by the operator still applies. Prisma
+continues to enforce the transaction deadline across statements.
 
 ### Blob storage (S3/MinIO)
 The server uses S3-compatible storage for user assets (e.g., avatars):

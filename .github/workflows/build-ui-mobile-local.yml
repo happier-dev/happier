@@ -130,6 +130,10 @@ on:
         default: ""
         type: string
   workflow_call:
+    outputs:
+      android_apk_published:
+        description: "true only when this run signed and published the rolling Android APK"
+        value: ${{ jobs.publish_android_apk.outputs.published }}
     inputs:
       source_ref:
         required: false
@@ -473,6 +477,8 @@ jobs:
     permissions:
       contents: write
     environment: release-shared
+    outputs:
+      published: ${{ steps.publish_apk.outputs.published }}
     steps:
       - name: Checkout trusted workflow control bytes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -503,6 +509,7 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
       - name: Sign and publish APK with trusted control
+        id: publish_apk
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
           GH_REPO: ${{ github.repository }}
@@ -525,6 +532,7 @@ jobs:
             --version "$APP_VERSION" \
             --target-sha "$AUTHORIZED_SHA" \
             --release-message="$RELEASE_MESSAGE"
+          echo "published=true" >> "$GITHUB_OUTPUT"
 
   build_ios:
     continue-on-error: ${{ inputs.ios_best_effort }}

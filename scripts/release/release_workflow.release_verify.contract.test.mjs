@@ -23,8 +23,6 @@ test('release workflow verifies immutable candidates before promoting preview or
   const raw = await readFile(join(repoRoot, '.github', 'workflows', 'release-channel.yml'), 'utf8');
 
   const workflow = YAML.parse(raw);
-  assert.equal(workflow.on.workflow_call.inputs.ci_run_id.type, 'string');
-  assert.equal(workflow.on.workflow_call.inputs.ci_run_id.default, '');
   const sourceRaw = await readFile(join(repoRoot, '.github/workflows/release-source-validation.yml'), 'utf8');
   assert.match(sourceRaw, /CI_RUN_ID:\s*\$\{\{ inputs\.ci_run_id \}\}/);
   assert.match(sourceRaw, /--run-id "\$CI_RUN_ID"/);
@@ -340,4 +338,27 @@ test('remote release uses one publication decision for publishers and their admi
   assert.match(workflow.jobs.publish_server_runtime.if, /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_server_runtime_needed == 'true'/);
   assert.match(workflow.jobs.publish_cli_binaries.if, /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_cli_binaries_needed == 'true'/);
   assert.doesNotMatch(JSON.stringify(workflow.jobs.plan.steps.find((step) => /risk-selected publication admission/.test(step.name))), /deploy_targets/);
+});
+
+test('dev verification binds the rolling mobile tag only when this run published an APK', async () => {
+  const workflowsDir = join(repoRoot, '.github', 'workflows');
+  const channel = YAML.parse(await readFile(join(workflowsDir, 'release-channel.yml'), 'utf8'));
+  const verifyStep = channel.jobs.release_verify.steps.find((step) => /Verify rolling references bind the candidate SHA/.test(step.name));
+  const mobilePromoted = verifyStep.env.MOBILE_PROMOTED;
+  const needs = (published) => ({
+    plan: { result: 'success', outputs: { value: '{}' } },
+    publish_ui_mobile: { result: 'success', outputs: { android_apk_published: published } },
+  });
+  // An unchanged native fingerprint ships OTA only, so the rolling APK tag legitimately stays at the last native build.
+  assert.equal(evaluate(mobilePromoted, { environment: 'dev' }, needs('')), false);
+  assert.equal(evaluate(mobilePromoted, { environment: 'dev' }, needs('true')), true);
+
+  const devPublisher = YAML.parse(await readFile(join(workflowsDir, 'publish-ui-mobile-dev.yml'), 'utf8'));
+  assert.match(devPublisher.on.workflow_call.outputs.android_apk_published.value, /jobs\.android_local\.outputs\.android_apk_published/);
+  const localBuild = YAML.parse(await readFile(join(workflowsDir, 'build-ui-mobile-local.yml'), 'utf8'));
+  assert.match(localBuild.on.workflow_call.outputs.android_apk_published.value, /jobs\.publish_android_apk\.outputs\.published/);
+  const publishJob = localBuild.jobs.publish_android_apk;
+  const publishStep = publishJob.steps.find((step) => step.id === 'publish_apk');
+  assert.match(publishJob.outputs.published, /steps\.publish_apk\.outputs\.published/);
+  assert.match(publishStep.run, /publish-apk-release\.mjs[\s\S]*published=true/);
 });

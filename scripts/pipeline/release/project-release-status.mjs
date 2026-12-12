@@ -156,7 +156,8 @@ export function projectReleaseStatus(mode, env) {
     channel: env.RELEASE_CHANNEL,
     sourceSha,
     requestedSurfaces: [
-      ...(env.CHANNEL_PROMOTION_RESULT === undefined ? [] : [requested('channel_promotion', true, false, 'verified')]),
+      // Only production promotes a channel branch; every other channel reports the promotion as skipped.
+      ...(env.CHANNEL_PROMOTION_RESULT === undefined ? [] : [requested('channel_promotion', env.RELEASE_CHANNEL === 'production', false, 'verified')]),
       ...(env.GITHUB_LATEST_RESULT === undefined ? [] : [requested('github_latest', env.RELEASE_CHANNEL === 'production', false, 'accepted')]),
       ...(env.HOMEBREW_RESULT === undefined ? [] : [requested('homebrew_tap', value(env, 'REQUEST_HOMEBREW'), false, 'accepted')]),
       requested('candidate', true, true, 'verified'), requested('immutable_candidate_verification', true, true, 'verified'),
@@ -167,7 +168,7 @@ export function projectReleaseStatus(mode, env) {
       requested('docker', request.docker, false, 'accepted'), requested('npm', request.npm, request.npm, 'accepted'), requested('post_promotion_identity', true, true, 'verified'),
     ],
     surfaces: [
-      ...(env.CHANNEL_PROMOTION_RESULT === undefined ? [] : [observed('channel_promotion', 'CHANNEL_PROMOTION_RESULT', exact('CHANNEL_PROMOTION_RESULT'), { job: env.RELEASE_CHANNEL === 'production' ? 'promote_main' : 'promote_preview' })]),
+      ...(env.CHANNEL_PROMOTION_RESULT === undefined ? [] : [observed('channel_promotion', 'CHANNEL_PROMOTION_RESULT', exact('CHANNEL_PROMOTION_RESULT'), { job: 'promote_main' })]),
       ...(env.GITHUB_LATEST_RESULT === undefined ? [] : [accepted('github_latest', 'GITHUB_LATEST_RESULT', '', { job: 'promote_github_latest' })]),
       ...(env.HOMEBREW_RESULT === undefined ? [] : [accepted('homebrew_tap', 'HOMEBREW_RESULT', '', { job: 'publish_homebrew_tap' })]),
       observed('candidate', 'CANDIDATE_RESULT', exact('CANDIDATE_RESULT'), { job: 'prepare_release_candidate' }),

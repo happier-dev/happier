@@ -506,17 +506,19 @@ jobs:
           CANONICAL_REF: ${{ inputs.channel == 'production' && 'main' || inputs.channel == 'dev' && 'dev' || 'preview' }}
         run: |
           set -euo pipefail
-          source_ref="$CANONICAL_REF"
+          source_ref="refs/heads/$CANONICAL_REF"
           args=()
           if [ -n "$PROMOTION_SOURCE_REF" ]; then
             test -n "$AUTHORIZED_SHA"
-            source_ref="$PROMOTION_SOURCE_REF"
+            source_ref="refs/heads/$PROMOTION_SOURCE_REF"
+            # A hotfix is admitted by exact SHA; its branch diverges from every channel branch.
+            if [[ "$PROMOTION_SOURCE_REF" =~ ^[0-9a-f]{40}$ ]]; then source_ref="$PROMOTION_SOURCE_REF"; fi
             args+=(--allow-source-ancestor)
           fi
           if [ -z "$AUTHORIZED_SHA" ]; then exit 0; fi
           test "$(git rev-parse HEAD)" = "$AUTHORIZED_SHA"
           node "$GITHUB_WORKSPACE/trusted-control/scripts/pipeline/github/resolve-authorized-release-source.mjs" \
-            --source-ref "refs/heads/$source_ref" \
+            --source-ref "$source_ref" \
             --authorized-sha "$AUTHORIZED_SHA" "${args[@]}"
       - name: npm pack (pipeline)
         if: inputs.publish_cli || inputs.publish_stack || inputs.publish_server

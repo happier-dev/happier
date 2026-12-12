@@ -6867,6 +6867,7 @@ export const de: TranslationStructure = {
         pendingRequests: 'Offene Anfragen',
         activity: 'Aktivität',
         thinking: 'Nachdenken',
+        thinkingGroupCount: ({ count }: { count: number }) => `Denken ×${count}`,
         thinkingSince: 'Thinking seit',
         thinkingLevel: 'Thinking-Stufe',
         peerReportFrom: ({ name }: { name: string }) => `Bericht von ${name}`,

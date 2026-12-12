@@ -67,6 +67,11 @@ installTranscriptCommonModuleMocks({
             useForkedTranscriptSnapshot: () => null,
             useMessage: (_sessionId: string, messageId: string) =>
                 sessionMessagesState.messages.find((message) => message.id === messageId) ?? null,
+            useMessagesByIds: (_sessionId: string, messageIds: readonly string[]) =>
+                messageIds.flatMap((id) => {
+                    const message = sessionMessagesState.messages.find((candidate) => candidate.id === id);
+                    return message ? [message] : [];
+                }),
             useSession: () => sessionState,
             useSessionChatFooterState: () => sessionState
                 ? {

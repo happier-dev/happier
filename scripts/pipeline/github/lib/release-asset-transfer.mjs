@@ -32,9 +32,9 @@ export function formatExecError(error) {
 }
 
 /** @param {unknown} error */
-function isTransientReleaseTransportError(error) {
+export function isTransientReleaseTransportError(error) {
   const raw = formatExecError(error);
-  return /ETIMEDOUT|ECONNRESET|connection reset by peer|socket hang up|Service Unavailable|\bHTTP(?:\/\S+)?[\s:]+50[234]\b/i.test(raw);
+  return /error connecting to (?:api\.)?uploads\.github\.com|REFUSED_STREAM|ETIMEDOUT|ECONNRESET|connection reset by peer|socket hang up|Service Unavailable|\bHTTP(?:\/\S+)?[\s:]+50[234]\b/i.test(raw);
 }
 
 /** @param {unknown} error */

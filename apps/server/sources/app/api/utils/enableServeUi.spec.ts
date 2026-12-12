@@ -26,6 +26,19 @@ async function withApp(run: (app: ReturnType<typeof Fastify>) => Promise<void>) 
 }
 
 describe('enableServeUi (mountRoot)', () => {
+  it('preserves escaped path characters when redirecting legacy UI links', async () => {
+    await withTempDir('happier-ui-redirect-', async (dir) => {
+      await withApp(async (app) => {
+        enableServeUi(app, { dir, prefix: '/', mountRoot: true, required: false });
+
+        const response = await app.inject('/ui/docs/100%25%20complete');
+
+        expect(response.statusCode).toBe(302);
+        expect(response.headers.location).toBe('/docs/100%25%20complete');
+      });
+    });
+  });
+
   it('serves an opaque no-store deployment identity and stays silent when it is absent', async () => {
     await withTempDir('happier-ui-deployment-', async (dir) => {
       await writeFile(join(dir, 'index.html'), '<!doctype html><html><body>ok</body></html>\n', 'utf-8');

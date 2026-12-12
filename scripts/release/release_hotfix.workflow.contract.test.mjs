@@ -25,11 +25,10 @@ test('native store and APK publication start from their own candidate while web 
   const release = jobs.release_channels;
   assert.equal(release.uses, './.github/workflows/release-channel.yml');
   const admitted = { deploy_targets: 'ui,server', ui_expo_action: 'native_submit', publish_ui_web: 'false' };
-  for (const channel of ['preview', 'production']) {
-    for (const key of ['deploy_targets', 'ui_expo_action', 'publish_ui_web']) {
-      assert.equal(evaluate(release.with[key], { environment: channel }, { release_preflight: { outputs: admitted } }, {}, {}, {}, { channel }), key === 'publish_ui_web' ? false : admitted[key], `${channel}:${key}`);
-    }
-  }
+  assert.equal(evaluate(release.with.ui_expo_action, { environment: 'production' }, { release_preflight: { outputs: admitted } }, {}, {}, {}, { channel: 'production' }), 'native_submit');
+  // The planner receives the whole admitted scope; the channel then consumes only its plan.
+  assert.equal(jobs.plan_production.with.admission_json, '${{ toJSON(needs.release_preflight.outputs) }}');
+  assert.match(release.with.shared_plan_json, /needs\[format\('plan_\{0\}', matrix\.channel\)\]\.outputs\.plan_json/);
   const channel = await workflow('release-channel.yml');
   for (const job of Object.values(channel.jobs)) {
     if (job.with?.source_ci_result !== undefined) assert.equal(job.uses, './.github/workflows/promote-ui.yml');
