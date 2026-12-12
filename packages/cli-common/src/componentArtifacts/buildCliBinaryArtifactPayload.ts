@@ -93,10 +93,9 @@ const CLI_OPTIONAL_RUNTIME_PACKAGES: readonly string[] = [
   'sherpa-onnx-win-x64',
 ];
 
-// Pino and ThreadStream locate their worker scripts relative to their physical
-// packages. Keep that package-owned worker layout in the runtime payload rather
-// than inlining it into the shared authored graph.
-const CLI_BUN_COMPILE_EXTERNAL_PACKAGES = ['pino', 'thread-stream'] as const;
+// Pino and ThreadStream locate workers relative to their packages, and Jiti
+// lazily requires its Babel transform from its own dist directory.
+const CLI_PACKAGE_RELATIVE_EXTERNAL_PACKAGES = ['pino', 'thread-stream', 'jiti'] as const;
 const CLI_NATIVE_CHUNK_DIR = 'package-dist/chunks';
 
 function assertNativeCliAuthoredInputs(inputs: readonly string[]): void {
@@ -656,7 +655,7 @@ export async function buildCliBinaryArtifactCodePayload({
     const mergedExternals = [
       ...new Set([
         ...CLI_RUNTIME_EXTERNAL_PACKAGES,
-        ...CLI_BUN_COMPILE_EXTERNAL_PACKAGES,
+        ...CLI_PACKAGE_RELATIVE_EXTERNAL_PACKAGES,
         ...externals.map((value) => value.trim()).filter(Boolean),
       ]),
     ];

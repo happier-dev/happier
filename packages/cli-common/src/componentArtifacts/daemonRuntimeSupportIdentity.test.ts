@@ -358,6 +358,43 @@ await main(['--root', ${JSON.stringify(root)}, ...process.argv.slice(2)]);`);
 }
 
 describe('daemon runtime support identity', () => {
+  it('transpiles a plugin author entry from the native guest code bundle', async () => {
+    const root = await makeTempRepo();
+    await createSupportIdentityFixture(root, { nativeSupport: false });
+    const cliDir = join(root, 'apps/cli');
+    const manifestPath = join(cliDir, 'package.json');
+    const jiti = resolveInstalledRuntimePackage({
+      packageName: 'jiti',
+      resolveFromPackageJsonPath: fileURLToPath(new URL('../../../../apps/cli/package.json', import.meta.url)),
+    });
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+    manifest.dependencies.jiti = jiti.packageJson.version;
+    await writeFixtureFile(manifestPath, JSON.stringify(manifest));
+    const installedJiti = join(cliDir, 'node_modules/jiti');
+    await rm(installedJiti, { recursive: true, force: true });
+    await cp(jiti.packageDir, installedJiti, { recursive: true });
+    await writeFixtureFile(join(cliDir, 'src/index.ts'), `
+      export async function loadAuthorEntry(path: string) {
+        const { createJiti } = await import('jiti');
+        return createJiti(import.meta.url, { fsCache: false, forceTranspile: true }).import(path);
+      }
+    `);
+    const entry = join(root, 'author/index.mjs');
+    await writeFixtureFile(entry, 'export const contribution = "database-insight-source";');
+    const payloadDir = join(root, 'payload');
+    await buildCliBinaryArtifactCodePayload({
+      repoRoot: root,
+      payloadDir,
+      compileBinary: async ({ outfile }) => writeFixtureFile(outfile, 'external native compiler'),
+    });
+    const stagedJiti = join(payloadDir, 'node_modules/jiti');
+    await mkdir(dirname(stagedJiti), { recursive: true });
+    await cp(installedJiti, stagedJiti, { recursive: true });
+
+    const built = await import(pathToFileURL(join(payloadDir, 'package-dist/index.mjs')).href);
+    await expect(built.loadAuthorEntry(entry)).resolves.toMatchObject({ contribution: 'database-insight-source' });
+  });
+
   it('emits a usable native code payload when the split bundle metafile exceeds the esbuild IPC string limit', async () => {
     const root = await makeTempRepo();
     await createSupportIdentityFixture(root, { nativeSupport: false });
