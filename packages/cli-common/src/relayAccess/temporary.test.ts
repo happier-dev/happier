@@ -34,6 +34,7 @@ async function executable(script: string) {
 it('offers the explicitly selected temporary audiences and keeps the named tunnel separate', () => {
     expect(relayAccess.getTemporaryRelayAccessOffer?.(quick)).toMatchObject({ audience: 'public', testOnly: true, tls: 'provider' });
     expect(relayAccess.getTemporaryRelayAccessOffer?.(serve)).toMatchObject({ audience: 'tailnet', testOnly: false, tls: 'provider' });
+    expect(relayAccess.getTemporaryRelayAccessOffer?.({ kind: 'builtin', id: 'tailscaleFunnel' })).toBeNull();
     expect(relayAccess.getTemporaryRelayAccessOffer?.({ kind: 'builtin', id: 'cloudflareNamed' })).toBeNull();
 });
 

@@ -14,9 +14,9 @@ import { tailscaleServeRelayAccessProvider } from './tailscaleServe/index.js';
 
 const upstreamUrl = 'http://127.0.0.1:3005';
 const providers = [
-  { provider: tailscaleServeRelayAccessProvider, config: { provider: { kind: 'builtin', id: 'tailscaleServe' }, config: {}, credentialRefs: [] } },
-  { provider: tailscaleFunnelRelayAccessProvider, config: { provider: { kind: 'builtin', id: 'tailscaleFunnel' }, config: {}, credentialRefs: [] } },
-] satisfies readonly { provider: typeof tailscaleServeRelayAccessProvider; config: RelayAccessConfig }[];
+  { command: 'serve', provider: tailscaleServeRelayAccessProvider, config: { provider: { kind: 'builtin', id: 'tailscaleServe' }, config: {}, credentialRefs: [] } },
+  { command: 'funnel', provider: tailscaleFunnelRelayAccessProvider, config: { provider: { kind: 'builtin', id: 'tailscaleFunnel' }, config: {}, credentialRefs: [] } },
+] satisfies readonly { command: 'serve' | 'funnel'; provider: typeof tailscaleServeRelayAccessProvider; config: RelayAccessConfig }[];
 
 /** Only the native process boundary is simulated; providers, deadlines and command codecs are real. */
 function nativeFixture() {
@@ -115,13 +115,13 @@ describe('tailscale relay access providers through native commands', () => {
     await expect(provider.status({ config, ctx: f.ctx })).resolves.toEqual({ state: 'enabled', shareUrl: 'https://machine.tailnet.ts.net:8443' });
   });
 
-  it.each(providers)('$provider.descriptor.id configures its actual native mapping inside the supplied deadline and signal', async ({ provider, config }) => {
+  it.each(providers)('$provider.descriptor.id configures its actual native mapping inside the supplied deadline and signal', async ({ provider, config, command: mode }) => {
     const f = nativeFixture();
     const signal = new AbortController().signal;
     await expect(provider.configure?.({ config, ctx: f.ctx, deadline: { startedAt: 0, deadlineAt: 1000, now: f.now }, signal }))
       .resolves.toEqual({ state: 'enabled', shareUrl: 'https://machine.tailnet.ts.net' });
     expect(f.routes.get('443:/')).toBe(upstreamUrl);
-    expect(f.commands.length).toBeGreaterThan(0);
+    expect(f.commands.find(command => command.args.includes('--bg'))?.args[0]).toBe(mode);
     for (const command of f.commands) {
       expect(command.signal).toBe(signal);
       expect(command.timeoutMs).toBe(900);
