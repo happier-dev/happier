@@ -105,18 +105,27 @@ describe('bug report selected diagnostics', () => {
     const { collectBugReportMachineDiagnosticsSnapshotForBugReport } = await import('./bugReportMachineDiagnosticsRecipe');
     const project = join(claudeConfig, 'projects', 'workspace');
     await mkdir(project, { recursive: true });
-    const transcript = join(project, 'claude-thread.jsonl');
-    await writeFile(transcript, 'Claude conversation body');
+    const nativeSessionId = 'claude-thread';
+    const nativeEntry = {
+      type: 'user',
+      uuid: 'claude-message',
+      sessionId: nativeSessionId,
+      message: { role: 'user', content: 'Claude conversation body' },
+    };
+    const transcript = join(project, `${nativeSessionId}.jsonl`);
+    await writeFile(transcript, `${JSON.stringify(nativeEntry)}\n`);
     await writeSessionMarker({ pid: 12345, happySessionId: 'claude-session', metadata: {
-      flavor: 'claude', claudeSessionId: 'claude-thread', claudeTranscriptPath: transcript,
+      flavor: 'claude', claudeSessionId: nativeSessionId, claudeTranscriptPath: transcript,
     } });
     const selection = { daemon: false, session: false, provider: true };
     const result = await collectBugReportMachineDiagnosticsSnapshotForBugReport({ sessionId: 'claude-session', logSelection: selection });
-    expect(result.sessionDiagnostics?.logs.find((entry) => entry.kind === 'provider')?.artifact?.content).toBe('Claude conversation body');
-    const outside = join(directory, 'claude-thread.jsonl');
-    await writeFile(outside, 'unowned file content');
+    const collected = result.sessionDiagnostics?.logs.find((entry) => entry.kind === 'provider');
+    expect(collected?.status).toBe('collected');
+    expect(JSON.parse(collected?.artifact?.content ?? 'null')).toEqual({ ...nativeEntry, sessionId: '[REDACTED]' });
+    const outside = join(directory, `${nativeSessionId}.jsonl`);
+    await writeFile(outside, `${JSON.stringify({ ...nativeEntry, message: { role: 'user', content: 'unowned file content' } })}\n`);
     await writeSessionMarker({ pid: 12345, happySessionId: 'claude-session', metadata: {
-      flavor: 'claude', claudeSessionId: 'claude-thread', claudeTranscriptPath: outside,
+      flavor: 'claude', claudeSessionId: nativeSessionId, claudeTranscriptPath: outside,
     } });
     const refused = await collectBugReportMachineDiagnosticsSnapshotForBugReport({ sessionId: 'claude-session', logSelection: selection });
     expect(refused.sessionDiagnostics?.logs.find((entry) => entry.kind === 'provider')?.status).toBe('unavailable');

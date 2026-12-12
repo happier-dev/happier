@@ -8,6 +8,7 @@ import type { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import type { SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
 import { createApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { createProviderCliFixture } from '@/testkit/process/providerCliFixture';
 import { openSqliteDatabaseSync } from '@/utils/sqlite/sqliteSync';
 
 afterEach(() => { vi.doUnmock('@/configuration'); vi.unstubAllEnvs(); vi.resetModules(); });
@@ -155,6 +156,8 @@ describe('same-machine session handoff', () => {
 
   it('uses the imported Claude transcript during target startup and a later persisted resume', async () => {
     await withLocalHandoff(async (fixture) => {
+      const { HAPPIER_CLAUDE_PATH } = await createProviderCliFixture(['claude']);
+      vi.stubEnv('HAPPIER_CLAUDE_PATH', HAPPIER_CLAUDE_PATH);
       const [{ Session }, { MessageQueue2 }, { resolveSpawnChildEnvironment }, { getProjectPath },
         { buildSessionHandoffTargetMetadata }, { resolveClaudeNativeSessionLogPath }] = await Promise.all([
         import('@/backends/claude/session'),
