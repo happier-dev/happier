@@ -1567,6 +1567,7 @@ class Sync {
     private readonly accountInventoryReaders = new Map<AccountInventory, number>();
     private readonly accountInventoryDemands = new Map<AccountInventory, { demanded: Promise<void>; admit: () => void }>();
     private readonly initialChangesCursor = new InitialChangesCursor();
+    private pendingInitialChangesCursorPrefetch: AbortController | null = null;
     private managedTargetBackfillLifetime: ServerAccountScopeLifetime | null = null;
       private sessionByIdHydrationInFlight = new Map<string, SessionReadInFlightEntry>();
       private readonly hostedSystemSessionEnsurer = createHostedSystemSessionEnsurer({
@@ -2716,14 +2717,21 @@ class Sync {
         return this.webSyncClientIdentity;
     }
 
-    private buildCursorScopeForServer(serverScopeRaw: string | null | undefined): ChangesCursorScope | null {
+    private buildCursorScopeForServerAccount(
+        serverScopeRaw: string | null | undefined,
+        accountIdRaw: string | null | undefined,
+    ): ChangesCursorScope | null {
         if (this.embedSessionScope) return null;
         const scope = String(serverScopeRaw ?? '').trim();
-        const accountId = String(this.serverID ?? '').trim();
+        const accountId = String(accountIdRaw ?? '').trim();
         if (!scope || !accountId) return null;
         const identity = this.getWebSyncClientIdentity();
         if (!identity) return { serverScope: scope, accountId };
         return { serverScope: scope, accountId, instanceId: identity.instanceId };
+    }
+
+    private buildCursorScopeForServer(serverScopeRaw: string | null | undefined): ChangesCursorScope | null {
+        return this.buildCursorScopeForServerAccount(serverScopeRaw, this.serverID);
     }
 
     private getChangesCursorScope(): ChangesCursorScope | null {
@@ -3037,6 +3045,7 @@ class Sync {
         const scope = this.embedSessionScope;
         if (!scope) return;
         this.bootstrapPauseWaitController?.abort();
+        this.retirePendingInitialChangesCursorPrefetch();
         this.initialChangesCursor.reset();
         this.embedSessionScope = null;
         scope.approvalsSync.stop();
@@ -3794,6 +3803,7 @@ class Sync {
 
     private resetServerScopedRuntimeState = (targetToReset?: SyncServerTarget | null) => {
         this.bootstrapPauseWaitController?.abort();
+        this.retirePendingInitialChangesCursorPrefetch();
         this.bootstrapForegroundReady = null;
         for (const demand of this.accountInventoryDemands.values()) demand.admit();
         this.accountInventoryDemands.clear();
@@ -4057,30 +4067,134 @@ class Sync {
         }));
     };
 
+    private retirePendingInitialChangesCursorPrefetch(
+        controller: AbortController | null = this.pendingInitialChangesCursorPrefetch,
+    ): void {
+        if (!controller) return;
+        controller.abort();
+        if (this.pendingInitialChangesCursorPrefetch === controller) {
+            this.pendingInitialChangesCursorPrefetch = null;
+        }
+        this.initialChangesCursor.retireOwner(controller);
+    }
+
+    /**
+     * Start cold `GET /v2/cursor` in parallel with `resolveScopedAccountEncryption` so
+     * `bootstrapSync` coalesces onto the already-captured baseline while preserving strict
+     * `cursor <= snapshot` ordering for every entity (profile, settings, sessions, machines).
+     */
+    public prefetchInitialChangesCursor(
+        credentials: AuthCredentials,
+        target?: SyncServerTarget,
+    ): () => void {
+        if (isEmbedWindowContext() || this.embedSessionScope || this.pauseController.isPaused()) return () => {};
+        let accountId: string | null = null;
+        try {
+            accountId = parseToken(credentials.token);
+        } catch {
+            return () => {};
+        }
+        if (!accountId) return () => {};
+
+        const appliedTarget = this.captureAppliedServerTarget(target);
+        if (!appliedTarget.serverId || !appliedTarget.serverUrl) return () => {};
+
+        // Fail-closed for descriptor-backed Homes that have not yet published a verified
+        // carrier/runtime origin (e.g. a direct call bypassing connectionManager).
+        const profile = getServerProfileById(appliedTarget.serverId);
+        const activeSnapshot = target ? null : getActiveServerSnapshot();
+        const runtimeOrigin = appliedTarget.runtimeOrigin ?? activeSnapshot?.runtimeOrigin;
+        const homeCarrier = appliedTarget.homeCarrier !== undefined
+            ? appliedTarget.homeCarrier
+            : (target ? null : getActiveServerHomeCarrier());
+        if (profile?.homeConnectionDescriptor && !runtimeOrigin && !homeCarrier) {
+            return () => {};
+        }
+
+        // Warm boot with a persisted cursor on disk does not need `/v2/cursor`.
+        const cursorScope = this.buildCursorScopeForServerAccount(appliedTarget.serverId, accountId);
+        if (cursorScope && loadChangesCursor(cursorScope) !== null) {
+            return () => {};
+        }
+
+        const generation = this.serverScopeGeneration;
+        const controller = new AbortController();
+        this.retirePendingInitialChangesCursorPrefetch();
+        this.pendingInitialChangesCursorPrefetch = controller;
+
+        const isCurrent = (): boolean => {
+            if (controller.signal.aborted) return false;
+            if (this.serverScopeGeneration !== generation || this.embedSessionScope) return false;
+            const current = getActiveServerSnapshot();
+            return current.serverId === appliedTarget.serverId
+                && current.serverUrl === appliedTarget.serverUrl
+                && current.generation === appliedTarget.generation;
+        };
+
+        const endpointRequest = createServerFetchAtEndpoint({
+            endpointUrl: appliedTarget.serverUrl,
+            ...(runtimeOrigin ? { runtimeOrigin } : {}),
+            ...(homeCarrier ? { homeCarrier } : {}),
+            serverId: appliedTarget.serverId,
+            credentials,
+            signal: controller.signal,
+            isCurrent,
+            superviseReachability: false,
+        });
+        const prefetchRequest: ServerFetch = (path, init, options) =>
+            endpointRequest(path, init, { ...options, retry: 'none' });
+
+        void this.initialChangesCursor.capture({
+            serverId: appliedTarget.serverId,
+            serverUrl: appliedTarget.serverUrl,
+            accountId,
+            credentials,
+            currentCursor: null,
+            request: prefetchRequest,
+            isCurrent,
+            owner: controller,
+        }).finally(() => {
+            if (this.pendingInitialChangesCursorPrefetch === controller) {
+                this.pendingInitialChangesCursorPrefetch = null;
+            }
+        });
+
+        return () => {
+            this.retirePendingInitialChangesCursorPrefetch(controller);
+        };
+    }
+
     public async switchServer(credentials: AuthCredentials, target?: SyncServerTarget): Promise<void> {
         const encryptionTarget = target ?? getActiveServerSnapshot();
         assertSyncServerTargetCurrent(target);
         // Retire the outgoing Home before acquiring its replacement material:
         // a same-Home switch must not retire the owner it just acquired.
         this.resetServerScopedRuntimeState();
-        const encryption = await resolveScopedAccountEncryption({
-            serverId: encryptionTarget.serverId, serverUrl: encryptionTarget.serverUrl, credentials,
-            onAdmission: target?.onHomeAdmission,
-        });
+        const cancelCursorPrefetch = this.prefetchInitialChangesCursor(credentials, target);
+        try {
+            const encryption = await resolveScopedAccountEncryption({
+                serverId: encryptionTarget.serverId, serverUrl: encryptionTarget.serverUrl, credentials,
+                onAdmission: target?.onHomeAdmission,
+            });
 
-        assertSyncServerTargetCurrent(target);
+            assertSyncServerTargetCurrent(target);
 
-        const targetServerId = String(target?.serverId ?? getActiveServerSnapshot().serverId ?? '').trim();
-        // The incoming credential is a new authority decision for this exact Home. Withdraw any
-        // retained private Pool rows before restore; the shared projection lifecycle rehydrates
-        // them only after it captures and parses this credential's Account.
-        if (targetServerId) storage.getState().clearMachinePoolsForServer(targetServerId);
-        apiSocket.initialize(buildSyncSocketConfig(credentials, target), encryption);
-        await this.restore(credentials, encryption, target);
+            const targetServerId = String(target?.serverId ?? getActiveServerSnapshot().serverId ?? '').trim();
+            // The incoming credential is a new authority decision for this exact Home. Withdraw any
+            // retained private Pool rows before restore; the shared projection lifecycle rehydrates
+            // them only after it captures and parses this credential's Account.
+            if (targetServerId) storage.getState().clearMachinePoolsForServer(targetServerId);
+            apiSocket.initialize(buildSyncSocketConfig(credentials, target), encryption);
+            await this.restore(credentials, encryption, target);
+        } catch (error) {
+            cancelCursorPrefetch();
+            throw error;
+        }
     }
 
     public disconnectServer(): void {
         if (this.embedSessionScope) { this.disposeEmbedSession(); return; }
+        this.retirePendingInitialChangesCursorPrefetch();
         this.initialChangesCursor.reset();
         const disconnectedTarget = this.getAppliedTransportTarget();
         this.appliedServerTarget = null;
@@ -16969,26 +17083,32 @@ async function syncInit(credentials: AuthCredentials, restore: boolean, target?:
 
     // Initialize sync engine
     const encryptionTarget = target ?? getActiveServerSnapshot();
-    const encryption = await resolveScopedAccountEncryption({
-        serverId: encryptionTarget.serverId, serverUrl: encryptionTarget.serverUrl, credentials,
-        onAdmission: target?.onHomeAdmission,
-    }).catch((error: unknown) => {
-        // A locked device starts no Sync, but its shell must still reach Account
-        // encryption settings, where this device reclassifies its keys.
-        if (isAccountModeDowngradeUnverifiedError(error)) storage.getState().applyReady();
+    const cancelCursorPrefetch = sync.prefetchInitialChangesCursor(credentials, target);
+    try {
+        const encryption = await resolveScopedAccountEncryption({
+            serverId: encryptionTarget.serverId, serverUrl: encryptionTarget.serverUrl, credentials,
+            onAdmission: target?.onHomeAdmission,
+        }).catch((error: unknown) => {
+            // A locked device starts no Sync, but its shell must still reach Account
+            // encryption settings, where this device reclassifies its keys.
+            if (isAccountModeDowngradeUnverifiedError(error)) storage.getState().applyReady();
+            throw error;
+        });
+
+        assertSyncServerTargetCurrent(target);
+
+        // Initialize socket connection
+        apiSocket.initialize(buildSyncSocketConfig(credentials, target), encryption);
+
+        // Initialize sessions engine
+        if (restore) {
+            await sync.restore(credentials, encryption, target);
+        } else {
+            await sync.create(credentials, encryption, target);
+        }
+    } catch (error) {
+        cancelCursorPrefetch();
         throw error;
-    });
-
-    assertSyncServerTargetCurrent(target);
-
-    // Initialize socket connection
-    apiSocket.initialize(buildSyncSocketConfig(credentials, target), encryption);
-
-    // Initialize sessions engine
-    if (restore) {
-        await sync.restore(credentials, encryption, target);
-    } else {
-        await sync.create(credentials, encryption, target);
     }
 }
 

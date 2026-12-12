@@ -11,10 +11,17 @@ export class InitialChangesCursor {
         scopeKey: string;
         cursor: string | null;
         pending: Promise<string | null> | null;
+        owner: object | null;
     } | null = null;
 
     reset(): void {
         this.acquisition = null;
+    }
+
+    retireOwner(owner: object): void {
+        if (this.acquisition?.owner === owner) {
+            this.acquisition = null;
+        }
     }
 
     async waitForPendingCapture(): Promise<void> {
@@ -30,6 +37,7 @@ export class InitialChangesCursor {
         currentCursor: string | null;
         request: ServerFetch;
         isCurrent: () => boolean;
+        owner?: object;
     }>): Promise<string | null> {
         if (!params.isCurrent()) return null;
         // A durable checkpoint/current replay is stronger than the initial cut; avoid scope-key
@@ -40,17 +48,20 @@ export class InitialChangesCursor {
             params.accountId, resolveAuthCredentialsScopeKey(params.credentials), params.sessionId ?? null,
         ]);
         if (this.acquisition?.scopeKey !== scopeKey) {
-            this.acquisition = { scopeKey, cursor: null, pending: null };
+            this.acquisition = { scopeKey, cursor: null, pending: null, owner: null };
         }
         const acquisition = this.acquisition;
         if (params.currentCursor !== null) return params.currentCursor;
         if (acquisition.cursor !== null) return acquisition.cursor;
         if (acquisition.pending) return acquisition.pending;
+        acquisition.owner = params.owner ?? null;
         const pending = fetchCurrentChangesCursor(params).then(result => {
             if (this.acquisition !== acquisition || !params.isCurrent() || result.status !== 'ok') return null;
             acquisition.cursor = result.cursor;
             return result.cursor;
-        }).finally(() => { acquisition.pending = null; });
+        }).finally(() => {
+            if (acquisition.pending === pending) acquisition.pending = null;
+        });
         acquisition.pending = pending;
         return pending;
     }
