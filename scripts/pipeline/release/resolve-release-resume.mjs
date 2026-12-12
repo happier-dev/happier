@@ -550,7 +550,7 @@ export function resolveReleaseResume(input) {
 
 /**
  * Discover the most recent proven production store-build source for each platform.
- * Native artifact metadata selects candidates; only the small status archive is downloaded.
+ * Successful native jobs select candidates: their record outlives the short-lived native archives.
  * @param {{ repository: string; capture?: typeof execFileSyncPortable }} input
  * @returns {Promise<{ android: { sourceSha: string; runId: number }; ios: { sourceSha: string; runId: number } }>}
  */
@@ -570,11 +570,12 @@ export async function resolveLatestProductionNativeBuildSources({ repository, ca
         const run = asRecord(rawRun, 'native baseline run');
         if (!Number.isSafeInteger(run.id) || Number(run.id) < 1) throw new Error('invalid native baseline run ID');
         const runId = Number(run.id);
-        const artifacts = api(`repos/${repository}/actions/runs/${runId}/artifacts?per_page=100`, true);
-        const nativeArtifacts = flattenArtifacts(artifacts).map(entry => asRecord(entry, 'native artifact'));
-        const pending = platforms.filter(platform => !sources[platform] && nativeArtifacts.some(
-          artifact => artifact.name === `ui-mobile-production-${platform}-production`));
+        const jobs = api(`repos/${repository}/actions/runs/${runId}/jobs?per_page=100`, true);
+        const names = jobs.flatMap(page => page.jobs).filter(job => job.conclusion === 'success').map(job => String(job.name));
+        const pending = platforms.filter(platform => !sources[platform]
+          && names.some(name => name.startsWith('Release production channel / ') && name.endsWith(` / Build (${platform})`)));
         if (pending.length === 0) continue;
+        const artifacts = api(`repos/${repository}/actions/runs/${runId}/artifacts?per_page=100`, true);
         const expected = { repository, workflowPath: '.github/workflows/release.yml', channel: 'production' };
         const inspected = inspectReleaseResumeOrigin({ originRun: run, artifacts, expected });
         const root = await mkdtemp(join(tmpdir(), 'happier-native-baseline-'));
@@ -584,7 +585,6 @@ export async function resolveLatestProductionNativeBuildSources({ repository, ca
             digest: inspected.artifactDigest, archivePath, capture });
           const status = asRecord(JSON.parse(String(capture('unzip', ['-p', archivePath, 'release-status.json'],
             { encoding: 'utf8' }))), 'native baseline status');
-          const jobs = api(`repos/${repository}/actions/runs/${runId}/jobs?per_page=100`, true);
           const resolved = resolveReleaseResume({ originRun: run, artifacts, status, jobs,
             downloadedDigest: inspected.artifactDigest,
             expected: { ...expected, sourceSha: requiredSha(status.sourceSha, 'native baseline source SHA'),
