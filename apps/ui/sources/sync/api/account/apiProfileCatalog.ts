@@ -611,7 +611,7 @@ export function prepareProfileRecordMutationsInContext(context: ProfileAccountCo
         const revisions = await resolveProfileSecretRevisions(captured, rowsWithReferences.map(({ references }) => references), input.savedSecretRevisions,
             true, operation === 'import');
         captured.assertCurrent();
-        return rowsWithReferences.map(({ row: { record, revision }, references }) => sealProfileMutation(mode, material,
+        return rowsWithReferences.map(({ row: { record, revision }, references }) => sealProfileMutation(mode, material, writePolicy,
             { record, expectedRevision: revision, operation, savedSecretRevisions: revisions }, references));
     });
 }

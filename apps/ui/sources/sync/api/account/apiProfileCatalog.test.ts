@@ -347,6 +347,30 @@ describe('Profile catalog captured Account transport', () => {
             .toMatchObject({ status: 'pending', reason: 'source-uncharacterized' }));
         expect(sourceRaw).toBe(source);
     });
+    it('seals a composite Profile update with the admitted Account write policy', async () => {
+        const profile = AIBackendProfileSchema.parse({ id: 'p', name: 'Existing Profile', createdAt: 1, updatedAt: 2 });
+        const saved = { ...page.rows[0].content.v, definition: { kind: 'legacy' as const, profile } };
+        http.mockImplementation(async () => Response.json({
+            ...page, rows: [{ id: 'p', revision: 2, content: { t: 'plain', v: saved } }],
+        }));
+        const record = { ...saved, enabled: false };
+        const prepare = withProfileAccount(scope, undefined, async context => {
+            const catalog = await readProfileCatalogInContext(context, undefined, { readSourceBaseline: true });
+            if (catalog.status !== 'ready') throw new Error(`fixture_catalog_${catalog.status}`);
+            return prepareProfileRecordMutationsInContext(context, {
+                catalog,
+                artifactsById: new Map(),
+                records: [{ record, revision: 2 }],
+                expectedMode: 'plain',
+            });
+        });
+
+        await expect(prepare).resolves.toMatchObject([{
+            operation: 'update',
+            expectedRevision: 2,
+            content: { t: 'plain', v: record },
+        }]);
+    });
     it('selects composite import only from captured legacy source and keeps fresh native inactive control on update', async () => {
         const otherPersonal = '00000000-0000-4000-8000-000000000001';
         const profile = AIBackendProfileSchema.parse({ id: 'p', name: 'Staged', createdAt: 1, updatedAt: 2 });
