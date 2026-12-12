@@ -6,6 +6,7 @@ import { createPlainArtifactHomeFixture } from './artifactStoreBoundary';
 import type { createProviderSettingsAccountHarness } from './providerSettingsHarness';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { createPromptLibraryCatalogBoundary } from './promptLibraryCatalogBoundary';
+import { publishMachineInventoryForTest } from './machinePresence';
 import { createRootLayoutFeaturesResponse } from '../fixtures/featureFixtures';
 import { capabilityDismissalState } from '@/sync/domains/state/persistentUiState';
 
@@ -48,7 +49,8 @@ export async function createSkillsSurfaceHarness(origin: string, records: readon
     storage.setState({ settingsScope: scope, profileScope: scope, isDataReady: true, artifactsLoaded: true,
         machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
         machineListByServerId: { [scope.serverId]: machines }, machineListStatusByServerId: { [scope.serverId]: 'idle' } });
-    storage.getState().applyMachines(machines, true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+    // The same ingress a Home inventory takes: the Machines' presence is answered, so an offline Machine reads offline, not unknown.
+    await publishMachineInventoryForTest(scope, machines);
     capabilityDismissalState.remove('skillsFirstRunDecidedAt');
     return { ...home, scope, catalog, storage, externalRequests };
 }
