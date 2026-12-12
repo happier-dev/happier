@@ -22,9 +22,12 @@ export function isArtifactPublicLinkReviewActionIdV1(actionId: string): actionId
 
 export type ArtifactPublicLinkOwnerReviewActionIdV1 = Exclude<ArtifactPublicLinkReviewActionIdV1, 'artifact.public_link.update'>;
 
-export function isCloudDesignPreviewOwnerActionIdV1(actionId: string): actionId is ArtifactPublicLinkOwnerReviewActionIdV1 | 'artifact.public_link.list' {
-  return actionId === 'artifact.public_link.list'
-    || (actionId !== 'artifact.public_link.update' && isArtifactPublicLinkReviewActionIdV1(actionId));
+export type CloudDesignPreviewOwnerActionIdV1 = ArtifactPublicLinkReviewActionIdV1
+  | typeof ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1 | 'artifact.public_link.list' | 'artifact.public_link.revoke';
+
+export function isCloudDesignPreviewOwnerActionIdV1(actionId: string): actionId is CloudDesignPreviewOwnerActionIdV1 {
+  return actionId === ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1 || actionId === 'artifact.public_link.list'
+    || actionId === 'artifact.public_link.revoke' || isArtifactPublicLinkReviewActionIdV1(actionId);
 }
 
 export const ARTIFACT_ACTION_IDS_V1 = [

@@ -28,8 +28,9 @@ type PublicationContext = PublicationAddress & Readonly<{
     configEnv: NodeJS.ProcessEnv;
 }>;
 
-function cloudDesignShareWhere(userId: string) {
+function cloudDesignShareWhere(userId: string, shareId?: string) {
     return {
+        ...(shareId === undefined ? {} : { id: shareId }),
         sessionId: null,
         createdByUserId: userId,
         cloudDesignSourceHasContentKey: { not: null },
@@ -41,8 +42,7 @@ function cloudDesignShareWhere(userId: string) {
 /** All Directory operations address an independently admitted publication of this exact Account. */
 export async function readCloudDesignPublicationInTx(tx: Tx, input: PublicationAddress & { shareId?: string }) {
     return await tx.publicSessionShare.findFirst({ where: {
-        ...cloudDesignShareWhere(input.userId),
-        id: input.shareId,
+        ...cloudDesignShareWhere(input.userId, input.shareId),
         artifactId: input.artifactId,
         artifact: { ...artifactVisibleWhere, accountId: input.userId, kind: storedDesignPreviewKind },
     }, include: {
@@ -171,7 +171,7 @@ export async function publishCloudDesignPreview(input: PublicationContext, reque
     }
 }
 
-export async function updateCloudDesignPublication(input: PublicationContext, request: CloudDesignPreviewPublicationUpdateV1) {
+export async function updateCloudDesignPublication(input: PublicationContext & { shareId: string }, request: CloudDesignPreviewPublicationUpdateV1) {
     const header = request.header && readCiphertext(request.header.content);
     const body = request.body && readCiphertext(request.body.content);
     if (header === null || body === null) return fail('invalid-params');
@@ -220,7 +220,7 @@ export async function updateCloudDesignPublication(input: PublicationContext, re
     }
 }
 
-export async function revokeCloudDesignPublication(input: PublicationAddress) {
+export async function revokeCloudDesignPublication(input: PublicationAddress & { shareId: string }) {
     return await deleteArtifact({ actorUserId: input.userId, artifactId: input.artifactId,
-        artifactWhereGuard: { kind: storedDesignPreviewKind, publicShare: cloudDesignShareWhere(input.userId) } });
+        artifactWhereGuard: { kind: storedDesignPreviewKind, publicShare: cloudDesignShareWhere(input.userId, input.shareId) } });
 }

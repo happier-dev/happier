@@ -34,9 +34,13 @@ function publicationPath(artifactId: string): string {
     return `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${ArtifactCreateIdV1Schema.parse(artifactId)}`;
 }
 
-type OwnerReviewTarget = Readonly<{ artifactId: string; shareId: string }>;
+type PublicationTarget = Readonly<{ artifactId: string; shareId: string }>;
 
-function reviewPath({ artifactId, shareId, beforeSeq, limit, messageSeq, commentId }: OwnerReviewTarget & Readonly<{
+function sharePath({ artifactId, shareId }: PublicationTarget): string {
+    return `${publicationPath(artifactId)}/${encodeURIComponent(shareId)}`;
+}
+
+function reviewPath({ artifactId, shareId, beforeSeq, limit, messageSeq, commentId }: PublicationTarget & Readonly<{
     beforeSeq?: number; limit?: number; messageSeq?: number; commentId?: string;
 }>): string {
     const query = new URLSearchParams({ shareId });
@@ -134,21 +138,21 @@ export function createAccountServiceDesignPreviewPublicationClient(target: Accou
                 throw error;
             }
         },
-        update(artifactId: string, input: CloudDesignPreviewPublicationUpdateV1, signal?: AbortSignal) {
-            return request(publicationPath(artifactId), 'PATCH', CloudDesignPreviewPublicationV1Schema,
+        update(target: PublicationTarget, input: CloudDesignPreviewPublicationUpdateV1, signal?: AbortSignal) {
+            return request(sharePath(target), 'PATCH', CloudDesignPreviewPublicationV1Schema,
                 CloudDesignPreviewPublicationUpdateV1Schema.parse(input), signal);
         },
-        revoke(artifactId: string, signal?: AbortSignal) {
-            return request(publicationPath(artifactId), 'DELETE', PublicShareReviewMutationResultV1Schema, undefined, signal);
+        revoke(target: PublicationTarget, signal?: AbortSignal) {
+            return request(sharePath(target), 'DELETE', PublicShareReviewMutationResultV1Schema, undefined, signal);
         },
-        readReview(input: OwnerReviewTarget & Readonly<{ beforeSeq?: number; limit?: number; messageSeq?: number }>, signal?: AbortSignal) {
+        readReview(input: PublicationTarget & Readonly<{ beforeSeq?: number; limit?: number; messageSeq?: number }>, signal?: AbortSignal) {
             return request(reviewPath(input), 'GET', PublicShareReviewOwnerCommentsV1Schema, undefined, signal);
         },
-        reply(input: OwnerReviewTarget & Readonly<{ comment: z.infer<typeof reviewReplySchema>['comment'] }>, signal?: AbortSignal) {
+        reply(input: PublicationTarget & Readonly<{ comment: z.infer<typeof reviewReplySchema>['comment'] }>, signal?: AbortSignal) {
             return request(reviewPath(input), 'POST', PublicShareReviewCommentResultV1Schema,
                 reviewReplySchema.parse({ comment: input.comment }), signal);
         },
-        moderate(input: OwnerReviewTarget & Readonly<{ commentId: string; hidden?: boolean }>, signal?: AbortSignal) {
+        moderate(input: PublicationTarget & Readonly<{ commentId: string; hidden?: boolean }>, signal?: AbortSignal) {
             const { hidden } = input;
             return request(reviewPath(input), hidden === undefined ? 'DELETE' : 'PATCH', PublicShareReviewMutationResultV1Schema,
                 hidden === undefined ? undefined : { hidden }, signal);

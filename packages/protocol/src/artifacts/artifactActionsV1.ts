@@ -45,13 +45,13 @@ export const ArtifactPublicLinkListInputV1Schema = z.strictObject({ ...subject.s
 const acknowledgement = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { revision: ArtifactRevisionV1Schema }));
 export const ArtifactPublicLinkCreateInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { ...z.pick(StoredContentPublicShareCreateRequestV1Schema, {
   expiresAt: true, maxUses: true, isConsentRequired: true,
-}).shape, ...PublicShareCommentSettingsV1Schema.shape, networkOff: z.optional(z.boolean()), preserveExisting: z.optional(z.literal(true)), ...linkAudience })).check(
+}).shape, ...PublicShareCommentSettingsV1Schema.shape, networkOff: z.optional(z.boolean()), preserveExisting: z.optional(z.literal(true)), ...linkAudience, ...cloudSelection })).check(
   z.refine(value => value.preserveExisting === undefined || value.audience === 'signed_in',
     { message: 'Only signed-in links support preserving an existing publication' }), z.refine(value => value.audience !== 'signed_in'
   || value.expiresAt === undefined && value.maxUses === undefined && value.isConsentRequired === undefined && value.networkOff === undefined
-    && value.commentMode === undefined && value.commentVisibility === undefined,
+    && value.commentMode === undefined && value.commentVisibility === undefined && value.cloudDestination === undefined,
   { message: 'Signed-in links do not accept anonymous publication settings' })));
-export const ArtifactPublicLinkRevokeInputV1Schema = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { shareId: z.string().check(z.minLength(1)), ...linkAudience }));
+export const ArtifactPublicLinkRevokeInputV1Schema = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { shareId: z.string().check(z.minLength(1)), ...linkAudience, ...cloudSelection }));
 export const ArtifactSignedInLinkCreateRequestV1Schema = lazyZodSchema(() => z.strictObject({
   artifactId: z.string().check(z.minLength(1)), lookupId: z.string().check(z.minLength(1)),
   encryptedDataKey: z.optional(z.string().check(z.minLength(1))), preserveExisting: z.optional(z.literal(true)),
@@ -310,7 +310,7 @@ export const ArtifactActionInputSchemasV1 = {
   'artifact.revisions.trim': subject,
   [STORAGE_INVENTORY_READ_ACTION_ID_V1]: StorageInventoryInputV1Schema,
   'artifact.public_link.create': ArtifactPublicLinkCreateInputV1Schema,
-  'artifact.public_link.update': lazyZodSchema(() => z.strictObject({ ...ArtifactPublicShareUpdateRequestV1Schema.shape,
+  'artifact.public_link.update': lazyZodSchema(() => z.strictObject({ ...ArtifactPublicShareUpdateRequestV1Schema.shape, ...cloudSelection,
     shareId: z.string().check(z.minLength(1)),
   })),
   'artifact.public_link.list': ArtifactPublicLinkListInputV1Schema,

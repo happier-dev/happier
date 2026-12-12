@@ -23,12 +23,14 @@ import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 
 const collectionPath = CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1;
 const publicationPath = collectionPath + '/:artifactId';
+const sharePath = publicationPath + '/:shareId';
 const reviewPath = publicationPath + '/review-comments';
 const commentPath = reviewPath + '/:commentId';
 const exactArtifact = { artifactId: z.string().check(z.minLength(1)) };
 const publicationParams = z.strictObject(exactArtifact);
 const commentParams = z.strictObject({ ...exactArtifact, commentId: z.string().check(z.minLength(1)) });
 const shareAddressQuery = z.strictObject({ shareId: StoredContentPublicShareV1Schema.shape.id });
+const shareParams = z.strictObject({ ...exactArtifact, ...shareAddressQuery.shape });
 const reviewQuery = z.safeExtend(artifactReviewOwnerPageQuerySchema, shareAddressQuery.shape);
 const publicationResponses = { 200: CloudDesignPreviewPublicationV1Schema, 413: ArtifactQuotaExceededV1Schema };
 
@@ -112,20 +114,20 @@ export function registerCloudDesignPreviewPublicationRoutes(app: Fastify): void 
             ...request.params, userId: request.userId, configEnv: await readRequestHomeEnv(request),
         }))));
 
-    app.patch(publicationPath, {
+    app.patch(sharePath, {
         config: writeConfig,
         preHandler: [app.authenticate],
-        schema: { params: publicationParams, body: CloudDesignPreviewPublicationUpdateV1Schema, response: publicationResponses },
+        schema: { params: shareParams, body: CloudDesignPreviewPublicationUpdateV1Schema, response: publicationResponses },
     }, async (request, reply) => withDirectoryPublication(request, reply, async reply =>
         sendPublicationResult(reply, await updateCloudDesignPublication({
             ...request.params, userId: request.userId,
             authentication: readSessionAccessAuthenticationFromRequest(request), configEnv: await readRequestHomeEnv(request),
         }, request.body))));
 
-    app.delete(publicationPath, {
+    app.delete(sharePath, {
         config: writeConfig,
         preHandler: [app.authenticate],
-        schema: { params: publicationParams, response: { 200: PublicShareReviewMutationResultV1Schema } },
+        schema: { params: shareParams, response: { 200: PublicShareReviewMutationResultV1Schema } },
     }, async (request, reply) => withDirectoryPublication(request, reply, async reply => {
         const result = await revokeCloudDesignPublication({ userId: request.userId, ...request.params });
         if (result.ok) return reply.send({ success: true });

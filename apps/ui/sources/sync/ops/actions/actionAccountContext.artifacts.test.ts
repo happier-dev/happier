@@ -159,9 +159,25 @@ describe('scoped Account workflow Artifact operations', () => {
             requests.push(`${init?.method ?? 'GET'} ${url.pathname}${url.search}`);
             if (url.pathname === '/v1/account-directory/me') return json({ v: 1, accountId, encryptionMode: 'e2ee',
                 displayName: null, avatar: null, linkedAuthenticationMethods: [], recoveryKey: 'key_only' });
-            if (url.pathname === `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${artifactId}`) return json({ publicShare,
-                viewerOrigin: 'https://studio-preview.test', headerVersion: 1, bodyVersion: 1, dataEncryptionKey: 'AA==',
-                sealedDiscussionKey: 'AA==', discussionDataEncryptionKey });
+            const publicationPath = `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${artifactId}`;
+            if (url.pathname === publicationPath || (url.pathname.startsWith(`${publicationPath}/`)
+                && url.pathname !== `${publicationPath}/review-comments` && !url.pathname.includes('/review-comments/'))) {
+                if (init?.method === 'PATCH') {
+                    if (url.pathname !== `${publicationPath}/${shareId}`) return json({ error: 'public_share_unavailable' }, 404);
+                    const settings = JSON.parse(String(init.body));
+                    expect(settings).toEqual({ commentMode: 'view_only' });
+                    return json({ publicShare: { ...publicShare, ...settings },
+                        viewerOrigin: 'https://studio-preview.test', headerVersion: 1, bodyVersion: 1, dataEncryptionKey: 'AA==',
+                        sealedDiscussionKey: 'AA==', discussionDataEncryptionKey });
+                }
+                if (init?.method === 'DELETE') {
+                    if (url.pathname !== `${publicationPath}/${shareId}`) return json({ error: 'public_share_unavailable' }, 404);
+                    return json({ success: true });
+                }
+                return json({ publicShare,
+                    viewerOrigin: 'https://studio-preview.test', headerVersion: 1, bodyVersion: 1, dataEncryptionKey: 'AA==',
+                    sealedDiscussionKey: 'AA==', discussionDataEncryptionKey });
+            }
             if (url.searchParams.get('shareId') !== shareId) return json({ error: 'discussion_not_found' }, 404);
             const reviewPath = `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${artifactId}/review-comments`;
             if (init?.method === 'PATCH' || init?.method === 'DELETE') {
@@ -187,6 +203,10 @@ describe('scoped Account workflow Artifact operations', () => {
             let confirmDelete = false;
             const executor = createActionExecutor(createActionExecutorBoundaryFixture({ artifactAction: action,
                 presentUserActionConfirmation: async ({ actionId, input }) => {
+                    if (actionId === 'artifact.public_link.revoke') {
+                        expect(input).toMatchObject({ artifactId, shareId, cloudDestination });
+                        return true;
+                    }
                     expect(actionId).toBe('artifact.public_link.comments.delete');
                     expect(input).toMatchObject({ artifactId, shareId, cloudDestination, commentId: 'guest-comment' });
                     return confirmDelete;
@@ -208,6 +228,12 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(requests).toHaveLength(beforeAutomation);
             await expect(action({ actionId: 'artifact.public_link.list', input: { artifactId, cloudDestination }, context }))
                 .resolves.toEqual({ publicShares: [publicShare] });
+            await expect(executeFromStudio({ ...mountedReviewRequest, requestId: 'studio-review-settings',
+                payload: { action: 'artifact.public_link.update', input: { artifactId, shareId, cloudDestination, commentMode: 'view_only' } },
+            }, { activeHostedWebUi: true })).resolves.toMatchObject({ publicShare: { id: shareId, commentMode: 'view_only' } });
+            await expect(action({ actionId: 'artifact.public_link.revoke',
+                input: { artifactId, shareId: 'older-share', cloudDestination }, context }))
+                .resolves.toMatchObject({ ok: false, errorCode: 'public_share_unavailable' });
             await expect(action({ actionId: 'artifact.public_link.comments.list', input: { artifactId, cloudDestination, shareId }, context }))
                 .resolves.toMatchObject({ discussionId: 'review-discussion', comments: [{ content: guest, email }] });
             const reply = { localId: 'owner-local', replyTo: 'guest-comment', content: { t: 'plain',
@@ -241,6 +267,9 @@ describe('scoped Account workflow Artifact operations', () => {
                 context: { ...context, actionCaller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } } }))
                 .resolves.toMatchObject({ ok: false, errorCode: 'artifact_access_forbidden' });
             expect(requests).toHaveLength(beforeSession);
+            await expect(executeFromStudio({ ...mountedReviewRequest, requestId: 'studio-review-revoke',
+                payload: { action: 'artifact.public_link.revoke', input: { artifactId, shareId, cloudDestination } },
+            }, { activeHostedWebUi: true })).resolves.toEqual({ artifactId, shareId, revoked: true });
         } finally {
             account.dispose();
             await TokenStorage.accountDirectoryAuthCredentials.remove(cloudDestination);

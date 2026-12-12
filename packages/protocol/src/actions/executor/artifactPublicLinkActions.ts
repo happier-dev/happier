@@ -236,6 +236,55 @@ export function createArtifactPublicLinkOwnerReviewActionsV1(params: OwnerReview
   };
 }
 
+type ReviewKeyCustody = Readonly<{
+  randomBytes: (length: number) => Uint8Array;
+  resolveOwnerSealRecipient?: (signal?: AbortSignal) => Promise<AdmittedAccountSealRecipient>;
+}>;
+
+async function prepareArtifactPublicReviewKeys(secret: string, params: ReviewKeyCustody, signal?: AbortSignal) {
+  const dataKey = params.randomBytes(32);
+  try {
+    let owner: { encryptedDataKey: string; recipientContentPublicKeyFingerprint: string };
+    let sealedDiscussionKey: string;
+    {
+      const recipient = await params.resolveOwnerSealRecipient?.(signal);
+      if (!recipient) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+      signal?.throwIfAborted();
+      sealedDiscussionKey = sealPublicShareDataKeyV1({ dataKey, secret, randomBytes: params.randomBytes });
+      owner = await sealAccountRecipientDataKey({ recipient, purpose: 'discussion', dataKey, randomBytes: params.randomBytes });
+    }
+    signal?.throwIfAborted();
+    return { sealedDiscussionKey, dataEncryptionKey: owner.encryptedDataKey,
+      expectedOwnerContentPublicKeyFingerprint: owner.recipientContentPublicKeyFingerprint,
+      titleContent: { t: 'encrypted' as const, c: encodeBase64(await sealSessionDataKeyBundleV0({ v: 1, title: 'Link review' }, dataKey)) } };
+  } finally {
+    dataKey.fill(0);
+  }
+}
+
+/** Retry only the owner's typed refusal, when this host holds the original bearer. */
+export async function updateArtifactPublicReviewSettingsV1<T>(
+  target: OwnerReviewTarget,
+  params: ReviewKeyCustody & Readonly<{
+    resolveReviewLinkMaterial?: (link: OwnerReviewTarget, signal?: AbortSignal) =>
+      Promise<Pick<ArtifactPublicLinkIssuedV1, 'lookupId' | 'secret'> | null>;
+  }>,
+  update: (activation?: Readonly<{ lookupId: string; keys: Awaited<ReturnType<typeof prepareArtifactPublicReviewKeys>> }>) => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  try {
+    return await update();
+  } catch (error) {
+    if (!requiresReviewKey(error) || !params.resolveOwnerSealRecipient || !params.resolveReviewLinkMaterial) throw error;
+    signal?.throwIfAborted();
+    const material = await params.resolveReviewLinkMaterial(target, signal);
+    if (!material) throw error;
+    const keys = await prepareArtifactPublicReviewKeys(material.secret, params, signal);
+    signal?.throwIfAborted();
+    return await update({ lookupId: material.lookupId, keys });
+  }
+}
+
 /** One logical owner; host adapters supply authenticated HTTP and already-opened Artifact keys. */
 export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & Readonly<{
   read: (artifactId: string, signal?: AbortSignal) => Promise<ArtifactPublicLinkKeyholdingResourceV1 | null>;
@@ -250,26 +299,6 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
   shareableServerUrl?: string | null;
 }>) {
   const hasReviewRecipient = params.resolveOwnerSealRecipient !== undefined;
-  const prepareReviewKeys = async (secret: string, signal?: AbortSignal) => {
-    const dataKey = params.randomBytes(32);
-    try {
-      let owner: { encryptedDataKey: string; recipientContentPublicKeyFingerprint: string };
-      let sealedDiscussionKey: string;
-      {
-        const recipient = await params.resolveOwnerSealRecipient?.(signal);
-        if (!recipient) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
-        signal?.throwIfAborted();
-        sealedDiscussionKey = sealPublicShareDataKeyV1({ dataKey, secret, randomBytes: params.randomBytes });
-        owner = await sealAccountRecipientDataKey({ recipient, purpose: 'discussion', dataKey, randomBytes: params.randomBytes });
-      }
-      signal?.throwIfAborted();
-      return { sealedDiscussionKey, dataEncryptionKey: owner.encryptedDataKey,
-        expectedOwnerContentPublicKeyFingerprint: owner.recipientContentPublicKeyFingerprint,
-        titleContent: { t: 'encrypted' as const, c: encodeBase64(await sealSessionDataKeyBundleV0({ v: 1, title: 'Link review' }, dataKey)) } };
-    } finally {
-      dataKey.fill(0);
-    }
-  };
   const reviewPath = (shareId: string) => `/v1/public-shares/${encodeURIComponent(shareId)}/review-comments`;
   const review = createArtifactPublicLinkOwnerReviewActionsV1({
     openReviewDiscussion: params.openReviewDiscussion,
@@ -304,18 +333,11 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
       return readArtifactPublicLinksV1({ ...params, artifactId: input.artifactId, audience, signal: args.signal });
     }
     if (args.actionId === 'artifact.public_link.update') {
-      const { shareId, ...settings } = ArtifactActionInputSchemasV1[args.actionId].parse(input);
+      const { shareId, cloudDestination: _cloudDestination, ...settings } = ArtifactActionInputSchemasV1[args.actionId].parse(input);
       const body = ArtifactPublicShareUpdateRequestV1Schema.parse(settings);
       const request = { method: 'PATCH' as const, path: `/v1/public-shares/${encodeURIComponent(shareId)}`, body, signal: args.signal };
-      const response = await params.request(request).catch(async (error: unknown) => {
-        if (!requiresReviewKey(error) || !hasReviewRecipient || !params.resolveReviewLinkMaterial) throw error;
-        args.signal?.throwIfAborted();
-        const material = await params.resolveReviewLinkMaterial({ artifactId: settings.artifactId, shareId }, args.signal);
-        if (!material) throw error;
-        const keys = await prepareReviewKeys(material.secret, args.signal);
-        args.signal?.throwIfAborted();
-        return params.request({ ...request, body: { ...body, activation: { lookupId: material.lookupId, keys } } });
-      });
+      const response = await updateArtifactPublicReviewSettingsV1({ artifactId: settings.artifactId, shareId }, params,
+        activation => params.request(activation ? { ...request, body: { ...body, activation } } : request), args.signal);
       const result = ArtifactPublicShareUpdateResponseV1Schema.parse(response);
       args.signal?.throwIfAborted();
       if (result.publicShare.id !== shareId || result.publicShare.subject.kind !== 'artifact'
@@ -345,7 +367,7 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
     const { commentMode } = create;
     const mayPrepareReview = audience === 'anonymous' && resource.encryptionMode === 'e2ee' && commentMode !== 'off'
       && hasReviewRecipient;
-    const reviewKeys = mayPrepareReview && commentMode !== undefined ? await prepareReviewKeys(material.secret, args.signal) : undefined;
+    const reviewKeys = mayPrepareReview && commentMode !== undefined ? await prepareArtifactPublicReviewKeys(material.secret, params, args.signal) : undefined;
     args.signal?.throwIfAborted();
     const body = audience === 'signed_in' ? ArtifactSignedInLinkCreateRequestV1Schema.parse({ artifactId: create.artifactId,
       lookupId: material.lookupId, ...(encryptedDataKey === undefined ? {} : { encryptedDataKey }),
@@ -369,7 +391,7 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
       // for an existing enabled link whose settings the caller left unchanged.
       if (!mayPrepareReview || reviewKeys || !requiresReviewKey(error)) throw error;
       args.signal?.throwIfAborted();
-      return params.request({ ...request, body: { ...body, reviewKeys: await prepareReviewKeys(material.secret, args.signal) } });
+      return params.request({ ...request, body: { ...body, reviewKeys: await prepareArtifactPublicReviewKeys(material.secret, params, args.signal) } });
     });
     const result = (create.preserveExisting ? ArtifactSignedInLinkEnsureResponseV1Schema : StoredContentPublicShareCreateResponseV1Schema).parse(response);
     if (result.publicShare.subject.kind !== 'artifact' || result.publicShare.subject.id !== create.artifactId || result.publicShare.keyDerivation !== 'fragment_v1') throw Object.assign(new Error('public_share_subject_mismatch'), { code: 'public_share_subject_mismatch' });

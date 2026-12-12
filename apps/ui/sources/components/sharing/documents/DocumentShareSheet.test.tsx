@@ -222,8 +222,10 @@ async function serveHome(): Promise<void> {
                     && request.path === CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1) {
                     return Response.json({ error: 'public_share_isolation_unavailable' }, { status: 503 });
                 }
-                if (request.accountId !== CLOUD_ACCOUNT || !host.cloudPublication
-                    || request.path !== `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${host.cloudPublication.publicShare.subject.id}`) {
+                const share = host.cloudPublication?.publicShare;
+                const publicationPath = `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${share?.subject.id}`;
+                const addressedPath = request.method === 'GET' ? publicationPath : `${publicationPath}/${share?.id}`;
+                if (request.accountId !== CLOUD_ACCOUNT || !host.cloudPublication || request.path !== addressedPath) {
                     return Response.json({ error: 'public_share_unavailable' }, { status: 404 });
                 }
                 if (request.method === 'PATCH') {
@@ -1629,7 +1631,8 @@ describe('DocumentShareSheet', () => {
             dataEncryptionKey: 'YQ==', sealedDiscussionKey: null, discussionDataEncryptionKey: null,
         };
         const scope = { serverId: host.serverId, accountId: 'owner' };
-        const cloud = { key: CLOUD_ACCOUNT, link: createDesignCloudPreviewPublicLink({ scope, destination: CLOUD_DESTINATION }) };
+        const cloud = { key: CLOUD_ACCOUNT, destination: CLOUD_DESTINATION,
+            link: createDesignCloudPreviewPublicLink({ scope, destination: CLOUD_DESTINATION }) };
         const hook = await renderHook(() => useDocumentPublicLinkController({ scope, artifactId: CLOUD_PREVIEW_ID, cloud, enabled: true, canManage: true }));
         try {
             await settle();
@@ -1641,11 +1644,13 @@ describe('DocumentShareSheet', () => {
             host.cloudUnreachable = false;
             await act(async () => hook.getCurrent().updateComments({ commentMode: 'view_only' }));
             expect(hook.getCurrent().publication).toMatchObject({ id: 'existing-cloud-share', commentMode: 'view_only' });
-            await act(async () => hook.getCurrent().remove());
+            const revoking = hook.getCurrent().remove();
+            await answerNativeReview();
+            await act(async () => revoking);
             expect(hook.getCurrent().publication).toBeNull();
             expect(host.publicRequests).toEqual([]);
             expect(host.cloudRequests.filter(request => request.method !== 'GET')).toEqual(['PATCH', 'PATCH', 'DELETE'].map(method => ({
-                path: `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${CLOUD_PREVIEW_ID}`, method, accountId: CLOUD_ACCOUNT,
+                path: `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${CLOUD_PREVIEW_ID}/existing-cloud-share`, method, accountId: CLOUD_ACCOUNT,
             })));
         } finally {
             await hook.unmount();
@@ -1657,7 +1662,8 @@ describe('DocumentShareSheet', () => {
         const disconnect = await connectCloudAccount();
         const directory = createAccountServiceDesignPreviewPublicationClient(CLOUD_DESTINATION);
         const scope = { serverId: host.serverId, accountId: 'owner' };
-        const cloud = { key: CLOUD_ACCOUNT, link: createDesignCloudPreviewPublicLink({ scope, destination: CLOUD_DESTINATION }) };
+        const cloud = { key: CLOUD_ACCOUNT, destination: CLOUD_DESTINATION,
+            link: createDesignCloudPreviewPublicLink({ scope, destination: CLOUD_DESTINATION }) };
         function PreparedPreviewLink() {
             const link = useDocumentPublicLinkController({ scope, cloud, artifactId: CLOUD_PREVIEW_ID, enabled: false, canManage: true });
             // Fixture addresses the presentation boundary after source freeze and sealing.

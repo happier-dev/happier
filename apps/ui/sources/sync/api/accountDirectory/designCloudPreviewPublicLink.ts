@@ -4,7 +4,7 @@ import type { ArtifactBodyV1 } from '@happier-dev/protocol/artifacts/artifactBin
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { defaultArtifactPublicShareCommentModeV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { StoredContentPublicShareCreateRequestV1Schema, type CloudDesignPreviewDestinationV1,
-    type CloudDesignPreviewPublicationCreateV1, type CloudDesignPreviewPublicationUpdateV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+    type CloudDesignPreviewPublicationCreateV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -12,11 +12,11 @@ import { sealArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBina
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveSelectedAccountServiceEndpoint } from '@/sync/domains/server/serverProfiles';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
-import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { cloudDesignPreviewFailure, createAccountServiceDesignPreviewPublicationClient } from './accountServiceDesignPreviewPublicationClient';
 
 type DestinationClient = ReturnType<typeof createAccountServiceDesignPreviewPublicationClient>;
-type LinkOptions = Omit<ArtifactActionInputV1<'artifact.public_link.create'>, 'artifactId' | 'audience' | 'preserveExisting'>;
+type LinkOptions = Omit<ArtifactActionInputV1<'artifact.public_link.create'>, 'artifactId' | 'audience' | 'preserveExisting' | 'cloudDestination'>;
 type FrozenDesign = Readonly<{
     header: Readonly<Record<string, unknown>>;
     body: ArtifactBodyV1;
@@ -49,20 +49,15 @@ export async function openDesignCloudPreviewDestination(expected: CloudDesignPre
     return (await admitDestination(expected, signal)).client;
 }
 
-async function readFrozenDesign(scope: ServerAccountScope, artifactId: string, signal?: AbortSignal): Promise<FrozenDesign> {
-    const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
-    try {
-        const row = await account.readArtifact(artifactId, { signal, fresh: true, ownerOnly: true });
-        if (!row?.isDecrypted || !row.body || !row.storageMode || row.rawHeader?.kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1) {
-            throw cloudDesignPreviewFailure('artifact_content_unavailable');
-        }
-        const binary = typeof row.body === 'string' ? undefined : await account.readArtifactBinary(artifactId, row.body, signal, row);
-        account.assertCurrent();
-        signal?.throwIfAborted();
-        return { header: row.rawHeader, body: row.body, storageMode: row.storageMode, ...(binary ? { binary } : {}) };
-    } finally {
-        account.dispose();
+export async function readFrozenDesignForCloud(account: LazyActionAccountContext, artifactId: string, signal?: AbortSignal): Promise<FrozenDesign> {
+    const row = await account.readArtifact(artifactId, { signal, fresh: true, ownerOnly: true });
+    if (!row?.isDecrypted || !row.body || !row.storageMode || row.rawHeader?.kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1) {
+        throw cloudDesignPreviewFailure('artifact_content_unavailable');
     }
+    const binary = typeof row.body === 'string' ? undefined : await account.readArtifactBinary(artifactId, row.body, signal, row);
+    account.assertCurrent();
+    signal?.throwIfAborted();
+    return { header: row.rawHeader, body: row.body, storageMode: row.storageMode, ...(binary ? { binary } : {}) };
 }
 
 async function sealFrozenDesign(source: FrozenDesign, dataKey: Uint8Array): Promise<Pick<CloudDesignPreviewPublicationCreateV1, 'header' | 'body' | 'blob'>> {
@@ -88,7 +83,7 @@ export async function publishFrozenDesignToCloud(params: Readonly<{
     source: FrozenDesign;
     options: LinkOptions;
     signal?: AbortSignal;
-    onIssued?: (link: ArtifactPublicLinkIssuedV1) => void;
+    onIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>;
 }>) {
     const dataKey = ArtifactEncryption.generateDataEncryptionKey();
     try {
@@ -100,7 +95,7 @@ export async function publishFrozenDesignToCloud(params: Readonly<{
             read: async () => ({ artifactId, header: source.header, access: 'owner', encryptionMode: 'e2ee', dataKey }),
             randomBytes: getRandomBytes,
             resolveOwnerSealRecipient: async () => recipient,
-            onPublicLinkIssued(link) { issued.link = link; params.onIssued?.(link); },
+            async onPublicLinkIssued(link) { issued.link = link; await params.onIssued?.(link); },
             async request({ body, signal }) {
                 const { subject: _subject, keyDerivation: _keyDerivation, useReviewDefaults: _useReviewDefaults,
                     encryptedDataKey, ...settings } = StoredContentPublicShareCreateRequestV1Schema.parse(body);
@@ -135,7 +130,7 @@ export async function updateFrozenDesignOnCloud({ client, artifactId, source, si
     try {
         const { header, body, blob } = await sealFrozenDesign(source, dataKey);
         signal?.throwIfAborted();
-        return await client.update(artifactId, {
+        return await client.update({ artifactId, shareId: current.publicShare.id }, {
             header: { content: header, expectedVersion: current.headerVersion },
             body: { content: body, expectedVersion: current.bodyVersion }, blob: blob ?? null,
         }, signal);
@@ -149,24 +144,15 @@ export function createDesignCloudPreviewPublicLink({ scope, destination }: Reado
     destination: CloudDesignPreviewDestinationV1;
 }>) {
     return {
-        async create(artifactId: string, options: LinkOptions, signal?: AbortSignal) {
-            const client = await openDesignCloudPreviewDestination(destination, signal);
-            const source = await readFrozenDesign(scope, artifactId, signal);
-            return await publishFrozenDesignToCloud({ client, artifactId, source, options, signal });
-        },
-        async read(artifactId: string, signal?: AbortSignal) {
-            return await (await openDesignCloudPreviewDestination(destination, signal)).read(artifactId, signal);
-        },
         async updatePreview(artifactId: string, signal?: AbortSignal) {
             const client = await openDesignCloudPreviewDestination(destination, signal);
-            const source = await readFrozenDesign(scope, artifactId, signal);
-            return await updateFrozenDesignOnCloud({ client, artifactId, source, signal });
-        },
-        async update(artifactId: string, settings: CloudDesignPreviewPublicationUpdateV1, signal?: AbortSignal) {
-            return await (await openDesignCloudPreviewDestination(destination, signal)).update(artifactId, settings, signal);
-        },
-        async revoke(artifactId: string, signal?: AbortSignal) {
-            return await (await openDesignCloudPreviewDestination(destination, signal)).revoke(artifactId, signal);
+            const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+            try {
+                const source = await readFrozenDesignForCloud(account, artifactId, signal);
+                return await updateFrozenDesignOnCloud({ client, artifactId, source, signal });
+            } finally {
+                account.dispose();
+            }
         },
     };
 }

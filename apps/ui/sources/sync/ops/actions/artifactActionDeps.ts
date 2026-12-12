@@ -2,13 +2,13 @@ import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactDocumentV1Schema, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import type { ArtifactPublicLinkOwnerReviewActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { isCloudDesignPreviewOwnerActionIdV1, type CloudDesignPreviewOwnerActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { artifactSavedByFromActionContextV1, artifactWriteAuthorityCeilingFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { isAddressedArtifactReadAllowedV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { createArtifactPublicLinkActionsV1, createArtifactPublicLinkOwnerReviewActionsV1, createArtifactSignedInLinkJoinActionV1,
+import { createArtifactPublicLinkActionsV1, createArtifactPublicLinkOwnerReviewActionsV1, createArtifactSignedInLinkJoinActionV1, updateArtifactPublicReviewSettingsV1,
     type ArtifactPublicLinkIssuedV1, type ArtifactSignedInLinkOpenedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
-import type { CloudDesignPreviewDestinationV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import type { CloudDesignPreviewDestinationV1, CloudDesignPreviewPublicationV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { artifactActionListSelectionV1, listArtifactHeadersV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { assembleArtifactHtmlBundleV1, isArtifactHtmlBundleEntrypointV1, prepareArtifactWorkspaceFileV1 } from '@happier-dev/protocol/artifacts/artifactWorkspaceFileV1';
 import { workspaceListDirectory, type WorkspaceListDirectoryResponse } from '@/sync/ops/workspaceFileSystem/directoryBrowsing';
@@ -47,7 +47,8 @@ import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts
 import { retainSignedInArtifactBinaryRead, type ArtifactBinaryReadContinuation } from '@/sync/engine/artifacts/syncArtifacts';
 import { createDiscussionStoredContentCodec, openDiscussionContentInAccountContext } from '@/sync/api/discussions/discussionActions';
 import { cloudDesignPreviewFailure } from '@/sync/api/accountDirectory/accountServiceDesignPreviewPublicationClient';
-import { openDesignCloudPreviewDestination } from '@/sync/api/accountDirectory/designCloudPreviewPublicLink';
+import { openDesignCloudPreviewDestination, publishFrozenDesignToCloud, readFrozenDesignForCloud } from '@/sync/api/accountDirectory/designCloudPreviewPublicLink';
+import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
 import { openResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { createReviewLinkMaterialRegistry, resolveReviewLinkMaterialWithFallback, type ReviewLinkMaterialRegistryV1, type ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
 import { decryptBox } from '@/encryption/libsodium';
@@ -68,21 +69,56 @@ async function executeCloudArtifactPublicLink(params: Readonly<{
     destination: CloudDesignPreviewDestinationV1;
     artifactId: string;
     input: unknown;
-    actionId: ArtifactPublicLinkOwnerReviewActionIdV1 | 'artifact.public_link.list';
+    actionId: CloudDesignPreviewOwnerActionIdV1;
     shareId?: string;
     signal?: AbortSignal;
+    onIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>;
+    resolveReviewLinkMaterial?: ReviewLinkMaterialResolverV1;
 }>) {
     const { account, context, destination, artifactId, actionId, shareId, signal } = params;
     if (!isPresentUserHostInvocation(context)) throw cloudDesignPreviewFailure('artifact_access_forbidden');
+    if (actionId === 'artifact.public_link.create' && !await isRuntimeFeatureEnabled({
+        featureId: 'happierCloud.hostLinks', scope: { scopeKind: 'spawn', serverId: account.serverId }, signal,
+    })) throw cloudDesignPreviewFailure('feature_disabled');
+    account.assertCurrent();
     const client = await openDesignCloudPreviewDestination(destination, signal);
     account.assertCurrent();
+    function checkPublication(publication: CloudDesignPreviewPublicationV1) {
+        account.assertCurrent();
+        const { publicShare } = publication;
+        if (publicShare.subject.kind !== 'artifact' || publicShare.subject.id !== artifactId
+            || publicShare.audience !== undefined) throw cloudDesignPreviewFailure('public_share_subject_mismatch');
+        return publication;
+    }
     const readPublication = async () => {
         const publication = await client.read(artifactId, signal);
         account.assertCurrent();
-        if (publication && (publication.publicShare.subject.kind !== 'artifact' || publication.publicShare.subject.id !== artifactId
-            || publication.publicShare.audience !== undefined)) throw cloudDesignPreviewFailure('public_share_subject_mismatch');
-        return publication;
+        return publication && checkPublication(publication);
     };
+    if (actionId === 'artifact.public_link.create') {
+        const { artifactId, cloudDestination: _destination, audience: _audience, preserveExisting: _preserve, ...options } =
+            ArtifactActionInputSchemasV1[actionId].parse(params.input);
+        const source = await readFrozenDesignForCloud(account, artifactId, signal);
+        return await publishFrozenDesignToCloud({ client, artifactId, source, options, signal, onIssued: params.onIssued });
+    }
+    if (actionId === 'artifact.public_link.update') {
+        const { artifactId, shareId, cloudDestination: _destination, ...settings } =
+            ArtifactActionInputSchemasV1[actionId].parse(params.input);
+        const target = { artifactId, shareId };
+        const result = await updateArtifactPublicReviewSettingsV1(target, {
+            randomBytes: getRandomBytes, resolveOwnerSealRecipient: client.resolveOwnerRecipient,
+            resolveReviewLinkMaterial: params.resolveReviewLinkMaterial,
+        }, activation => client.update(target, activation ? { ...settings, activation } : settings, signal), signal);
+        const { publicShare } = checkPublication(result);
+        if (publicShare.id !== shareId) throw cloudDesignPreviewFailure('public_share_subject_mismatch');
+        return { publicShare };
+    }
+    if (actionId === 'artifact.public_link.revoke') {
+        const { artifactId, shareId } = ArtifactActionInputSchemasV1[actionId].parse(params.input);
+        await client.revoke({ artifactId, shareId }, signal);
+        account.assertCurrent();
+        return { artifactId, shareId, revoked: true };
+    }
     if (actionId === 'artifact.public_link.list') {
         const publication = await readPublication();
         return { publicShares: publication ? [publication.publicShare] : [] };
@@ -233,6 +269,15 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
             ? typeof input.header.mime === 'string' ? input.header.mime : 'text/html' : 'application/octet-stream') };
     };
     const reviewLinkMaterial = options?.reviewLinkMaterialRegistry ?? createReviewLinkMaterialRegistry();
+    const resolveReviewLinkMaterial: ReviewLinkMaterialResolverV1 = async (link, signal) => {
+        account.assertCurrent();
+        const resolved = await resolveReviewLinkMaterialWithFallback(
+            options?.resolveReviewLinkMaterial,
+            reviewLinkMaterial,
+        )(link, signal);
+        account.assertCurrent();
+        return resolved;
+    };
     let pendingIssuedArtifactId: string | null = null;
     const publicLinks = createArtifactPublicLinkActionsV1({
         read: account.readArtifactPublicLinkResource, randomBytes: getRandomBytes,
@@ -246,12 +291,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
             account.assertCurrent();
             return encryption?.contentDataKey ?? null;
         },
-        resolveReviewLinkMaterial: async (link, signal) => {
-            account.assertCurrent();
-            const resolved = await resolveReviewLinkMaterialWithFallback(options?.resolveReviewLinkMaterial, reviewLinkMaterial)(link, signal);
-            account.assertCurrent();
-            return resolved;
-        },
+        resolveReviewLinkMaterial,
         onPublicLinkIssued: async link => {
             if (pendingIssuedArtifactId) reviewLinkMaterial.remember(pendingIssuedArtifactId, link);
             await options?.onPublicLinkIssued?.(link);
@@ -304,6 +344,23 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
         try {
             account.assertCurrent();
             signal?.throwIfAborted();
+            if (isCloudDesignPreviewOwnerActionIdV1(actionId) && input && typeof input === 'object' && 'cloudDestination' in input) {
+                const target = ArtifactActionInputSchemasV1[actionId].parse(input);
+                if (target.cloudDestination) {
+                    if ('audience' in target && target.audience === 'signed_in') throw cloudDesignPreviewFailure('invalid_parameters');
+                    const result = await executeCloudArtifactPublicLink({
+                        account, context, destination: target.cloudDestination, artifactId: target.artifactId,
+                        ...('shareId' in target ? { shareId: target.shareId } : {}), actionId, input: target, signal, resolveReviewLinkMaterial,
+                        onIssued: async link => {
+                            account.assertCurrent();
+                            reviewLinkMaterial.remember(target.artifactId, link);
+                            await options?.onPublicLinkIssued?.(link);
+                        },
+                    });
+                    if (actionId === 'artifact.public_link.revoke' && 'shareId' in target) reviewLinkMaterial.forget(target.shareId);
+                    return result;
+                }
+            }
             const savedBy = artifactSavedByFromActionContextV1({ ...context, runtimeAccountId: account.accountId });
             switch (actionId) {
                 case 'artifact.export': {
@@ -497,15 +554,8 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                 case 'artifact.public_link.comments.set_hidden':
                 case 'artifact.public_link.comments.delete':
                 case 'artifact.public_link.comments.reply':
-                case 'artifact.public_link.list': {
-                    const target = ArtifactActionInputSchemasV1[actionId].parse(input);
-                    if (target.cloudDestination) {
-                        if ('audience' in target && target.audience === 'signed_in') throw cloudDesignPreviewFailure('invalid_parameters');
-                        return await executeCloudArtifactPublicLink({ account, context, destination: target.cloudDestination,
-                            artifactId: target.artifactId, ...('shareId' in target ? { shareId: target.shareId } : {}), actionId, input: target, signal });
-                    }
+                case 'artifact.public_link.list':
                     return await publicLinks({ actionId, input, signal });
-                }
                 case 'artifact.public_link.create':
                 case 'artifact.public_link.update':
                 case 'artifact.public_link.revoke':

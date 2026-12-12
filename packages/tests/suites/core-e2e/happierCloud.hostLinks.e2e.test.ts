@@ -14,7 +14,7 @@ import {
     readServerEnabledBit,
     readSessionDataKeyBundleV0,
 } from '@happier-dev/protocol';
-import type { ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
+import { updateArtifactPublicReviewSettingsV1, type ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountSelfProfileV1Schema } from '@happier-dev/protocol/account/profile';
 import { ArtifactCreateHttpResponseV1Schema, ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -319,7 +319,7 @@ describe('Happier Cloud Link hosting across real Homes', () => {
         const client = await openDesignCloudPreviewDestination(destination);
         const artifactId = preview.id;
         const issuedLinks: ArtifactPublicLinkIssuedV1[] = [];
-        const published = await publishFrozenDesignToCloud({ client, artifactId, source: preview, options: { commentMode: 'open' },
+        const published = await publishFrozenDesignToCloud({ client, artifactId, source: preview, options: { commentMode: 'off' },
             onIssued: link => issuedLinks.push(link) });
         const [issued] = issuedLinks;
         if (!issued) throw new Error('Cloud publication did not issue a guest link');
@@ -327,6 +327,13 @@ describe('Happier Cloud Link hosting across real Homes', () => {
         const publication = await client.read(artifactId);
         expect(publication?.publicShare.id).toBe(published.publicShare.id);
         if (!publication) throw new Error('Published Cloud link unavailable');
+        expect(publication.publicShare.commentMode).toBe('off');
+        const target = { artifactId, shareId: publication.publicShare.id };
+        const openedReview = await updateArtifactPublicReviewSettingsV1(target, {
+            randomBytes, resolveOwnerSealRecipient: client.resolveOwnerRecipient,
+            resolveReviewLinkMaterial: async () => ({ lookupId: issued.lookupId, secret: issued.secret }),
+        }, activation => client.update(target, { commentMode: 'open', ...(activation ? { activation } : {}) }));
+        expect(openedReview.publicShare).toMatchObject({ id: publication.publicShare.id, commentMode: 'open' });
         if (!URL.canParse(published.url)) throw new Error('Cloud publication issued an invalid guest URL');
         const location = new URL(published.url);
         expect(location.origin).toBe(publication.viewerOrigin);
@@ -435,18 +442,33 @@ describe('Happier Cloud Link hosting across real Homes', () => {
         expect(await client.read(largePreview.id)).toBeNull();
         expect((await readCloudStorageUsage(cloud, cloudAuth)).usedBytes).toBe(usage.usedBytes);
 
-        expect(await client.revoke(artifactId)).toEqual({ success: true });
+        const { createAccountDirectoryClient } = await import('../../../../apps/ui/sources/sync/api/accountDirectory/accountDirectoryClient');
+        const directory = createAccountDirectoryClient(destination);
+        const { CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1 } =
+            await import('@happier-dev/protocol/sharing/storedContentPublicShareV1');
+        const previousPublication = `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${artifactId}/${randomUUID()}`;
+        const staleSettings = await directory.requestResponse(previousPublication, {
+            method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ commentMode: 'off' }),
+        });
+        expect(staleSettings.status).toBe(404);
+        expect(await staleSettings.json()).toEqual({ error: 'public_share_unavailable' });
+        const staleRevoke = await directory.requestResponse(previousPublication, { method: 'DELETE' });
+        expect(staleRevoke.status).toBe(404);
+        expect(await staleRevoke.json()).toEqual({ error: 'public_share_unavailable' });
+        expect((await client.read(artifactId))?.publicShare).toMatchObject({ id: publication.publicShare.id, commentMode: 'open' });
+        expect(await client.revoke({ artifactId, shareId: publication.publicShare.id })).toEqual({ success: true });
         expect(await openGuest()).toEqual({ status: 'unavailable' });
         expect(await client.read(artifactId)).toBeNull();
 
         const outagePreview = await storePlainPreview(source, sourceAuth, { title: 'Review during outage', text: initialHeadline });
-        await publishFrozenDesignToCloud({ client, artifactId: outagePreview.id, source: outagePreview, options: {} });
+        const outage = await publishFrozenDesignToCloud({ client, artifactId: outagePreview.id, source: outagePreview, options: {} });
+        const outageTarget = { artifactId: outagePreview.id, shareId: outage.publicShare.id };
         await cloud.stop();
         cloud = undefined;
         const unreachable = { code: 'cloud_link_destination_unreachable' };
         await expect(client.read(outagePreview.id)).rejects.toMatchObject(unreachable);
-        await expect(client.update(outagePreview.id, { commentMode: 'off' })).rejects.toMatchObject(unreachable);
-        await expect(client.revoke(outagePreview.id)).rejects.toMatchObject(unreachable);
+        await expect(client.update(outageTarget, { commentMode: 'off' })).rejects.toMatchObject(unreachable);
+        await expect(client.revoke(outageTarget)).rejects.toMatchObject(unreachable);
         expect((await readProfile(source, sourceAuth)).id).toBe(sourceAccount.id);
     });
 });
