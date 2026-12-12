@@ -79,6 +79,17 @@ test.describe('ui e2e: unauth split shell', () => {
     await expect(page.getByTestId('welcome-secondary-login')).toBeVisible();
   });
 
+  test('recovers from a direct visit to an unrecognized page', async ({ page }) => {
+    test.setTimeout(240_000);
+    await gotoApp(page, '/browser');
+
+    const notFound = page.getByTestId('app-not-found');
+    await expect(notFound.getByRole('heading', { level: 1 })).toBeVisible({ timeout: 120_000 });
+    await notFound.getByRole('button', { name: 'Home', exact: true }).click();
+    await expect(page.getByTestId('welcome-primary-start')).toBeVisible();
+    expect(new URL(page.url()).pathname).toBe('/');
+  });
+
   test('mobile first launch shows brand hero, then welcome, then persists across reload', async ({ page }) => {
     test.setTimeout(240_000);
     await page.setViewportSize({ width: 393, height: 852 });
