@@ -21,6 +21,16 @@ export const SESSION_MCP_TOOL_WARNINGS_META_KEY = 'happier/tool-warnings';
 export const SESSION_MCP_ACTION_REQUEST_ID_META_KEY = 'happier/action-request-id';
 export const SESSION_MCP_CODE_MODE_CAPABILITY = 'happier/code-mode';
 
+export function readSessionMcpToolCallId(
+  metadata: Readonly<Record<string, unknown>> | undefined,
+  nativeKey?: string,
+): string | undefined {
+  const nativeId = nativeKey ? metadata?.[nativeKey] : undefined;
+  if (typeof nativeId === 'string' && nativeId.trim()) return nativeId.trim();
+  const bridgeId = metadata?.['happier/tool-call-id'];
+  return typeof bridgeId === 'string' && bridgeId.trim() ? bridgeId.trim() : undefined;
+}
+
 /** Unix-socket transport (and Agent isolation); Windows uses the credentialed route. */
 export function supportsSessionMcpLocalTransport(): boolean {
     return process.platform !== 'win32';

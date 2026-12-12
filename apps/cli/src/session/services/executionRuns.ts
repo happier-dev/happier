@@ -1,8 +1,6 @@
 import { ExecutionRunListRequestSchema, ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunPublicStateSchema, ExecutionRunWaitResultSchema, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { normalizeExecutionRunWaitTimeoutMs, isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
-import { FeatureAxisSchema, FeatureBlockerCodeSchema } from '@happier-dev/protocol/features/decision';
-import { isFeatureId } from '@happier-dev/protocol/features/catalog';
-import type { ExecutionRunListRequest, ExecutionRunPublicState, ExecutionRunStartFailureDetailsV1, ExecutionRunStartRunCreation, ExecutionRunTerminalStatus as ProtocolExecutionRunTerminalStatus, ExecutionRunWaitLoopResult, ExecutionRunWaitCondition, ExecutionRunGetResponse, FeatureAxis, FeatureBlockerCode, FeatureId } from '@happier-dev/protocol';
+import type { ExecutionRunListRequest, ExecutionRunPublicState, ExecutionRunStartFailureDetailsV1, ExecutionRunStartRunCreation, ExecutionRunTerminalStatus as ProtocolExecutionRunTerminalStatus, ExecutionRunWaitLoopResult, ExecutionRunWaitCondition, ExecutionRunGetResponse } from '@happier-dev/protocol';
 import { SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -26,6 +24,8 @@ import {
 } from './executionRunPublicStatesFromHistory';
 import { readRawSessionHistoryRows } from './getSessionHistory';
 import { normalizeExecutionRunPublicStateBackendTarget } from './executionRunPublicStateBackendTarget';
+import { normalizeExecutionRunFeatureBlockerDetails, type ExecutionRunFeatureBlockerDetails } from './executionRunFeatureBlockerDetails';
+export { normalizeExecutionRunFeatureBlockerDetails, type ExecutionRunFeatureBlockerDetails };
 
 type ExecutionRunRpcContext = Readonly<{
     token: string;
@@ -37,13 +37,6 @@ type ExecutionRunRpcContext = Readonly<{
 }> & SessionStoredContentCryptoContext;
 
 export type ExecutionRunTerminalStatus = ProtocolExecutionRunTerminalStatus;
-declare const executionRunFeatureBlockerDetailsBrand: unique symbol;
-export type ExecutionRunFeatureBlockerDetails = Readonly<{
-    featureId: FeatureId;
-    blockedBy: FeatureAxis;
-    blockerCode: FeatureBlockerCode;
-    [executionRunFeatureBlockerDetailsBrand]: true;
-}>;
 type ExecutionRunServiceFailure = Readonly<{
     ok: false;
     code: string;
@@ -67,31 +60,6 @@ function isExecutionRunStartResponseTimeout(error: unknown): boolean {
     return message.toLowerCase().includes('rpc call timeout');
 }
 
-function readOwnDataProperty(record: Record<string, unknown>, key: string): unknown {
-    const descriptor = Object.getOwnPropertyDescriptor(record, key);
-    return descriptor && Object.prototype.hasOwnProperty.call(descriptor, 'value')
-        ? descriptor.value
-        : undefined;
-}
-
-export function normalizeExecutionRunFeatureBlockerDetails(
-    value: unknown,
-): ExecutionRunFeatureBlockerDetails | undefined {
-    if (!isRecord(value)) return undefined;
-    const prototype = Object.getPrototypeOf(value);
-    if (prototype !== Object.prototype && prototype !== null) return undefined;
-
-    const featureId = readOwnDataProperty(value, 'featureId');
-    const blockedBy = FeatureAxisSchema.safeParse(readOwnDataProperty(value, 'blockedBy'));
-    const blockerCode = FeatureBlockerCodeSchema.safeParse(readOwnDataProperty(value, 'blockerCode'));
-    if (!isFeatureId(featureId)) return undefined;
-    if (!blockedBy.success || !blockerCode.success) return undefined;
-    return {
-        featureId,
-        blockedBy: blockedBy.data,
-        blockerCode: blockerCode.data,
-    } as ExecutionRunFeatureBlockerDetails;
-}
 
 type ExecutionRunFallbackExhaustedCode =
     | 'execution_run_protocol_unsupported'

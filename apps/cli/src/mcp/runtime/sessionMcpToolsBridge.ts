@@ -21,19 +21,12 @@ import { MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1, MCP_APP_RESOURCE_MIME_TYPE, MCP_APP
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isExposedCustomMcpTool, projectDiscoveredCustomMcpTools, type CustomMcpDiscoverySettings } from '@/agent/tools/happierTools/customMcp/listResolvedCustomHappierTools';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
-import { SESSION_MCP_TOOL_SOURCES_META_KEY, SESSION_MCP_TOOL_SOURCE_META_KEY,
+import { readSessionMcpToolCallId, SESSION_MCP_TOOL_SOURCES_META_KEY, SESSION_MCP_TOOL_SOURCE_META_KEY,
   SESSION_MCP_TOOL_WARNINGS_META_KEY } from './sessionMcpLocalContext';
 import type { SelectedMcpToolPolicyInput } from './resolveMcpToolIdentity';
 
-export { SESSION_MCP_TOOL_SOURCES_META_KEY, SESSION_MCP_TOOL_SOURCE_META_KEY,
+export { readSessionMcpToolCallId, SESSION_MCP_TOOL_SOURCES_META_KEY, SESSION_MCP_TOOL_SOURCE_META_KEY,
   SESSION_MCP_TOOL_WARNINGS_META_KEY, SESSION_MCP_ACTION_REQUEST_ID_META_KEY } from './sessionMcpLocalContext';
-
-export function readSessionMcpToolCallId(metadata: Readonly<Record<string, unknown>> | undefined, nativeKey?: string): string | undefined {
-  const nativeId = nativeKey ? metadata?.[nativeKey] : undefined;
-  if (typeof nativeId === 'string' && nativeId.trim()) return nativeId.trim();
-  const bridgeId = metadata?.['happier/tool-call-id'];
-  return typeof bridgeId === 'string' && bridgeId.trim() ? bridgeId.trim() : undefined;
-}
 
 /** Host-owned selected MCP profile. Agent clients never receive its credentials. */
 export type SessionMcpCustomToolsBridge = Readonly<{

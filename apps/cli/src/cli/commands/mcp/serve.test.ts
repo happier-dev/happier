@@ -553,19 +553,23 @@ describe('happier mcp serve (env hardening)', () => {
         toolNames: [],
       }));
 
+      const ensureMachineIdForCredentials = vi.fn(async () => ({ machineId: 'machine_1' }));
+      const bootstrapAccountSettingsContext = vi.fn(async () => ({ settings: { actionsSettingsV1: null } }) as any);
+
       try {
         await withCliApiToken(token, async () => await runMcpServeCommand(['serve'], {
           readStoredCredentials,
-          ensureMachineIdForCredentials: async () => ({ machineId: 'machine_1' }),
-          bootstrapAccountSettingsContext: async () => ({ settings: { actionsSettingsV1: null } }) as any,
+          ensureMachineIdForCredentials,
+          bootstrapAccountSettingsContext,
           createExternalMcpServer,
           connectMcpStdio: async () => {},
         }));
 
+        expect(ensureMachineIdForCredentials).not.toHaveBeenCalled();
+        expect(bootstrapAccountSettingsContext).not.toHaveBeenCalled();
         expect(createExternalMcpServer).toHaveBeenCalledWith({
           credentials: { token, encryption: null, credentialProvenance: 'api_token' },
           defaultSessionId: null,
-          machineId: 'machine_1',
           pluginToolCatalog: [],
         });
         await expect(readFile(configuration.privateKeyFile, 'utf8')).resolves.toBe(stored);

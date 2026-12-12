@@ -1,33 +1,23 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { randomUUID } from 'node:crypto';
 
-import { getActionSpec, hasDeclaredActionDaemonIngress, PublicActionIdSchema, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
-import { isActionExecutableFromStandaloneMcp } from '@happier-dev/protocol/actions/actionToolExposure';
+import { getActionSpec, hasDeclaredActionDaemonIngress, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { REGISTRY_ACTION_IDS_V1 } from '@happier-dev/protocol/registries';
-import type { ActionExecutorContext, ActionId } from '@happier-dev/protocol';
+import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 
 import { readDaemonState, type StoredCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { listHappierMcpToolNames, registerHappierMcpResources } from '@/mcp/resources/registerHappierMcpResources';
-import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
-import { createChangeTitleToolHandler } from '@/agent/tools/happierTools/createChangeTitleToolHandler';
-import {
-  createMcpActionEnablementWithServerFeatureAvailability,
-  createMcpActionSettingsProvider,
-} from '@/mcp/server/createMcpActionEnablement';
-import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
-import { cacheMcpToolList } from '@/mcp/server/cacheMcpToolList';
-import { attachDualMcpProtocolBoundary } from '@/mcp/sdk/protocolBoundary';
+import { createMcpActionSettingsProvider } from '@/mcp/server/createMcpActionEnablementCore';
+import { assembleExternalMcpServer, createExternalPatMcpServer } from './createExternalPatMcpServer';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { createHostApprovalOriginCurrentness } from '@/session/actions/approvals/hostOriginCurrentness';
 import { readControllerDeploymentDispatch } from '@/session/actions/controllerDeploymentDispatch';
-import { createCliActionExecutorFromCredentials, readSourceWorkspaceWrite, resolveAccountWorkspaceMachine } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { dispatchOriginalAccountAction, prepareOriginalAccountPresetAcquire, readExternalActionRequesterInvocation, resolveOriginalAccountActionPlacement } from '@/api/externalActionExecutionAuthorization';
 import { resolveSessionMetadataCryptoFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
@@ -57,8 +47,6 @@ import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/pe
 import { logger } from '@/ui/logger';
 
 const REGISTRY_ACTION_ID_SET: ReadonlySet<string> = new Set(REGISTRY_ACTION_IDS_V1);
-const publicActionIdCache = new Map<string, boolean>();
-
 function relaySignedRootApproval(observer: ActionExecutorContext['operationOwnerUpdate']) {
   if (!observer) return;
   return (approval: ActionApprovalRequestCreatedResult) => {
@@ -66,22 +54,8 @@ function relaySignedRootApproval(observer: ActionExecutorContext['operationOwner
   };
 }
 
-function isPublicActionIdCached(id: string): boolean {
-  const cached = publicActionIdCache.get(id);
-  if (cached !== undefined) return cached;
-  const ok = PublicActionIdSchema.safeParse(id).success;
-  if (publicActionIdCache.size < 4096) publicActionIdCache.set(id, ok);
-  return ok;
-}
-
 function normalizeId(raw: unknown): string {
   return String(raw ?? '').trim();
-}
-
-function readSessionIdFromToolArgs(args: unknown): string | null {
-  if (!args || typeof args !== 'object' || Array.isArray(args)) return null;
-  const sessionId = normalizeId((args as any).sessionId);
-  return sessionId || null;
 }
 
 export function createExternalMcpServer(params: Readonly<{
@@ -100,6 +74,9 @@ export function createExternalMcpServer(params: Readonly<{
   /** Exact authenticated Home feature projection captured by the command owner. */
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
 }>): Readonly<{ mcp: McpServer; toolNames: string[] }> {
+  if (params.credentials.credentialProvenance === 'api_token') {
+    return createExternalPatMcpServer(params);
+  }
   const serverHttpBaseUrl = resolveServerHttpBaseUrl();
   const serverId = configuration.activeServerId;
   const serverIdentityId = params.serverFeaturesSnapshot?.status === 'ready'
@@ -108,7 +85,6 @@ export function createExternalMcpServer(params: Readonly<{
       ) ?? null
     : null;
   const toolSurface = 'mcp' as const;
-  const usesApiToken = params.credentials.credentialProvenance === 'api_token';
   const resolveServerFeaturesSnapshot = async () => (
     params.serverFeaturesSnapshot?.status === 'ready'
       ? params.serverFeaturesSnapshot
@@ -117,25 +93,8 @@ export function createExternalMcpServer(params: Readonly<{
           token: params.credentials.token,
         })
   );
-  // A PAT has no Account E2EE material. Keep its MCP presentation narrowed to
-  // Actions the public API can admit, then delegate their execution to the
-  // daemon that owns the selected machine/Session. Qualified contributed
-  // Actions use the public Action dispatcher through the generic MCP tool.
-  const pluginToolCatalog = usesApiToken ? Object.freeze([]) : params.pluginToolCatalog;
+  const pluginToolCatalog = params.pluginToolCatalog;
   const actionsSettingsProvider = createMcpActionSettingsProvider({ credentials: params.credentials });
-  const actionsSettings = actionsSettingsProvider.getActionsSettings();
-  const isServerFeatureAvailable = createMcpActionEnablementWithServerFeatureAvailability({
-    actionSettingsProvider: actionsSettingsProvider,
-    surface: toolSurface,
-    hasAuthenticatedRuntime: true,
-    readServerFeaturesSnapshot: () => params.serverFeaturesSnapshot,
-  });
-  const readDecision = (id: ActionId) => {
-    if ((usesApiToken && !isPublicActionIdCached(id))
-      || !isActionExecutableFromStandaloneMcp(getActionSpec(id))) return { enabled: false };
-    return isServerFeatureAvailable.readDecision?.(id) ?? { enabled: isServerFeatureAvailable(id) };
-  };
-  const isActionEnabled = Object.assign((id: ActionId) => readDecision(id).enabled, { readDecision });
 
   let defaultSessionAddress: Readonly<{ serverId: string; sessionId: string }> | null = (() => {
     const sessionId = normalizeId(params.defaultSessionId);
@@ -150,28 +109,7 @@ export function createExternalMcpServer(params: Readonly<{
     });
     return { ok: false as const, errorCode: 'daemon_unavailable', error: 'daemon_unavailable' };
   };
-  const executor = usesApiToken
-    ? (() => {
-        const patExecutor = createCliActionExecutorFromCredentials({
-          credentials: params.credentials,
-          actionsSettingsProvider,
-          serverId,
-          serverApiUrl: serverHttpBaseUrl,
-          ...(params.machineId ? { machineId: params.machineId } : {}),
-          ...(serverIdentityId ? { serverIdentityId } : {}),
-          resolveServerFeaturesSnapshot,
-        });
-        return {
-          execute: (...args: Parameters<typeof patExecutor.execute>) => {
-            const [actionId, input, context] = args;
-            const action = parseQualifiedPluginActionId(actionId);
-            return action
-              ? patExecutor.execute(ACTION_INVOKE_ACTION_ID_V1, { action, input }, context)
-              : patExecutor.execute(...args);
-          },
-        };
-      })()
-    : (() => {
+  const executor = (() => {
         const cryptoContext = resolveSessionMetadataCryptoFromCredentials(params.credentials);
         // The command captured these credentials; each Action's signal owns cancellation.
         const isCredentialCurrent = async () => true;
@@ -321,13 +259,15 @@ export function createExternalMcpServer(params: Readonly<{
               return await pluginExecutor.execute(actionId, placement.input, { ...context, externalActionTarget: placement.target });
             }
             const builtInActionId = ActionIdSchema.safeParse(actionId);
-            const sourceWrite = readSourceWorkspaceWrite(actionId, input, serverIdentityId ?? serverId);
-            if (sourceWrite !== undefined) {
-              if (!sourceWrite) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-              const source = await resolveAccountWorkspaceMachine({ credentials: params.credentials,
-                workspace: sourceWrite.workspace, serverId,
-                ...(serverIdentityId ? { serverIdentityId } : {}), serverApiUrl: serverHttpBaseUrl,
-                ...(context?.signal ? { signal: context.signal } : {}) });
+            if (isWorkspaceSyncRelationshipWriteActionId(actionId) || actionId === PROJECT_SERVICE_RELOCATE_ACTION_ID_V1) {
+              const { readSourceWorkspaceWrite, resolveAccountWorkspaceMachine } = await import('@/session/actions/patPublicActionExecutor');
+              const sourceWrite = readSourceWorkspaceWrite(actionId, input, serverIdentityId ?? serverId);
+              if (sourceWrite !== undefined) {
+                if (!sourceWrite) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+                const source = await resolveAccountWorkspaceMachine({ credentials: params.credentials,
+                  workspace: sourceWrite.workspace, serverId,
+                  ...(serverIdentityId ? { serverIdentityId } : {}), serverApiUrl: serverHttpBaseUrl,
+                  ...(context?.signal ? { signal: context.signal } : {}) });
               if (!source.ok) return { ok: false as const, errorCode: source.code, error: source.code };
               const target = context?.externalActionTarget;
               if (target && (target.kind !== 'machine' || target.machineId !== source.machineId)) {
@@ -341,8 +281,9 @@ export function createExternalMcpServer(params: Readonly<{
               return await dispatchOriginalAccountAction({ actionId: sourceWrite.actionId, input: sourceWrite.input,
                 requestId: context?.actionRequestId ?? randomUUID(), target: { kind: 'machine', machineId: source.machineId },
                 credentials: params.credentials, serverHttpBaseUrl,
-                ...(serverIdentityId ? { serverIdentityId } : {}), invocation, authority: invocation.authority,
-                ...(context?.signal ? { signal: context.signal } : {}) });
+                  ...(serverIdentityId ? { serverIdentityId } : {}), invocation, authority: invocation.authority,
+                  ...(context?.signal ? { signal: context.signal } : {}) });
+              }
             }
             const builtInSpec = builtInActionId.success ? getActionSpec(builtInActionId.data) : null;
             const placement = builtInSpec ? resolveOriginalAccountActionPlacement(builtInSpec, input, {
@@ -442,57 +383,15 @@ export function createExternalMcpServer(params: Readonly<{
           },
         };
       })();
-  const mcp = new McpServer({
-    name: 'Happier MCP',
-    version: '1.0.0',
-  }, { capabilities: { resources: { subscribe: true } } });
-  attachDualMcpProtocolBoundary(mcp, {
-    serverInfo: { name: 'Happier MCP', version: '1.0.0' },
-  });
-  cacheMcpToolList(mcp);
-
-  const actionToolBridge = createActionToolExecutorBridge({
-    prepareContributedToolInputAtExecution: true,
-    executor,
-    isActionEnabled,
-    surface: toolSurface,
-    actionsSettings,
-    pluginToolCatalog,
-    defaultSessionMachineId: params.machineId,
+  return assembleExternalMcpServer({
+    credentials: params.credentials,
+    machineId: params.machineId,
     defaultSessionWorkspace: params.defaultSessionWorkspace,
-    resolveSessionListAccess: (defaultSessionId) => (
-      defaultSessionAddress?.sessionId === defaultSessionId ? 'current_session' : undefined
-    ),
-  });
-
-  registerHappierMcpResources(mcp, {
-    surface: toolSurface,
-    isActionEnabled,
-    watch: { server: mcp, execute: actionToolBridge.executeActionByToolName,
-      defaultSessionId: defaultSessionAddress?.sessionId ?? 'cli-global', isEnabled: () => isActionEnabled('wait') },
-  });
-
-  const { toolNames } = registerHappierMcpBuiltInTools(mcp, {
-    sessionId: 'cli-global',
-    sessionWorkspace: params.defaultSessionWorkspace,
-    surface: toolSurface,
-    actionsSettings,
     pluginToolCatalog,
-    resolveSessionId: (toolArgs) => readSessionIdFromToolArgs(toolArgs) ?? defaultSessionAddress?.sessionId ?? 'cli-global',
-    deps: {
-      changeTitle: createChangeTitleToolHandler({
-        executor,
-        surface: toolSurface,
-      }),
-      executeActionByToolName: actionToolBridge.executeActionByToolName,
-      resolveActionOptions: async (resolverArgs) =>
-        await actionToolBridge.resolveActionOptions(
-          resolverArgs,
-          readSessionIdFromToolArgs(resolverArgs) ?? defaultSessionAddress?.sessionId ?? 'cli-global',
-        ),
-      isActionEnabled: actionToolBridge.isActionEnabled,
-    },
+    serverFeaturesSnapshot: params.serverFeaturesSnapshot,
+    actionsSettingsProvider,
+    usesApiToken: false,
+    executor,
+    getDefaultSessionAddress: () => defaultSessionAddress,
   });
-
-  return { mcp, toolNames: listHappierMcpToolNames(toolNames) };
 }

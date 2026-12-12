@@ -1,4 +1,4 @@
-import { normalizeExecutionRunFeatureBlockerDetails } from '@/session/services/executionRuns';
+import { normalizeExecutionRunFeatureBlockerDetails } from '@/session/services/executionRunFeatureBlockerDetails';
 
 import type { HappierBuiltInToolDispatchResult } from './types';
 

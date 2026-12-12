@@ -1,0 +1,429 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { accountSettingsParse } from '@happier-dev/protocol';
+import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+
+const sdkConnectTelemetry = vi.hoisted(() => ({
+  connectCount: 0,
+  closeCount: 0,
+  reset() {
+    this.connectCount = 0;
+    this.closeCount = 0;
+  },
+}));
+
+vi.mock('@happier-dev/sdk', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@happier-dev/sdk')>();
+  return {
+    ...actual,
+    connect: (...args: Parameters<typeof actual.connect>) => {
+      sdkConnectTelemetry.connectCount += 1;
+      const client = actual.connect(...args);
+      const realClose = client.close.bind(client);
+      return {
+        ...client,
+        close: async () => {
+          sdkConnectTelemetry.closeCount += 1;
+          await realClose();
+        },
+      };
+    },
+  };
+});
+
+import { withCliApiToken } from '@/auth/cliApiToken';
+import { reloadConfiguration } from '@/configuration';
+import { disableMcpStdioConsolePatch } from '@/mcp/server/mcpStdioConsolePatch';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
+import type { McpCommandDeps } from './deps';
+import { runMcpServeCommand } from './serve';
+
+const patToken = `hap_v1_11111111-1111-4111-8111-111111111111_${'A'.repeat(43)}`;
+
+function makeSavedSelection(serverUrl: string, homeServerIdentityId: string) {
+  return {
+    homeTarget: {
+      profileId: 'p2b-pat-home',
+      homeServerIdentityId,
+      descriptor: {
+        v: 1 as const,
+        homeServerIdentityId,
+        canonicalServerUrl: serverUrl,
+        revision: 1,
+        endpoints: [{ kind: 'https' as const, url: serverUrl }],
+      },
+      canonicalAuthUrl: serverUrl,
+      applicationUrl: serverUrl,
+      webappUrl: serverUrl,
+      credentialDestination: {
+        v: 1 as const,
+        homeServerIdentityId,
+        canonicalServerUrl: serverUrl,
+        applicationEndpointUrls: [serverUrl],
+        irohEndpointIds: [],
+      },
+      preferredTransport: 'https' as const,
+      authority: 'saved_profile' as const,
+    },
+    serverUrl,
+    localServerUrl: serverUrl,
+    webappUrl: serverUrl,
+    activeServerId: 'p2b-pat-home',
+    application: { kind: 'ephemeralEnv' as const },
+  };
+}
+
+describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
+  const originalEnv = process.env;
+
+  beforeEach(() => {
+    sdkConnectTelemetry.reset();
+    process.env = { ...originalEnv };
+  });
+
+  afterEach(() => {
+    disableMcpStdioConsolePatch();
+    process.env = originalEnv;
+    reloadConfiguration();
+  });
+
+  it('skips E2EE settings bootstrap, machine id, daemon plugin catalog, and duplicate /v1/features on PAT saved-profile startup', async () => {
+    const serverUrl = 'https://pat-saved-home.example.test';
+    const homeServerIdentityId = 'srv_pat_saved_home';
+    const selection = makeSavedSelection(serverUrl, homeServerIdentityId);
+    const observeServerFeaturesSnapshot = vi.fn(async (): Promise<CliServerFeaturesSnapshot> => ({
+      status: 'ready',
+      provenance: 'public',
+      features: FeaturesResponseSchema.parse({
+        features: {},
+        capabilities: { serverIdentity: { serverIdentityId: homeServerIdentityId } },
+      }),
+    }));
+    const fetchServerFeaturesSnapshot = vi.fn(async (): Promise<CliServerFeaturesSnapshot> => ({
+      status: 'ready',
+      provenance: 'authenticated',
+      features: FeaturesResponseSchema.parse({
+        features: {},
+        capabilities: { serverIdentity: { serverIdentityId: homeServerIdentityId } },
+      }),
+    }));
+    const bootstrapAccountSettingsContext = vi.fn(async () => ({
+      source: 'none' as const,
+      settings: accountSettingsParse({}),
+      settingsVersion: 0,
+      loadedAtMs: 0,
+      settingsSecretsReadKeys: [],
+      whenRefreshed: null,
+    }));
+    const ensureMachineIdForCredentials = vi.fn(async () => ({ machineId: 'should-not-be-called' }));
+    const readDaemonPluginCatalog = vi.fn(async () => ({
+      kind: 'available' as const,
+      plugins: [],
+      tools: [],
+    }));
+    const resolveLiveDaemonControlTargetForServer = vi.fn(async () => null);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'p2b-pat-startup-test', version: '1.0.0' });
+    const connectedServerRef: { current: { close?: () => Promise<void> } | null } = { current: null };
+
+    try {
+      await runMcpServeCommand(
+        ['serve'],
+        {
+          readStoredCredentials: async () => ({
+            token: patToken,
+            encryption: null,
+            credentialProvenance: 'api_token',
+          }),
+          observeServerFeaturesSnapshot,
+          fetchServerFeaturesSnapshot,
+          bootstrapAccountSettingsContext,
+          ensureMachineIdForCredentials,
+          readDaemonPluginCatalog,
+          resolveLiveDaemonControlTargetForServer,
+          connectMcpStdio: async (server) => {
+            connectedServerRef.current = server as { close?: () => Promise<void> };
+            await server.connect(serverTransport);
+          },
+        } satisfies McpCommandDeps,
+        selection,
+      );
+
+      expect(bootstrapAccountSettingsContext).toHaveBeenCalledTimes(0);
+      expect(ensureMachineIdForCredentials).toHaveBeenCalledTimes(0);
+      expect(readDaemonPluginCatalog).toHaveBeenCalledTimes(0);
+      expect(resolveLiveDaemonControlTargetForServer).toHaveBeenCalledTimes(0);
+      expect(observeServerFeaturesSnapshot).toHaveBeenCalledTimes(1);
+      expect(fetchServerFeaturesSnapshot).toHaveBeenCalledTimes(0);
+
+      await client.connect(clientTransport);
+      const { tools } = await client.listTools();
+      expect(tools.map((t) => t.name).sort()).toEqual([
+        'action_execute',
+        'action_spec_get',
+        'action_spec_search',
+        'approval_request_decide',
+        'approval_request_list',
+        'change_title',
+        'session_activity_get',
+        'session_list',
+        'session_message_send',
+        'session_needs_you_raise',
+        'session_tasks_set',
+        'watch',
+      ]);
+    } finally {
+      await client.close();
+      await connectedServerRef.current?.close?.();
+    }
+  });
+
+  it('fetches /v1/features at most once on PAT --server-url startup while still skipping settings, machine id, and daemon catalog', async () => {
+    const serverUrl = 'http://127.0.0.1:53289';
+    const fetchServerFeaturesSnapshot = vi.fn(async (): Promise<CliServerFeaturesSnapshot> => ({
+      status: 'ready',
+      provenance: 'authenticated',
+      features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }),
+    }));
+    const bootstrapAccountSettingsContext = vi.fn(async () => ({}) as never);
+    const ensureMachineIdForCredentials = vi.fn(async () => ({ machineId: 'should-not-run' }));
+    const readDaemonPluginCatalog = vi.fn(async () => ({ kind: 'unavailable' as const, code: 'daemon_unavailable' }));
+    const connectMcpStdio = vi.fn(async () => {});
+
+    await runMcpServeCommand(['serve', '--server-url', serverUrl], {
+      readStoredCredentials: async () => ({
+        token: patToken,
+        encryption: null,
+        credentialProvenance: 'api_token',
+      }),
+      fetchServerFeaturesSnapshot,
+      bootstrapAccountSettingsContext,
+      ensureMachineIdForCredentials,
+      readDaemonPluginCatalog,
+      connectMcpStdio,
+    });
+
+    expect(bootstrapAccountSettingsContext).toHaveBeenCalledTimes(0);
+    expect(ensureMachineIdForCredentials).toHaveBeenCalledTimes(0);
+    expect(readDaemonPluginCatalog).toHaveBeenCalledTimes(0);
+    expect(fetchServerFeaturesSnapshot).toHaveBeenCalledTimes(1);
+    expect(fetchServerFeaturesSnapshot).toHaveBeenCalledWith({ serverUrl, token: patToken });
+    expect(connectMcpStdio).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses one SDK connect() client across consecutive PAT action_execute calls and closes it once on server shutdown', async () => {
+    const actionRequests: Array<Readonly<{ path: string; body: unknown; auth: string | undefined }>> = [];
+    const machineRow = ExternalActionMachineBootstrapV1Schema.parse({
+      id: 'mach-1',
+      kind: 'persistent',
+      active: true,
+      revokedAt: null,
+      replacedByMachineId: null,
+    });
+    const home = createServer(async (request, response) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const body: unknown = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null;
+      response.setHeader('content-type', 'application/json');
+      if (request.method === 'GET' && request.url === '/v1/machines') {
+        response.end(JSON.stringify([machineRow]));
+        return;
+      }
+      if (request.url === '/v1/actions/projects.list') {
+        actionRequests.push({ path: request.url, body, auth: request.headers.authorization });
+        response.end(JSON.stringify({
+          v: 1,
+          actionId: 'projects.list',
+          requestId: body && typeof body === 'object' ? Reflect.get(body, 'requestId') : undefined,
+          execution: { ok: true, result: { items: [], truncated: false, coverage: 'complete' } },
+        }));
+        return;
+      }
+      if (request.url === '/v1/actions/action.invoke') {
+        actionRequests.push({ path: request.url, body, auth: request.headers.authorization });
+        response.end(JSON.stringify({
+          v: 1,
+          actionId: 'action.invoke',
+          requestId: body && typeof body === 'object' ? Reflect.get(body, 'requestId') : undefined,
+          execution: { ok: true, result: { echoed: true } },
+        }));
+        return;
+      }
+      response.statusCode = 404;
+      response.end(JSON.stringify({ error: 'not_found' }));
+    });
+    home.listen(0, '127.0.0.1');
+    await once(home, 'listening');
+    const address = home.address();
+    if (!address || typeof address === 'string') throw new Error('Missing test Home TCP address');
+    const endpoint = `http://127.0.0.1:${address.port}`;
+
+    const { mcp } = runWithServerHttpBaseUrl(endpoint, () => createExternalMcpServer({
+      credentials: { token: patToken, encryption: null, credentialProvenance: 'api_token' },
+      serverFeaturesSnapshot: {
+        status: 'ready',
+        provenance: 'public',
+        features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }),
+      },
+    }));
+
+    const client = new Client({ name: 'p2b-sdk-reuse-client', version: '1.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await mcp.connect(serverTransport);
+      await client.connect(clientTransport);
+
+      // No SDK client is opened merely by starting or listing tools.
+      await client.listTools();
+      expect(sdkConnectTelemetry.connectCount).toBe(0);
+      expect(sdkConnectTelemetry.closeCount).toBe(0);
+
+      const first = CallToolResultSchema.parse(await withCliApiToken(patToken, () => client.callTool({
+        name: 'action_execute',
+        arguments: { actionId: 'projects.list', input: {}, machineId: 'mach-1' },
+      })));
+      expect(first.isError, JSON.stringify(first)).not.toBe(true);
+      expect(sdkConnectTelemetry.connectCount).toBe(1);
+      expect(sdkConnectTelemetry.closeCount).toBe(0);
+
+      const second = CallToolResultSchema.parse(await withCliApiToken(patToken, () => client.callTool({
+        name: 'action_execute',
+        arguments: { actionId: 'projects.list', input: {}, machineId: 'mach-1' },
+      })));
+      expect(second.isError, JSON.stringify(second)).not.toBe(true);
+      expect(sdkConnectTelemetry.connectCount).toBe(1);
+      expect(sdkConnectTelemetry.closeCount).toBe(0);
+
+      // Generic contributed plugin action invocation reuses the same SDK client.
+      const third = CallToolResultSchema.parse(await withCliApiToken(patToken, () => client.callTool({
+        name: 'action_execute',
+        arguments: {
+          actionId: 'action.invoke',
+          input: { action: { pluginId: 'acme.plugin', localId: 'echo' }, input: { value: 1 } },
+          machineId: 'mach-1',
+        },
+      })));
+      expect(third.isError, JSON.stringify(third)).not.toBe(true);
+      expect(sdkConnectTelemetry.connectCount).toBe(1);
+      expect(sdkConnectTelemetry.closeCount).toBe(0);
+
+      expect(actionRequests).toHaveLength(3);
+      expect(actionRequests.map((r) => r.path)).toEqual([
+        '/v1/actions/projects.list',
+        '/v1/actions/projects.list',
+        '/v1/actions/action.invoke',
+      ]);
+      expect(actionRequests.every((r) => r.auth === `Bearer ${patToken}`)).toBe(true);
+
+      await client.close();
+      await mcp.close();
+      expect(sdkConnectTelemetry.closeCount).toBe(1);
+    } finally {
+      await client.close().catch(() => undefined);
+      await mcp.close().catch(() => undefined);
+      await new Promise<void>((resolve, reject) => home.close((err) => (err ? reject(err) : resolve())));
+    }
+  });
+
+  it('preserves identical PAT authorization, policy, scope, invalid/cross-account refusal, and token redaction', async () => {
+    const httpCalls: string[] = [];
+    const machineRow = ExternalActionMachineBootstrapV1Schema.parse({
+      id: 'mach-1',
+      kind: 'persistent',
+      active: true,
+      revokedAt: null,
+      replacedByMachineId: null,
+    });
+    const home = createServer(async (request, response) => {
+      for await (const _chunk of request) {
+        // drain
+      }
+      response.setHeader('content-type', 'application/json');
+      if (request.method === 'GET' && request.url === '/v1/machines') {
+        response.end(JSON.stringify([machineRow]));
+        return;
+      }
+      httpCalls.push(request.url ?? '');
+      response.statusCode = 403;
+      response.end(JSON.stringify({ error: 'api_token_forbidden' }));
+    });
+    home.listen(0, '127.0.0.1');
+    await once(home, 'listening');
+    const address = home.address();
+    if (!address || typeof address === 'string') throw new Error('Missing test Home TCP address');
+    const endpoint = `http://127.0.0.1:${address.port}`;
+
+    const { mcp } = runWithServerHttpBaseUrl(endpoint, () => createExternalMcpServer({
+      credentials: { token: patToken, encryption: null, credentialProvenance: 'api_token' },
+      serverFeaturesSnapshot: {
+        status: 'ready',
+        provenance: 'public',
+        features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }),
+      },
+    }));
+
+    const client = new Client({ name: 'p2b-pat-authz-client', version: '1.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await mcp.connect(serverTransport);
+      await client.connect(clientTransport);
+
+      // 1. session.list without bound current session is refused before HTTP
+      const sessionListRefused = CallToolResultSchema.parse(await client.callTool({
+        name: 'action_execute',
+        arguments: { actionId: 'session.list', input: {}, machineId: 'mach-1' },
+      }));
+      expect(sessionListRefused.isError).toBe(true);
+      expect(JSON.stringify(sessionListRefused.content)).toContain('unsupported_action');
+      expect(httpCalls).toHaveLength(0);
+
+      // 2. Non-public action (human-only API token creation) is refused before HTTP
+      const nonPublicRefused = CallToolResultSchema.parse(await client.callTool({
+        name: 'action_execute',
+        arguments: { actionId: 'account.apiTokens.create', input: { label: 'nope' } },
+      }));
+      expect(nonPublicRefused.isError).toBe(true);
+      expect(httpCalls).toHaveLength(0);
+
+      // 3. Invalid parameters on session.spawn_new are refused before HTTP
+      const invalidParams = CallToolResultSchema.parse(await client.callTool({
+        name: 'action_execute',
+        arguments: {
+          actionId: 'session.spawn_new',
+          input: {
+            creationKey: 'k',
+            executionTarget: { serverId: 's', machineId: 'mach-1' },
+            directory: { kind: 'managed' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            observeSessionCommit: true,
+          },
+        },
+      }));
+      expect(invalidParams.isError).toBe(true);
+      expect(JSON.stringify(invalidParams.content)).toContain('invalid_parameters');
+      expect(httpCalls).toHaveLength(0);
+
+      // 4. Cross-account / revoked / forbidden PAT refusal from Home passes through typed error without leaking secret
+      const forbidden = CallToolResultSchema.parse(await client.callTool({
+        name: 'action_execute',
+        arguments: { actionId: 'projects.list', input: {}, machineId: 'mach-1' },
+      }));
+      expect(forbidden.isError).toBe(true);
+      const forbiddenText = JSON.stringify(forbidden.content);
+      expect(forbiddenText).toContain('api_token_forbidden');
+      expect(forbiddenText).not.toContain(patToken);
+      expect(httpCalls).toEqual(['/v1/actions/projects.list']);
+    } finally {
+      await client.close();
+      await mcp.close();
+      await new Promise<void>((resolve, reject) => home.close((err) => (err ? reject(err) : resolve())));
+    }
+  });
+});

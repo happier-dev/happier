@@ -4,7 +4,7 @@ import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/featu
 import { argvBeforeOptionTerminator, hasFlagValue, readFlagValue } from '@/cli/commands/shared/argvFlags';
 import { reloadConfiguration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { observeServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { enableMcpStdioConsolePatch } from '@/mcp/server/mcpStdioConsolePatch';
 import {
   applyResolvedServerSelection,
@@ -41,6 +41,7 @@ export async function runMcpServeCommand(
     }
     serverSelection = { ...resolved.selection, application: resolved.selection.application };
   }
+  let observedPublicFeaturesSnapshot: CliServerFeaturesSnapshot | undefined;
   if (serverSelection) {
     const target = serverSelection.homeTarget;
     await applyResolvedServerSelection(serverSelection);
@@ -55,6 +56,7 @@ export async function runMcpServeCommand(
           )
         : null;
       assertResolvedHomeTargetIdentity(target, observedIdentity ?? '');
+      observedPublicFeaturesSnapshot = snapshot;
     }
   }
 
@@ -62,6 +64,33 @@ export async function runMcpServeCommand(
   const credentials = await deps.readStoredCredentials();
   if (!credentials) {
     throw new Error('not_authenticated');
+  }
+  if (credentials.credentialProvenance === 'api_token') {
+    // A PAT has no Account E2EE material and does not advertise daemon plugin
+    // tools. Skip blocking E2EE settings bootstrap, local machine registration,
+    // daemon plugin catalog reads, and duplicate /v1/features observations.
+    const [serverFeaturesSnapshot, createExternalMcpServer] = await Promise.all([
+      observedPublicFeaturesSnapshot
+        ? Promise.resolve(observedPublicFeaturesSnapshot)
+        : deps.fetchServerFeaturesSnapshot
+          ? deps.fetchServerFeaturesSnapshot({
+              serverUrl: resolveServerHttpBaseUrl(),
+              token: credentials.token,
+            })
+          : Promise.resolve(undefined),
+      deps.createExternalMcpServer
+        ? Promise.resolve(deps.createExternalMcpServer)
+        : import('@/mcp/createExternalPatMcpServer').then((m) => m.createExternalPatMcpServer),
+    ]);
+    const { mcp } = createExternalMcpServer({
+      credentials,
+      defaultSessionId,
+      pluginToolCatalog: Object.freeze([]),
+      ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
+    });
+
+    await deps.connectMcpStdio(mcp);
+    return;
   }
   const [
     { machineId },

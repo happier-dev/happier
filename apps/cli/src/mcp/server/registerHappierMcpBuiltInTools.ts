@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { readSessionMcpToolCallId, SESSION_MCP_ACTION_REQUEST_ID_META_KEY } from '../runtime/sessionMcpToolsBridge';
+import { readSessionMcpToolCallId, SESSION_MCP_ACTION_REQUEST_ID_META_KEY } from '../runtime/sessionMcpLocalContext';
 import type { RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { CallToolResultSchema, type CallToolResult, type ProgressNotification, type ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import { createHappierToolInventory, type HappierToolInventory, type BuiltInHappierToolsSurface } from '@/agent/tools/happierTools/listBuiltInHappierTools';
@@ -17,10 +17,7 @@ import type { HappierBuiltInToolDefinition, HappierBuiltInToolDispatchResult } f
 import { projectActionExecuteFailure, projectActionFailureForAgentV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { z } from 'zod/mini';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
-import {
-    classifyNativeAgentSessionEffectBoundaryError,
-    createNativeAgentSessionEffectBoundaryError,
-} from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
+import { inspectOwnErrorCodeDataProperty } from '@/agent/runtime/session/process/agentRuntimeBridgeError';
 import { logger } from '@/ui/logger';
 import { configuration } from '@/configuration';
 import { toMcpToolInputSchema } from './toolSchemas';
@@ -187,9 +184,12 @@ export function formatHappierMcpToolFailure(result: Extract<HappierBuiltInToolDi
 
 /** Keep closed host refusal codes and leave arbitrary thrown text private. */
 export function formatHappierMcpThrownToolFailure(error: unknown): CallToolResult {
-    const nativeKind = classifyNativeAgentSessionEffectBoundaryError(error);
-    const errorCode = nativeKind ? createNativeAgentSessionEffectBoundaryError(nativeKind).code
-        : error instanceof SessionMediaUnavailableError ? error.code : 'tool_failed';
+    const ownCode = inspectOwnErrorCodeDataProperty(error);
+    const nativeCode = ownCode.kind === 'string' && (
+        ownCode.value === 'native_agent_privileged_effect_authority_unavailable'
+        || ownCode.value === 'native_agent_privileged_effect_outcome_unknown'
+    ) ? ownCode.value : null;
+    const errorCode = nativeCode ?? (error instanceof SessionMediaUnavailableError ? error.code : 'tool_failed');
     return formatHappierMcpToolFailure({ ok: false, errorCode, error: errorCode });
 }
 
