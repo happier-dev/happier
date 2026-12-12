@@ -214,3 +214,87 @@ describe('PlanUpgradeSheet', () => {
         });
     });
 });
+
+describe('PlanUpgradeSheet billing period', () => {
+    const platformOS = Platform.OS;
+    beforeEach(() => { Platform.OS = 'web'; });
+    afterEach(() => { Platform.OS = platformOS; });
+
+    const year = { interval: 'year', amountMinor: 6900, currency: 'usd' } as const;
+    const columns = (currentPlanId: string | null) => ladder(currentPlanId).map((column) => column.id === 'plus' ? { ...column, yearlyPrice: year } : column);
+    type Estimate = NonNullable<Awaited<ReturnType<NonNullable<Extract<React.ComponentProps<typeof PlanUpgradeSheet>, { current: unknown }>['loadSwitchEstimate']>>>>;
+    async function openWith(currentPlanId: string | null, targetId: string, extra: Partial<Extract<React.ComponentProps<typeof PlanUpgradeSheet>, { current: unknown }>> = {}) {
+        const ladderColumns = columns(currentPlanId);
+        const onConfirm = vi.fn(async (): Promise<CheckoutOpenResult | 'changed'> => 'changed');
+        const onClose = vi.fn();
+        const screen = await renderScreen(
+            <ModalChromeHost>{(setChrome) => (
+                <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={onClose} billedBy="Polar" onConfirm={onConfirm}
+                    current={ladderColumns.find((column) => column.current)!} target={ladderColumns.find((column) => column.id === targetId)!} {...extra} />
+            )}</ModalChromeHost>,
+        );
+        await act(async () => { await Promise.resolve(); });
+        return { screen, onConfirm, onClose };
+    }
+    const primary = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
+        screen.root.findAll((node) => node.props.testID === 'plan-upgrade-confirm' && typeof node.props.title === 'string')[0]!.props;
+
+    it('buys the period chosen in the sheet, starting from the one the page showed', async () => {
+        const { screen, onConfirm } = await openWith(null, 'plus', { interval: 'year' });
+        expect(screen.getTextContent()).toContain('$69');
+        expect(primary(screen).title).toBe('Upgrade · $69/yr');
+        await screen.pressByTestIdAsync('plan-upgrade-interval:month');
+        expect(primary(screen).title).toBe('Upgrade · $6.99/mo');
+        await screen.pressByTestIdAsync('plan-upgrade-confirm');
+        expect(onConfirm).toHaveBeenCalledWith('month');
+        await screen.unmount();
+    });
+
+    it('asks for no period where the plan has one price', async () => {
+        const { screen, onConfirm } = await openWith(null, 'pro', { interval: 'year' });
+        expect(screen.findAllByTestId('plan-upgrade-interval:year')).toHaveLength(0);
+        await screen.pressByTestIdAsync('plan-upgrade-confirm');
+        expect(onConfirm).toHaveBeenCalledWith('month');
+        await screen.unmount();
+    });
+
+    it('moves a plan to yearly only after showing what it costs today', async () => {
+        let answer: (value: Estimate | null) => void = () => {};
+        const loadSwitchEstimate = vi.fn(() => new Promise<Estimate | null>((resolve) => { answer = resolve; }));
+        const { screen, onConfirm } = await openWith('plus', 'plus', { interval: 'year', billedInterval: 'month', loadSwitchEstimate });
+        expect(loadSwitchEstimate).toHaveBeenCalledWith('year', expect.anything());
+        expect(screen.findHostByTestId('plan-upgrade-changes')).toBeNull();
+        expect(primary(screen).disabled).toBe(true);
+        await act(async () => { answer({ amountMinor: 6_201, currency: 'usd' }); });
+        expect(screen.getTextContent()).toContain('$62.01');
+        expect(primary(screen).disabled).toBeFalsy();
+        await screen.pressByTestIdAsync('plan-upgrade-confirm');
+        expect(onConfirm).toHaveBeenCalledWith('year');
+        await screen.unmount();
+    });
+
+    it('moves a plan back to monthly from the day its year ends, with nothing to pay today', async () => {
+        const { screen } = await openWith('plus', 'plus', {
+            interval: 'month', billedInterval: 'year',
+            loadSwitchEstimate: async () => ({ amountMinor: 0, currency: 'usd', startsAt: '2027-12-12T12:00:00.000Z' }),
+        });
+        const text = screen.getTextContent();
+        expect(text).toContain('$0');
+        expect(text).toMatch(/You keep yearly until .*2027/);
+        expect(text).toMatch(/Then \$6\.99 every month from .*2027/);
+        await screen.unmount();
+    });
+
+    it('cannot change the period when the price effect is unknown, and asks again on request', async () => {
+        const loadSwitchEstimate = vi.fn(async (): Promise<Estimate | null> => null);
+        const { screen, onConfirm } = await openWith('plus', 'plus', { interval: 'year', billedInterval: 'month', loadSwitchEstimate });
+        expect(screen.findHostByTestId('plan-upgrade-error')).not.toBeNull();
+        expect(screen.findAllByTestId('plan-upgrade-confirm')).toHaveLength(0);
+        loadSwitchEstimate.mockResolvedValueOnce({ amountMinor: 6_201, currency: 'usd' });
+        await act(async () => { await screen.pressByTestIdAsync('plan-upgrade-estimate-retry'); });
+        expect(screen.findHostByTestId('plan-upgrade-error')).toBeNull();
+        await screen.pressByTestIdAsync('plan-upgrade-confirm');
+        expect(onConfirm).toHaveBeenCalledTimes(1);
+        await screen.unmount();
+    });
+});

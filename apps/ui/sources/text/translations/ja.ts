@@ -1,5 +1,6 @@
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
+import { planIntervalTranslations } from './planIntervalTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
@@ -1429,6 +1430,7 @@ const settingsSessionHandoffTranslationExtensions = {
 
 export const ja: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['ja'],
+    planInterval: planIntervalTranslations['ja'],
     machineMaintenance: machineMaintenanceTranslations['ja'],
     localModels: localModelsTranslations['ja'],
     sessionRowLayout: {

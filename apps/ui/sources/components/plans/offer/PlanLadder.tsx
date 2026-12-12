@@ -18,11 +18,15 @@ import {
   formatCompactMonthlyAllowance,
   nextPlanUp,
   planAudienceLine,
+  planColumnInterval,
+  planColumnPrice,
   planShortName,
   planCompareRows,
   planFactLeftToYou,
   planPrintFacts,
   shownPlanPrice,
+  yearlyPricePerMonth,
+  type PlanInterval,
   type PlanLadderColumn,
   type PlanLadderTeam,
 } from '../planSurfaceCopy';
@@ -38,6 +42,12 @@ export type PlanLadderProps = Readonly<{
   team: PlanLadderTeam | null;
   /** Phone composition: the plans stack, each with its action under its facts. */
   compact: boolean;
+  /** The prices on show; a plan without a yearly price keeps its monthly one. */
+  interval?: PlanInterval;
+  /** How the person's own plan bills, and the change already waiting for its next date ("12 Dec 2027"). */
+  billing?: Readonly<{ interval: PlanInterval; next?: Readonly<{ interval: PlanInterval; date: string }> }>;
+  /** Bills the person's own plan the other way, or keeps it as it is while a change waits; null where it can't be changed here. */
+  onSwitchInterval?: ((interval: PlanInterval) => void) | null;
   /** False where plans cannot be bought on this platform; the comparison still shows. */
   purchasable: boolean;
   busyPlanId: string | null;
@@ -52,11 +62,11 @@ export type PlanLadderProps = Readonly<{
 
 /** The plans' fine print: how they bill, or why they can't be bought here. */
 export function planLadderFootnote(
-  params: Readonly<{ purchasable: boolean }>,
+  params: Readonly<{ purchasable: boolean; yearly?: boolean }>,
 ): string {
-  return params.purchasable
-    ? t('planSurface.billedMonthlyCancel')
-    : t('planSurface.storePurchaseUnavailable');
+  if (!params.purchasable) return t('planSurface.storePurchaseUnavailable');
+  // With two periods on offer every plan says under its price how it bills.
+  return params.yearly ? t('planInterval.cancelAnyTime') : t('planSurface.billedMonthlyCancel');
 }
 
 /**
@@ -78,6 +88,8 @@ export const PlanLadder = React.memo(function PlanLadder(
   const currentIndex = props.columns.findIndex((column) => column.current);
   const current = currentIndex >= 0 ? props.columns[currentIndex]! : null;
   const upgrade = nextPlanUp(props.columns);
+  const interval = props.interval ?? 'month';
+  const yearlyOffered = props.columns.some((column) => column.yearlyPrice);
   const currentTint = deriveChoiceSelectionInk(theme.colors.surface.selected);
 
   const actionFor = (
@@ -97,6 +109,34 @@ export const PlanLadder = React.memo(function PlanLadder(
           onPress={props.onResubscribe}
         />
       );
+    }
+    if (column.current && props.billing && props.onSwitchInterval) {
+      const shown = planColumnInterval(column, interval);
+      const { interval: billed, next } = props.billing;
+      const onSwitchInterval = props.onSwitchInterval;
+      if (shown !== billed && next?.interval === shown) {
+        return (
+          <View style={styles.currentAction} testID="plan-ladder-interval-starts">
+            <Icon name="calendar" size={14} color={theme.colors.text.secondary} />
+            <Text style={styles.currentText}>{t('planInterval.startsOn', { date: next.date })}</Text>
+          </View>
+        );
+      }
+      if (shown !== billed || next) {
+        return (
+          <RoundButton
+            testID="plan-ladder-switch-interval"
+            size="normal"
+            display="secondary"
+            style={styles.actionFull}
+            title={shown === billed ? t('planInterval.keepYearly')
+              : shown === 'year' ? t('planInterval.switchToYearly') : t('planInterval.switchToMonthly')}
+            loading={props.busyPlanId === column.id}
+            disabled={props.busyPlanId !== null && props.busyPlanId !== column.id}
+            onPress={() => onSwitchInterval(shown)}
+          />
+        );
+      }
     }
     if (column.current) {
       return (
@@ -168,10 +208,8 @@ export const PlanLadder = React.memo(function PlanLadder(
           >
             <View style={styles.cellHead}>
               <PlanName name={column.name} />
-              <Price
-                price={column.price}
-                unit={t('planSurface.perMonthShort')}
-              />
+              <PlanPrice column={column} interval={interval} />
+              {yearlyOffered ? <PlanBilling column={column} interval={interval} side={!props.compact} /> : null}
               <PlanAudience id={column.id} side={!props.compact} />
             </View>
             <HappierMetadata
@@ -201,8 +239,9 @@ export const PlanLadder = React.memo(function PlanLadder(
                 price={props.team.seatPrice}
                 unit={t('planSurface.perMemberMonth')}
               />
+              {yearlyOffered && props.team.seatPrice ? <Text style={styles.cellLine}>{t('planInterval.billedMonthly')}</Text> : null}
               {/* A paid Team bills every active member (teamSeats.ts); Team Free is the separate unpaid tier. */}
-              <Text style={styles.cellLine}>
+              <Text style={[styles.cellLine, styles.audience]}>
                 {props.team.seatPrice
                   ? t('planSurface.teamAllSeatsBilled')
                   : t('planSurface.teamFreeLine', { count: props.team.freeSeats })}
@@ -305,6 +344,36 @@ function PlanAudience(props: Readonly<{ id: string; side: boolean }>) {
       style={[styles.cellLine, styles.audience, props.side ? styles.audienceSide : null]}
     >
       {line}
+    </Text>
+  );
+}
+
+/** A plan's price in the period on show. A yearly price reads as its monthly share, so the plans still compare. */
+function PlanPrice(props: Readonly<{ column: PlanLadderColumn; interval: PlanInterval }>) {
+  const price = planColumnPrice(props.column, props.interval);
+  return (
+    <Price
+      price={price?.interval === 'year' ? yearlyPricePerMonth(price) : price}
+      unit={t('planSurface.perMonthShort')}
+    />
+  );
+}
+
+/**
+ * How a plan bills, right under its price, once the Home offers one by the year: the yearly price beside the monthly
+ * one, and what is really billed beside the monthly share. The line stands in both views, so switching moves nothing.
+ */
+function PlanBilling(props: Readonly<{ column: PlanLadderColumn; interval: PlanInterval; side: boolean }>) {
+  const { column } = props;
+  const year = column.yearlyPrice ? shownPlanPrice(column.yearlyPrice)?.amount : undefined;
+  // Free bills nothing; side by side its line stays, empty, so the facts below still start on one line.
+  if (!column.price && !props.side) return null;
+  return (
+    <Text style={styles.cellLine} testID={`plan-ladder-billing-${column.id}`}>
+      {!column.price ? ' '
+        : year === undefined ? t('planInterval.billedMonthly')
+          : props.interval === 'year' ? t('planInterval.billedYearly', { price: year })
+            : t('planInterval.orYearly', { price: year })}
     </Text>
   );
 }

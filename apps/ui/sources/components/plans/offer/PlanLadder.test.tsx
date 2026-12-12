@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { Platform } from 'react-native';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountLimitsV1, PlanDefinitionV1 } from '@happier-dev/protocol';
 
 import { renderScreen } from '@/dev/testkit';
@@ -291,5 +292,68 @@ describe('PlanLadder', () => {
     await older.pressByTestIdAsync('plan-ladder-compare-toggle');
     expect(rowText(older, 'supporter')).toBe('Supporter Pack | — | Included');
     await older.unmount();
+  });
+});
+
+describe('PlanLadder with a yearly price', () => {
+  const platformOS = Platform.OS;
+  beforeEach(() => { Platform.OS = 'web'; });
+  afterEach(() => { Platform.OS = platformOS; });
+
+  const yearly = { interval: 'year', amountMinor: 6900, currency: 'usd' } as const;
+  const withYearly = (currentPlanId: string | null) =>
+    ladder(currentPlanId).map((column) => column.id === 'plus' ? { ...column, yearlyPrice: yearly } : column);
+  type Ladder = typeof import('./PlanLadder').PlanLadder;
+  const render = async (props: Partial<React.ComponentProps<Ladder>>) => {
+    const { PlanLadder } = await import('./PlanLadder');
+    return renderScreen(
+      <PlanLadder columns={withYearly(null)} team={null} compact={false} purchasable busyPlanId={null}
+        onChoosePlan={() => {}} onMovePlan={() => {}} onSetUpTeam={null} {...props} />,
+    );
+  };
+  const noteIds = ['free', 'plus', 'pro'].map((id) => `plan-ladder-billing-${id}`);
+
+  it('adds no billing line while every plan has one price', async () => {
+    const screen = await render({ columns: ladder(null) });
+    for (const id of noteIds) expect(screen.findAllByTestId(id)).toHaveLength(0);
+    await screen.unmount();
+  });
+
+  it('shows the month beside the year, and the yearly price as its monthly share with what is billed', async () => {
+    const monthly = await render({ interval: 'month' });
+    expect(monthly.getTextContent()).toContain('$6.99');
+    expect(monthly.getTextContent()).toContain('or $69 a year');
+    await monthly.unmount();
+    const screen = await render({ interval: 'year' });
+    expect(screen.getTextContent()).toContain('$5.75');
+    expect(screen.getTextContent()).toContain('Billed yearly, $69');
+    // Pro sells by the month only, so the yearly view still says its own price and how it bills.
+    expect(screen.getTextContent()).toContain('$19');
+    expect(screen.getTextContent()).toContain('Billed monthly');
+    await screen.unmount();
+  });
+
+  it('offers the other interval on the person\u2019s own plan, and the way back while a change waits', async () => {
+    const onSwitchInterval = vi.fn();
+    const base = { columns: withYearly('plus'), onSwitchInterval };
+    const own = await render({ ...base, interval: 'month', billing: { interval: 'month' } });
+    expect(own.findAllByTestId('plan-ladder-current-plus').length).toBeGreaterThan(0);
+    await own.unmount();
+
+    const other = await render({ ...base, interval: 'year', billing: { interval: 'month' } });
+    await other.pressByTestIdAsync('plan-ladder-switch-interval');
+    expect(onSwitchInterval).toHaveBeenLastCalledWith('year');
+    await other.unmount();
+
+    const waiting = { interval: 'year', next: { interval: 'month', date: '12 Dec 2027' } } as const;
+    const starts = await render({ ...base, interval: 'month', billing: waiting });
+    expect(starts.findAllByTestId('plan-ladder-switch-interval')).toHaveLength(0);
+    expect(starts.getTextContent()).toContain('Starts 12 Dec 2027');
+    await starts.unmount();
+
+    const keep = await render({ ...base, interval: 'year', billing: waiting });
+    await keep.pressByTestIdAsync('plan-ladder-switch-interval');
+    expect(onSwitchInterval).toHaveBeenLastCalledWith('year');
+    await keep.unmount();
   });
 });

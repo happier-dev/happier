@@ -14,7 +14,7 @@ import {
     postSupporterLookup,
     putAccountSupporter,
 } from '@/sync/api/account/apiAccountPlan';
-import { getAccountPlanEntry, readCurrentAccountPlan, refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
+import { getAccountPlanEntry, readCurrentAccountPlan, refreshAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
@@ -112,8 +112,8 @@ async function openStoreCheckout(params: Parameters<typeof purchaseProduct>[0] &
     return { storePurchaseCompleted: true };
 }
 
-export function usesAccountBilling(): boolean {
-    const reference = getAccountPlanEntry().data?.offers?.billingReference;
+export function usesAccountBilling(data: AccountPlanEntry['data'] = getAccountPlanEntry().data): boolean {
+    const reference = data?.offers?.billingReference;
     return reference === undefined ? isHappierCloudServerUrl(getActiveServerSnapshot().serverUrl) : reference === 'account';
 }
 

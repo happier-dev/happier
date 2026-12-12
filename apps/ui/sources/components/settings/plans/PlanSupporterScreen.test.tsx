@@ -4,7 +4,7 @@ import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
+import type { AccountPlanResponseV1, PlanDefinitionV1 } from '@happier-dev/protocol';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
@@ -559,7 +559,7 @@ describe('PlanSupporterScreen', () => {
     async function bindPlanCheckout(read: () => AccountPlanResponseV1, changeRequests: unknown[] = [], receipt?: {
         checkoutId: string;
         refresh: (input: unknown) => object;
-    }) {
+    }, checkoutRequests: unknown[] = []) {
         const accountId = 'plan-catalog-account';
         const homes = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(homes);
@@ -575,8 +575,9 @@ describe('PlanSupporterScreen', () => {
             const data = read();
             return { body: { ...data, offers: { ...data.offers, billingReference: 'account' } } };
         } });
-        homes.answer(serverId, 'POST /v1/billing/checkout', { body: {
-            url: 'https://buy.example.test/plus', ...(receipt && { checkoutId: receipt.checkoutId }),
+        homes.answer(serverId, 'POST /v1/billing/checkout', { select: input => {
+            checkoutRequests.push(input);
+            return { body: { url: 'https://buy.example.test/plus', ...(receipt && { checkoutId: receipt.checkoutId }) } };
         } });
         homes.answer(serverId, 'POST /v1/billing/plan-switch', { select: input => {
             changeRequests.push(input);
@@ -607,7 +608,7 @@ describe('PlanSupporterScreen', () => {
             current = freeOnCloud([]);
             await act(async () => { await refreshAccountPlan(); });
             let result: unknown;
-            await act(async () => { result = await (sheet!.onConfirm as () => Promise<unknown>)(); });
+            await act(async () => { result = await (sheet!.onConfirm as (interval: string) => Promise<unknown>)('month'); });
             expect(result).toBe('unavailable');
             expect(openBrowser).not.toHaveBeenCalled();
             await screen.unmount();
@@ -635,10 +636,74 @@ describe('PlanSupporterScreen', () => {
             expect(sheet).toBeDefined();
             expect(changeRequests).toEqual([]);
             let result: unknown;
-            await act(async () => { result = await (sheet!.onConfirm as () => Promise<unknown>)(); });
+            await act(async () => { result = await (sheet!.onConfirm as (interval: string) => Promise<unknown>)('month'); });
             expect(result).toBe('changed');
             expect(changeRequests).toEqual([{ offerId: 'pro' }]);
             expect(openBrowser).not.toHaveBeenCalled();
+            await screen.unmount();
+        } finally {
+            await cleanup();
+        }
+    });
+
+    const yearlyPlus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699), { ...price(6_900), interval: 'year' as const }] };
+    const sheetSince = (before: number) => modal.show!.mock.calls.slice(before).map(([config]) => config.props)
+        .find(props => typeof props?.onConfirm === 'function')!;
+
+    it.each(['web', 'ios', 'android'] as const)('offers the billing period only with a yearly price, and never on a phone app, on %s', async (os) => {
+        Platform.OS = os;
+        let plans: PlanDefinitionV1[] = [{ ...yearlyPlus, prices: [price(699)] }];
+        respond = () => Response.json(freeOnCloud(plans));
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+        await flush();
+        expect(screen.findByTestId('plan-ladder-column-plus')).toBeTruthy();
+        expect(screen.findAllByTestId('plan-interval:year')).toHaveLength(0);
+        plans = [yearlyPlus];
+        await act(async () => { await refreshAccountPlan(); });
+        expect(screen.findAllByTestId('plan-interval:year').length > 0).toBe(os === 'web');
+        if (os !== 'web') expect(texts(screen.root as never)).not.toContain('$69');
+        await screen.unmount();
+    });
+
+    it('opens the yearly checkout from the yearly view', async () => {
+        const requests: unknown[] = [];
+        const cleanup = await bindPlanCheckout(() => freeOnCloud([yearlyPlus]), [], undefined, requests);
+        try {
+            const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+            await vi.waitFor(() => expect(screen.findByTestId('plan-ladder-cta-plus')).toBeTruthy());
+            await screen.pressByTestIdAsync('plan-interval:year');
+            const before = modal.show!.mock.calls.length;
+            await screen.pressByTestIdAsync('plan-ladder-cta-plus');
+            const sheet = sheetSince(before);
+            expect(sheet.interval).toBe('year');
+            await act(async () => { await (sheet.onConfirm as (interval: string) => Promise<unknown>)('year'); });
+            expect(requests).toEqual([expect.objectContaining({ product: 'plan:plus:year' })]);
+            await screen.unmount();
+        } finally {
+            await cleanup();
+        }
+    });
+
+    it('opens on how the person pays, and changes the period of their plan through the billed change, without a thank-you', async () => {
+        const changeRequests: unknown[] = [];
+        const cleanup = await bindPlanCheckout(() => ({
+            ...freeOnCloud([yearlyPlus]),
+            plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: Date.UTC(2027, 11, 12), renews: true, graceEndsAt: null, overdue: false, interval: 'month' },
+        }), changeRequests);
+        try {
+            const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+            await vi.waitFor(() => expect(screen.findAllByTestId('plan-ladder-current-plus').length).toBeGreaterThan(0));
+            await screen.pressByTestIdAsync('plan-interval:year');
+            const before = modal.show!.mock.calls.length;
+            await screen.pressByTestIdAsync('plan-ladder-switch-interval');
+            const sheet = sheetSince(before);
+            expect(sheet).toMatchObject({ interval: 'year', billedInterval: 'month' });
+            const opened = modal.show!.mock.calls.length;
+            let result: unknown;
+            await act(async () => { result = await (sheet.onConfirm as (interval: string) => Promise<unknown>)('year'); });
+            expect(result).toBe('changed');
+            expect(changeRequests).toEqual([{ offerId: 'plus', interval: 'year' }]);
+            expect(modal.show!.mock.calls.length).toBe(opened);
             await screen.unmount();
         } finally {
             await cleanup();
@@ -667,7 +732,7 @@ describe('PlanSupporterScreen', () => {
             const sheet = shows.slice(before).map(([config]) => config.props).find((props) => typeof props?.onConfirm === 'function');
             expect(sheet).toEqual(expect.objectContaining({ target: expect.objectContaining({ id: 'plus' }), current: expect.objectContaining({ id: 'free' }) }));
             let result: unknown;
-            await act(async () => { result = await (sheet!.onConfirm as () => Promise<unknown>)(); });
+            await act(async () => { result = await (sheet!.onConfirm as (interval: string) => Promise<unknown>)('month'); });
             expect(result).toBe('opened');
             current = {
                 ...freeOnCloud([plus]),
@@ -1182,5 +1247,45 @@ describe('PlanSupporterScreen', () => {
         const before = modal.show!.mock.calls.length;
         await screen.pressByTestIdAsync('plan-support-again');
         expect(modal.show!.mock.calls.slice(before).map(([config]) => config.props)).toEqual([expect.objectContaining({ initialInterval: 'once' })]);
+    });
+
+    it('honors the Account Action policy before changing the Supporter ring', async () => {
+        const accountId = 'supporter-ring-account';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({
+            name: 'Supporter Home', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true, paidPlansEnabled: true,
+            credentials: { token: createServedHomeAccountToken(accountId, true) },
+        });
+        const previousScopes = { profileScope: storage.getState().profileScope, settingsScope: storage.getState().settingsScope };
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        storage.setState({ profileScope: { serverId, accountId }, settingsScope: { serverId, accountId } });
+        const features = publishPlansFeatures(serverId, true);
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        homes.answer(serverId, '/v1/account/plan', { body: {
+            ...freeOnCloud([]), supporter: { active: true, since: 1, number: 7, recurringSince: null },
+        } });
+        const ringRequests: unknown[] = [];
+        homes.answer(serverId, 'PUT /v1/account/supporter/ring', { select: input => {
+            ringRequests.push(input);
+            return { body: { visible: true } };
+        } });
+        try {
+            const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+            await vi.waitFor(() => expect(screen.findByTestId('plan-supporter-ring')).toBeTruthy());
+            await homes.setActionPolicy(serverId, SUPPORTER_RING_SET_ACTION_ID_V1, 'ui', 'off');
+            await screen.pressByTestIdAsync('plan-supporter-ring');
+            expect(ringRequests).toEqual([]);
+
+            await homes.setActionPolicy(serverId, SUPPORTER_RING_SET_ACTION_ID_V1, 'ui', 'allowed');
+            await screen.pressByTestIdAsync('plan-supporter-ring');
+            await vi.waitFor(() => expect(ringRequests).toEqual([{ visible: true }]));
+            await screen.unmount();
+        } finally {
+            await homes.reset();
+            storage.setState(previousScopes);
+        }
     });
 });

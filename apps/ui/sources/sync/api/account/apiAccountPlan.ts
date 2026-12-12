@@ -73,9 +73,9 @@ export async function fetchAccountPlan(signal?: AbortSignal, request: ServerFetc
     return { kind: 'ok', plan: AccountPlanResponseV1Schema.parse(await response.json()) };
 }
 
-export async function fetchAccountPlanSwitchEstimate(planId: string, signal: AbortSignal) {
+export async function fetchAccountPlanSwitchEstimate(planId: string, interval: 'month' | 'year', signal: AbortSignal) {
     const path = ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH;
-    const query = new URLSearchParams({ product: `plan:${planId}:month` });
+    const query = new URLSearchParams({ product: `plan:${planId}:${interval}` });
     return serverFetch(`${path}?${query}`, { method: 'GET', signal }, undefined, async (response) => {
         if (response.status === 404 || response.status === 503) return null;
         if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));

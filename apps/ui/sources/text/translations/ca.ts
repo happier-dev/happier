@@ -1,5 +1,6 @@
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
+import { planIntervalTranslations } from './planIntervalTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
@@ -1412,6 +1413,7 @@ function plural({ count, singular, plural }: { count: number; singular: string; 
  */
 export const ca: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['ca'],
+    planInterval: planIntervalTranslations['ca'],
     machineMaintenance: machineMaintenanceTranslations['ca'],
     localModels: localModelsTranslations['ca'],
     sessionRowLayout: {

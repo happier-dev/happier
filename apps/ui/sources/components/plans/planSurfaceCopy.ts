@@ -40,11 +40,16 @@ export function formatPlanRestoreActionError(errorCode: string | undefined): str
     return errorCode === 'billing_restore_unavailable' ? t('planSurface.restoreUnavailable') : t('planSurface.checkFailed');
 }
 
+/** How a plan bills: by the month, or by the year where the Home offers a yearly price. */
+export type PlanInterval = PlanPriceV1['interval'];
+
 export type PlanLadderColumn = Readonly<{
     id: string;
     name: string;
     /** Null for the base tier, which costs nothing. */
     price: PlanPriceV1 | null;
+    /** The same plan paid once a year, where the Home offers it and this app sells through the web checkout. */
+    yearlyPrice?: PlanPriceV1 | null;
     limits: AccountLimitsV1;
     current: boolean;
     /** The Home takes no new subscriptions on this plan ("Beta full"); its subscribers keep it. */
@@ -53,6 +58,32 @@ export type PlanLadderColumn = Readonly<{
 
 export function monthlyPrice(plan: Pick<PlanDefinitionV1, 'prices'>): PlanPriceV1 | null {
     return plan.prices.find((price) => price.interval === 'month') ?? null;
+}
+
+function yearlyPrice(plan: Pick<PlanDefinitionV1, 'prices'>): PlanPriceV1 | null {
+    return showsHostedPrices() ? plan.prices.find((price) => price.interval === 'year') ?? null : null;
+}
+
+/** The period a plan is bought in when the page shows `interval`: yearly only where the plan has a yearly price. */
+export function planColumnInterval(column: PlanLadderColumn, interval: PlanInterval): PlanInterval {
+    return interval === 'year' && column.yearlyPrice ? 'year' : 'month';
+}
+
+export function planColumnPrice(column: PlanLadderColumn, interval: PlanInterval): PlanPriceV1 | null {
+    return planColumnInterval(column, interval) === 'year' ? column.yearlyPrice! : column.price;
+}
+
+/** What one month of a yearly price comes to, rounded up so twelve of them never read less than the bill. */
+export function yearlyPricePerMonth(price: PlanPriceV1): PlanPriceV1 {
+    return { ...price, interval: 'month', amountMinor: Math.ceil(price.amountMinor / 12) };
+}
+
+/** What a year costs less than twelve monthly payments ("$14.88"); null where it saves nothing. */
+export function yearlySaving(column: Pick<PlanLadderColumn, 'price' | 'yearlyPrice'>): string | null {
+    const { price, yearlyPrice: year } = column;
+    if (!price || !year || price.currency !== year.currency) return null;
+    const saved = price.amountMinor * 12 - year.amountMinor;
+    return saved > 0 ? formatMinorAmount(saved, year.currency) : null;
 }
 
 const withoutVoice = (limits: AccountLimitsV1): AccountLimitsV1 => ({ ...limits, voiceMinutesPerMonth: 0, voiceConcurrentSessions: 0 });
@@ -107,6 +138,7 @@ export function buildPlanLadder(params: Readonly<{
             id: plan.id,
             name: plan.name,
             price: monthlyPrice(plan),
+            yearlyPrice: yearlyPrice(plan),
             limits: plan.limits,
             current: plan.id === params.currentPlanId,
             full: plan.full === true,
@@ -329,23 +361,27 @@ export function shownHostedAmount(amountMinor: number, currency: string, locale?
     return showsHostedPrices() ? formatMinorAmount(amountMinor, currency, locale) : null;
 }
 
-/** "Renews 12 Jan 2027 · $6.99 a month", or the date alone where the price is not shown ({@link shownPlanPrice}). */
-function formatPlanRenewal(endsAt: number, price: PlanPriceV1 | null): string {
-    const date = formatPlanDate(endsAt);
-    const shown = shownPlanPrice(price);
-    return shown ? t('planSurface.planRenewsLine', { date, price: shown.amount }) : t('planSurface.planRenewsOn', { date });
-}
-
+/**
+ * Where the person's plan stands: "Renews 12 Jan 2027 · $6.99 a month", or the date alone where the price they pay is
+ * not shown ({@link shownPlanPrice}) or no longer offered. `prices` are the plan's own offered prices.
+ */
 export function formatPlanPeriod(
     plan: NonNullable<AccountPlanResponseV1['plan']>,
-    price: PlanPriceV1 | null,
+    prices: readonly PlanPriceV1[],
 ): string | null {
     if (!plan.renews && plan.graceEndsAt !== null) {
         return t('planSurface.planGraceEndsLine', { date: formatPlanDate(plan.graceEndsAt) });
     }
     if (plan.endsAt === null) return null;
-    return plan.renews ? formatPlanRenewal(plan.endsAt, price)
-        : t('planSurface.planEndsLine', { date: formatPlanDate(plan.endsAt) });
+    const date = formatPlanDate(plan.endsAt);
+    if (!plan.renews) return t('planSurface.planEndsLine', { date });
+    const interval = plan.interval ?? 'month';
+    const next = plan.nextInterval ?? interval;
+    const offered = prices.find((price) => price.interval === next);
+    const price = offered ? shownPlanPrice(offered)?.amount : undefined;
+    if (price === undefined) return t('planSurface.planRenewsOn', { date });
+    if (next === 'year') return t('planInterval.renewsLine', { date, price });
+    return interval === 'year' ? t('planInterval.monthlyFromLine', { date, price }) : t('planSurface.planRenewsLine', { date, price });
 }
 
 /** Storage in the app's one byte convention (decimal units, as every storage figure in Happier). */

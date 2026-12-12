@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { Platform } from 'react-native';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { AccountLimitsV1, AccountPlanResponseV1, PlanDefinitionV1 } from '@happier-dev/protocol';
 
@@ -8,6 +9,7 @@ import {
     buildPlanLadder,
     formatMinorAmount,
     formatPlanCheckoutActionError,
+    formatPlanPeriod,
     formatPlanRestoreActionError,
     formatStorageBytes,
     monthlyPrice,
@@ -249,5 +251,40 @@ describe('Beta full plans (U3)', () => {
         expect(ladder.map((column) => [column.id, column.full])).toEqual([['plus', true], ['pro', false]]);
         expect(formatPlanCheckoutActionError('plan_capacity_reached')).toBe(t('planSurface.planFullRefusal'));
         expect(t('planSurface.planFullRefusal')).not.toBe(formatPlanCheckoutActionError('checkout_open_failed'));
+    });
+});
+
+describe('yearly plans', () => {
+    const platformOS = Platform.OS;
+    beforeEach(() => { Platform.OS = 'web'; });
+    afterEach(() => { Platform.OS = platformOS; });
+
+    const month = { interval: 'month', amountMinor: 699, currency: 'usd' } as const;
+    const year = { interval: 'year', amountMinor: 6900, currency: 'usd' } as const;
+    const endsAt = Date.UTC(2027, 11, 12, 12);
+    const member = { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt, renews: true, graceEndsAt: null, overdue: false } as const;
+
+    it('carries a yearly price into the ladder on the web only', () => {
+        const plans = [{ ...plan('plus', 699, 500), prices: [month, year] }];
+        const ladder = () => buildPlanLadder({ baseLimits: null, plans, currentPlanId: null });
+        expect(ladder()[0]).toMatchObject({ price: month, yearlyPrice: year });
+        for (const os of ['ios', 'android'] as const) {
+            Platform.OS = os;
+            expect(ladder()[0]?.yearlyPrice ?? null).toBeNull();
+        }
+    });
+
+    it('states the price the person really pays at the next date, and none it does not know', () => {
+        expect(formatPlanPeriod(member, [month, year])).toContain('$6.99');
+        const yearly = formatPlanPeriod({ ...member, interval: 'year' }, [month, year])!;
+        expect(yearly).toContain('$69 a year');
+        expect(yearly).not.toContain('$6.99');
+        const ending = formatPlanPeriod({ ...member, interval: 'year', nextInterval: 'month' }, [month, year])!;
+        expect(ending).toContain('$6.99 a month');
+        expect(ending).not.toContain('$69 ');
+        // Yearly was withdrawn from sale: its subscriber keeps it, and the page has no price to print for it.
+        const withdrawn = formatPlanPeriod({ ...member, interval: 'year' }, [month])!;
+        expect(withdrawn).toContain('2027');
+        expect(withdrawn).not.toContain('$');
     });
 });

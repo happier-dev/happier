@@ -1,3 +1,4 @@
+import { planIntervalTranslations } from './planIntervalTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
@@ -1554,6 +1555,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         starWithCount: ({ count }: { count: string }) => `加星 · ${count}`,
         starOnGitHub: "在 GitHub 上為 Happier 加星",
         starredOnGitHub: "已在 GitHub 加星，謝謝！",
+    planInterval: planIntervalTranslations['zh-Hant'],
     },
     planSurface: {
         estimatedBeforeTax: "稅前估算",

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1, HAPPIER_CLOUD_YEARLY_PLUS_PRICE_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type {
     AccountLimitsV1,
     AccountPlanResponseV1,
@@ -9,7 +9,7 @@ import type {
 import { PlanSupporterBody } from '@/components/settings/plans/PlanSupporterScreen';
 import type { AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 
-export const PLANS_SPECIMEN_STATES = ['plus', 'free', 'selfhosted', 'lowering-one', 'lowering-several'] as const;
+export const PLANS_SPECIMEN_STATES = ['plus', 'free', 'selfhosted', 'lowering-one', 'lowering-several', 'yearly-offer', 'yearly-monthly', 'yearly', 'yearly-ending', 'yearly-no-estimate'] as const;
 export type PlansSpecimenState = (typeof PLANS_SPECIMEN_STATES)[number];
 
 const DAY_MS = 86_400_000;
@@ -88,7 +88,39 @@ function plusMonth(plan: AccountLimitsV1, nowMs: number): NonNullable<AccountPla
     };
 }
 
+/** Plus sold by the month and the year: to a Free person, a monthly one, a yearly one, and one going back to monthly. */
+function yearly(state: PlansSpecimenState, nowMs: number): AccountPlanResponseV1 {
+    const base = response(state === 'yearly-offer' ? 'free' : 'plus', nowMs);
+    const { planId, ...price } = HAPPIER_CLOUD_YEARLY_PLUS_PRICE_V1;
+    const pays = state === 'yearly' || state === 'yearly-ending' ? 'year' : 'month';
+    return {
+        ...base,
+        plan: base.plan && {
+            ...base.plan,
+            interval: pays,
+            ...(pays === 'year' ? { endsAt: nowMs + 212 * DAY_MS } : {}),
+            ...(state === 'yearly-ending' ? { nextInterval: 'month' as const } : {}),
+        },
+        offers: base.offers && {
+            ...base.offers,
+            billingReference: 'account',
+            plans: base.offers.plans.map((plan) => plan.id === planId ? { ...plan, prices: [...plan.prices, price] } : plan),
+        },
+    };
+}
+
+/** What the Home answers before a change of plan or period, for the states that can make one. */
+function estimate(state: PlansSpecimenState, data: AccountPlanResponseV1) {
+    return async (planId: string, interval: 'month' | 'year') => {
+        if (state === 'yearly-no-estimate') return null;
+        if (interval === 'year') return { amountMinor: 6_201, currency: 'usd' };
+        if (planId === data.plan?.id) return { amountMinor: 0, currency: 'usd', startsAt: new Date(data.plan.endsAt!).toISOString() };
+        return data.plan?.interval === 'year' ? { amountMinor: 0, currency: 'usd', creditMinor: 2_108 } : { amountMinor: 1_201, currency: 'usd' };
+    };
+}
+
 function response(state: PlansSpecimenState, nowMs: number): AccountPlanResponseV1 {
+    if (state.startsWith('yearly')) return yearly(state, nowMs);
     if (state === 'lowering-one' || state === 'lowering-several') {
         return lowering(state === 'lowering-several', nowMs, response('free', nowMs));
     }
@@ -143,10 +175,13 @@ function response(state: PlansSpecimenState, nowMs: number): AccountPlanResponse
  * body; the upgrade and Supporter sheets open from its own buttons.
  */
 export function PlansSpecimen(props: Readonly<{ state: PlansSpecimenState }>) {
-    const entry = React.useMemo<AccountPlanEntry>(() => {
+    const { state } = props;
+    const { entry, loadSwitchEstimate } = React.useMemo(() => {
         const nowMs = Date.now();
-        return { data: response(props.state, nowMs), status: 'ready', readAtMs: nowMs };
-    }, [props.state]);
-    const paidPlans = props.state !== 'selfhosted';
-    return <PlanSupporterBody plans={paidPlans} supporter entry={entry} paidPlans={paidPlans} isOfficialCloud={paidPlans} hostedVoice />;
+        const data = response(state, nowMs);
+        return { entry: { data, status: 'ready', readAtMs: nowMs } satisfies AccountPlanEntry, loadSwitchEstimate: estimate(state, data) };
+    }, [state]);
+    const paidPlans = state !== 'selfhosted';
+    return <PlanSupporterBody plans={paidPlans} supporter entry={entry} loadSwitchEstimate={loadSwitchEstimate}
+        paidPlans={paidPlans} isOfficialCloud={paidPlans} hostedVoice />;
 }

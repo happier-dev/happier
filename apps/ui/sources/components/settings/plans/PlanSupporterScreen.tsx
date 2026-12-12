@@ -11,10 +11,11 @@ import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, B
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SUPPORTER_GITHUB_LINK_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
-import { accountPlanOnHome, buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, monthlyPrice, planCheckoutActionFailure, shownHostedAmount } from '@/components/plans/planSurfaceCopy';
+import { accountPlanOnHome, buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanDate, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planColumnInterval, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
 import { checkCheckoutReceipt } from '@/components/plans/offer/checkCheckoutReceipt';
 import { showSupporterThanks } from '@/components/plans/offer/SupporterThanks';
+import { PlanIntervalSwitch } from '@/components/plans/offer/PlanIntervalSwitch';
 import { PlanLadder, planLadderFootnote } from '@/components/plans/offer/PlanLadder';
 import { showPlanUpgradeSheet } from '@/components/plans/offer/PlanUpgradeSheet';
 import { CompanyPassGroup, PlanAddOns } from './PlanAddOns';
@@ -135,7 +136,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const storeCheckout = supportsStoreCheckout();
     const purchasable = hostedCheckout || storeCheckout;
     const contentWidth = { maxWidth: useLayoutMaxWidth() };
-    const accountBilling = usesAccountBilling();
+    const accountBilling = usesAccountBilling(entry.data);
     const [width, setWidth] = React.useState(0);
     const compact = width > 0 && width < COMPACT_BELOW_PX;
     const [pendingCheckout, setPendingCheckout] = React.useState<{
@@ -148,6 +149,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const [busyPlanId, setBusyPlanId] = React.useState<string | null>(null);
     const [inlineError, setInlineError] = React.useState<string | null>(null);
     const [checking, setChecking] = React.useState(false);
+    const [chosenInterval, setChosenInterval] = React.useState<PlanInterval | null>(null);
 
     const data = React.useMemo(() => entry.data && accountPlanOnHome(entry.data, { hostedVoice }), [entry.data, hostedVoice]);
     // A self-hosted server cannot say which number Cloud would issue next, so the preview asks Cloud.
@@ -190,7 +192,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     }, [data?.offers?.supporter, openSupporterSheet, props.prefilledSupporterCode, props.showSupporterOffer]);
 
     const startCheckout = React.useCallback(async (
-        chosenId: string, scope = captureActiveServerAccountScopeLifetime(), changeSubscription = false,
+        chosenId: string, interval: PlanInterval, scope = captureActiveServerAccountScopeLifetime(), changeSubscription = false,
     ): Promise<CheckoutOpenResult | 'changed'> => {
         if (!scope?.isCurrent()) return 'unavailable';
         setBusyPlanId(chosenId);
@@ -199,13 +201,14 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             const context = { surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId } as const;
             const editionLabel = data?.offers?.plans.find(plan => plan.id === chosenId)?.name ?? chosenId;
             if (changeSubscription) {
-                const result = await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, { offerId: chosenId }, context);
+                const result = await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, { offerId: chosenId, ...(interval === 'year' ? { interval } : {}) }, context);
                 if (!scope.isCurrent()) return 'unavailable';
                 if (!result.ok) return planCheckoutActionFailure(result.errorCode);
-                if (result.result.status === 'changed') showSupporterThanks({ editionLabel, profileName: firstName ?? null });
+                // Paying the same plan by the other period is a setting, not a purchase to celebrate.
+                if (result.result.status === 'changed' && chosenId !== planId) showSupporterThanks({ editionLabel, profileName: firstName ?? null });
                 return 'changed';
             }
-            const result = await actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId: chosenId, interval: 'month' }, context);
+            const result = await actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId: chosenId, interval }, context);
             if (!scope.isCurrent()) return 'unavailable';
             if (!result.ok) return planCheckoutActionFailure(result.errorCode);
             if (result.result.storePurchaseCompleted) {
@@ -217,7 +220,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         } finally {
             setBusyPlanId(null);
         }
-    }, [actions, data?.offers?.plans, firstName]);
+    }, [actions, data?.offers?.plans, firstName, planId]);
 
     /** Resolves to what went wrong, for the sheet that asked; null while the checkout is still open or once it is done. */
     const checkAgain = React.useCallback(async (): Promise<string | null> => {
@@ -307,7 +310,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
 
     const title = planSurfaceTitle({ paidPlans });
     const currentPlan = paidPlans && data?.plan ? data.plan : null;
-    const currentPlanPrice = currentPlan ? monthlyPrice(data?.offers?.plans.find((plan) => plan.id === currentPlan.id) ?? { prices: [] }) : null;
+    const planPeriod = data?.plan ? formatPlanPeriod(data.plan, data.offers?.plans.find((plan) => plan.id === planId)?.prices ?? []) : null;
     const manageable = Boolean(currentPlan) && (hostedCheckout || (storeCheckout && (currentPlan?.source === 'app_store' || currentPlan?.source === 'play')));
     const hero = paidPlans ? (
         <SettingsPageHeader
@@ -319,7 +322,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                     <Text style={styles.statusLine}>
                         {[
                             t('planSurface.youreOn', { plan: currentPlan?.name ?? t('planSurface.free') }),
-                            currentPlan ? formatPlanPeriod(currentPlan, currentPlanPrice) : null,
+                            currentPlan ? planPeriod : null,
                         ].filter(Boolean).join(' · ')}
                     </Text>
                     {currentPlan?.overdue ? <Text style={styles.overdue}>{t('planSurface.overdue')}</Text> : null}
@@ -361,8 +364,6 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     }
 
     const offers = data.offers;
-    const memberPlanPeriod = data.plan ? formatPlanPeriod(data.plan,
-        monthlyPrice(offers?.plans.find((plan) => plan.id === data.plan?.id) ?? { prices: [] })) : null;
     const ladder = paidPlans && offers
         ? buildPlanLadder({ baseLimits: offers.baseLimits, plans: offers.plans, currentPlanId: planId })
         : [];
@@ -374,30 +375,49 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const reportCheckout = (result: CheckoutOpenResult | 'changed') => {
         if (result !== 'opened' && result !== 'changed') setInlineError(formatPlanCheckoutError(result));
     };
-    // A plan above the person's opens its upgrade sheet; with no current column to compare, checkout opens directly.
-    const choosePlan = (chosenId: string) => {
+    // The switch exists only where a plan has a yearly price; it opens on how the person already pays.
+    const yearlyOffered = ladder.some((column) => column.yearlyPrice);
+    const billedInterval = data.plan?.interval ?? 'month';
+    const interval = chosenInterval ?? billedInterval;
+    // A subscription bought here changes in place; every other plan starts in the checkout.
+    const changeSubscription = hostedCheckout && accountBilling
+        && data.plan?.source === 'polar' && data.plan.via === 'account' && data.plan.graceEndsAt === null;
+    // A plan above the person's opens its upgrade sheet, their own opens it to bill the other way; with no current
+    // column to compare, checkout opens directly.
+    const choosePlan = (chosenId: string, chosenPeriod: PlanInterval) => {
         const target = ladder.find((column) => column.id === chosenId);
         if (!target || !currentColumn) {
-            void startCheckout(chosenId).then(reportCheckout);
+            void startCheckout(chosenId, target ? planColumnInterval(target, chosenPeriod) : 'month').then(reportCheckout);
             return;
         }
         const loadEstimate = props.loadSwitchEstimate;
         const checkoutScope = captureActiveServerAccountScopeLifetime();
-        const changeSubscription = hostedCheckout && accountBilling
-            && data.plan?.source === 'polar' && data.plan.via === 'account' && data.plan.graceEndsAt === null;
         const estimateScope = loadEstimate && changeSubscription ? checkoutScope : null;
         upgradeSheet.current = showPlanUpgradeSheet({
             current: currentColumn,
             target,
+            interval: chosenPeriod,
+            billedInterval,
             billedBy: storeCheckout && !hostedCheckout ? billedByLabel(Platform.OS === 'android' ? 'play' : 'app_store')
                 : hostedCheckout ? HOSTED_CHECKOUT_SELLER : null,
             ...(estimateScope && estimateScope.scope.accountId === accountId && loadEstimate ? {
                 estimateScope,
-                loadSwitchEstimate: (signal: AbortSignal) => loadEstimate(chosenId, signal),
+                loadSwitchEstimate: (period: PlanInterval, signal: AbortSignal) => loadEstimate(chosenId, period, signal),
             } : {}),
-            onConfirm: () => startCheckout(chosenId, checkoutScope, changeSubscription),
+            onConfirm: (period) => startCheckout(chosenId, period, checkoutScope, changeSubscription),
             checkout: sheetCheckout,
         });
+    };
+    const switchInterval = (period: PlanInterval) => {
+        if (!planId) return;
+        // Keeping the period they already pay only drops the change that was waiting: nothing to weigh up first.
+        if (period === billedInterval) void startCheckout(planId, period, undefined, true).then(reportCheckout);
+        else choosePlan(planId, period);
+    };
+    const planBilling = {
+        interval: billedInterval,
+        ...(data.plan?.nextInterval && data.plan.nextInterval !== billedInterval && data.plan.endsAt !== null
+            ? { next: { interval: data.plan.nextInterval, date: formatPlanDate(data.plan.endsAt) } } : {}),
     };
     const isMember = data.plan !== null;
     const isSupporter = data.supporter.active && data.supporter.number !== null;
@@ -468,16 +488,20 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             {paidPlans ? <PlanQuotaSection data={data} /> : null}
 
             {paidPlans && offers ? (
-                <ItemGroup surface="none" title={t('planSurface.titlePlans')} testID="plan-print-group">
+                <ItemGroup surface="none" title={t('planSurface.titlePlans')} testID="plan-print-group"
+                    action={yearlyOffered ? <PlanIntervalSwitch value={interval} onChange={setChosenInterval} /> : undefined} actionLayout="trailing">
                     <PlanLadder
                         columns={ladder}
                         team={buildPlanLadderTeam(offers)}
                         compact={compact}
                         purchasable={purchasable}
                         busyPlanId={busyPlanId}
-                        onChoosePlan={choosePlan}
+                        interval={interval}
+                        billing={planBilling}
+                        onSwitchInterval={changeSubscription && data.plan?.renews ? switchInterval : null}
+                        onChoosePlan={(chosenId) => choosePlan(chosenId, interval)}
                         onMovePlan={hostedCheckout || storeCheckout ? () => void manage() : null}
-                        onResubscribe={lapsedPlanId ? () => void startCheckout(lapsedPlanId).then(reportCheckout) : null}
+                        onResubscribe={lapsedPlanId ? () => void startCheckout(lapsedPlanId, currentColumn ? planColumnInterval(currentColumn, interval) : 'month').then(reportCheckout) : null}
                         onSetUpTeam={() => router.push(SETTINGS_ROUTES.teams)}
                     />
                     <PlanFootnotes>
@@ -486,7 +510,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                         ) : null}
                         {/* How the plans bill, and the terms that govern buying one (+ Apple's EULA in the iOS app). */}
                         <PlanFootnote>
-                            <PurchaseLegalFinePrint lead={planLadderFootnote({ purchasable })} />
+                            <PurchaseLegalFinePrint lead={planLadderFootnote({ purchasable, yearly: yearlyOffered })} />
                         </PlanFootnote>
                     </PlanFootnotes>
                     {pendingCheckout?.scope.isCurrent() ? (
@@ -550,7 +574,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                                 <Text style={styles.planName} accessibilityRole="header">
                                     {t('planSurface.planHeading', { plan: data.plan.name })}
                                 </Text>
-                                {memberPlanPeriod ? <Text style={styles.planStatus}>{memberPlanPeriod}</Text> : null}
+                                {planPeriod ? <Text style={styles.planStatus}>{planPeriod}</Text> : null}
                             </View>
                             <Text style={styles.thanksLine}>
                                 {firstName ? t('planSurface.thankYouName', { name: firstName }) : t('planSurface.thankYou')}
