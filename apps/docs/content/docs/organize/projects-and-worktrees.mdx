@@ -440,6 +440,26 @@ The project overview stays anchored to the base repository, while the selected c
 - terminal launches
 - the default folder when you start a new session from that project
 
+## Copy local configuration into a worktree (0.3 development)
+
+Put a `.worktreeinclude` file at the root of the source checkout to select local
+files to copy when Happier creates a Git worktree. Enter one relative path or
+glob per line. Lines starting with `#` are comments.
+
+```text
+.env.local
+apps/*/.env.local
+```
+
+Happier copies regular files that Git ignores in both checkouts. It skips
+existing destination files and refuses symlinks and paths outside the checkout.
+The worktree creation result can report copied, skipped, and refused paths.
+Review refused paths before starting work that depends on those files.
+
+Workbench cleanup can show **Merged (squash/rebase match)** when Git detects
+equivalent patches on the target branch. Local changes still prevent ordinary
+worktree removal.
+
 ## Worktree service ports (0.3 development)
 
 Worktree port allocation is opt-in in the Project definition. This development

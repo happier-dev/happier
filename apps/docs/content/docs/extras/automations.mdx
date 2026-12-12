@@ -256,9 +256,10 @@ the selected Machine or uses compute on a managed Sandbox. Use **Test step**
 to inspect its result. When you pin an earlier step's output, it is available
 as a mock for tests on this device.
 
-For fast classification or routing without tool calls, set a
-step's **Decision mode** (`yesno`, `choice`, or `score`), which runs with zero
-tools and validates the typed output against the declared choices or bounds.
+For classification or routing without tool calls, a Workflow definition can set
+`decisionMode` on an Agent step. The `yesno`, `choice`, and `score` modes run
+with zero tools and validate the typed output against the declared choices or
+bounds.
 Sessions and Runs started from external Event, Webhook, Channel, or Workflow
 sources default to the built-in **External / Restricted** approval profile,
 which holds mutating Actions for your approval until you choose a different

@@ -529,7 +529,7 @@ export default {
         {
           icon: 'branch',
           title: 'Git worktrees &amp; service ports',
-          text: 'Switch main checkout and live Git worktrees under one Project with isolated review comments and a dedicated service port for each worktree.',
+          text: 'Switch between the main checkout and Git worktrees in one Project, with separate review comments and service ports. The 0.3 development build can copy selected Git-ignored config into new worktrees and recognize squash- and rebase-merged branches.',
         },
         {
           icon: 'team',
