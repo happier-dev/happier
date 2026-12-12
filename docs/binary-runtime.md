@@ -146,9 +146,11 @@ Bun 1.4.2 can return a successful spawn without working input/output
 ([upstream issue](https://github.com/oven-sh/bun/issues/25822)). Module-load success
 therefore cannot establish backend usability. Re-enable native POSIX selection
 only after the bundled runtime passes interactive input/output and cleanup checks.
-The relay requires Python 3, applies the initial window size, and reports
+The relay requires Python 3. It sets the child's `TERM` from the requested PTY
+name when provided, applies the initial window size, and reports
 `terminal_resize_unavailable` for subsequent resizes. Node-hosted and Windows
-backend selection are unchanged.
+backend selection are unchanged. Holder-backed interactive shells receive the
+same terminal type through the holder's command environment.
 
 In 0.3 development, remote SSH machine setup installs the selected CLI through
 the canonical first-party payload installer after host trust and before relay
@@ -350,7 +352,9 @@ preparation. The path must be absolute on the Home's preparation host. Preparati
 copies registered foreign-target archives into its own retained output and verifies
 the copied bytes against the producer's SHA-256. Targets being built locally keep
 the local producer. Bundle reuse includes the registered target/digest list;
-removing or replacing a registration requires preparation again. After every mac-host rebuild, re-register its new archive path and SHA-256 before preparing the Home again. No Linux-to-Mac
+removing or replacing a registration requires preparation again. After every
+mac-host rebuild, re-register its new archive path and SHA-256 before preparing
+the Home again. No Linux-to-Mac
 cross-build or public fallback is introduced. Home captures its own descriptor in the
 existing Create admission. Update/Retry receives a new Home-owned snapshot through
 its admitted root or the existing authenticated Account context response; requester
@@ -822,8 +826,9 @@ This does not copy or migrate credentials from a previous data home.
   Terminal offers cleanup before app removal; success quits the app. The native owner excludes
   running setup tasks and blocks new ones through shutdown. Windows NSIS/MSI removal invokes the
   same `hsetup desktop uninstall` owner before deleting app files; updates preserve components.
-  Real Windows removal refuses a running Desktop app; quit normally and retry. Normal Quit waits
-  for active native setup or component removal, so it cannot abandon an in-flight helper.
+  Real Windows removal refuses a running Desktop app; quit normally and retry. If a native
+  system task is active, including a tray status refresh, the desktop shell keeps the Quit request
+  and reruns its normal shutdown policy after the last executor or component cleanup finishes.
   Older NSIS installers can invoke a newer uninstaller in place during replacement without an
   update flag. Those ambiguous in-place invocations preserve components; explicit in-place
   administrative removal therefore needs the settings action or helper cleanup first.
@@ -2121,7 +2126,10 @@ unrelated history; the controller marks mirror Stacks and producers with
 `HAPPIER_STACK_SOURCE_MIRROR=1` and `canResolveSourceRevisions` never reads it),
 so the controller writes a finite revision description (revision tree listing,
 Git blobs for tracked paths within the selected workspace owners, untracked authored paths,
-overlay digests), and each host's worker deletes it after use. Every host keeps
+overlay digests), and each host's worker deletes it after use. In committed-mode
+development, worker startup checks and flushes each target's primary checkout
+mirror. The committed worktree supplies the revision description and Git bytes.
+Every host keeps
 its existing capture (installed dependencies and ignored generated outputs
 unchanged) and then applies the description: tracked paths must equal the
 revision's blob and are restored from it; a difference with no shipped blob is
@@ -2307,6 +2315,9 @@ named cuts, excluding explicitly replaced cuts, plus the current verified-ref
 cut even when no Stack selects it. While the ref is absent, the legacy green
 record remains the fallback. Advancing the ref does not change naming order.
 Other products follow ordinary retention.
+Source revision-tree retention also preserves the base selected by checkout HEAD,
+along with named cuts and bases still referenced by live or selected trees.
+Mirrors without a local Git checkout retain the newest ready base.
 Remote commands carry the controller's retained-cut result through the existing
 command environment, so execution-host mirrors do not need a separate naming registry.
 Naming does not move the proven pointer; historical `READY ... phase=systemic_ruling`
@@ -2334,12 +2345,13 @@ worker headless. Successful replacement smoke is retained in the Stack's writabl
 export), and database provider. Missing identities and failed smoke never reuse
 a receipt. Receipt publication failure is logged and preserves the successful smoke result.
 
-Pinned performance QA uses
-`hstack stack start <name> --runtime=source --restart --verify --rev=<commit> --ui=export`.
-Its readiness check requires the production UI selected by that reload. The
-server host can adopt an existing shared export, or the reload can request the
-producer's shared export for that cut. A borrowed Expo UI cannot satisfy this
-check. Moving-source development can continue to use borrowed Expo.
+In 0.3 development, borrowed UI readiness waits through an owned repo-dev restart.
+The restart controller attaches its actual successor before stopping the incumbent;
+the successor adopts the existing owner-exit observer before background handoff.
+Expo readiness or a terminal controller, runner, or Expo failure settles that
+restart result, including remotely placed services. QA verification receives the
+producer's typed failure. A source selection without an attached restart publisher
+remains an unavailable UI observation.
 
 Same-host Stacks sharing
 the configured source-products store reuse completed read-only web bytes when
@@ -2356,6 +2368,19 @@ export without changing another Stack's shared bytes. Export mode has no Metro
 process or hot reload. `--ui=borrowed` explicitly selects the default moving Expo
 producer. Code preparation precedes an explicit UI export,
 and one-shot bundlers release their services rather than retain idle heaps in the Stack lifecycle owner.
+
+In 0.3 development, command-replica retirement persists its intent before querying
+Mutagen; the next managed `hstack dev-targets sync-service start` retries pending
+work. Mutagen 0.18.1 termination leaves endpoint caches behind, so the shared
+Mutagen runtime owner removes only the terminated session's exact `_alpha` and
+`_beta` cache files in its controller data directory. A successful inventory can
+also settle a previously owned pending session's absence. Failed termination
+preserves caches; failed cleanup retains pending intent beside the termination
+result. Session-only project repair preserves the source and replacement project.
+The lock owner removes an empty waiter directory when its last participant exits.
+Native CLI auto-start alone does not drain retirement, and remote-agent cache
+directories remain outside this controller cleanup contract.
+
 On a live checkout, `hstack stack daemon <name> start|restart`
 prepares current daemon and plugin code on the observed host. A revision-pinned
 Stack relaunches the selected daemon and uses a Stack reload to change revision.
@@ -2466,7 +2491,6 @@ node apps/stack/bin/hstack.mjs stack happier <stack> --identity=<name> -- self _
   --component happier-cli --channel <identity channel> --payload-root "$stage/payload" \
   --version local-<guest payload identity> --managed-guest
 ```
-
 
 Controller CLI/auth uses its own retained
 source bundle without replacing the remote role identities. Built QA uses `--runtime=built` and the
@@ -2812,8 +2836,11 @@ Renamed and directory-index entrypoints are owned by
 `packages/protocol/export-aliases.json`; tests, declaration inputs and fixture
 support stay private. Run Protocol's `generate:exports` command after adding or
 moving a public module, or let local workspace preparation refresh the map before
-capture, then commit the resulting map. AUTO prepares the controller's map before
-synchronization; workers verify the synchronized map without writing it.
+capture, then commit the resulting map. AUTO prepares the primary checkout's map
+on the controller before synchronization. With `--repo`, the executing worker runs
+the existing Protocol preparation/verification after dependency bootstrap, so the
+controller's selected worktree needs no local install for that preparation.
+Workers verify the synchronized map without writing it.
 Preparation delegates to the same atomic,
 idempotent generator, which requires the development TypeScript tooling. CI and
 artifact/package publication verify the committed map without writing. Captured

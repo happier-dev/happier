@@ -32,7 +32,7 @@ function unavailableTarget({ target, producerStackName, reason, cause, refusal }
 
 /** Use the existing source mirror/transport; the execution host's producer
  * owns compilation, matching and publication in its existing source-bundles. */
-export async function prepareSourceRuntimeProducerOnTarget({ target, repoDir, producerStackBaseDir,
+export async function prepareSourceRuntimeProducerOnTarget({ target, repoDir, syncSourceDir = repoDir, producerStackBaseDir,
   producerStackName, components, sourceCapturedAfter, sourceRevisionDescriptorPath, web, env = process.env, signal, logger = console },
   executorDependencies, { transferFile = transferRuntimeFile } = {}) {
   const paths = resolveRemoteStackStatePaths(target, { stackName: producerStackName, runtimeMode: 'source-snapshot' });
@@ -59,7 +59,7 @@ export async function prepareSourceRuntimeProducerOnTarget({ target, repoDir, pr
         HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_STACK_SYNC_BUNDLED_WORKSPACES: '0', HAPPIER_STACK_SOURCE_MIRROR: '1',
         ...projectRemoteGuestCliPayloadEnvironment(env) },
       controlStdin: true, dependencyAdmission: 'skip', workspacePreparation: 'skip', provenance: 'skip',
-      env: { ...env, HAPPIER_STACK_SYNC_SOURCE_DIR: repoDir, HAPPIER_STACK_PROCESS_KIND: 'infra' },
+      env: { ...env, HAPPIER_STACK_SYNC_SOURCE_DIR: syncSourceDir, HAPPIER_STACK_PROCESS_KIND: 'infra' },
       signal, silent: true, onLine: ({ stream, line }) => {
         if (respondToSourceRevisionArchiveRequest({ stream, line, target, repoDir, transferFile, signal,
           writeControl: answer => child?.stdin.write(answer) })) return;
@@ -83,7 +83,7 @@ export async function prepareSourceRuntimeProducerOnTarget({ target, repoDir, pr
 /** Register one executor with dev's existing source watcher. Commands-only
  * hosts are actual execution hosts; configured targets outside its eligible
  * service plans remain on-demand rather than speculative cold producers. */
-export async function createSourceRuntimeProducerReload({ repoDir, stackBaseDir, stackName, servicePlans, localServicePlan,
+export async function createSourceRuntimeProducerReload({ repoDir, syncSourceDir, stackBaseDir, stackName, servicePlans, localServicePlan,
   localComponents, remoteComponents, env = process.env, signal, logger = console }, executorDependencies, transport) {
   await publishCommittedMigrationSelection({ repoDir, env });
   const authority = resolveRuntimeBuildAuthority({ rootDir: getRootDir(import.meta.url), consumerStackName: stackName,
@@ -127,7 +127,7 @@ export async function createSourceRuntimeProducerReload({ repoDir, stackBaseDir,
             ? await writeSourceRevisionDescriptor({ repoDir, identity: revision, outputDir: descriptorDir,
               components: ['server', 'daemon', 'expo'] }) : undefined;
           const requests = targets.map(target => ({ target: target.name, prepare: () => prepareSourceRuntimeProducerOnTarget({
-            target, repoDir, producerStackBaseDir: authority.producerStackBaseDir, producerStackName: authority.producerStackName,
+            target, repoDir, syncSourceDir, producerStackBaseDir: authority.producerStackBaseDir, producerStackName: authority.producerStackName,
             components: remoteComponents, sourceRevisionDescriptorPath, web: target.name === webTarget ? web : undefined,
             env, signal, logger }, executorDependencies, transport) }));
           if (placedLocalComponents.length || webTarget === 'local') requests.push({ target: 'local', prepare: async () => {

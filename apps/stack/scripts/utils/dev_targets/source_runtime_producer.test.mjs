@@ -168,11 +168,12 @@ test('rolling production reaches commands-only hosts while an unavailable peer c
   gitIn('init', '--quiet');
   gitIn('add', '-A');
   gitIn('commit', '--quiet', '-m', 'rev');
+  const syncSourceDir = fixture.path('primary-checkout');
   const services = { server: false, daemon: false, expo: false };
   const targets = ['windows', 'nl3', 'mac-disabled'].map(name => ({ name, platform: 'posix', ssh: name,
     repoDir: `/srv/${name}`, cliHomeDir: `/state/${name}` }));
   const requests = [], failures = [], uploads = [], localAttempts = [];
-  const producer = await createSourceRuntimeProducerReload({ repoDir: fixture.root, stackBaseDir: fixture.path('repo-source-fixture'),
+  const producer = await createSourceRuntimeProducerReload({ repoDir: fixture.root, syncSourceDir, stackBaseDir: fixture.path('repo-source-fixture'),
     stackName: 'repo-source-fixture', servicePlans: targets.map(target => ({ target, services,
       commands: target.name !== 'mac-disabled' })),
     localServicePlan: services,
@@ -184,7 +185,9 @@ test('rolling production reaches commands-only hosts while an unavailable peer c
       if (message.startsWith('[source-producer:local]')) localAttempts.push(message);
     } },
   }, {
-    runCaptureResult: ({ command, args }) => captureDevTargetSyncFixture(command, args),
+    runCaptureResult: ({ command, args, env }) => env.HAPPIER_STACK_SYNC_SOURCE_DIR === syncSourceDir
+      ? captureDevTargetSyncFixture(command, args)
+      : { ok: false, exitCode: 1, err: 'unable to locate requested sessions: did not match any sessions' },
     spawnProcess: input => {
       if (input.args.at(-1).includes('--remove-source-revision-upload')) return { completion: Promise.resolve({ code: 0 }) };
       requests.push(input);
