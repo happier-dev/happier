@@ -19,6 +19,7 @@ import { acquireArtifactPublicationLocksInTx, projectPlainArtifactSharingResourc
 import { captureArtifactOrphanBlobsInTx, cleanupArtifactOrphanBlobsAfterCommit, cleanupRejectedArtifactBlobUploads, discardArtifactBlobCandidate,
     prepareArtifactBlobWrite, type ArtifactBlobWriteInput, type PreparedArtifactBlobWrite } from './artifactBlobService';
 import { updateArtifactTx, type UpdateArtifactResult } from './artifactWriteService';
+import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
 type SettledDisposition = Exclude<DocEditProposalDispositionV1, { state: 'open' }>;
 type ProposalActor = Readonly<{
