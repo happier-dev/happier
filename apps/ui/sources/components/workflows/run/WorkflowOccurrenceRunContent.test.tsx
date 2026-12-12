@@ -1122,12 +1122,11 @@ describe('canonical Run page occurrence target', () => {
         expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(0);
     });
 
-    it('drops a pending Event draft when its selection changes', async () => {
+    it('shows a pending Event draft read and drops it when its selection changes', async () => {
         const { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture } =
             await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-        const { useWorkflowEventIntents } = await import('../events/WorkflowEventDetail');
-        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+        const { useWorkflowEventIntents, WorkflowPluginEventAutomateButton } = await import('../events/WorkflowEventDetail');
         const scope = captureActiveServerAccountScopeLifetime()?.scope;
         if (!scope) throw new Error('Expected the active Event feed Account');
         const body = privateDetail(run({ updatedAt: 12 }));
@@ -1162,13 +1161,14 @@ describe('canonical Run page occurrence target', () => {
         } as const;
         function ObservedEvent({ active }: { active: boolean }) {
             const intents = useWorkflowEventIntents(presentation, active, { scope });
-            return intents.automatePluginEvent ? <RoundButton testID="automate-pending-event" title="Automate"
-                onPress={intents.automatePluginEvent} /> : null;
+            return intents.automatePluginEvent ? <WorkflowPluginEventAutomateButton testID="automate-pending-event"
+                size="small" automate={intents.automatePluginEvent} /> : null;
         }
         const screen = await renderScreen(<ObservedEvent active />);
         await screen.pressByTestIdAsync('automate-pending-event');
         try {
             await definitionRead.promise;
+            expect(screen.findByTestId('automate-pending-event')?.props.accessibilityState?.busy).toBe(true);
             await screen.update(<ObservedEvent active={false} />);
         } finally {
             allowRead.resolve();

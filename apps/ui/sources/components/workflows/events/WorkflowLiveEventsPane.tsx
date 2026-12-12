@@ -39,7 +39,7 @@ import {
   useWorkflowEventPresentation,
 } from './useWorkflowEventPresentation';
 import { WorkflowEventActionBar, WorkflowEventMoreMenu, type WorkflowEventMenuItem } from './WorkflowEventActionBar';
-import { WorkflowEventCarries, useWorkflowEventIntents, useWorkflowEventMatch, type WorkflowEventMatchState } from './WorkflowEventDetail';
+import { WorkflowEventCarries, WorkflowPluginEventAutomateButton, useWorkflowEventIntents, useWorkflowEventMatch, type WorkflowEventMatchState } from './WorkflowEventDetail';
 import type { WorkflowEventPresentation } from './useWorkflowEventPresentation';
 import { createWorkflowEventRoute } from '../workflowsRoutes';
 import { WorkflowEventStartedRuns } from './WorkflowEventStartedRuns';
@@ -319,8 +319,8 @@ function LiveEventActions(props: LiveEventProps & Readonly<{
     <WorkflowEventMoreMenu items={menu} hint={presentation.title} anchorRef={intents.anchorRef} testID={`${props.testID}:more`} />
   );
   const primary = intents.automatePluginEvent ? (
-    <RoundButton testID={`${props.testID}:automate`} size={props.bar ? 'normal' : 'small'}
-      title={t('workflows.events.automatePluginEvent')} onPress={intents.automatePluginEvent} />
+    <WorkflowPluginEventAutomateButton key={eventKey} testID={`${props.testID}:automate`} size={props.bar ? 'normal' : 'small'}
+      automate={intents.automatePluginEvent} />
   ) : !canAdd ? null : (
     <RoundButton
       testID={`${props.testID}:add`}

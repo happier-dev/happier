@@ -227,7 +227,7 @@ export function useWorkflowEventIntents(
   /** The event's header: the builder opens below it, never over the event's subtitle. */
   headerRef: React.RefObject<View | null>;
   open: (() => void) | null;
-  automatePluginEvent: (() => void) | null;
+  automatePluginEvent: (() => Promise<void>) | null;
   make: (() => void) | null;
   addTo: (() => void) | null;
   addToAnchorRef: React.RefObject<View | null>;
@@ -317,18 +317,17 @@ export function useWorkflowEventIntents(
       const route = prepareWorkflowSentenceEditorEntry({}, lifetime);
       if (route) router.push(route as never);
     };
-    const retry = () => {
+    const retry = async () => {
       if (readCurrentLifetime() === null) return;
-      void openPluginDraft().catch(() => false).then(opened => {
-        if (opened || readCurrentLifetime() === null) return;
-        void Modal.alert(t('workflows.events.automatePluginEvent'), t('workflows.events.eventDraftUnavailable'), [
-          { text: t('common.cancel'), style: 'cancel' },
-          { text: t('workflows.events.startBlankDraft'), onPress: startBlank },
-          { text: t('common.retry'), onPress: retry },
-        ]);
-      });
+      const opened = await openPluginDraft().catch(() => false);
+      if (opened || readCurrentLifetime() === null) return;
+      void Modal.alert(t('workflows.events.automatePluginEvent'), t('workflows.events.eventDraftUnavailable'), [
+        { text: t('common.cancel'), style: 'cancel' },
+        { text: t('workflows.events.startBlankDraft'), onPress: startBlank },
+        { text: t('common.retry'), onPress: () => { void retry(); } },
+      ]);
     };
-    retry();
+    return retry();
   }, [openPluginDraft, router, scope]);
   const addTo = React.useCallback(() => {
     setLinking(captureActiveServerAccountScopeLifetime());
@@ -369,6 +368,15 @@ export function useWorkflowEventIntents(
     make: automatable ? () => { make(); } : null,
     addTo: automatable && linkSource !== null ? addTo : null,
   };
+}
+
+export function WorkflowPluginEventAutomateButton(props: Readonly<{
+  testID: string;
+  size: 'normal' | 'small';
+  automate: () => Promise<void>;
+}>) {
+  return <RoundButton testID={props.testID} size={props.size} action={props.automate}
+    title={t('workflows.events.automatePluginEvent')} />;
 }
 
 /**
@@ -434,15 +442,19 @@ export const WorkflowEventDetailPage = React.memo(
       { key: 'at', text: formatAsOfTime(presentation.fact.occurredAt) },
     ];
     const openTarget = presentation.open;
-    const primaryPress = automate.automatePluginEvent ?? automate.make;
-    const primaryTitle = t(automate.automatePluginEvent ? 'workflows.events.automatePluginEvent' : 'workflows.events.makeWorkflow');
-    const primaryId = automate.automatePluginEvent ? 'workflow-events:detail:automate' : 'workflow-events:detail:make';
+    const primarySize = phone ? 'normal' : 'small';
+    const primary = automate.automatePluginEvent ? (
+      <WorkflowPluginEventAutomateButton key={presentation.fact.key} testID="workflow-events:detail:automate"
+        size={primarySize} automate={automate.automatePluginEvent} />
+    ) : automate.make ? (
+      <RoundButton testID="workflow-events:detail:make" size={primarySize} title={t('workflows.events.makeWorkflow')} onPress={automate.make} />
+    ) : null;
     const phoneMenu: WorkflowEventMenuItem[] = [
       ...(automate.addTo === null ? [] : [{ id: 'add-to', title: t('workflows.events.addToAWorkflow'), run: automate.addTo }]),
       ...(automate.open === null ? [] : [{ id: 'automate', title: t('workflows.events.automate'), run: automate.open }]),
       ...(openTarget === null ? [] : [{ id: 'open', title: openTarget.label, run: () => router.push(openTarget.href as never) }]),
     ];
-    const barred = phone && primaryPress !== null;
+    const barred = phone && primary !== null;
     return (
       <View style={styles.page}>
       <ItemList testID="workflow-events:detail">
@@ -458,14 +470,7 @@ export const WorkflowEventDetailPage = React.memo(
           actionsPlacement="page"
           {...(barred ? {} : { actions: (
             <View style={styles.actions}>
-              {primaryPress === null ? null : (
-                <RoundButton
-                  testID={primaryId}
-                  size="small"
-                  title={primaryTitle}
-                  onPress={primaryPress}
-                />
-              )}
+              {primary}
               {automate.addTo === null ? null : (
                 <View ref={automate.addToAnchorRef} collapsable={false}>
                   <RoundButton
@@ -517,7 +522,7 @@ export const WorkflowEventDetailPage = React.memo(
           testID="workflow-events:detail:bar"
           more={<WorkflowEventMoreMenu items={phoneMenu} hint={presentation.title} anchorRef={moreAnchorRef}
             testID="workflow-events:detail:more" />}
-          primary={<RoundButton testID={primaryId} title={primaryTitle} onPress={primaryPress!} />}
+          primary={primary}
         />
       ) : null}
       {automate.builder}
