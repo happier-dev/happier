@@ -4231,7 +4231,7 @@ function StyleSections({
 
 const DESIGN_DOWNLOADS: ReadonlyArray<Readonly<{ name: string; hint: string } & (
   { format: DesignEditorExportFormat; type: string } | { type: 'image/png' | 'image/jpeg'; transparent?: boolean }
-  | { type: 'application/zip' } | { type: 'application/pdf' }
+  | { type: 'application/zip'; scope: 'frame' | 'work' } | { type: 'application/pdf' }
 )>> = [
   { name: 'design.html', format: 'html-css', type: 'text/html', hint: 'Standalone page' },
   { name: 'design.svg', format: 'svg', type: 'image/svg+xml', hint: 'Vector image' },
@@ -4240,7 +4240,8 @@ const DESIGN_DOWNLOADS: ReadonlyArray<Readonly<{ name: string; hint: string } & 
   { name: 'frame.png', type: 'image/png', hint: 'PNG at 2×' },
   { name: 'frame.jpg', type: 'image/jpeg', hint: 'JPEG at 2×' },
   { name: 'frame-transparent.png', type: 'image/png', hint: 'PNG without the frame background', transparent: true },
-  { name: 'frame.zip', type: 'application/zip', hint: 'PNG at each available viewport' },
+  { name: 'frame.zip', type: 'application/zip', scope: 'frame', hint: 'Current frame at each available viewport' },
+  { name: 'all-frames.zip', type: 'application/zip', scope: 'work', hint: 'All frames across this design as PNGs' },
   { name: 'frame.pdf', type: 'application/pdf', hint: 'PDF from a connected Machine' },
 ];
 
@@ -4286,9 +4287,10 @@ function CodeSection({ frameId, modeId, viewportId, nodeId, revision, readCode, 
       setPending(false);
     }
   };
-  const raster = (viewportId: string | undefined, mime: 'image/png' | 'image/jpeg', transparent?: boolean) => {
-    if (!frame) throw new Error('The selected frame is unavailable.');
-    const scene = resolveDesignRenderScene(work, { frameId, viewportId, modeId, frameRevision: frame.frameRevision }, undefined, repoTokenModes);
+  const raster = (imageFrameId: string, viewportId: string | undefined, mime: 'image/png' | 'image/jpeg', transparent?: boolean) => {
+    const imageFrame = work.frames[imageFrameId];
+    if (!imageFrame) throw new Error('The selected frame is unavailable.');
+    const scene = resolveDesignRenderScene(work, { frameId: imageFrameId, viewportId, modeId, frameRevision: imageFrame.frameRevision }, undefined, repoTokenModes);
     if (!scene.ok) throw new Error('The selected frame is unavailable.');
     return rasterizeMountedDesignFrame(document, {
       frame: scene.frame, viewport: scene.viewport, tokens: scene.tokens ?? {}, ...rasterMedia,
@@ -4308,18 +4310,24 @@ function CodeSection({ frameId, modeId, viewportId, nodeId, revision, readCode, 
         return;
       }
       if (file.type === 'application/zip') {
-        const fixed = work.frames[frameId]!.viewportId;
-        const viewports = designViewports(work).filter(viewport => !fixed || viewport.id === fixed);
+        const fixed = frame?.viewportId;
+        const placements = file.scope === 'work'
+          ? work.roots.flatMap(pageId => designFramePlacements(work, pageId)).map((placement, index) => {
+            const name = `${placement.frameId}-${placement.viewport.id}`.replace(/[^\w.-]/g, '_');
+            return { frameId: placement.frameId, viewportId: placement.viewport.id, path: `${index + 1}-${name}.png` };
+          })
+          : designViewports(work).filter(viewport => !fixed || viewport.id === fixed)
+            .map(viewport => ({ frameId, viewportId: viewport.id, path: `${viewport.id}.png` }));
         async function* images() {
-          for (const viewport of viewports) {
-            const image = await raster(viewport.id, 'image/png');
-            yield { path: `${viewport.id}.png`, bytes: new Uint8Array(await image.arrayBuffer()) };
+          for (const placement of placements) {
+            const image = await raster(placement.frameId, placement.viewportId, 'image/png');
+            yield { path: placement.path, bytes: new Uint8Array(await image.arrayBuffer()) };
           }
         }
         saveDesignFile(file.name, new Blob([Uint8Array.from(await writeZipEntriesV1(images()))], { type: file.type }));
         return;
       }
-      saveDesignFile(file.name, await raster(viewportId, file.type, file.transparent));
+      saveDesignFile(file.name, await raster(frameId, viewportId, file.type, file.transparent));
     } catch (error) {
       setDownloadFailed(error instanceof Error && error.message ? `${file.name}: ${error.message}` : `${file.name} could not be prepared.`);
     }

@@ -603,6 +603,9 @@ describe('DesignCanvasEditor', () => {
   it('downloads code and the 2× raster export matrix from Studio without a Machine', async () => {
     const work = createPricingWork();
     work.frames['pricing-page']!.styles['background-color'] = '#102030';
+    work.frames.checkout!.styles['background-color'] = '#203040';
+    work.frames.welcome!.styles['background-color'] = '#304050';
+    work.frames.connect!.styles['background-color'] = '#405060';
     const readCode = vi.fn(async (_frameId: string, format: string) => `code:${format}`);
     const editor = await mount({ work, chrome: 'studio', readCode,
       initialSelection: { frameId: 'pricing-page', layerId: layerIdByName(work, 'pricing-page', 'Start a Team') } });
@@ -620,8 +623,10 @@ describe('DesignCanvasEditor', () => {
       const choose = async (name: string) => {
         await act(async () => editor.container.querySelector<HTMLButtonElement>('button[aria-label="Download"]')!.click());
         const menu = editor.container.querySelector('[role="menu"][aria-label="Download files"]')!;
-        await act(async () => [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
-          .find(item => item.textContent?.includes(name))!.click());
+        const option = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+          .find(item => item.textContent?.includes(name));
+        expect(option, `Download menu contains ${name}`).toBeDefined();
+        await act(async () => option!.click());
       };
       for (const name of ['design.html', 'design.svg', 'tokens.css', 'DESIGN.md']) await choose(name);
       expect(readCode.mock.calls.map(call => [call[0], call[1], call[4]])).toEqual(expect.arrayContaining([
@@ -663,19 +668,39 @@ describe('DesignCanvasEditor', () => {
         expect(decodeURIComponent(transparent![0].src)).not.toContain('#102030');
         expect(jpeg!.slice(3)).toEqual(normal!.slice(3));
         expect(work.viewports.some(view => view.width * 2 === normal![3] && view.height * 2 === normal![4])).toBe(true);
-        const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result as ArrayBuffer);
-          reader.onerror = reject;
-          reader.readAsArrayBuffer(saved.at(-1)!.blob);
-        });
-        const archive = await openZipEntriesV1(new Uint8Array(bytes));
+        const openSavedArchive = async () => {
+          const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result as ArrayBuffer);
+            reader.onerror = reject;
+            reader.readAsArrayBuffer(saved.at(-1)!.blob);
+          });
+          return openZipEntriesV1(new Uint8Array(bytes));
+        };
+        const archive = await openSavedArchive();
         try {
           expect(archive.entries.map(entry => entry.path)).toEqual(work.viewports.map(view => `${view.id}.png`));
           for (const view of work.viewports) {
             expect(new TextDecoder().decode(await archive.read(`${view.id}.png`))).toBe(`${view.width * 2}×${view.height * 2}`);
           }
         } finally { await archive.close(); }
+        const priorDraws = drawn.mock.calls.length;
+        await choose('all-frames.zip');
+        await vi.waitFor(() => expect(saved.at(-1)).toMatchObject({ name: 'all-frames.zip', blob: { type: 'application/zip' } }));
+        const allFrames = await openSavedArchive();
+        const expected = [
+          ['1-pricing-page-desktop.png', '2880×1800', '#102030'], ['2-pricing-page-mobile.png', '780×1688', '#102030'],
+          ['3-checkout-mobile.png', '780×1688', '#203040'], ['4-welcome-desktop.png', '2880×1800', '#304050'],
+          ['5-welcome-mobile.png', '780×1688', '#304050'], ['6-connect-desktop.png', '2880×1800', '#405060'],
+          ['7-connect-mobile.png', '780×1688', '#405060'],
+        ] as const;
+        try {
+          expect(allFrames.entries.map(entry => entry.path)).toEqual(expected.map(([path]) => path));
+          for (const [index, [path, dimensions, color]] of expected.entries()) {
+            expect(new TextDecoder().decode(await allFrames.read(path))).toBe(dimensions);
+            expect(decodeURIComponent(drawn.mock.calls[priorDraws + index]![0].src)).toContain(color);
+          }
+        } finally { await allFrames.close(); }
       } finally {
         if (!hadDecode) delete image.decode;
         context.mockRestore();
