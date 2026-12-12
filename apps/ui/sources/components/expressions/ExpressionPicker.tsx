@@ -33,6 +33,7 @@ import { t } from '@/text';
 
 import type {
   ComposeExpressionChoice,
+  ExpressionAttachmentDelivery,
   ReactionExpressionChoice,
 } from './expressionChoice';
 import {
@@ -70,7 +71,7 @@ export type ExpressionPickerProps = PickerCommon &
   (
     | Readonly<{
         mode: 'compose';
-        onPick: (choice: ComposeExpressionChoice) => void;
+        onPick: (choice: ComposeExpressionChoice, delivery: ExpressionAttachmentDelivery) => void;
         /** False when the host composer cannot carry an expression attachment: Unicode only, no tabs. */
         attachments?: boolean;
       }>
@@ -482,7 +483,7 @@ export function ExpressionPickerView(
     return [];
   }, [emoji.rows, gifState, stickerRows, tab]);
 
-  const { onPick } = props;
+  const { mode, onPick } = props;
   const pickEmoji = React.useCallback(
     (cell: EmojiCell) => {
       const choice =
@@ -490,31 +491,32 @@ export function ExpressionPickerView(
           ? ({ kind: 'unicode', emoji: cell.emoji } as const)
           : cell.item.ref;
       if (recentsScope) recordExpressionRecent(recentsScope, choice);
-      onPick(choice);
+      if (mode === 'compose') onPick(choice, 'draft');
+      else onPick(choice);
     },
-    [onPick, recentsScope],
+    [mode, onPick, recentsScope],
   );
   const pickSticker = React.useCallback(
     (item: PackExpressionItem) => {
-      if (props.mode !== 'compose') return;
+      if (mode !== 'compose') return;
       if (recentsScope) recordExpressionRecent(recentsScope, item.ref);
-      props.onPick(item.ref);
+      onPick(item.ref, 'send');
     },
-    [props, recentsScope],
+    [mode, onPick, recentsScope],
   );
   const gifSource = props.gifSource;
   const pickGif = React.useCallback(
     (cell: GifCell) => {
-      if (props.mode !== 'compose' || !gifSource) return;
-      props.onPick({
+      if (mode !== 'compose' || !gifSource) return;
+      onPick({
         kind: 'linked_gif',
         providerId: gifSource.id,
         vendorId: cell.itemRef,
         label: cell.label,
         attribution: gifSource.providerName,
-      });
+      }, 'send');
     },
-    [gifSource, props],
+    [gifSource, mode, onPick],
   );
 
   const renderItem = React.useCallback(

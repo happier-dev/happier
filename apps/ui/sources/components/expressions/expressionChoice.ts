@@ -20,6 +20,9 @@ export type ComposeExpressionChoice =
   | ReactionExpressionChoice
   | LinkedGifExpressionRefV1;
 
+/** Custom emoji join the draft. Stickers and GIFs are standalone messages. */
+export type ExpressionAttachmentDelivery = 'draft' | 'send';
+
 /**
  * The portable expression attachment (`COMPOSER_EXPRESSION_ATTACHMENT_V1`) for a pack asset or a linked GIF.
  * It carries the exact reference only: no bytes, no URLs.

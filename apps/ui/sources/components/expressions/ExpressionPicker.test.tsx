@@ -11,6 +11,10 @@ vi.mock('react-native', async () =>
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
+// Render the measured viewport's cells without browser layout in the host renderer.
+vi.mock('@legendapp/list/react-native', async () =>
+  (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }),
+);
 
 const { ExpressionPickerView, buildEmojiRows, buildStickerRows } =
   await import('./ExpressionPicker');
@@ -366,6 +370,35 @@ describe('expression search', () => {
 });
 
 describe('installed pack members', () => {
+  it('sends a Store-installed sticker as a standalone message with its publication reference', async () => {
+    const { ExpressionComposerControl } = await import('./ExpressionComposerControl');
+    const onExpressionAttachment = vi.fn();
+    const publishedPackId = 'community/crew-stickers';
+    const screen = await renderScreen(
+      <ExpressionComposerControl
+        size={28}
+        onInsertText={noop}
+        onExpressionAttachment={onExpressionAttachment}
+        installedPacks={[{ ...stickers, publishedPackId }]}
+      />,
+      {
+        createNodeMock: (element) => element.type === 'View' && element.props.collapsable === false ? ({
+          measureInWindow: (measure: (x: number, y: number, width: number, height: number) => void) =>
+            measure(50, 450, 28, 28),
+        }) : null,
+      },
+    );
+    await screen.pressByTestIdAsync('agent-input-expression');
+    await screen.pressByTestIdAsync('expression-picker-tab:stickers');
+    await screen.pressByTestIdAsync('expression-sticker-ship-it');
+    expect(onExpressionAttachment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        value: { kind: 'pack_asset', packId: publishedPackId, assetId: 'ship-it', version: '2.0.0', label: 'Ship it' },
+      }),
+      'send',
+    );
+  });
+
   // Store payload labels may carry padding, and a member can be unusable as a portable reference.
   const padded = {
     packId: 'padded',
