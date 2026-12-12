@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { projectUsageWorkIntervals, type UsageWorkIntervalFact } from './usageWorkIntervals.js';
 import { projectUsageSessionStateEvidenceFromRequests } from './usageWorkEvidence.js';
 import {
@@ -49,7 +49,8 @@ describe('protocol usage work & collaboration O(N) cost contracts', () => {
         }
         let arrayIteratorSteps = 0;
         const nativeIterator = Array.prototype[Symbol.iterator];
-        const spy = vi.spyOn(Array.prototype, Symbol.iterator).mockImplementation(function (this: unknown[]) {
+        // Vitest's spy dispatch iterates its own argument arrays. Interpose directly to count without recursion.
+        Array.prototype[Symbol.iterator] = function (this: unknown[]) {
             const iterator = nativeIterator.call(this);
             const next = iterator.next.bind(iterator);
             iterator.next = () => {
@@ -58,7 +59,7 @@ describe('protocol usage work & collaboration O(N) cost contracts', () => {
                 return step;
             };
             return iterator;
-        });
+        };
         let projection: ReturnType<typeof projectUsageWorkIntervals>;
         try {
             projection = projectUsageWorkIntervals({
@@ -67,7 +68,7 @@ describe('protocol usage work & collaboration O(N) cost contracts', () => {
                 facts,
             });
         } finally {
-            spy.mockRestore();
+            Array.prototype[Symbol.iterator] = nativeIterator;
         }
         expect(projection.agentTimeMs).toBe(count * 60);
         expect(projection.lanes[0]?.busy).toHaveLength(count * 2);
