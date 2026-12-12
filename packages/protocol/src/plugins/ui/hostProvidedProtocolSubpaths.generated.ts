@@ -2467,6 +2467,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/registries/formats/happierNpm',
     '@happier-dev/protocol/registries/formats/happierStarterCatalog',
     '@happier-dev/protocol/registries/formats/happierThemeCatalog',
+    '@happier-dev/protocol/registries/formats/iconifyJsonV1',
     '@happier-dev/protocol/registries/formats/index',
     '@happier-dev/protocol/registries/formats/mcpRegistry',
     '@happier-dev/protocol/registries/formats/openVsxThemes',

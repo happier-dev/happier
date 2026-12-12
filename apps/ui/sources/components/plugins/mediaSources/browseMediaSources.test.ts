@@ -69,13 +69,13 @@ it('lists, searches and acquires installed packs and Home photos for the mounted
             happierCloud: { builtInContentServices: { enabled: true } } } }) } });
         const browse = mountPage(accountLifetime, { accountLifetime, readProjection: () => null });
 
-        const listed = await browse({ op: 'sources', kinds: ['photo', 'sticker', 'icon'] });
+        const listed = await browse({ op: 'sources', kinds: ['photo', 'sticker'] });
         expect(listed).toMatchObject({ sources: [
             { sourceId: UNSPLASH_MEDIA_SOURCE_ID_V1, kind: 'photo', name: 'Unsplash', delivery: 'linked' },
             { kind: 'sticker', delivery: 'copied', offline: true },
         ] });
         if (listed.kind !== 'sources') throw new Error('Expected the source list');
-        const packs = { sourceId: listed.sources[1]!.sourceId, kind: 'sticker' as const };
+        const packs = { sourceId: listed.sources.find(source => source.kind === 'sticker')!.sourceId, kind: 'sticker' as const };
 
         const first = await browse({ op: 'search', ...packs, query: 'ship' });
         if (first.kind !== 'results') throw new Error('Expected installed stickers');
@@ -97,6 +97,64 @@ it('lists, searches and acquires installed packs and Home photos for the mounted
         expect(await browse({ op: 'acquire', ...unsplash, itemRef: photo.photoId })).toEqual({ kind: 'linked_image', image: photo });
         expect(queries).toEqual(['print']);
     } finally {
+        if (serverId) deleteServerFeaturesSnapshot({ serverId });
+        await fixture.dispose();
+    }
+}, 120_000);
+
+it('browses the approved Iconify sets and keeps starter art available with the Home service off', async () => {
+    const calls: URL[] = [];
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0 0L24 24"/></svg>';
+    const fixture = await createArtifactInventoryDemandHarness();
+    const fetchBrowser = globalThis.fetch;
+    const iconifyBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.origin !== 'https://icons.example.test') return fetchBrowser(input, init);
+        calls.push(url);
+        if (url.pathname === '/search') return Response.json({ icons: ['lucide:arrow-left', 'unknown:arrow-left'] });
+        if (url.pathname === '/lucide.json') return Response.json({ prefix: 'lucide', width: 24, height: 24,
+            icons: { 'arrow-left': { body: '<path d="M0 0L24 24"/>' } } });
+        if (url.pathname === '/lucide/arrow-left.svg') return new Response(svg);
+        return new Response(null, { status: 404 });
+    });
+    let serverId: string | undefined;
+    try {
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the Studio Account lifetime');
+        ({ serverId } = accountLifetime.scope);
+        const setHomeEnabled = (enabled: boolean) => primeServerFeaturesSnapshot({ serverId: accountLifetime.scope.serverId,
+            snapshot: { status: 'ready', features: FeaturesResponseSchema.parse({
+                features: { happierCloud: { builtInContentServices: { enabled } } },
+                capabilities: { mediaSources: { iconifyApiUrl: 'https://icons.example.test' } },
+            }) } });
+        const browse = mountPage(accountLifetime, { accountLifetime, readProjection: () => null });
+        const icons = { sourceId: 'happier.iconify', kind: 'icon' } as const;
+        const starter = { sourceId: 'happier.iconify-starter', kind: 'icon' } as const;
+        setHomeEnabled(true);
+        expect(await browse({ op: 'sources', kinds: ['icon'] })).toMatchObject({ sources: [icons, { ...starter, offline: true }] });
+        const results = await browse({ op: 'search', ...icons, query: 'arrow left' });
+        if (results.kind !== 'results') throw new Error(`Expected icon results, received ${JSON.stringify(results)}`);
+        expect(results.collections?.map(collection => collection.id)).toEqual([
+            'lucide', 'ph', 'tabler', 'heroicons', 'material-symbols', 'mdi', 'carbon', 'bi', 'octicon', 'radix-icons', 'iconoir', 'fa7-solid', 'fa7-regular',
+        ]);
+        expect(calls[0]?.searchParams.get('prefixes')).toBe(results.collections?.map(collection => collection.id).join(','));
+        expect(results.items).toMatchObject([{ itemRef: 'lucide:arrow-left', collection: 'lucide',
+            previewUrl: `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}` }]);
+        expect(await browse({ op: 'acquire', ...icons, itemRef: 'lucide:arrow-left' })).toMatchObject({
+            kind: 'bytes', mediaType: 'image/svg+xml', contentBase64: Buffer.from(svg).toString('base64'), rights: { label: 'ISC' },
+        });
+
+        setHomeEnabled(false);
+        expect(await browse({ op: 'sources', kinds: ['icon'] })).toMatchObject({ sources: [{ ...starter, offline: true }] });
+        expect(await browse({ op: 'acquire', ...icons, itemRef: 'lucide:arrow-left' })).toEqual({ kind: 'refused', code: 'media_source_unavailable' });
+        const local = await browse({ op: 'search', ...starter, query: '', collection: 'lucide' });
+        if (local.kind !== 'results') throw new Error('Expected starter icons');
+        expect(local.collections?.map(collection => [collection.id, collection.itemCount])).toEqual([['lucide', 12], ['ph', 12], ['heroicons', 12]]);
+        expect(local.items).toHaveLength(12);
+        expect(await browse({ op: 'acquire', ...starter, itemRef: 'lucide:arrow-left' })).toMatchObject({ kind: 'bytes', mediaType: 'image/svg+xml' });
+        expect(calls.map(url => url.pathname)).toEqual(['/search', '/lucide.json', '/lucide/arrow-left.svg']);
+    } finally {
+        iconifyBoundary.mockRestore();
         if (serverId) deleteServerFeaturesSnapshot({ serverId });
         await fixture.dispose();
     }

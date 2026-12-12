@@ -2469,6 +2469,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/registries/formats/happierNpm': () => import('../../registries/formats/happierNpm.js'),
     '@happier-dev/protocol/registries/formats/happierStarterCatalog': () => import('../../registries/formats/happierStarterCatalog.js'),
     '@happier-dev/protocol/registries/formats/happierThemeCatalog': () => import('../../registries/formats/happierThemeCatalog.js'),
+    '@happier-dev/protocol/registries/formats/iconifyJsonV1': () => import('../../registries/formats/iconifyJsonV1.js'),
     '@happier-dev/protocol/registries/formats/index': () => import('../../registries/formats/index.js'),
     '@happier-dev/protocol/registries/formats/mcpRegistry': () => import('../../registries/formats/mcpRegistry.js'),
     '@happier-dev/protocol/registries/formats/openVsxThemes': () => import('../../registries/formats/openVsxThemes.js'),

@@ -8,11 +8,13 @@ import {
 
 import { packAssetKey, projectInstalledPackMember, type InstalledAssetPackEntry } from '@/components/store/catalog/resolveAssetPackPickerData';
 import { readInstalledAssetPacks } from '@/components/store/catalog/storeAssetsInstalled';
+import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createUnsplashMediaClient } from '@/sync/api/mediaSources/unsplashMediaClient';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
+import { createIconifyMediaSource, iconifyStarterSource } from './iconifyMediaSource';
 import { readHomeBuiltInMediaServicesEnabled, resolvePluginMediaSources, type PluginMediaSourceHostContext } from './resolvePluginMediaSources';
 
 export const INSTALLED_PACKS_MEDIA_SOURCE_ID = 'happier.packs';
@@ -101,8 +103,14 @@ async function resolveBrowsableMediaSources(kind: PluginMediaKindV1, { accountLi
         ? (await readInstalledAssetPacks(signal)).filter(entry => entry.pack.itemType === kind) : [];
     const media = readMediaContext();
     const contributed = areServerAccountScopesEqual(media.accountLifetime?.scope, scope) ? resolvePluginMediaSources({ ...media, kind }) : [];
+    const builtInServicesEnabled = readHomeBuiltInMediaServicesEnabled(scope.serverId);
+    const home = builtInServicesEnabled ? getCachedServerFeaturesSnapshot({ serverId: scope.serverId }) : null;
+    const configured = home?.status === 'ready' ? home.features.capabilities.mediaSources : undefined;
+    const iconify = kind === 'icon' && builtInServicesEnabled ? createIconifyMediaSource(configured?.iconifyApiUrl) : null;
     return [
-        ...(kind === 'photo' && readHomeBuiltInMediaServicesEnabled(scope.serverId) ? [createUnsplashSource(accountLifetime)] : []),
+        ...(kind === 'photo' && builtInServicesEnabled ? [createUnsplashSource(accountLifetime)] : []),
+        ...(iconify ? [iconify] : []),
+        ...(kind === 'icon' ? [iconifyStarterSource] : []),
         ...(packs.length > 0 ? [createInstalledPacksSource(kind, packs)] : []),
         ...contributed.map((source): BrowsableMediaSource => ({
             source: { sourceId: source.id, kind, name: source.providerName, delivery: 'copied' },

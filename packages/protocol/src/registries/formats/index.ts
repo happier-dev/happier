@@ -27,6 +27,7 @@ export const REGISTRY_FORMAT_ADAPTERS_V1 = {
   'open-vsx': openVsxThemesRegistryAdapterV1,
 } satisfies Record<string,RegistryFormatAdapterV1>;
 export * from './registryFormatAdapterV1.js';
+export { readIconifyJsonV1 } from './iconifyJsonV1.js';
 export { readGitHubRepositoryV1 } from './github.js';
 export { acpRegistryAdapterV1 } from './acpRegistry.js';
 export { registryMarketplaceSourceV1, registryPluginSummaryV1, registryPluginListingSummaryV1 } from './registryPluginListingV1.js';
