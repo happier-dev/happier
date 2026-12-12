@@ -3594,7 +3594,7 @@ export const de: TranslationStructure = {
             agentActionStartNow: "Jetzt starten",
             agentActionAddInstructions: "Anweisungen hinzufügen…",
             agentActionEdit: "Aktion bearbeiten…",
-            captureRetained: "Aufzeichnung aus · gespeicherte Daten",
+            captureRetained: "Die Aufzeichnung ist aus. Bereits Aufgezeichnetes bleibt erhalten.",
             captureNotCaptured: "Nicht erfasst",
             captureMaskedParameters: "Maskierte Parameter",
             captureQueryError: "Fehler",

@@ -3724,7 +3724,7 @@ export const zhHans: TranslationStructure = {
       agentActionStartNow: "立即开始",
       agentActionAddInstructions: "添加说明…",
       agentActionEdit: "编辑操作…",
-      captureRetained: "录制已关闭 · 保留的数据",
+      captureRetained: "录制已关闭。已录制的内容仍然保留。",
       captureNotCaptured: "未采集",
       captureMaskedParameters: "已脱敏参数",
       captureQueryError: "错误",

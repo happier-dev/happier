@@ -3771,7 +3771,7 @@ export const ru: TranslationStructure = {
       agentActionStartNow: "Запустить сейчас",
       agentActionAddInstructions: "Добавить инструкции…",
       agentActionEdit: "Изменить действие…",
-      captureRetained: "Запись выключена · сохранённые данные",
+      captureRetained: "Запись выключена. То, что уже записано, осталось на месте.",
       captureNotCaptured: "Не записано",
       captureMaskedParameters: "Скрытые параметры",
       captureQueryError: "Ошибка",

@@ -2125,7 +2125,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       agentActionStartNow: "立即開始",
       agentActionAddInstructions: "新增說明…",
       agentActionEdit: "編輯動作…",
-      captureRetained: "錄製已關閉 · 保留的資料",
+      captureRetained: "錄製已關閉。已錄製的內容仍然保留。",
       captureNotCaptured: "未擷取",
       captureMaskedParameters: "已遮罩參數",
       captureQueryError: "錯誤",

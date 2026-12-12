@@ -3768,7 +3768,7 @@ export const pl: TranslationStructure = {
       agentActionStartNow: "Uruchom teraz",
       agentActionAddInstructions: "Dodaj instrukcje…",
       agentActionEdit: "Edytuj akcję…",
-      captureRetained: "Rejestrowanie wyłączone · zachowane dane",
+      captureRetained: "Rejestrowanie jest wyłączone. To, co już zarejestrowano, nadal tu jest.",
       captureNotCaptured: "Nie zarejestrowano",
       captureMaskedParameters: "Zamaskowane parametry",
       captureQueryError: "Błąd",

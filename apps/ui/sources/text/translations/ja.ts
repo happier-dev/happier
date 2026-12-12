@@ -3905,7 +3905,7 @@ export const ja: TranslationStructure = {
       agentActionStartNow: "今すぐ開始",
       agentActionAddInstructions: "指示を追加…",
       agentActionEdit: "アクションを編集…",
-      captureRetained: "記録オフ · 保存済みデータ",
+      captureRetained: "記録はオフです。記録済みのデータはそのまま残っています。",
       captureNotCaptured: "未記録",
       captureMaskedParameters: "マスク済みパラメータ",
       captureQueryError: "エラー",

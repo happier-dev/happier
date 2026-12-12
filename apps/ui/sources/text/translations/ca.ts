@@ -3750,7 +3750,7 @@ export const ca: TranslationStructure = {
               agentActionStartNow: "Inicia ara",
               agentActionAddInstructions: "Afegeix instruccions…",
               agentActionEdit: "Edita l’acció…",
-              captureRetained: "Enregistrament desactivat · dades conservades",
+              captureRetained: "L’enregistrament està desactivat. Allò que ja s’ha enregistrat continua aquí.",
               captureNotCaptured: "No capturat",
               captureMaskedParameters: "Paràmetres emmascarats",
               captureQueryError: "Error",

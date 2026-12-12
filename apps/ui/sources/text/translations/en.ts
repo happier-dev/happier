@@ -3357,7 +3357,7 @@ const enUi = {
     agentActionStartNow: "Start now",
     agentActionAddInstructions: "Add instructions…",
     agentActionEdit: "Edit action…",
-    captureRetained: "Recording off · retained data",
+    captureRetained: "Recording is off. What was recorded is still here.",
     captureNotCaptured: "Not captured",
     captureMaskedParameters: "Masked parameters",
     captureQueryError: "Error",
