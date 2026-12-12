@@ -495,7 +495,7 @@ vi.mock('expo-router/build/react-navigation/native/index', async (importOriginal
     } }), CommonActions: actual.CommonActions, StackActions: actual.StackActions, StackRouter: actual.StackRouter };
 });
 
-beforeEach(async () => {
+beforeEach(async ({ onTestFinished }) => {
     await loadSyncSingletonForTests();
     const { sync } = await import('@/sync/sync');
     memoryRuntime = sync as unknown as WorkflowMemoryRuntimeTestAccess;
@@ -654,7 +654,7 @@ beforeEach(async () => {
     preparedMemorySettings = AccountSettingsV2GetResponseSchema.parse({ content: null, version: 0 });
     personalMemoryHttp = createAuthoringMemoryHttpBoundary();
     const prepareRequest = apiSocket.createRequestForPreparedTarget.bind(apiSocket);
-    vi.spyOn(apiSocket, 'createRequestForPreparedTarget').mockImplementation((target) => {
+    const preparedRequestSpy = vi.spyOn(apiSocket, 'createRequestForPreparedTarget').mockImplementation((target) => {
         const request = prepareRequest(target);
         return async (path, init) => {
             if (path === '/v1/account/encryption') return Response.json({ mode: preparedMemoryMode, updatedAt: 1 });
@@ -664,6 +664,9 @@ beforeEach(async () => {
             }
             return request(path, init);
         };
+    });
+    onTestFinished(() => {
+        preparedRequestSpy.mockRestore();
     });
 });
 
@@ -4748,14 +4751,19 @@ describe('WorkflowEditorHostScreen composition', () => {
         getStorage().getState().applySessions([createSessionFixture({ id: sessionId, seq: 0 })]);
         const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
         const originalSaved = await getWorkflowDefinition({ definitionId: SAVED_TRIGGER_WORKFLOW_ID });
-        const agentRevisionSeedId = fromHistory ? undefined : storeWorkflowAgentRevision({ ...originalSaved, changedBlockIds: [] }, sessionId);
+        // A transcript seed holds its exact revision until the next receipt. The ordinary
+        // saved editor with a pinned Side Chat receives the Home change before the receipt.
+        const agentRevisionSeedId = pushFirst || fromHistory
+            ? undefined : storeWorkflowAgentRevision({ ...originalSaved, changedBlockIds: [] }, sessionId);
         const presentation = createSideChatPresentation(boundary.scope.serverId, true);
+        const sessionRef = { serverId: boundary.scope.serverId, sessionId };
+        const record = { kind: 'workflow', id: SAVED_TRIGGER_WORKFLOW_ID } as const;
+        if (pushFirst) presentation.open(sessionRef, record);
         const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved',
             definitionId: SAVED_TRIGGER_WORKFLOW_ID, agentRevisionSeedId }} />, presentation);
         if (fromHistory) {
             await act(async () => {
-                presentation.open({ serverId: boundary.scope.serverId, sessionId },
-                    { kind: 'workflow', id: SAVED_TRIGGER_WORKFLOW_ID });
+                presentation.open(sessionRef, record);
             });
         }
         const original = readBodyProps()!.draftStore.get();
