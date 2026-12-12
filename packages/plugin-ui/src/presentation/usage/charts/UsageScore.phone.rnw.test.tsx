@@ -20,6 +20,21 @@ const labels = {
 };
 
 describe('Score on a phone', () => {
+  it('mounts one plot SVG for a 90-day Score', () => {
+    const days = Array.from({ length: 90 }, () => hours);
+    const chart = mountThroughReactNativeWeb(
+      <UsageScore theme={theme} paint={{ accent: '#007aff', paper: '#fff', dark: false }} agents={agents} width={360} label="Score" testID="chart"
+        model={{ weekStart: '2026-11-09', dayCount: days.length, encoding: 'minutes', rows: [{ agentId: 'codex', hours: days }] }}
+        labels={labels} />,
+    );
+    try {
+      expect(chart.container.querySelectorAll('svg[width="360"] rect')).toHaveLength(days.length * hours.length);
+      expect(chart.container.querySelectorAll('svg[width="360"]')).toHaveLength(1);
+    } finally {
+      chart.unmount();
+    }
+  });
+
   it('is a weekday × hour grid: each day named in a left gutter that no hour mark draws under (lab u3ens-P, native N5)', () => {
     const chart = mountThroughReactNativeWeb(
       <UsageScore theme={theme} paint={{ accent: '#007aff', paper: '#fff', dark: false }} agents={agents} width={360} label="Score" testID="chart"
@@ -27,7 +42,7 @@ describe('Score on a phone', () => {
         labels={labels} />,
     );
     try {
-      const days = [...chart.container.querySelectorAll('svg')].filter((svg) => svg.getAttribute('width') === '360' && svg.querySelector('rect'));
+      const days = [...chart.container.querySelectorAll('svg[width="360"] > g')].filter((band) => band.querySelector('rect'));
       expect(days.length).toBe(2);
       for (const day of days) {
         const label = [...day.querySelectorAll('text')].find((text) => text.textContent?.startsWith('Wed'));

@@ -76,15 +76,15 @@ export function resolveUsageChartInk(theme: HappierUiTheme, paint: UsageChartPai
  * the frame's measured body room is known from the first paint, so the chart draws there instead of painting nothing
  * and growing by its whole height one layout later (Agents at 390: Score −261 then +270); its own layout refines it.
  */
-export function useUsageChartWidth(fixed?: number): readonly [number | null, (event: HappierLayoutChangeEvent) => void] {
+export function useUsageChartWidth(fixed?: number): readonly [number | null, ((event: HappierLayoutChangeEvent) => void) | undefined] {
   const [measured, setWidth] = useState<number | null>(null);
   const frameWidth = useWidgetPresentation()?.geometry?.width;
   const width = fixed ?? measured ?? (frameWidth !== undefined && frameWidth > 0 ? Math.floor(frameWidth) : null);
   const onLayout = useCallback((event: HappierLayoutChangeEvent) => {
     const next = Math.floor(event.nativeEvent.layout.width);
-    setWidth((previous) => (previous === next ? previous : next));
-  }, []);
-  return [width, onLayout];
+    if (next !== width) setWidth(next);
+  }, [width]);
+  return [width, fixed === undefined ? onLayout : undefined];
 }
 
 /**

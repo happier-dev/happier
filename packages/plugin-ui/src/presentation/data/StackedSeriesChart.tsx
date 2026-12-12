@@ -1,6 +1,6 @@
 import { Fragment, createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { Animated, Easing, Platform, StyleSheet, View, type ViewStyle } from 'react-native';
-import { Circle, ClipPath, Defs, Line, LinearGradient, Path, Pattern, Rect, Stop } from 'react-native-svg';
+import { Circle, ClipPath, Defs, G, Line, LinearGradient, Path, Pattern, Rect, Stop } from 'react-native-svg';
 
 import { HappierDecorativeSvg as Svg } from '../content/DecorativeSvg.js';
 import type { HappierUiTheme } from '../../environment/types.js';
@@ -858,16 +858,18 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     : <Svg width={plotWidth} height={height}>{hasAreaHatch ? <Defs><HatchPattern id={patternId} color={props.theme.colors.surface} /></Defs> : null}{bandPaths}{paths}</Svg>;
   // A stacked area's not-recorded buckets carry the bars' baseline hatch across their slot, so the break reads as
   // "not recorded" and its key entry names something drawn.
-  const areaGapMarks = props.variant === 'area' && marksGaps && plotWidth > 0 ? geometry.buckets.map((bucket, index) => {
-    if (!showsGap(bucket)) return null;
+  const gapPatternId = `${patternId}-gap`;
+  const areaGapHeight = Math.min(height, HAPPIER_DATA_METRICS.blockGapPx);
+  const areaGapMarks = props.variant === 'area' && marksGaps && plotWidth > 0 ? geometry.buckets.flatMap((bucket, index) => {
+    if (!showsGap(bucket)) return [];
     const slot = geometry.hitRangeAt(index);
-    return <View key={`gap-${bucket.id}`} pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants"
-      testID={props.testID ? `${props.testID}-gap-${bucket.id}` : undefined}
-      style={{ position: 'absolute', left: slot.left, width: slot.width, top: plotTop + Math.max(0, geometry.yAt(0) - HAPPIER_DATA_METRICS.blockGapPx),
-        height: Math.min(height, HAPPIER_DATA_METRICS.blockGapPx) }}>
-      <HatchSwatch ink={props.theme.colors.secondaryText} />
-    </View>;
-  }) : null;
+    return <G key={bucket.id} x={slot.left}><Rect testID={props.testID ? `${props.testID}-gap-${bucket.id}` : undefined}
+      width={slot.width} height={areaGapHeight} fill={`url(#${gapPatternId})`} /></G>;
+  }) : [];
+  const areaGapInk = areaGapMarks.length > 0 ? <Svg width={plotWidth} height={areaGapHeight}
+    style={{ position: 'absolute', left: 0, top: plotTop + Math.max(0, geometry.yAt(0) - HAPPIER_DATA_METRICS.blockGapPx) }}>
+    <Defs><HatchPattern id={gapPatternId} color={props.theme.colors.secondaryText} /></Defs>{areaGapMarks}
+  </Svg> : null;
   const thresholdInk = thresholdPaths.length ? <Svg width={plotWidth} height={height} style={{ position: 'absolute', left: 0, top: 0 }}>
     <Defs><ClipPath id={thresholdId}><Rect testID={props.testID ? `${props.testID}-threshold-clip` : undefined}
       x={0} y={0} width={plotWidth} height={thresholdY} /></ClipPath></Defs>{thresholdPaths}
@@ -990,8 +992,8 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   </View> : null;
   const ink = props.liveMotion ? <LiveInk motion={props.liveMotion} reducedMotion={reducedMotion || props.variant === 'bar'}
     width={plotWidth} height={height} testID={props.testID ? `${props.testID}-sliding-ink` : undefined} endpoints={liveEndpoints}>
-    {pathInk}{thresholdInk}{areaGapMarks}
-  </LiveInk> : <>{pathInk}{thresholdInk}{areaGapMarks}</>;
+    {pathInk}{thresholdInk}{areaGapInk}
+  </LiveInk> : <>{pathInk}{thresholdInk}{areaGapInk}</>;
   const plot = <View style={{ width: props.renderFrame ? undefined : plotWidth, height, marginTop: topInset, position: 'relative', borderBottomWidth: inline || showGrid ? 0 : 1, borderBottomColor: props.theme.colors.divider }}>
     {props.variant === 'bar' ? null : <View pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants" style={{ position: 'absolute', width: '100%', height }}>
       {props.renderInk ? props.renderInk(ink, reducedMotion) : ink}

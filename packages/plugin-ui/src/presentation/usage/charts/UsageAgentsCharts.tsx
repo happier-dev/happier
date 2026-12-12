@@ -168,25 +168,30 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
     const size = svgText.styles.body.fontSize ?? 13, longest = Math.max(0, ...days.map((day) => props.labels.day(day).length));
     const gutter = Math.min(width * 0.2, Math.max(32, Math.ceil(longest * size * 0.62) + 8)), step = (width - gutter) / 24, pitch = 6;
     const bandHeight = Math.max(size + 2, rows.length * pitch + 2);
-    chart = <ChartDrawing accessibilityLabel={props.label} style={{ gap: 8 }}>
-      {days.map((day) => <View key={day} style={{ height: bandHeight }}><Svg width={width} height={bandHeight}>
+    const bandStride = bandHeight + 8;
+    const plotHeight = days.length ? days.length * bandStride - 8 : 0;
+    const axisStart = plotHeight + (days.length ? 8 : 0);
+    chart = <ChartDrawing accessibilityLabel={props.label}>
+      <Svg width={width} height={axisStart + 14}>
+      {days.map((day, dayIndex) => <G key={day} y={dayIndex * bandStride}>
           {svgText.draw({ x: 0, y: size - 2, text: props.labels.day(day), tone: 'secondary', size: 'body' })}
           {rows.map((row, index) => (row.hours[day] ?? []).map((minutes, hour) => minutes === null ? null
             : <ScoreTick key={`${index}-${hour}`} x={gutter + hour * step} center={3 + index * pitch} width={step}
               band={pitch} scale={(minutes ? scoreTier(props.model.encoding, minutes) : SCORE_TIERS[0]).scale}
               color={minutes ? row.color : ink.track} />))}
-        </Svg></View>)}
-      {days.length ? <ChartPlotHitTarget width={width} height={days.length * (bandHeight + 8) - 8} testID={plotTestID} hitAt={(x, y) => {
-        const dayIndex = Math.floor(y / (bandHeight + 8));
+      </G>)}
+      {[0, 6, 12, 18].map((hour) => svgText.draw({ x: gutter + hour * step, y: axisStart + 11, text: props.labels.clock(hour) }, `h${hour}`))}
+      </Svg>
+      {days.length ? <ChartPlotHitTarget width={width} height={plotHeight} testID={plotTestID} hitAt={(x, y) => {
+        const dayIndex = Math.floor(y / bandStride);
         const day = days[dayIndex];
-        const yStart = dayIndex * (bandHeight + 8);
+        const yStart = dayIndex * bandStride;
         const index = Math.floor((y - yStart) / pitch);
         const hour = Math.floor((x - gutter) / step);
         if (day === undefined || y - yStart >= bandHeight) return undefined;
         return scoreHit(index, day, hour,
           { x: gutter + hour * step, y: yStart + index * pitch, width: step, height: pitch }, true);
       }} /> : null}
-      <Svg width={width} height={14}>{[0, 6, 12, 18].map((hour) => svgText.draw({ x: gutter + hour * step, y: 11, text: props.labels.clock(hour) }, `h${hour}`))}</Svg>
     </ChartDrawing>;
   }
   return <UsageChartColumn testID={props.testID} onLayout={onLayout}>

@@ -3,7 +3,34 @@ import { expect, it } from 'vitest';
 
 import { SURFACE_CONTEXT_THEME_FIXTURE as theme } from '../../../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
 import { mountThroughReactNativeWeb } from '../../../rnwMount.testSupport.js';
-import { UsageChartStaticMarkup, UsageChartValues } from './chartKit.js';
+import { WidgetPresentationProvider } from '../../../components/WidgetPresentation.js';
+import type { HappierLayoutChangeEvent } from '../../portableTypes.js';
+import { UsageChartStaticMarkup, UsageChartValues, useUsageChartWidth } from './chartKit.js';
+
+it.each([360, undefined])('skips unchanged width publications with a fixed width of %s', (fixed) => {
+  let renders = 0;
+  let measure: ((event: HappierLayoutChangeEvent) => void) | undefined;
+  function ChartBody() {
+    const [width, onLayout] = useUsageChartWidth(fixed);
+    renders++;
+    measure = onLayout;
+    return <span>{width}</span>;
+  }
+  const mounted = mountThroughReactNativeWeb(<WidgetPresentationProvider value={{
+    size: 'small',
+    footprint: { columns: 2, columnSpan: 1, rowSpan: 1, width: 'half', height: 'compact' },
+    geometry: { width: 360, height: 100 },
+  }}><ChartBody /></WidgetPresentationProvider>);
+  const publish = (width: number) => act(() => measure?.({ nativeEvent: { layout: { x: 0, y: 0, width, height: 100 } } }));
+  try {
+    expect(mounted.container.textContent).toBe('360');
+    publish(360);
+    expect.soft(renders).toBe(1);
+    publish(320);
+    expect(mounted.container.textContent).toBe(fixed === undefined ? '320' : '360');
+    expect(renders).toBe(fixed === undefined ? 2 : 1);
+  } finally { mounted.unmount(); }
+});
 
 it('distinguishes exact-value disclosures by chart before and after expansion', () => {
   const charts = ['Weekday tide · Tokens', 'Daylight · Tokens'];
