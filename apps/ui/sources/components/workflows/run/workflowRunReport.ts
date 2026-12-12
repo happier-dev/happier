@@ -74,9 +74,9 @@ export function resolveWorkflowRunReport(
     finalOutput.producer.blockId,
   );
   const producerContract =
-    producer !== null && 'result' in producer
-      ? (producer.result as WorkflowResultContract | undefined)
-      : undefined;
+    producer?.kind === 'code' ? producer.output
+      : producer?.kind === 'step' || producer?.kind === 'wait' ? producer.result
+        : undefined;
   return {
     value: input.result,
     contract: contractAtPath(producerContract, finalOutput.path),

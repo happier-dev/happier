@@ -6185,10 +6185,20 @@ describe('WorkflowRunContent Report card (Plan D UD4)', () => {
     ...overrides,
   });
 
-  it('reads a finished Run’s final output as its fields under the outcome, with its stored JSON one switch away', async () => {
-    const screen = await finished();
+  it.each(['step', 'code'] as const)('reads authored %s field titles in a finished Run Report and offers stored JSON', async (kind) => {
+    const schema = { type: 'object' as const, properties: {
+      headline: { type: 'string' as const, title: 'Published headline' },
+      sections: { type: 'array' as const, items: { type: 'string' as const } },
+    } };
+    const result = { kind: 'json' as const, schema };
+    const producer = kind === 'step'
+      ? { kind, id: 'notes', document: { text: 'Write notes', references: [], attachments: [] }, input: [], result }
+      : { kind, id: 'notes', code: 'return input;', input: [], output: result };
+    const definition = createWorkflowDefinitionFixture({ ...reportDefinition(), blocks: [producer] });
+    const screen = await finished({ definition });
     const card = screen.findByTestId('workflow-run-report');
     expect(card).not.toBeNull();
+    expect(screen.getTextContent()).toContain('Published headline');
     expect(screen.findByTestId('workflow-run-report-fields-value-headline')).not.toBeNull();
     expect(screen.findByTestId('workflow-run-report-raw')).toBeNull();
     await screen.pressByTestIdAsync('workflow-run-report-format:json');
