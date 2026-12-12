@@ -6,6 +6,11 @@ import {
   PluginEventAutomationHistoryGapResetActionResultV1JsonSchema,
 } from '@happier-dev/plugin-sdk/events';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import {
+  GITHUB_APP_WEBHOOK_CONTRIBUTION_V1,
+  PluginWebhookActionInputSchema,
+  PluginWebhookActionResultSchema,
+} from '@happier-dev/plugin-sdk/webhooks';
 
 import { activate, activateAccount } from './activate.js';
 import {
@@ -19,10 +24,10 @@ import {
   GITHUB_AUTOMATION_REPOSITORY_BASELINE_RESET_ACTION_ID,
   GITHUB_AUTOMATION_REPOSITORY_EVENT_BACKGROUND_SERVICE_ID,
   GITHUB_AUTOMATION_REPOSITORY_SOURCE_ATTEMPT_ACTION_ID,
+  GITHUB_WEBHOOK_ACTION_ID,
   GITHUB_WEBHOOK_CONTRIBUTION_ID,
 } from './observations/githubProviderContracts.js';
 
-const GITHUB_WEBHOOK_ACTION_ID = 'github/accept-webhook';
 const GITHUB_CHANNEL_ACTION_IDS = Object.freeze({
   setup: 'github/prepare-repository',
   connectionTest: 'github/inspect-connection',
@@ -90,22 +95,23 @@ describe('activate', () => {
         ...Object.values(GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1)
           .map((localId) => ({ family: 'actions' as const, localId })),
       ]));
-      expect(PLUGIN_MANIFEST.contributes.webhooks).toEqual([expect.objectContaining({
-        handlerAction: { localId: GITHUB_WEBHOOK_ACTION_ID },
-      })]);
+      expect(PLUGIN_MANIFEST.contributes.webhooks).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          id: GITHUB_WEBHOOK_CONTRIBUTION_ID,
+          verifier: { kind: 'github_hmac_sha256_v1', routing: 'accountEndpoint' },
+          handlerAction: { localId: GITHUB_WEBHOOK_ACTION_ID },
+        }),
+        expect.objectContaining({
+          id: GITHUB_APP_WEBHOOK_CONTRIBUTION_V1.localId,
+          verifier: { kind: 'github_hmac_sha256_v1', routing: 'providerInstallation' },
+          handlerAction: { localId: GITHUB_WEBHOOK_ACTION_ID },
+        }),
+      ]));
 
       const actions = new Map((PLUGIN_MANIFEST.contributes.actions ?? []).map((action) => [action.id, action]));
       expect(actions.get(GITHUB_WEBHOOK_ACTION_ID)).toEqual(expect.objectContaining({
-        inputSchema: expect.objectContaining({
-          $schema: 'http://json-schema.org/draft-07/schema#',
-          type: 'object',
-          properties: expect.objectContaining({ v: { const: 1 } }),
-          additionalProperties: false,
-        }),
-        resultSchema: expect.objectContaining({
-          $schema: 'http://json-schema.org/draft-07/schema#',
-          anyOf: expect.any(Array),
-        }),
+        inputSchema: PluginWebhookActionInputSchema.jsonSchema,
+        resultSchema: PluginWebhookActionResultSchema.jsonSchema,
       }));
       for (const { role, localId } of GITHUB_CHANNEL_PROVIDER_ACTIONS) {
         const declaration = ConversationProvidersContributionProtocolV1.operations[role].declaration;
