@@ -752,11 +752,19 @@ it('undoes only terms inserted by the selected AI addition against the latest ke
 });
 
 it('keeps Bing observation dates source-specific and inspects the exact URL including its query', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-02T18:00:00Z'));
     const inspectionUrl = fixtureOrigin + '/?page=2&sort=recent';
     let latestOnly = false;
-    const vendorRequest = vi.fn<HttpService['request']>(async ({ url, method }) => {
+    const vendorRequest = vi.fn<HttpService['request']>(async ({ url, method, body }) => {
         if (url.includes('index:inspect') && method === 'POST') {
             return webResponse(url, JSON.stringify({ inspectionResult: { indexStatusResult: { verdict: 'PASS' } } }));
+        }
+        if (url.endsWith('/searchAnalytics/query') && method === 'POST') {
+            const { dimensions } = JSON.parse(new TextDecoder().decode(body));
+            const row = (key: string, clicks: number) => ({ keys: [key], clicks, impressions: 5, ctr: clicks / 5, position: 2 });
+            const rows = dimensions[0] === 'date' ? [row('2026-10-24', 0), row('2026-10-31', 1)]
+                : [row(dimensions[0] === 'page' ? fixtureOrigin + '/' : 'growth', 1)];
+            return webResponse(url, JSON.stringify({ rows }));
         }
         const bingDate = (day: number) => `/Date(${Date.UTC(2026, 9, day, 7)}-0700)/`;
         if (url.includes('GetRankAndTrafficStats')) {
@@ -772,7 +780,7 @@ it('keeps Bing observation dates source-specific and inspects the exact URL incl
         return webResponse(url, JSON.stringify({ d: data }));
     });
     const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'bing' }, accountId: 'bing-account' };
-    const { site, action, host, sqlite, placementState } = await hostFixture(fixtureOrigin, { vendorRequest,
+    const { site, action, host, placementState } = await hostFixture(fixtureOrigin, { vendorRequest,
         siteOptions: { bingProperty: fixtureOrigin + '/', bingConnectedAccountId: connectedAccount.accountId } });
     await expect(action(SEO_ACTION_IDS.searchSync, { siteId: site.id, source: 'bing', bingAccount: connectedAccount })).resolves.toMatchObject({ source: 'bing' });
     await expect(action(SEO_ACTION_IDS.searchReport, { siteId: site.id, source: 'bing' })).resolves.toMatchObject({
@@ -805,8 +813,14 @@ it('keeps Bing observation dates source-specific and inspects the exact URL incl
     const [inspection] = vendorRequest.mock.calls.find(([{ url }]) => url.includes('index:inspect'))!;
     expect(JSON.parse(new TextDecoder().decode(inspection.body))).toMatchObject({ inspectionUrl });
 
-    await sqlite.db.execute(`INSERT INTO search_daily VALUES (?,'gsc',?,'2026-10-24',1,5,0.2,2,100),
-        (?,'gsc',?,'2026-10-31',1,4,0.25,4,100)`, [site.id, fixtureOrigin, site.id, fixtureOrigin]);
+    await expect(action(SEO_ACTION_IDS.gscSync, {
+        siteId: site.id, connectedAccount: { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' },
+    })).resolves.toMatchObject({ latestFinalDate: '2026-10-31', dailyRows: 2 });
+    const gscInput = { siteId: site.id, source: 'gsc', startDate: '2026-10-24' } as const;
+    await expect(action(SEO_ACTION_IDS.searchReport, gscInput)).resolves.toMatchObject({ source: 'gsc', daily: [
+        { date: '2026-10-24', clicks: 0 }, { date: '2026-10-31', clicks: 1 },
+    ], dimensions: [expect.objectContaining({ dimension: 'page', incomplete: false }),
+        expect.objectContaining({ dimension: 'query', incomplete: false })] });
     const bingInput = { siteId: site.id, source: 'bing', endDate: '2026-10-24' } as const;
     const retained = await action(SEO_ACTION_IDS.searchReport, bingInput);
     const rows: GrowthRow[] = [];
@@ -831,12 +845,17 @@ it('keeps Bing observation dates source-specific and inspects the exact URL incl
             listSiteRows },
     } as unknown as PluginTestServicesFixture };
     await expect(host.invokeAction(SEO_ACTION_IDS.searchReport, bingInput, offline)).resolves.toEqual(retained);
-    await expect(host.invokeAction(SEO_ACTION_IDS.searchReport, { siteId: site.id, source: 'gsc', startDate: '2026-10-24' }, offline))
+    await expect(host.invokeAction(SEO_ACTION_IDS.searchReport, gscInput, offline))
         .resolves.toMatchObject({ source: 'gsc', daily: [
-            { date: '2026-10-24', clicks: 1 }, { date: '2026-10-31', clicks: 4 },
-        ], dimensions: [{ dimension: 'page', windowStart: '2026-10-24', windowEnd: '2026-10-31', incomplete: false }] });
+            { date: '2026-10-24', clicks: 0 }, { date: '2026-10-31', clicks: 4 },
+        ], dimensions: expect.arrayContaining([expect.objectContaining({ dimension: 'page', windowStart: '2026-10-24',
+            windowEnd: '2026-10-31', clicks: 4, incomplete: false })]) });
+    await expect(host.invokeAction(SEO_ACTION_IDS.gscReport, { siteId: site.id }, offline))
+        .resolves.toMatchObject({ latestFinalDate: '2026-10-31', daily: [
+            { date: '2026-10-24', clicks: 0 }, { date: '2026-10-31', clicks: 4 },
+        ] });
     expect(execute).not.toHaveBeenCalled();
-    expect(vendorRequest).toHaveBeenCalledTimes(7);
+    expect(vendorRequest).toHaveBeenCalledTimes(10);
 });
 
 it('preserves older search observations while adding provider identity', async () => {

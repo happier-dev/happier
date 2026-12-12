@@ -646,6 +646,51 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     expect(mounted.byTestId('seo-referrals-organic')?.textContent).toContain('Google—Bing—');
   });
 
+  it.each(['gsc', 'bing'] as const)('shows a measured %s zero alongside the disconnected provider', async (source) => {
+    const boundary = handlers(false, []);
+    const site = {
+      ...SITES[0]!,
+      gscProperty: source === 'gsc' ? SITES[0]!.baseUrl : null,
+      gscConnectedAccountId: source === 'gsc' ? SITES[0]!.gscConnectedAccountId : null,
+      bingProperty: source === 'bing' ? SITES[0]!.baseUrl : null,
+      bingConnectedAccountId: source === 'bing' ? 'bing-account' : null,
+    };
+    const today = '2026-12-02';
+    const observations = [
+      { date: '2026-11-04', clicks: 51, impressions: 120, ctr: 0.425, position: 2 },
+      { date: '2026-11-05', clicks: 0, impressions: 7, ctr: 0, position: 5 },
+      { date: today, clicks: 0, impressions: 19, ctr: 0, position: 4 },
+      { date: '2026-12-03', clicks: 24, impressions: 40, ctr: 0.6, position: 2 },
+    ];
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.gscReport) return json({ ...REPORT, daily: source === 'gsc' ? observations : [] });
+      if (localId === SEO_ACTION_IDS.searchReport) {
+        const { startDate, endDate } = call.input as { startDate: string; endDate?: string };
+        const daily = observations.filter((row) => row.date >= startDate && (!endDate || row.date <= endDate));
+        return json({ source: 'bing', property: site.bingProperty, daily, dimensions: [] });
+      }
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeo(() => <SeoSiteSurface siteId={site.id} initialSite={site} now={NOW} />,
+      { ...boundary, executeAction });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Referrals' })));
+    await vi.waitFor(() => {
+      expect(mounted!.byTestId('seo-referrals-organic-total')?.textContent).toBe('0');
+      expect(mounted!.byTestId('seo-referrals-organic')?.textContent)
+        .toContain(source === 'gsc' ? 'Google0BingConnect' : 'GoogleConnectBing0');
+    });
+    if (source === 'gsc') {
+      expect(executeAction).not.toHaveBeenCalledWith(expect.objectContaining({ action: expect.objectContaining({ localId: SEO_ACTION_IDS.searchReport }) }));
+    } else {
+      expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
+        action: expect.objectContaining({ localId: SEO_ACTION_IDS.searchReport }),
+        input: { siteId: site.id, source: 'bing', startDate: '2026-11-05', endDate: today },
+      }));
+    }
+  });
+
   it('shows measured Hosted Analytics referrals when Search Console cannot be read', async () => {
     const boundary = handlers(false, []);
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
@@ -712,6 +757,41 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     await vi.waitFor(() => expect(mounted!.byTestId('seo-speed-value-rum')?.textContent).toContain('1.5 s'));
     expect(offsets).toEqual([0, 1]);
     expect(mounted.text()).toContain('17 visits');
+  });
+
+  it.each(['local', 'psi'] as const)('opens a populated %s Speed page whose choices arrive after its first render', async (source) => {
+    const boundary = handlers(false, []);
+    const selectedUrl = new URL('/late-report-page', SITES[0]!.baseUrl).href;
+    const report = Promise.withResolvers<JsonValue>();
+    const run = { ...LAB_RUN, id: `${source}-retained`, url: selectedUrl, source };
+    const executeAction = async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.gscReport) return report.promise;
+      if (localId === SEO_ACTION_IDS.cwvRead) {
+        const { url } = call.input as { url: string };
+        return json({ ...CWV, lab: url === selectedUrl ? [run] : [] });
+      }
+      if (call.action === 'deployments.environments.analytics.query') {
+        const { input } = call.input as { input: { until: number; path: string } };
+        return json({ ok: true, result: { rows: [{ at: input.until - 86_400_000, metric: 'LCP', path: input.path,
+          deploymentId: null, p75: 1340, samples: 8 }], hasMore: false } });
+      }
+      return boundary.executeAction(call);
+    };
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: SITES[0]!.id });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Speed' })));
+    await vi.waitFor(() => expect(mounted!.byTestId('seo-speed-value-rum')?.textContent).toContain('1.34 s'));
+    await act(async () => report.resolve(json({ ...REPORT, pages: [{ ...REPORT.pages[0]!, key: selectedUrl }] })));
+    await mounted.pressByName('Run lab audit');
+    await mounted.pressByName(`Page: ${SITES[0]!.baseUrl}`);
+    const pageChoice = await mounted.queryByRole('menuitemradio', { name: selectedUrl });
+    expect(pageChoice).toBeDefined();
+    await act(async () => mounted!.kit.press(pageChoice!));
+    await vi.waitFor(() => expect(mounted!.byTestId(`seo-lab-row-${run.id}`)).not.toBeNull());
+    expect(mounted.byTestId('seo-speed-value-crux')?.textContent).toContain('2.2 s');
+    expect(mounted.byTestId('seo-speed-value-lab')?.textContent).toContain('2.4 s');
+    expect(mounted.byTestId(`seo-lab-row-${run.id}`)?.textContent)
+      .toContain(source === 'local' ? 'Local Chrome' : 'PageSpeed Insights');
   });
 
   it.each([false, true])('discovers DataForSEO without paying for a request (available %s)', async (available) => {

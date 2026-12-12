@@ -88,12 +88,15 @@ export function SeoSiteSpeed(
   const host = usePluginHostApi();
   const [metric, setMetric] = React.useState<SeoCwvMetric>('lcp');
   const [formFactor, setFormFactor] = React.useState<SeoFormFactor>('PHONE');
-  const [start, setStart] = React.useState<SeoLabStart>(() => ({
+  const [labSelection, setLabSelection] = React.useState<Omit<SeoLabStart, 'pages'>>(() => ({
     page: site.baseUrl,
-    pages: props.pages.length ? props.pages : [site.baseUrl],
     formFactor: 'PHONE',
     runner: 'psi',
   }));
+  const start: SeoLabStart = {
+    ...labSelection,
+    pages: props.pages.length ? props.pages : [site.baseUrl],
+  };
   const [openRunId, setOpenRunId] = React.useState<string | null>(null);
   const [labNote, setLabNote] = React.useState<SeoSpeedNote | null>(null);
   const [fieldNote, setFieldNote] = React.useState<SeoSpeedNote | null>(null);
@@ -183,7 +186,7 @@ export function SeoSiteSpeed(
       | { status: 'unavailable'; cause: string };
     if (result.status === 'measured') {
       setFormFactor(start.formFactor);
-      setStart(current => ({ ...current, formFactor: start.formFactor }));
+      setLabSelection(current => ({ ...current, formFactor: start.formFactor }));
       setOpenRunId(result.run.id);
       retryCwv();
     } else if (result.status === 'rate_limited') {
@@ -195,7 +198,7 @@ export function SeoSiteSpeed(
         action: {
           title: SOURCE_SETUP.lab.action,
           onPress: () => {
-            setStart((current) => ({ ...current, runner: 'psi' }));
+            setLabSelection((current) => ({ ...current, runner: 'psi' }));
             return runLab('psi');
           },
         },
@@ -260,7 +263,7 @@ export function SeoSiteSpeed(
         formFactor={formFactor}
         onFormFactorChange={(value) => {
           setFormFactor(value);
-          setStart((current) => ({ ...current, formFactor: value }));
+          setLabSelection((current) => ({ ...current, formFactor: value }));
         }}
         lanes={speedLanes({ metric, rum, cwv, running, now })}
         axis={Array.from(
@@ -271,7 +274,7 @@ export function SeoSiteSpeed(
         runs={runs}
         running={running}
         start={start}
-        onStartChange={setStart}
+        onStartChange={({ page, formFactor, runner }) => setLabSelection({ page, formFactor, runner })}
         onRunLab={() => runLab()}
         openRunId={openRunId}
         onOpenRun={setOpenRunId}

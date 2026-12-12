@@ -21,9 +21,9 @@ const DAY = 86_400_000;
 const WINDOW_DAYS = 28;
 type DailyClicks = readonly Readonly<{ date: string; clicks: number }>[];
 
-const clicksSince = (daily: DailyClicks, since: string) =>
+const sumDailyClicks = (daily: DailyClicks) =>
   daily.reduce<number | null>(
-    (total, row) => (row.date >= since ? (total ?? 0) + row.clicks : total),
+    (total, row) => (total ?? 0) + row.clicks,
     null,
   );
 
@@ -45,7 +45,10 @@ export function SeoSiteReferrals(
   const { site } = props;
   const host = usePluginHostApi();
   const today = Math.floor(props.now / DAY) * DAY;
-  const since = new Date(today - WINDOW_DAYS * DAY).toISOString().slice(0, 10);
+  const until = today + DAY;
+  const since = until - WINDOW_DAYS * DAY;
+  const startDate = new Date(since).toISOString().slice(0, 10);
+  const endDate = new Date(today).toISOString().slice(0, 10);
   const environmentId = site.environmentId ?? null;
 
   const [bingRead] = useSeoRead(
@@ -53,11 +56,11 @@ export function SeoSiteReferrals(
       ? (signal) =>
           host.executeAction(
             { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.searchReport },
-            { siteId: site.id, source: 'bing', startDate: since } as never,
+            { siteId: site.id, source: 'bing', startDate, endDate } as never,
             { signal },
           ) as Promise<{ daily: DailyClicks }>
       : null,
-    [host, site.id, site.bingProperty, since],
+    [host, site.id, site.bingProperty, startDate, endDate],
   );
   const [channelRead] = useSeoRead(
     environmentId
@@ -69,8 +72,8 @@ export function SeoSiteReferrals(
               input: {
                 serverId: site.serverId,
                 environmentId,
-                since: today - WINDOW_DAYS * DAY,
-                until: today + DAY,
+                since,
+                until,
               },
             },
             { signal },
@@ -86,7 +89,7 @@ export function SeoSiteReferrals(
           };
         }
       : null,
-    [host, site.serverId, environmentId, today],
+    [host, site.serverId, environmentId, since, until],
     true,
   );
   const channels = !environmentId
@@ -104,12 +107,12 @@ export function SeoSiteReferrals(
   const google: SeoMeasure = !site.gscProperty
     ? unknown('gsc', 'notConnected')
     : props.report
-      ? measured(clicksSince(props.report.daily, since), 'gsc')
+      ? measured(sumDailyClicks(props.report.daily.filter((row) => row.date >= startDate && row.date <= endDate)), 'gsc')
       : unknown('gsc', 'noData');
   const bing: SeoMeasure = !site.bingProperty
     ? unknown('bing', 'notConnected')
     : bingRead.kind === 'ready'
-      ? measured(clicksSince(bingRead.value.daily, since), 'bing')
+      ? measured(sumDailyClicks(bingRead.value.daily), 'bing')
       : unknown('bing', bingRead.kind === 'failed' ? 'failed' : 'noData');
   // Sign-ups by channel need an attribution read Analytics does not publish yet: a dash, never 0.
   const signups =
