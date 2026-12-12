@@ -328,6 +328,9 @@ function resolveWorkflowProblemCopy(
         });
     }
     if (code === null && error instanceof WorkflowActionError) {
+        if (error.rawCode === 'mcp_sign_in_required') return present(null, {
+            ...GENERIC_SHAPE, messageKey: 'workflows.problem.mcpWebhookSignInRequired', repair: 'none',
+        });
         if (error.rawCode === 'broker_signer_unavailable') return present(null, {
             ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedBrokerSignerUnavailable', repair: 'none',
         });

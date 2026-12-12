@@ -36,6 +36,13 @@ function actionError(rawCode: string | null, message = 'server-internal reason')
  * never reach a person as prose the server chose or as the identifier itself.
  */
 describe('workflowProblemPresentation', () => {
+    it('shows the MCP sign-in prerequisite when a webhook subscription is refused', () => {
+        const presentation = resolveWorkflowProblemPresentation(actionError('mcp_sign_in_required'));
+        expect(presentation.message).toBe('workflows.problem.mcpWebhookSignInRequired');
+        expect(presentation.repair).toBe('none');
+        expect(presentation.technicalDetails?.find(detail => detail.key === 'code')?.value).toBe('mcp_sign_in_required');
+    });
+
     it.each([
         actionError('automation_resource_consent_required'),
         new AutomationApiError({ code: 'automation_resource_consent_required', status: 400 }),

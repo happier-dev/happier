@@ -1203,6 +1203,7 @@ export const en = {
         githubWebhookHomeUnreachable: 'GitHub can’t reach this Home. Make the Home reachable, deploy manually, or ask an agent to deploy.',
         mcpWebhookHomeUnreachable: 'This Home needs a public HTTPS address to receive webhooks. Choose polling to receive events while the Machine is online.',
         mcpWebhookSubscriptionForbidden: 'The MCP server refused the webhook subscription. Retry or choose polling.',
+        mcpWebhookSignInRequired: 'Sign in to the MCP server to set up webhook delivery, then save again.',
         mcpWebhookSetupFailed: 'The webhook subscription could not be set up. Retry or choose polling.',
         eventDeclarationNotCurrent: 'The Account’s plugin declaration no longer matches this Event. Update Happier and the plugin on the watcher machine, restart Happier there, then choose the Event again.',
         inputTooLarge: 'That input is too large to send. Nothing was changed.',
