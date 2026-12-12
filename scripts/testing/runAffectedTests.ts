@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -30,8 +31,11 @@ const MEMBER_MACHINE_JOURNEY = `${TESTS_DIR}/suites/core-e2e/machines.canUseMemb
 const DEPLOYMENT_JOURNEY = `${TESTS_DIR}/suites/core-e2e/deployments.journey.slow.e2e.test.ts`;
 const TERMINAL_SIGN_OUT_JOURNEY = `${TESTS_DIR}/suites/core-e2e/machine.remove.signsOut.slow.e2e.test.ts`;
 const BROWSER_SIGN_OUT_JOURNEY = `${UI_E2E_PREFIX}auth.terminalConnect.daemon.spec.ts`;
-const DBW_BROWSER_JOURNEY = `${UI_E2E_PREFIX}databaseWorkbench.desktop.composed.spec.ts`;
+const DBW_BROWSER_JOURNEYS = ['desktop.composed', 'phone']
+  .map(journey => `${UI_E2E_PREFIX}databaseWorkbench.${journey}.spec.ts`);
+const DBW_SHIP_JOURNEY = `${UI_E2E_PREFIX}databaseWorkbench.shipJourney.composed.spec.ts`;
 const DBW_CORE_LAYER = `${TESTS_DIR}/suites/core-layer/databaseWorkbench.`;
+const DBW_NATIVE_DEPLOYMENT = 'apps/cli/src/deployments/deploymentComposeJourney.composed.integration.spec.ts';
 const AGENT_PREFIX = `${TESTS_DIR}/suites/agents/`;
 const MATRIX_FILE = `${AGENT_PREFIX}provider.matrix.test.ts`;
 type ProviderMatrixEntry = { preset: string; tier: 'smoke' | 'extended'; scenarios: string[] };
@@ -55,13 +59,18 @@ export function planAffectedTestCommands(selection: Readonly<{
   const journey = [...new Set(selection.journeyFiles)].sort();
   const ui = journey.filter(file => file.startsWith(UI_E2E_PREFIX));
   const slow = journey.filter(file => !file.startsWith(UI_E2E_PREFIX) && file.endsWith(SLOW_SUFFIX));
-  const fast = journey.filter(file => !ui.includes(file) && !slow.includes(file));
+  const fast = journey.filter(file => !ui.includes(file) && !slow.includes(file) && file !== DBW_NATIVE_DEPLOYMENT);
   const commands: AffectedCommand[] = [];
   if (fast.length) commands.push({ id: 'core-e2e fast',
     args: ['--dir', TESTS_DIR, 'run', 'test:core:fast', ...fast.map(toTestsRelative)] });
   if (slow.length) commands.push({ id: 'core-e2e slow', args: ['--dir', TESTS_DIR, 'exec', 'node',
     'scripts/run-vitest-with-heartbeat.mjs', '--config', 'vitest.core.slow.config.ts', ...slow.map(toTestsRelative)] });
   if (ui.length) commands.push({ id: 'ui-e2e', args: ['--dir', TESTS_DIR, 'run', 'test:ui:e2e', ...ui.map(toTestsRelative)] });
+  if (journey.includes(DBW_NATIVE_DEPLOYMENT)) commands.push({ id: 'native deployment telemetry',
+    args: ['run', 'test:db-contract:postgres:docker', '--contract-workspace', 'cli',
+      '--contract-file', DBW_NATIVE_DEPLOYMENT.slice('apps/cli/'.length)],
+    env: { HAPPIER_RUN_DBW_TELEMETRY_F14: '1', CARGO_HOME: process.env.CARGO_HOME ?? resolve(homedir(), '.cargo'),
+      RUSTUP_HOME: process.env.RUSTUP_HOME ?? resolve(homedir(), '.rustup') } });
   if (selection.agentFiles?.length) commands.push({ id: 'agents', args: ['--dir', TESTS_DIR, 'run', 'test:agents', ...selection.agentFiles.map(toTestsRelative)], env: resolveProviderRunPreset('codex_acp_stub', 'smoke')!.env });
   for (const entry of selection.providerMatrix ?? []) commands.push({
     id: `providers:${entry.preset}:${entry.tier}`,
@@ -249,15 +258,48 @@ export async function selectAffectedTests(rootDir: string, changedFiles: readonl
     'packages/plugins/database-workbench/', 'packages/database-protocol/', 'packages/databases/', 'apps/cli/src/databases/',
   ].some(owner => file.startsWith(owner)));
   const collectorChanged = sourceChanges.some(file => file.startsWith('packages/plugins/telemetry/'));
+  const workbenchUiHostChanged = sourceChanges.some(file => [
+    'apps/ui/sources/components/plugins/surfaces/',
+    'apps/ui/sources/components/projects/deployments/',
+    'apps/ui/sources/components/projects/services/',
+  ].some(owner => file.startsWith(owner)));
   const deploymentRuntimeChanged = sourceChanges.some(file => [
     'apps/cli/src/deployments/', 'apps/server/sources/app/deployments/',
+    'packages/deployment-protocol/', 'packages/deployments/',
   ].some(owner => file.startsWith(owner)));
+  const managedDatabaseChanged = sourceChanges.some(file => [
+    'packages/plugins/deployment-neon/', 'packages/plugins/deployment-supabase/', 'packages/plugins/deployment-railway-data/',
+  ].some(owner => file.startsWith(owner)));
+  // The ship and Session fixtures reach the signed Action and plugin runtime through live processes.
+  const workbenchActionHostChanged = sourceChanges.some(file => [
+    'apps/cli/src/api/externalActionExecutionAuthorization.ts', 'apps/cli/src/daemon/externalActions/',
+    'apps/cli/src/plugins/runtime/', 'apps/server/sources/app/api/routes/actions/',
+    'packages/protocol/src/actions/', 'packages/plugin-sdk/',
+  ].some(owner => owner.endsWith('/') ? file.startsWith(owner) : file === owner));
+  // The native guest reaches the collector and the scoped credential carrier over signed Home HTTP.
+  const nativeTelemetryChanged = collectorChanged || changedFiles.includes(DBW_NATIVE_DEPLOYMENT) || sourceChanges.some(file => [
+    'apps/cli/src/deployments/telemetry/', 'apps/cli/src/deployments/deploymentTelemetryJourney.',
+    'apps/cli/src/deployments/deploymentCollectorAppJourney.', 'apps/cli/src/deployments/testkit/telemetryApp/',
+    'apps/cli/src/deployments/testkit/browserTelemetryApp/', 'apps/cli/src/api/externalActionExecutionAuthorization.ts',
+    'apps/cli/src/plugins/runtime/invocation/services/resources.ts',
+    'apps/server/sources/app/api/routes/actions/registerExternalActionRoutes.ts',
+    'apps/server/sources/app/deployments/deploymentReadAuthorization.ts',
+    'apps/cli/src/auth/restrictedMachineCredentialScope.ts',
+  ].some(owner => owner.endsWith('.ts') ? file === owner : file.startsWith(owner)));
   const workbenchJourneys = [
-    ...(workbenchChanged ? [DBW_BROWSER_JOURNEY] : []),
+    ...(workbenchChanged || workbenchUiHostChanged ? DBW_BROWSER_JOURNEYS : []),
+    ...(workbenchChanged || workbenchUiHostChanged || collectorChanged || deploymentRuntimeChanged || workbenchActionHostChanged
+      ? [DBW_SHIP_JOURNEY] : []),
     ...(workbenchChanged || collectorChanged ? [DBW_CORE_LAYER + 'capture.F7.composed.test.ts'] : []),
     ...(workbenchChanged ? ['console.F2.composed.test.ts', 'insights.F6.composed.test.ts',
-      'agent.F10.composed.test.ts', 'brief.F8.composed.test.ts'].map(file => DBW_CORE_LAYER + file) : []),
-    ...(workbenchChanged || deploymentRuntimeChanged ? ['environment.F9.composed.test.ts', 'access.F3.composed.test.ts'].map(file => DBW_CORE_LAYER + file) : []),
+      'brief.F8.composed.test.ts'].map(file => DBW_CORE_LAYER + file) : []),
+    ...(workbenchChanged || workbenchActionHostChanged ? [
+      'agent.F10.composed.test.ts', 'requesterDemand.composed.test.ts',
+    ].map(file => DBW_CORE_LAYER + file) : []),
+    ...(workbenchChanged || deploymentRuntimeChanged || managedDatabaseChanged ? [
+      'environment.F9.composed.test.ts', 'access.F3.composed.test.ts', 'managed.F4.composed.test.ts',
+    ].map(file => DBW_CORE_LAYER + file) : []),
+    ...(nativeTelemetryChanged ? [DBW_NATIVE_DEPLOYMENT] : []),
   ];
   for (const file of workbenchJourneys) {
     if (!journeyFiles.includes(file) && existsSync(resolve(rootDir, file))) journeyFiles.push(file);
@@ -406,12 +448,13 @@ export async function runAffectedTests(args: readonly string[], rootDir = proces
     // CI: one JSON line for the journey jobs; UI specs come pre-sharded by the UI shard owner.
     const { listUiE2eSpecs, planSelectedUiE2eShards } = await import('../ci/select-ui-e2e-shard.mjs');
     const ui = selection.journeyFiles.filter(file => file.startsWith(UI_E2E_PREFIX));
-    const core = selection.journeyFiles.filter(file => !ui.includes(file)).sort();
+    const core = selection.journeyFiles.filter(file => !ui.includes(file) && file !== DBW_NATIVE_DEPLOYMENT).sort();
     process.stdout.write(`${JSON.stringify({
       agentFiles: selection.agentFiles,
       providerMatrix: selection.providerMatrix,
       coreFast: core.filter(file => !file.endsWith(SLOW_SUFFIX)),
       coreSlow: core.filter(file => file.endsWith(SLOW_SUFFIX)),
+      dbwNativeDeployment: selection.journeyFiles.includes(DBW_NATIVE_DEPLOYMENT),
       uiShards: planSelectedUiE2eShards({ selected: ui, all: listUiE2eSpecs(rootDir) }),
     })}\n`);
     return;

@@ -85,22 +85,42 @@ test('Workbench journeys reach the dynamically loaded UI, daemon and collector',
   const root = await mkdtemp(join(tmpdir(), 'affected-workbench-'));
   try {
     const browser = 'packages/tests/suites/ui-e2e/databaseWorkbench.desktop.composed.spec.ts';
+    const phone = 'packages/tests/suites/ui-e2e/databaseWorkbench.phone.spec.ts';
+    const ship = 'packages/tests/suites/ui-e2e/databaseWorkbench.shipJourney.composed.spec.ts';
     const native = 'packages/tests/suites/core-layer/databaseWorkbench.agent.F10.composed.test.ts';
+    const demand = 'packages/tests/suites/core-layer/databaseWorkbench.requesterDemand.composed.test.ts';
+    const nativeTelemetry = 'apps/cli/src/deployments/deploymentComposeJourney.composed.integration.spec.ts';
     const capture = 'packages/tests/suites/core-layer/databaseWorkbench.capture.F7.composed.test.ts';
     const console = 'packages/tests/suites/core-layer/databaseWorkbench.console.F2.composed.test.ts';
     const environment = 'packages/tests/suites/core-layer/databaseWorkbench.environment.F9.composed.test.ts';
     const insights = 'packages/tests/suites/core-layer/databaseWorkbench.insights.F6.composed.test.ts';
-    for (const file of [browser, native, capture, console, environment, insights]) {
+    const managed = 'packages/tests/suites/core-layer/databaseWorkbench.managed.F4.composed.test.ts';
+    for (const file of [browser, phone, ship, native, demand, nativeTelemetry, capture, console, environment, insights, managed]) {
       await mkdir(join(root, file, '..'), { recursive: true });
       await writeFile(join(root, file), 'export {};');
     }
     await cp('packages/tests/fixtures/cli-backends', join(root, 'packages/tests/fixtures/cli-backends'), { recursive: true });
     const select = (file: string) => selectAffectedTests(root, [file], { journeysOnly: true });
-    const workbench = [browser, capture, console, insights, native, environment];
-    assert.deepEqual((await select('packages/plugins/database-workbench/src/ui/surface/mount.ts')).journeyFiles, workbench);
-    assert.deepEqual((await select('apps/cli/src/databases/removed.ts')).journeyFiles, workbench);
-    assert.deepEqual((await select('packages/plugins/telemetry/src/exceptions/issueWriter.ts')).journeyFiles, [capture]);
-    assert.deepEqual((await select('apps/server/sources/app/deployments/deploymentReadService.ts')).journeyFiles, [environment]);
+    const workbench = [browser, phone, ship, capture, console, insights, native, demand, environment, managed];
+    for (const [owner, expected] of [
+      ['packages/plugins/database-workbench/src/ui/surface/mount.ts', workbench],
+      ['apps/cli/src/databases/removed.ts', workbench],
+      ['apps/ui/sources/components/projects/deployments/telemetryCaptureReads.ts', [browser, phone, ship]],
+      ['packages/plugins/telemetry/src/exceptions/issueWriter.ts', [ship, capture, nativeTelemetry]],
+      ['apps/server/sources/app/deployments/deploymentReadService.ts', [ship, environment, managed]],
+      ['packages/deployment-protocol/src/index.ts', [ship, environment, managed]],
+      ['packages/plugins/deployment-supabase/src/data/database.ts', [environment, managed]],
+      ['apps/server/sources/app/api/routes/actions/registerExternalActionRoutes.ts', [ship, native, demand, nativeTelemetry]],
+      ['apps/cli/src/api/externalActionExecutionAuthorization.ts', [ship, native, demand, nativeTelemetry]],
+      ['apps/cli/src/plugins/runtime/invocation/services/resources.ts', [ship, native, demand, nativeTelemetry]],
+    ] as const) {
+      assert.deepEqual((await select(owner)).journeyFiles.sort(), [...expected].sort(), owner);
+    }
+    const commands = planAffectedTestCommands(await select('apps/cli/src/deployments/deploymentTelemetryJourney.composed.testkit.ts'));
+    const db = commands.find(command => command.id === 'native deployment telemetry');
+    assert.deepEqual(db?.args, ['run', 'test:db-contract:postgres:docker', '--contract-workspace', 'cli',
+      '--contract-file', 'src/deployments/deploymentComposeJourney.composed.integration.spec.ts']);
+    assert.equal(db?.env?.HAPPIER_RUN_DBW_TELEMETRY_F14, '1');
     assert.deepEqual((await select('packages/plugins/database-workbench/src/actions.test.ts')).journeyFiles, []);
     assert.deepEqual((await select('packages/plugins/database-workbench/README.md')).journeyFiles, []);
   } finally {

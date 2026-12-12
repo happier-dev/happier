@@ -3511,7 +3511,8 @@ jobs:
           node --input-type=module -e '
             const plan = JSON.parse(process.argv[1]);
             const strip = (files) => files.map((file) => file.replace(/^packages\/tests\//, "")).join(" ");
-            (await import("node:fs")).appendFileSync(process.env.GITHUB_OUTPUT, `fast=${strip(plan.coreFast)}\nslow=${strip(plan.coreSlow)}\n`);
+            (await import("node:fs")).appendFileSync(process.env.GITHUB_OUTPUT,
+              `fast=${strip(plan.coreFast)}\nslow=${strip(plan.coreSlow)}\ndbw_native_deployment=${plan.dbwNativeDeployment}\n`);
           ' "$plan"
 
       - name: Run core e2e suite
@@ -3548,6 +3549,23 @@ jobs:
             export HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS="${HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS:+$HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS,}happier.provider.openai"
           fi
           pnpm --dir packages/tests exec node scripts/run-vitest-with-heartbeat.mjs --config vitest.core.slow.config.ts "${files[@]}"
+
+      - name: Setup Rust for the native deployment telemetry journey
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || steps.affected.outputs.dbw_native_deployment == 'true') }}
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          toolchain: 1.94.1
+
+      - name: Run native deployment telemetry journey (Postgres, Plain and E2EE)
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || steps.affected.outputs.dbw_native_deployment == 'true') }}
+        env:
+          HAPPIER_RUN_DBW_TELEMETRY_F14: "1"
+        run: |
+          # Vitest uses its own HOME. Keep Rustup pointed at the runner toolchain.
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          ./apps/stack/bin/hstack-exec -- pnpm run test:db-contract:postgres:docker \
+            --contract-workspace cli \
+            --contract-file src/deployments/deploymentComposeJourney.composed.integration.spec.ts
 
       - name: Install browser for Triage regression journeys
         uses: ./.github/actions/install-ci-chromium
