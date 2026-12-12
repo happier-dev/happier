@@ -12994,43 +12994,60 @@ describe('deployment children retain their controller Action authority', () => {
             actionId: observeActionId, machineId: f.controller.id, target, requestId: observeRequestId,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1 as const, requestId: observeRequestId, target, input: observeInput }),
         }, { input: observeInput });
-        const brokerBody = {
-            v: 3 as const,
-            resourceId: shared.resource.id,
-            initiatorMachineId: f.controller.id,
-            consumer: shared.consumer,
-            inputDigest: computeActionInputApprovalDigestV1(shared.consumer.actionId, {}),
+        // Register the controller's live broker socket presence so the positive control reaches openTeamCredentialActionBroker cleanly.
+        const brokerIo = {
+            in: (room: string) => ({
+                fetchSockets: async () => {
+                    if (room.includes(f.account.id)) return [{ data: { clientType: 'machine-scoped', userId: f.account.id, machineId: f.controller.id } }];
+                    if (shared.broker && room.includes(shared.custodian.id)) return [{ data: { clientType: 'machine-scoped', userId: shared.custodian.id, machineId: shared.broker.id } }];
+                    return [];
+                },
+            }),
         };
         await withAuthenticatedTestApp(app => {
+            app.machineDaemonPresence = brokerIo as never;
             registerTeamCredentialProviderBrokerRoutes(app);
         }, async app => {
-            const postBroker = async (authToken: string, effectActionId: string, requestId: string) => app.inject({
-                method: 'POST', url: PROVIDER_BROKER_OPEN_HTTP_PATH_V1, payload: brokerBody, headers: {
-                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authToken,
-                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
-                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
-                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
-                        authorizationToken: authToken, effectActionId, target,
-                        installationId: f.controller.installationId, requestId,
-                        method: 'POST', path: PROVIDER_BROKER_OPEN_HTTP_PATH_V1, body: brokerBody,
-                        privateKey: f.controller.keys.secretKey,
-                    }),
-                },
-            });
-            // (a) Observer root must be refused before any broker credential opens.
+            const postBroker = async (authToken: string, effectActionId: string, requestId: string) => {
+                const brokerBody = {
+                    v: 3 as const,
+                    resourceId: shared.resource.id,
+                    initiatorMachineId: f.controller.id,
+                    consumer: { ...shared.consumer, operationId: requestId },
+                    inputDigest: computeActionInputApprovalDigestV1(shared.consumer.actionId, {}),
+                };
+                return app.inject({
+                    method: 'POST', url: PROVIDER_BROKER_OPEN_HTTP_PATH_V1, payload: brokerBody, headers: {
+                        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authToken,
+                        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+                        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                            authorizationToken: authToken, effectActionId, target,
+                            installationId: f.controller.installationId, requestId,
+                            method: 'POST', path: PROVIDER_BROKER_OPEN_HTTP_PATH_V1, body: brokerBody,
+                            privateKey: f.controller.keys.secretKey,
+                        }),
+                    },
+                });
+            };
+            // (a) Observer root with matching consumer operationId must be refused before any broker credential opens.
             const observeOpen = await postBroker(observeAuth.token, observeActionId, observeRequestId);
-            expect([401, 200]).toContain(observeOpen.statusCode);
-            if (observeOpen.statusCode === 200) {
-                expect(observeOpen.json()).toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
-                expect(observeOpen.json()).not.toHaveProperty('authority');
-            }
-            // (b) Ungranted Team member's active deploy root must also be refused before any broker credential opens.
-            const deployOpen = await postBroker(f.authorization.token, f.authorization.binding.actionId, f.authorization.binding.requestId);
-            expect([401, 200]).toContain(deployOpen.statusCode);
-            if (deployOpen.statusCode === 200) {
-                expect(deployOpen.json()).toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
-                expect(deployOpen.json()).not.toHaveProperty('authority');
-            }
+            expect(observeOpen.statusCode).toBe(200);
+            expect(observeOpen.json()).toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
+            expect(observeOpen.json()).not.toHaveProperty('authority');
+            // (b) Ungranted Team member's active deploy root with matching consumer operationId must be refused before any broker credential opens.
+            const ungrantedDeployOpen = await postBroker(f.authorization.token, f.authorization.binding.actionId, f.authorization.binding.requestId);
+            expect(ungrantedDeployOpen.statusCode).toBe(200);
+            expect(ungrantedDeployOpen.json()).toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
+            expect(ungrantedDeployOpen.json()).not.toHaveProperty('authority');
+            // (c) Same-boundary positive entitlement control: once granted brokered access, the exact same signed deploy root clears Team grant admission (no longer resource_forbidden; proceeds to plugin declaration check).
+            await db.teamCredentialResource.update({
+                where: { id: shared.resource.id },
+                data: { memberGrants: { create: { deliveryMode: 'brokered', membership: { connect: { teamId_accountId: { teamId: f.team!.id, accountId: f.account.id } } } } } },
+            });
+            const grantedDeployOpen = await postBroker(f.authorization.token, f.authorization.binding.actionId, f.authorization.binding.requestId);
+            expect(grantedDeployOpen.statusCode, grantedDeployOpen.body).toBe(200);
+            expect(grantedDeployOpen.json()).toMatchObject({ ok: false, reasonCode: 'action_not_declared' });
         }, { authentication: 'real' });
     });
 
