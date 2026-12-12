@@ -8,15 +8,8 @@ import { join } from 'node:path';
 
 import * as tar from 'tar';
 import { afterEach, describe, expect, it } from 'vitest';
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { buildSessionMessagesPath, SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
-
-import { authGetTokenAtEndpoint } from '../../../../apps/ui/sources/auth/flows/getToken';
-import { ensureRecoveryAccountPqRecipientAtHome } from '../../../../apps/ui/sources/auth/flows/enrollCreatedAccountPq';
-import { createEncryptionFromAuthCredentials } from '../../../../apps/ui/sources/auth/encryption/createEncryptionFromAuthCredentials';
-import { fetchAccountEncryptionMode } from '../../../../apps/ui/sources/sync/api/account/apiAccountEncryptionMode';
-import { createServerFetchAtEndpoint } from '../../../../apps/ui/sources/sync/http/client';
-import { parseToken } from '../../../../apps/ui/sources/utils/auth/parseToken';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { recoverHistoricalAccountAndOpenSession } from '@happier-tests/ui-historical-account-recovery';
 
 import { waitForOkHealth } from '../../src/testkit/http';
 import { repoRootDir } from '../../src/testkit/paths';
@@ -127,7 +120,6 @@ describe('0.2 E2EE Accounts survive the one-way 0.3 upgrade', () => {
   it('manually recovers a pre-PQC Account with the current app client and opens its 0.2 encrypted Session', async () => {
     const { testDir, baseUrl, dbPath } = await startHistoricalHome('manual-key-recovery-home');
     const legacy = JSON.parse(await readFile(join(testDir, 'client-02-legacy/servers/cloud/access.key'), 'utf8')) as { token: string; secret: string };
-    const previousId = parseToken(legacy.token);
     const preUpgrade = await fetch(`${baseUrl}/v1/account/encryption/currentness`, {
       headers: { Authorization: `Bearer ${legacy.token}` },
     });
@@ -138,42 +130,13 @@ describe('0.2 E2EE Accounts survive the one-way 0.3 upgrade', () => {
 
     const recoverySecret = decodeBase64(legacy.secret, 'base64url');
     try {
-      const target = { endpointUrl: baseUrl };
-      let homeId: string | undefined;
-      const authenticated = await authGetTokenAtEndpoint({
-        ...target, secret: recoverySecret, requireExistingAccount: true, requireKeyChallengeV2: true,
-        proofSuite: 'discover', onRedeemedKeyProof: proof => { homeId = proof.homeId; },
+      const recovered = await recoverHistoricalAccountAndOpenSession({
+        endpointUrl: baseUrl, previousToken: legacy.token, recoverySecret, sessionId: legacySession[0],
       });
-      expect(parseToken(authenticated.token)).toBe(previousId);
-      if (!homeId) throw new Error('Recovery did not observe a Home identity');
-
-      const request = createServerFetchAtEndpoint({ ...target, credentials: authenticated });
-      const { mode, identity } = await fetchAccountEncryptionMode(authenticated, {
-        request: (path, init) => request(path, init, { includeAuth: false, retry: 'none' }),
-        usage: 'fresh-authority', includeIdentity: true,
+      expect(recovered).toMatchObject({
+        mode: 'e2ee', enrolledBefore: false, enrolledAfter: true,
+        messages: [{ content: { content: { type: 'text', text: legacySession[1] } } }],
       });
-      expect(mode).toBe('e2ee');
-      expect(identity).toBeDefined();
-      expect(identity?.signedXWingRecipient).toBeUndefined();
-      await ensureRecoveryAccountPqRecipientAtHome(
-        (path, init, consume) => request(path, init, { retry: 'none' }, consume),
-        { homeId, accountId: previousId, recoverySecret, credentialIsCurrent: async () => true },
-      );
-
-      const currentness = await request('/v1/account/encryption/currentness');
-      expect(currentness.status).toBe(200);
-      expect(await currentness.json()).toMatchObject({ mode: 'e2ee', signedXWingRecipient: expect.any(Object) });
-      const response = await request(buildSessionMessagesPath({ sessionId: legacySession[0], scope: 'main' }));
-      expect(response.status).toBe(200);
-      const { messages } = SessionMessagesPageV1Schema.parse(await response.json());
-      const encryption = await createEncryptionFromAuthCredentials({
-        token: authenticated.token, secret: encodeBase64(recoverySecret, 'base64url'),
-      });
-      await encryption.initializeSessions(new Map([[legacySession[0], null]]));
-      const session = encryption.getSessionEncryption(legacySession[0]);
-      if (!session) throw new Error('Retained Session encryption was unavailable');
-      const opened = await session.decryptMessages(messages);
-      expect(opened).toMatchObject([{ content: { content: { type: 'text', text: legacySession[1] } } }]);
       expect(databaseCounts(dbPath)).toMatchObject({ accounts: 3, sessions: 7, messages: 7 });
     } finally {
       recoverySecret.fill(0);

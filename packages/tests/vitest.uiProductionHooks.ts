@@ -139,6 +139,9 @@ const appSourceAliasesPlugin: Plugin = {
     if (id === '@happier-tests/ui-terminal-enrollment') {
       return uiSource('dev/testkit/terminalEnrollmentIntegrationTestkit.ts');
     }
+    if (id === '@happier-tests/ui-historical-account-recovery') {
+      return uiSource('dev/testkit/historicalAccountRecoveryIntegrationTestkit.ts');
+    }
     if (id === '@happier-tests/ui-scm-refine-admission') {
       return uiSource('dev/testkit/scmRefineAdmissionIntegrationTestkit.ts');
     }
