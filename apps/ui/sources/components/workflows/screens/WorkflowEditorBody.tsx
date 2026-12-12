@@ -1662,6 +1662,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const saveStatusNode = props.onDuplicate !== undefined ? null : (
         <WorkflowEditorSaveStatus
             draftStore={draftStore}
+            localDescription={props.description}
             readout={readinessNode}
             state={props.saveConflict && props.saveStatus?.kind !== 'checkingAutomations'
                 ? { kind: 'conflict', conflict: props.saveConflict } : (props.saveStatus ?? { kind: 'notSaved' })}

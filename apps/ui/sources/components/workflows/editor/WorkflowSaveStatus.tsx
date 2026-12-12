@@ -30,6 +30,7 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMe
 
 export type WorkflowSaveConflict = Readonly<{
     currentDraft: WorkflowEditorDraft | null;
+    currentDescription?: string | undefined;
     currentRevision: WorkflowArtifactRevisionV1 | null;
 } & Pick<WorkflowDefinitionGetResultV1, 'savedBy' | 'savedAt'>>;
 
@@ -146,16 +147,18 @@ export function formatWorkflowArtifactRevision(revision: WorkflowArtifactRevisio
     return `h${revision.headerVersion} · b${revision.bodyVersion}`;
 }
 
-function readableDraft(draft: WorkflowEditorDraft): string {
-    return JSON.stringify(Object.assign({ name: draft.name }, buildWorkflowDefinitionCandidate(draft)), null, 2);
+function readableDraft(draft: WorkflowEditorDraft, description: string | undefined): string {
+    return JSON.stringify({ name: draft.name, ...(description === undefined ? {} : { description }),
+        ...buildWorkflowDefinitionCandidate(draft) }, null, 2);
 }
 
 type WorkflowSaveComparisonProps = Readonly<{
     localDraft: WorkflowEditorDraft;
+    localDescription?: string | undefined;
     currentDraft: WorkflowEditorDraft;
     nowMs?: number;
     testID: string;
-} & Pick<WorkflowSaveConflict, 'currentRevision' | 'savedBy' | 'savedAt'>>;
+} & Pick<WorkflowSaveConflict, 'currentDescription' | 'currentRevision' | 'savedBy' | 'savedAt'>>;
 
 /**
  * The one workflow draft comparison (Plan D `UD3`): a save conflict, a repository file against its unsaved draft
@@ -199,7 +202,7 @@ const DIFFERENCE_WORD = {
  * their names, the Workflow's name and its settings. The exact documents stay behind Technical details.
  */
 function WorkflowSaveComparisonSheet(props: CustomModalInjectedProps & WorkflowSaveComparisonProps): React.ReactElement {
-    const { localDraft, currentDraft, currentRevision, savedBy, savedAt } = props;
+    const { localDraft, localDescription, currentDraft, currentDescription, currentRevision, savedBy, savedAt } = props;
     const saverId = savedAt !== undefined && savedBy?.kind === 'person' ? savedBy.accountId : undefined;
     const scope = useActiveServerAccountScope();
     const cachedPerson = useUser(saverId);
@@ -213,11 +216,14 @@ function WorkflowSaveComparisonSheet(props: CustomModalInjectedProps & WorkflowS
         ? t('workflows.page.saveStatus.compareSavedBy', { name, age: formatRelativeTime(savedAt, nowMs) })
         : null;
     const rows = React.useMemo((): readonly ComparisonRow[] => {
-        const differences = listWorkflowDraftDifferences(localDraft, currentDraft);
+        const differences = listWorkflowDraftDifferences(localDraft, currentDraft, { local: localDescription, current: currentDescription });
         const changed = t(DIFFERENCE_WORD.changed);
         return [
             ...(differences.name ? [{ key: 'name', label: t('workflows.page.saveStatus.compareName'), word: changed,
                 values: { yours: localDraft.name, saved: currentDraft.name } }] : []),
+            ...(differences.description ? [{ key: 'description', label: t('workflows.page.descriptionLabel'), word: changed,
+                values: { yours: differences.description.local || t('common.notProvided'),
+                    saved: differences.description.current || t('common.notProvided') } }] : []),
             ...differences.blocks.map(block => ({ key: `block:${block.blockId}`, word: t(DIFFERENCE_WORD[block.kind]),
                 ...(block.field ? {
                     label: t('workflows.page.saveStatus.compareFieldOf', { part: block.label, field: block.field.target.kind === 'name'
@@ -227,14 +233,14 @@ function WorkflowSaveComparisonSheet(props: CustomModalInjectedProps & WorkflowS
                 } : { label: block.label }) })),
             ...(differences.settings ? [{ key: 'settings', label: t('workflows.page.saveStatus.compareSettings'), word: changed }] : []),
         ];
-    }, [localDraft, currentDraft]);
+    }, [localDraft, localDescription, currentDraft, currentDescription]);
     const technicalLines = React.useMemo(() => [
-        { key: 'yours', label: t('workflows.page.saveStatus.yourEdits'), value: readableDraft(localDraft) },
-        { key: 'newer', label: t('workflows.page.saveStatus.newerVersion'), value: readableDraft(currentDraft) },
+        { key: 'yours', label: t('workflows.page.saveStatus.yourEdits'), value: readableDraft(localDraft, localDescription) },
+        { key: 'newer', label: t('workflows.page.saveStatus.newerVersion'), value: readableDraft(currentDraft, currentDescription) },
         ...(currentRevision === null ? [] : [{
             key: 'revision', label: t('workflows.page.saveStatus.compareRevision'), value: formatWorkflowArtifactRevision(currentRevision),
         }]),
-    ], [localDraft, currentDraft, currentRevision]);
+    ], [localDraft, localDescription, currentDraft, currentDescription, currentRevision]);
     return (
         <HappierDraftComparison testID={props.testID} style={styles.comparison}>
             <Text style={styles.comparisonLead}>
@@ -354,6 +360,7 @@ export function WorkflowStatusReadout(props: Readonly<{
 export function WorkflowSaveStatus(props: Readonly<{
     state: WorkflowSaveStatusState;
     localDraft: WorkflowEditorDraft;
+    localDescription?: string | undefined;
     /** The page's gated Save. Absent hides Save (a host that cannot save). */
     onSave?: () => void;
     /** Reverses the last change; offered beside "Changes discarded". */
@@ -379,9 +386,10 @@ export function WorkflowSaveStatus(props: Readonly<{
     // them in the canonical card, a centred dialog wide enough to set them side by side, a bottom sheet on a phone.
     const conflict = state.kind === 'conflict' ? state.conflict : null;
     const sheetComparison = React.useMemo(() => conflict === null || conflict.currentDraft === null ? null : {
-        localDraft: props.localDraft, currentDraft: conflict.currentDraft, currentRevision: conflict.currentRevision,
+        localDraft: props.localDraft, localDescription: props.localDescription,
+        currentDraft: conflict.currentDraft, currentDescription: conflict.currentDescription, currentRevision: conflict.currentRevision,
         savedBy: conflict.savedBy, savedAt: conflict.savedAt, nowMs: props.nowMs,
-    }, [conflict, props.localDraft, props.nowMs]);
+    }, [conflict, props.localDraft, props.localDescription, props.nowMs]);
     useWorkflowDraftComparison({
         comparison: comparing ? sheetComparison : null,
         title: t('workflows.save.conflictTitle'),

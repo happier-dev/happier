@@ -961,7 +961,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             }
         }
         if (triggerSetChanged || !pluginJsonValuesEqual(recovered.baseRevision, revision) || triggerRestoreFailed) {
-            setSaveConflict({ currentDraft: baseline, currentRevision: revision });
+            setSaveConflict({ currentDraft: baseline, currentDescription: savedDescriptionRef.current, currentRevision: revision });
         }
         deviceDraftBasisRef.current = { key: deviceDraft.key, draft: recovered };
         setWarnPrivateRecovery(recovered.omittedPrivateValues);
@@ -1721,6 +1721,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                                 editability: current.editability,
                                 captureProvenance: current.metadata.captureProvenance,
                             }),
+                            currentDescription: current.metadata.description ?? '',
                             currentRevision: current.revision,
                             savedBy: current.savedBy,
                             savedAt: current.savedAt,
@@ -2012,8 +2013,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             captureProvenance: revision.metadata.captureProvenance,
         });
         if (accepted && draft !== null && (readDraftDirty(draft, description) || savePending)) {
-            setSaveConflict({ currentDraft: incoming, currentRevision: revision.revision,
-                savedBy: revision.savedBy, savedAt: revision.savedAt });
+            setSaveConflict({ currentDraft: incoming, currentDescription: revision.metadata.description ?? '',
+                currentRevision: revision.revision, savedBy: revision.savedBy, savedAt: revision.savedAt });
             return;
         }
         const nextDescription = revision.metadata.description ?? '';
@@ -2118,7 +2119,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             if (!lifetime.isCurrent() || !sourceIsCurrent()) return;
             const localDraft = draftStore.get();
             if (localDraft === null) return;
-            setStoreCopyComparison({ localDraft, currentRevision: null, savedBy: null,
+            setStoreCopyComparison({ localDraft, localDescription: saved.metadata.description ?? '',
+                currentDescription: upstream.description, currentRevision: null, savedBy: null,
                 currentDraft: buildWorkflowEditorDraftFromDefinition({ draftId: localDraft.draftId, name: upstream.title,
                     definition: upstream.definition }) });
         } catch (cause) {

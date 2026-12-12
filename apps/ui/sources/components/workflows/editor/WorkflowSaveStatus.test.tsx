@@ -293,6 +293,26 @@ describe('WorkflowSaveStatus', () => {
         expect(screen.getTextContent()).toContain('h7 · b9');
     });
 
+    it('shows both descriptions when the saved description is the only difference', async () => {
+        const { WorkflowSaveStatus } = await import('./WorkflowSaveStatus');
+        const { ModalProvider } = await import('@/modal/ModalProvider');
+        const localDescription = 'Review all changes';
+        const currentDescription = 'Review published changes';
+        const screen = await renderScreen(<ModalProvider><WorkflowSaveStatus
+            state={{ kind: 'conflict', conflict: { currentDraft: draft, currentDescription,
+                currentRevision: { headerVersion: 2, bodyVersion: 1 } } }}
+            localDraft={draft} localDescription={localDescription} onSaveAsCopy={() => {}} testIDPrefix="description" /></ModalProvider>);
+        await screen.pressByTestIdAsync('description-compare');
+        const text = screen.getTextContent();
+        expect(text).toContain('workflows.page.descriptionLabel');
+        expect(text).toContain(localDescription);
+        expect(text).toContain(currentDescription);
+        expect(text).not.toContain('workflows.page.saveStatus.compareSame');
+        await screen.pressByTestIdAsync('description-comparison-sheet-technical');
+        expect(screen.getTextContent()).toContain(`"description": "${localDescription}"`);
+        expect(screen.getTextContent()).toContain(`"description": "${currentDescription}"`);
+    });
+
     it('names a renamed lane and shows yours against saved (R15 SHOULD 3)', async () => {
         const { WorkflowSaveStatus } = await import('./WorkflowSaveStatus');
         const step = (id: string) => ({ kind: 'step' as const, id, name: id,

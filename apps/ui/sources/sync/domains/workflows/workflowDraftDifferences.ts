@@ -29,6 +29,7 @@ export type WorkflowDraftNameDifference = Readonly<{
 
 export type WorkflowDraftDifferences = Readonly<{
   name: boolean;
+  description?: Readonly<{ local: string; current: string }>;
   /** Anything outside the blocks: inputs, defaults, roles, the final output. */
   settings: boolean;
   /** In the person's edits' order, then what only the other version has, in its order. */
@@ -91,6 +92,7 @@ function settingsOf(draft: WorkflowEditorDraft): unknown {
 export function listWorkflowDraftDifferences(
   local: WorkflowEditorDraft,
   current: WorkflowEditorDraft,
+  descriptions?: Readonly<{ local: string | undefined; current: string | undefined }>,
 ): WorkflowDraftDifferences {
   const localBlocks = walkWorkflowBlocks(local.blocks);
   const currentBlocks = new Map(
@@ -129,6 +131,8 @@ export function listWorkflowDraftDifferences(
   }
   return {
     name: local.name !== current.name,
+    ...(descriptions?.local !== undefined && descriptions.current !== undefined && descriptions.local !== descriptions.current
+      ? { description: { local: descriptions.local, current: descriptions.current } } : {}),
     settings: !pluginJsonValuesEqual(settingsOf(local), settingsOf(current)),
     blocks,
   };
