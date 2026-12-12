@@ -72,6 +72,12 @@ export async function bundleWorkspacePackageDependencies(options) {
     repoRoot,
     hostPackageDir,
   });
+  // A workspace capture owns the package sources and outputs. Its installed
+  // runtime dependencies are borrowed from the producer checkout.
+  const captureSourceRoot = baseEnv.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR;
+  const bundlesWithRuntimeRoot = captureSourceRoot
+    ? bundles.map(bundle => ({ ...bundle, dereferenceRootDir: resolve(captureSourceRoot) }))
+    : bundles;
   const packageNames = resolveBundlePackageNames(bundles);
   if (packageNames.length > 0) {
     await ensureWorkspacePackagesBuiltByName(repoRoot, packageNames, {
@@ -90,7 +96,7 @@ export async function bundleWorkspacePackageDependencies(options) {
     // entry, so a reader released early can resolve one file from the new generation and its
     // import target from the previous one.
     workspaceModule.bundleWorkspacePackagesWithRuntimeDependencies({
-      bundles,
+      bundles: bundlesWithRuntimeRoot,
       publicationMode,
       pruneStale: options.pruneStale,
     });

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { cpSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
 import { bundleWorkspacePackageDependencies } from './bundleWorkspacePackageDependencies.mjs';
+import { vendorRuntimeDependencyTree } from '../../packages/cli-common/workspaceRuntimeDependencies.mjs';
 
 test('one root owner admits package outputs before taking the shared publication lock', async () => {
   const events = [];
@@ -114,6 +116,58 @@ test('a canonical package build does not recursively readmit its prepared depend
   });
 
   assert.deepEqual(publications, ['published']);
+});
+
+test('a capture bundles dependencies from the installed tree that it borrowed', async (t) => {
+  const tmp = await realpath(await mkdtemp(join(tmpdir(), 'happier-bundle-capture-')));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  const producer = join(tmp, 'checkout');
+  const capture = join(tmp, 'capture');
+  const srcDir = join(capture, 'packages', 'protocol');
+  const vendor = join(producer, 'node_modules', 'diff');
+  const captureModules = join(capture, 'node_modules');
+  await Promise.all([srcDir, vendor, captureModules].map(dir => mkdir(dir, { recursive: true })));
+  await writeFile(join(srcDir, 'package.json'), JSON.stringify({ dependencies: { diff: '1.0.0' } }));
+  await writeFile(join(vendor, 'package.json'), JSON.stringify({ name: 'diff', version: '1.0.0' }));
+  await symlink(vendor, join(captureModules, 'diff'), process.platform === 'win32' ? 'junction' : 'dir');
+  const hostDir = join(capture, 'packages', 'plugin-sdk');
+  const destDir = join(hostDir, 'node_modules', '@happier-dev', 'protocol');
+
+  const bundle = () => bundleWorkspacePackageDependencies({
+    repoRoot: capture,
+    hostPackageDir: hostDir,
+    env: {
+      HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: producer,
+      HAPPIER_WORKSPACE_PACKAGE_PREREQUISITES_READY: '1',
+    },
+    withWorkspaceBundleLock: (publish) => publish({}),
+    loadCliCommonWorkspacesModule: async () => ({
+      resolveWorkspaceBundlesFromPackageJson: () => [{
+        packageName: '@happier-dev/protocol', srcDir, destDir, dereferenceRootDir: capture,
+      }],
+      bundleWorkspacePackagesWithRuntimeDependencies: ({ bundles }) => {
+        const [spec] = bundles;
+        vendorRuntimeDependencyTree({
+          packageJsonPath: join(spec.srcDir, 'package.json'),
+          destNodeModulesDir: join(spec.destDir, 'node_modules'),
+          dereferenceRootDir: spec.dereferenceRootDir,
+          copyResolvedPackage: ({ sourcePackageDir, destPackageDir }) => cpSync(sourcePackageDir, destPackageDir, {
+            recursive: true,
+            dereference: true,
+          }),
+        });
+      },
+    }),
+  });
+
+  await bundle();
+  assert.equal(JSON.parse(await readFile(join(destDir, 'node_modules', 'diff', 'package.json'), 'utf8')).version, '1.0.0');
+  await rm(join(captureModules, 'diff'));
+  const foreignVendor = join(tmp, 'foreign', 'diff');
+  await mkdir(foreignVendor, { recursive: true });
+  await writeFile(join(foreignVendor, 'package.json'), JSON.stringify({ name: 'diff', version: '1.0.0' }));
+  await symlink(foreignVendor, join(captureModules, 'diff'), process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(bundle, /outside the caller-approved root/);
 });
 
 test('prepared readers stay inside the shared publication lock and inherit its lease', async () => {
