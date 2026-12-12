@@ -443,7 +443,7 @@ describe('claudeLocalLauncher', () => {
     );
   });
 
-  it.each(['provider crashed', 'spawn failed'] as const)('handles the explicit first prompt on retry after %s', async (failure) => {
+  it.each(['provider crashed after starting the turn', 'spawn failed'] as const)('handles the explicit first prompt on retry after %s', async (failure) => {
     const env = createEnvKeyScope(['HAPPIER_CLAUDE_PATH']);
     env.patch({ HAPPIER_CLAUDE_PATH: process.execPath });
     const stdinWasPaused = process.stdin.isPaused();
@@ -467,8 +467,10 @@ describe('claudeLocalLauncher', () => {
         captureLaunch(args);
         const child = new ChildProcess();
         queueMicrotask(() => {
-          if (failure === 'provider crashed') {
+          if (failure === 'provider crashed after starting the turn') {
             child.emit('spawn');
+            session.onSessionFound('native-session', hookWithTranscript('/tmp/native-session.jsonl'));
+            session.onClaudeSessionHook({ session_id: 'native-session', hook_event_name: 'UserPromptSubmit' });
             child.emit('exit', null, 'SIGKILL');
           } else {
             child.emit('error', Object.assign(new Error('spawn failed'), { code: 'ENOENT' }));
@@ -506,23 +508,19 @@ describe('claudeLocalLauncher', () => {
       }
       if (failure === 'spawn failed') {
         expect(launches[1]).toContain(firstPrompt);
-        expect(sendSessionEvent).not.toHaveBeenCalledWith(expect.objectContaining({
-          type: 'message',
-          message: expect.stringContaining('Could not confirm Claude started the first prompt'),
-        }));
       } else {
         expect(launches[1]).not.toContain(firstPrompt);
         expect(launches[1]).not.toContain('more details');
         expect(launches[1]).not.toContain('--literal tail');
-        expect(sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
-          type: 'message',
-          message: expect.stringContaining('Could not confirm Claude started the first prompt'),
-        }));
-        expect(sendSessionEvent).not.toHaveBeenCalledWith(expect.objectContaining({
-          type: 'message',
-          message: expect.stringContaining(firstPrompt),
-        }));
       }
+      expect(sendSessionEvent).not.toHaveBeenCalledWith(expect.objectContaining({
+        type: 'message',
+        message: expect.stringContaining('Could not confirm Claude started the first prompt'),
+      }));
+      expect(sendSessionEvent).not.toHaveBeenCalledWith(expect.objectContaining({
+        type: 'message',
+        message: expect.stringContaining(firstPrompt),
+      }));
     } finally {
       env.restore();
       if (stdinWasPaused) process.stdin.pause();
@@ -1957,6 +1955,39 @@ describe('claudeLocalLauncher', () => {
     expect(await switchHandler({ to: 'local' })).toBe(true);
     expect(await switchHandler({ to: 'remote' })).toBe(true);
     await expect(launcherPromise).resolves.toEqual({ type: 'switch' });
+  });
+
+  it('fails local startup without replay or handoff if a stopped Claude never started the first turn', async () => {
+    const { session, switchHandlerReady, sendSessionEvent } = createLocalHarness();
+    session.initialPrompt = 'Private first prompt';
+    const started = createDeferred<void>();
+    const failAttempt = createDeferred<void>();
+    mockClaudeLocal
+      .mockImplementationOnce(async opts => {
+        opts.onProviderStarted?.();
+        started.resolve(undefined);
+        await failAttempt.promise;
+        opts.onProcessExit?.({ providerStopped: true });
+        throw new Error('Process terminated with signal: SIGKILL');
+      })
+      .mockResolvedValueOnce(undefined);
+
+    const { claudeLocalLauncher } = await import('./claudeLocalLauncher');
+    const launch = claudeLocalLauncher(session);
+    await started.promise;
+    const switchHandler = await switchHandlerReady;
+    const handoff = switchHandler({ to: 'remote' });
+    failAttempt.resolve(undefined);
+
+    await expect(handoff).resolves.toBe(false);
+    await expect(launch).resolves.toEqual({ type: 'exit', code: 1 });
+    expect(mockClaudeLocal).toHaveBeenCalledOnce();
+    expect(session.initialPrompt).toBeUndefined();
+    expect(sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'message',
+      message: expect.stringContaining('Could not confirm Claude started the first prompt'),
+    }));
+    expect(JSON.stringify(sendSessionEvent.mock.calls)).not.toContain('Private first prompt');
   });
 
   it('reports an unconfirmed first prompt on a terminal Claude exit without retrying', async () => {

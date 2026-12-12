@@ -115,11 +115,13 @@ export async function claudeLocalLauncher(
         const remoteSwitchingEnabled = opts?.remoteSwitchingEnabled !== false;
         let firstPromptHandoff = remoteSwitchingEnabled && session.initialPrompt !== undefined ? new Future<void>() : null;
         let firstPromptTurnStarted = false;
-        const getFirstPromptUnconfirmedNotice = (): string | null => (
-            firstPromptHandoff !== null && session.initialPrompt === undefined && !firstPromptTurnStarted
-                ? 'Could not confirm Claude started the first prompt. Check the conversation before resending it.'
-                : null
-        );
+        const reportFirstPromptUnconfirmed = (): boolean => {
+            if (!firstPromptHandoff || session.initialPrompt !== undefined || firstPromptTurnStarted) return false;
+            const message = 'Could not confirm Claude started the first prompt. Check the conversation before resending it.';
+            if (session.startedBy === 'terminal') writeConsoleErrorBestEffort(message);
+            session.client.sendSessionEvent({ type: 'message', message });
+            return true;
+        };
         const releaseFirstPromptHandoff = () => {
             firstPromptHandoff?.resolve(undefined);
             firstPromptHandoff = null;
@@ -603,7 +605,6 @@ export async function claudeLocalLauncher(
                     exitReason = { type: 'exit', code: 1 };
                     break;
                 }
-                const firstPromptNotice = getFirstPromptUnconfirmedNotice();
                 // If Claude exited with non-zero exit code, propagate it
                 if (e instanceof ExitCodeError) {
                     // When switching modes, we abort the local Claude process (SIGTERM → exit code 143).
@@ -616,21 +617,24 @@ export async function claudeLocalLauncher(
                         logger.debug('[local]: Claude exited due to runner termination', { exitCode: e.exitCode });
                         break;
                     }
-                    if (firstPromptNotice) session.client.sendSessionEvent({ type: 'message', message: firstPromptNotice });
+                    reportFirstPromptUnconfirmed();
                     exitReason = { type: 'exit', code: e.exitCode };
                     break;
                 }
                 // A launch that never proved its fork must preserve the previous resume identity.
                 restoreUnconfirmedFork();
                 if (!exitReason) {
-                    // A retry can hand off once the previous attempt is verified stopped.
-                    if (providerStopped) releaseFirstPromptHandoff();
+                    // The provider had the first prompt, but no turn started. Stop without
+                    // replaying the input or letting a waiting switch drop it.
+                    if (reportFirstPromptUnconfirmed()) {
+                        exitReason = { type: 'exit', code: 1 };
+                        break;
+                    }
                     transcriptProjector.reset();
                     errorCount += 1;
-                    const failure = `Claude process error (${errorCount}/${maxRetries}): ${formatErrorForUi(e)}`;
                     session.client.sendSessionEvent({
                         type: 'message',
-                        message: firstPromptNotice ? `${failure}\n${firstPromptNotice}` : failure,
+                        message: `Claude process error (${errorCount}/${maxRetries}): ${formatErrorForUi(e)}`,
                     });
 
                     if (errorCount >= maxRetries) {
@@ -654,11 +658,7 @@ export async function claudeLocalLauncher(
                 }
             }
             if (!exitReason) {
-                const firstPromptNotice = getFirstPromptUnconfirmedNotice();
-                if (firstPromptNotice) {
-                    if (session.startedBy === 'terminal') writeConsoleErrorBestEffort(firstPromptNotice);
-                    session.client.sendSessionEvent({ type: 'message', message: firstPromptNotice });
-                }
+                reportFirstPromptUnconfirmed();
                 exitReason = { type: 'exit', code: 0 };
                 break;
             }
