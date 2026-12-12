@@ -924,9 +924,9 @@ from that tree. The verified ref advances after a complete green batch. Red comp
 attribution uses the recorded batch bounds. The executor ranks eligible hosts
 using available capacity and expected admission. Apps publish their accepted
 compiler results as their scopes finish. Package completion ages independently
-from the whole-HEAD verdict. The existing rolling coordinator posts one board
-HOLD when a package reaches three hours without a completed result. Disk
-advisories run after publication.
+from the whole-HEAD verdict. The rolling coordinator stays active between commits
+and posts one board HOLD when a package reaches three hours without a completed
+result. Disk advisories run after publication.
 
 A HEAD repair closes its finding when the reporting check passes on a HEAD
 containing the repair. Run the exact command on that HEAD or in a worktree
