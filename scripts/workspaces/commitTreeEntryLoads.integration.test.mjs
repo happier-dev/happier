@@ -330,7 +330,12 @@ test('Action replay accepts only writes declared by the frozen renderer', async 
         }));
       `,
     });
-    const result = regenerateCommitOutputs({ repo, tree, outputs: [sdkOutput, metadataOutput], env: process.env, recordInputs() {} });
+    const scratch = path.join(repo, 'scratch');
+    const alias = path.join(repo, 'scratch-alias');
+    fs.mkdirSync(scratch);
+    fs.symlinkSync(scratch, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const result = regenerateCommitOutputs({ repo, tree, outputs: [sdkOutput, metadataOutput],
+      env: { ...process.env, P03_COMMIT_TREE_WORK_DIR: alias }, recordInputs() {} });
     if (extra) {
       await assert.rejects(result, { message: `generator wrote an unexpected path: ${extra}` });
     } else {

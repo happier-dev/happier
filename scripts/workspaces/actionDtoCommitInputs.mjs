@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 
 export const TEST_OR_DOC = /(?:^|\/)(?:__tests__|__snapshots__|docs)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|\.mdx?$/iu;
@@ -30,7 +30,8 @@ export function actionDtoPathsTouched(paths) {
 }
 
 /** Read the prepared output map recorded by the Action writer in its private capture cache. */
-export function readActionDtoOutputInventory(root) {
+export function readActionDtoOutputInventory(capture) {
+  const root = realpathSync(capture);
   const cache = JSON.parse(readFileSync(resolve(root, SDK_ROOT, 'node_modules/.cache/happier-action-type-map.json'), 'utf8'));
   const output = resolve(root, SDK_ROOT, 'src/actions/actionTypeMap.generated.ts');
   if (cache?.version !== 1 || cache.outputPath !== output || !Array.isArray(cache.outputDigests)) {
