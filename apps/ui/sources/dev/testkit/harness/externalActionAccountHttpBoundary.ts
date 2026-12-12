@@ -396,20 +396,24 @@ export async function createServedMachineActionRelay(params: Readonly<{
     homes: readonly Readonly<{ serverId: string; serverUrl: string; serverIdentityId: string; accountId: string }>[];
     machineIds: readonly string[];
     actionIds: readonly ActionId[];
+    /** Own-Machine Actions the incumbent transport relays without a private requester carrier (for example `browser.view.open`). */
+    requesterInvocation?: 'none';
     execute: (actionId: ActionId, input: unknown, target: Readonly<{ serverId: string; machineId: string; accountId: string }>) => unknown;
 }>) {
     const boundaries = new Map<string, ExternalActionAccountHttpBoundary>();
     await Promise.all(params.homes.flatMap(home => params.machineIds.flatMap(machineId => params.actionIds.map(async actionId => {
-        boundaries.set(`${new URL(home.serverUrl).origin}|${actionId}|${machineId}`, await createExternalActionAccountHttpBoundary({
+        const relayed = {
             serverUrl: home.serverUrl, serverIdentityId: home.serverIdentityId, accountId: home.accountId, machineId, actionId, tokenEpoch: 0,
             // The receiving daemon reports its RPC failure as the Action's execution failure.
-            execute: async input => {
+            execute: async (input: unknown) => {
                 try { return await params.execute(actionId, input, { serverId: home.serverId, machineId, accountId: home.accountId }); }
                 catch (error) { return { [relayedFailure]: { errorCode: readRpcErrorCode(error) ?? 'action_failed',
                     error: error instanceof Error ? error.message : 'action_failed' } }; }
             },
-            failure: result => result && typeof result === 'object' && relayedFailure in result
-                ? (result as { [relayedFailure]: { errorCode: string; error: string } })[relayedFailure] : null }));
+            failure: (result: unknown) => result && typeof result === 'object' && relayedFailure in result
+                ? (result as { [relayedFailure]: { errorCode: string; error: string } })[relayedFailure] : null };
+        boundaries.set(`${new URL(home.serverUrl).origin}|${actionId}|${machineId}`, await createExternalActionAccountHttpBoundary(
+            params.requesterInvocation === 'none' ? { ...relayed, requesterInvocation: 'none' } : relayed));
     }))));
     return {
         async handle(request: Readonly<{ url: URL; method: string; headers: Headers; body: unknown }>): Promise<Response | null> {

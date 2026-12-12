@@ -18,6 +18,7 @@ import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machin
 import { widgetProjectionEntry } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { storage } from '@/sync/domains/state/storage';
+import { useRegisterSessionPaneDriver } from '@/components/sessions/panes/useRegisterSessionPaneDriver';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { DestinationInstanceHost, useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -45,6 +46,7 @@ import { resolveMachineTargetForSessionFromState } from '@/sync/domains/session/
 import { resolveWorkspaceScopeForSession } from '@/sync/domains/session/resolveWorkspaceScopeForSession';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createServedMachineActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { useAppLocalServicesGlance } from './useAppLocalServicesGlance';
 import type { DaemonLocalServiceInventoryWatchResponseV1 } from '@happier-dev/protocol/local/services/inventory/v1';
@@ -63,12 +65,18 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
+let managedBrowserRelay: Awaited<ReturnType<typeof createServedMachineActionRelay>> | null = null;
 const runtime = installSessionPaneRuntimeTestHarness({
     sessionId: 'session-a',
     credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
     features: () => createRootLayoutFeaturesResponse({ features: { browser: { enabled: true }, localServices: { enabled: true } } }),
     request: async (input, init) => {
-        const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+        const requestUrl = new URL(input instanceof Request ? input.url : String(input));
+        const path = requestUrl.pathname;
+        if (managedBrowserRelay && path.startsWith('/v1/actions/')) {
+            return managedBrowserRelay.handle({ url: requestUrl, method: init?.method ?? 'GET',
+                headers: new Headers(init?.headers), body: init?.body ? JSON.parse(String(init.body)) : null });
+        }
         if ((init?.method ?? 'GET').toUpperCase() !== 'POST' || path !== '/v2/sessions/query') return null;
         const sessions = Object.values(storage.getState().sessions)
             .filter((candidate) => areServerProfileIdentifiersEquivalent(candidate.serverId, runtime.serverId))
@@ -175,7 +183,10 @@ afterEach(() => { resetLocalServiceInventoryStoreForTests(); resetLocalServiceLa
 function BrowserPaneProbe() {
     const instanceKey = useDestinationInstanceKey();
     const a = useAppPaneScope(createSessionPaneScopeId('session-a', runtime.serverId, instanceKey));
-    const b = useAppPaneScope(createSessionPaneScopeId('session-b', runtime.serverId, instanceKey));
+    const bScopeId = createSessionPaneScopeId('session-b', runtime.serverId, instanceKey);
+    const b = useAppPaneScope(bScopeId);
+    // B's pane destination is mounted in its own tab; its driver registers B's Browser workspace opener (c82777c7c15).
+    useRegisterSessionPaneDriver('session-b', runtime.serverId, undefined, { scopeId: bScopeId });
     return React.createElement('BrowserPaneProbe', { a: a.scopeState?.details.tabs ?? [], b: b.scopeState?.details.tabs ?? [] });
 }
 
@@ -476,9 +487,32 @@ describe('Companion glance consumed owners', () => {
 
     it('opens the configured services Browser destination only after the exact B tab is committed', async () => {
         const selected = await hydrateSelectedSession();
-        boundary.rpc.mockImplementation(({ method, payload }: { method: string; payload?: { sessionId?: string } }) =>
-            method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH ? new Promise(() => {})
-                : Promise.resolve(successfulRead(method, [{ ...serviceTarget, sessionId: selected.id }], payload?.sessionId)));
+        // On web the Services page opens in the Machine's managed Browser (owner ruling 2026-11-07): the
+        // Home relays `browser.view.open` to the daemon, and the tab in B is the daemon's streamed view.
+        const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
+        await publishMachineInventoryForTest(runtime.accountScope!, [plainMachine({ activeAt: Date.now(), installationPublicKey })]);
+        let openedView: { commandId: string; viewId: string; browserSessionId: string } | null = null;
+        managedBrowserRelay = await createServedMachineActionRelay({
+            homes: [{ serverId: runtime.serverId, serverUrl: 'https://session-pane.test', serverIdentityId: 'srv_session_pane', accountId: 'account-a' }],
+            requesterInvocation: 'none',
+            machineIds: ['machine-1'], actionIds: ['browser.view.open'],
+            execute: (_actionId, input) => {
+                const open = input as { commandId: string; viewId: string; browserSessionId: string };
+                openedView = open;
+                return { v: 1, commandId: open.commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] };
+            },
+        });
+        onTestFinished(() => { managedBrowserRelay = null; });
+        boundary.rpc.mockImplementation(({ method, payload }: { method: string; payload?: { sessionId?: string } }) => {
+            if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH) return new Promise(() => {});
+            if (method === RPC_METHODS.DAEMON_BROWSER_VIEW_LIST) return Promise.resolve({ protocolVersion: 1, views: openedView ? [{
+                browserSessionId: openedView.browserSessionId, viewId: openedView.viewId, sourceId: 'browser_capture',
+                target: serviceTarget.browserTarget, platform: 'web', adapterKind: 'chromiumSidecar', events: [],
+                captureSource: { v: 1, sourceKind: 'browser', sourceId: 'browser_capture', supportedCodecs: ['image.mjpeg'],
+                    inputMode: 'shared', health: { status: 'available' } },
+            }] : [] });
+            return Promise.resolve(successfulRead(method, [{ ...serviceTarget, sessionId: selected.id }], payload?.sessionId));
+        });
         const screen = await renderScreen(<HostedGlanceFixture>
             <BrowserPaneProbe />
             <SessionCompanionGlance entry={{ kind: 'instance', ref: { kind: 'instance', instance: { v: 1, id: 'browser-b',
@@ -493,7 +527,7 @@ describe('Companion glance consumed owners', () => {
         await flushHookEffects({ cycles: 3 });
         const probe = screen.tree.root.findByType('BrowserPaneProbe');
         expect(probe.props.a).toEqual([]);
-        expect(probe.props.b).toMatchObject([{ kind: 'browser-view', resource: { target: { kind: 'externalUrl', url: 'http://127.0.0.1:8081/' } } }]);
+        expect(probe.props.b).toMatchObject([{ kind: 'browser-view', resource: { target: { kind: 'streamedBrowser', streamId: 'browser_capture' } } }]);
         expect(navigationWrites.mock.calls.map(([, , href]) => href)).toEqual([
             `/session/session-b/details?serverId=${runtime.serverId}`,
         ]);
