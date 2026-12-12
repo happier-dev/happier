@@ -458,7 +458,9 @@ const checkFirstCiFailure = createCheckFirstStarterWorkflowV1({
 const [repository, pullRequestNumber, headSha, currentHeadSha, selection, state, complete] = Array.isArray(input) ? input : [];
 if (!repository || !pullRequestNumber || !headSha || headSha !== currentHeadSha || !selection || !complete
     || !['passed', 'failed', 'neutral'].includes(state)) {
-  throw new Error('Completed CI checks for the current pull request head are required');
+  throw Object.assign(new Error('Completed CI checks for the current pull request head are required'), {
+    code: 'source_unavailable',
+  });
 }
 const fingerprint = JSON.stringify([repository, pullRequestNumber, headSha, selection, state]);
 if (state !== 'failed') return { outcome: 'no_work', fingerprint, summary: 'No failing CI checks' };

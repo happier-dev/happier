@@ -16,7 +16,11 @@ import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator }
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
 
 describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step, successExitCodes)', () => {
-  it.each(['passed', 'failed'] as const)('runs the CI gallery starter on a completed GitHub check (%s)', async (state) => {
+  it.each([
+    { state: 'passed', complete: true, expected: 'skipped' },
+    { state: 'failed', complete: true, expected: 'succeeded' },
+    { state: 'failed', complete: false, expected: 'source_unavailable' },
+  ] as const)('runs the CI gallery starter on a GitHub check ($state, complete: $complete)', async ({ state, complete, expected }) => {
     const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'check-first-ci-failure')!;
     const event = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-checks-completed-v1' };
     const headSha = 'a'.repeat(40);
@@ -24,7 +28,7 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       event,
       payload: { repository: { nameWithOwner: 'acme/widgets' }, checks: {
         pullRequestNumber: 42, headSha, currentHeadSha: headSha, selection: 'required',
-        complete: true, state, passed: state === 'passed',
+        complete, state, passed: state === 'passed',
       } },
     });
     const conversations: unknown[] = [];
@@ -42,11 +46,14 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       },
     });
     const outcome = await coordinator.run({
-      runId: `d1-github-ci-${state}`, inputs: {}, triggerEventValues,
+      runId: `d1-github-ci-${expected}`, inputs: {}, triggerEventValues,
       definition,
       executionTarget: { kind: 'session' }, authorization: { principal: { kind: 'host' } },
     });
-    if (state === 'passed') {
+    if (expected === 'source_unavailable') {
+      expect(outcome).toMatchObject({ state: 'failed', reason: 'source_unavailable' });
+      expect(conversations).toEqual([]);
+    } else if (expected === 'skipped') {
       expect(outcome).toMatchObject({ state: 'skipped', skippedReason: 'no_work' });
       expect(conversations).toEqual([]);
     } else {
