@@ -251,6 +251,22 @@ describe("stored-content public share owner (real SQLite)", () => {
                 expect.objectContaining({ id: otherReply.json().comment.id, author: 'guest', mine: false }),
                 expect.objectContaining({ id: directedReply.json().comment.id, author: 'owner', mine: false }),
             ]));
+
+            const disposable = await post(b);
+            expect(disposable.statusCode, disposable.body).toBe(200);
+            const disposableId = disposable.json().comment.id;
+            const removeGuestComment = (headers: typeof a) => app.inject({
+                method: 'DELETE', url: `${url}/comments/${disposableId}`, headers,
+            });
+            const foreignDelete = await removeGuestComment(a);
+            expect(foreignDelete.statusCode).toBe(404);
+            expect(foreignDelete.json()).toEqual({ error: 'discussion_not_found' });
+            expect((await app.inject({ method: 'GET', url: `${url}/comments`, headers: b })).json().comments)
+                .toEqual(expect.arrayContaining([expect.objectContaining({ id: disposableId, mine: true })]));
+            const ownDelete = await removeGuestComment(b);
+            expect(ownDelete.statusCode, ownDelete.body).toBe(200);
+            expect(await db.discussionMessage.findUnique({ where: { id: disposableId } })).toBeNull();
+
             expect((await setVisibility('own_and_replies')).statusCode).toBe(200);
             const replyId = directedReply.json().comment.id;
             const readGuestIds = async (headers: typeof a) =>
