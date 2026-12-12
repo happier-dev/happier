@@ -11,7 +11,7 @@ import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkf
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { accountRoutes } from '@/app/api/routes/account/accountRoutes';
-import { createCliActionExecutor } from '../../../../cli/src/session/actions/createCliActionExecutor';
+import { createCliActionExecutor } from '../../../../cli/scripts/testkit/actionExecutor';
 import { createAutomation, getAutomation, reconcileAutomationDefinition } from './automationCrudService';
 import { runAutomationScheduleWorkerPass } from './automationScheduleWorker';
 import { AutomationValidationError } from './automationValidation';
