@@ -1,12 +1,14 @@
 import { expect, it, vi } from 'vitest';
 import type { ActionExecutorContext, DeploymentPendingDeployV1 } from '@happier-dev/protocol';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createActionOperationCancellationFixture } from '@/daemon/actionOperations/actionOperationCancellation.testkit';
 import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
 import { createActionOperationRunner } from '@/daemon/actionOperations/actionOperationRunner';
-import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { createHostActionOperationRuntime, runHostActionOperation } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { createRequesterBoundDeploymentActionDeps } from '@/daemon/externalActions/deploymentActionDeps';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
@@ -21,6 +23,7 @@ import { readReviewedDeploymentDeployInput } from '@/api/externalActionExecution
 it.each([
     { mode: 'plain', changed: 'none' }, { mode: 'e2ee', changed: 'none' },
     { mode: 'e2ee', changed: 'requester' }, { mode: 'e2ee', changed: 'Home' },
+    { mode: 'e2ee', changed: 'requester reconnects through a different installed Account' },
     { mode: 'e2ee', changed: 'installation' }, { mode: 'e2ee', changed: 'cipher' },
     { mode: 'e2ee', changed: 'legacy' },
     { mode: 'e2ee', changed: 'inner operation' }, { mode: 'e2ee', changed: 'candidate source' },
@@ -35,7 +38,12 @@ it.each([
     const candidate = createDeploymentReceiptDetailV1();
     const serverId = 'srv_pending_recovery';
     const machineId = 'machine-a';
-    const accountId = 'custodian';
+    const reconnect = changed === 'requester reconnects through a different installed Account';
+    const installedAccountId = 'custodian';
+    const accountId = reconnect ? 'requester' : installedAccountId;
+    const installedCredentials = { encryption: null, token: `header.${Buffer.from(JSON.stringify({
+        sub: installedAccountId, tokenEpoch: 7, provenance: { v: 1, kind: 'account', authority: 'present_user' },
+    })).toString('base64url')}.signature` };
     const operationId = 'retained-operation';
     const environment = { ...detail.environment, serverId, controllerMachineId: machineId,
         owner: { kind: 'account' as const, accountId } };
@@ -119,6 +127,7 @@ it.each([
             }
             if (request.method === 'GET' && path.endsWith('/deployments')) {
                 receiptReads += 1;
+                if (reconnect) expect(Object.hasOwn(request.options?.headers ?? {}, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER)).toBe(true);
                 return { status: 200, data: { ok: true, items: [runningReceipt], nextCursor: null } };
             }
             if (request.method === 'GET' && path === `/v1/deployments/receipts/${runningReceipt.id}`) {
@@ -163,7 +172,7 @@ it.each([
     if (!fresh) throw new Error('Fresh requester admission unavailable');
     const requester = readRequesterAccountActionContext(fresh.authorization);
     if (!requester) throw new Error('Fresh requester custody unavailable');
-    const runtime = createHostActionOperationRuntime({ serverId, machineId, resolveAccountId: async () => accountId,
+    const runtime = createHostActionOperationRuntime({ serverId, machineId, resolveAccountId: async () => installedAccountId,
         custodyBinding: { serverId, installationId },
         generateOperationId: () => changed === 'compact retry' ? operationId : 'different-new-operation' });
     const native = vi.fn(async () => { throw new Error('Pending recovery cannot acquire native custody'); });
@@ -172,11 +181,13 @@ it.each([
     const observation = 'preparePendingDeploymentObservation' in runtime
         && typeof runtime.preparePendingDeploymentObservation === 'function'
         ? runtime.preparePendingDeploymentObservation : undefined;
-    const deploymentHost = { credentials: requester.credentials, serverId,
+    const deploymentHost = { credentials: reconnect ? installedCredentials : requester.credentials, serverId,
         resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' } as const),
         serverHttpBaseUrl: 'https://cancel-home.invalid', machineId,
         runtime: { acquire: native }, preparePendingDeploymentObservation: observation };
-    const deps = createDaemonDeploymentActionDeps(deploymentHost);
+    const deps = reconnect
+        ? createRequesterBoundDeploymentActionDeps({ ...deploymentHost, installedCredentials })
+        : createDaemonDeploymentActionDeps(deploymentHost);
     const context: ActionExecutorContext = { authority: 'present_user', actionCaller: { kind: 'ui' }, serverId,
         externalActionExecutionAuthorization: fresh.authorization, originalActionEnvelope: fixture.envelope };
     const reviewed = await readReviewedDeploymentDeployInput({ authorization: fresh.authorization, envelope: fixture.envelope });
@@ -195,8 +206,16 @@ it.each([
                 const result = await deps.deploymentAction('deployments.deploy', operationInput, operation);
                 return 'errorCode' in result ? result : { ok: true as const, result };
             } };
-        if (changed === 'none' || changed === 'retained link advance' || changed === 'compact retry' || changed === 'admission revision ahead') {
-            expect(await runtime.runActionOperation(request)).toMatchObject({ ok: true,
+        if (changed === 'none' || changed === 'retained link advance' || changed === 'compact retry' || changed === 'admission revision ahead' || reconnect) {
+            const socketsBeforeDeploy = new Set(fixture.socketServer.sockets.sockets.keys());
+            const runDeploy = reconnect
+                ? () => runHostActionOperation(runtime.observeExecution, request, {
+                    machineAdmission: { actorAccountId: fixture.root.binding.accountId,
+                        custodianAccountId: fixture.root.binding.custodianAccountId, machineId,
+                        installationId, role: 'manage', encryptionMode: mode },
+                })
+                : () => runtime.runActionOperation(request);
+            expect(await runDeploy()).toMatchObject({ ok: true,
                 result: { kind: 'pending', actionOperationId: operationId, operation: { serverId, machineId, operationId } } });
             expect(runtime.store.get({ accountId, machineId }, operationId)).toMatchObject({ state: 'running' });
             expect(runtime.store.get({ accountId, machineId }, 'different-new-operation')).toBeNull();
@@ -205,11 +224,23 @@ it.each([
             await vi.waitFor(() => expect(receiptReads).toBe(1));
             const readsBeforeReplay = reads;
             const firstProjection = runtime.store.get({ accountId, machineId }, operationId);
-            expect(await runtime.runActionOperation(request)).toMatchObject({ ok: true,
+            expect(await runDeploy()).toMatchObject({ ok: true,
                 result: { kind: 'pending', actionOperationId: operationId } });
             expect(runtime.store.get({ accountId, machineId }, operationId)).toBe(firstProjection);
             expect(reads).toBe(readsBeforeReplay);
             expect(writes).toHaveLength(1);
+            if (reconnect) {
+                const connection = [...fixture.socketServer.sockets.sockets.values()].find(socket =>
+                    !socketsBeforeDeploy.has(socket.id) && socket.handshake.auth.token === requester.credentials.token);
+                if (!connection) throw new Error('Pending Deploy had no requester Account connection');
+                connection.conn.close();
+                await vi.waitFor(() => expect(receiptReads).toBe(2), { timeout: 5000 });
+                expect(runtime.store.get({ accountId, machineId }, operationId)).toBe(firstProjection);
+                expect(runtime.store.get({ accountId: installedAccountId, machineId }, operationId)).toBeNull();
+                fixture.setCurrent(false);
+                expect(await fixture.prepareRoot()).toBeNull();
+                expect(writes).toHaveLength(1);
+            }
             if (changed === 'compact retry') {
                 // A fresh explicit compact Deploy observes the already admitted
                 // invocation before candidate authoring, through the public
