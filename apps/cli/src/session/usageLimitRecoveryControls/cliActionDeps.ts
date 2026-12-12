@@ -6,7 +6,7 @@ import type { SessionUsageLimitRecoveryResumePromptModeV1, ActionExecutorDeps, A
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { readRuntimeAuthUsageLimitRecoveryAttemptId } from '@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl';
-import type { callMachineRpc } from '@/session/transport/rpc/machineRpc';
+import type { CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { normalizeUsageLimitRecoveryOperationResult } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult';
@@ -20,8 +20,8 @@ function readResumePromptMode(value: unknown): SessionUsageLimitRecoveryResumePr
 }
 export function createCliUsageLimitRecoveryActionDeps(
   params: CliActionDepsParams,
-  { callSessionRpcForTransport, normalizeStringValue, readTransportSessionOwnerMetadata, resolveTransportForSession }: Readonly<{
-
+  { callMachineAction, callSessionRpcForTransport, normalizeStringValue, readTransportSessionOwnerMetadata, resolveTransportForSession }: Readonly<{
+    callMachineAction: CliMachineActionCall;
     callSessionRpcForTransport: (transport: ResolvedSessionTransport, methodSuffix: string, request: unknown, signal?: AbortSignal, timeoutMs?: number | null) => Promise<unknown>;
     normalizeStringValue: (value: unknown) => string | null;
     readTransportSessionOwnerMetadata: (transport: ResolvedSessionTransport) => ReturnType<typeof tryDecryptSessionOwnerMetadataView>;
@@ -45,6 +45,7 @@ export function createCliUsageLimitRecoveryActionDeps(
     sessionId: string,
     operation: 'enable' | 'cancel' | 'checkNow' | 'switchAccountNow' | 'consumeResetCredit',
     request: Record<string, unknown>,
+    { context, serverId }: Readonly<{ context?: ActionExecutorContext; serverId?: string | null }>,
   ): Promise<unknown> => {
     if (!params.credentials) {
       const { normalizeUsageLimitRecoveryOperationResult } = await import("@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult");
@@ -105,34 +106,34 @@ export function createCliUsageLimitRecoveryActionDeps(
       }, { sessionId: transport.sessionId });
     }
 
-    const method = operation === 'enable'
-      ? RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE
+    const [method, effectActionId] = operation === 'enable'
+      ? [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, 'session.usageLimit.waitResume.enable']
       : operation === 'cancel'
-        ? RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL
+        ? [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, 'session.usageLimit.waitResume.cancel']
         : operation === 'consumeResetCredit'
-          ? RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT
-          : RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW;
-    const [{ normalizeUsageLimitRecoveryOperationResult }, { callMachineRpc }] = await Promise.all([import("@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult"), import("@/session/transport/rpc/machineRpc")]);
+          ? [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT, 'session.usageLimit.consumeResetCredit']
+          : [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW, 'session.usageLimit.checkNow'];
+    const { normalizeUsageLimitRecoveryOperationResult, projectUsageLimitRecoveryMachineFailure } = await import("@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult");
     let result: unknown;
     try {
-      result = await callMachineRpc({
-        credentials: params.credentials,
+      result = await callMachineAction({
         machineId,
         method,
         request,
+        effectActionId,
+        ...(serverId ? { serverId } : {}),
+        ...(context ? { context, authority: context.authority ?? 'account_automation' } : {}),
+        ...(context?.signal ? { signal: context.signal } : {}),
       });
-    } catch {
-      return normalizeUsageLimitRecoveryOperationResult({
-        ok: false,
-        errorCode: 'session_usage_limit_recovery_control_target_machine_unavailable',
-        error: 'session_usage_limit_recovery_control_target_machine_unavailable',
-      }, { sessionId: transport.sessionId });
+    } catch (error) {
+      context?.signal?.throwIfAborted();
+      return normalizeUsageLimitRecoveryOperationResult(projectUsageLimitRecoveryMachineFailure(error), { sessionId: transport.sessionId });
     }
     return normalizeUsageLimitRecoveryOperationResult(readMachineActionRpcResult(result), { sessionId: transport.sessionId });
   };
   return {
 
-    sessionUsageLimitWaitResumeEnable: async ({ sessionId, issueFingerprint, remember, resumePromptMode }) => {
+    sessionUsageLimitWaitResumeEnable: async ({ sessionId, issueFingerprint, remember, resumePromptMode, ...caller }) => {
       if (!await isUsageLimitRecoveryEnabled()) {
         const [{ normalizeUsageLimitRecoveryOperationResult }, { usageLimitRecoveryDisabledResult }] = await Promise.all([import("@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult"), import("@/features/usageLimitRecoveryFeatureGate")]);
         return normalizeUsageLimitRecoveryOperationResult(usageLimitRecoveryDisabledResult(), { sessionId });
@@ -144,10 +145,10 @@ export function createCliUsageLimitRecoveryActionDeps(
         ...(remember === true ? { rememberPreference: true } : {}),
         ...(normalizedResumePromptMode ? { resumePromptMode: normalizedResumePromptMode } : {}),
       };
-      return await callRoutedUsageLimitRecoveryControl(sessionId, 'enable', request);
+      return await callRoutedUsageLimitRecoveryControl(sessionId, 'enable', request, caller);
     },
 
-    sessionUsageLimitWaitResumeCancel: async ({ sessionId, issueFingerprint, armedAtMs, runtimeAuthRecoveryAttemptId }) => {
+    sessionUsageLimitWaitResumeCancel: async ({ sessionId, issueFingerprint, armedAtMs, runtimeAuthRecoveryAttemptId, ...caller }) => {
       if (!await isUsageLimitRecoveryEnabled()) {
         const [{ normalizeUsageLimitRecoveryOperationResult }, { usageLimitRecoveryDisabledResult }] = await Promise.all([import("@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult"), import("@/features/usageLimitRecoveryFeatureGate")]);
         return normalizeUsageLimitRecoveryOperationResult(usageLimitRecoveryDisabledResult(), { sessionId });
@@ -162,10 +163,10 @@ export function createCliUsageLimitRecoveryActionDeps(
           ? { runtimeAuthRecoveryAttemptId: runtimeAuthRecoveryAttemptId.trim() }
           : {}),
       };
-      return await callRoutedUsageLimitRecoveryControl(sessionId, 'cancel', request);
+      return await callRoutedUsageLimitRecoveryControl(sessionId, 'cancel', request, caller);
     },
 
-    sessionUsageLimitCheckNow: async ({ sessionId, agentId, resumePromptMode }) => {
+    sessionUsageLimitCheckNow: async ({ sessionId, agentId, resumePromptMode, ...caller }) => {
       if (!await isUsageLimitRecoveryEnabled()) {
         const [{ normalizeUsageLimitRecoveryOperationResult }, { usageLimitRecoveryDisabledResult }] = await Promise.all([import("@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult"), import("@/features/usageLimitRecoveryFeatureGate")]);
         return normalizeUsageLimitRecoveryOperationResult(usageLimitRecoveryDisabledResult(), { sessionId });
@@ -176,10 +177,10 @@ export function createCliUsageLimitRecoveryActionDeps(
         sessionId,
         ...(normalizedAgentId.length > 0 ? { agentId: normalizedAgentId } : {}),
         ...(normalizedResumePromptMode ? { resumePromptMode: normalizedResumePromptMode } : {}),
-      });
+      }, caller);
     },
 
-    sessionUsageLimitSwitchAccountNow: async ({ sessionId, agentId, resumePromptMode }) => {
+    sessionUsageLimitSwitchAccountNow: async ({ sessionId, agentId, resumePromptMode, ...caller }) => {
       if (!await isUsageLimitRecoveryEnabled()) {
         const [{ normalizeUsageLimitRecoveryOperationResult }, { usageLimitRecoveryDisabledResult }] = await Promise.all([import("@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult"), import("@/features/usageLimitRecoveryFeatureGate")]);
         return normalizeUsageLimitRecoveryOperationResult(usageLimitRecoveryDisabledResult(), { sessionId });
@@ -191,10 +192,10 @@ export function createCliUsageLimitRecoveryActionDeps(
         operation: 'switch_account_now',
         ...(normalizedAgentId.length > 0 ? { agentId: normalizedAgentId } : {}),
         ...(normalizedResumePromptMode ? { resumePromptMode: normalizedResumePromptMode } : {}),
-      });
+      }, caller);
     },
 
-    sessionUsageLimitConsumeResetCredit: async ({ sessionId, agentId, issueFingerprint, resumePromptMode }) => {
+    sessionUsageLimitConsumeResetCredit: async ({ sessionId, agentId, issueFingerprint, resumePromptMode, ...caller }) => {
       if (!await isUsageLimitRecoveryEnabled()) {
         const [{ normalizeUsageLimitRecoveryOperationResult }, { usageLimitRecoveryDisabledResult }] = await Promise.all([import("@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult"), import("@/features/usageLimitRecoveryFeatureGate")]);
         return normalizeUsageLimitRecoveryOperationResult(usageLimitRecoveryDisabledResult(), { sessionId });
@@ -208,7 +209,7 @@ export function createCliUsageLimitRecoveryActionDeps(
         ...(normalizedAgentId.length > 0 ? { agentId: normalizedAgentId } : {}),
         ...(normalizedIssueFingerprint.length > 0 ? { issueFingerprint: normalizedIssueFingerprint } : {}),
         ...(normalizedResumePromptMode ? { resumePromptMode: normalizedResumePromptMode } : {}),
-      });
+      }, caller);
     },
   };
 }

@@ -16,6 +16,7 @@ import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } f
 
 export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' | 'data' | 'deps' | 'ctx' | 'parsed'>): Promise<ActionExecuteResult | null> {
   const { actionId, data, deps, ctx, parsed } = inv;
+  const requesterContext = ctx.authority || isAgentCaller(ctx) ? { context: ctx } : {};
 
         if (actionId === 'session.status.get') {
           const sessionId = normalizeId(data.sessionId);
@@ -146,6 +147,7 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
             ...(remember ? { remember } : {}),
             ...(resumePromptMode ? { resumePromptMode } : {}),
             ...(serverId ? { serverId } : {}),
+            ...requesterContext,
           });
           return completeActionResult(res);
         }
@@ -173,6 +175,7 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
             ...(armedAtMs !== undefined ? { armedAtMs } : {}),
             ...(runtimeAuthRecoveryAttemptId.length > 0 ? { runtimeAuthRecoveryAttemptId } : {}),
             ...(serverId ? { serverId } : {}),
+            ...requesterContext,
           });
           return completeActionResult(res);
         }
@@ -197,6 +200,7 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
               ...(typeof data.agentId === 'string' && data.agentId.trim().length > 0 ? { agentId: data.agentId.trim() } : {}),
               ...(resumePromptMode ? { resumePromptMode } : {}),
               ...(serverId ? { serverId } : {}),
+              ...requesterContext,
             });
             return completeActionResult(res);
           }
@@ -209,6 +213,7 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
             ...(typeof data.agentId === 'string' && data.agentId.trim().length > 0 ? { agentId: data.agentId.trim() } : {}),
             ...(resumePromptMode ? { resumePromptMode } : {}),
             ...(serverId ? { serverId } : {}),
+            ...requesterContext,
           });
           return completeActionResult(res);
         }
@@ -229,6 +234,7 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
             ...(typeof data.issueFingerprint === 'string' && data.issueFingerprint.trim().length > 0 ? { issueFingerprint: data.issueFingerprint.trim() } : {}),
             ...(resumePromptMode ? { resumePromptMode } : {}),
             ...(serverId ? { serverId } : {}),
+            ...requesterContext,
           });
           return completeActionResult(res);
         }

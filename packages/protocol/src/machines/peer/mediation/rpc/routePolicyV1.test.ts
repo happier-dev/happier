@@ -574,6 +574,15 @@ describe('MachineRpcRoutePolicyV1', () => {
       serverRequiredReason: 'durable_session_write' });
     expect(resolveMachineRpcExternalActionEffectV1(method)).toBe('session.goal.set');
   });
+  it.each([
+    [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, 'session.usageLimit.waitResume.enable'],
+    [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, 'session.usageLimit.waitResume.cancel'],
+    [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW, 'session.usageLimit.checkNow'],
+    [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT, 'session.usageLimit.consumeResetCredit'],
+  ])('admits %s under a signed requester only as its own Usage Action', async (method, actionId) => {
+    const { resolveMachineRpcExternalActionEffectV1 } = await import('./routePolicyV1');
+    expect(resolveMachineRpcExternalActionEffectV1(method)).toBe(actionId);
+  });
   it('binds committed-copy review to the public read without granting shared Machine access or removal', async () => {
     const { resolveMachineRpcRoutePolicy, resolveMachineRpcExternalActionEffectV1 } = await import('./routePolicyV1');
     const method = RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT;

@@ -3098,6 +3098,7 @@ export type ActionExecutorDeps = Readonly<{
     remember?: boolean;
     resumePromptMode?: 'standard' | 'off' | 'custom';
     serverId?: string | null;
+    context?: ActionExecutorContext;
   }>) => Promise<unknown>;
   sessionUsageLimitWaitResumeCancel?: (args: Readonly<{
     sessionId: string;
@@ -3105,18 +3106,21 @@ export type ActionExecutorDeps = Readonly<{
     armedAtMs?: number;
     runtimeAuthRecoveryAttemptId?: string;
     serverId?: string | null;
+    context?: ActionExecutorContext;
   }>) => Promise<unknown>;
   sessionUsageLimitCheckNow?: (args: Readonly<{
     sessionId: string;
     agentId?: string;
     resumePromptMode?: 'standard' | 'off' | 'custom';
     serverId?: string | null;
+    context?: ActionExecutorContext;
   }>) => Promise<unknown>;
   sessionUsageLimitSwitchAccountNow?: (args: Readonly<{
     sessionId: string;
     agentId?: string;
     resumePromptMode?: 'standard' | 'off' | 'custom';
     serverId?: string | null;
+    context?: ActionExecutorContext;
   }>) => Promise<unknown>;
   sessionUsageLimitConsumeResetCredit?: (args: Readonly<{
     sessionId: string;
@@ -3124,6 +3128,7 @@ export type ActionExecutorDeps = Readonly<{
     issueFingerprint?: string;
     resumePromptMode?: 'standard' | 'off' | 'custom';
     serverId?: string | null;
+    context?: ActionExecutorContext;
   }>) => Promise<unknown>;
   sessionVendorPluginCatalogList?: (args: Readonly<{ sessionId: string; cwd?: string; serverId?: string | null }>) => Promise<unknown>;
   sessionSkillCatalogList?: (args: Readonly<{ sessionId: string; cwd?: string; serverId?: string | null }>) => Promise<unknown>;

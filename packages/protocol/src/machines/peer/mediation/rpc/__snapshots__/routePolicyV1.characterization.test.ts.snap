@@ -5171,11 +5171,12 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "actionSpecId": "session.usageLimit.consumeResetCredit",
     "method": "daemon.sessionUsageLimit.consumeResetCredit",
     "ownerPacket": "PMS-5",
     "rationale": "Session usage-limit reset-credit consumption spends quota recovery state and stays server-routed.",
     "routeClass": "server_required",
-    "rpcClassification": "advisory_unclassified",
+    "rpcClassification": "action_spec_bound",
     "scope": {
       "accountRequired": true,
       "machineRequired": true,
@@ -5611,11 +5612,12 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "actionSpecId": "session.usageLimit.waitResume.enable",
     "method": "daemon.sessionUsageLimit.waitResume.enable",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
     "routeClass": "server_required",
-    "rpcClassification": "advisory_unclassified",
+    "rpcClassification": "action_spec_bound",
     "scope": {
       "accountRequired": true,
       "machineRequired": true,
@@ -5625,11 +5627,12 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "actionSpecId": "session.usageLimit.waitResume.cancel",
     "method": "daemon.sessionUsageLimit.waitResume.cancel",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
     "routeClass": "server_required",
-    "rpcClassification": "advisory_unclassified",
+    "rpcClassification": "action_spec_bound",
     "scope": {
       "accountRequired": true,
       "machineRequired": true,
@@ -5639,11 +5642,12 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "actionSpecId": "session.usageLimit.checkNow",
     "method": "daemon.sessionUsageLimit.checkNow",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
     "routeClass": "server_required",
-    "rpcClassification": "advisory_unclassified",
+    "rpcClassification": "action_spec_bound",
     "scope": {
       "accountRequired": true,
       "machineRequired": true,

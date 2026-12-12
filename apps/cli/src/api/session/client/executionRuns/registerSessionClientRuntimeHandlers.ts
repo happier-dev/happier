@@ -20,6 +20,7 @@ import { notifyDaemonConnectedServiceUsageLimitWaitResumeCancel } from '@/daemon
 import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
+import { projectUsageLimitRecoveryMachineFailure } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult';
 import { createExecutionBudgetRegistry } from '@/daemon/executionBudget/createExecutionBudgetRegistry';
 import type { StoredCredentials } from '@/persistence';
 import {
@@ -1074,8 +1075,8 @@ export function registerSessionClientRuntimeHandlers(
                         ...(request.resumePromptMode !== undefined ? { resumePromptMode: request.resumePromptMode } : {}),
                     },
                 });
-            } catch {
-                return { ok: false, errorCode: 'session_usage_limit_recovery_control_target_machine_unavailable' };
+            } catch (error) {
+                return projectUsageLimitRecoveryMachineFailure(error);
             }
         },
     });
