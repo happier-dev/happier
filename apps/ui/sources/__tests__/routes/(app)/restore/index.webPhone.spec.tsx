@@ -13,6 +13,7 @@ type ReactActEnvironmentGlobal = typeof globalThis & {
 const restoreRouteIngressState = vi.hoisted(() => ({
     params: {} as Readonly<Record<string, string | string[]>>,
     scannerProps: null as Record<string, unknown> | null,
+    showScannerResult: null as (() => void) | null,
     replaceSpy: vi.fn(),
 }));
 
@@ -64,8 +65,11 @@ vi.mock('@/components/account/restore/RestoreQrView', () => ({
 
 vi.mock('@/components/account/restore/RestoreScanComputerQrView', () => ({
     RestoreScanComputerQrView: (props: Record<string, unknown>) => {
+        const [resultVisible, setResultVisible] = React.useState(false);
         restoreRouteIngressState.scannerProps = props;
-        return React.createElement('div', { 'data-testid': 'RestoreScanComputerQrView' });
+        restoreRouteIngressState.showScannerResult = () => setResultVisible(true);
+        return React.createElement('div', { 'data-testid': 'RestoreScanComputerQrView' },
+            resultVisible ? React.createElement('div', { 'data-testid': 'scanner-result' }) : null);
     },
 }));
 
@@ -101,6 +105,7 @@ afterEach(() => {
     vi.unstubAllGlobals();
     restoreRouteIngressState.params = {};
     restoreRouteIngressState.scannerProps = null;
+    restoreRouteIngressState.showScannerResult = null;
     restoreRouteIngressState.replaceSpy.mockClear();
 });
 
@@ -197,6 +202,49 @@ describe('/restore (web phone)', () => {
         expect(chrome).not.toContain('setupOnboarding.addHomeSubtitle');
         // Approving a device is not a step of the three-step Home setup.
         expect(screen.findByTestId('restore-wizard-progress')).toBeNull();
+    });
+
+    it('keeps the active scanner through its result before opening a second handoff', async () => {
+        const makeLink = (pairId: string) => buildHomeQrInviteDeepLink({
+            invite: {
+                v: 2,
+                intent: 'home_device',
+                direction: 'trusted_home_displays',
+                pairId,
+                home: {
+                    v: 1,
+                    homeServerIdentityId: 'srv_route_lock',
+                    canonicalServerUrl: 'https://route-lock.test',
+                    revision: 1,
+                    endpoints: [{ kind: 'https', url: 'https://route-lock.test' }],
+                },
+                qrSecretBase64Url: encodeBase64(new Uint8Array(32).fill(6), 'base64url'),
+                issuedAtMs: Date.now(),
+                expiresAtMs: Date.now() + 60_000,
+            },
+        });
+        const firstLink = makeLink('pair-route-lock-first');
+        const secondLink = makeLink('pair-route-lock-second');
+        const route = (link: string, intent: 'add_home' | 'enter_home') => Object.fromEntries(
+            new URL(buildHomeQrInviteRestoreRoutePath(link, intent)!, 'https://app.example.test').searchParams.entries(),
+        );
+        restoreRouteIngressState.params = route(firstLink, 'add_home');
+        const screen = await renderScreen(<Screen />);
+        const reportLock = restoreRouteIngressState.scannerProps?.onNavigationLockChange as (locked: boolean) => void;
+        const finishScanner = restoreRouteIngressState.showScannerResult!;
+
+        await act(async () => { reportLock(true); });
+        restoreRouteIngressState.params = route(secondLink, 'enter_home');
+        await screen.update(<Screen />);
+
+        expect(restoreRouteIngressState.scannerProps?.initialPairingLink).toBe(firstLink);
+        expect(restoreRouteIngressState.scannerProps?.entryIntent).toBe('add_home');
+        await act(async () => { finishScanner(); });
+        expect(screen.findByTestId('scanner-result')).not.toBeNull();
+
+        await act(async () => { reportLock(false); });
+        expect(restoreRouteIngressState.scannerProps?.initialPairingLink).toBe(secondLink);
+        expect(restoreRouteIngressState.scannerProps?.entryIntent).toBe('enter_home');
     });
 
     it('follows the invite direction the embedded scanner reports for an in-place scan', async () => {
