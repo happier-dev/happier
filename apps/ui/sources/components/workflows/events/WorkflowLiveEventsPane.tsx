@@ -252,6 +252,8 @@ const LiveEventBody = React.memo(function LiveEventBody(props: LiveEventProps & 
         <WorkflowEventCarries
           presentation={presentation}
           automatable={automatable}
+          active={props.active}
+          scope={props.scope}
           surface="none"
           // The companion says what Add brings above Add, so the facts carry no second start sentence.
           match={{ ...match, startsLine: null }}

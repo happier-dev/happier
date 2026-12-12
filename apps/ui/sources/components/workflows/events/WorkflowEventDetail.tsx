@@ -11,6 +11,7 @@ import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { Item } from '@/components/ui/lists/Item';
+import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureItem';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
@@ -52,6 +53,22 @@ import { useWorkflowEventsFeed } from './WorkflowEventsList';
 import { WorkflowEventMark } from './WorkflowEventMark';
 import { WorkflowEventActionBar, WorkflowEventMoreMenu, type WorkflowEventMenuItem } from './WorkflowEventActionBar';
 import { WorkflowEventStartedRuns } from './WorkflowEventStartedRuns';
+import { useWorkflowOccurrenceRunDetail } from '../run/useWorkflowOccurrenceRunDetail';
+import { WorkflowEventPayload } from '../run/WorkflowEventPayload';
+
+function SelectedWorkflowEventPayload({ fact, scope }: Readonly<{
+  fact: Extract<WorkflowEventPresentation['fact'], { kind: 'pluginEvent' }>;
+  scope: ServerAccountScope;
+}>) {
+  const { privateContent, loading, loadFailed, scopeUnavailable, refresh } = useWorkflowOccurrenceRunDetail({
+    target: { kind: 'occurrence', automationId: fact.automationId, runId: fact.runId },
+    serverId: scope.serverId, accountScope: scope,
+  });
+  if (scopeUnavailable) return <Item title={t('workflows.contentUnavailable')} mode="info" showChevron={false} />;
+  if (loadFailed) return <Item title={t('workflows.events.failed')} detail={t('common.retry')} onPress={refresh} showChevron={false} />;
+  if (privateContent?.event) return <WorkflowEventPayload event={privateContent.event} />;
+  return <Item title={t(loading ? 'common.loading' : 'workflows.contentUnavailable')} mode="info" showChevron={false} />;
+}
 
 /**
  * What a fact carries (on demand): one label and value per line, the same body in the Events page and the Live
@@ -61,6 +78,8 @@ export const WorkflowEventCarries = React.memo(function WorkflowEventCarries(
   props: Readonly<{
     presentation: WorkflowEventPresentation;
     automatable: boolean;
+    active: boolean;
+    scope: ServerAccountScope | null;
     testID: string;
     /** `none`: inside an expanded event's card, whose fill already groups the facts (no sheet within the card). */
     surface?: 'sheet' | 'none';
@@ -71,6 +90,7 @@ export const WorkflowEventCarries = React.memo(function WorkflowEventCarries(
   const { theme } = useUnistyles();
   const match = props.match ?? null;
   const pickable = match !== null && match.selectable;
+  const { fact } = props.presentation;
   return (
     <ItemGroup
       testID={`${props.testID}:carries`}
@@ -101,6 +121,12 @@ export const WorkflowEventCarries = React.memo(function WorkflowEventCarries(
           />
         );
       })}
+      {props.active && props.scope && fact.kind === 'pluginEvent' ? (
+        <CountedDisclosureItem key={serverAccountScopedResourceKey(props.scope, fact.key)}
+          title={t('automations.detail.runDetail.payload')} testID={`${props.testID}:payload`}>
+          <SelectedWorkflowEventPayload fact={fact} scope={props.scope} />
+        </CountedDisclosureItem>
+      ) : null}
       {match?.startsLine ? (
         <Item
           testID={`${props.testID}:starts`}
@@ -417,6 +443,8 @@ export const WorkflowEventDetailPage = React.memo(
         <WorkflowEventCarries
           presentation={presentation}
           automatable={automate.open !== null}
+          active={presented}
+          scope={scope}
           match={picked}
           testID="workflow-events:detail"
         />

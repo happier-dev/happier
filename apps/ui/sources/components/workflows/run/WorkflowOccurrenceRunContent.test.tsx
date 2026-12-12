@@ -937,6 +937,55 @@ describe('canonical Run page occurrence target', () => {
         expect(JSON.stringify(screen.tree.toJSON())).not.toContain(sealed.executionInputEnvelope);
     });
 
+    it('reveals the retained Workflow event body through the exact Run detail', async () => {
+        const retained = privateDetail(run({ updatedAt: 12 }));
+        const body = detail(retained, {
+            triggerEvidenceEnvelope: retained.triggerEvidenceEnvelope,
+            workflowRun: { recipeKind: 'workflow-v2', workflowRunId: retained.id },
+        });
+        harness.answer(serverId, DETAIL_PATH, { body });
+        const { WorkflowOccurrenceRunDetails } = await import('./WorkflowOccurrenceRunContent');
+        const screen = await renderScreen(<WorkflowOccurrenceRunDetails target={{
+            kind: 'occurrence', automationId: body.automationId, runId: body.id,
+        }} serverId={serverId} active />);
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('automation-run-event-payload.header')).toBeTruthy();
+        });
+        expect(screen.getTextContent()).not.toContain('{"issue":{"number":42}}');
+        await screen.pressByTestIdAsync('automation-run-event-payload.header');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('{"issue":{"number":42}}'));
+        expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(1);
+    });
+
+    it('reads the selected Event body only when its disclosure opens', async () => {
+        const retained = privateDetail(run({ updatedAt: 12 }));
+        const body = detail(retained, {
+            triggerEvidenceEnvelope: retained.triggerEvidenceEnvelope,
+            workflowRun: { recipeKind: 'workflow-v2', workflowRunId: retained.id },
+        });
+        if (body.cause.kind !== 'trigger' || body.cause.triggerKind !== 'pluginEvent') throw new Error('Expected Event cause');
+        harness.answer(serverId, DETAIL_PATH, { body });
+        const { WorkflowEventCarries } = await import('../events/WorkflowEventDetail');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const scope = captureActiveServerAccountScopeLifetime()?.scope;
+        if (!scope) throw new Error('Expected the active Event feed Account');
+        const screen = await renderScreen(<WorkflowEventCarries automatable={false} testID="selected-event" {...{
+            active: true, scope,
+            presentation: {
+                fact: { kind: 'pluginEvent', key: 'observed-event', coverage: 'retained' as const, cause: body.cause,
+                    occurredAt: body.cause.occurredAt, automationId: body.automationId, runId: body.id, sourceRevision: body.revision },
+                title: 'Repository event', subtitle: null, glyph: 'lightning', agentId: null, rowTitle: null,
+                needsYou: false, lines: [], open: null, runsStarted: [],
+            },
+        }} />);
+        expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(0);
+        await screen.pressByTestIdAsync('selected-event:payload.header');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('{"issue":{"number":42}}'));
+        expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(1);
+        expect(harness.requestsFor(LIST_PATH)).toHaveLength(0);
+    });
+
     it('shows the requester’s typed failure when the occurrence never started a step', async () => {
         const row = run({ state: 'failed', errorCode: 'target_unavailable', updatedAt: 12 });
         const screen = await respond(row, {

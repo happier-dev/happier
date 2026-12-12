@@ -1,7 +1,7 @@
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import * as React from 'react';
 import { isActionApprovalDeclinedErrorCode, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useActiveServerAccountScopeLifetime, useAutomationRunById } from '@/sync/domains/state/storage';
 import { getStorage } from '@/sync/domains/state/storageStore';
@@ -39,13 +39,18 @@ function presentOccurrenceActionFailure(error: unknown): void {
 export function useWorkflowOccurrenceRunDetail(props: Readonly<{
     target: Extract<WorkflowRunRouteTarget, { kind: 'occurrence' }>;
     serverId: string | null;
+    accountScope?: ServerAccountScope;
     active?: boolean;
 }>) {
     const { automationId, runId } = props.target;
     const activeLifetime = useActiveServerAccountScopeLifetime();
-    const { binding, resolution } = useServerCredentialAccountScopeBinding(props.serverId);
-    const accountLifetime = props.serverId ? binding : activeLifetime;
-    const scopeUnavailable = props.serverId !== null && resolution.kind !== 'resolving' && binding === null;
+    const directHome = props.accountScope === undefined ? props.serverId : null;
+    const { binding, resolution } = useServerCredentialAccountScopeBinding(directHome);
+    const accountLifetime = props.accountScope
+        ? (areServerAccountScopesEqual(props.accountScope, activeLifetime?.scope) ? activeLifetime : null)
+        : directHome ? binding : activeLifetime;
+    const scopeUnavailable = props.accountScope ? accountLifetime === null
+        : directHome !== null && resolution.kind !== 'resolving' && binding === null;
     // Resolved from the one Account-scoped Run row owner by exact `runId`. The
     // Automation is route provenance here, not the key: a Run reached by deep
     // link or notification resolves the same body with no list loaded.
@@ -133,7 +138,7 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
         ? directDetail.privateContent
         : null;
     const loading = loadingState.generation !== routeGeneration || loadingState.value
-        || (props.serverId !== null && resolution.kind === 'resolving');
+        || (directHome !== null && resolution.kind === 'resolving');
     const loadFailure = loadFailureState.generation === routeGeneration ? loadFailureState.value : false;
     const loadFailed = loadFailure !== false;
     const readNotCurrent = React.useRef(false);

@@ -6,12 +6,12 @@ import { formatWorkflowPreExecutionFailure } from './workflowRunDetailPresentati
 import { View } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { AutomationRunCause, AutomationV3RunDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import { readHomeMonitorRemediationV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 
 import { Modal } from '@/modal';
 import { Item } from '@/components/ui/lists/Item';
+import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureItem';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { DockerResult } from '@/components/machines/storage/StorageDockerCleanup';
@@ -46,6 +46,7 @@ import type { WorkflowRunRouteTarget } from '@/sync/domains/workflows/workflowRu
 import { useWorkflowOccurrenceRunDetail } from './useWorkflowOccurrenceRunDetail';
 import { getHostedDataViewRenewalReason, HostedDataViewRunResult } from './HostedDataViewRunResult';
 import { formatCachedDateTime } from '../presentation/workflowDateFormatCache';
+import { formatPrivateDetailFailure, formatStructuredPrivateDetail, WorkflowEventPayload } from './WorkflowEventPayload';
 
 const stylesheet = StyleSheet.create((theme) => ({
     loading: {
@@ -98,29 +99,6 @@ type AutomationRunDetailEvidence = Extract<
     AutomationRunDetailPrivateContentInspection['recipe'],
     Readonly<{ kind: 'available' }>
 >['evidence'];
-
-function formatStructuredPrivateDetail(value: unknown): string {
-    try {
-        return createCanonicalJsonSigningInput(value);
-    } catch {
-        return t('common.unavailable');
-    }
-}
-
-function formatPrivateDetailFailure(
-    reason: 'materialUnavailable' | 'currentnessUnavailable' | 'modeMismatch' | 'contentInvalid',
-): string {
-    switch (reason) {
-        case 'currentnessUnavailable':
-            return t('automations.detail.runDetail.currentnessUnavailable');
-        case 'materialUnavailable':
-            return t('automations.detail.runDetail.materialUnavailable');
-        case 'modeMismatch':
-            return t('automations.detail.runDetail.modeMismatch');
-        case 'contentInvalid':
-            return t('automations.detail.runDetail.contentInvalid');
-    }
-}
 
 export function formatRunTarget(target: AutomationRunDetailTarget): string {
     switch (target.kind) {
@@ -506,6 +484,17 @@ function joinRunFactLines(lines: readonly (string | null)[]): string | undefined
     return present.length > 0 ? present.join('\n') : undefined;
 }
 
+function WorkflowOccurrenceEventPayload({ event }: Readonly<{
+    event: AutomationRunDetailPrivateContentInspection['event'];
+}>): React.ReactElement | null {
+    if (!event) return null;
+    return (
+        <CountedDisclosureItem testID="automation-run-event-payload" title={t('automations.detail.runDetail.payload')}>
+            <WorkflowEventPayload event={event} />
+        </CountedDisclosureItem>
+    );
+}
+
 function AutomationRunDetailPrivateContent(props: Readonly<{
     content: AutomationRunDetailPrivateContentInspection;
     accountLifetime: ServerAccountScopeLifetime | null;
@@ -513,6 +502,7 @@ function AutomationRunDetailPrivateContent(props: Readonly<{
     return (
         <ItemGroup title={t('automations.detail.runDetail.title')}>
             <AutomationRunDetailRecipeItems recipe={props.content.recipe} accountLifetime={props.accountLifetime} />
+            <WorkflowOccurrenceEventPayload event={props.content.event} />
             <AutomationRunDetailResultItems result={props.content.result} />
             <AutomationRunDetailFailureDetailItems failureDetail={props.content.failureDetail} />
         </ItemGroup>
@@ -984,6 +974,11 @@ function WorkflowOccurrenceRunFacts({ detail }: Readonly<{ detail: OccurrenceDet
                 <WorkflowOccurrenceDeliveryItems detail={detail} />
             </ItemGroup>}
             <WorkflowOccurrenceCauseAndHistory run={run} events={currentDetail?.detail.events ?? []} includeAdmissionFacts />
+            {detail.privateContent?.event ? (
+                <ItemGroup title={t('automations.detail.runDetail.event')}>
+                    <WorkflowOccurrenceEventPayload event={detail.privateContent.event} />
+                </ItemGroup>
+            ) : null}
         </>}
     </>;
 }

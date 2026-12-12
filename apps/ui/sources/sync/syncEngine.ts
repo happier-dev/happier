@@ -10707,7 +10707,7 @@ class Sync {
                 assertCurrent();
                 return {
                     detail,
-                    privateContent: createAutomationRunDetailPrivateContentCurrentnessUnavailable(),
+                    privateContent: createAutomationRunDetailPrivateContentCurrentnessUnavailable(detail),
                 };
             }
             assertCurrent();
@@ -10729,6 +10729,7 @@ class Sync {
                 if (parsed.success) workflowResult = { accountId: account.accountId, detail: parsed.data };
             }
             const needsAccountMaterial = detail.errorDetailEnvelope != null
+                || detail.triggerEvidenceEnvelope !== null
                 || (!detail.workflowRun && (detail.executionInputEnvelope !== null || detail.resultEnvelope !== null));
             const opening = accountCurrentness.mode === 'e2ee' && needsAccountMaterial
                 ? await resolveAccountScopedStorageContext(credentials, {

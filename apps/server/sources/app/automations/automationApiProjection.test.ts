@@ -666,6 +666,9 @@ describe("Automation API projections", () => {
             sessionLifecyclePolicyKind: "currentTurn" as const,
             sessionLifecycleMatchCount: null,
             remainingOccurrences: 1,
+            subjectKind: "session",
+            subjectKey: "private-session-selection-digest",
+            definitionEnvelope: '{"t":"plain","v":{}}',
             sourceSessionId: "session-source",
             sourceTurnId: "turn-source",
         };
@@ -722,6 +725,19 @@ describe("Automation API projections", () => {
         }));
         expect(() => toAutomationRunV3DetailApiDto(run, mode === "plain" ? "e2ee" : "plain")).toThrow(AutomationStoredContentReadError);
         if (mode === "plain") expect(() => toAutomationRunV3DetailApiDto({ ...run, id: "different-run" }, mode)).toThrow();
+    });
+
+    it("returns the retained encrypted Event with exact Workflow Run detail", () => {
+        const triggerEvidenceEnvelope = JSON.stringify({ t: "encrypted", c: "opaque-trigger-evidence" });
+        const run = { ...eventRun(), workflowCustodyState: "settled" as const,
+            workflowAcceptedSnapshotEnvelope: "opaque-accepted-snapshot", triggerEvidenceEnvelope, resultEnvelope: null };
+
+        expect(toAutomationRunV3DetailApiDto(run, "e2ee")).toMatchObject({
+            triggerEvidenceEnvelope, executionInputEnvelope: null,
+            workflowRun: { recipeKind: "workflow-v2", workflowRunId: "run-event" },
+        });
+        expect(toAutomationRunV3ListApiDto(run)).not.toHaveProperty("triggerEvidenceEnvelope");
+        expect(() => toAutomationRunV3DetailApiDto(run, "plain")).toThrow(AutomationStoredContentReadError);
     });
 
     it("exposes a strict Event Run frozen recipe to current detail", () => {

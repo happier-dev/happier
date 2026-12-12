@@ -10,7 +10,7 @@ import {
 import {
     createCanonicalJsonSigningInput} from '@happier-dev/protocol/crypto/canonicalJson';
 import {
-    deriveAutomationOccurrenceKeyV1} from '@happier-dev/protocol/automations/automationOccurrenceV1';
+    AutomationPluginEventOccurrenceEvidenceV1Schema, deriveAutomationOccurrenceKeyV1} from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import {
     AutomationRunTriggerEvidenceV1Schema,
     materializeAutomationRunPromptV1,
@@ -197,6 +197,46 @@ describe('inspectAutomationRunDetailPrivateContent', () => {
             accountCurrentness: ACCOUNT_CURRENTNESS_PLAIN,
         })).recipe).toMatchObject({ kind: 'invalid' });
     });
+    it('opens the retained Workflow event on the keyed Account device and refuses a different occurrence', async () => {
+        const { v, kind, eventRef, sourceSelectorId, occurrenceId, occurredAt, payload } = EVENT_EVIDENCE;
+        const evidence = AutomationPluginEventOccurrenceEvidenceV1Schema.parse({
+            v, kind, eventRef, sourceSelectorId, occurrenceId, occurredAt, payload,
+        });
+        const run = createDetail({ recipe: createPlainRecipe() });
+        const detail = {
+            ...run,
+            workflowRun: { recipeKind: 'workflow-v2' as const, workflowRunId: 'run-1' },
+            executionInputEnvelope: null,
+            triggerEvidenceEnvelope: JSON.stringify({
+                t: 'encrypted',
+                c: sealAccountScopedBlobCiphertext({
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                    kind: 'automation_trigger_evidence',
+                    material: ACCOUNT_MATERIAL,
+                    payload: evidence,
+                    randomBytes: (length) => new Uint8Array(length).fill(1),
+                }),
+            }),
+        };
+        const input = { detail, accountCurrentness: ACCOUNT_CURRENTNESS_E2EE };
+        await expect(inspectAutomationRunDetailPrivateContent(input)).resolves.toMatchObject({
+            event: { kind: 'unavailable', reason: 'materialUnavailable' },
+        });
+        await expect(inspectAutomationRunDetailPrivateContent({ ...input, material: ACCOUNT_MATERIAL })).resolves.toMatchObject({
+            event: { kind: 'available', evidence },
+        });
+        if (detail.cause.kind !== 'trigger' || detail.cause.triggerKind !== 'pluginEvent') {
+            throw new Error('Expected plugin-event cause');
+        }
+        const occurrenceKey = deriveAutomationOccurrenceKeyV1({
+            triggerId: detail.cause.triggerId, evidence: { ...evidence, occurrenceId: 'different-occurrence' },
+        });
+        await expect(inspectAutomationRunDetailPrivateContent({
+            ...input, material: ACCOUNT_MATERIAL,
+            detail: { ...detail, cause: { ...detail.cause, occurrenceKey } },
+        })).resolves.toMatchObject({ event: { kind: 'invalid', reason: 'contentInvalid' } });
+    });
+
     it('opens the admitted plain recipe, evidence, and result without retaining transport envelopes', async () => {
         const detail = createDetail({
             recipe: createPlainRecipe(),

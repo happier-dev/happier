@@ -530,7 +530,14 @@ export function toAutomationRunV3DetailApiDto(
         ...(item.cloudJobKind === 'data_view_run' ? { hostedDataViewRun: true as const } : {}),
         ...(item.hostedDataViewArtifactId === undefined ? {} : { hostedDataViewArtifactId: item.hostedDataViewArtifactId }),
     };
+    const cause = listItem.cause;
+    const pluginCause = cause?.kind === 'trigger' && cause.triggerKind === 'pluginEvent' ? cause : null;
+    const evidenceMode = pluginCause && isHomeMonitorTransitionEventV1(pluginCause.evidence.eventRef) ? 'plain' : mode;
     if (item.workflowCustodyState != null) {
+        // Workflow custody keeps the execution recipe separate. The exact Run
+        // detail can still carry an Account-mode retained Event without opening it.
+        const triggerEvidenceEnvelope = pluginCause && evidenceMode === mode ? item.triggerEvidenceEnvelope : null;
+        assertAutomationStoredContentEnvelopeOuterForMode({ raw: triggerEvidenceEnvelope, mode });
         if (item.resultEnvelope !== null) {
             try {
                 assertWorkflowStoredEnvelopeOuterForMode({ raw: item.resultEnvelope, mode,
@@ -543,14 +550,11 @@ export function toAutomationRunV3DetailApiDto(
         return AutomationV3RunDetailSchema.parse({
             ...common, ...(item.workflowAcceptedSnapshotEnvelope != null
                 ? { workflowRun: { recipeKind: "workflow-v2" as const, workflowRunId: item.id } } : {}),
-            triggerEvidenceEnvelope: null, executionInputEnvelope: null,
+            triggerEvidenceEnvelope, executionInputEnvelope: null,
             resultEnvelope: item.resultEnvelope, legacySummaryCiphertext: null,
             errorDetailEnvelope: storedFailureDetail(item.errorMessage, mode),
         });
     }
-    const cause = listItem.cause;
-    const evidenceMode = cause?.kind === 'trigger' && cause.triggerKind === 'pluginEvent'
-        && isHomeMonitorTransitionEventV1(cause.evidence.eventRef) ? 'plain' : mode;
     assertAutomationStoredContentEnvelopeOuterForMode({ raw: item.triggerEvidenceEnvelope, mode: evidenceMode });
     assertAutomationExecutionInputEnvelopeOuterForMode({
         raw: item.executionInputEnvelope, mode,

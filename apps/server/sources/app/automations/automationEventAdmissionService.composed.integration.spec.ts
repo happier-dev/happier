@@ -2713,7 +2713,9 @@ describe("Automation Event admission", () => {
                 },
             });
         };
-        await expect(admit("first-encrypted-event")).resolves.toMatchObject({ results: [{ kind: "admitted" }] });
+        const first = (await admit("first-encrypted-event")).results[0];
+        expect(first).toMatchObject({ kind: "admitted" });
+        if (first?.kind !== "admitted") throw new Error("Expected an encrypted Event Run");
         await expect(admit("another-encrypted-event")).resolves.toMatchObject({
             results: [policy === "allow_concurrent" ? { kind: "admitted" } : { kind: "skipped", reason: "overlap_coalesced" }],
         });
@@ -2722,6 +2724,31 @@ describe("Automation Event admission", () => {
                 .resolves.toEqual([expect.objectContaining({
                     disposition: "no_matching_event", reasonCode: "overlap_coalesced", contentLocked: true,
                 })]);
+            const outsider = await db.account.create({ data: { encryptionMode: "plain" } });
+            const retained = await db.automationRun.findUniqueOrThrow({ where: { id: first.runId },
+                select: { triggerEvidenceEnvelope: true } });
+            const app = createAuthenticatedTestApp();
+            registerAutomationV3Routes(app);
+            try {
+                const url = `/v3/automations/${AUTOMATION_ID}/runs`;
+                const headers = { "x-test-user-id": ACCOUNT_ID };
+                const detail = await app.inject({ method: "GET", url: `${url}/${first.runId}`, headers });
+                expect(detail.statusCode, detail.body).toBe(200);
+                expect(detail.json()).toMatchObject({ triggerEvidenceEnvelope: retained.triggerEvidenceEnvelope,
+                    executionInputEnvelope: null });
+                const raw = detail.json().triggerEvidenceEnvelope;
+                expect(typeof raw).toBe("string");
+                expect(JSON.parse(raw)).toMatchObject({ t: "encrypted", c: expect.any(String) });
+                const list = await app.inject({ method: "GET", url, headers });
+                expect(list.statusCode, list.body).toBe(200);
+                const runs: readonly unknown[] = list.json().runs;
+                expect(runs).toContainEqual(expect.objectContaining({ id: first.runId }));
+                for (const run of runs) expect(run).not.toHaveProperty("triggerEvidenceEnvelope");
+                const forbidden = await app.inject({ method: "GET", url: `${url}/${first.runId}`,
+                    headers: { "x-test-user-id": outsider.id } });
+                expect(forbidden.statusCode).toBe(404);
+                expect(forbidden.json()).not.toHaveProperty("triggerEvidenceEnvelope");
+            } finally { await app.close(); }
         }
     });
 
