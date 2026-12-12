@@ -7,7 +7,16 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 
 import * as tar from 'tar';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { buildSessionMessagesPath, SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+
+import { authGetTokenAtEndpoint } from '../../../../apps/ui/sources/auth/flows/getToken';
+import { ensureRecoveryAccountPqRecipientAtHome } from '../../../../apps/ui/sources/auth/flows/enrollCreatedAccountPq';
+import { createEncryptionFromAuthCredentials } from '../../../../apps/ui/sources/auth/encryption/createEncryptionFromAuthCredentials';
+import { fetchAccountEncryptionMode } from '../../../../apps/ui/sources/sync/api/account/apiAccountEncryptionMode';
+import { createServerFetchAtEndpoint } from '../../../../apps/ui/sources/sync/http/client';
+import { parseToken } from '../../../../apps/ui/sources/utils/auth/parseToken';
 
 import { waitForOkHealth } from '../../src/testkit/http';
 import { repoRootDir } from '../../src/testkit/paths';
@@ -60,42 +69,27 @@ function databaseCounts(path: string) {
 describe('0.2 E2EE Accounts survive the one-way 0.3 upgrade', () => {
   let server: SpawnedProcess | null = null;
 
-  afterAll(async () => {
+  afterEach(async () => {
     await server?.stop();
+    server = null;
   });
 
-  it('opens data-key data and recovers a legacy-secret Account without losing its encrypted message', async () => {
-    const testDir = run.testDir('historical-data-key-home');
+  async function startHistoricalHome(label: string) {
+    const testDir = run.testDir(label);
     const archive = await readFile(archivePath);
     expect(createHash('sha256').update(archive).digest('hex')).toBe(archiveSha256);
     await tar.x({ file: archivePath, cwd: testDir, strict: true });
 
     const serverDataDir = join(testDir, 'server-light-data');
-    const cliHome = join(testDir, 'client-home');
     await mkdir(serverDataDir, { recursive: true });
-    await mkdir(join(cliHome, 'servers/cloud'), { recursive: true });
     await cp(join(testDir, 'server-02/happier-server-light.sqlite'), join(serverDataDir, 'happier-server-light.sqlite'));
     await cp(join(testDir, 'server-02/handy-master-secret.txt'), join(serverDataDir, 'handy-master-secret.txt'));
-    await cp(join(testDir, 'client-02-data/servers/cloud/access.key'), join(cliHome, 'servers/cloud/access.key'));
 
     const dbPath = join(serverDataDir, 'happier-server-light.sqlite');
     expect(databaseCounts(dbPath)).toEqual({ accounts: 3, machines: 3, sessions: 7, messages: 7, migrations: 54 });
 
-    const savedState = JSON.parse(await readFile(join(testDir, 'client-02-data/settings.json'), 'utf8')) as {
-      activeServerId: string;
-      servers: { cloud: { id: string; name: string; serverUrl: string; webappUrl: string } };
-    };
-    expect(savedState.activeServerId).toBe('cloud');
-    expect(savedState.servers.cloud).toMatchObject({ id: 'cloud', name: 'Happier Cloud', serverUrl: 'http://127.0.0.1:39357' });
-
     const port = await availableLoopbackPort();
     const baseUrl = `http://127.0.0.1:${port}`;
-    // Retarget only the copied test profile to the ephemeral loopback port.
-    await writeFile(join(cliHome, 'settings.json'), JSON.stringify({
-      ...savedState,
-      servers: { ...savedState.servers, cloud: { ...savedState.servers.cloud, serverUrl: baseUrl, webappUrl: baseUrl } },
-    }));
-
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       DATABASE_URL: '',
@@ -127,6 +121,81 @@ describe('0.2 E2EE Accounts survive the one-way 0.3 upgrade', () => {
 
     expect(databaseCounts(dbPath)).toMatchObject({ accounts: 3, machines: 3, sessions: 7, messages: 7 });
     expect(databaseCounts(dbPath).migrations).toBeGreaterThan(54);
+    return { testDir, baseUrl, dbPath };
+  }
+
+  it('manually recovers a pre-PQC Account with the current app client and opens its 0.2 encrypted Session', async () => {
+    const { testDir, baseUrl, dbPath } = await startHistoricalHome('manual-key-recovery-home');
+    const legacy = JSON.parse(await readFile(join(testDir, 'client-02-legacy/servers/cloud/access.key'), 'utf8')) as { token: string; secret: string };
+    const previousId = parseToken(legacy.token);
+    const preUpgrade = await fetch(`${baseUrl}/v1/account/encryption/currentness`, {
+      headers: { Authorization: `Bearer ${legacy.token}` },
+    });
+    expect(await preUpgrade.json()).toMatchObject({
+      error: 'migration-required',
+      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+    });
+
+    const recoverySecret = decodeBase64(legacy.secret, 'base64url');
+    try {
+      const target = { endpointUrl: baseUrl };
+      let homeId: string | undefined;
+      const authenticated = await authGetTokenAtEndpoint({
+        ...target, secret: recoverySecret, requireExistingAccount: true, requireKeyChallengeV2: true,
+        proofSuite: 'discover', onRedeemedKeyProof: proof => { homeId = proof.homeId; },
+      });
+      expect(parseToken(authenticated.token)).toBe(previousId);
+      if (!homeId) throw new Error('Recovery did not observe a Home identity');
+
+      const request = createServerFetchAtEndpoint({ ...target, credentials: authenticated });
+      const { mode, identity } = await fetchAccountEncryptionMode(authenticated, {
+        request: (path, init) => request(path, init, { includeAuth: false, retry: 'none' }),
+        usage: 'fresh-authority', includeIdentity: true,
+      });
+      expect(mode).toBe('e2ee');
+      expect(identity).toBeDefined();
+      expect(identity?.signedXWingRecipient).toBeUndefined();
+      await ensureRecoveryAccountPqRecipientAtHome(
+        (path, init, consume) => request(path, init, { retry: 'none' }, consume),
+        { homeId, accountId: previousId, recoverySecret, credentialIsCurrent: async () => true },
+      );
+
+      const currentness = await request('/v1/account/encryption/currentness');
+      expect(currentness.status).toBe(200);
+      expect(await currentness.json()).toMatchObject({ mode: 'e2ee', signedXWingRecipient: expect.any(Object) });
+      const response = await request(buildSessionMessagesPath({ sessionId: legacySession[0], scope: 'main' }));
+      expect(response.status).toBe(200);
+      const { messages } = SessionMessagesPageV1Schema.parse(await response.json());
+      const encryption = await createEncryptionFromAuthCredentials({
+        token: authenticated.token, secret: encodeBase64(recoverySecret, 'base64url'),
+      });
+      await encryption.initializeSessions(new Map([[legacySession[0], null]]));
+      const session = encryption.getSessionEncryption(legacySession[0]);
+      if (!session) throw new Error('Retained Session encryption was unavailable');
+      const opened = await session.decryptMessages(messages);
+      expect(opened).toMatchObject([{ content: { content: { type: 'text', text: legacySession[1] } } }]);
+      expect(databaseCounts(dbPath)).toMatchObject({ accounts: 3, sessions: 7, messages: 7 });
+    } finally {
+      recoverySecret.fill(0);
+    }
+  });
+
+  it('opens data-key data and recovers a legacy-secret Account without losing its encrypted message', async () => {
+    const { testDir, baseUrl } = await startHistoricalHome('historical-data-key-home');
+    const cliHome = join(testDir, 'client-home');
+    await mkdir(join(cliHome, 'servers/cloud'), { recursive: true });
+    await cp(join(testDir, 'client-02-data/servers/cloud/access.key'), join(cliHome, 'servers/cloud/access.key'));
+    const savedState = JSON.parse(await readFile(join(testDir, 'client-02-data/settings.json'), 'utf8')) as {
+      activeServerId: string;
+      servers: { cloud: { id: string; name: string; serverUrl: string; webappUrl: string } };
+    };
+    expect(savedState.activeServerId).toBe('cloud');
+    expect(savedState.servers.cloud).toMatchObject({ id: 'cloud', name: 'Happier Cloud', serverUrl: 'http://127.0.0.1:39357' });
+    // Retarget only the copied test profile to the ephemeral loopback port.
+    await writeFile(join(cliHome, 'settings.json'), JSON.stringify({
+      ...savedState,
+      servers: { ...savedState.servers, cloud: { ...savedState.servers.cloud, serverUrl: baseUrl, webappUrl: baseUrl } },
+    }));
 
     const clientEnv: NodeJS.ProcessEnv = {
       ...process.env,
