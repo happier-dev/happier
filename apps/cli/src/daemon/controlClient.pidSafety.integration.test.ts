@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { reserveEphemeralPort } from '@/testkit/http/portUtils';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -100,7 +100,7 @@ describe.sequential('daemon control client PID safety', () => {
     }
   }, 30_000);
 
-  it('treats daemon state whose live PID was recycled by an unrelated process as replaceable', async () => {
+  it('treats a recycled publication as inactive while preserving its ambiguous legacy lock', async () => {
     const homeDir = createTempDirSync('happier-cli-daemon-recycled-pid-');
     try {
       envScope.patch({
@@ -120,7 +120,7 @@ describe.sequential('daemon control client PID safety', () => {
       const [
         { configuration },
         { inspectDaemonRunningStateAndCleanupStaleState },
-        { acquireDaemonLock, releaseDaemonLock },
+        { acquireDaemonLock },
       ] = await Promise.all([
         import('@/configuration'),
         import('./controlClient'),
@@ -142,9 +142,8 @@ describe.sequential('daemon control client PID safety', () => {
       writeFileSync(configuration.daemonLockFile, String(child.pid), 'utf-8');
 
       await expect(inspectDaemonRunningStateAndCleanupStaleState()).resolves.toEqual({ status: 'not-running' });
-      const lockHandle = await acquireDaemonLock(2, 1);
-      expect(lockHandle).not.toBeNull();
-      if (lockHandle) await releaseDaemonLock(lockHandle);
+      await expect(acquireDaemonLock(2, 1)).resolves.toBeNull();
+      expect(readFileSync(configuration.daemonLockFile, 'utf8')).toBe(String(child.pid));
       expect(() => process.kill(child.pid!, 0)).not.toThrow();
       expect(existsSync(configuration.daemonStateFile)).toBe(true);
     } finally {
