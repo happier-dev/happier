@@ -77,7 +77,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
           id: 'files',
           repetition: {
             kind: 'items',
-            items: { kind: 'literal', value: ['Alpha', 'Beta'] },
+            items: { kind: 'literal', value: ['Alpha', 'Beta', 'Gamma'] },
             execution: 'sequential',
             failurePolicy: 'collect_outcomes',
           },
@@ -114,7 +114,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
     const root = createWorkflowInvocationIndexFixture({ id: 'root', runId, sequence: '0' });
     const loop = createWorkflowInvocationIndexFixture({ id: 'loop', runId, parentRecordId: root.id, sequence: '1' });
 
-    const items = [0, 1].map((item) => {
+    const items = [0, 1, 2].map((item) => {
       const frame = createWorkflowInvocationIndexFixture({
         id: `item-${item}`,
         runId,
@@ -203,7 +203,9 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
         if (!input.invocationId) {
           return {
             body: {
-              invocations: [root, loop, ...items.flatMap((entry) => [entry.frame, entry.producerIndex, entry.consumerIndex])],
+              invocations: [root, loop, ...items.flatMap((entry, item) => item === 2
+                ? [entry.frame, entry.consumerIndex]
+                : [entry.frame, entry.producerIndex, entry.consumerIndex])],
               parentRevision: 2,
             },
           };
@@ -329,7 +331,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
 
       // Query both exact occurrences again on the same loaded Run. A warm lookup
       // serializes each requested path once, without re-encoding candidate paths.
-      const producerPaths = items.map(item => item.producerPath);
+      const producerPaths = items.slice(0, 2).map(item => item.producerPath);
       const producerOutputs = await renderHook((paths: typeof producerPaths) => useWorkflowInputProducerOutputs({
         enabled: true, runId, definition, producerPaths: paths,
       }), { initialProps: producerPaths.slice(0, 1) });
@@ -343,6 +345,10 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
         const outputs = await producerOutputs.rerender(producerPaths);
         expect([...outputs.values()]).toEqual(['Producer output 0', 'Producer output 1']);
         expect(pathSerializations).toBeLessThanOrEqual(producerPaths.length);
+
+        // The third item reached the consumer without running this producer.
+        const missing = await producerOutputs.rerender([items[2]!.producerPath]);
+        expect(missing.size).toBe(0);
       } finally {
         stringifySpy.mockRestore();
         await producerOutputs.unmount();

@@ -347,7 +347,7 @@ export function useWorkflowInputProducerOutputs(input: Readonly<{
         const seenOpen = new Set<string>();
         for (const entry of pathKeys) {
             const blockProjection = selectWorkflowTestStepProjection(invocations, definition, entry.path.blockId);
-            const found = blockProjection?.byPathKey.get(entry.key) ?? blockProjection?.occurrences[0];
+            const found = blockProjection?.byPathKey.get(entry.key);
             if (!found) continue;
             const fact = found.fact;
             if (fact.opened && fact.opened.index.contentRevision === fact.contentRevision) {
