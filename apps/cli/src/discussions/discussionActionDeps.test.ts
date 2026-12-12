@@ -42,8 +42,10 @@ import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 
 const { axiosRequest, axiosGet, axiosPost } = vi.hoisted(() => ({ axiosRequest: vi.fn(), axiosGet: vi.fn(), axiosPost: vi.fn() }));
-// The credential transport reads Axios defaults before issuing a request.
-vi.mock('axios', () => ({ default: { defaults: {}, request: axiosRequest, get: axiosGet, post: axiosPost } }));
+// The credential transport registers proxy support and reads defaults before issuing a request.
+vi.mock('axios', () => ({ default: {
+  defaults: {}, interceptors: { request: { use: vi.fn() } }, request: axiosRequest, get: axiosGet, post: axiosPost,
+} }));
 
 import { createDiscussionActionDeps, createDiscussionAutonomousCheckInReader } from './discussionActionDeps';
 import { DiscussionAgentPublisherRequestV1Schema } from './discussionAgentPublisher';
