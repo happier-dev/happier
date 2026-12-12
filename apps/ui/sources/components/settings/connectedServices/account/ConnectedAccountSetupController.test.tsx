@@ -27,7 +27,7 @@ import {
     restoreServerAccountForTest,
 } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
-import { Modal, ModalProvider } from '@/modal';
+import { Modal, ModalProvider, type IModal } from '@/modal';
 import { t } from '@/text';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -128,7 +128,7 @@ import { QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnecte
 const platform = vi.hoisted(() => ({
     os: 'web' as 'web' | 'ios',
     params: {} as Record<string, string | undefined>,
-    confirm: vi.fn<typeof Modal.confirm>(async () => true),
+    confirm: vi.fn<IModal['confirm']>(async () => true),
     navigate: vi.fn(),
     replace: vi.fn(),
     dismissTo: vi.fn(),
