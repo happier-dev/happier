@@ -7753,6 +7753,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         access: sessionAccessTranslations['zh-Hant'],
         untitled: '未命名工作階段',
         externalRestricted: {
+            viewerBody: '只有工作階段擁有者可以變更其核准設定檔。',
+            profileBody: ({ profile }: { profile: string }) => `此工作階段使用「${profile}」核准設定檔。`,
             defaultSource: '外部來源',
             bannerTitle: ({ source }: { source: string }) =>
                 `由${source}啟動`,

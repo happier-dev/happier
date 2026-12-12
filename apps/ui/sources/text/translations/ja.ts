@@ -10259,6 +10259,8 @@ localTailscale: {
     accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `${machine} へのアクセスが取り消されたため、このセッションは停止しました。`,
     accessWithdrawnContinue: '新しいセッションで続ける',
     externalRestricted: {
+      viewerBody: '承認プロファイルを変更できるのはセッションの所有者だけです。',
+      profileBody: ({ profile }: { profile: string }) => `このセッションでは承認プロファイル「${profile}」を使用しています。`,
       defaultSource: '外部ソース',
       bannerTitle: ({ source }: { source: string }) =>
         `${source}から開始`,

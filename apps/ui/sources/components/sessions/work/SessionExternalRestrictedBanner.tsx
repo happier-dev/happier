@@ -1,10 +1,13 @@
 import * as React from 'react';
 import { View } from 'react-native';
 
-import { isExternalRestrictedApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { isExternalRestrictedApprovalProfileIdV1, resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 
 import { ApprovalProfileAction, type ApprovalProfileActionRequest } from '@/components/approvals/ApprovalProfileAction';
-import { WarningActionBanner } from '@/components/sessions/shell/view/WarningActionBanner';
+import { WarningActionBanner, type WarningActionBannerProps } from '@/components/sessions/shell/view/WarningActionBanner';
+import { useOptionalSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { useApprovalProfiles } from '@/hooks/approvals/useApprovalProfiles';
+import { readExternalSessionInputProvenance } from '@/sync/domains/session/input/readExternalSessionInputProvenance';
 import { isStaleSessionIntent, SessionIntentConflictLine } from './SessionIntentConflictLine';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -17,10 +20,6 @@ import { t } from '@/text';
 export type SessionExternalRestrictedBannerProps = Readonly<{
     session: Session;
     serverId: string;
-    /** Optional human-readable external source label (e.g., "external webhook"). */
-    sourceLabel?: string | null;
-    /** Optional predicate to treat additional custom restricted profile IDs as restricted. */
-    isRestrictedProfileId?: (approvalProfileId: string | null) => boolean;
     /** Optional outer frame (e.g., ComposerAuxiliaryFrame) applied only when the banner is visible. */
     frame?: React.ComponentType<Readonly<{ children: React.ReactNode }>>;
 }>;
@@ -31,8 +30,6 @@ function areSessionExternalRestrictedBannerPropsEqual(
 ): boolean {
     if (
         prev.serverId !== next.serverId
-        || prev.sourceLabel !== next.sourceLabel
-        || prev.isRestrictedProfileId !== next.isRestrictedProfileId
         || prev.frame !== next.frame
         || prev.session.id !== next.session.id
         || prev.session.metadataVersion !== next.session.metadataVersion
@@ -49,21 +46,21 @@ function areSessionExternalRestrictedBannerPropsEqual(
     return prevCanManage === nextCanManage;
 }
 
-/**
- * Calm Session notice banner for Sessions bound to the built-in `"External / Restricted"`
- * Approval Profile (or another restricted external profile). Offers a direct one-click
- * person-only `"Trust thread"` shortcut and one-line `"Undo"`, routing strictly through
- * the existing `session.approval_profile.set` Action.
- *
- * Mounts zero approval-profile subscriptions or DOM when inactive.
- */
+const useNoInitialUserMessage = () => null;
+
+/** The viewer can read source provenance even when the owner’s approval profile is private. */
 export const SessionExternalRestrictedBanner = React.memo(function SessionExternalRestrictedBanner(
     props: SessionExternalRestrictedBannerProps,
 ): React.ReactElement | null {
     const metadata = readSessionOwnerMetadataView(props.session);
-    const approvalProfileId = metadata?.approvalProfileId ?? null;
-    const isRestricted = isExternalRestrictedApprovalProfileIdV1(approvalProfileId)
-        || props.isRestrictedProfileId?.(approvalProfileId) === true;
+    const approvalProfileId = metadata === null ? null : resolveSessionApprovalProfileReferenceV1(metadata);
+    const canManage = isSessionAccessOwner(props.session.access, props.session.accessLevel);
+    const source = useOptionalSessionTranscriptSource();
+    const useInitialUserMessage = source?.useInitialUserMessage ?? useNoInitialUserMessage;
+    const initialInput = useInitialUserMessage(approvalProfileId !== null || !canManage);
+    const externalSource = React.useMemo(() => readExternalSessionInputProvenance(initialInput?.meta), [initialInput?.meta]);
+    const isBuiltInRestricted = isExternalRestrictedApprovalProfileIdV1(approvalProfileId);
+    const showProfileNotice = approvalProfileId !== null && (isBuiltInRestricted || externalSource !== null);
 
     const [trustedUndoProfileId, setTrustedUndoProfileId] = React.useState<string | null>(null);
 
@@ -75,25 +72,30 @@ export const SessionExternalRestrictedBanner = React.memo(function SessionExtern
         if (trustedUndoProfileId !== null) setTrustedUndoProfileId(null);
     }
 
-    if (!isRestricted && trustedUndoProfileId === null) {
-        return null;
+    const Frame = props.frame;
+    const title = externalSource
+        ? t('session.externalRestricted.bannerTitle', { source: externalSource.sourceLabel ?? t('session.externalRestricted.defaultSource') })
+        : t('workflows.triggers.guided.profile.title');
+    if (!canManage) {
+        if (!externalSource && !isBuiltInRestricted) return null;
+        const explanation = <WarningActionBanner testID="session-external-restricted-viewer" tone="neutral"
+            iconName="webhooks-logo" title={title} body={t('session.externalRestricted.viewerBody')} />;
+        return Frame ? <Frame>{explanation}</Frame> : explanation;
     }
+    if (!showProfileNotice && (approvalProfileId !== null || trustedUndoProfileId === null)) return null;
 
-    const canManage = isSessionAccessOwner(props.session.access, props.session.accessLevel);
     const content = (
         <SessionExternalRestrictedBannerContent
             sessionId={props.session.id}
             metadataVersion={props.session.metadataVersion}
             serverId={props.serverId}
             approvalProfileId={approvalProfileId}
-            canManage={canManage}
-            isRestricted={isRestricted}
-            sourceLabel={props.sourceLabel}
+            profileNoticeTitle={showProfileNotice ? title : null}
+            isBuiltInRestricted={isBuiltInRestricted}
             trustedUndoProfileId={trustedUndoProfileId}
             onTrustedUndoProfileIdChange={setTrustedUndoProfileId}
         />
     );
-    const Frame = props.frame;
     return Frame ? <Frame>{content}</Frame> : content;
 }, areSessionExternalRestrictedBannerPropsEqual);
 
@@ -102,9 +104,8 @@ type SessionExternalRestrictedBannerContentProps = Readonly<{
     metadataVersion: number;
     serverId: string;
     approvalProfileId: string | null;
-    canManage: boolean;
-    isRestricted: boolean;
-    sourceLabel?: string | null;
+    profileNoticeTitle: string | null;
+    isBuiltInRestricted: boolean;
     trustedUndoProfileId: string | null;
     onTrustedUndoProfileIdChange: (profileId: string | null) => void;
 }>;
@@ -112,7 +113,7 @@ type SessionExternalRestrictedBannerContentProps = Readonly<{
 const SessionExternalRestrictedBannerContent = React.memo(function SessionExternalRestrictedBannerContent(
     props: SessionExternalRestrictedBannerContentProps,
 ): React.ReactElement {
-    const { sessionId, metadataVersion, serverId, approvalProfileId, canManage, isRestricted, trustedUndoProfileId } = props;
+    const { sessionId, metadataVersion, serverId, approvalProfileId, profileNoticeTitle, isBuiltInRestricted, trustedUndoProfileId } = props;
     const [pending, setPending] = React.useState<ApprovalProfileActionRequest | null>(null);
     const [issue, setIssue] = React.useState<
         | Readonly<{ kind: 'conflict'; nextProfileId: string | null }>
@@ -163,39 +164,36 @@ const SessionExternalRestrictedBannerContent = React.memo(function SessionExtern
         });
     };
 
-    const sourcePhrase = props.sourceLabel?.trim() || t('session.externalRestricted.defaultSource');
-    const restrictedTitle = t('session.externalRestricted.bannerTitle', { source: sourcePhrase });
     const trustActionLabel = t('session.externalRestricted.trustAction');
     const changeDisabled = pending !== null || issue?.kind === 'conflict';
+    const trustBanner: WarningActionBannerProps = {
+        testID: 'session-external-restricted-banner',
+        tone: 'neutral',
+        iconName: 'webhooks-logo',
+        title: profileNoticeTitle ?? undefined,
+        actionLabel: trustActionLabel,
+        actionAccessibilityLabel: trustActionLabel,
+        actionTestID: 'session-external-restricted-trust',
+        actionBusy: pending !== null,
+        disabled: changeDisabled,
+        onActionPress: () => submitProfileChange(null),
+    };
+    const profileNotice = approvalProfileId !== null && profileNoticeTitle !== null
+        ? isBuiltInRestricted
+            ? <WarningActionBanner {...trustBanner} body={t('session.externalRestricted.bannerSubtitle')} />
+            : <CustomExternalProfileNotice profileId={approvalProfileId} serverId={serverId} banner={trustBanner} />
+        : null;
 
     return (
         <View>
-            {isRestricted ? (
-                <WarningActionBanner
-                    testID="session-external-restricted-banner"
-                    tone="neutral"
-                    iconName="webhooks-logo"
-                    title={restrictedTitle}
-                    body={t('session.externalRestricted.bannerSubtitle')}
-                    {...(canManage
-                        ? {
-                              actionLabel: trustActionLabel,
-                              actionAccessibilityLabel: trustActionLabel,
-                              actionTestID: 'session-external-restricted-trust',
-                              actionBusy: pending !== null,
-                              disabled: changeDisabled,
-                              onActionPress: () => submitProfileChange(null),
-                          }
-                        : {})}
-                />
-            ) : (
+            {profileNotice ?? (
                 <WarningActionBanner
                     testID="session-external-restricted-trusted"
                     tone="neutral"
                     chrome="none"
                     iconName="shield-check"
                     body={t('session.externalRestricted.trustedBody')}
-                    {...(canManage && trustedUndoProfileId
+                    {...(trustedUndoProfileId
                         ? {
                               actionLabel: t('common.undo'),
                               actionAccessibilityLabel: t('common.undo'),
@@ -208,7 +206,7 @@ const SessionExternalRestrictedBannerContent = React.memo(function SessionExtern
                 />
             )}
             {pending && <ApprovalProfileAction request={pending} />}
-            {issue?.kind === 'conflict' && canManage && (
+            {issue?.kind === 'conflict' && (
                 <SessionIntentConflictLine
                     testID="session-external-restricted-conflict"
                     subject={t('workflows.triggers.guided.profile.title')}
@@ -222,3 +220,15 @@ const SessionExternalRestrictedBannerContent = React.memo(function SessionExtern
         </View>
     );
 });
+
+function CustomExternalProfileNotice(props: Readonly<{
+    profileId: string;
+    serverId: string;
+    banner: WarningActionBannerProps;
+}>) {
+    const source = useApprovalProfiles(props.profileId, props.serverId, { demand: false });
+    const profile = source.displayProfiles.find(candidate => candidate.id === props.profileId);
+    return <WarningActionBanner {...props.banner} body={profile
+        ? t('session.externalRestricted.profileBody', { profile: profile.name })
+        : t('workflows.triggers.guided.profile.title')} />;
+}

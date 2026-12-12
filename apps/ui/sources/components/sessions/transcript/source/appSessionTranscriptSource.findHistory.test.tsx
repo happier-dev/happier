@@ -99,3 +99,37 @@ describe('source-owned Find history paging', () => {
         }
     });
 });
+
+
+describe('source-owned initial Session input', () => {
+    it('does not label the loaded tail as the initial input and picks the first user row once the start is covered', async () => {
+        const id = 'initial-input-coverage';
+        const previous = storage.getState();
+        const hook = await renderHook(() => {
+            const source = useSessionTranscriptSource();
+            return source.useInitialUserMessage?.(true) ?? null;
+        }, { wrapper: ({ children }) => <AppSessionTranscriptSourceProvider sessionId={id}>{children}</AppSessionTranscriptSourceProvider> });
+        try {
+            await act(async () => storage.getState().applyMessages(id, [{
+                id: 'later-input', seq: 10, localId: null, createdAt: 10, role: 'user', isSidechain: false,
+                content: { type: 'text', text: 'Follow-up question' },
+            }]));
+            expect(hook.getCurrent()).toBeNull();
+
+            await act(async () => {
+                storage.getState().applyMessages(id, [{
+                    id: 'initial-input', seq: 2, localId: null, createdAt: 2, role: 'user', isSidechain: false,
+                    content: { type: 'text', text: 'Initial question' },
+                }, {
+                    id: 'opening-output', seq: 1, localId: null, createdAt: 1, role: 'agent', isSidechain: false,
+                    content: [{ type: 'text', text: 'Ready to help' }],
+                }]);
+                storage.getState().markSessionMessagesHistoryStartLoaded(id);
+            });
+            expect(hook.getCurrent()).toMatchObject({ kind: 'user-text', seq: 2, text: 'Initial question' });
+        } finally {
+            await hook.unmount();
+            storage.setState(previous);
+        }
+    });
+});

@@ -9789,6 +9789,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `Ta sesja zatrzymała się, gdy cofnięto Twój dostęp do ${machine}.`,
     accessWithdrawnContinue: 'Kontynuuj w nowej sesji',
     externalRestricted: {
+      viewerBody: 'Tylko właściciel sesji może zmienić jej profil zatwierdzania.',
+      profileBody: ({ profile }: { profile: string }) => `Ta sesja używa profilu zatwierdzania „${profile}”.`,
       defaultSource: 'zewnętrznego źródła',
       bannerTitle: ({ source }: { source: string }) =>
         `Uruchomiono z ${source}`,

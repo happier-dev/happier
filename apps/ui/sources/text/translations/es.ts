@@ -9949,6 +9949,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `Esta sesión se detuvo cuando se retiró tu acceso a ${machine}.`,
     accessWithdrawnContinue: 'Continuar en una nueva sesión',
     externalRestricted: {
+      viewerBody: 'Solo el propietario de la sesión puede cambiar su perfil de aprobación.',
+      profileBody: ({ profile }: { profile: string }) => `Esta sesión usa el perfil de aprobación «${profile}».`,
       defaultSource: 'una fuente externa',
       bannerTitle: ({ source }: { source: string }) =>
         `Iniciada desde ${source}`,

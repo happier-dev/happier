@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
-import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import type { UserTextMessage } from '@happier-dev/session-core/messages';
+import { createTestSessionTranscriptSource, pressTestInstanceAsync, renderScreen, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import type { Session } from '@/sync/domains/state/storageTypes';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -24,16 +25,21 @@ vi.mock('@/components/ui/text/Text', () => ({
         React.createElement('Text', props, props.children),
 }));
 
-const useApprovalProfilesSpy = vi.fn(() => {
-    throw new Error('SessionExternalRestrictedBanner must not subscribe to useApprovalProfiles');
-});
+const useApprovalProfilesSpy = vi.fn();
 const useServerCredentialAccountScopeBindingMock = vi.fn(() => ({
-    binding: { serverId: 'server-1', accountId: 'account-1' },
+    binding: { serverId: 'server-1', accountId: 'account-1', isCurrent: () => false },
 }));
 
-vi.mock('@/hooks/approvals/useApprovalProfiles', () => ({
-    useApprovalProfiles: (...args: unknown[]) => useApprovalProfilesSpy(...args),
-}));
+vi.mock('@/hooks/approvals/useApprovalProfiles', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/hooks/approvals/useApprovalProfiles')>();
+    return {
+        ...actual,
+        useApprovalProfiles: (...args: Parameters<typeof actual.useApprovalProfiles>) => {
+            useApprovalProfilesSpy(...args);
+            return actual.useApprovalProfiles(...args);
+        },
+    };
+});
 
 vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', () => ({
     useServerCredentialAccountScopeBinding: (...args: unknown[]) =>
@@ -61,6 +67,21 @@ function makeSession(approvalProfileId: string | null, accessLevel?: 'view'): Se
             approvalProfileId,
         },
     } as unknown as Session;
+}
+
+const externalInitialMessage = {
+    kind: 'user-text', id: 'initial-message', seq: 1, localId: null, createdAt: 1, text: 'Customer request',
+    meta: { happierProvenanceV1: {
+        v: 1, kind: 'pluginSession', pluginId: 'happier.channels', contributionLocalId: 'inbound', surface: 'background',
+        displayNameSnapshot: 'Channel intake', externalActor: { kind: 'human' }, contentProvenance: 'original',
+    } },
+} satisfies UserTextMessage;
+
+function transcriptWithInitialMessage(message: UserTextMessage) {
+    return {
+        ...createTestSessionTranscriptSource({ sessionId: 'session-ext-1', serverId: 'server-1', messages: [message] }),
+        useInitialUserMessage: (enabled: boolean) => enabled ? message : null,
+    };
 }
 
 const { SessionExternalRestrictedBanner } = await import('./SessionExternalRestrictedBanner');
@@ -92,14 +113,13 @@ describe('SessionExternalRestrictedBanner (U2)', () => {
             <SessionExternalRestrictedBanner session={restrictedSession} serverId="server-1" />,
         );
 
-        // 1. Calm neutral banner: where it started as the title, what asks as its subtitle, and the owner's
-        //    direct Trust thread button.
+        // 1. The confirmed profile policy and direct Trust action can render without a readable source.
         expect(screen.findByTestId('session-external-restricted-banner')).not.toBeNull();
         const { t } = await import('@/text');
         const bannerText = screen.findByTestId('session-external-restricted-banner')!
             .findAll((node) => typeof node.type === 'string' && typeof node.props.children === 'string')
             .map((node) => node.props.children as string);
-        expect(bannerText).toContain(t('session.externalRestricted.bannerTitle', { source: t('session.externalRestricted.defaultSource') }));
+        expect(bannerText).toContain(t('workflows.triggers.guided.profile.title'));
         expect(bannerText).toContain(t('session.externalRestricted.bannerSubtitle'));
         expect(screen.findByTestId('session-external-restricted-trust')).not.toBeNull();
 
@@ -192,6 +212,50 @@ describe('SessionExternalRestrictedBanner (U2)', () => {
         expect(screen.findByTestId('session-external-restricted-conflict')).toBeNull();
     });
 
+    it('offers Trust for the saved custom profile of an external thread and leaves explicit Account default alone', async () => {
+        const source = transcriptWithInitialMessage(externalInitialMessage);
+        const screen = await renderWithSessionTranscriptSource(
+            <SessionExternalRestrictedBanner session={makeSession('profile:customer-intake')} serverId="server-1" />,
+            source,
+        );
+        const banner = screen.findByTestId('session-external-restricted-banner');
+        expect(banner).not.toBeNull();
+        expect(screen.findByTestId('session-external-restricted-trust')).not.toBeNull();
+        const { t } = await import('@/text');
+        const text = banner!.findAll((node) => typeof node.type === 'string').map(node => node.props.children);
+        expect(text).toContain(t('session.externalRestricted.bannerTitle', { source: 'Channel intake' }));
+        expect(text).not.toContain(t('session.externalRestricted.bannerSubtitle'));
+        await pressTestInstanceAsync(screen.findByTestId('session-external-restricted-trust'));
+        expect(executeActionMock).toHaveBeenLastCalledWith('session.approval_profile.set', expect.objectContaining({ approvalProfileId: null }));
+        await screen.update(<SessionExternalRestrictedBanner session={makeSession(null)} serverId="server-1" />);
+        expect(screen.findByTestId('session-external-restricted-banner')).toBeNull();
+        await pressTestInstanceAsync(screen.findByTestId('session-external-restricted-undo'));
+        expect(executeActionMock).toHaveBeenLastCalledWith('session.approval_profile.set', expect.objectContaining({ approvalProfileId: 'profile:customer-intake' }));
+    });
+
+    it('explains who can change the profile to a recipient with readable external provenance and no owner projection', async () => {
+        const sharedSession = { ...makeSession('profile:owner-private', 'view'), metadataLayoutVersion: 1, ownerMetadataView: null };
+        const screen = await renderWithSessionTranscriptSource(
+            <SessionExternalRestrictedBanner session={sharedSession} serverId="server-1" />,
+            transcriptWithInitialMessage(externalInitialMessage),
+        );
+        expect(screen.findByTestId('session-external-restricted-viewer')).not.toBeNull();
+        expect(screen.findByTestId('session-external-restricted-trust')).toBeNull();
+        expect(JSON.stringify(screen.tree.toJSON())).not.toContain('profile:owner-private');
+        expect(useServerCredentialAccountScopeBindingMock).not.toHaveBeenCalled();
+    });
+
+    it('does not infer an external source or current restriction from ordinary Workflow provenance', async () => {
+        const workflowPrompt = { ...externalInitialMessage, meta: { happierProvenanceV1: {
+            v: 2, kind: 'workflow_invocation', runId: 'run', invocationRecordId: 'step',
+        } } } satisfies UserTextMessage;
+        const screen = await renderWithSessionTranscriptSource(
+            <SessionExternalRestrictedBanner session={makeSession('profile:workflow-local')} serverId="server-1" />,
+            transcriptWithInitialMessage(workflowPrompt),
+        );
+        expect(screen.findByTestId('session-external-restricted-banner')).toBeNull();
+    });
+
     it('hides the Trust thread action for read-only viewers who cannot change the Session approval profile', async () => {
         const screen = await renderScreen(
             <SessionExternalRestrictedBanner
@@ -200,7 +264,7 @@ describe('SessionExternalRestrictedBanner (U2)', () => {
             />,
         );
 
-        expect(screen.findByTestId('session-external-restricted-banner')).not.toBeNull();
+        expect(screen.findByTestId('session-external-restricted-viewer')).not.toBeNull();
         expect(screen.findByTestId('session-external-restricted-trust')).toBeNull();
     });
 

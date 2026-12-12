@@ -9320,6 +9320,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `Aquesta sessió s’ha aturat quan s’ha revocat el teu accés a ${machine}.`,
         accessWithdrawnContinue: 'Continua en una sessió nova',
         externalRestricted: {
+            viewerBody: 'Només el propietari de la sessió en pot canviar el perfil d’aprovació.',
+            profileBody: ({ profile }: { profile: string }) => `Aquesta sessió utilitza el perfil d’aprovació «${profile}».`,
             defaultSource: 'una font externa',
             bannerTitle: ({ source }: { source: string }) =>
                 `Iniciada des de ${source}`,

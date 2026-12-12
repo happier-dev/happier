@@ -10178,6 +10178,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `Questa sessione si è fermata quando il tuo accesso a ${machine} è stato revocato.`,
     accessWithdrawnContinue: 'Continua in una nuova sessione',
     externalRestricted: {
+      viewerBody: 'Solo il proprietario della sessione può cambiarne il profilo di approvazione.',
+      profileBody: ({ profile }: { profile: string }) => `Questa sessione usa il profilo di approvazione «${profile}».`,
       defaultSource: 'una fonte esterna',
       bannerTitle: ({ source }: { source: string }) =>
         `Avviata da ${source}`,

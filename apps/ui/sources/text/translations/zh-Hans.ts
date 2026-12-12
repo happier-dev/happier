@@ -9635,6 +9635,8 @@ export const zhHans: TranslationStructure = {
     accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `你对 ${machine} 的访问权限被撤销时，此会话已停止。`,
     accessWithdrawnContinue: '在新会话中继续',
     externalRestricted: {
+      viewerBody: '只有会话所有者可以更改其审批配置。',
+      profileBody: ({ profile }: { profile: string }) => `此会话使用“${profile}”审批配置。`,
       defaultSource: '外部来源',
       bannerTitle: ({ source }: { source: string }) =>
         `由${source}启动`,

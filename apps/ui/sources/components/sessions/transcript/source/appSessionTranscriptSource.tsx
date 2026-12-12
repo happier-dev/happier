@@ -267,6 +267,31 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                     ? transcript.workflowPromptMessageIds.size > 0 : undefined;
             }, { sessionMessages: scoped ? [normalizedSessionId] : EMPTY_IDS });
         },
+        useInitialUserMessage: (enabled) => {
+            const normalizedSessionId = normalizeSessionId(sessionId);
+            const activeServerId = useActiveServerSnapshot(enabled && Boolean(serverId)).serverId;
+            const select = React.useMemo(() => {
+                let previousInputs: StorageState['sessionUserMessageHistory'][string] | undefined;
+                let firstId: string | null = null;
+                return (state: StorageState) => {
+                    if (!enabled || state.sessionMessagesHistoryStartLoaded[normalizedSessionId] !== true
+                        || (serverId && !readScopedSession(state, sessionId, serverId, activeServerId))) return null;
+                    const transcript = state.sessionMessages[normalizedSessionId];
+                    const inputs = state.sessionUserMessageHistory[normalizedSessionId];
+                    // The user-only index stays stable while assistant output is streaming.
+                    if (inputs !== previousInputs) {
+                        previousInputs = inputs;
+                        firstId = transcript?.messageIdsOldestFirst.find(id => inputs?.[id]) ?? null;
+                    }
+                    const message = firstId === null ? null : transcript?.messagesById[firstId];
+                    return message?.kind === 'user-text' ? message : null;
+                };
+            }, [activeServerId, enabled, normalizedSessionId, serverId, sessionId]);
+            return useStorage(select, {
+                sessions: enabled && serverId ? [normalizedSessionId] : EMPTY_IDS,
+                sessionMessages: enabled ? [normalizedSessionId] : EMPTY_IDS,
+            });
+        },
         useMessage: (id) => {
             const ids = React.useMemo(() => [id], [id]);
             return useSelectedMessages(ids)[0] ?? null;
@@ -424,7 +449,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
             enabled && typeof session?.activeAt === 'number' && Number.isFinite(session.activeAt) ? session.activeAt : null
         )),
     } satisfies Pick<SessionTranscriptSource,
-        | 'useMessageIdsOldestFirst' | 'useMessagesById' | 'useReviewFollowUps' | 'useHasWorkflowPrompt' | 'useEventEmphasis' | 'useMessage' | 'useMessagesByIds'
+        | 'useMessageIdsOldestFirst' | 'useMessagesById' | 'useReviewFollowUps' | 'useHasWorkflowPrompt' | 'useEventEmphasis' | 'useInitialUserMessage' | 'useMessage' | 'useMessagesByIds'
         | 'useReducerState' | 'useMetadata' | 'useAgentState' | 'useAgentStateSelection' | 'useWorkspacePath'
         | 'useArchivedAt' | 'useSessionTurns'
         | 'useForkSupportSource' | 'useAuthorship' | 'loadToolOutput' | 'usePendingRequests' | 'usePendingPermissionRequest' | 'usePendingUserActionRequest' | 'useAwareness' | 'useRuntimeLastObservedAt'>;

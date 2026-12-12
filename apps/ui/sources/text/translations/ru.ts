@@ -10417,6 +10417,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `Эта сессия остановилась, когда ваш доступ к ${machine} был отозван.`,
     accessWithdrawnContinue: 'Продолжить в новой сессии',
     externalRestricted: {
+      viewerBody: 'Изменить профиль одобрения может только владелец сеанса.',
+      profileBody: ({ profile }: { profile: string }) => `В этом сеансе используется профиль одобрения «${profile}».`,
       defaultSource: 'внешнего источника',
       bannerTitle: ({ source }: { source: string }) =>
         `Запущено из ${source}`,

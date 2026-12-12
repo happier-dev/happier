@@ -9988,6 +9988,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `Diese Session wurde beendet, als dir der Zugriff auf ${machine} entzogen wurde.`,
         accessWithdrawnContinue: 'In einer neuen Session fortfahren',
         externalRestricted: {
+            viewerBody: 'Nur der Eigentümer der Sitzung kann ihr Genehmigungsprofil ändern.',
+            profileBody: ({ profile }: { profile: string }) => `Diese Sitzung verwendet das Genehmigungsprofil „${profile}“.`,
             defaultSource: 'einer externen Quelle',
             bannerTitle: ({ source }: { source: string }) =>
                 `Gestartet von ${source}`,

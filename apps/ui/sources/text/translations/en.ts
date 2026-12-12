@@ -10860,6 +10860,8 @@ const enSession = {
   accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `This session stopped when your access to ${machine} was withdrawn.`,
   accessWithdrawnContinue: 'Continue in a new session',
   externalRestricted: {
+    viewerBody: 'Only the session owner can change its approval profile.',
+    profileBody: ({ profile }: { profile: string }) => `This session uses the “${profile}” approval profile.`,
     defaultSource: 'an external source',
     bannerTitle: ({ source }: { source: string }) =>
       `Started from ${source}`,

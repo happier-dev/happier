@@ -9789,6 +9789,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `Cette session s’est arrêtée quand votre accès à ${machine} a été retiré.`,
     accessWithdrawnContinue: 'Continuer dans une nouvelle session',
     externalRestricted: {
+      viewerBody: 'Seul le propriétaire de la session peut modifier son profil d’approbation.',
+      profileBody: ({ profile }: { profile: string }) => `Cette session utilise le profil d’approbation « ${profile} ».`,
       defaultSource: 'une source externe',
       bannerTitle: ({ source }: { source: string }) =>
         `Démarrée depuis ${source}`,
