@@ -1023,16 +1023,19 @@ const resolveAppRequest = (context, moduleName, platform) => {
   if (/^(react|react-dom|react-native)(?:\/|$)/u.test(moduleName)) {
     context = { ...context, originModulePath: workspaceEntryPoint };
   }
-  // Narrowed exports disable hierarchical lookup to preserve app runtime peers.
-  // Only Pierre's own theming imports need its private dependency directory;
-  // leave export conditions and every other package's lookup policy to Metro.
-  const pierrePackageRoot = getBarePackageName(moduleName) === "@pierre/theming"
-    ? context?.originModulePath?.match(/^(.*[\\/]node_modules[\\/]@pierre[\\/]diffs)[\\/]/u)?.[1]
-    : null;
-  if (pierrePackageRoot) {
+  // Keep the installed private dependency for these importers while leaving
+  // hierarchical lookup disabled and peer singletons pinned to the app.
+  const packageName = getBarePackageName(moduleName);
+  const originModulePath = context?.originModulePath ?? "";
+  const privateDependencyOwner = packageName === "@pierre/theming"
+    ? originModulePath.match(/^(.*[\\/]node_modules[\\/]@pierre[\\/]diffs)[\\/]/u)?.[1]
+    : packageName === "entities" && context?.disableHierarchicalLookup
+      ? originModulePath.match(/^(.*[\\/]node_modules[\\/](?:parse5|htmlparser2|dom-serializer))[\\/]/u)?.[1]
+      : null;
+  if (privateDependencyOwner) {
     context = {
       ...context,
-      nodeModulesPaths: [path.join(pierrePackageRoot, "node_modules"), ...(context.nodeModulesPaths ?? [])],
+      nodeModulesPaths: [path.join(privateDependencyOwner, "node_modules"), ...(context.nodeModulesPaths ?? [])],
     };
   }
   // Keep the installed version of Noble's private dependency graph in narrowed
