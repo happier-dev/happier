@@ -3,6 +3,7 @@ import { accountSettingsParse, ActionsSettingsV1Schema, createUnavailableRuntime
 
 import * as persistence from '@/persistence';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
+import { loadUndici } from '@/utils/loadUndici';
 import { createBrowserDiagnosticsActionRoutes } from './browser/diagnostics/actionRoutes';
 import { createBrowserDiagnosticsDaemonStore } from './browser/diagnostics/store';
 import { createBrowserAutomationCdpAdapter, type BrowserAutomationCdpTransport } from './browser/automation/adapters/cdp';
@@ -57,11 +58,12 @@ describe('default browser runtime Action placement', () => {
     const acknowledged = BrowserCommandDispatchResultV1Schema.parse({
       v: 1, commandId: 'open-cancellation', status: 'dispatched', adapterKind: 'chromiumSidecar', events: [],
     });
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+    const undici = await loadUndici();
+    vi.spyOn(undici, 'fetch').mockImplementation(async () => {
       requestsIssued += 1;
       cancellation.abort();
       if (phase === 'after_dispatch') throw cancellation.signal.reason;
-      return new Response(JSON.stringify({ result: acknowledged }));
+      return new undici.Response(JSON.stringify({ result: acknowledged }));
     });
     if (phase === 'before_dispatch') cancellation.abort();
     const execute = createCliBrowserRuntimeActionExecutor({ sessionId: 'session_browser' });
