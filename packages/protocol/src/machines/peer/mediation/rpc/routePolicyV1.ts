@@ -22,7 +22,7 @@ import { PROJECT_DEFINITION_ACTION_RPC_METHODS_V1 } from '../../../../actions/pr
 import { USAGE_SOURCE_ACTION_IDS, USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID } from '../../../../usage/usageSourcesActionIdsV1.js';
 import { LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS } from '../../../../local/services/actionIdsV1.js';
 import { ACTION_INVOKE_ACTION_ID_V1, isExecutionRunStartActionIdV1, isMachineAgentInventoryReadActionIdV1, isReviewInitialRunActionIdV1, isWorkspaceSyncRelationshipWriteActionId, readMachineAgentSignInOperationV1, WORKSPACE_SYNC_RELATIONSHIP_CONTROL_ACTION_RPC_METHODS, type WorkflowActionIdV1 } from '../../../../actions/actionIds.js';
-import { MACHINE_AGENT_INSTALL_LIST_ACTION_ID_V1, type ActionId } from '../../../../actions/actionIds.js';
+import { MACHINE_AGENT_INSTALL_LIST_ACTION_ID_V1, MANAGED_SESSION_HOOKS_ACTION_ID_V1, SESSION_SUBAGENTS_CONTROL_ACTION_ID, type ActionId } from '../../../../actions/actionIds.js';
 import { AGENT_SIGN_IN_PREPARE_RPC_METHOD, AGENT_SIGN_IN_STATUS_RPC_METHOD } from '../../../../daemon/agentSignInMethods.js';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '../../../../rpc/methods.js';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION } from '../../../../connect/configurationActionIdsV1.js';
@@ -773,6 +773,10 @@ export const MACHINE_RPC_ROUTE_POLICIES = Object.freeze([
   actionSpecServerRequired(SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE, 'durable_session_write', 'Questions are raised by the admitted Session through its canonical request owner.', 'session.needs_you.raise', 'use', SERVER_REQUIRED_SCOPE),
   actionSpecServerRequired(SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1, 'durable_session_write', 'Structured question responses retain the authenticated responder and canonical question decision owner.', 'session.user_action.answer', 'use', SERVER_REQUIRED_SCOPE),
   serverRequired(SESSION_RPC_METHODS.SESSION_PLUGIN_CATALOG_INVALIDATE_V1, 'auth', 'Daemon catalog invalidation is an exact Session-owner freshness signal; it grants no executable admission and stays on the authenticated Session route.', 'custodian_only', SERVER_REQUIRED_SCOPE) satisfies MachineRpcRoutePolicyV1,
+  actionSpecServerRequired(SESSION_RPC_METHODS.SESSION_MANAGED_HOOKS, 'durable_session_write', 'Managed hooks are read and toggled by the live Session runtime for its own Session owner.', MANAGED_SESSION_HOOKS_ACTION_ID_V1, 'use', SERVER_REQUIRED_SCOPE),
+  actionSpecServerRequired(SESSION_RPC_METHODS.SESSION_NATIVE_SUBAGENT_CONTROL, 'durable_session_write', 'Native child control steers or stops a child of the exact live Session.', SESSION_SUBAGENTS_CONTROL_ACTION_ID, 'use', SERVER_REQUIRED_SCOPE),
+  serverRequired(SESSION_RPC_METHODS.SESSION_MCP_APP_RESOURCE_READ_V1, 'auth', 'MCP App resources are read by the live Session under its server-admitted reader.', 'use', SERVER_REQUIRED_SCOPE),
+  serverRequired(SESSION_RPC_METHODS.SESSION_MCP_APP_TOOL_CALL_V1, 'auth', 'MCP App tool calls run in the live Session under its server-admitted submitter.', 'use', SERVER_REQUIRED_SCOPE),
   serverRequired(SESSION_RPC_METHODS.SESSION_PROVIDER_CLI_ATTACH_PREPARE, 'auth', 'Native CLI attachment prepares live terminal custody under exact Session-owner authority and stays on the authenticated Session route.', 'use', SERVER_REQUIRED_SCOPE),
   ...serverRequiredRows(PLUGIN_PERMISSION_GRANT_METHODS, 'auth', 'Plugin permission grant reads and mutations are authorization policy state and stay server-routed.', 'use'),
   ...serverRequiredRows(REVIEW_COMMENT_METHODS, 'server_persistence', 'Review comment reads and mutations operate on durable review-comment state and stay server-routed.', 'use'),
