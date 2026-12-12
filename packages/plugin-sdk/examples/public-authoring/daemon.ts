@@ -71,18 +71,36 @@ export async function openMachineConfiguration(
 
 export const machinePageAuthoring = Object.freeze({ readMachinePageTarget, openMachineConfiguration });
 
+type DeploymentCleanupLogger = Pick<PluginInvocationContext['services']['logger'], 'warn'>;
+
+function reportDeploymentCleanupFailure(
+    logger: DeploymentCleanupLogger | undefined,
+    step: 'deploymentEnv.dispose' | 'source.abort',
+    error: unknown,
+): void {
+    logger?.warn('Deployment cleanup failed after settlement', {
+        step,
+        error: error instanceof Error ? error.message : String(error),
+    });
+}
+
 /** Review observes an immutable manifest, then aborts its uncommitted staging. */
 export async function reviewExactDeploymentSource(input: Readonly<{
     sourcePort: DeploymentSourceMaterializationPortV1;
     selection: DeploymentSourceMaterializationRequestV1;
     signal: AbortSignal;
+    logger?: DeploymentCleanupLogger;
 }>) {
     const source = await input.sourcePort.materialize(input.selection, { signal: input.signal });
     try {
         await source.assertCurrent();
         return { manifestFingerprint: source.manifestFingerprint };
     } finally {
-        await source.abort();
+        try {
+            await source.abort();
+        } catch (cleanupError) {
+            reportDeploymentCleanupFailure(input.logger, 'source.abort', cleanupError);
+        }
     }
 }
 
@@ -94,13 +112,18 @@ export async function runDeploymentRuntimeProbe(input: Readonly<{
     executable: ManagedExecutableRef;
     args: readonly string[];
     signal: AbortSignal;
+    logger?: DeploymentCleanupLogger;
 }>) {
     const deploymentEnv = await input.execEnv.prepare({ source: input.source, phase: 'runtime' }, { signal: input.signal });
     try {
         return await input.exec.run({ executable: input.executable, args: input.args,
             cwd: input.source.rootPath, deploymentEnv }, { signal: input.signal });
     } finally {
-        await deploymentEnv.dispose();
+        try {
+            await deploymentEnv.dispose();
+        } catch (cleanupError) {
+            reportDeploymentCleanupFailure(input.logger, 'deploymentEnv.dispose', cleanupError);
+        }
     }
 }
 
@@ -200,12 +223,17 @@ export async function runBackupDestinationProbe(input: Readonly<{
     executable: ManagedExecutableRef;
     args: readonly string[];
     signal: AbortSignal;
+    logger?: DeploymentCleanupLogger;
 }>) {
     const deploymentEnv = await input.execEnv.prepare({ backupDestination: { configKey: 'destination' } }, { signal: input.signal });
     try {
         return await input.exec.run({ executable: input.executable, args: input.args, deploymentEnv }, { signal: input.signal });
     } finally {
-        await deploymentEnv.dispose();
+        try {
+            await deploymentEnv.dispose();
+        } catch (cleanupError) {
+            reportDeploymentCleanupFailure(input.logger, 'deploymentEnv.dispose', cleanupError);
+        }
     }
 }
 

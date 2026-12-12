@@ -24,6 +24,8 @@ import {
 } from '@happier-dev/plugin-sdk';
 import {
     createExactSourceDeployAction,
+    reviewExactDeploymentSource,
+    runBackupDestinationProbe,
     runDeploymentRuntimeProbe,
 } from '../../../../../packages/plugin-sdk/examples/public-authoring/daemon.js';
 import { reloadConfiguration } from '@/configuration';
@@ -344,6 +346,7 @@ describe('documented deployment service ports separate readback', () => {
                                                 'const s = process.env.ROLE_SECRET || ""; process.stdout.write(s + " runtime-ok len=" + s.length);',
                                             ],
                                             signal: context.signal,
+                                            logger: context.services.logger,
                                         });
                                         expect(probeResult.termination.observed).toEqual({ kind: 'exit', exitCode: 0 });
                                         observedStdout = new TextDecoder().decode(probeResult.stdout);
@@ -547,6 +550,130 @@ describe('documented deployment service ports separate readback', () => {
             {
                 message: 'Deployment cleanup failed after settlement',
                 fields: { step: 'source.abort', error: 'staging_abort_failed' },
+            },
+        ]);
+    });
+
+    it('preserves settled results and logs cleanup failures in reviewExactDeploymentSource, runDeploymentRuntimeProbe, and runBackupDestinationProbe', async () => {
+        const controller = new AbortController();
+        const warnings: Array<{ message: string; fields?: Record<string, unknown> }> = [];
+        const logger = {
+            warn(message: string, fields?: Record<string, unknown>) {
+                warnings.push({ message, fields });
+            },
+        };
+
+        const reviewed = await reviewExactDeploymentSource({
+            sourcePort: {
+                async materialize() {
+                    return {
+                        deploymentId: 'dep-review',
+                        environmentId: 'env-review',
+                        rootPath: '/tmp/review-source',
+                        manifestFingerprint: 'sha256:review-fingerprint',
+                        async assertCurrent() {},
+                        async commit() {},
+                        async abort() {
+                            throw new Error('review_abort_failed');
+                        },
+                    };
+                },
+            },
+            selection: { environmentId: 'env-review', deploymentId: 'dep-review' },
+            signal: controller.signal,
+            logger,
+        });
+        expect(reviewed).toEqual({ manifestFingerprint: 'sha256:review-fingerprint' });
+
+        const runtimeProbe = await runDeploymentRuntimeProbe({
+            source: {
+                deploymentId: 'dep-probe',
+                environmentId: 'env-probe',
+                rootPath: '/tmp/probe-source',
+                manifestFingerprint: 'sha256:probe-fingerprint',
+                async assertCurrent() {},
+                async commit() {},
+                async abort() {},
+            },
+            execEnv: {
+                async prepare() {
+                    return {
+                        kind: 'deploymentExecEnv',
+                        handleId: 'handle-runtime-probe',
+                        async dispose() {
+                            throw new Error('runtime_probe_dispose_failed');
+                        },
+                    } as never;
+                },
+            },
+            exec: {
+                async run() {
+                    return {
+                        exitCode: 0,
+                        signal: null,
+                        stdout: 'probe-ok',
+                        stderr: '',
+                        durationMs: 1,
+                        timedOut: false,
+                        stdoutTruncated: false,
+                        stderrTruncated: false,
+                    };
+                },
+            } as never,
+            executable: { kind: 'systemTool', id: 'fixture.node' },
+            args: ['-e', 'process.stdout.write("probe-ok")'],
+            signal: controller.signal,
+            logger,
+        });
+        expect(runtimeProbe.exitCode).toBe(0);
+        expect(runtimeProbe.stdout).toBe('probe-ok');
+
+        const backupProbe = await runBackupDestinationProbe({
+            execEnv: {
+                async prepare() {
+                    return {
+                        kind: 'deploymentExecEnv',
+                        handleId: 'handle-backup-probe',
+                        async dispose() {
+                            throw new Error('backup_probe_dispose_failed');
+                        },
+                    } as never;
+                },
+            },
+            exec: {
+                async run() {
+                    return {
+                        exitCode: 0,
+                        signal: null,
+                        stdout: 'backup-ok',
+                        stderr: '',
+                        durationMs: 1,
+                        timedOut: false,
+                        stdoutTruncated: false,
+                        stderrTruncated: false,
+                    };
+                },
+            } as never,
+            executable: { kind: 'systemTool', id: 'fixture.node' },
+            args: ['-e', 'process.stdout.write("backup-ok")'],
+            signal: controller.signal,
+            logger,
+        });
+        expect(backupProbe.exitCode).toBe(0);
+        expect(backupProbe.stdout).toBe('backup-ok');
+
+        expect(warnings).toEqual([
+            {
+                message: 'Deployment cleanup failed after settlement',
+                fields: { step: 'source.abort', error: 'review_abort_failed' },
+            },
+            {
+                message: 'Deployment cleanup failed after settlement',
+                fields: { step: 'deploymentEnv.dispose', error: 'runtime_probe_dispose_failed' },
+            },
+            {
+                message: 'Deployment cleanup failed after settlement',
+                fields: { step: 'deploymentEnv.dispose', error: 'backup_probe_dispose_failed' },
             },
         ]);
     });
