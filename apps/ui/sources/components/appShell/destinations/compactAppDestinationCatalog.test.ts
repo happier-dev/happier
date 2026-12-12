@@ -148,12 +148,17 @@ describe('workspace route identity round trips', () => {
         expect(readDestinationInstanceTitle(catalog, resolveDestinationRefFromHref(catalog, '/settings/plugins')!))
             .toBe('settingsPlugins.surfaces.navigationTitle');
     });
+    it('names the first destination Home, drawn with the house, while it opens the sessions column', () => {
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: ALL_BUILTINS });
+        expect(catalog.find(destination => destination.id === 'sessions')).toMatchObject({
+            title: 'common.home', icon: 'house', routePath: '/', column: 'sessions',
+        });
+    });
     it('opens the Home Discussion destination and keeps colliding raw IDs in different Homes distinct', () => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { ...ALL_BUILTINS, discussions: true } });
         expect(catalog.find(destination => destination.id === 'discussions')).toMatchObject({
             placement: { kind: 'rail', region: 'app' }, routePath: '/discussions', activation: 'navigate', icon: 'chat-circle',
         });
-        expect(catalog.find(destination => destination.id === 'sessions')?.icon).toBe('chats-circle');
         for (const href of ['/discussions?serverId=home-a', '/discussions/new?serverId=home-a',
             '/discussions/new?serverId=home-a&draftId=00000000-0000-5000-8000-000000000001',
             '/discussions/same-id?serverId=home-a', '/discussions/same-id?serverId=home-b']) {
@@ -329,7 +334,7 @@ vi.mock('@/text', async () => {
     return createTextModuleMock({ translate: (key, params) => {
         // Observe the existing localization boundary once per real DTO construction;
         // the page/tab selectors and all catalog logic remain real.
-        if (key === 'tabs.sessions') catalogWork.builds += 1;
+        if (key === 'common.home') catalogWork.builds += 1;
         return base.t(key, params);
     } });
 });

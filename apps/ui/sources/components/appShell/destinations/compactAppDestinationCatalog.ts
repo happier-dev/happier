@@ -304,7 +304,8 @@ function readBuiltinDestinationRows(): readonly BuiltinDestinationRow[] {
     return [
     // Work (owner Q8): where the person's own work starts and comes back.
     {
-        id: SESSIONS_DESTINATION_ID, titleKey: 'tabs.sessions', icon: 'chats-circle',
+        // Home: the page the first row opens (its greeting and composer); the list beside it is named by its own title.
+        id: SESSIONS_DESTINATION_ID, titleKey: 'common.home', icon: 'house',
         placement: { kind: 'rail', region: 'app' }, band: 'work', column: 'sessions', activation: 'navigate', routePath: '/',
         currentRoutePatterns: ['/session/[...rest]'], suggested: true,
     },
