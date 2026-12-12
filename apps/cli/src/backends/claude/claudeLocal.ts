@@ -1,3 +1,4 @@
+import { argvOptionIndices } from '@/cli/commands/shared/argvFlags';
 import { extractClaudeTerminalInitialPrompt } from './cli/terminalInitialPrompt';
 import {
     CLAUDE_CONTINUE_FLAGS,
@@ -30,7 +31,7 @@ import { HAPPIER_BASE_SYSTEM_PROMPT_V1 } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
 import { isNativeProcessExited, isProviderInLauncher } from '../../../scripts/native_process_exit.cjs';
 import { logClaudeRuntimeAuthEnvDiagnostic } from './spawn/logClaudeRuntimeAuthEnvDiagnostic';
-import { countClaudeCliOptionValues, countClaudeTerminalOptionValues, isClaudeCliVariadicOption } from './cli/flagArity';
+import { countClaudeCliOptionValues, countClaudeTerminalOptionValues, isClaudeCliToolListOption, isClaudeCliVariadicOption } from './cli/flagArity';
 import {
     buildClaudePermissionModeLaunchSettings,
     resolveClaudeLaunchSettingsOverlayArg,
@@ -383,9 +384,13 @@ export async function claudeLocal(opts: {
                 // prompt can be mis-parsed as an additional MCP config path, causing the session
                 // to start without the initial prompt (or erroring if the prompt is not a file).
                 //
-                // Delimit positional args whenever a variadic flag is present in the final args.
-                const hasVariadicFlag = flagArgs.some(isClaudeCliVariadicOption);
-                if (hasVariadicFlag || literalIndex >= 0 || opts.initialPrompt !== undefined) {
+                const forwardedOptions = [...argvOptionIndices(args, countClaudeCliOptionValues)].map(index => args[index]);
+                // Offline launches without an MCP option historically let a final tool list consume trailing words.
+                const finalOption = forwardedOptions.at(-1);
+                const nativeToolListTail = finalOption !== undefined && isClaudeCliToolListOption(finalOption)
+                    && !forwardedOptions.some(arg => arg === '--mcp-config' || arg.startsWith('--mcp-config='));
+                const needsVariadicDelimiter = !nativeToolListTail && forwardedOptions.some(isClaudeCliVariadicOption);
+                if (needsVariadicDelimiter || literalIndex >= 0 || opts.initialPrompt !== undefined) {
                     args.push('--');
                 }
                 args.push(...positionalArgs);

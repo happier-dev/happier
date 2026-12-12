@@ -355,6 +355,36 @@ describe('claudeLocal --continue handling', () => {
         expect(spawnArgs[promptIndex - 1]).toBe('--');
     });
 
+    it.each([
+        { flag: '--allowedTools', availableOptions: [], injectMcp: true, prompt: ['Bash'], values: ['Read'] },
+        { flag: '--allowed-tools', availableOptions: [], injectMcp: true, prompt: ['Bash'], values: ['Read'] },
+        { flag: '--allowedTools', availableOptions: [], injectMcp: false, prompt: [], values: ['Read', 'Bash'] },
+        { flag: '--allowed-tools', availableOptions: ['--verbose'], injectMcp: false, prompt: ['Bash'], values: ['Read'] },
+        { flag: '--allowedTools', availableOptions: ['--', 'literal prompt'], injectMcp: true, prompt: ['Bash', 'literal prompt'], values: ['Read'] },
+    ])('preserves implicit tool operands and positional arguments ($flag, $availableOptions, MCP: $injectMcp)', async ({
+        flag, availableOptions, injectMcp, prompt, values,
+    }) => {
+        await claudeLocal({
+            abort: new AbortController().signal,
+            sessionId: null,
+            path: '/tmp',
+            onSessionFound,
+            claudeArgs: [flag, 'Read', 'Bash', ...availableOptions],
+            happierMcpConfigJson: injectMcp ? '{"mcpServers":{}}' : undefined,
+        });
+
+        const spawnArgs: string[] = mockSpawn.mock.calls[0][1];
+        const toolOption = spawnArgs.indexOf(flag);
+        expect(toolOption).toBeGreaterThanOrEqual(0);
+        const forwardedValues: string[] = [];
+        for (const arg of spawnArgs.slice(toolOption + 1)) {
+            if (arg.startsWith('-')) break;
+            forwardedValues.push(arg);
+        }
+        expect(forwardedValues).toEqual(values);
+        if (prompt.length > 0) expect(spawnArgs.slice(-prompt.length)).toEqual(prompt);
+    });
+
     it('injects --mcp-config through a temporary file and removes it after Claude exits', async () => {
         const mcpJson = JSON.stringify({
             mcpServers: { happier: { command: 'node', args: ['happier-mcp.mjs', '--url', 'http://127.0.0.1:1234'] } },

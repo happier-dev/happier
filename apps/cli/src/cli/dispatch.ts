@@ -132,8 +132,9 @@ export async function dispatchCli(params: Readonly<{
     return;
   }
 
-  // If --version is passed - do not log, its likely daemon inquiring about our version
-  if (!args.includes('--version')) {
+  if (initialPrompt !== undefined) {
+    logger.debug('Starting happy CLI with an explicit first prompt');
+  } else if (!args.includes('--version')) {
     logger.debug('Starting happy CLI with args: ', rawArgv);
   }
 
