@@ -240,6 +240,8 @@ export const DeploymentReceiptDetail = React.memo(
     );
     const machineNames = useMachineDisplayNamesById(machineIds, { serverId: props.serverId });
     const { theme } = useUnistyles();
+    const [menuOpen, setMenuOpen] = React.useState(false);
+    const writeClipboard = useClipboardWrite(undefined, { enabled: menuOpen });
     const onBack = props.onBack;
     const backControl = usePageBackControl('project-deployments.receipt.back', onBack);
     const router = useRouter();
