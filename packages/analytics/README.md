@@ -94,6 +94,13 @@ With the hosted URL absent, the endpoints return
 `503 hosted_analytics_not_configured`. Self-hosted collectors use their own
 store configuration and default to SQLite WAL.
 
+The monthly event allowance controls billing and admission. Size your
+ClickHouse deployment with concurrent ingestion and queries on your target
+hardware, and verify that you can restore its data on a separate node. The
+low-memory benchmark hit a memory limit while ingesting just over one million
+events. Concurrent trend reads and funnel queries failed in the experimental
+ten-million-event run.
+
 Send `{ "events": [...] }` to `POST /v1/hosted/analytics/events` with the
 Environment's `pub_…` key as a bearer credential or the `key` query parameter.
 Use the query parameter for cross-origin browser clients, since an OPTIONS
