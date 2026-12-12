@@ -27,6 +27,7 @@ import { configuration } from '@/configuration';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, SessionCapabilityNoticeV1Schema } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { logger } from '@/ui/logger';
 import { isSessionAgentChangeTitleToolAvailable, isSessionAgentToolAvailable } from '@/agent/tools/happierTools/resolveSessionNativeToolBridge';
+import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 
 type PromptPreparationAccountSnapshot = ReturnType<typeof getActiveAccountSettingsSnapshot>;
 
@@ -206,6 +207,8 @@ export function createSessionPromptPlanResolver(params: Readonly<{
       && params.opts.credentials.requesterSessionCredentialScope?.requesterSession?.sessionId === scope.sessionId;
     const shouldResolveComputeGuidance = admittedProjectKey !== null
       && toolDelivery !== 'unsupported' && isSessionHappierToolsEnabled(sessionMetadata);
+    const requesterPlacement = readHostedSessionScope()?.protectedRequesterLaunch?.projection;
+    const protectedPlacement = requesterPlacement?.sessionId === scope.sessionId ? requesterPlacement : undefined;
     const admittedProjectPrompt = protectedProjectRead && admittedProjectKey !== null
       ? (async () => {
           try {
@@ -229,7 +232,25 @@ export function createSessionPromptPlanResolver(params: Readonly<{
     const knownMetadataWorkspaceId = typeof sessionMetadata?.workspaceId === 'string' && sessionMetadata.workspaceId.trim().length > 0
       ? sessionMetadata.workspaceId.trim()
       : null;
-    const earlyComputeGuidancePromise = shouldResolveComputeGuidance && knownMetadataWorkspaceId
+    const earlyComputeGuidancePromise = shouldResolveComputeGuidance && (protectedProjectRead || protectedPlacement)
+      ? resolveSessionProjectComputeGuidance({
+          directory: params.directory, serverId, machineId: params.machineId, signal,
+          workspaceId: protectedPlacement?.launchPlacement?.workspaceId,
+          async readAdmittedWorkerPreferences(readSignal) {
+            try {
+              const facts = await params.daemonBridge?.readAdmittedFacts?.({ kind: 'workspace_worker_preferences' }, readSignal);
+              if (facts?.kind === 'workspace_worker_preferences') {
+                const { enabled, allowAdHoc, destinationLabel } = facts;
+                return { enabled, allowAdHoc, ...(destinationLabel ? { destinationLabel } : {}) };
+              }
+              if (!readSignal?.aborted) logger.warnLocalFile('[PROMPT] Protected workspace worker preferences unavailable');
+            } catch {
+              if (!readSignal?.aborted) logger.warnLocalFile('[PROMPT] Protected workspace worker preferences unavailable');
+            }
+            return null;
+          },
+        })
+      : shouldResolveComputeGuidance && knownMetadataWorkspaceId
       ? resolveSessionProjectComputeGuidance({
           directory: params.directory,
           serverId,

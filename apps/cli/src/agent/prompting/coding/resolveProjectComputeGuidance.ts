@@ -18,6 +18,34 @@ function formatDestinationLabel(destination: WorkerDestinationV1 | undefined): s
     : `pool ${destination.poolId} (${destination.selection})`;
 }
 
+type ComputeWorkerPreferences = ProjectComputeAgentGuidanceInputV1['workerPreferences'];
+
+/** Read the one workspace selected by the caller's authority. */
+export async function readProjectComputeWorkerPreferences(input: Readonly<{
+  credentials: StoredCredentials;
+  serverHttpBaseUrl: string;
+  workspace: Readonly<{ serverId: string; refId: string }>;
+  operationContext?: SavedSecretOperationContextV1;
+  isCredentialCurrent?: () => boolean | Promise<boolean>;
+  signal?: AbortSignal;
+}>): Promise<ComputeWorkerPreferences | null> {
+  const { credentials, workspace, ...authority } = input;
+  const client = await createAccountServerWorkspaceWorkerPreferenceClient({
+    ...authority,
+    token: credentials.token,
+    credentials,
+    encryptionModeUsage: 'identity',
+    context: { surface: 'agent' },
+    actionId: 'projects.worker.preferences.get',
+    resolveRequestHeaders: () => ({ Authorization: `Bearer ${credentials.token}` }),
+  });
+  const response = await client?.get({ workspace });
+  if (response?.status !== 'ready') return null;
+  const { enabled, allowAdHoc, destination, unavailable } = response.preference;
+  const destinationLabel = formatDestinationLabel(destination);
+  return { enabled, allowAdHoc, ...(destinationLabel ? { destinationLabel } : {}), unavailable };
+}
+
 /**
  * Best-effort checkout compute-guidance fact collector for coding sessions.
  *
@@ -35,6 +63,7 @@ export async function resolveSessionProjectComputeGuidance(params: Readonly<{
   workspaceId?: string | null;
   credentials?: StoredCredentials;
   operationContext?: SavedSecretOperationContextV1;
+  readAdmittedWorkerPreferences?: (signal?: AbortSignal) => Promise<Omit<ComputeWorkerPreferences, 'unavailable'> | null>;
   signal?: AbortSignal;
   /** Optional bound override (defaults to canonical `configuration.sessionControlHttpTimeoutMs`). */
   timeoutMs?: number;
@@ -63,32 +92,7 @@ export async function resolveSessionProjectComputeGuidance(params: Readonly<{
     directory
       ? readProjectManifest({ root: directory }).catch(() => null)
       : Promise.resolve(null),
-    workspaceId && params.credentials
-      ? (async () => {
-          try {
-            const fetchPreference = async () => {
-              const client = await createAccountServerWorkspaceWorkerPreferenceClient({
-                token: params.credentials!.token,
-                credentials: params.credentials,
-                serverHttpBaseUrl: params.operationContext?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
-                signal: requestSignal,
-                encryptionModeUsage: 'identity',
-                context: { surface: 'agent' },
-                actionId: 'projects.worker.preferences.get',
-                operationContext: params.operationContext,
-                resolveRequestHeaders: () => ({ Authorization: `Bearer ${params.credentials!.token}` }),
-              });
-              if (!client) return null;
-              return await client.get({
-                workspace: { serverId: workspaceServerId, refId: workspaceId },
-              });
-            };
-            return await raceWithAbort(fetchPreference(), requestSignal);
-          } catch {
-            return null;
-          }
-        })()
-      : Promise.resolve(null),
+    workspaceId ? readPreference(workspaceId) : Promise.resolve(null),
   ]);
 
   if (params.signal?.aborted) return null;
@@ -99,23 +103,13 @@ export async function resolveSessionProjectComputeGuidance(params: Readonly<{
         .map(([name]) => ({ name }))
     : [];
 
-  const readyPreference = preferenceResult?.status === 'ready' ? preferenceResult.preference : null;
-  if (workspaceId && readyPreference) {
+  if (workspaceId && preferenceResult) {
     recordObservedWorkspaceWorkerPreferencesEnabled(
       { serverId: workspaceServerId, workspaceId },
-      readyPreference.enabled,
+      preferenceResult.enabled,
     );
   }
-  const workerPreferences = readyPreference
-    ? {
-        enabled: readyPreference.enabled,
-        allowAdHoc: readyPreference.allowAdHoc,
-        ...(formatDestinationLabel(readyPreference.destination)
-          ? { destinationLabel: formatDestinationLabel(readyPreference.destination) }
-          : {}),
-        unavailable: readyPreference.unavailable,
-      }
-    : { enabled: false, allowAdHoc: false };
+  const workerPreferences = preferenceResult ?? { enabled: false, allowAdHoc: false };
 
   if (portableScripts.length === 0 && !workerPreferences.enabled) {
     return null;
@@ -131,4 +125,23 @@ export async function resolveSessionProjectComputeGuidance(params: Readonly<{
     portableScripts,
     workerPreferences,
   };
+
+  async function readPreference(workspaceId: string) {
+    try {
+      if (params.readAdmittedWorkerPreferences) {
+        return await raceWithAbort(params.readAdmittedWorkerPreferences(requestSignal), requestSignal);
+      }
+      if (!params.credentials) return null;
+      return await raceWithAbort(readProjectComputeWorkerPreferences({
+        credentials: params.credentials,
+        serverHttpBaseUrl: params.operationContext?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
+        workspace: { serverId: workspaceServerId, refId: workspaceId },
+        operationContext: params.operationContext,
+        signal: requestSignal,
+      }), requestSignal);
+    } catch (error) {
+      if (params.readAdmittedWorkerPreferences && !requestSignal?.aborted) throw error;
+      return null;
+    }
+  }
 }

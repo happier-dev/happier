@@ -47,6 +47,7 @@ export type CommittedDaemonLaunchSession = Readonly<{
   sessionCreationOutcome?: SessionCreationOutcome;
   machineAccessBindingCommittedFor?: string;
   openedBirthMetadata?: OpenedBirthOwnerMetadata;
+  launchPlacement?: Extract<SessionBirthProjectPlacement, { workspaceId: string }>;
   attachPayload: SessionAttachFilePayload;
   /** The launch continues as an attach to this Session with these options. */
   options: SpawnSessionOptions;
@@ -310,6 +311,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       ...(releaseNativeBindingOnLaunchFailure ? { releaseNativeBindingOnLaunchFailure } : {}),
       sessionId,
       created: createdHere,
+      ...(createdHere && project && project.projectKey !== null ? { launchPlacement: project } : {}),
       ...(createdHere && created.machineAccessBindingCommittedFor
         ? { machineAccessBindingCommittedFor: created.machineAccessBindingCommittedFor } : {}),
       sessionCreationOutcome: creationOutcome,

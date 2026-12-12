@@ -1,4 +1,5 @@
 import type { SessionClientTransport } from './transport/sessionClientTransport';
+import type { SessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import type { UsageEventIngestRequest } from '@happier-dev/protocol';
 import { createUsageObservationPublisher } from '@/usage/createUsageObservationPublisher';
 import { readSessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
@@ -20,6 +21,8 @@ export function createSessionClientUsageObservationPublisher(
         /** The admitted Session socket's acknowledged `usage-event` emit; null while it is not connected. */
         emitUsageEvent: (request: UsageEventIngestRequest, signal?: AbortSignal) => Promise<unknown> | null;
         getSessionMetadata?: () => unknown;
+        /** Null means the protected launch has no admitted Project and Workspace. */
+        protectedLaunchPlacement?: SessionHostRequesterSettings['launchPlacement'] | null;
         /** Captured owner authority only; restricted Session runners cannot read Account rows. */
         projectContext?: Readonly<{
             machineId: string;
@@ -68,7 +71,10 @@ export function createSessionClientUsageObservationPublisher(
             const projectContext = params.projectContext;
             const accountId = readAccountIdFromToken(params.token);
             const rootPath = readDimension(metadata.path);
-            if (projectKey == null && workspaceId == null && input.projectKey === undefined && input.workspaceId === undefined
+            if (params.protectedLaunchPlacement !== undefined) {
+                projectKey = params.protectedLaunchPlacement?.projectKey ?? null;
+                workspaceId = params.protectedLaunchPlacement?.workspaceId ?? null;
+            } else if (projectKey == null && workspaceId == null && input.projectKey === undefined && input.workspaceId === undefined
                 && projectContext && accountId && rootPath && metadata.machineId === projectContext.machineId) {
                 try {
                     const resolveProject = await readProjectResolver(projectContext, accountId);

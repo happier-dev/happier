@@ -541,6 +541,27 @@ describe('commitDaemonLaunchSession', () => {
     expect(readSessionWorkspaceWritesV1(getOrCreateSession.mock.calls[0]![0].metadata)).toBe('deny');
     expect(committed.session.attachPayload).toMatchObject({ snapshot: { metadata: { workspaceWrites: 'deny' } } });
   });
+
+  it('carries only the accepted fresh Project and checkout into protected host preparation', async () => {
+    const placement = { projectKey: 'accepted-project', workspaceId: 'accepted-checkout' };
+    const getOrCreateSession = vi.fn(async (input: { metadata: Record<string, unknown> }) => ({
+      id: 'session-workspace-placement', metadata: input.metadata,
+      sessionCreationOutcome: { disposition: 'created' as const, organizationPlacement: { folderId: null, tagIds: [] } },
+      launchWitness: { accountEncryptionMode: 'plain' as const, rawSession: plainSessionRow('session-workspace-placement', input.metadata) },
+    }));
+    const prepare = (readProjectPlacement?: () => Promise<typeof placement>) => commitDaemonLaunchSession({
+      api: { getOrCreateSession } as never, credentials, directory: '/repo', options: { directory: '/repo' },
+      accountSettings: {}, readProjectPlacement,
+    });
+
+    await expect(prepare(async () => placement)).resolves.toMatchObject({
+      ok: true, session: { launchPlacement: placement },
+    });
+    const withoutPlacement = await prepare();
+    expect(withoutPlacement.ok).toBe(true);
+    if (withoutPlacement.ok) expect(withoutPlacement.session).not.toHaveProperty('launchPlacement');
+  });
+
   beforeEach(async () => {
     network.fetchSessionByIdCompat.mockReset();
     const settingsResponse = AccountSettingsV2GetResponseSchema.parse({

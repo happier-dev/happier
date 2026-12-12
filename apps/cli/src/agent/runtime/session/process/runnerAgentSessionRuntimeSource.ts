@@ -2036,6 +2036,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                         .parse(params.request),
                 providerSessionId: params.providerSessionId,
                 ...(params.openedRuntimeDescriptor ? { openedRuntimeDescriptor: params.openedRuntimeDescriptor } : {}),
+                ...(params.awaitProviderSessionIdPersistence ? { awaitProviderSessionIdPersistence: true } : {}),
                 signal: params.signal,
             });
         },

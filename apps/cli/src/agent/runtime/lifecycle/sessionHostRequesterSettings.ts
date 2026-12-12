@@ -35,6 +35,7 @@ export const SessionHostRequesterSettingsSchema = lazyZodSchema(() => {
     serverId: id,
     homeServerIdentityId: z.optional(id),
     sessionId: id,
+    launchPlacement: z.optional(z.strictObject({ projectKey: id, workspaceId: id })),
     versionFloor: revision,
     admitted: z.optional(z.strictObject({
       version: revision,

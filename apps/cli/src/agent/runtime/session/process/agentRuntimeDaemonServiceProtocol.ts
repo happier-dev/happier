@@ -182,12 +182,15 @@ const AgentRuntimeDaemonServiceRequestContextV1Schema = z.strictObject({
 const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('session_home') }),
   z.strictObject({ kind: z.literal('session_project_prompt') }),
+  z.strictObject({ kind: z.literal('workspace_worker_preferences') }),
   z.strictObject({ kind: z.literal('session_settings'), minimumVersion: z.nullable(z.int().check(z.gte(0))) }),
 ]);
 const AdmittedFactsSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('session_home'), homeServerIdentityId: OpaqueIdSchema, serverHttpBaseUrl: CanonicalOriginSchema }),
   z.strictObject({ kind: z.literal('session_project_prompt'), blocks: z.array(z.string()),
     designPrompt: z.nullable(z.string()) }),
+  z.strictObject({ kind: z.literal('workspace_worker_preferences'), enabled: z.boolean(), allowAdHoc: z.boolean(),
+    destinationLabel: z.optional(z.string().check(z.minLength(1))) }),
   z.strictObject({ kind: z.literal('session_settings'), settings: ProtectedSessionLiveSettingsSchema }),
 ]);
 export type RunnerAdmittedFactsDemand = z.infer<typeof AdmittedFactsDemandSchema>;

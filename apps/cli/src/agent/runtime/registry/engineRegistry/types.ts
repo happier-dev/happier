@@ -155,6 +155,8 @@ export type RunnerAgentSessionRuntimeSource = Readonly<{
         request: AgentSessionOpenRequest;
         providerSessionId: string | null;
         openedRuntimeDescriptor?: NonNullable<AgentSessionOpenRequest['runtimeDescriptorV1']>;
+        awaitProviderSessionIdPersistence?: import('@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol')
+            .AgentRuntimeDaemonServiceSessionOpenAttestationV1['awaitProviderSessionIdPersistence'];
         signal: AbortSignal;
     }>): Promise<void>;
     daemonTurnContributionsBridge?:

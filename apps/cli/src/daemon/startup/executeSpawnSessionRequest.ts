@@ -2038,6 +2038,7 @@ export async function executeSpawnSessionRequest(
                 readSpawnPluginRuntimeRegistry: () => pluginRuntimeLease.currentRegistry,
                 onTrackedSessionRegistered: (trackedSession) => {
                     if (committedLaunchSession?.created) {
+                        if (committedLaunchSession.launchPlacement) trackedSession.launchPlacement = committedLaunchSession.launchPlacement;
                         trackedSession.committedLaunchOwnerRead = readCommittedLaunchOwnerProof(
                             committedLaunchSession.attachPayload.snapshot?.committedLaunchTuple,
                             { token: params.credentials.token, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
@@ -2170,6 +2171,8 @@ export async function executeSpawnSessionRequest(
                     serverId: requesterRuntime.bootstrap.attribution.serverId, sessionId: protectedSessionId,
                     ...(requesterRuntime.bootstrap.homeServerIdentityId
                         ? { homeServerIdentityId: requesterRuntime.bootstrap.homeServerIdentityId } : {}),
+                    ...(committedLaunchSession?.launchPlacement && committedLaunchSession.sessionId === protectedSessionId
+                        ? { launchPlacement: committedLaunchSession.launchPlacement } : {}),
                     versionFloor: Math.max(admittedRequesterSettings?.settingsVersion ?? 0, options.accountSettingsVersionHint ?? 0),
                 }
                 : undefined;

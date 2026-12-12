@@ -25,6 +25,25 @@ afterEach(() => {
 });
 
 describe('Session usage transport publisher', () => {
+    it('uses only launch placement for protected usage even when runtime input and metadata name another workspace', async () => {
+        const observed: unknown[] = [];
+        for (const protectedLaunchPlacement of [null, { projectKey: 'admitted-project', workspaceId: 'admitted-workspace' }]) {
+            const publisher = createSessionClientUsageObservationPublisher({
+                token: 'token',
+                transport: { serverId: 'home', serverUrl: 'https://usage-protected.test',
+                    createSessionSocketTransport: () => { throw new Error('unused'); } },
+                getSessionMetadata: () => ({ projectId: 'stale-project', workspaceId: 'stale-workspace' }),
+                protectedLaunchPlacement,
+                emitUsageEvent: async (request) => { observed.push(request); return { success: true }; },
+            });
+            await publisher.publish({ ...input, projectKey: 'guest-project', workspaceId: 'guest-workspace' });
+        }
+        expect(observed).toEqual([
+            expect.objectContaining({ projectKey: null, workspaceId: null }),
+            expect.objectContaining({ projectKey: 'admitted-project', workspaceId: 'admitted-workspace' }),
+        ]);
+    });
+
     it('resolves the actual execution root through the accepted Account checkout owner when creation has no Project metadata', async () => {
         await withTempDir('session-usage-project-', async directory => {
             const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;

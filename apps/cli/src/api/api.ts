@@ -2035,6 +2035,8 @@ export class ApiClient {
     const admittedLaunch = projection?.sessionId === session.id && projection.serverId === serverId
       && projection.accountId === authenticatedAccountId && projection.homeServerIdentityId === requester?.homeServerIdentityId
       ? projection : undefined;
+    const rootlessRequester = authenticatedAccountId !== undefined && this.credential.encryption?.type === 'dataKey'
+      && this.credential.encryption.contentRoot === undefined;
     const { ApiSessionClient } = await import('./session/sessionClient');
     const readDiscussionAutonomousCheckIn = createDiscussionAutonomousCheckInReader({
       credentials: this.credential,
@@ -2047,6 +2049,7 @@ export class ApiClient {
     const client: ApiSessionClient = new ApiSessionClient(this.credential.token, session, {
       transport,
       authenticatedAccountId,
+      ...(admittedLaunch || rootlessRequester ? { protectedLaunchPlacement: admittedLaunch?.launchPlacement ?? null } : {}),
       ...(admittedLaunch ? {
         readProtectedSessionSettings: async (minimumVersion: number | null, signal: AbortSignal) =>
           await protectedLaunch?.readLiveSettings?.(minimumVersion, signal) ?? null,

@@ -293,7 +293,7 @@ async function resolveEntityMentions(params: Readonly<{
   const read = async (actionId: Parameters<NonNullable<StructuredInputCatalogReaders['readReferenceAction']>>[0], input: unknown) => {
     params.signal?.throwIfAborted();
     try {
-      const result = await params.read?.(actionId, input, params.signal);
+      const result = params.read ? await params.read(actionId, input, params.signal) : null;
       params.signal?.throwIfAborted();
       return result;
     } catch {
@@ -303,7 +303,10 @@ async function resolveEntityMentions(params: Readonly<{
     }
   };
   const workflows = collectReferencedOpaques(params.mentions, MENTION_KIND_V1.workflow).map(async reference => {
-    const result = WorkflowDefinitionGetResultV1Schema.safeParse(await read('workflow.definition.get', { definitionId: reference.opaque }));
+    const definition = await read('workflow.definition.get', { definitionId: reference.opaque });
+    // The protected host can keep the author's label without resolving a private definition.
+    if (definition === undefined) return undefined;
+    const result = WorkflowDefinitionGetResultV1Schema.safeParse(definition);
     return result.success && result.data.definitionId === reference.opaque
       ? { ref: reference.ref, available: true, label: result.data.metadata.title, readAction: 'workflow.definition.get' }
       : { ref: reference.ref, available: false };
@@ -332,7 +335,7 @@ async function resolveEntityMentions(params: Readonly<{
     }
     return { ref: reference.ref, available: true, ...(label ? { label } : {}), readAction: 'widgets.item.list' };
   });
-  return await Promise.all([...workflows, ...widgets]);
+  return (await Promise.all([...workflows, ...widgets])).filter(result => result !== undefined);
 }
 
 async function resolveKind(params: Readonly<{

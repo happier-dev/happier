@@ -6088,15 +6088,18 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             };
             const attestOpenOutcome = async (
                 phase: 'prepare' | 'commit' | 'refused',
-                openedProviderSessionId: string | null = null,
-                openedRuntimeDescriptor?: NonNullable<AgentSessionOpenRequest['runtimeDescriptorV1']>,
+                outcome?: Readonly<{
+                    providerSessionId?: string;
+                    openedRuntimeDescriptor?: NonNullable<AgentSessionOpenRequest['runtimeDescriptorV1']>;
+                    awaitProviderSessionIdPersistence?: true;
+                }>,
             ) => {
                 if (!openRequest) throw new Error('Native Session open request unavailable');
                 await params.attestSessionOpen?.({
                     phase,
                     request: openRequest,
-                    providerSessionId: openRequest.kind === 'resume' ? openRequest.providerSessionId : openedProviderSessionId,
-                    ...(openedRuntimeDescriptor ? { openedRuntimeDescriptor } : {}),
+                    ...outcome,
+                    providerSessionId: openRequest.kind === 'resume' ? openRequest.providerSessionId : outcome?.providerSessionId ?? null,
                     signal,
                 });
             };
@@ -6296,14 +6299,14 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 : undefined;
             const commitOpen = async () => {
                 assertGenerationCurrent();
-                await attestOpenOutcome('commit', null, openedRuntimeDescriptor);
+                await attestOpenOutcome('commit', openedRuntimeDescriptor ? { openedRuntimeDescriptor } : undefined);
                 recordOpenPhase('open_attestation');
             };
             if (daemonOwnsProviderSessionId) {
                 const observeExternalIdentity = observeProviderSessionId;
                 const attestProviderIdentity = async (providerSessionId: string) => {
                     assertGenerationCurrent();
-                    await attestOpenOutcome('commit', providerSessionId);
+                    await attestOpenOutcome('commit', { providerSessionId, awaitProviderSessionIdPersistence: true });
                 };
                 let reportedIdentity = false;
                 observeProviderSessionId = (providerSessionId) => {

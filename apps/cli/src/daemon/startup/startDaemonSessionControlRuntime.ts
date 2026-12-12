@@ -13693,6 +13693,25 @@ export async function startDaemonSessionControlRuntime(
                 sessionId, machineId: params.machineId, bootstrap, signal: context.signal, isCurrent,
               }));
             }
+            if (demand.kind !== 'workspace_worker_preferences') return unavailable;
+            const placement = trackedSession.launchPlacement;
+            if (!placement) return unavailable;
+            const { readProjectComputeWorkerPreferences } = await import('@/agent/prompting/coding/resolveProjectComputeGuidance');
+            const preference = await readProjectComputeWorkerPreferences({
+              credentials: bootstrap.credentials, serverHttpBaseUrl, signal: context.signal, isCredentialCurrent: isCurrent,
+              operationContext: bootstrap.savedSecretOperationContext,
+              workspace: { serverId: bootstrap.homeServerIdentityId, refId: placement.workspaceId },
+            }).catch(error => {
+              if (!context.signal?.aborted) logger.warnLocalFile('[DAEMON RUN] Workspace worker preferences unavailable', {
+                sessionId, error: serializeAxiosErrorForLog(error),
+              });
+              return null;
+            });
+            if (!preference || !await bootstrap.isCurrent(context.signal) || !await isCurrent()) return unavailable;
+            const { enabled, allowAdHoc, destinationLabel } = preference;
+            return { ok: true as const, result: { kind: 'admitted_facts' as const, facts: {
+              kind: 'workspace_worker_preferences' as const, enabled, allowAdHoc, ...(destinationLabel ? { destinationLabel } : {}),
+            } } };
           }
           if (request.operation.kind === 'connected_account.identity.observe') {
             const observation = request.operation.observation;

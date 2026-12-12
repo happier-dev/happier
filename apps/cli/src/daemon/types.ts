@@ -116,6 +116,8 @@ export interface TrackedSession {
   sessionCreationOutcome?: SessionCreationOutcome;
   /** Fresh birth proof for initial requester custody. Kept in memory only. */
   committedLaunchOwnerRead?: import('@/daemon/agentIsolation/agentIsolationAccountCustody').AdmittedSessionOwnerRead;
+  /** Selected at fresh Session birth; child requests cannot name a different Workspace. */
+  launchPlacement?: import('@/daemon/spawn/commitDaemonLaunchSession').CommittedDaemonLaunchSession['launchPlacement'];
   /** Spawn options used to start the current runner process (in-memory only). */
   spawnOptions?: SpawnSessionOptions;
   /** Current runner's exact provider-input transport availability; absent on retained older runners. */

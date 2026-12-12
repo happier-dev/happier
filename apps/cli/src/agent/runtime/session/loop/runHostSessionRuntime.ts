@@ -2054,6 +2054,9 @@ async function runHostedSessionRuntime(
     && getActiveAccountSettingsSnapshotLifetimeToken() === sessionOpenContext.lifetimeToken;
   let referenceActionExecutor: ReturnType<typeof import('@/session/actions/createCliActionExecutorFromCredentials')['createCliActionExecutorFromCredentials']> | undefined;
   const readReferenceAction: StructuredInputCatalogReaders['readReferenceAction'] = async (actionId, input, signal) => {
+    if (actionId === 'workflow.definition.get' && protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId) {
+      return undefined;
+    }
     const credentials = sessionOpenContext.credentials;
     if (!credentials || !isSessionOpenAccountCurrent()) return null;
     signal?.throwIfAborted();

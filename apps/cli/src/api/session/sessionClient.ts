@@ -3,7 +3,7 @@ import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sess
 import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
 import { bindToHostedSessionScope, readHostedSessionScope, sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import type { ProtectedSessionLiveSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
+import type { ProtectedSessionLiveSettings, SessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import { createSessionUsageLimitRecoveryRuntime } from '@/session/usageLimitRecoveryControls/createSessionUsageLimitRecoveryRuntime';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { materializeDiscussionInputAttachments, DiscussionAttachmentPreparationError,
@@ -556,6 +556,7 @@ export type ApiSessionClientOptions = Readonly<{
     authenticatedAccountId?: string;
     initialProtectedSessionSettings?: ProtectedSessionLiveSettings;
     readProtectedSessionSettings?: (minimumVersion: number | null, signal: AbortSignal) => Promise<ProtectedSessionLiveSettings | null>;
+    protectedLaunchPlacement?: SessionHostRequesterSettings['launchPlacement'] | null;
     actionsSettingsProvider?: import('@/settings/actionsSettingsProvider').RuntimeActionSettingsProvider;
     transport: SessionClientTransport;
     /** Writes and seals: the fresh witness carrying the Account cursor. */
@@ -1308,6 +1309,7 @@ export class ApiSessionClient extends EventEmitter {
                 token: this.token,
                 transport: options.transport,
                 getSessionMetadata: () => this.metadata,
+                protectedLaunchPlacement: options.protectedLaunchPlacement,
                 ...(metadataAuthority.kind === 'owner' && options.localMachineId ? {
                     projectContext: {
                         machineId: options.localMachineId,

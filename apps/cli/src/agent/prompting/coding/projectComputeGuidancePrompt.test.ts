@@ -269,6 +269,25 @@ describe('project compute guidance coding prompt injection', () => {
     }
   });
 
+  it('includes admitted checkout compute guidance without reading Account content in the Session', async () => {
+    const directory = await createTempDir('compute-guidance-admitted-');
+    try {
+      const admitted = { readAdmittedWorkerPreferences: async () => ({
+        enabled: true, allowAdHoc: false, destinationLabel: 'machine-2',
+      }) };
+      const guidance = await resolveSessionProjectComputeGuidance({
+        directory, serverId: 'home-1', machineId: 'laptop-1', workspaceId: 'admitted-checkout', ...admitted,
+      });
+      expect(guidance).toMatchObject({
+        workspace: { workspaceId: 'admitted-checkout' },
+        portableScripts: [],
+        workerPreferences: { enabled: true, allowAdHoc: false, destinationLabel: 'machine-2' },
+      });
+    } finally {
+      await removeTempDir(directory);
+    }
+  });
+
   it('integrates with createSessionPromptPlanResolver without blocking startup and omits guidance when tools are disabled', async () => {
     const dir = await createTempDir('compute-guidance-plan-');
     try {

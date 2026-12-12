@@ -1001,6 +1001,22 @@ describe('resolveStructuredInputProviderContext', () => {
     expect(listVendorPlugins).not.toHaveBeenCalled();
   });
 
+  it('keeps a supplied Workflow label without opening the Account definition', async () => {
+    const resolved = await resolveStructuredInputProviderDispatchContext({
+      structuredInput: envelope({
+        mentions: [{
+          kind: MENTION_KIND_V1.workflow,
+          ref: buildMentionRefForKindV1(MENTION_KIND_V1.workflow, 'workflow-1'),
+          label: 'Weekly review',
+          token: '@Weekly review',
+        }],
+      }),
+      catalogs: { readReferenceAction: async () => undefined },
+    });
+
+    expect(renderPromptContext(resolved)).toContain('label="Weekly review"; read_action="workflow.definition.get"');
+  });
+
   it('never reinterprets a reference whose scheme does not match its kind', async () => {
     const resolved = await resolveStructuredInputProviderContext({
       structuredInput: envelope({

@@ -3067,6 +3067,13 @@ The captured Home's Account encryption currentness admits the format of new
 encrypted writes. A retained row can use authenticated predecessor history when
 ordinary Account credentials authorize that read.
 
+A protected Session records native usage with the Project and Workspace
+qualified at creation. When that pair is absent, usage still records without
+Project or Workspace attribution. When the Session prompt needs compute
+guidance, the daemon reads preferences for the same admitted Workspace and
+returns the enabled and ad hoc choices and, where configured, the destination
+label.
+
 The shared reserved-row owner enforces the Account transition fence, row CAS and
 versioned tombstones. Account-side semantic edits preserve the finite/service
 sibling fields and do not write Account settings or settings history. Stored

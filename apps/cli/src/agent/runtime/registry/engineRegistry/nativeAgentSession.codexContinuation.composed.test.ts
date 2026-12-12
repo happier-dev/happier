@@ -151,6 +151,12 @@ describe('native Codex continuation startup settlement', () => {
                     request: expect.objectContaining({ sessionId, kind: 'create' }),
                     openedRuntimeDescriptor: expect.objectContaining({ agentId }),
                 }));
+                expect(attestSessionOpen).toHaveBeenCalledWith(expect.objectContaining({
+                    phase: 'commit',
+                    request: expect.objectContaining({ sessionId, kind: 'create' }),
+                    providerSessionId: expect.any(String),
+                    awaitProviderSessionIdPersistence: true,
+                }));
                 expect(rawOwnerWrite).not.toHaveBeenCalled();
                 await created.operations.resetOrDisposeRuntime('session_closed');
             } finally {
