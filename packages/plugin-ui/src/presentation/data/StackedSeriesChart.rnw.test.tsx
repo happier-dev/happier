@@ -1501,6 +1501,25 @@ describe('labelled points inside a line chart', () => {
     } finally { mount.unmount(); }
   });
 
+  it('keeps the run-out and current reading captions apart near the left edge', () => {
+    const burn = [
+      { id: 'used', label: 'Used', points: [{ id: 'now', x: 0, y: 94 }] },
+      { id: 'pace', label: 'At this pace', points: [{ id: 'now', x: 0, y: 94 }, { id: 'limit', x: 2.5, y: 100 }, { id: 'reset', x: 100, y: 100 }] },
+    ];
+    const mount = mountThroughReactNativeWeb(<BurnUpChart theme={theme} label="Weekly" width={282} viewportHeight={150} size="full"
+      series={burn} minimumMaximum={100} testID="burn" marks={[
+        { seriesId: 'used', bucketId: 'now', label: '94% now' },
+        { seriesId: 'pace', bucketId: 'limit', label: 'runs out 3:33 PM', tone: 'danger' },
+      ]} />);
+    try {
+      const current = find(mount.container, 'burn-mark-used-now');
+      const runOut = find(mount.container, 'burn-mark-pace-limit');
+      // On this edge both read forward. Their starts need at least one caption-line width of space.
+      expect(parseFloat(runOut.style.left)).toBeGreaterThan(parseFloat(current.style.left) + parseFloat(current.style.lineHeight));
+      expect(runOut.style.top).toBe('');
+    } finally { mount.unmount(); }
+  });
+
   it('stands a mark at the rising end of its series above-left of its dot, clear of the line that continues from it (C93-12)', () => {
     const burn = [
       { id: 'used', label: 'Used', points: [{ id: 't0', x: 0, y: 10 }, { id: 't1', x: 50, y: 30 }] },

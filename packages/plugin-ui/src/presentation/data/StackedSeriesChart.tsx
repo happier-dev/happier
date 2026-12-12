@@ -948,21 +948,39 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       // judged by the 160 px box it fell back to centred and the projection ran through "now" (C93-12).
       const preferred = x > plotWidth * 2 / 3 || (risingEnd && x >= inkPx) ? 'right' : x < plotWidth / 3 ? 'left' : 'center';
       const below = y - 6 - markLinePx < 0;
-      // One label never prints over another (D308-2: "runs out Tue 3:34 AM" over "75% now"): where its preferred place
-      // meets an earlier label's ink, it starts at its own dot, or ends at it, whichever is clear and inside the plot.
       const top = below ? y + 6 : y - 6 - markLinePx;
-      const inkOf = (side: 'left' | 'right' | 'center') => {
-        const start = side === 'right' ? x - inkPx : side === 'left' ? x : Math.min(plotWidth - inkPx, Math.max(0, x - inkPx / 2));
+      const onSameLine = markLabelInk.filter((other) => top < other.bottom && top + markLinePx > other.top);
+      const inkOf = (side: 'left' | 'right' | 'center', anchor: number) => {
+        const start = side === 'right' ? anchor - inkPx : side === 'left' ? anchor
+          : Math.min(plotWidth - inkPx, Math.max(0, anchor - inkPx / 2));
         return { start, end: start + inkPx, top, bottom: top + markLinePx };
       };
-      const clear = (side: 'left' | 'right' | 'center') => {
-        const ink = inkOf(side);
+      const clear = (side: 'left' | 'right' | 'center', anchor: number) => {
+        const ink = inkOf(side, anchor);
         return ink.start >= 0 && ink.end <= plotWidth
-          && !markLabelInk.some((other) => ink.start < other.end && ink.end > other.start && ink.top < other.bottom && ink.bottom > other.top);
+          && !onSameLine.some((other) => ink.start < other.end && ink.end > other.start);
       };
-      const align = clear(preferred) ? preferred : (['left', 'right', 'center'] as const).find(clear) ?? preferred;
-      markLabelInk.push(inkOf(align));
-      const left = align === 'right' ? x - markLabelPx : align === 'left' ? x : Math.min(plotWidth - markLabelPx, Math.max(0, x - markLabelPx / 2));
+      let align = clear(preferred, x) ? preferred : (['left', 'right', 'center'] as const).find((side) => clear(side, x));
+      let anchor = x;
+      if (!align) {
+        // Neighboring points at an edge can leave every dot-anchored label position occupied. Keep the labels on
+        // their original lines and leave a gap past the occupied ink. The glyph-width estimate is approximate.
+        const gap = HAPPIER_DATA_METRICS.blockGapPx;
+        const after = onSameLine.reduce((edge, other) => Math.max(edge, other.end + gap), x);
+        const before = onSameLine.reduce((edge, other) => Math.min(edge, other.start - gap), x);
+        if (clear('left', after)) {
+          align = 'left';
+          anchor = after;
+        } else if (clear('right', before)) {
+          align = 'right';
+          anchor = before;
+        } else {
+          align = preferred;
+        }
+      }
+      markLabelInk.push(inkOf(align, anchor));
+      const left = align === 'right' ? anchor - markLabelPx : align === 'left' ? anchor
+        : Math.min(plotWidth - markLabelPx, Math.max(0, anchor - markLabelPx / 2));
       return <HappierText key={`${mark.seriesId}:${mark.bucketId}`} numberOfLines={1}
         testID={props.testID ? `${props.testID}-mark-${mark.seriesId}-${mark.bucketId}` : undefined}
         style={{ ...text.captionStrong, ...(mark.tone === 'danger' ? { color: props.theme.colors.danger } : null),
