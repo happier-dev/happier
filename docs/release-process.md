@@ -1054,6 +1054,9 @@ only that runtime. Installed binaries keep the runtime embedded at build time.
 
 Source CI compares canonical production iOS and Android fingerprints using independent
 base/head dependency installations and the current normalization on both sources.
+The base is the one CI selects checks against: the last push that passed, the pull request
+base, or the latest stable release on a hotfix branch. A superseded run therefore cannot
+hide a native change. Before any push has passed, CI compares with the previous push.
 The bump comparison excludes files sourced only from the app-config require graph
 (Expo’s `expoConfigPlugins` reason), while retaining resolved Expo config, native
 directories, autolinking, external native assets and build inputs. Runtime hashes

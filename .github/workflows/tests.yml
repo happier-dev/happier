@@ -249,6 +249,7 @@ jobs:
       run_self_host_schtasks: ${{ steps.pre_release.outputs.run_self_host_schtasks }}
       run_packaged_cli: ${{ steps.pre_release.outputs.run_packaged_cli }}
       run_mobile_native: ${{ steps.pre_release.outputs.run_mobile_native }}
+      base_sha: ${{ steps.baseline.outputs.base_sha }}
     steps:
       - name: Checkout
         if: ${{ !inputs.select_jobs_explicitly }}
@@ -4282,7 +4283,8 @@ jobs:
       - name: Resolve comparison source
         id: baseline
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          # The selection baseline is the last push that passed, so a superseded run cannot hide a native change.
+          BASE_SHA: ${{ needs.ci_plan.outputs.base_sha || github.event.before }}
         run: |
           base="$BASE_SHA"
           if [[ -z "$base" || "$base" =~ ^0+$ ]]; then base="$(git rev-parse HEAD^)"; fi

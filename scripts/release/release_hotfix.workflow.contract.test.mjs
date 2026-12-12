@@ -87,6 +87,13 @@ test('native runtime policy consumes the canonical mobile selection and the affe
     assert.equal(Function('inputs', 'needs', 'github', `return (${condition});`)({select_jobs_explicitly: false}, needs, {event_name: 'push'}), true);
   }
   assert.equal(selected(['apps/server/sources/server.ts']), false);
+  assert.equal(jobs.ci_plan.outputs.base_sha, '${{ steps.baseline.outputs.base_sha }}');
+  const compareFrom = jobs['native-runtime-policy'].steps.find(step => step.id === 'baseline').env.BASE_SHA.replace(/^\$\{\{\s*|\s*\}\}$/gu, '');
+  const baseline = base_sha => Function('needs', 'github', `return (${compareFrom});`)(
+    {ci_plan: {outputs: {base_sha}}}, {event: {pull_request: {base: {}}, before: 'superseded-push'}},
+  );
+  assert.equal(baseline('last-green-push'), 'last-green-push', 'a superseded push must not hide its native change');
+  assert.equal(baseline(''), 'superseded-push');
   const gate = jobs.gate.steps.find(step => step.run?.includes('preReleaseSelection'));
   assert.ok(gate, 'affected gate must consume selected checks');
   const script = gate.run.split("<<'NODE'\n")[1].replace(/\nNODE\s*$/u, '');
