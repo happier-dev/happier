@@ -1,8 +1,12 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import nacl from 'tweetnacl';
+import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { decryptWithDataKey, encryptWithDataKey } from '../../../cli/src/api/encryption';
 
 import { PLUGIN_COLLECTION_USAGE_EXPAND_MIGRATION } from '../../sources/app/plugins/data/collections/usageTotalsBackfill';
 import { createDbMaintenanceClient, type PrismaClientType } from '../../sources/storage/prisma';
@@ -102,6 +106,71 @@ function deploySqlite(stage: string, databaseUrl: string) {
         runSchemaSync: async () => {},
     });
 }
+
+it('retains the original personal Artifact IDs, versions and content in both Account modes', async () => {
+    const stage = await mkdtemp(join(tmpdir(), 'happier-released-artifacts-sqlite-'));
+    const databasePath = join(stage, 'home.sqlite');
+    const databaseUrl = 'file:' + databasePath;
+    const client = await createDbMaintenanceClient('sqlite', databaseUrl);
+    try {
+        await stageMigrations('sqlite', stage, Object.keys(released.providers.sqlite));
+        await applySqliteMigrations({ databasePath, migrationsDir: join(stage, 'migrations') });
+        const keyPair = nacl.box.keyPair();
+        const dataKey = randomBytes(32);
+        const header = { v: 1, kind: 'artifact.legacy', title: 'Release notes' };
+        const body = { body: 'Retained personal notes' };
+        const e2eeEnvelope = sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'artifact',
+            dataKey, recipientPublicKey: keyPair.publicKey, randomBytes });
+        const fixtures = [
+            { mode: 'e2ee', header: encryptWithDataKey(header, dataKey), body: encryptWithDataKey(body, dataKey), dataEncryptionKey: e2eeEnvelope },
+            { mode: 'plain', header: Buffer.from(encodePlainArtifactStoredContent(header), 'base64'),
+                body: Buffer.from(encodePlainArtifactStoredContent(body), 'base64'),
+                dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64') },
+        ] as const;
+        const retained = [];
+        for (const fixture of fixtures) {
+            const id = randomUUID();
+            const accountId = `released-${fixture.mode}-owner`;
+            const headerVersion = 2;
+            const bodyVersion = 4;
+            const seq = 6;
+            await client.$executeRaw`INSERT INTO "Account" ("id", "encryptionMode", "updatedAt")
+                VALUES (${accountId}, ${fixture.mode}, CURRENT_TIMESTAMP)`;
+            await client.$executeRaw`INSERT INTO "Artifact"
+                ("id", "accountId", "header", "body", "dataEncryptionKey", "headerVersion", "bodyVersion", "seq", "updatedAt")
+                VALUES (${id}, ${accountId}, ${fixture.header}, ${fixture.body}, ${fixture.dataEncryptionKey},
+                    ${headerVersion}, ${bodyVersion}, ${seq}, CURRENT_TIMESTAMP)`;
+            retained.push({ id, accountId, headerVersion, bodyVersion, seq, fixture });
+        }
+
+        await deploySqlite(stage, databaseUrl);
+
+        for (const { id, accountId, headerVersion, bodyVersion, seq, fixture } of retained) {
+            const artifact = await client.artifact.findUniqueOrThrow({ where: { id }, select: {
+                id: true, accountId: true, header: true, body: true, dataEncryptionKey: true,
+                headerVersion: true, bodyVersion: true, seq: true, account: { select: { encryptionMode: true } },
+            } });
+            expect(artifact).toMatchObject({ id, accountId, headerVersion, bodyVersion, seq,
+                account: { encryptionMode: fixture.mode } });
+            expect(Buffer.from(artifact.header)).toEqual(Buffer.from(fixture.header));
+            expect(Buffer.from(artifact.body)).toEqual(Buffer.from(fixture.body));
+            expect(Buffer.from(artifact.dataEncryptionKey)).toEqual(Buffer.from(fixture.dataEncryptionKey));
+            if (fixture.mode === 'plain') {
+                expect(decodePlainArtifactStoredContent(artifact.header)).toEqual(header);
+                expect(decodePlainArtifactStoredContent(artifact.body)).toEqual(body);
+            } else {
+                const opened = openEncryptedDataKeyEnvelopeV1({ envelope: artifact.dataEncryptionKey,
+                    recipientSecretKeyOrSeed: keyPair.secretKey });
+                if (!opened) throw new Error('The released Artifact data key did not open');
+                expect(decryptWithDataKey(artifact.header, opened)).toEqual(header);
+                expect(decryptWithDataKey(artifact.body, opened)).toEqual(body);
+            }
+        }
+    } finally {
+        await client.$disconnect();
+        await rm(stage, { recursive: true, force: true });
+    }
+}, 120_000);
 
 it('upgrades a populated released Home through SQLite deploy and preserves its data', async () => {
     const stage = await mkdtemp(join(tmpdir(), 'happier-released-home-sqlite-'));
