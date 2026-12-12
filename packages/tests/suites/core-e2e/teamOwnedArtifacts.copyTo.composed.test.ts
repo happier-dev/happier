@@ -5,6 +5,7 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { BOT_TEMPLATE_DRAFT_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
 import { BotTemplateDraftResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionSchemasV1';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
@@ -13,6 +14,7 @@ import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessi
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
 
@@ -102,6 +104,49 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
             .toHaveLength(1);
     });
 
+    it.fails('admits only a destination-readable Role when making another Crew and lets a member start it (Team U3 and Presets and Crews U3/U12)', async () => {
+        const create = 'crews.create' as ActionId;
+        const read = 'crews.get' as ActionId;
+        async function createCrew(account: Account, input: unknown): Promise<string> {
+            const result = await reviewed(account, create, input);
+            if (!isRecord(result) || typeof result.crewId !== 'string') throw new Error('Crew creation omitted its identity');
+            return result.crewId;
+        }
+        const { roleId } = RoleActionOutputSchemasV1['roles.create'].parse(await reviewed(author, 'roles.create', { role: {
+            ...BUILT_IN_ROLES_V1.builder, name: 'Private Crew instructions', instructions: 'Consult my private readiness list.',
+        } }));
+        const lead = { rowId: randomUUID(), as: 'session', roleId, label: 'Release lead', job: 'Check the release evidence' };
+        const original = { name: 'Private release Crew', lead, members: [] };
+        const originalId = await createCrew(author, { crew: original });
+        const originalRead = await reviewed(author, read, { crewId: originalId });
+        const owner = { kind: 'team', teamId };
+        const attempt = { owner, crew: { ...original, name: 'Team release Crew' } };
+        fixture.takeRequestObservations();
+        expect(await author.executeReviewed(create, attempt)).toMatchObject({ ok: false,
+            errorCode: expect.stringMatching(/(?:role.*(?:not_shared|unavailable)|not_shared)/) });
+        expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'POST' && path === '/v1/artifacts'))
+            .toEqual([]);
+
+        const selected = { ...attempt, crew: { ...attempt.crew, lead: { ...lead, roleId: 'assistant' } } };
+        expect(await reader.executeReviewed(create, selected)).toMatchObject({ ok: false });
+        fixture.takeRequestObservations();
+        const copyId = await createCrew(author, selected);
+        expect(copyId).not.toBe(originalId);
+        expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'POST' && path === '/v1/artifacts'))
+            .toHaveLength(1);
+        expect(await reviewed(reader, read, { crewId: copyId })).toMatchObject({ crew: selected.crew });
+        expect(await reviewed(author, read, { crewId: originalId })).toEqual(originalRead);
+
+        const readerMachine = await fixture.enrollDaemon(reader, { env: { HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath() } });
+        const created = await reader.executeAsPerson('session.spawn_new', { crewId: copyId,
+            executionTarget: readerMachine.target, directory: { kind: 'path', path: readerMachine.workspaceDir },
+            terminal: { mode: 'plain' } });
+        if (!created.ok) throw new Error(`The copy recipient could not start the Crew: ${created.errorCode}`);
+        const birth = SessionSpawnNewActionResultV1Schema.parse(created.result);
+        if (birth.type !== 'success') throw new Error(`The copy recipient's Crew birth settled ${birth.type}`);
+        expect(await reader.readSessionMetadata(birth.sessionId)).toMatchObject({ machineId: readerMachine.target.machineId });
+    });
+
     describe('release-bound Bot template', () => {
         let machine: Awaited<ReturnType<TeamSetupFFixture['enrollDaemon']>>;
         let original: ReturnType<typeof BotTemplateDraftResultV1Schema.parse>;
@@ -111,6 +156,7 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
 
         async function startDraftSource() {
             const started = await author.executeAsPerson('session.spawn_new', { executionTarget: machine.target,
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
                 directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' } });
             if (!started.ok) throw new Error(`Bot template source refused: ${started.errorCode}`);
             const birth = SessionSpawnNewActionResultV1Schema.parse(started.result);
@@ -119,7 +165,7 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
         }
 
         beforeAll(async () => {
-            machine = await fixture.enrollDaemon(author);
+            machine = await fixture.enrollDaemon(author, { env: { HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath() } });
             const sourceSessionRef = await startDraftSource();
             const drafted = await author.executeAsPerson(BOT_TEMPLATE_DRAFT_ACTION_ID_V1, { sourceSessionRef, content });
             if (!drafted.ok) throw new Error(`Personal draft refused: ${drafted.errorCode}`);
