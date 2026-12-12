@@ -1848,6 +1848,22 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     // the same typed failures, and a repair draft only for canonical issues.
     const openImportedWorkflowSource = React.useCallback(async (source: string, draft: WorkflowEditorDraft,
         sourceIsCurrent: () => boolean) => {
+        const openReviewDraft = (review: WorkflowEditorDraft) => {
+            if (!sourceIsCurrent()) return;
+            if (sourceKind === 'saved') {
+                if (!accountLifetime?.isCurrent()) return;
+                const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({ name: review.name, draft: review }, accountLifetime);
+                router.pushRetainingCurrent({ pathname: '/workflows/new', params: {
+                    definitionDraftSeedId, serverId: accountLifetime.scope.serverId,
+                } } as never);
+                return;
+            }
+            savedDraftRef.current = null;
+            setSaved(null);
+            setSelection(EMPTY_WORKFLOW_EDITOR_VIEW_STATE);
+            if (snapshotRef.current !== null) persistSnapshot({ ...snapshotRef.current, draft: review });
+            setDraft(review);
+        };
         let imported: WorkflowImportResult;
         try {
             imported = await importWorkflowDocumentViaAction({ source, currentDraft: draft, draftId: randomUUID() });
@@ -1870,14 +1886,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 props: {
                     issues: imported.issues,
                     ...(imported.repairDraft === undefined ? {} : { repairDraft: imported.repairDraft }),
-                    onOpenRepair: (repairDraft) => {
-                        if (!sourceIsCurrent()) return;
-                        savedDraftRef.current = null;
-                        setSaved(null);
-                        setSelection(EMPTY_WORKFLOW_EDITOR_VIEW_STATE);
-                        if (snapshotRef.current !== null) persistSnapshot({ ...snapshotRef.current, draft: repairDraft });
-                        setDraft(repairDraft);
-                    },
+                    onOpenRepair: openReviewDraft,
                 },
                 closeOnBackdrop: true,
                 chrome: {
@@ -1890,12 +1899,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             });
             return;
         }
-        savedDraftRef.current = null;
-        setSaved(null);
-        setSelection(EMPTY_WORKFLOW_EDITOR_VIEW_STATE);
-        if (snapshotRef.current !== null) persistSnapshot({ ...snapshotRef.current, draft: imported.draft });
-        setDraft(imported.draft);
-    }, [draftStore, persistSnapshot]);
+        openReviewDraft(imported.draft);
+    }, [accountLifetime, persistSnapshot, router, sourceKind]);
 
     const handleImportJson = React.useCallback(() => {
         const draft = draftStore.get();

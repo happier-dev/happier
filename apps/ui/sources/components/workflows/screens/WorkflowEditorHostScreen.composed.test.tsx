@@ -5908,6 +5908,38 @@ describe('WorkflowEditorHostScreen composition', () => {
             await screen.unmount();
         });
 
+        it('pastes into a separate unsaved review without replacing the open saved Workflow', async () => {
+            const boundary = await serveMountedDraftActionHome();
+            const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+            await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
+            const original = readBodyProps()!.draftStore.get();
+            const { setStringAsync } = await import('expo-clipboard');
+            await setStringAsync(JSON.stringify({ kind: 'happier.workflow', version: 1,
+                definition: createWorkflowDefinitionFixture({ blocks: [{
+                    kind: 'wait', id: 'pasted', document: { text: 'Portable review', references: [], attachments: [] },
+                }] }) }));
+            try {
+                const paste = readBodyProps()?.menuActions?.find(action => action.id === 'paste');
+                expect(paste).toBeDefined();
+                await act(async () => paste?.onSelect());
+                await waitForHomeGovernance(() => expect(routerSpy.push).toHaveBeenCalledWith({
+                    pathname: '/workflows/new',
+                    params: { definitionDraftSeedId: expect.any(String), serverId: boundary.scope.serverId },
+                }));
+                expect(readBodyProps()?.draftStore.get()).toBe(original);
+                expect(readBodyProps()?.saveStatus?.kind).toBe('saved');
+                const [route] = routerSpy.push.mock.calls.at(-1)! as [{ params: { definitionDraftSeedId: string } }];
+                await screen.update(<WorkflowEditorHostScreen source={{ kind: 'new', definitionDraftSeedId: route.params.definitionDraftSeedId }} />);
+                expect(readBodyProps()?.draftStore.get()).toMatchObject({ blocks: [expect.objectContaining({ id: 'pasted' })] });
+                expect(readBodyProps()?.currentWorkflowRef).toBeNull();
+                expect(readBodyProps()?.saveStatus?.kind).toBe('unsaved');
+                expect(boundary.creates).toHaveLength(0);
+                expect(boundary.updates).toHaveLength(0);
+            } finally {
+                await screen.unmount();
+            }
+        });
+
         it('starts fresh history when import opens a different review document', async () => {
             await serveMountedDraftActionHome();
             const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new' }} />);
