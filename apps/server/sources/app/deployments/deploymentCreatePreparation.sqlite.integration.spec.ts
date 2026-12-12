@@ -1,15 +1,19 @@
 import { selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import nacl from 'tweetnacl';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, encodePlainArtifactStoredContent,
     DeploymentTargetLinkInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema, SOCKET_RPC_EVENTS,
-    ArtifactJsonCreateHttpInputV1Schema, ArtifactJsonUpdateHttpInputV1Schema } from '@happier-dev/protocol';
+    ArtifactJsonCreateHttpInputV1Schema, ArtifactJsonUpdateHttpInputV1Schema, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { EnvironmentSecretClientBindingsInputV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { ExternalActionExecutionAuthorizationBindingV1Schema, projectDeploymentPreparationAdmissionV1,
@@ -52,6 +56,10 @@ import { createProjectSourceInTx, readProjectSourceInTx } from '@/app/projects/s
 import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { createExternalActionAuthorizedRequestHeaders } from '../../../../cli/src/api/externalActionExecutionAuthorization';
+import { createAccountArtifactStore } from '../../../../cli/src/api/artifacts/accountArtifactStore';
+import { runWithServerHttpBaseUrl } from '../../../../cli/src/api/client/serverHttpBaseUrl';
+import { createDeploymentPreparationContentArtifactIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { createDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { listDeploymentTargetLinksInTx } from './deploymentTargetLinkReadService';
 import { isDeploymentPreparationAuthorizedInTx, isDeploymentPreparationHttpPurposeInTx,
@@ -926,6 +934,83 @@ describe('reviewed create preparation authority', () => {
         expect(await verifyExternalActionDomainExecutionRequest(proof({ ...body, private: true }))).toBeNull();
         expect(await verifyExternalActionDomainExecutionRequest(proof(body, `${path}?scope=other`))).toBeNull();
         expect(await verifyExternalActionDomainExecutionRequest(proof(body, path, 'deployments.environments.get'))).toBeNull();
+    });
+
+    it.each(['preview', 'apply'] as const)('reads Account encryption currentness before a signed Compose Create in %s mode', async mode => {
+        const f = await fixture();
+        const account = await createRotatedE2eeAccount({ existingAccountId: f.actor.id, seed: mode === 'preview' ? 210 : 211 });
+        const machineKey = nacl.randomBytes(32);
+        await db.machine.update({ where: { id: f.machine.id }, data: { active: true,
+            metadata: 'encrypted-content',
+            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,
+                recipientPublicKey: account.retiredContent.publicKey, randomBytes: nacl.randomBytes }),
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+        const { copyFrom: _copy, ...base } = f.input;
+        const input = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ ...base, mode,
+            definition: { from: 'compose', document: 'services: {app: {image: nginx:1}}', profiles: [], services: ['app'] },
+            controllerMachineId: f.machine.id, retainPreviousDeployments: 3 });
+        const actionId = f.binding.actionId;
+        const { target, requestId } = f.binding;
+        const encryption = { type: 'dataKey' as const, publicKey: account.retiredContent.publicKey,
+            machineKey: account.retiredContent.secretKey, contentRoot: account.rotatedRoot };
+        const envelope = sealExternalActionRequestV2({ input, material: { ...encryption, machineKey }, randomBytes: nacl.randomBytes,
+            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            binding: { serverIdentityId: serverId, actionId, accountId: f.actor.id, target, requestId,
+                authentication: { kind: 'account', tokenEpoch: f.actor.tokenEpoch } } });
+        const token = await auth.createToken(f.actor.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        await withAuthenticatedTestApp(app => {
+            registerExternalActionRoutes(app, { dispatch: async () => { throw new Error('Unexpected daemon dispatch'); } });
+            registerAccountEncryptionRoutes(app);
+            registerDeploymentRoutes(app);
+            artifactsRoutes(app);
+        }, async app => {
+            const minted = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
+                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, envelope, machineId: f.machine.id } });
+            expect(minted.statusCode, minted.statusCode === 200 ? undefined : minted.body).toBe(200);
+            const authorization = minted.json<Awaited<ReturnType<typeof auth.mintExternalActionExecutionAuthorization>>>();
+            expect(authorization.binding.deploymentPreparationAdmission).toMatchObject({
+                operation: 'create', mode, source: { id: f.destination.source.id },
+            });
+            const sign = (request: Readonly<{ method: string; path: string; body?: unknown }>, effectActionId = actionId,
+                signer: Pick<typeof f, 'machine' | 'key'> = f) => createExternalActionAuthorizedRequestHeaders({
+                authorization, effectActionId, target, installationId: signer.machine.installationId!,
+                ...request, privateKey: signer.key.secretKey,
+            });
+            const send = (path: string, effectActionId = actionId, signer: Pick<typeof f, 'machine' | 'key'> = f) =>
+                app.inject({ method: 'GET', url: path, headers: sign({ method: 'GET', path }, effectActionId, signer) });
+            const bearer = await app.inject({ method: 'GET', url: ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
+                headers: { authorization: `Bearer ${token}` } });
+            expect(bearer.statusCode).toBe(200);
+            const queryless = await send(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1);
+            expect(queryless.statusCode, queryless.body).toBe(200);
+            // The CLI reads identity first, then its E2EE Artifact writer asks for the seal recipient.
+            if (mode === 'apply') {
+                const url = await app.listen({ host: '127.0.0.1', port: 0 });
+                const store = createAccountArtifactStore({ serverIdentityId: serverId,
+                    accountContent: { accountId: f.actor.id, encryption },
+                    getAccountEncryptionMode: async () => 'e2ee' });
+                const artifactId = createDeploymentPreparationContentArtifactIdV1(authorization.binding, 'environment');
+                const created = await runWithServerHttpBaseUrl(url, () => store.create({
+                    artifactId, header: { kind: 'deployment-environment.v1', title: input.name },
+                    body: JSON.stringify(createDeploymentEnvironmentDetailV1().content),
+                    authorizationHeaders: async request => sign(request),
+                }));
+                expect(created.artifactId).toBe(artifactId);
+            } else {
+                const seal = await send(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1);
+                expect(seal.statusCode, seal.body).toBe(200);
+                expect(seal.json()).toMatchObject({ mode: 'e2ee', signedXWingRecipient: { binding: { accountId: f.actor.id } } });
+            }
+            const foreign = await fixture();
+            for (const refused of [
+                await send(`${ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1}&extra=1`),
+                await send(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, 'machines.services.list'),
+                await send(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, actionId, foreign),
+                await send(`/v1/deployments/environments/${foreign.original.id}?serverId=${serverId}`),
+            ]) expect(refused.statusCode, refused.body).toBe(401);
+        }, { authentication: 'real' });
     });
 
     it('admits queryless GET /v1/account/encryption/currentness for deployments.targets.link preparation and refuses query-bearing, non-GET, reviewed-child, unrelated, and foreign reads', async () => {

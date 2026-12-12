@@ -1,5 +1,6 @@
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { isAccountEncryptionCurrentnessHttpRead } from '@/app/auth/accountEncryptionCurrentnessHttpRead';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import * as deploymentActionIds from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import * as managedIds from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -1890,6 +1891,8 @@ export async function readDeploymentCreateHttpPurposeInTx(tx: Tx, binding: Exter
     if (effectActionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1)
         return admit(await isDeploymentEnvironmentHttpReadInAdmittedScopeInTx(tx, binding, proof));
     if (method === 'GET' && proof.body === undefined) {
+        if (binding.actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 && effectActionId === binding.actionId
+            && isAccountEncryptionCurrentnessHttpRead(proof)) return admit(true);
         // The root prepares its captured preview template before allocation;
         // a reviewed storage child reads only the Environment this root creates.
         if (await isDeploymentEnvironmentHttpReadInAdmittedScopeInTx(tx, binding, proof, false, undefined, childEffect)) return admit(true);
