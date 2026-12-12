@@ -8,6 +8,7 @@ import {
     type ActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 export type PluginAccountDataEraseRecoveryExecute = ReturnType<typeof createFrontDoorActionExecute>;
@@ -39,15 +40,8 @@ function completedMessage(changed: boolean): string {
         : t('settingsPlugins.accountDataErase.completedEmpty');
 }
 
-function incompletePrompt(result: unknown): Readonly<{ title: string; body: string }> {
-    const parsed = PluginAccountDataEraseActionOutputV1Schema.safeParse(result);
-    if (!parsed.success) {
-        return {
-            title: t('settingsPlugins.accountDataErase.unavailableTitle'),
-            body: t('settingsPlugins.accountDataErase.unavailableBody'),
-        };
-    }
-    return parsed.data.status === 'failed'
+function incompletePrompt(status: 'failed' | 'partial'): Readonly<{ title: string; body: string }> {
+    return status === 'failed'
         ? {
             title: t('settingsPlugins.accountDataErase.failedTitle'),
             body: t('settingsPlugins.accountDataErase.failedBody'),
@@ -56,12 +50,6 @@ function incompletePrompt(result: unknown): Readonly<{ title: string; body: stri
             title: t('settingsPlugins.accountDataErase.partialTitle'),
             body: t('settingsPlugins.accountDataErase.partialBody'),
         };
-}
-
-function parseCompletedOutput(result: ActionExecuteResult) {
-    if (!result.ok) return null;
-    const parsed = PluginAccountDataEraseActionOutputV1Schema.safeParse(result.result);
-    return parsed.success ? parsed.data : null;
 }
 
 /**
@@ -137,16 +125,24 @@ export function createPluginAccountDataEraseRecoveryController(
                     return;
                 }
                 if (!isCurrent(controller)) return;
-                if (!actionResult.ok && isActionApprovalDeclinedErrorCode(actionResult.errorCode)) return;
+                if (!actionResult.ok) {
+                    if (isActionApprovalDeclinedErrorCode(actionResult.errorCode)) return;
+                    alertActionExecutionFailure(actionResult, {
+                        fallbackMessage: t('settingsPlugins.accountDataErase.unavailableBody'),
+                        alert: dependencies.modal.alert.bind(dependencies.modal),
+                    });
+                    return;
+                }
 
-                const output = parseCompletedOutput(actionResult);
-                if (!output) {
+                const parsed = PluginAccountDataEraseActionOutputV1Schema.safeParse(actionResult.result);
+                if (!parsed.success) {
                     dependencies.modal.alert(
                         t('settingsPlugins.accountDataErase.unavailableTitle'),
                         t('settingsPlugins.accountDataErase.unavailableBody'),
                     );
                     return;
                 }
+                const output = parsed.data;
                 if (output.status === 'reviewRequired') {
                     const dispositions = await reviewManagedResourceRemoval(output.resources, dependencies.modal);
                     if (!dispositions || !isCurrent(controller)) return;
@@ -163,7 +159,7 @@ export function createPluginAccountDataEraseRecoveryController(
                     return;
                 }
 
-                const prompt = incompletePrompt(output);
+                const prompt = incompletePrompt(output.status);
                 dependencies.modal.alert(prompt.title, prompt.body);
                 return;
             }

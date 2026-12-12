@@ -59,7 +59,7 @@ function createHarness(params?: Readonly<{
     const modal = {
         prompt: vi.fn(async () => params?.promptResult ?? null),
         confirm: vi.fn(async () => confirms.shift() ?? false),
-        alert: vi.fn(),
+        alert: vi.fn<PluginAccountDataEraseRecoveryDependencies['modal']['alert']>(),
     };
     const execute = vi.fn<(...args: Parameters<PluginAccountDataEraseRecoveryExecute>) => ReturnType<PluginAccountDataEraseRecoveryExecute>>(
         async () => results.shift() ?? completedResult(),
@@ -112,6 +112,23 @@ describe('createPluginAccountDataEraseRecoveryController', () => {
         expect(harness.execute).toHaveBeenCalledOnce();
         expect(harness.modal.confirm).not.toHaveBeenCalled();
         expect(harness.modal.alert).not.toHaveBeenCalled();
+    });
+
+    it('preserves the typed erase refusal in the mounted Technical details', async () => {
+        const harness = createHarness({ executeResults: [{
+            ok: false,
+            error: 'approval_context_unavailable',
+            errorCode: 'approval_context_unavailable',
+            requestId: 'erase-request',
+        }] });
+
+        await harness.controller.eraseKnownPlugin('example.plugin');
+
+        const details = harness.modal.alert.mock.calls[0]?.[2]?.find((button) => button.quiet);
+        expect(details?.onPress).toBeTypeOf('function');
+        details?.onPress?.();
+        expect(harness.modal.alert.mock.calls[1]?.[1]).toContain('approval_context_unavailable');
+        expect(harness.modal.alert.mock.calls[1]?.[1]).toContain('erase-request');
     });
 
     it('presents a transition-cleanup pending result without re-executing the Action, then allows a distinct later invocation', async () => {

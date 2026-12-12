@@ -525,6 +525,7 @@ export function presentActionExecutionResult(result: ActionExecuteResult): void 
 export function alertActionExecutionFailure(failure: PluginUiActionFailureV1, options?: FailurePresentationOptions & Readonly<{
     fallbackMessage?: string;
     recovery?: Parameters<typeof alertActionFailure>[0]['recovery'];
+    alert?: Parameters<typeof alertActionFailure>[1];
 }>): void {
     if (isDemoUnavailable(failure)) {
         presentDemoUnavailableNotice();
@@ -540,5 +541,5 @@ export function alertActionExecutionFailure(failure: PluginUiActionFailureV1, op
         },
         failureCause: failure.failureCause,
         recovery: options?.recovery,
-    });
+    }, options?.alert);
 }
