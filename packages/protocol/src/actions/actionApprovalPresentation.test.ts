@@ -22,6 +22,7 @@ import { createTriageSelectedPrStartApprovalInput } from '../../../plugins/triag
 import { SharedSavedSecretRefV1Schema } from '../machines/managed/providerFactsV1.js';
 import { computeWorkspaceSyncPolicyDigest } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import { readBuiltinWidgetDescriptorV1 } from '../widgets/builtinWidgetDescriptorV1.js';
+import { buildApprovalDecisionResult } from './executor/approvalResults.js';
 
 describe('approval field presentation', () => {
   it.each([
@@ -225,6 +226,24 @@ describe('approval field presentation', () => {
     });
 
     expect(projectApprovalExecutionForObservation(request)).toMatchObject({ effectAttempted: false });
+  });
+
+  it('shows the value-free Saved Secret deletion result after approval', () => {
+    const request = ApprovalRequestV2Schema.parse({
+      v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 3, createdBy: { surface: 'cli' },
+      actionId: 'secrets.delete', actionArgs: { secretId: 'resource-id', expectedUpdatedAt: 1 }, summary: 'Delete Saved Secret',
+      executionOriginV1: {
+        v: 1, authority: 'account_automation', caller: { kind: 'host' },
+        requestId: 'delete-request', surface: 'cli', serverId: 'home', actionId: 'secrets.delete',
+      },
+      decision: { kind: 'approve', decidedAtMs: 2 },
+      execution: { executedAtMs: 3, ok: true, result: { deleted: true } },
+    });
+
+    expect(buildApprovalDecisionResult(request)).toMatchObject({
+      ok: true, result: { status: 'executed', execution: { ok: true, result: { deleted: true } } },
+    });
+    expect(projectApprovalRequestForPublicRead(request).execution?.result).toEqual({ deleted: true });
   });
 
   it('preserves admitted current target receipt metadata without disclosing legacy V1 actor claims', () => {

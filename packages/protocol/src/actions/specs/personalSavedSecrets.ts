@@ -65,7 +65,9 @@ function createPersonalSavedSecretActionSpecsV1() {
     commands: [{ path: ['secrets', 'create'], positionals: ['name'], visibility: 'canonical' as const }] } },
   { ...secretSpec('secrets.update', 'Update private Saved Secret'), cli: { acceptsServerId: true, inputSchema: secretCli,
     commands: [{ path: ['secrets', 'update'], positionals: ['secretId'], visibility: 'canonical' as const }] } },
-  { ...secretSpec('secrets.delete', 'Delete private Saved Secret'), cli: { acceptsServerId: true,
+  { ...secretSpec('secrets.delete', 'Delete private Saved Secret'),
+    projectObservationOutput: raw => outputs['secrets.delete'].safeParse(raw).data ?? {},
+    cli: { acceptsServerId: true,
     inputSchema: z.extend(z.omit(secretCli, { rename: true, source: true }), {
       confirmedUnreadableReferences: inputs['secrets.delete'].shape.confirmedUnreadableReferences,
     }),
