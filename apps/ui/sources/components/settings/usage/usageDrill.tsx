@@ -37,17 +37,19 @@ export function usageDrillFromPageFilters(
   };
 }
 
-const UsageDrillContext = React.createContext<UsageDrill | null>(null);
+const UsageDrillContext = React.createContext<(UsageDrill & Readonly<{
+  selectLayout?: (layoutId: string) => Promise<boolean>;
+}>) | null>(null);
 export const UsageDrillProvider = UsageDrillContext.Provider;
 
-/** Opens one named Usage view: in place on the Usage page (its route owns the selection), or the Usage page from elsewhere. */
+/** A mounted Account Usage view lends its admitted layout command. Elsewhere, open the Usage destination. */
 export function useUsageOpenView(layoutId: string): () => void {
-  const onPage = React.useContext(UsageDrillContext) !== null;
+  const selectLayout = React.useContext(UsageDrillContext)?.selectLayout;
   const router = useRouter();
   return React.useCallback(() => {
-    if (onPage) router.setParams({ layoutId });
+    if (selectLayout) void selectLayout(layoutId);
     else router.push(buildUsageSettingsRouteTarget({ layoutId }) as Parameters<typeof router.push>[0]);
-  }, [onPage, router, layoutId]);
+  }, [selectLayout, router, layoutId]);
 }
 
 /**

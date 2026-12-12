@@ -98,7 +98,7 @@ import type { Socket } from 'socket.io-client';
 import { currentUiContextCommandClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 
-const currentRoute = vi.hoisted(() => ({ segments: ['(app)', 'settings', 'usage'], params: {} as Record<string, string> }));
+const currentRoute = vi.hoisted(() => ({ segments: ['(app)', 'settings', 'usage'], params: {} as Record<string, string>, reset: () => {} }));
 
 const usageBodyPlatform = vi.hoisted(() => ({
     web: null as typeof import('./widgets/UsageWidgetBodyHost.web')['UsageWidgetBody'] | null,
@@ -113,8 +113,10 @@ vi.mock('./widgets/UsageWidgetBodyHost', async importOriginal => {
 
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ pathname: '/settings/usage',
-        segments: () => currentRoute.segments, params: () => currentRoute.params }).module;
+    const route = createExpoRouterMock({ pathname: '/settings/usage',
+        segments: () => currentRoute.segments, params: () => currentRoute.params });
+    currentRoute.reset = route.resetParams;
+    return route.module;
 });
 
 vi.mock('socket.io-client', async importOriginal =>
@@ -1273,13 +1275,27 @@ describe('mounted Usage page scope commands', () => {
     it('changes the viewer accounting lens without reading or writing layout Artifacts', async () => {
         const { screen, artifact } = await mountMetricLayout(false);
         const artifactRequests = () => home!.httpRequests.filter(request => request.path.startsWith('/v1/artifacts'));
+        const settingsWrites = () => home!.httpRequests.filter(request => request.method !== 'GET' && request.path.endsWith('/account/settings'));
         await waitForHomeGovernance(() => {
             expect(screen.findByType(UsageFilterBar).props.metricPending).toBe(false);
             expect(screen.findHostByTestId('usage-filters.metric:cost')).toBeTruthy();
+            expect(screen.findByType(UsageFilterBar).props.metric).toBe('tokens');
         });
         await flushHookEffects({ cycles: 20 });
         const saved = artifact.layout();
         const before = artifactRequests().length;
+        const settingsWritesBefore = settingsWrites().length;
+        const scope = { serverId: home!.homes.a!.id, accountId: 'account-a' };
+        const { settings, settingsVersion, applySettingsForScope } = getStorage().getState();
+        const nextVersion = (settingsVersion ?? 0) + 1;
+        await act(async () => applySettingsForScope(scope, { ...settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
+            v: 1, actions: { 'ui.current_context.command.invoke': { disabledSurfaces: ['ui'] } },
+        }) }, nextVersion));
+        await screen.pressByTestIdAsync('usage-filters.metric:cost');
+        await flushHookEffects({ cycles: 10 });
+        expect(screen.findByType(UsageFilterBar).props.metric).toBe('tokens');
+
+        await act(async () => applySettingsForScope(scope, settings, nextVersion + 1));
         await screen.pressByTestIdAsync('usage-filters.metric:cost');
         await waitForHomeGovernance(() => {
             const bar = screen.findByType(UsageFilterBar).props;
@@ -1290,6 +1306,7 @@ describe('mounted Usage page scope commands', () => {
         expect.soft(artifactRequests().slice(before).map(({ method, path }) => ({ method, path }))).toEqual([]);
         expect.soft(artifact.writes).toHaveLength(0);
         expect.soft(artifact.layout()).toEqual(saved);
+        expect(settingsWrites()).toHaveLength(settingsWritesBefore);
     });
 
     it('delivers the visit accounting lens to the installed card through toolbar and agent without writing its layout', async () => {
@@ -3469,6 +3486,50 @@ describe('mounted Usage page scope commands', () => {
         await act(async () => { navigate('coach'); });
         await vi.waitFor(() => expect(widgetIds()).toEqual(coach));
         expect(screen.findByType(WidgetAreaLayoutBar).props.selectedId).toBe('coach');
+    });
+
+    it('applies mounted view Action admission to the Capacity Plans link', async () => {
+        onTestFinished(currentRoute.reset);
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-capacity-plans.test', accountId: 'account-a' }],
+            route: request => request.path === '/v1/features' || request.path === '/v1/features/authenticated'
+                ? Response.json(createRootLayoutFeaturesResponse())
+                : request.path === '/v1/kv/bulk' ? Response.json({ values: [] })
+                : request.path === '/v2/usage/query' ? Response.json(accounting)
+                : createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+        const { UsageSettingsScreen } = await import('../../../app/(app)/settings/usage');
+        const screen = await renderMeasuredPage(<InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <CurrentContextPort /><UsageSettingsScreen />
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>);
+        const { sync } = await import('@/sync/sync');
+        await sync.awaitBootstrapForegroundAcquisition();
+        const selectedView = () => screen.findByType(WidgetAreaLayoutBar).props.selectedId;
+        const plansLinkId = await waitForHomeGovernance(() => {
+            const link = screen.findAll(node => typeof node.type === 'string' && typeof node.props.testID === 'string'
+                && node.props.testID.endsWith('.plansLink'))[0];
+            expect(link).toBeDefined();
+            return link!.props.testID as string;
+        });
+        const state = getStorage().getState();
+        const scope = { serverId: server.id, accountId: 'account-a' };
+        const settings = state.settings;
+        const settingsVersion = state.settingsVersion ?? 0;
+        await act(async () => state.applySettingsForScope(scope, { ...settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
+            v: 1, actions: { 'ui.current_context.command.invoke': { disabledSurfaces: ['ui'] } },
+        }) }, settingsVersion + 1));
+        expect(selectedView()).toBe('overview');
+        await screen.pressByTestIdAsync(plansLinkId);
+        await flushHookEffects({ cycles: 10 });
+        expect(selectedView()).toBe('overview');
+
+        await act(async () => state.applySettingsForScope(scope, settings, settingsVersion + 2));
+        await screen.pressByTestIdAsync(plansLinkId);
+        await waitForHomeGovernance(() => expect(selectedView()).toBe('plans'));
     });
     it.each(['overview', 'work'])('admits the personalized %s once and selects from a closing menu across a page republish', async layoutId => {
         socketBoundary = installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary, {

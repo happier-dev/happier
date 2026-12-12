@@ -503,7 +503,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   const pageReadRetry = useUsageWidgetPageRetry();
   const homeUnavailable = useActiveHomeUnavailable();
   const historyRead = useUsageWidgetBatchHistory(props.admittedPeriod, props.sessionId);
-  const { publication, selectLayout, selectPeriod, selectCostBasis, selectFilter, retryRead, retryLayouts, history } = usePublishUsageWidgetPageContext({
+  const { publication, selectLayout, selectVisitMetric, selectPeriod, selectCostBasis, selectFilter, retryRead, retryLayouts, history } = usePublishUsageWidgetPageContext({
     page,
     authority: props.authority,
     layoutId: selectedLayoutId,
@@ -530,7 +530,10 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   const clearSession = React.useCallback((context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => {
     void selectFilter(USAGE_SESSION_CLEAR_COMMAND.field, USAGE_SESSION_CLEAR_COMMAND.id, context, invocation);
   }, [selectFilter]);
-  const drill = React.useMemo(() => usageDrillFromPageFilters(admittedFilters), [admittedFilters]);
+  const drill = React.useMemo(() => ({
+    ...usageDrillFromPageFilters(admittedFilters),
+    selectLayout: session ? undefined : selectPublishedLayout,
+  }), [admittedFilters, selectPublishedLayout, session]);
   const agentFilterOptions = scopeFilters.find(filter => filter.field === 'agents')?.options;
   const { theme } = useUnistyles();
   const agentColor = React.useMemo(() => createUsageAgentSeriesColor(theme, [
@@ -564,7 +567,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     }),
     [],
   );
-  const changeMetric = selectMetric ?? (layoutLoading ? page.setVisitMetric : null);
+  const changeMetric = selectMetric || layoutLoading ? selectVisitMetric : null;
   const metricOptions = React.useMemo(() => usageTokensCostMetricOptions(), []);
   const openScopeFilter = React.useRef<((field: UsageWidgetPageFilter['field']) => void) | null>(null);
   const canChangeScope = facts.failure?.scopeRefusal?.canChangePageScope && !page.scope.session;

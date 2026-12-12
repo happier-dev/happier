@@ -174,6 +174,7 @@ export function usePublishUsageWidgetPageContext(input: UsageWidgetPagePublicati
     /** Render beside page content; descendant command publication does not redraw that content. */
     publication: React.ReactElement;
     selectLayout(layoutId: string, callerContext?: ActionExecutorContext): Promise<boolean>;
+    selectVisitMetric(metric: UsageAccountingMetric): Promise<boolean>;
     selectPeriod(period: UsagePeriod, callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation): Promise<boolean>;
     selectCostBasis(costBasis: UsageWidgetPageScope['costBasis'], callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation): Promise<boolean>;
     selectFilter(field: string, id: string, callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation): Promise<boolean>;
@@ -263,6 +264,8 @@ export function usePublishUsageWidgetPageContext(input: UsageWidgetPagePublicati
     // The current-context owner retires commands when their declaration or authority changes.
     const selectLayout = React.useCallback((id: string, callerContext?: ActionExecutorContext) => callerContext?.signal?.aborted ? Promise.resolve(false)
         : invoke(currentPublication.current?.definitions.find(row => row.key === pageCommandKey('layout', id))?.command), [invoke]);
+    const selectVisitMetric = React.useCallback((id: UsageAccountingMetric) =>
+        invoke(currentPublication.current?.definitions.find(row => row.key === pageCommandKey('metric', id))?.command), [invoke]);
     // A foreground chooser has already admitted its command and withholds the page's
     // descriptors. Apply its intent through the same state owner with that caller;
     // asking for the hidden page command again would silently refuse the selection
@@ -289,5 +292,5 @@ export function usePublishUsageWidgetPageContext(input: UsageWidgetPagePublicati
         onPress: () => { void invoke(currentPublication.current?.definitions.find(row => row.key === pageCommandKey('history', historyOperation))?.command); },
     }, [historyRead?.text, historyRead?.label, historyRead?.failed, historyTitle, historyOperation, invoke]);
     return { publication: React.createElement(UsageWidgetPagePublication, { enrichment: publication?.enrichment ?? null }),
-        selectLayout, selectPeriod, selectCostBasis, selectFilter, retryRead, retryLayouts, history };
+        selectLayout, selectVisitMetric, selectPeriod, selectCostBasis, selectFilter, retryRead, retryLayouts, history };
 }
