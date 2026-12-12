@@ -37,15 +37,15 @@ vi.mock('@/sync/api/externalActionAccountTransport', async (importOriginal) => {
 });
 
 // Device persistence is a system boundary; retain the real draft repository.
-vi.mock('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage', () => {
-    const values = new Map<string, string>();
-    return { getSessionDraftPersistenceStorage: () => ({
-        getString: (key: string) => values.get(key),
-        getAllKeys: () => [...values.keys()],
-        set: (key: string, value: string) => { values.set(key, value); },
-        delete: (key: string) => { values.delete(key); },
-    }) };
-});
+const devicePersistence = vi.hoisted(() => new Map<string, string>());
+vi.mock('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage', () => ({
+    getSessionDraftPersistenceStorage: () => ({
+        getString: (key: string) => devicePersistence.get(key),
+        getAllKeys: () => [...devicePersistence.keys()],
+        set: (key: string, value: string) => { devicePersistence.set(key, value); },
+        delete: (key: string) => { devicePersistence.delete(key); },
+    }),
+}));
 
 const routerSpies = vi.hoisted(() => ({ navigation: [] as unknown[], back: undefined as undefined | { mockClear(): void; mock: { calls: unknown[][] } } }));
 vi.mock('expo-router', async () => {
@@ -62,6 +62,9 @@ const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMe
 
 beforeEach(() => {
     installFileFindAccountBoundaryMocks('home', 'account');
+    // A fresh device and a fresh Home per case: a retained replica of an earlier case would otherwise
+    // meet a Home that never saw its write and surface as a draft conflict.
+    devicePersistence.clear();
     projectOpenDraftServerRow = null;
     projectOpenAccountActionBoundary.capture = false;
     projectOpenAccountActionBoundary.hold = false;
@@ -402,7 +405,7 @@ describe('Project Open rendered choices', () => {
         await vi.waitFor(() => expect(screen.findByTestId('projects.open.choices')).toBeTruthy());
         const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
         expect(screen.findAllByType(AttentionBanner).find(node => node.props.testID === 'projects.open.failed')?.props.details)
-            .toContain('project_open_draft_unavailable');
+            .toContain(`${t('workflows.run.technical.failureCode')}: project_open_draft_unavailable`);
         expect(getSessionDraftSnapshot(scope, { kind: 'projectOpen', draftId: nextDraftId })).toBeNull();
     });
 
