@@ -14,6 +14,8 @@ import {
 } from '@happier-dev/protocol';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import type { MachineReachV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
@@ -301,7 +303,6 @@ describe('Agent Session message to a Session on another Machine', () => {
     ).mockImplementation(() => installedIdentity.getStore() ?? identityOf(m1));
 
     const serverId = 'cross-machine-profile';
-    let machineReach: MachineReachV1 = { kind: 'any' };
     const mints: string[] = [];
     const mintedMachines: string[] = [];
     let lastAdmission:
@@ -356,7 +357,6 @@ describe('Agent Session message to a Session on another Machine', () => {
           getCurrentTurnWorkDepth,
           actionsSettingsProvider: createActionSettingsProvider({
             accountSettings: AccountSettingsSchema.parse({
-              sessionAgentSpawnPolicyV1: { machineReach },
               // Stop is opt-in for Agents; this person turned it on, as in the #1060 replay.
               actionsSettingsV1: { v: 1, actions: { 'session.stop': {
                 enabledPlacements: [], disabledSurfaces: [], disabledPlacements: [],
@@ -578,9 +578,8 @@ describe('Agent Session message to a Session on another Machine', () => {
           },
         };
       },
-      setMachineReach: (next: MachineReachV1) => {
-        machineReach = next;
-      },
+      setMachineReach: (rule: MachineReachV1) =>
+        db.machine.update({ where: { id: m1.id }, data: { driveReach: rule } }),
       close: async () => {
         vi.restoreAllMocks();
         await app.close();
@@ -591,9 +590,19 @@ describe('Agent Session message to a Session on another Machine', () => {
   it('stores the message in the receiver Pending queue, and refuses out-of-reach and other-Account receivers', async () => {
     const f = await journey();
     try {
+      const expressions = [
+        { kind: 'pack_asset', packId: 'shipping', assetId: 'ship', version: '2', label: 'ship' },
+        { kind: 'linked_gif', providerId: 'klipy', vendorId: 'ship', label: 'Ship it', attribution: 'KLIPY' },
+      ] as const;
+      const composerAttachments = expressions.map((value, index) => ({
+        v: 1 as const, instanceId: crypto.randomUUID(), attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1,
+        key: `expression:${index}`, value,
+        presentation: { label: value.label, typeLabel: value.kind === 'pack_asset' ? 'Sticker' : 'GIF' },
+      }));
       const sent = await f.call('session.message.send', {
         sessionId: f.s2.id,
         message: 'Reply with exactly: DELIVERED',
+        structuredInput: { v: 1, composerAttachments },
       });
       const diagnostics = JSON.stringify({
         sent,
@@ -656,6 +665,7 @@ describe('Agent Session message to a Session on another Machine', () => {
             t: 'plain',
             v: {
               content: { type: 'text', text: 'Reply with exactly: DELIVERED' },
+              meta: { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: { v: 1, composerAttachments } },
             },
           },
         },
@@ -714,9 +724,10 @@ describe('Agent Session message to a Session on another Machine', () => {
       });
       expect(await f.pending(f.foreign.id)).toEqual([]);
 
-      // "This machine": the m1 daemon refuses before any admission reaches Home.
-      f.setMachineReach({ kind: 'own_machine' });
+      // "This machine": Home refuses the signed request before it reaches Pending.
+      await f.setMachineReach({ kind: 'own_machine' });
       const admitted = f.admissions.length;
+      const pendingBeforeRefusal = await f.pending(f.s2.id);
       const outOfReach = await f.call('session.message.send', {
         sessionId: f.s2.id,
         message: 'Out of reach',
@@ -724,10 +735,11 @@ describe('Agent Session message to a Session on another Machine', () => {
       expect(outOfReach, JSON.stringify(outOfReach)).toMatchObject({
         ok: false,
         errorCode: 'machine_reach_denied',
+        details: { rule: { kind: 'own_machine' } },
+        failureCause: { phase: 'session.authorization.mint', errorCode: 'machine_reach_denied', httpStatus: 403 },
       });
-      expect(JSON.stringify(outOfReach)).toContain(f.m2.id);
       expect(f.admissions).toHaveLength(admitted);
-      expect(await f.pending(f.s2.id)).toHaveLength(1);
+      expect(await f.pending(f.s2.id)).toEqual(pendingBeforeRefusal);
     } finally {
       await f.close();
     }
