@@ -202,6 +202,16 @@ export async function resolveSessionReportTrackedCorrelation(params: Readonly<{
   return windows;
 }
 
+export function sameTrackedSessionRunnerIdentity(
+  actual: ProcessIdentityWitness | null,
+  expected: ProcessIdentityWitness | null,
+): boolean {
+  if (!actual || !expected) return actual === expected;
+  return actual.pid === expected.pid
+    && actual.processStartTimeMs === expected.processStartTimeMs
+    && actual.processCommandHash === expected.processCommandHash;
+}
+
 /** A launcher's birth witness cannot establish a distinct runner PID. */
 export function resolveTrackedSessionRunnerIdentity(tracked: TrackedSession): ProcessIdentityWitness | null {
   const pid = tracked.sessionRunnerPid ?? tracked.pid;

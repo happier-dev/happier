@@ -100,15 +100,15 @@ it.skipIf(process.platform !== 'linux').each(['alive', 'gone'] as const)(
     });
     const onExit = createOnChildExited({ trackedSessionsByKey: sessions, ownerRemainder: remainder,
       spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: () => null });
-    const observeExit = async ({ trackedPids }: Readonly<{ trackedPids: readonly number[] }>) =>
-      await waitForTrackedRunnerProcessesExit({ runners: trackedPids.map(pid => ({ pid })), timeoutMs: 0, pollIntervalMs: 0 });
+    const observeExit = async ({ runners }: Pick<Parameters<typeof waitForTrackedRunnerProcessesExit>[0], 'runners'>) =>
+      await waitForTrackedRunnerProcessesExit({ runners, timeoutMs: 0, pollIntervalMs: 0 });
     const stop = createStopSession({ trackedSessionsByKey: sessions, ownerRemainder: remainder,
       readHostAttachmentState: async () => ({ status: 'absent' }), readTerminalAttachmentInfo: async () => null,
       areTrackedRunnersExited: observeExit,
       waitForTrackedRunnersExit: async input => {
         const exited = await observeExit(input);
-        if (exited) for (const pid of input.trackedPids) await onExit(pid, { reason: 'process-missing', code: null, signal: null });
-        return exited && input.trackedPids.every(pid => !sessions.has(legacyPidSessionTrackingKey(pid)));
+        if (exited) for (const { tracked } of input.runners) await onExit(tracked.pid, { reason: 'process-missing', code: null, signal: null });
+        return exited && input.runners.every(({ trackingKey }) => !sessions.has(trackingKey));
       } });
     native.captureFailure = state;
     expect(await stop(sessionId)).toEqual({ status: 'incomplete', reason: 'process_owner_observation_unavailable',
@@ -156,8 +156,8 @@ it.skipIf(process.platform !== 'linux').each([true, false])('force Stop preserve
     for (const row of native.rows.values()) if (row.parent === pid) row.parent = 1;
     return true;
   });
-  const observeExit = async ({ trackedPids }: Readonly<{ trackedPids: readonly number[] }>) =>
-    await waitForTrackedRunnerProcessesExit({ runners: trackedPids.map(pid => ({ pid })), timeoutMs: 0, pollIntervalMs: 0 });
+  const observeExit = async ({ runners }: Pick<Parameters<typeof waitForTrackedRunnerProcessesExit>[0], 'runners'>) =>
+    await waitForTrackedRunnerProcessesExit({ runners, timeoutMs: 0, pollIntervalMs: 0 });
   const stop = createStopSession({ trackedSessionsByKey: sessions, ...(withRemainder ? { ownerRemainder: remainder } : {}),
     readHostAttachmentState: async () => ({ status: 'absent' }), readTerminalAttachmentInfo: async () => null,
     areTrackedRunnersExited: observeExit,
@@ -264,13 +264,13 @@ it.skipIf(process.platform !== 'linux').each([
   });
   const onChildExited = createOnChildExited({ trackedSessionsByKey: sessions, ownerRemainder: remainder,
     spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: () => null });
-  const observeExit = async ({ trackedPids }: Readonly<{ trackedPids: readonly number[] }>) => {
+  const observeExit = async ({ runners }: Pick<Parameters<typeof waitForTrackedRunnerProcessesExit>[0], 'runners'>) => {
     const exited = await waitForTrackedRunnerProcessesExit({
-      runners: trackedPids.map(pid => ({ pid })), timeoutMs: 0, pollIntervalMs: 0,
+      runners, timeoutMs: 0, pollIntervalMs: 0,
     });
     // Zero is a single physical probe, not a budget for asynchronous lifecycle
     // cleanup. This composition awaits retirement under the enclosing test budget.
-    if (exited && settleExit) for (const pid of trackedPids) {
+    if (exited && settleExit) for (const { pid } of runners) {
       await onChildExited(pid, { reason: 'process-missing', code: null, signal: null });
     }
     return exited;

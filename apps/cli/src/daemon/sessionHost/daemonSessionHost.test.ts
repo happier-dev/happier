@@ -824,8 +824,8 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: () => machine as ApiMachineClient });
     harness.setExitObserver(onExit);
     const stop = createStopSession({ trackedSessionsByKey: harness.tracked,
-      waitForTrackedRunnersExit: ({ trackedPids }) => waitForTrackedRunnerProcessesExit({
-        runners: trackedPids.map(pid => ({ pid })), timeoutMs: 0, pollIntervalMs: 0 }),
+      waitForTrackedRunnersExit: ({ runners }) => waitForTrackedRunnerProcessesExit({
+        runners, timeoutMs: 0, pollIntervalMs: 0 }),
       retireAbsentTerminalControlServiceability: ({ sessionId, trackedSession, stoppedAt }) =>
         retireStoppedPlainRunnerControlServiceability({ sessionId, trackedSession,
           publishRetirement: expectedRunner => retireExactTerminalControlServiceability({
@@ -1016,8 +1016,8 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     restarted.setExitObserver(createOnChildExited({ trackedSessionsByKey: restarted.tracked,
       spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: () => machine }));
     const stop = createStopSession({ trackedSessionsByKey: restarted.tracked,
-      waitForTrackedRunnersExit: ({ trackedPids }) => waitForTrackedRunnerProcessesExit({
-        runners: trackedPids.map(pid => ({ pid })), timeoutMs: 0, pollIntervalMs: 0 }),
+      waitForTrackedRunnersExit: ({ runners }) => waitForTrackedRunnerProcessesExit({
+        runners, timeoutMs: 0, pollIntervalMs: 0 }),
     });
     const stopOutcomes = new Map<string, Awaited<ReturnType<typeof stop>>>();
     const adoption = {

@@ -15,7 +15,7 @@ import { createStopSession } from './stopSession';
 import { waitForExistingSessionExitIfStopRequested } from './waitForExistingSessionExitIfStopRequested';
 import { waitForTrackedRunnerProcessesExit } from './waitForTrackedRunnerProcessesExit';
 import { subscribeManagedSessionDirectoryRemoval } from './subscribeManagedSessionDirectoryRemoval';
-import { legacyPidSessionTrackingKey, type SessionTrackingKey, trackedSessionsForProcess } from '@/daemon/sessions/sessionTrackingKey';
+import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 it.each(['live', 'preparing'] as const)('retires an inactive Session’s %s successor on deletion without a directory allocation, preserving its neighbour', async successorState => {
   await withConfiguredDaemonTestHome({ prefix: 'deleted-respawn-' }, async ({ homeDir }) => {
@@ -69,12 +69,12 @@ it.each(['live', 'preparing'] as const)('retires an inactive Session’s %s succ
       getApiMachineForSessions: () => machine,
       onUnexpectedExit: (tracked, exit) => { respawn.handleUnexpectedExit(tracked, exit); } });
     const core = createStopSession({ trackedSessionsByKey: sessions,
-      areTrackedRunnersExited: ({ trackedPids }) => waitForTrackedRunnerProcessesExit({
-        runners: trackedPids.map(pid => ({ pid })), timeoutMs: 0, pollIntervalMs: 0 }),
-      waitForTrackedRunnersExit: async ({ sessionId: id, trackedPids }) => {
-        await waitForExistingSessionExitIfStopRequested({ sessionId: id, trackedSessionsByKey: sessions,
+      areTrackedRunnersExited: ({ runners }) => waitForTrackedRunnerProcessesExit({
+        runners, timeoutMs: 0, pollIntervalMs: 0 }),
+      waitForTrackedRunnersExit: async ({ sessionId: id, runners }) => {
+        await waitForExistingSessionExitIfStopRequested({ sessionId: id, trackedSessionsByKey: sessions, expectedRunners: runners,
           timeoutMs: 1000, pollIntervalMs: 10, onExitObserved: onExit });
-        return trackedPids.every(pid => trackedSessionsForProcess(sessions, pid).length === 0);
+        return runners.every(({ trackingKey }) => !sessions.has(trackingKey));
       } });
     const receipts: unknown[] = [];
     let deleted: ((input: { sessionId: string }) => void | Promise<void>) | undefined;

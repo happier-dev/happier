@@ -4190,22 +4190,23 @@ export async function startDaemonSessionControlRuntime(
         retireExactTerminalControlServiceability: async (input) =>
           await retireTerminalControlServiceabilityForCurrentAccount({ ...input, ...(metadataContext ? { metadataContext } : {}) }),
       }),
-    areTrackedRunnersExited: async ({ trackedPids }) =>
+    areTrackedRunnersExited: async ({ runners }) =>
       await waitForTrackedRunnerProcessesExit({
-        runners: trackedPids.map((pid) => ({ pid })),
+        runners,
         timeoutMs: 0,
         pollIntervalMs: 0,
       }),
-    waitForTrackedRunnersExit: async ({ sessionId, trackedPids }) => {
+    waitForTrackedRunnersExit: async ({ sessionId, runners }) => {
       await waitForExistingSessionExitIfStopRequested({
         sessionId,
+        expectedRunners: runners,
         trackedSessionsByKey: params.trackedSessionsByKey,
         timeoutMs: configuration.daemonStopSessionWaitForExitMs,
         pollIntervalMs:
           configuration.daemonStopSessionWaitForExitPollIntervalMs,
         onExitObserved: (pid, exit) => onChildExited(pid, exit),
       });
-      return trackedPids.every((pid) => trackedSessionsForProcess(params.trackedSessionsByKey, pid).length === 0);
+      return runners.every(({ trackingKey }) => !params.trackedSessionsByKey.has(trackingKey));
     },
     onExactTerminalAttachmentRetired: async (input) => {
       physicallyRetiredTerminalAttachmentIdBySessionId.set(
@@ -8385,15 +8386,15 @@ export async function startDaemonSessionControlRuntime(
               }
             : {}),
           requireTerminalTopologyProof: true,
-          areTrackedRunnersExited: async ({ trackedPids }) =>
+          areTrackedRunnersExited: async ({ runners }) =>
             await waitForTrackedRunnerProcessesExit({
-              runners: trackedPids.map((pid) => ({ pid })),
+              runners,
               timeoutMs: 0,
               pollIntervalMs: 0,
             }),
-          waitForTrackedRunnersExit: async ({ trackedPids }) =>
+          waitForTrackedRunnersExit: async ({ runners }) =>
             await waitForTrackedRunnerProcessesExit({
-              runners: trackedPids.map((pid) => ({ pid })),
+              runners,
               timeoutMs: configuration.daemonStopSessionWaitForExitMs,
               pollIntervalMs:
                 configuration.daemonStopSessionWaitForExitPollIntervalMs,

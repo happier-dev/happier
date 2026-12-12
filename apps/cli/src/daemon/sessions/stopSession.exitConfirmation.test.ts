@@ -1,9 +1,12 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { readProcessRunState } from '../processRunState';
 import { readProcessIdentityByPid } from '../processIdentity';
+import { hashProcessCommand } from '../sessionRegistry';
+import { adoptTrackedSessionRunnerIdentity } from './sessionReportCorrelation';
 import { createStopSession } from './stopSession';
+import { waitForExistingSessionExitIfStopRequested } from './waitForExistingSessionExitIfStopRequested';
 import { waitForTrackedRunnerProcessesExit } from './waitForTrackedRunnerProcessesExit';
 import type { TrackedSession } from '../types';
 import { createSessionProcessActionLifecycle } from './sessionProcessActionLifecycle';
@@ -13,24 +16,53 @@ import { createOnChildExited } from './onChildExited';
 import { logger } from '@/ui/logger';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
-const procfsGate = vi.hoisted(() => ({
-  beforeRead: null as ((path: unknown) => Promise<void>) | null,
-}));
-// Only the OS read is gated; PID classification, safety, and exit observation stay real.
-vi.mock('node:fs/promises', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, open: async (...args: Parameters<typeof actual.open>) => {
-    await procfsGate.beforeRead?.(args[0]);
-    return await actual.open(...args);
-  }, readFile: async (...args: Parameters<typeof actual.readFile>) => {
-    await procfsGate.beforeRead?.(args[0]);
-    return await actual.readFile(...args);
-  } };
-});
-
-afterEach(() => { procfsGate.beforeRead = null; });
-
 describe.skipIf(process.platform !== 'linux')('Stop exit confirmation', () => {
+  it('stops the reported runner and settles its launcher-keyed custody while the launcher is still alive', async () => {
+    const idle = "process.send('ready'); setInterval(() => {}, 1000)";
+    const launcher = spawn(process.execPath, ['-e', idle], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    const runner = spawn(process.execPath, ['-e', idle, '--', '@happier-dev/cli', '--started-by', 'daemon'],
+      { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    const exited = [once(launcher, 'exit'), once(runner, 'exit')];
+    try {
+      await Promise.all([once(launcher, 'message'), once(runner, 'message')]);
+      const launcherPid = launcher.pid!;
+      const runnerPid = runner.pid!;
+      const identity = await readProcessIdentityByPid(runnerPid);
+      if (!identity?.command || identity.processStartTimeMs === undefined) throw new Error('fixture native identity unavailable');
+      const sessionId = `PID-${launcherPid}`;
+      const trackingKey = legacyPidSessionTrackingKey(launcherPid);
+      const session: TrackedSession = { trackingKey, pid: launcherPid, startedBy: 'daemon', childProcess: launcher, happySessionId: sessionId };
+      adoptTrackedSessionRunnerIdentity(session, { pid: runnerPid, processStartTimeMs: identity.processStartTimeMs,
+        processCommandHash: hashProcessCommand(identity.command) });
+      const tracked = new Map([[trackingKey, session]]);
+      const onExitObserved = createOnChildExited({
+        trackedSessionsByKey: tracked, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+        getApiMachineForSessions: () => null,
+        removeSessionMarkerFn: async () => {},
+      });
+      const stop = createStopSession({
+        trackedSessionsByKey: tracked,
+        readHostAttachmentState: async () => ({ status: 'absent' }),
+        waitForTrackedRunnersExit: async () => {
+          await waitForExistingSessionExitIfStopRequested({
+            sessionId, trackedSessionsByKey: tracked, timeoutMs: 1_000, pollIntervalMs: 10, onExitObserved,
+          });
+          return !tracked.has(trackingKey);
+        },
+      });
+      await expect(stop(sessionId)).resolves.toEqual({ status: 'stopped' });
+      await exited[1];
+      expect(await readProcessRunState(runnerPid)).toBe('dead');
+      expect(await readProcessRunState(launcherPid)).toBe('servable');
+      expect(tracked.size).toBe(0);
+    } finally {
+      for (const child of [launcher, runner]) {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      }
+      await Promise.all(exited);
+    }
+  });
+
   it.each([true, false])('distinguishes pending PID cleanup from requester retirement only for explicit Stop (%s)', async explicitStop => {
     const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
     await once(child, 'spawn');
@@ -95,11 +127,11 @@ describe.skipIf(process.platform !== 'linux')('Stop exit confirmation', () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     const stop = createStopSession({ trackedSessionsByKey: sessions,
       readHostAttachmentState: async () => ({ status: 'absent' }),
-      areTrackedRunnersExited: async ({ trackedPids }) => await waitForTrackedRunnerProcessesExit({
-        runners: trackedPids.map(pid => ({ pid })), timeoutMs: 0, pollIntervalMs: 0,
+      areTrackedRunnersExited: async ({ runners }) => await waitForTrackedRunnerProcessesExit({
+        runners, timeoutMs: 0, pollIntervalMs: 0,
       }),
-      waitForTrackedRunnersExit: async ({ trackedPids }) => await waitForTrackedRunnerProcessesExit({
-        runners: trackedPids.map(pid => ({ pid })), timeoutMs: 1_000, pollIntervalMs: 0, onExitObserved: onChildExited,
+      waitForTrackedRunnersExit: async ({ runners }) => await waitForTrackedRunnerProcessesExit({
+        runners, timeoutMs: 1_000, pollIntervalMs: 0, onExitObserved: onChildExited,
       }),
     });
     let settled = false;
@@ -176,7 +208,7 @@ describe.skipIf(process.platform !== 'linux')('Stop exit confirmation', () => {
   });
 
   it('confirms runner death during guarded escalation without signaling an unverified PID', async () => {
-    // Development-only owned child. It ignores graceful Stop until the identity probe starts.
+    // The owned child ignores graceful Stop and exits when escalation claims its exact runner.
     const child = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); process.send('ready'); setInterval(() => {}, 1000)"],
       { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
     const exited = once(child, 'exit');
@@ -186,27 +218,16 @@ describe.skipIf(process.platform !== 'linux')('Stop exit confirmation', () => {
     if (!identity) throw new Error('owned child identity was not observable');
     const tracked = new Map([[legacyPidSessionTrackingKey(pid), { trackingKey: legacyPidSessionTrackingKey(pid), pid, startedBy: 'daemon' as const, happySessionId: 'exit-during-safety', childProcess: child,
       processStartTimeMs: identity.processStartTimeMs }]]);
-    const observeExit = async ({ trackedPids }: Readonly<{ trackedPids: readonly number[] }>) => {
+    const observeExit = async ({ runners }: Pick<Parameters<typeof waitForTrackedRunnerProcessesExit>[0], 'runners'>) => {
       return await waitForTrackedRunnerProcessesExit({
-        runners: trackedPids.map((runnerPid) => ({ pid: runnerPid })), timeoutMs: 0, pollIntervalMs: 0,
+        runners, timeoutMs: 0, pollIntervalMs: 0,
         onExitObserved: (runnerPid) => { tracked.delete(legacyPidSessionTrackingKey(runnerPid)); },
       });
     };
-    let guardedProbeStarted = false;
-    let gracefulSignalSent = false;
-    procfsGate.beforeRead = async (path) => {
-      if (!gracefulSignalSent || String(path) !== `/proc/${pid}/cmdline`) return;
-      guardedProbeStarted = true;
-      child.kill('SIGKILL');
-      await exited;
-    };
-    const signals: NodeJS.Signals[] = [];
+    let authorityClaims = 0;
     const originalKill = process.kill.bind(process);
-    const kill = vi.spyOn(process, 'kill').mockImplementation((targetPid, signal) => {
-      if (Math.abs(targetPid) === pid && signal === 'SIGTERM') gracefulSignalSent = true;
-      if (targetPid === pid && signal === 'SIGKILL') signals.push(signal);
-      return originalKill(targetPid, signal);
-    });
+    const kill = vi.spyOn(process, 'kill').mockImplementation((targetPid, signal) =>
+      originalKill(targetPid, signal));
     try {
       const stop = createStopSession({
         trackedSessionsByKey: tracked,
@@ -214,13 +235,21 @@ describe.skipIf(process.platform !== 'linux')('Stop exit confirmation', () => {
         areTrackedRunnersExited: observeExit,
         waitForTrackedRunnersExit: observeExit,
       });
-      await expect(stop('exit-during-safety')).resolves.toEqual({ status: 'stopped' });
-      expect(guardedProbeStarted).toBe(true);
-      expect(signals).not.toContain('SIGKILL');
+      await expect(stop('exit-during-safety', {
+        beforeSignalExactTrackedRunner: async () => {
+          authorityClaims++;
+          if (authorityClaims === 2) {
+            child.kill('SIGKILL');
+            await exited;
+          }
+        },
+      })).resolves.toEqual({ status: 'stopped' });
+      expect(authorityClaims).toBe(2);
+      expect(kill).not.toHaveBeenCalledWith(pid, 'SIGKILL');
+      expect(kill).not.toHaveBeenCalledWith(-pid, 'SIGKILL');
       expect(tracked.size).toBe(0);
       expect(await readProcessRunState(pid)).toBe('dead');
     } finally {
-      procfsGate.beforeRead = null;
       kill.mockRestore();
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       await exited;

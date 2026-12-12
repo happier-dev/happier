@@ -115,13 +115,13 @@ it.each(['complete', 'unavailable'] as const)(
                 // The fixture has no persisted Session marker; only its OS storage boundary is replaced.
                 removeSessionMarkerFn: async () => {} });
             const stop = createStopSession({ trackedSessionsByKey: sessions,
-                areTrackedRunnersExited: ({ trackedPids }) => waitForTrackedRunnerProcessesExit({
-                    runners: trackedPids.map(pid => ({ pid })), timeoutMs: 0, pollIntervalMs: 0 }),
-                waitForTrackedRunnersExit: async ({ sessionId, trackedPids }) => {
-                    await waitForExistingSessionExitIfStopRequested({ sessionId, trackedSessionsByKey: sessions,
+                areTrackedRunnersExited: ({ runners }) => waitForTrackedRunnerProcessesExit({
+                    runners, timeoutMs: 0, pollIntervalMs: 0 }),
+                waitForTrackedRunnersExit: async ({ sessionId, runners }) => {
+                    await waitForExistingSessionExitIfStopRequested({ sessionId, trackedSessionsByKey: sessions, expectedRunners: runners,
                         timeoutMs: configuration.daemonStopSessionWaitForExitMs,
                         pollIntervalMs: configuration.daemonStopSessionWaitForExitPollIntervalMs, onExitObserved: onExit });
-                    return trackedPids.every(pid => !sessions.has(legacyPidSessionTrackingKey(pid)));
+                    return runners.every(({ trackingKey }) => !sessions.has(trackingKey));
                 } });
             expect(await stop(sessionId!)).toEqual({ status: 'stopped' });
             expect(sessions.size).toBe(0);

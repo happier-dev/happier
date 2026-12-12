@@ -13,7 +13,7 @@ import { waitForTrackedRunnerProcessesExit } from './waitForTrackedRunnerProcess
 import { readTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { resolveTrackedSessionTerminalHostExitCandidate, shouldRetainTrackedTerminalHostExitMarker } from './disconnectedTerminalHostSupervision';
 import { listSessionMarkers, writeSessionMarker } from '../sessionRegistry';
-import { legacyPidSessionTrackingKey, trackedSessionsForProcess } from '@/daemon/sessions/sessionTrackingKey';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 describe('Stop of an already-dead tracked runner', () => {
   it.each([
@@ -57,17 +57,17 @@ describe('Stop of an already-dead tracked runner', () => {
       });
       const stop = createStopSession({
         trackedSessionsByKey: sessions,
-        areTrackedRunnersExited: ({ trackedPids }) => waitForTrackedRunnerProcessesExit({
-          runners: trackedPids.map(pid => ({ pid })), timeoutMs: 0, pollIntervalMs: 0,
+        areTrackedRunnersExited: ({ runners }) => waitForTrackedRunnerProcessesExit({
+          runners, timeoutMs: 0, pollIntervalMs: 0,
         }),
-        waitForTrackedRunnersExit: async ({ trackedPids }) => {
+        waitForTrackedRunnersExit: async ({ runners }) => {
           await waitForExistingSessionExitIfStopRequested({
-            sessionId, trackedSessionsByKey: sessions,
+            sessionId, trackedSessionsByKey: sessions, expectedRunners: runners,
             timeoutMs: configuration.daemonStopSessionWaitForExitMs,
             pollIntervalMs: configuration.daemonStopSessionWaitForExitPollIntervalMs,
             onExitObserved: onExit,
           });
-          return trackedPids.every(pid => trackedSessionsForProcess(sessions, pid).length === 0);
+          return runners.every(({ trackingKey }) => !sessions.has(trackingKey));
         },
       });
       expect(await stop(sessionId)).toEqual({ status: 'stopped' });
@@ -130,17 +130,17 @@ describe('Stop of an already-dead tracked runner', () => {
       });
       const stop = createStopSession({
         trackedSessionsByKey: sessions,
-        areTrackedRunnersExited: ({ trackedPids }) => waitForTrackedRunnerProcessesExit({
-          runners: trackedPids.map(pid => ({ pid })), timeoutMs: 0, pollIntervalMs: 0,
+        areTrackedRunnersExited: ({ runners }) => waitForTrackedRunnerProcessesExit({
+          runners, timeoutMs: 0, pollIntervalMs: 0,
         }),
-        waitForTrackedRunnersExit: async ({ trackedPids }) => {
+        waitForTrackedRunnersExit: async ({ runners }) => {
           await waitForExistingSessionExitIfStopRequested({
-            sessionId, trackedSessionsByKey: sessions,
+            sessionId, trackedSessionsByKey: sessions, expectedRunners: runners,
             timeoutMs: configuration.daemonStopSessionWaitForExitMs,
             pollIntervalMs: configuration.daemonStopSessionWaitForExitPollIntervalMs,
             onExitObserved: onExit,
           });
-          return trackedPids.every(pid => trackedSessionsForProcess(sessions, pid).length === 0);
+          return runners.every(({ trackingKey }) => !sessions.has(trackingKey));
         },
       });
 

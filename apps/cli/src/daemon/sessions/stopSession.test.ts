@@ -465,15 +465,15 @@ describe('createStopSession', () => {
     expect(result).toEqual({ status: 'stopped' });
     expect(areTrackedRunnersExited).toHaveBeenNthCalledWith(1, {
       sessionId: 'sess-exited-during-stop',
-      trackedPids: [222],
+      runners: [expect.objectContaining({ pid: 222, trackingKey: legacyPidSessionTrackingKey(222) })],
     });
     expect(areTrackedRunnersExited).toHaveBeenNthCalledWith(2, {
       sessionId: 'sess-exited-during-stop',
-      trackedPids: [222],
+      runners: [expect.objectContaining({ pid: 222, trackingKey: legacyPidSessionTrackingKey(222) })],
     });
     expect(waitForTrackedRunnersExit).toHaveBeenCalledWith({
       sessionId: 'sess-exited-during-stop',
-      trackedPids: [222],
+      runners: [expect.objectContaining({ pid: 222, trackingKey: legacyPidSessionTrackingKey(222) })],
     });
     expect(killSpy).not.toHaveBeenCalled();
   });
@@ -572,6 +572,7 @@ describe('createStopSession', () => {
       trackingKey: legacyPidSessionTrackingKey(444), startedBy: 'daemon',
       pid: 444,
       sessionRunnerPid: 445,
+      runnerProcessIdentity: { pid: 445, processStartTimeMs: 3_000, processCommandHash: 'original-windows-command' },
       happySessionId: 'sess-exact-windows-stop-race',
       childProcess: {
         pid: 444,
@@ -585,6 +586,7 @@ describe('createStopSession', () => {
     const replacement: import('../types').TrackedSession = {
       ...original,
       sessionRunnerPid: 446,
+      runnerProcessIdentity: { pid: 446, processStartTimeMs: 4_000, processCommandHash: 'replacement-windows-command' },
       childProcess: {
         pid: 444,
         exitCode: null,

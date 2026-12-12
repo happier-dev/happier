@@ -66,6 +66,7 @@ describe('waitForExistingSessionExitIfStopRequested', () => {
     });
 
     expect(onExitObserved).toHaveBeenCalledWith(1, {
+      trackingKey: legacyPidSessionTrackingKey(1),
       reason: 'process-missing',
       code: null,
       signal: null,

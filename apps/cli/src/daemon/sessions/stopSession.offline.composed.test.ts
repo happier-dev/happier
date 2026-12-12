@@ -23,7 +23,7 @@ import { retireExactTerminalControlServiceability, retireStoppedPlainRunnerContr
 import { reattachTrackedSessionsFromMarkers, readOrphanedDeadPlainRunnerMarkers } from './reattachFromMarkers';
 import { publishOrphanedStartupSessionEnds } from './publishOrphanedStartupSessionEnds';
 import { recoverStrandedTerminalControlServiceability } from './recoverStrandedTerminalControlServiceability';
-import { legacyPidSessionTrackingKey, trackedSessionsForProcess } from '@/daemon/sessions/sessionTrackingKey';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { retireObservedSessionRunnerMetadata } from './plainRunnerRetirement';
 
 describe.skipIf(process.platform !== 'linux')('offline Stop through physical exit, marker custody and Home recovery', () => {
@@ -137,8 +137,8 @@ describe.skipIf(process.platform !== 'linux')('offline Stop through physical exi
         if (!alreadyAbsent) expect(retirement).toBe(unreported ? 'superseded' : 'retired');
         return retirement;
       };
-      const observeExit = async ({ trackedPids }: { trackedPids: readonly number[] }, onExitObserved?: typeof onExit) =>
-        await waitForTrackedRunnerProcessesExit({ runners: trackedPids.map(pid => ({ pid })), timeoutMs: 0, pollIntervalMs: 0,
+      const observeExit = async ({ runners }: Pick<Parameters<typeof waitForTrackedRunnerProcessesExit>[0], 'runners'>, onExitObserved?: typeof onExit) =>
+        await waitForTrackedRunnerProcessesExit({ runners, timeoutMs: 0, pollIntervalMs: 0,
           onExitObserved });
       try {
         if (wiring !== 'live-child') { child.kill('SIGTERM'); await exited; }
@@ -161,7 +161,7 @@ describe.skipIf(process.platform !== 'linux')('offline Stop through physical exi
         }
         const stop = createStopSession({ trackedSessionsByKey: sessions, areTrackedRunnersExited: observeExit,
           waitForTrackedRunnersExit: async input => await observeExit(input, onExit)
-            && input.trackedPids.every(pid => trackedSessionsForProcess(sessions, pid).length === 0),
+            && input.runners.every(({ trackingKey }) => !sessions.has(trackingKey)),
           retireAbsentTerminalControlServiceability: ({ stoppedAt }) =>
             retireStoppedPlainRunnerControlServiceability({ sessionId, trackedSession: tracked,
               publishRetirement: expectedRunner => retire(stoppedAt, expectedRunner) }),

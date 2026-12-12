@@ -1,9 +1,10 @@
 import type { TrackedSession } from '../types';
 import type { ProcessRunState } from '../processRunState';
+import { resolveTrackedSessionRunnerIdentity, sameTrackedSessionRunnerIdentity } from './sessionReportCorrelation';
 import { waitForTrackedRunnerProcessesExit } from './waitForTrackedRunnerProcessesExit';
 import {
   trackSession,
-  trackedSessionsForProcess,
+  isCurrentTrackedSession,
   type ReadonlyTrackedSessionMap,
   type SessionTrackingKey,
   type TrackedSessionMap,
@@ -13,6 +14,7 @@ type ExitObservation = Readonly<{
   reason: 'process-missing';
   code: null;
   signal: null;
+  trackingKey: SessionTrackingKey;
 }>;
 
 function trackedSessionMatchesExistingSessionId(trackedSession: TrackedSession, sessionId: string): boolean {
@@ -44,6 +46,7 @@ function collectStopRequestedMatchingRunners(params: Readonly<{
 export async function waitForExistingSessionExitIfStopRequested(params: Readonly<{
   sessionId: string;
   trackedSessionsByKey: ReadonlyTrackedSessionMap;
+  expectedRunners?: readonly Readonly<{ tracked: TrackedSession; identity: NonNullable<ReturnType<typeof resolveTrackedSessionRunnerIdentity>> }>[];
   readRunState?: (pid: number) => Promise<ProcessRunState>;
   timeoutMs: number;
   pollIntervalMs: number;
@@ -57,22 +60,31 @@ export async function waitForExistingSessionExitIfStopRequested(params: Readonly
     trackedSessionsByKey: params.trackedSessionsByKey,
   });
   if (initialMatchingRunners.size === 0) return;
+  const captured = params.expectedRunners?.filter(({ tracked, identity }) =>
+    initialMatchingRunners.get(tracked.trackingKey) === tracked
+    && sameTrackedSessionRunnerIdentity(resolveTrackedSessionRunnerIdentity(tracked), identity)
+  ) ?? Array.from(initialMatchingRunners.values()).flatMap((tracked) => {
+    const identity = resolveTrackedSessionRunnerIdentity(tracked);
+    return identity ? [{ tracked, identity }] : [];
+  });
+  if (captured.length === 0) return;
   const onExitObserved = params.onExitObserved;
 
   // Serviceability is not death proof: paused or identity-unknown runners must retain custody.
   await waitForTrackedRunnerProcessesExit({
-    runners: Array.from(initialMatchingRunners.values(), (tracked) => ({
-      pid: tracked.pid,
-      childProcess: tracked.childProcess,
+    runners: captured.map(({ tracked, identity }) => ({
+      pid: identity.pid,
+      childProcess: tracked.childProcess?.pid === identity.pid ? tracked.childProcess : undefined,
     })),
     timeoutMs: params.timeoutMs,
     pollIntervalMs: params.pollIntervalMs,
     readRunState: params.readRunState,
     onExitObserved: onExitObserved ? async (pid, exit) => {
-      // A captured child's exit cannot retire a replacement at the same PID.
-      if (!trackedSessionsForProcess(params.trackedSessionsByKey, pid)
-        .some(tracked => initialMatchingRunners.get(tracked.trackingKey) === tracked)) return;
-      await onExitObserved(pid, exit);
+      for (const { tracked, identity } of captured) {
+        if (pid !== identity.pid || !isCurrentTrackedSession(params.trackedSessionsByKey, tracked)) continue;
+        if (!sameTrackedSessionRunnerIdentity(resolveTrackedSessionRunnerIdentity(tracked), identity)) continue;
+        await onExitObserved(tracked.pid, { ...exit, trackingKey: tracked.trackingKey });
+      }
     } : undefined,
   });
 }
