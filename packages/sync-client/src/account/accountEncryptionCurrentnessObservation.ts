@@ -141,7 +141,7 @@ export function createAccountEncryptionCurrentnessObservation(options: Readonly<
     let pending: Promise<void> | null = null;
     let readError: unknown = null;
     // A Settings push can overtake the in-flight bootstrap witness without changing encryption identity.
-    let pushedSettingsVersion = 0;
+    let pushedSettingsVersion: number | undefined;
     const listeners = new Set<(witness: AccountEncryptionCurrentnessResponse | null) => void>();
     const publish = () => { for (const listener of listeners) listener(fact?.witness ?? null); };
     const invalidate = (announce = true) => {
@@ -232,11 +232,11 @@ export function createAccountEncryptionCurrentnessObservation(options: Readonly<
         connected(input?: Readonly<{ refresh?: boolean }>) {
             if (disposed) return;
             connected = true;
-            pushedSettingsVersion = 0;
+            pushedSettingsVersion = undefined;
             invalidate();
             if (input?.refresh !== false) refresh();
         },
-        disconnected() { connected = false; pushedSettingsVersion = 0; invalidate(); },
+        disconnected() { connected = false; pushedSettingsVersion = undefined; invalidate(); },
         update(raw: unknown): boolean {
             if (!connected || disposed) return false;
             // Route before validating the shared Account feed. The strict
@@ -256,12 +256,12 @@ export function createAccountEncryptionCurrentnessObservation(options: Readonly<
             const update = parsed.data.body;
             if (update.t === 'account-settings-changed') {
                 // This hint is already scoped by the authenticated Account socket.
-                pushedSettingsVersion = Math.max(pushedSettingsVersion, update.settingsVersion);
+                pushedSettingsVersion = Math.max(pushedSettingsVersion ?? 0, update.settingsVersion);
                 return false;
             }
             if (update.t !== 'update-account' || update.id !== options.accountId) return false;
             const version = readPushedSettingsVersion(update.settingsV2 ?? update.settings);
-            if (version !== undefined) pushedSettingsVersion = Math.max(pushedSettingsVersion, version);
+            if (version !== undefined) pushedSettingsVersion = Math.max(pushedSettingsVersion ?? 0, version);
             return hasEncryption ? receiveWitness(update.encryptionCurrentness ?? null) : false;
         },
         receiveWitness,
@@ -281,8 +281,9 @@ export function createAccountEncryptionCurrentnessObservation(options: Readonly<
         async readWitness(signal?: AbortSignal, input?: Readonly<{ refresh?: true }>): Promise<AccountEncryptionCurrentnessResponse> {
             if (!input?.refresh) {
                 const { witness } = await readFact(signal);
-                return pushedSettingsVersion > witness.settingsVersion
-                    ? { ...witness, settingsVersion: pushedSettingsVersion }
+                const version = pushedSettingsVersion;
+                return version !== undefined && (witness.settingsVersion === undefined || version > witness.settingsVersion)
+                    ? { ...witness, settingsVersion: version }
                     : witness;
             }
             if (signal?.aborted) throw abortReason(signal);

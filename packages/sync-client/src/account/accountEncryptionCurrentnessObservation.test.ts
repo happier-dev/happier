@@ -72,6 +72,21 @@ describe('portable Account encryption observation', () => {
         } finally { observation.dispose(); }
     });
 
+    it('applies a scoped Settings push when the baseline omits the Settings version', async () => {
+        const { settingsVersion: _settingsVersion, ...baseline } = plain;
+        const readFresh = vi.fn(async () => baseline);
+        const observation = createAccountEncryptionCurrentnessObservation({ accountId: 'account',
+            accountE2eeCustody: () => 'absent', readFresh, unavailable });
+        try {
+            observation.connected({ refresh: false });
+            expect(await observation.readWitness()).toEqual(baseline);
+            observation.update({ id: 'settings-hint', seq: 2, createdAt: 2,
+                body: { t: 'account-settings-changed', settingsVersion: 2 } });
+            expect(await observation.readWitness()).toEqual({ ...baseline, settingsVersion: 2 });
+            expect(readFresh).toHaveBeenCalledTimes(1);
+        } finally { observation.dispose(); }
+    });
+
     it('sends a host the held fact, its replacement and synchronous retirement without a second HTTP read', async () => {
         const readFresh = vi.fn(async () => plain);
         const observation = createAccountEncryptionCurrentnessObservation({ accountId: 'account', accountE2eeCustody: () => 'absent', readFresh, unavailable });
