@@ -13,9 +13,15 @@ const AttentionDeviceOverrideEventTogglesSchema = z.object({
     user_action_request: z._default(z.boolean(), true),
 });
 
+const DEFAULT_ATTENTION_EVENT_TOGGLES: z.infer<typeof AttentionDeviceOverrideEventTogglesSchema> = {
+    ready: true,
+    permission_request: true,
+    user_action_request: true,
+};
+
 const AttentionDeviceOverrideLocalNotificationsSchema = z.looseObject({
     enabled: z._default(z.boolean(), true),
-    events: z._default(AttentionDeviceOverrideEventTogglesSchema, AttentionDeviceOverrideEventTogglesSchema.parse({})),
+    events: z._default(AttentionDeviceOverrideEventTogglesSchema, DEFAULT_ATTENTION_EVENT_TOGGLES),
     previewBehavior: z._default(AttentionDeviceOverridePreviewBehaviorSchema, 'account'),
     requestPreviewBehavior: z._default(AttentionDeviceOverridePreviewBehaviorSchema, 'account'),
 });
@@ -93,38 +99,89 @@ const AttentionDeviceOverrideTerminalSmartSuppressionSchema = z.looseObject({
     enabled: z._default(z.boolean(), true),
 });
 
+const DEFAULT_LOCAL_NOTIFICATIONS: z.infer<typeof AttentionDeviceOverrideLocalNotificationsSchema> = {
+    enabled: true,
+    events: DEFAULT_ATTENTION_EVENT_TOGGLES,
+    previewBehavior: 'account',
+    requestPreviewBehavior: 'account',
+};
+
+const DEFAULT_BADGE: z.infer<typeof AttentionDeviceOverrideBadgeSchema> = {
+    enabled: true,
+    includeUnread: true,
+    includePendingPermissionRequests: true,
+    includePendingUserActionRequests: true,
+    includeQueuedUserInput: true,
+    includeFriendRequestsInboxCount: true,
+    includeDesktopNonNumericDot: true,
+};
+
+const DEFAULT_SOUNDS: z.infer<typeof AttentionDeviceOverrideSoundsSchema> = {
+    enabled: true,
+    volume: 1,
+    inApp: undefined,
+};
+
+const DEFAULT_DESKTOP_OVERLAY: z.infer<typeof AttentionDeviceOverrideDesktopOverlaySchema> = {
+    hoverExpandDelay: 'normal',
+    quickReplyPhrases: [...DEFAULT_QUICK_REPLY_PHRASES],
+};
+
+const DEFAULT_LIVE_ACTIVITIES: z.infer<typeof AttentionDeviceOverrideLiveActivitiesSchema> = {
+    registerRemoteUpdateTargets: true,
+    allowBackgroundWakeFallback: false,
+    privacyMode: 'account',
+    showFreshnessDiagnostics: false,
+    remoteUpdateModeOverride: 'account',
+};
+
+const DEFAULT_WIDGETS: z.infer<typeof AttentionDeviceOverrideWidgetsSchema> = {
+    enabled: true,
+    privacyMode: 'account',
+};
+
+const DEFAULT_PRIVACY: z.infer<typeof AttentionDeviceOverridePrivacySchema> = {
+    previewBehavior: 'account',
+};
+
+const DEFAULT_TERMINAL_SMART_SUPPRESSION: z.infer<typeof AttentionDeviceOverrideTerminalSmartSuppressionSchema> = {
+    enabled: true,
+};
+
+const DEFAULT_ATTENTION_OVERRIDES_FALLBACK = {
+    v: 1 as const,
+    enabled: true,
+    localNotifications: DEFAULT_LOCAL_NOTIFICATIONS,
+    foregroundBehavior: 'account' as const,
+    badge: DEFAULT_BADGE,
+    sounds: DEFAULT_SOUNDS,
+    quietHoursOverride: { mode: 'account' as const },
+    desktopOverlay: DEFAULT_DESKTOP_OVERLAY,
+    liveActivities: DEFAULT_LIVE_ACTIVITIES,
+    widgets: DEFAULT_WIDGETS,
+    privacy: DEFAULT_PRIVACY,
+    terminalSmartSuppression: DEFAULT_TERMINAL_SMART_SUPPRESSION,
+};
+
 export const AttentionDeviceOverridesV1Schema = z.catch(z.looseObject({
     v: z._default(z.literal(1), 1),
     enabled: z._default(z.boolean(), true),
-    localNotifications: z._default(AttentionDeviceOverrideLocalNotificationsSchema, AttentionDeviceOverrideLocalNotificationsSchema.parse({})),
+    localNotifications: z._default(AttentionDeviceOverrideLocalNotificationsSchema, DEFAULT_LOCAL_NOTIFICATIONS),
     foregroundBehavior: z._default(z.enum(['account', 'full', 'silent', 'off']), 'account'),
-    badge: z._default(AttentionDeviceOverrideBadgeSchema, AttentionDeviceOverrideBadgeSchema.parse({})),
-    sounds: z._default(AttentionDeviceOverrideSoundsSchema, AttentionDeviceOverrideSoundsSchema.parse({})),
+    badge: z._default(AttentionDeviceOverrideBadgeSchema, DEFAULT_BADGE),
+    sounds: z._default(AttentionDeviceOverrideSoundsSchema, DEFAULT_SOUNDS),
     quietHoursOverride: AttentionDeviceOverrideQuietHoursSchema,
-    desktopOverlay: z._default(AttentionDeviceOverrideDesktopOverlaySchema, AttentionDeviceOverrideDesktopOverlaySchema.parse({})),
-    liveActivities: z._default(AttentionDeviceOverrideLiveActivitiesSchema, AttentionDeviceOverrideLiveActivitiesSchema.parse({})),
-    widgets: z._default(AttentionDeviceOverrideWidgetsSchema, AttentionDeviceOverrideWidgetsSchema.parse({})),
-    privacy: z._default(AttentionDeviceOverridePrivacySchema, AttentionDeviceOverridePrivacySchema.parse({})),
-    terminalSmartSuppression: z._default(AttentionDeviceOverrideTerminalSmartSuppressionSchema, AttentionDeviceOverrideTerminalSmartSuppressionSchema.parse({})),
-}), {
-    v: 1,
-    enabled: true,
-    localNotifications: AttentionDeviceOverrideLocalNotificationsSchema.parse({}),
-    foregroundBehavior: 'account',
-    badge: AttentionDeviceOverrideBadgeSchema.parse({}),
-    sounds: AttentionDeviceOverrideSoundsSchema.parse({}),
-    quietHoursOverride: { mode: 'account' },
-    desktopOverlay: AttentionDeviceOverrideDesktopOverlaySchema.parse({}),
-    liveActivities: AttentionDeviceOverrideLiveActivitiesSchema.parse({}),
-    widgets: AttentionDeviceOverrideWidgetsSchema.parse({}),
-    privacy: AttentionDeviceOverridePrivacySchema.parse({}),
-    terminalSmartSuppression: AttentionDeviceOverrideTerminalSmartSuppressionSchema.parse({}),
-});
+    desktopOverlay: z._default(AttentionDeviceOverrideDesktopOverlaySchema, DEFAULT_DESKTOP_OVERLAY),
+    liveActivities: z._default(AttentionDeviceOverrideLiveActivitiesSchema, DEFAULT_LIVE_ACTIVITIES),
+    widgets: z._default(AttentionDeviceOverrideWidgetsSchema, DEFAULT_WIDGETS),
+    privacy: z._default(AttentionDeviceOverridePrivacySchema, DEFAULT_PRIVACY),
+    terminalSmartSuppression: z._default(AttentionDeviceOverrideTerminalSmartSuppressionSchema, DEFAULT_TERMINAL_SMART_SUPPRESSION),
+}), DEFAULT_ATTENTION_OVERRIDES_FALLBACK);
 
 export type AttentionDeviceOverridesV1 = z.infer<typeof AttentionDeviceOverridesV1Schema>;
 
 export const DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1: AttentionDeviceOverridesV1 =
-    AttentionDeviceOverridesV1Schema.parse({});
+    DEFAULT_ATTENTION_OVERRIDES_FALLBACK;
 
 const LEGACY_ATTENTION_DEVICE_OVERRIDE_KEYS = [
     'localNotificationsEnabled',
@@ -202,7 +259,9 @@ export function deriveAttentionDeviceOverridesV1FromLegacyLocalSettings(params: 
         ? base.localNotifications.previewBehavior
         : 'status_only';
 
-    return AttentionDeviceOverridesV1Schema.parse({
+    // `base` is already schema-validated above and every field overwritten below is
+    // strictly narrowed by `readBoolean` / `readForegroundBehavior` / `readPreviewBehavior`.
+    return {
         ...base,
         foregroundBehavior: readForegroundBehavior(legacy, base.foregroundBehavior),
         localNotifications: {
@@ -266,5 +325,5 @@ export function deriveAttentionDeviceOverridesV1FromLegacyLocalSettings(params: 
             enabled: readBoolean(legacy, 'widgetsEnabled', base.widgets.enabled),
             privacyMode: widgetPrivacyMode,
         },
-    });
+    };
 }

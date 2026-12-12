@@ -166,21 +166,26 @@ export function scopeWrite(
 }
 
 function describeGeneralScope(read: ScopeRead, place: ScopePlace, names: WhereItsOnNames): string {
-  const machineIds = [...new Set(read.general.map((cell) => cell.machineId))];
-  const machinesDiffer =
-    new Set(read.general.map((cell) => cell.enabled)).size > 1;
-  if (machinesDiffer) {
-    const named = (enabled: boolean) =>
-      joinList(
-        machineIds
-          .filter(
-            (id) =>
-              read.general.find((cell) => cell.machineId === id)?.enabled ===
-              enabled,
-          )
-          .map(names.machineName),
-      );
-    return `${t('capabilities.scopeSection.onOn', { machines: named(true) })} · ${t('capabilities.scopeSection.notOn', { machines: named(false) })}`;
+  let hasEnabled = false;
+  let hasDisabled = false;
+  const seen = new Set<string>();
+  const onMachineIds: string[] = [];
+  const offMachineIds: string[] = [];
+  for (let i = 0; i < read.general.length; i += 1) {
+    const cell = read.general[i]!;
+    if (cell.enabled) hasEnabled = true;
+    else hasDisabled = true;
+    const id = cell.machineId;
+    if (!seen.has(id)) {
+      seen.add(id);
+      if (cell.enabled) onMachineIds.push(id);
+      else offMachineIds.push(id);
+    }
+  }
+  if (hasEnabled && hasDisabled) {
+    const onNames = onMachineIds.map(names.machineName);
+    const offNames = offMachineIds.map(names.machineName);
+    return `${t('capabilities.scopeSection.onOn', { machines: joinList(onNames) })} · ${t('capabilities.scopeSection.notOn', { machines: joinList(offNames) })}`;
   }
   const decided = read.general[0]?.decidedBy ?? null;
   if (decided === null) return t('capabilities.where.off');
@@ -202,15 +207,30 @@ function describeGeneralScope(read: ScopeRead, place: ScopePlace, names: WhereIt
 
 /** Describe every Agent exception against its own machine's general decision, without changing the switch. */
 export function describeScope(read: ScopeRead, place: ScopePlace, names: WhereItsOnNames): string {
-  const general = new Map(read.general.map((cell) => [cell.machineId, cell.enabled]));
-  const differing = read.agents.filter((cell) => cell.enabled !== general.get(cell.machineId));
-  const differingByMachine = new Map<string, Cell[]>();
-  for (const cell of differing) {
-    const cells = differingByMachine.get(cell.machineId);
-    if (cells) cells.push(cell);
-    else differingByMachine.set(cell.machineId, [cell]);
-  }
   const base = describeGeneralScope(read, place, names);
+  if (read.agents.length === 0) return base;
+  const general = new Map<string, boolean>();
+  let generalHasTrue = false;
+  let generalHasFalse = false;
+  for (let i = 0; i < read.general.length; i += 1) {
+    const cell = read.general[i]!;
+    general.set(cell.machineId, cell.enabled);
+  }
+  for (const enabled of general.values()) {
+    if (enabled) generalHasTrue = true;
+    else generalHasFalse = true;
+  }
+  const differing: Cell[] = [];
+  const differingByMachine = new Map<string, Cell[]>();
+  for (let i = 0; i < read.agents.length; i += 1) {
+    const cell = read.agents[i]!;
+    if (cell.enabled !== general.get(cell.machineId)) {
+      differing.push(cell);
+      const cells = differingByMachine.get(cell.machineId);
+      if (cells) cells.push(cell);
+      else differingByMachine.set(cell.machineId, [cell]);
+    }
+  }
   if (differing.length === 0) return base;
 
   const describeAgents = (cells: readonly Cell[]) => [true, false].flatMap((enabled) => {
@@ -224,7 +244,7 @@ export function describeScope(read: ScopeRead, place: ScopePlace, names: WhereIt
     if (agentStates.has(cell.agentId!) && agentStates.get(cell.agentId!) !== cell.enabled) agentsUniform = false;
     agentStates.set(cell.agentId!, cell.enabled);
   }
-  if (new Set(general.values()).size <= 1 && agentsUniform) {
+  if (!(generalHasTrue && generalHasFalse) && agentsUniform) {
     // Keep the familiar mixed-Agent sentence, but retain the baseline when every installed Agent differs.
     return new Set(agentStates.values()).size > 1
       ? describeAgents(read.agents) : `${base} · ${describeAgents(differing)}`;

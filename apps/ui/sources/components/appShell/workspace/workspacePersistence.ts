@@ -15,8 +15,10 @@ function nonempty(value: unknown): value is string {
 function parseTarget(value: unknown): DestinationRef | null {
     const candidate = record(value);
     const params = record(candidate?.params);
-    if (!candidate || !nonempty(candidate.kind) || !params
-        || !Object.values(params).every((entry) => typeof entry === 'string')) return null;
+    if (!candidate || !nonempty(candidate.kind) || !params) return null;
+    for (const key in params) {
+        if (Object.hasOwn(params, key) && typeof params[key] !== 'string') return null;
+    }
     // A removed catalog kind remains intact so the destination host can show its tombstone.
     return { kind: candidate.kind, params: params as Record<string, string> };
 }
@@ -38,19 +40,28 @@ function parseGroup(value: unknown, id: string): WorkspaceGroup | null {
     const candidate = record(value);
     const tabIds = candidate?.tabIds;
     const mru = candidate?.mru;
-    if (!candidate || candidate.id !== id || !Array.isArray(tabIds)
-        || tabIds.length === 0 || !tabIds.every(nonempty)) return null;
+    if (!candidate || candidate.id !== id || !Array.isArray(tabIds) || tabIds.length === 0
+        || !nonempty(candidate.activeTabId) || !Array.isArray(mru)) return null;
     // Membership by set: a restored layout can hold a thousand tabs, and each check runs once per tab.
-    const members = new Set(tabIds);
-    if (members.size !== tabIds.length
-        || !nonempty(candidate.activeTabId) || !members.has(candidate.activeTabId)
-        || !Array.isArray(mru) || !mru.every(nonempty)
-        || new Set(mru).size !== mru.length
-        || !mru.includes(candidate.activeTabId)
-        || mru.some((tabId: string) => !members.has(tabId))) return null;
+    const members = new Set<string>();
+    for (let i = 0; i < tabIds.length; i += 1) {
+        const tabId = tabIds[i];
+        if (!nonempty(tabId) || members.has(tabId)) return null;
+        members.add(tabId);
+    }
+    if (!members.has(candidate.activeTabId)) return null;
+    const seenMru = new Set<string>();
+    for (let i = 0; i < mru.length; i += 1) {
+        const tabId = mru[i];
+        if (!nonempty(tabId) || !members.has(tabId) || seenMru.has(tabId)) return null;
+        seenMru.add(tabId);
+    }
+    if (!seenMru.has(candidate.activeTabId)) return null;
     return {
-        id, tabIds, activeTabId: candidate.activeTabId,
-        mru,
+        id,
+        tabIds: tabIds as string[],
+        activeTabId: candidate.activeTabId,
+        mru: mru as string[],
     };
 }
 
@@ -83,14 +94,67 @@ function parseNode(
 
 export function serializeWorkspaceLayout(state: WorkspaceState): Omit<WorkspaceState, 'recentlyClosed'> {
     const { recentlyClosed: _recentlyClosed, ...layout } = state;
-    const groups = Object.fromEntries(Object.entries(layout.groups)
-        .map(([id, group]) => [id, hideBackgroundWorkspacePreviews(state, group)]));
-    const savedIds = new Set(Object.values(groups).flatMap(group => group.tabIds));
-    if (savedIds.size === Object.keys(layout.tabs).length) return layout;
-    return { ...layout, groups,
-        tabs: Object.fromEntries(Object.entries(layout.tabs).filter(([id]) => savedIds.has(id))),
-        fallbackTitlesByTabId: Object.fromEntries(Object.entries(layout.fallbackTitlesByTabId).filter(([id]) => savedIds.has(id))),
-        tabPairs: layout.tabPairs.map(pair => pair.filter(id => savedIds.has(id))).filter(pair => pair.length > 1),
+    let groupsChanged = false;
+    let savedTabCount = 0;
+    let groups: Record<string, WorkspaceGroup> | null = null;
+    for (const id in layout.groups) {
+        if (!Object.hasOwn(layout.groups, id)) continue;
+        const group = layout.groups[id]!;
+        const filtered = hideBackgroundWorkspacePreviews(state, group);
+        savedTabCount += filtered.tabIds.length;
+        if (filtered !== group) {
+            if (groups === null) {
+                groups = { ...layout.groups };
+            }
+            groups[id] = filtered;
+            groupsChanged = true;
+        }
+    }
+    let totalTabCount = 0;
+    for (const id in layout.tabs) {
+        if (Object.hasOwn(layout.tabs, id)) totalTabCount += 1;
+    }
+    if (!groupsChanged && savedTabCount === totalTabCount) {
+        return layout;
+    }
+    const finalGroups = groups ?? layout.groups;
+    const savedIds = new Set<string>();
+    for (const id in finalGroups) {
+        if (!Object.hasOwn(finalGroups, id)) continue;
+        const tabIds = finalGroups[id]!.tabIds;
+        for (let i = 0; i < tabIds.length; i += 1) {
+            savedIds.add(tabIds[i]!);
+        }
+    }
+    if (savedIds.size === totalTabCount) return layout;
+    const tabs: Record<string, WorkspaceTab> = {};
+    for (const id in layout.tabs) {
+        if (Object.hasOwn(layout.tabs, id) && savedIds.has(id)) {
+            tabs[id] = layout.tabs[id]!;
+        }
+    }
+    const fallbackTitlesByTabId: Record<string, string> = {};
+    for (const id in layout.fallbackTitlesByTabId) {
+        if (Object.hasOwn(layout.fallbackTitlesByTabId, id) && savedIds.has(id)) {
+            fallbackTitlesByTabId[id] = layout.fallbackTitlesByTabId[id]!;
+        }
+    }
+    const tabPairs: (readonly string[])[] = [];
+    for (let i = 0; i < layout.tabPairs.length; i += 1) {
+        const pair = layout.tabPairs[i]!;
+        const kept: string[] = [];
+        for (let j = 0; j < pair.length; j += 1) {
+            const id = pair[j]!;
+            if (savedIds.has(id)) kept.push(id);
+        }
+        if (kept.length > 1) tabPairs.push(kept);
+    }
+    return {
+        ...layout,
+        groups: finalGroups,
+        tabs,
+        fallbackTitlesByTabId,
+        tabPairs,
     };
 }
 
@@ -110,38 +174,69 @@ export function parseWorkspaceLayout(value: unknown): WorkspaceState | null {
         || !nonempty(candidate.focusedGroupId)
         || (candidate.maximizedGroupId !== null && !nonempty(candidate.maximizedGroupId))) return null;
 
-    const tabs = Object.fromEntries(Object.entries(rawTabs).map(([id, raw]) => [id, parseTab(raw, id)]));
-    if (Object.values(tabs).some((tab) => tab === null)) return null;
-    const groups = Object.fromEntries(Object.entries(rawGroups).map(([id, raw]) => [id, parseGroup(raw, id)]));
-    if (Object.keys(groups).length === 0 || Object.values(groups).some((group) => group === null)) return null;
+    const tabs: Record<string, WorkspaceTab> = {};
+    let tabCount = 0;
+    for (const id in rawTabs) {
+        if (!Object.hasOwn(rawTabs, id)) continue;
+        const parsedTab = parseTab(rawTabs[id], id);
+        if (parsedTab === null) return null;
+        tabs[id] = parsedTab;
+        tabCount += 1;
+    }
+    const groups: Record<string, WorkspaceGroup> = {};
+    let groupCount = 0;
+    for (const id in rawGroups) {
+        if (!Object.hasOwn(rawGroups, id)) continue;
+        const parsedGroup = parseGroup(rawGroups[id], id);
+        if (parsedGroup === null) return null;
+        groups[id] = parsedGroup;
+        groupCount += 1;
+    }
+    if (groupCount === 0) return null;
     const leafIds = new Set<string>();
     const root = parseNode(candidate.root, leafIds, new Set<string>());
-    if (!root || leafIds.size !== Object.keys(groups).length
-        || [...leafIds].some((id) => !Object.hasOwn(groups, id))
+    if (!root || leafIds.size !== groupCount
         || !Object.hasOwn(groups, candidate.focusedGroupId)
         || (candidate.maximizedGroupId !== null && !Object.hasOwn(groups, candidate.maximizedGroupId))) return null;
-    const memberships = Object.values(groups).flatMap((group) => group?.tabIds ?? []);
-    if (memberships.length !== Object.keys(tabs).length || new Set(memberships).size !== memberships.length
-        || memberships.some((id) => !Object.hasOwn(tabs, id))
-        || Object.entries(rawTitles).some(([id, title]) => !Object.hasOwn(tabs, id) || typeof title !== 'string')) return null;
-    for (const group of Object.values(groups)) {
-        if (!group) return null;
-        if (group.tabIds.filter((id) => tabs[id]?.preview).length > 1) return null;
+    for (const id of leafIds) {
+        if (!Object.hasOwn(groups, id)) return null;
+    }
+    const seenMemberships = new Set<string>();
+    for (const groupId in groups) {
+        if (!Object.hasOwn(groups, groupId)) continue;
+        const group = groups[groupId]!;
+        let previewCount = 0;
+        for (let i = 0; i < group.tabIds.length; i += 1) {
+            const tabId = group.tabIds[i]!;
+            if (!Object.hasOwn(tabs, tabId) || seenMemberships.has(tabId)) return null;
+            seenMemberships.add(tabId);
+            if (tabs[tabId]!.preview) {
+                previewCount += 1;
+                if (previewCount > 1) return null;
+            }
+        }
+    }
+    if (seenMemberships.size !== tabCount) return null;
+    for (const id in rawTitles) {
+        if (!Object.hasOwn(rawTitles, id)) continue;
+        if (!Object.hasOwn(tabs, id) || typeof rawTitles[id] !== 'string') return null;
     }
     const tabPairs = candidate.tabPairs;
     if (!Array.isArray(tabPairs)) return null;
     const paired = new Set<string>();
-    for (const pair of tabPairs) {
+    for (let i = 0; i < tabPairs.length; i += 1) {
+        const pair = tabPairs[i];
         if (!Array.isArray(pair) || pair.length < 2) return null;
-        for (const id of pair) {
-            if (!nonempty(id) || !tabs[id] || paired.has(id)) return null;
+        for (let j = 0; j < pair.length; j += 1) {
+            const id = pair[j];
+            if (!nonempty(id) || !Object.hasOwn(tabs, id) || paired.has(id)) return null;
             paired.add(id);
         }
     }
     return {
         v: 1,
-        tabs: tabs as Record<string, WorkspaceTab>,
-        groups: groups as Record<string, WorkspaceGroup>,
+        tabs,
+        groups,
         root,
         focusedGroupId: candidate.focusedGroupId,
         maximizedGroupId: candidate.maximizedGroupId as string | null,

@@ -33,14 +33,54 @@ export type ConversationSearchResult = Readonly<{
     completedStandardSources?: readonly Readonly<{ machineId: string; agentId: string; sourceKey: string }>[];
 }>;
 
+function conversationSourceKey(machineId: string | null, agentId: string, sourceKey: string): string {
+    return `${machineId === null ? '-' : `${machineId.length}:${machineId}`}|${agentId.length}:${agentId}|${sourceKey.length}:${sourceKey}`;
+}
+
 /** Unknown source coverage remains eligible for an explicit scan. */
 export function hasConversationSearchScanFallback(result: ConversationSearchResult | null): boolean {
-    return result?.machines.some(machine => machine.standardSearchEnabled && (
-        !result.sources?.some(source => source.machineId === machine.machineId)
-        || result.sources.some(source => source.machineId === machine.machineId && source.indexReady !== true
-            && !result.failures?.some(failure => failure.machineId === source.machineId && failure.agentId === source.agentId
-                && failure.sourceKey === source.sourceKey && !failure.retryable))
-    )) ?? false;
+    if (!result || result.machines.length === 0) return false;
+    let hasEnabledMachine = false;
+    for (let i = 0; i < result.machines.length; i += 1) {
+        if (result.machines[i]!.standardSearchEnabled) {
+            hasEnabledMachine = true;
+            break;
+        }
+    }
+    if (!hasEnabledMachine) return false;
+    const sources = result.sources;
+    if (!sources || sources.length === 0) return true;
+    const failures = result.failures;
+    let nonRetryableFailures: Set<string> | null = null;
+    if (failures && failures.length > 0) {
+        for (let i = 0; i < failures.length; i += 1) {
+            const failure = failures[i]!;
+            if (!failure.retryable) {
+                if (nonRetryableFailures === null) nonRetryableFailures = new Set<string>();
+                nonRetryableFailures.add(conversationSourceKey(failure.machineId, failure.agentId, failure.sourceKey));
+            }
+        }
+    }
+    const machinesWithSources = new Set<string>();
+    const machinesWithFallback = new Set<string>();
+    for (let i = 0; i < sources.length; i += 1) {
+        const source = sources[i]!;
+        machinesWithSources.add(source.machineId);
+        if (source.indexReady !== true && !machinesWithFallback.has(source.machineId)) {
+            if (nonRetryableFailures === null
+                || !nonRetryableFailures.has(conversationSourceKey(source.machineId, source.agentId, source.sourceKey))) {
+                machinesWithFallback.add(source.machineId);
+            }
+        }
+    }
+    for (let i = 0; i < result.machines.length; i += 1) {
+        const machine = result.machines[i]!;
+        if (machine.standardSearchEnabled
+            && (!machinesWithSources.has(machine.machineId) || machinesWithFallback.has(machine.machineId))) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /** A read setting explicitly blocks the standard fallback needed for this search. */
@@ -115,7 +155,16 @@ export async function searchConversations(input: Readonly<{
     const sourcesResult: NonNullable<ConversationSearchResult['sources']>[number][] = [];
     const resetSources: NonNullable<ConversationSearchResult['resetSources']>[number][] = [];
     const failures: ConversationSearchSourceFailureV1[] = [];
+    const nonRetryableFailureKeys = new Set<string>();
+    const recordFailure = (failure: ConversationSearchSourceFailureV1) => {
+        failures.push(failure);
+        if (!failure.retryable) {
+            nonRetryableFailureKeys.add(conversationSourceKey(failure.machineId, failure.agentId, failure.sourceKey));
+        }
+    };
     const completedStandardSources: NonNullable<ConversationSearchResult['completedStandardSources']>[number][] = [];
+    const completedStandardSourceKeys = new Set<string>();
+    const admittedBySession = new Map<string, MemorySearchHitV1[]>();
     const machineStatuses = new Map<string, ConversationSearchMachineStatus>();
     let homeStatus: ConversationSearchResult['homeStatus'];
     const readResult = async (machines: readonly ConversationSearchMachineStatus[]): Promise<ConversationSearchResult> => {
@@ -127,39 +176,60 @@ export async function searchConversations(input: Readonly<{
             // Machine carriers do not change a Session hit's canonical identity.
             // Compare the admitted wire facts, including seq ranges and content,
             // so a peer replay cannot trigger another visibility read.
-            const admittedBySession = new Map<string, MemorySearchHitV1[]>();
-            for (const row of hits) {
-                if (row.mode !== 'indexed' || !isMemorySessionSearchHitV1(row.hit)) continue;
+            const arriving: ConversationSearchHit[] = [];
+            const changedSessions = new Set<string>();
+            for (let i = 0; i < received.length; i += 1) {
+                const row = received[i]!;
+                if (row.mode !== 'indexed' || !isMemorySessionSearchHitV1(row.hit)) {
+                    arriving.push(row);
+                    continue;
+                }
                 const previous = admittedBySession.get(row.hit.sessionId);
-                if (previous) previous.push(row.hit);
-                else admittedBySession.set(row.hit.sessionId, [row.hit]);
+                if (previous?.some(hit => sameStrictJsonValue(hit, row.hit, { omitUndefinedObjectMembers: true }))) {
+                    continue;
+                }
+                arriving.push(row);
+                changedSessions.add(row.hit.sessionId);
             }
-            const arriving = received.filter(row => row.mode !== 'indexed' || !isMemorySessionSearchHitV1(row.hit)
-                || !admittedBySession.get(row.hit.sessionId)?.some(hit => sameStrictJsonValue(hit, row.hit, { omitUndefinedObjectMembers: true })));
-            const changedSessions = new Set(arriving.flatMap(row => row.mode === 'indexed' && isMemorySessionSearchHitV1(row.hit)
-                ? [row.hit.sessionId] : []));
             const retained: ConversationSearchHit[] = [];
             const candidates: ConversationSearchHit[] = [];
-            for (const row of hits) {
-                // A new range supplies fresh visibility for all retained ranges
-                // of its Session, including denial or a lower visible ceiling.
-                if (row.mode === 'indexed' && isMemorySessionSearchHitV1(row.hit) && changedSessions.has(row.hit.sessionId)) candidates.push(row);
-                else retained.push(row);
+            if (changedSessions.size > 0) {
+                for (let i = 0; i < hits.length; i += 1) {
+                    const row = hits[i]!;
+                    // A new range supplies fresh visibility for all retained ranges
+                    // of its Session, including denial or a lower visible ceiling.
+                    if (row.mode === 'indexed' && isMemorySessionSearchHitV1(row.hit) && changedSessions.has(row.hit.sessionId)) candidates.push(row);
+                    else retained.push(row);
+                }
+            } else {
+                for (let i = 0; i < hits.length; i += 1) retained.push(hits[i]!);
             }
             candidates.push(...arriving);
             if (candidates.length) {
                 const authorized = input.authorize ? await input.authorize(candidates) : candidates;
                 input.signal?.throwIfAborted();
                 hits = [...retained, ...authorized];
+                for (const sessionId of changedSessions) {
+                    admittedBySession.delete(sessionId);
+                }
+                for (let i = 0; i < authorized.length; i += 1) {
+                    const row = authorized[i]!;
+                    if (row.mode !== 'indexed' || !isMemorySessionSearchHitV1(row.hit)) continue;
+                    const existing = admittedBySession.get(row.hit.sessionId);
+                    if (existing) existing.push(row.hit);
+                    else admittedBySession.set(row.hit.sessionId, [row.hit]);
+                }
             }
         }
         // A complete current scan supersedes only its own stale indexed projection.
-        const currentHits = hits.filter(row => {
-            if (row.mode !== 'indexed') return true;
-            const hit = row.hit;
-            return !isMemoryExternalTranscriptSearchHitV1(hit) || !completedStandardSources.some(source => source.machineId === row.machineId
-                && source.agentId === hit.source.agentId && source.sourceKey === hit.source.sourceKey);
-        });
+        const currentHits = completedStandardSourceKeys.size === 0
+            ? hits
+            : hits.filter(row => {
+                if (row.mode !== 'indexed') return true;
+                const hit = row.hit;
+                return !isMemoryExternalTranscriptSearchHitV1(hit)
+                    || !completedStandardSourceKeys.has(conversationSourceKey(row.machineId, hit.source.agentId, hit.source.sourceKey));
+            });
         const remainingContinuations = pendingContinuation ? [pendingContinuation, ...continuations] : continuations;
         const result = { machines, ...(failures.length ? { failures: [...failures] } : {}),
             ...(homeStatus ? { homeStatus } : {}), ...(sourcesResult.length ? { sources: [...sourcesResult] } : {}),
@@ -283,18 +353,25 @@ export async function searchConversations(input: Readonly<{
             }
             // Required decoder diagnostics have already established an unreadable
             // source. Preserve that typed failure; the scan uses the same decoder.
+            const readyExternalIndexKeys = nativeIndexedUsable && !input.includeThreads && indexSources?.length
+                ? new Set<string>()
+                : null;
             for (const source of indexSources ?? []) {
-                if (source.source.type !== 'external_transcript' || source.state !== 'error' || source.errorCode !== 'unsupported'
+                if (source.source.type !== 'external_transcript') continue;
+                if (readyExternalIndexKeys !== null && source.state === 'ready') {
+                    readyExternalIndexKeys.add(conversationSourceKey(machine.id, source.source.agentId, source.source.sourceKey));
+                }
+                if (source.state !== 'error' || source.errorCode !== 'unsupported'
                     || source.errorReason !== 'external_sessions_transcript_read_failed') continue;
                 if (externalSource && (source.source.agentId !== externalSource.agentId || source.source.sourceKey !== externalSource.sourceKey)) continue;
-                failures.push({ machineId: machine.id, agentId: source.source.agentId, sourceKey: source.source.sourceKey,
+                recordFailure({ machineId: machine.id, agentId: source.source.agentId, sourceKey: source.source.sourceKey,
                     errorCode: 'agent_unavailable', retryable: false });
             }
             const projectedSources = sources.map(source => ({ ...source, machineId: machine.id,
                 key: JSON.stringify([machine.id, source.key ?? source.sourceKey]),
                 // Native inventory currently indexes top-level conversations, not threads.
-                indexReady: nativeIndexedUsable && !input.includeThreads && (indexSources?.some(row => row.source.type === 'external_transcript'
-                    && row.source.agentId === source.agentId && row.source.sourceKey === source.sourceKey && row.state === 'ready') ?? false),
+                indexReady: readyExternalIndexKeys !== null
+                    && readyExternalIndexKeys.has(conversationSourceKey(machine.id, source.agentId, source.sourceKey)),
             }));
             sourcesResult.push(...projectedSources);
             input.onSources?.([...sourcesResult]);
@@ -314,8 +391,7 @@ export async function searchConversations(input: Readonly<{
                     input.signal?.throwIfAborted();
                     const ready = source.indexReady;
                     if (mode === 'auto' && ready) continue;
-                    if (mode === 'auto' && failures.some(failure => failure.machineId === machine.id && failure.agentId === source.agentId
-                        && failure.sourceKey === source.sourceKey && !failure.retryable)) continue;
+                    if (mode === 'auto' && nonRetryableFailureKeys.has(conversationSourceKey(machine.id, source.agentId, source.sourceKey))) continue;
                     if (nativeIndexedUsable && !ready) machineStatus = 'partial';
                     if (!standardSearchEnabled) continue;
                     // Standard RPCs have no message-date filter contract. Do not
@@ -341,7 +417,7 @@ export async function searchConversations(input: Readonly<{
                         machineStatus = isRpcMethodNotAvailableError(error) || isRpcMethodNotFoundError(error) ? 'outdated' : 'partial';
                         // No native failure envelope arrived. Preserve a retryable
                         // operation failure without inventing an Agent diagnosis.
-                        if (machineStatus !== 'outdated') failures.push({ machineId: machine.id, agentId: source.agentId, sourceKey: source.sourceKey,
+                        if (machineStatus !== 'outdated') recordFailure({ machineId: machine.id, agentId: source.agentId, sourceKey: source.sourceKey,
                             errorCode: 'internal_error', retryable: true });
                         await publish();
                         continue;
@@ -349,7 +425,7 @@ export async function searchConversations(input: Readonly<{
                     input.signal?.throwIfAborted();
                     if (!result.ok) {
                         machineStatus = 'partial';
-                        failures.push({ machineId: machine.id, agentId: source.agentId, sourceKey: source.sourceKey,
+                        recordFailure({ machineId: machine.id, agentId: source.agentId, sourceKey: source.sourceKey,
                             errorCode: result.errorCode, retryable: result.retryable !== false });
                         await publish();
                         continue;
@@ -357,6 +433,7 @@ export async function searchConversations(input: Readonly<{
                     pendingContinuation = undefined;
                     if (result.contentCoverage === 'complete' && !result.nextCursor && !result.preparation && !result.searchIncomplete) {
                         completedStandardSources.push({ machineId: machine.id, agentId: source.agentId, sourceKey: source.sourceKey });
+                        completedStandardSourceKeys.add(conversationSourceKey(machine.id, source.agentId, source.sourceKey));
                     }
                     pendingHits.push(...result.candidates.filter(candidate => candidate.match)
                         .map(candidate => ({ machineId: machine.id, mode: 'standard' as const, agentId: source.agentId, sourceKey: source.sourceKey, source: source.source, candidate })));

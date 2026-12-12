@@ -269,9 +269,18 @@ function projectDeclarativeDeclaredField(
     });
 }
 
+type DeclarativeSettingsSeenBuckets = Readonly<{
+    account: Set<string>;
+    accountDeclaredFields: Set<string>;
+    accountSecrets: Set<string>;
+    daemon: Set<string>;
+    daemonDeclaredFields: Set<string>;
+}>;
+
 function collectDeclarativeSettingsFields(
     nodeValue: unknown,
     fields: DeclarativeSettingsFieldBuckets,
+    seen: DeclarativeSettingsSeenBuckets,
     localized: DeclarativeTextResolver,
     admittedSettings: ReadonlyMap<string, AdmittedDeclarativeSetting>,
 ): void {
@@ -279,40 +288,41 @@ function collectDeclarativeSettingsFields(
     if (!node) return;
     if (node.kind === 'field') {
         const binding = readDeclarativeSettingBinding(node);
-        const setting = record(node.setting);
+        const setting = binding ? record(node.setting) : null;
         const qualifiedId = typeof setting?.qualifiedId === 'string' ? setting.qualifiedId : null;
         const admittedSetting = qualifiedId ? admittedSettings.get(qualifiedId) : undefined;
-        const declaredField = binding
-            ? projectDeclarativeDeclaredField(node, binding, localized)
-            : null;
         if (
             binding
-            && declaredField
+            && setting
             && admittedSetting
             && admittedSetting.inventory.id === binding.id
-            && sameStrictJsonValue(setting, admittedSetting.setting)
+            && (setting === admittedSetting.setting || sameStrictJsonValue(setting, admittedSetting.setting))
         ) {
-            const bucket = binding.scope === 'account' && binding.secret
-                ? 'accountSecrets'
-                : binding.scope;
-            const projectedField = projectScopedPluginSettingsField(declaredField);
-            if (!(binding.scope === 'daemon' && binding.secret)
-                && !fields[bucket].some((field) => field.key === binding.id)) {
-                fields[bucket].push(projectedField);
-            }
-            if (!binding.secret) {
-                const declaredBucket = binding.scope === 'account'
-                    ? fields.accountDeclaredFields
-                    : fields.daemonDeclaredFields;
-                if (!declaredBucket.some((field) => field.key === binding.id)) {
-                    declaredBucket.push(declaredField);
+            const declaredField = projectDeclarativeDeclaredField(node, binding, localized);
+            if (declaredField) {
+                const bucket = binding.scope === 'account' && binding.secret
+                    ? 'accountSecrets'
+                    : binding.scope;
+                if (!(binding.scope === 'daemon' && binding.secret)
+                    && !seen[bucket].has(binding.id)) {
+                    seen[bucket].add(binding.id);
+                    fields[bucket].push(projectScopedPluginSettingsField(declaredField));
+                }
+                if (!binding.secret) {
+                    const declaredBucketKey = binding.scope === 'account'
+                        ? 'accountDeclaredFields'
+                        : 'daemonDeclaredFields';
+                    if (!seen[declaredBucketKey].has(binding.id)) {
+                        seen[declaredBucketKey].add(binding.id);
+                        fields[declaredBucketKey].push(declaredField);
+                    }
                 }
             }
         }
     }
     if (Array.isArray(node.children)) {
-        for (const child of node.children) {
-            collectDeclarativeSettingsFields(child, fields, localized, admittedSettings);
+        for (let i = 0; i < node.children.length; i += 1) {
+            collectDeclarativeSettingsFields(node.children[i], fields, seen, localized, admittedSettings);
         }
     }
 }
@@ -329,7 +339,16 @@ function collectDeclarativeSettingsInventory(
         daemon: [],
         daemonDeclaredFields: [],
     };
-    if (root) collectDeclarativeSettingsFields(root, fields, localized, admittedSettings);
+    if (root) {
+        const seen: DeclarativeSettingsSeenBuckets = {
+            account: new Set<string>(),
+            accountDeclaredFields: new Set<string>(),
+            accountSecrets: new Set<string>(),
+            daemon: new Set<string>(),
+            daemonDeclaredFields: new Set<string>(),
+        };
+        collectDeclarativeSettingsFields(root, fields, seen, localized, admittedSettings);
+    }
     return Object.freeze({
         account: Object.freeze(fields.account),
         accountDeclaredFields: Object.freeze(fields.accountDeclaredFields),

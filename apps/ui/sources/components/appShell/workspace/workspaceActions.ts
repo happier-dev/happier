@@ -2,7 +2,7 @@ import { WORKSPACE_ACTION_INPUT_SCHEMAS, type WorkspaceActionId, type WorkspaceT
 import type { z } from 'zod/mini';
 import type { AdmittedClientActionContext } from '@happier-dev/protocol/actions/actionExecutor';
 import type { SplitCanvasHostControls } from '../splitCanvas/components/SplitCanvasHost';
-import { createWorkspaceEmptyTab, sameDestinationRef, selectWorkspaceClosableTabIds, type ClosedWorkspaceTab, type WorkspaceState } from './workspaceState';
+import { createWorkspaceEmptyTab, selectWorkspaceClosableTabIds, type ClosedWorkspaceTab, type WorkspaceState } from './workspaceState';
 import type { createWorkspaceNavigationAdapter } from './workspaceNavigationAdapter';
 import { createWorkspaceSplit } from './workspaceSplit';
 import type { FileFindSeedHandoff } from '../panes/fileFindSeedHandoff';
@@ -22,14 +22,43 @@ function belongsToOwner(address: WorkspaceTabAddress, owner: WorkspaceActionOwne
         && address.layoutId === owner.layoutId;
 }
 
+function encodeKeyPart(value: string): string {
+    return `${value.length}:${value}`;
+}
+
 function sameTabAddress(first: WorkspaceTabAddress, second: WorkspaceTabAddress): boolean {
-    return tabAddressKey(first) === tabAddressKey(second);
+    if (first.kind !== second.kind
+        || first.serverId !== second.serverId
+        || first.accountId !== second.accountId
+        || first.layoutId !== second.layoutId) {
+        return false;
+    }
+    return first.kind === 'workspaceTab'
+        ? first.tabId === (second as Extract<WorkspaceTabAddress, { kind: 'workspaceTab' }>).tabId
+        : first.scopeId === (second as Extract<WorkspaceTabAddress, { kind: 'paneTab' }>).scopeId
+            && first.tabKey === (second as Extract<WorkspaceTabAddress, { kind: 'paneTab' }>).tabKey;
 }
 
 function tabAddressKey(address: WorkspaceTabAddress): string {
-    return JSON.stringify(address.kind === 'workspaceTab'
-        ? [address.kind, address.serverId, address.accountId, address.layoutId, address.tabId]
-        : [address.kind, address.serverId, address.accountId, address.layoutId, address.scopeId, address.tabKey]);
+    return address.kind === 'workspaceTab'
+        ? `w|${encodeKeyPart(address.serverId)}|${encodeKeyPart(address.accountId)}|${encodeKeyPart(address.layoutId)}|${encodeKeyPart(address.tabId)}`
+        : `p|${encodeKeyPart(address.serverId)}|${encodeKeyPart(address.accountId)}|${encodeKeyPart(address.layoutId)}|${encodeKeyPart(address.scopeId)}|${encodeKeyPart(address.tabKey)}`;
+}
+
+function destinationRefKey(target: WorkspaceState['tabs'][string]['target']): string {
+    const keys = Object.keys(target.params);
+    if (keys.length === 0) return `d|${encodeKeyPart(target.kind)}`;
+    if (keys.length === 1) {
+        const key = keys[0]!;
+        return `d|${encodeKeyPart(target.kind)}|${encodeKeyPart(key)}=${encodeKeyPart(target.params[key]!)}`;
+    }
+    keys.sort();
+    let out = `d|${encodeKeyPart(target.kind)}`;
+    for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i]!;
+        out += `|${encodeKeyPart(key)}=${encodeKeyPart(target.params[key]!)}`;
+    }
+    return out;
 }
 
 function listTabKey(tab: WorkspaceListTab): string {
@@ -47,14 +76,10 @@ export function workspaceActionFailure(errorCode: string): WorkspaceActionOutcom
     return { ok: false, errorCode, error: errorCode };
 }
 
-/** The guard and effect consume the same admitted pane selection and pinned policy. */
-export function selectWorkspaceTabsToClose(state: WorkspaceState, actionId: WorkspaceActionId, parameters: unknown, owner?: WorkspaceActionOwner): Readonly<{
+function selectWorkspaceTabsToCloseParsed(state: WorkspaceState, request: ParsedWorkspaceRequest, owner?: WorkspaceActionOwner): Readonly<{
     groupId: string;
     tabIds: readonly string[];
 }> | null {
-    const parsed = WORKSPACE_ACTION_INPUT_SCHEMAS[actionId].safeParse(parameters);
-    if (!parsed.success) return null;
-    const request = { actionId, data: parsed.data } as ParsedWorkspaceRequest;
     if (request.actionId === 'workspace.tabs.close_all') {
         const groupId = request.data.groupId ?? state.focusedGroupId;
         const group = state.groups[groupId];
@@ -75,6 +100,16 @@ export function selectWorkspaceTabsToClose(state: WorkspaceState, actionId: Work
     return { groupId: group.id, tabIds: selectWorkspaceClosableTabIds(state, group.id, candidates) };
 }
 
+/** The guard and effect consume the same admitted pane selection and pinned policy. */
+export function selectWorkspaceTabsToClose(state: WorkspaceState, actionId: WorkspaceActionId, parameters: unknown, owner?: WorkspaceActionOwner): Readonly<{
+    groupId: string;
+    tabIds: readonly string[];
+}> | null {
+    const parsed = WORKSPACE_ACTION_INPUT_SCHEMAS[actionId].safeParse(parameters);
+    if (!parsed.success) return null;
+    return selectWorkspaceTabsToCloseParsed(state, { actionId, data: parsed.data } as ParsedWorkspaceRequest, owner);
+}
+
 export function projectWorkspaceTabsList(state: WorkspaceState, windowTabs: readonly WorkspaceListTab[] = [], owner?: WorkspaceActionOwner): WorkspaceTabsListOutput {
     const splits: WorkspaceTabsListOutput['splits'] = [];
     const collectSplits = (node: WorkspaceState['root']) => {
@@ -83,20 +118,45 @@ export function projectWorkspaceTabsList(state: WorkspaceState, windowTabs: read
         collectSplits(node.first); collectSplits(node.second);
     };
     collectSplits(state.root);
-    const byId = new Map(windowTabs.map(tab => [listTabKey(tab), tab]));
-    const tabs: WorkspaceListTab[] = Object.values(state.groups).flatMap((group) => group.tabIds.map((id) => {
-            const tab = state.tabs[id];
-            const row = { id: tab.id, groupId: group.id, target: { kind: tab.target.kind, params: { ...tab.target.params } },
+    const hasWindowTabs = windowTabs.length > 0;
+    const byId = hasWindowTabs ? new Map(windowTabs.map(tab => [listTabKey(tab), tab])) : null;
+    const tabs: WorkspaceListTab[] = [];
+    const groups: WorkspaceTabsListOutput['groups'] = [];
+    const localIds = hasWindowTabs ? new Set<string>() : null;
+    for (const groupId in state.groups) {
+        if (!Object.hasOwn(state.groups, groupId)) continue;
+        const group = state.groups[groupId]!;
+        groups.push({ id: group.id, tabIds: [...group.tabIds], activeTabId: group.activeTabId });
+        for (let i = 0; i < group.tabIds.length; i += 1) {
+            const id = group.tabIds[i]!;
+            const tab = state.tabs[id]!;
+            const row: WorkspaceListTab = {
+                id: tab.id,
+                groupId: group.id,
+                target: { kind: tab.target.kind, params: { ...tab.target.params } },
                 ...(owner ? { address: { kind: 'workspaceTab' as const, ...owner, tabId: tab.id } } : {}),
-                pinned: tab.pinned, preview: tab.preview,
-                ...(tab.presentation ? { presentation: tab.presentation } : {}) };
-            const windowTab = byId.get(listTabKey(row));
-            return windowTab?.presentation ? { ...row, presentation: windowTab.presentation } : row;
-        }));
-    const localIds = new Set(tabs.map(listTabKey));
-    tabs.push(...windowTabs.filter(tab => !localIds.has(listTabKey(tab))));
+                pinned: tab.pinned,
+                preview: tab.preview,
+                ...(tab.presentation ? { presentation: tab.presentation } : {}),
+            };
+            if (byId !== null) {
+                const key = listTabKey(row);
+                localIds!.add(key);
+                const windowTab = byId.get(key);
+                tabs.push(windowTab?.presentation ? { ...row, presentation: windowTab.presentation } : row);
+            } else {
+                tabs.push(row);
+            }
+        }
+    }
+    if (hasWindowTabs && localIds !== null) {
+        for (let i = 0; i < windowTabs.length; i += 1) {
+            const tab = windowTabs[i]!;
+            if (!localIds.has(listTabKey(tab))) tabs.push(tab);
+        }
+    }
     return { ok: true, tabs,
-        groups: Object.values(state.groups).map((group) => ({ id: group.id, tabIds: [...group.tabIds], activeTabId: group.activeTabId })),
+        groups,
         splits, rootNodeId: state.root.id, focusedGroupId: state.focusedGroupId, maximizedGroupId: state.maximizedGroupId,
     };
 }
@@ -123,7 +183,7 @@ function projectWorkspaceWindowLayouts(state: WorkspaceState, windows: Workspace
         if (bucket) bucket.push(candidate);
         else presentationsByTabId.set(candidate.tabId, [candidate]);
     }
-    const sourcesByWindowId = new Map<string, WorkspaceState['tabs'][string]['target'][]>();
+    const sourcesByWindowId = new Map<string, Set<string>>();
     for (const tab of Object.values(state.tabs)) {
         const candidates = presentationsByTabId.get(tab.id);
         if (!candidates) continue;
@@ -135,15 +195,16 @@ function projectWorkspaceWindowLayouts(state: WorkspaceState, windows: Workspace
             && (!owner || candidate.layoutId === owner.layoutId));
         if (!presentation) continue;
         const bucket = sourcesByWindowId.get(presentation.windowId);
-        if (bucket) bucket.push(target);
-        else sourcesByWindowId.set(presentation.windowId, [target]);
+        const key = destinationRefKey(target);
+        if (bucket) bucket.add(key);
+        else sourcesByWindowId.set(presentation.windowId, new Set([key]));
     }
     // A moved source and its mounted body are one public tab; a retargeted body remains distinct.
     const layouts = windows.readLayouts().map(({ windowId, layout }) => {
-        const windowSources = sourcesByWindowId.get(windowId);
-        if (!windowSources) return { windowId, layout };
+        const windowSourceKeys = sourcesByWindowId.get(windowId);
+        if (!windowSourceKeys) return { windowId, layout };
         return { windowId, layout: { ...layout,
-            tabs: layout.tabs.filter(tab => !('target' in tab) || !windowSources.some(target => sameDestinationRef(target, tab.target))),
+            tabs: layout.tabs.filter(tab => !('target' in tab) || !windowSourceKeys.has(destinationRefKey(tab.target))),
         } };
     });
     const result = projectWorkspaceTabsList(state, [], owner);
@@ -217,12 +278,8 @@ export function createWorkspaceActionAdapter(input: Readonly<{
     }>;
     appWindows?: WorkspaceAppWindowActions;
 }>) {
-    const presented = (actionId: WorkspaceActionId, parameters: unknown, context?: AdmittedClientActionContext): Promise<WorkspaceActionOutcome> | null => {
+    const presentedParsed = (request: ParsedWorkspaceRequest, context?: AdmittedClientActionContext): Promise<WorkspaceActionOutcome> | null => {
         const windows = input.appWindows;
-        if (!windows && !input.panes && actionId !== 'workspace.tabs.open') return null;
-        const parsed = WORKSPACE_ACTION_INPUT_SCHEMAS[actionId].safeParse(parameters);
-        if (!parsed.success) return null;
-        const request = { actionId, data: parsed.data } as ParsedWorkspaceRequest;
         if (request.actionId === 'workspace.tabs.open' && request.data.resource) {
             return requestOpenResourceOutcome(request.data.resource, input.readResourceContext?.()).then(outcome =>
                 outcome.status === 'inApp' ? { ok: true as const }
@@ -272,8 +329,19 @@ export function createWorkspaceActionAdapter(input: Readonly<{
         const localAddress = tab && input.owner ? { kind: 'workspaceTab' as const, ...input.owner, tabId } : undefined;
         const selectedAddress = explicit ?? localAddress;
         const layouts = windows.readLayouts();
-        const shown = layouts.flatMap(({ layout }) => layout.tabs).find(candidate =>
-            'target' in candidate && (selectedAddress ? candidate.address && sameTabAddress(candidate.address, selectedAddress) : candidate.id === tabId));
+        let shown: WorkspaceListTab | undefined;
+        for (let i = 0; i < layouts.length && shown === undefined; i += 1) {
+            const layoutTabs = layouts[i]!.layout.tabs;
+            for (let j = 0; j < layoutTabs.length; j += 1) {
+                const candidate = layoutTabs[j]!;
+                if ('target' in candidate && (selectedAddress
+                    ? candidate.address !== undefined && sameTabAddress(candidate.address, selectedAddress)
+                    : candidate.id === tabId)) {
+                    shown = candidate;
+                    break;
+                }
+            }
+        }
         const shownTarget = shown && 'target' in shown ? shown.target : undefined;
         const target = tab?.target ?? shownTarget;
         const address = selectedAddress ?? shown?.address ?? { kind: 'workspaceTab' as const, tabId,
@@ -308,13 +376,21 @@ export function createWorkspaceActionAdapter(input: Readonly<{
             return { ok: true };
         })();
     };
+    const presented = (actionId: WorkspaceActionId, parameters: unknown, context?: AdmittedClientActionContext): Promise<WorkspaceActionOutcome> | null => {
+        if (!input.appWindows && !input.panes && actionId !== 'workspace.tabs.open') return null;
+        const parsed = WORKSPACE_ACTION_INPUT_SCHEMAS[actionId].safeParse(parameters);
+        if (!parsed.success) return null;
+        return presentedParsed({ actionId, data: parsed.data } as ParsedWorkspaceRequest, context);
+    };
     const execute = (actionId: WorkspaceActionId, parameters: unknown, context?: AdmittedClientActionContext): WorkspaceActionOutcome | Promise<WorkspaceActionOutcome> => {
-        const windowResult = presented(actionId, parameters, context);
-        if (windowResult) return windowResult;
         const parsed = WORKSPACE_ACTION_INPUT_SCHEMAS[actionId].safeParse(parameters);
         if (!parsed.success) return workspaceActionFailure('invalid_parameters');
         // The indexed schema validated exactly this action's input; preserve that correlation for narrowing.
         const request = { actionId, data: parsed.data } as ParsedWorkspaceRequest;
+        if (input.appWindows || input.panes || actionId === 'workspace.tabs.open') {
+            const windowResult = presentedParsed(request, context);
+            if (windowResult) return windowResult;
+        }
         const address = 'address' in request.data ? request.data.address : undefined;
         if (address && (address.kind !== 'workspaceTab' || !belongsToOwner(address, input.owner))) {
             return workspaceActionFailure('workspace_tab_not_found');
@@ -437,7 +513,7 @@ export function createWorkspaceActionAdapter(input: Readonly<{
             case 'workspace.tabs.close_left':
             case 'workspace.tabs.close_right':
             case 'workspace.tabs.close_all': {
-                const selection = selectWorkspaceTabsToClose(state, parsedActionId, parameters, input.owner);
+                const selection = selectWorkspaceTabsToCloseParsed(state, request, input.owner);
                 if (!selection) return workspaceActionFailure('workspace_group_not_found');
                 input.navigation.closeTabs(selection.groupId, selection.tabIds);
                 break;

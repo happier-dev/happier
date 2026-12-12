@@ -1,7 +1,10 @@
-import { buildQualifiedPluginContributionKey, PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
-import { NormalizedPluginCollectionUiQueryDescriptorV1Schema, type NormalizedPluginCollectionUiQueryDescriptorV1 } from '@happier-dev/protocol/plugins/data/collectionUiQueryWireV1';
-import { PluginDeclarativeProjectedModelV1Schema } from '@happier-dev/protocol/plugins/contributions/ui/declarativeProjectedModelV1';
-import { PluginDeclarativeSettingsInventoryEntryV1Schema, type PluginDeclarativeSettingsInventoryEntryV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDocument';
+import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { NormalizedPluginCollectionUiQueryDescriptorV1 } from '@happier-dev/protocol/plugins/data/collectionUiQueryWireV1';
+import {
+    PluginDeclarativeProjectedModelV1Schema,
+    type PluginDeclarativeProjectedQualifiedReferenceV1,
+} from '@happier-dev/protocol/plugins/contributions/ui/declarativeProjectedModelV1';
+import type { PluginDeclarativeSettingsInventoryEntryV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDocument';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 
@@ -46,31 +49,41 @@ function record(value: unknown): DeclarativeStaticRecord | null {
         : null;
 }
 
-function nonemptyString(value: unknown): string | null {
-    return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
-}
-
 export function declarativeCollectionUiQueryKey(collectionId: string, uiQueryId: string): string {
     return `${collectionId}\u0000${uiQueryId}`;
 }
 
-function readQualifiedReference(input: Readonly<{
-    value: unknown;
+function admitParsedQualifiedReference(input: Readonly<{
+    value: PluginDeclarativeProjectedQualifiedReferenceV1;
     pluginId: string;
     occurrenceId?: string;
 }>): AdmittedDeclarativeDestination | null {
-    const value = record(input.value);
-    const identity = PluginContributionIdentityV1Schema.safeParse(value?.identity);
-    const qualifiedId = nonemptyString(value?.qualifiedId);
+    const { identity, qualifiedId, occurrenceId } = input.value;
     if (
-        !identity.success
-        || identity.data.pluginId !== input.pluginId
-        || value?.occurrenceId !== input.occurrenceId
-        || qualifiedId !== buildQualifiedPluginContributionKey(identity.data)
+        identity.pluginId !== input.pluginId
+        || occurrenceId !== input.occurrenceId
+        || qualifiedId !== buildQualifiedPluginContributionKey(identity)
     ) {
         return null;
     }
-    return Object.freeze({ identity: identity.data, qualifiedId });
+    return Object.freeze({ identity, qualifiedId });
+}
+
+const frozenAdmittedModelCache = new WeakMap<object, Map<string, AdmittedDeclarativeStaticModel | null>>();
+
+function isDeepFrozenCandidate(model: unknown): model is object {
+    if (!model || typeof model !== 'object' || Array.isArray(model) || !Object.isFrozen(model)) {
+        return false;
+    }
+    const candidate = model as Record<string, unknown>;
+    const inventory = candidate.declarativeInventory;
+    const root = candidate.root;
+    return inventory !== null
+        && typeof inventory === 'object'
+        && Object.isFrozen(inventory)
+        && root !== null
+        && typeof root === 'object'
+        && Object.isFrozen(root);
 }
 
 /**
@@ -82,58 +95,59 @@ export function admitDeclarativeStaticModel(input: Readonly<{
     model: unknown;
     expectedPluginId: string;
 }>): AdmittedDeclarativeStaticModel | null {
+    const cacheable = isDeepFrozenCandidate(input.model);
+    if (cacheable) {
+        const byPlugin = frozenAdmittedModelCache.get(input.model);
+        if (byPlugin?.has(input.expectedPluginId)) {
+            return byPlugin.get(input.expectedPluginId) ?? null;
+        }
+    }
+
+    const remember = (result: AdmittedDeclarativeStaticModel | null): AdmittedDeclarativeStaticModel | null => {
+        if (cacheable) {
+            let byPlugin = frozenAdmittedModelCache.get(input.model);
+            if (!byPlugin) {
+                byPlugin = new Map<string, AdmittedDeclarativeStaticModel | null>();
+                frozenAdmittedModelCache.set(input.model, byPlugin);
+            }
+            byPlugin.set(input.expectedPluginId, result);
+        }
+        return result;
+    };
+
     // Structural admission belongs to the one strict Protocol-owned projected
     // model contract — the same schema the daemon wire enforces. This UI
     // admission keeps only the relational/currentness checks that own the
     // mounted plugin/occurrenceId/Settings lifetimes.
     const structural = PluginDeclarativeProjectedModelV1Schema.safeParse(input.model);
-    if (!structural.success) return null;
-    const model = record(structural.data);
-    const identity = record(model?.identity);
-    const contributionIdentity = PluginContributionIdentityV1Schema.safeParse({
-        pluginId: identity?.pluginId,
-        localId: identity?.localId,
-    });
-    const occurrenceId = structural.data.identity.occurrenceId;
-    const qualifiedId = nonemptyString(identity?.qualifiedId);
-    const root = record(model?.root);
+    if (!structural.success) return remember(null);
+    const data = structural.data;
+    const { identity, occurrenceId } = { identity: data.identity, occurrenceId: data.identity.occurrenceId };
     if (
-        !model
-        || model.visible !== true
-        || !contributionIdentity.success
-        || contributionIdentity.data.pluginId !== input.expectedPluginId
-        || qualifiedId !== buildQualifiedPluginContributionKey(contributionIdentity.data)
-        || !root
+        data.visible !== true
+        || identity.pluginId !== input.expectedPluginId
+        || identity.qualifiedId !== buildQualifiedPluginContributionKey(identity)
     ) {
-        return null;
+        return remember(null);
     }
 
-    const inventory = record(model.declarativeInventory);
-    if (!inventory) return null;
+    const model = data as unknown as DeclarativeStaticRecord;
+    const root = data.root as unknown as DeclarativeStaticRecord;
+    const inventory = data.declarativeInventory;
+
     const dragSources = new Map<string, AdmittedDeclarativeDestination & Readonly<{ referenceSchema: PluginJsonSchemaV2 }>>();
     const dropTargets = new Map<string, AdmittedDeclarativeDestination>();
-    for (const entry of structural.data.declarativeInventory.dragSources ?? []) {
-        const reference = readQualifiedReference({ value: entry, pluginId: input.expectedPluginId, occurrenceId });
-        if (!reference || dragSources.has(reference.qualifiedId)) return null;
+    for (const entry of inventory.dragSources ?? []) {
+        const reference = admitParsedQualifiedReference({ value: entry, pluginId: input.expectedPluginId, occurrenceId });
+        if (!reference || dragSources.has(reference.qualifiedId)) return remember(null);
         dragSources.set(reference.qualifiedId, Object.freeze({ ...reference, referenceSchema: entry.referenceSchema }));
     }
-    for (const entry of structural.data.declarativeInventory.dropTargets ?? []) {
-        const reference = readQualifiedReference({ value: entry, pluginId: input.expectedPluginId, occurrenceId });
-        if (!reference || dropTargets.has(reference.qualifiedId)) return null;
+    for (const entry of inventory.dropTargets ?? []) {
+        const reference = admitParsedQualifiedReference({ value: entry, pluginId: input.expectedPluginId, occurrenceId });
+        if (!reference || dropTargets.has(reference.qualifiedId)) return remember(null);
         dropTargets.set(reference.qualifiedId, reference);
     }
-    const actionEntries = inventory.actions;
-    const destinationEntries = inventory.destinations;
-    const settingEntries = inventory.settings;
-    const uiQueryEntries = inventory.uiQueries;
-    if (
-        !Array.isArray(actionEntries)
-        || !Array.isArray(destinationEntries)
-        || !Array.isArray(settingEntries)
-        || !Array.isArray(uiQueryEntries)
-    ) {
-        return null;
-    }
+
     const actions = new Map<string, AdmittedDeclarativeAction>();
     const destinations = new Map<string, AdmittedDeclarativeDestination>();
     const settingsById = new Map<string, AdmittedDeclarativeSetting>();
@@ -141,78 +155,79 @@ export function admitDeclarativeStaticModel(input: Readonly<{
     const settings: PluginDeclarativeSettingsInventoryEntryV1[] = [];
     const uiQueries = new Map<string, NormalizedPluginCollectionUiQueryDescriptorV1>();
 
-    for (const value of actionEntries) {
-        const entry = record(value);
-        const reference = readQualifiedReference({ value, pluginId: input.expectedPluginId, occurrenceId });
-        if (!entry || !reference || actions.has(reference.qualifiedId)) return null;
-        const title = nonemptyString(entry.title);
-        const icon = nonemptyString(entry.icon);
+    for (let i = 0; i < inventory.actions.length; i += 1) {
+        const entry = inventory.actions[i]!;
+        const reference = admitParsedQualifiedReference({ value: entry, pluginId: input.expectedPluginId, occurrenceId });
+        if (!reference || actions.has(reference.qualifiedId)) return remember(null);
         actions.set(reference.qualifiedId, Object.freeze({
             ...reference,
             enabled: entry.enabled === true,
-            ...(title ? { title } : {}),
-            ...(icon ? { icon } : {}),
+            ...(entry.title !== undefined ? { title: entry.title } : {}),
+            ...(entry.icon !== undefined ? { icon: entry.icon } : {}),
         }));
     }
 
-    for (const value of destinationEntries) {
-        const reference = readQualifiedReference({ value, pluginId: input.expectedPluginId, occurrenceId });
-        if (!reference || destinations.has(reference.qualifiedId)) return null;
+    for (let i = 0; i < inventory.destinations.length; i += 1) {
+        const entry = inventory.destinations[i]!;
+        const reference = admitParsedQualifiedReference({ value: entry, pluginId: input.expectedPluginId, occurrenceId });
+        if (!reference || destinations.has(reference.qualifiedId)) return remember(null);
         destinations.set(reference.qualifiedId, reference);
     }
 
-    for (const value of settingEntries) {
-        const entry = record(value);
-        const setting = record(entry?.setting);
-        const descriptor = record(setting?.descriptor);
-        const parsed = PluginDeclarativeSettingsInventoryEntryV1Schema.safeParse({
-            pluginId: entry?.pluginId,
-            id: entry?.id,
-            qualifiedId: entry?.qualifiedId,
-            schema: entry?.schema,
-            secret: entry?.secret,
-        });
+    for (let i = 0; i < inventory.settings.length; i += 1) {
+        const entry = inventory.settings[i]!;
+        const setting = entry.setting;
+        const descriptor = setting.descriptor;
         if (
-            !parsed.success
-            || parsed.data.pluginId !== input.expectedPluginId
-            || !setting
-            || setting.id !== parsed.data.id
-            || setting.qualifiedId !== parsed.data.qualifiedId
-            || !descriptor
-            || !sameStrictJsonValue(descriptor.schema, parsed.data.schema)
-            || (descriptor.secret === true) !== parsed.data.secret
-            || settingsById.has(parsed.data.id)
-            || settingsByQualifiedId.has(parsed.data.qualifiedId)
+            entry.pluginId !== input.expectedPluginId
+            || setting.id !== entry.id
+            || setting.qualifiedId !== entry.qualifiedId
+            || !sameStrictJsonValue(descriptor.schema, entry.schema)
+            || (descriptor.secret === true) !== entry.secret
+            || settingsById.has(entry.id)
+            || settingsByQualifiedId.has(entry.qualifiedId)
         ) {
-            return null;
+            return remember(null);
         }
-        const admitted = Object.freeze({ inventory: parsed.data, setting });
-        settings.push(parsed.data);
-        settingsById.set(parsed.data.id, admitted);
-        settingsByQualifiedId.set(parsed.data.qualifiedId, admitted);
+        const inventoryEntry: PluginDeclarativeSettingsInventoryEntryV1 = {
+            pluginId: entry.pluginId,
+            id: entry.id,
+            qualifiedId: entry.qualifiedId,
+            schema: entry.schema,
+            secret: entry.secret,
+        };
+        const admitted = Object.freeze({
+            inventory: inventoryEntry,
+            setting: setting as unknown as DeclarativeStaticRecord,
+        });
+        settings.push(inventoryEntry);
+        settingsById.set(entry.id, admitted);
+        settingsByQualifiedId.set(entry.qualifiedId, admitted);
     }
 
-    for (const value of uiQueryEntries) {
-        const parsed = NormalizedPluginCollectionUiQueryDescriptorV1Schema.safeParse(value);
-        if (!parsed.success || parsed.data.collection.pluginId !== input.expectedPluginId) return null;
-        const key = declarativeCollectionUiQueryKey(parsed.data.collection.collectionId, parsed.data.id);
-        if (uiQueries.has(key)) return null;
-        uiQueries.set(key, parsed.data);
+    for (let i = 0; i < inventory.uiQueries.length; i += 1) {
+        const query = inventory.uiQueries[i]!;
+        if (query.collection.pluginId !== input.expectedPluginId) return remember(null);
+        const key = declarativeCollectionUiQueryKey(query.collection.collectionId, query.id);
+        if (uiQueries.has(key)) return remember(null);
+        uiQueries.set(key, query);
     }
 
-    const pendingNodes: unknown[] = [root];
+    const pendingNodes: unknown[] = [data.root];
     while (pendingNodes.length > 0) {
         const node = record(pendingNodes.pop());
-        if (!node) return null;
+        if (!node) return remember(null);
         if (node.kind === 'dragSource' || node.kind === 'dropTarget') {
-            const reference = readQualifiedReference({ value: node.kind === 'dragSource' ? node.source : node.target,
-                pluginId: input.expectedPluginId, occurrenceId });
-            if (!reference || !(node.kind === 'dragSource' ? dragSources : dropTargets).has(reference.qualifiedId)) return null;
+            const refValue = (node.kind === 'dragSource' ? node.source : node.target) as PluginDeclarativeProjectedQualifiedReferenceV1;
+            const reference = admitParsedQualifiedReference({ value: refValue, pluginId: input.expectedPluginId, occurrenceId });
+            if (!reference || !(node.kind === 'dragSource' ? dragSources : dropTargets).has(reference.qualifiedId)) return remember(null);
         }
         if (node.kind === 'field') {
             const nodeSetting = record(node.setting);
-            const nodeSettingId = nonemptyString(nodeSetting?.id);
-            const nodeSettingQualifiedId = nonemptyString(nodeSetting?.qualifiedId);
+            const nodeSettingId = typeof nodeSetting?.id === 'string' && nodeSetting.id.length > 0 ? nodeSetting.id : null;
+            const nodeSettingQualifiedId = typeof nodeSetting?.qualifiedId === 'string' && nodeSetting.qualifiedId.length > 0
+                ? nodeSetting.qualifiedId
+                : null;
             const admitted = nodeSettingQualifiedId
                 ? settingsByQualifiedId.get(nodeSettingQualifiedId)
                 : undefined;
@@ -221,9 +236,9 @@ export function admitDeclarativeStaticModel(input: Readonly<{
                 || !nodeSettingId
                 || !admitted
                 || admitted.inventory.id !== nodeSettingId
-                || !sameStrictJsonValue(nodeSetting, admitted.setting)
+                || (nodeSetting !== admitted.setting && !sameStrictJsonValue(nodeSetting, admitted.setting))
             ) {
-                return null;
+                return remember(null);
             }
         }
         if (Array.isArray(node.children)) pendingNodes.push(...node.children);
@@ -232,11 +247,11 @@ export function admitDeclarativeStaticModel(input: Readonly<{
         }
     }
 
-    return Object.freeze({
+    return remember(Object.freeze({
         model,
         root,
         occurrenceId,
-        qualifiedId,
+        qualifiedId: identity.qualifiedId,
         actions,
         destinations,
         settingsById,
@@ -245,5 +260,5 @@ export function admitDeclarativeStaticModel(input: Readonly<{
         uiQueries,
         dragSources,
         dropTargets,
-    });
+    }));
 }

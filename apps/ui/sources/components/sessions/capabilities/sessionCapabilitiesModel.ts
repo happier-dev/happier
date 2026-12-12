@@ -1,6 +1,6 @@
 import type { SpawnCapabilitiesPreviewOutputV1, SessionCapabilitiesGetOutputV1 } from '@happier-dev/protocol/actions/specs/sessionCapabilities';
 import type { SessionSkillPlanV1 } from '@happier-dev/protocol/prompts/library/skills/resolveSessionSkillPlanV1';
-import { readSessionCapabilityOverrideV1, type SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
+import type { SessionCapabilityOverrideV1, SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { resolveSessionCapabilityItemSelected } from '@/sync/domains/capabilities/session/sessionCapabilitiesQuery';
 import type { ReachContextV1 } from '@happier-dev/protocol/reach/resolveReachV1';
 import type { ReachRulesV1 } from '@happier-dev/protocol/reach/reachRuleV1';
@@ -92,6 +92,71 @@ export type SessionCapabilitiesChipSummary = Readonly<{
     state: SessionCapabilitiesModel['state'];
 }>;
 
+const maskedSkillIdsCache = new WeakMap<SessionSkillPlanV1, ReadonlySet<string> | null>();
+
+function readMaskedSkillIds(plan: SessionSkillPlanV1 | null | undefined): ReadonlySet<string> | null {
+    if (!plan || plan.items.length === 0) return null;
+    const cached = maskedSkillIdsCache.get(plan);
+    if (cached !== undefined) return cached;
+    let masked: Set<string> | null = null;
+    for (let i = 0; i < plan.items.length; i += 1) {
+        const fact = plan.items[i]!;
+        if (fact.state === 'masked_by_native') {
+            if (masked === null) masked = new Set<string>();
+            masked.add(fact.skillId);
+        }
+    }
+    maskedSkillIdsCache.set(plan, masked);
+    return masked;
+}
+
+type IndexedCapabilitySelection = Readonly<{
+    excludeSkillIds: ReadonlySet<string> | null;
+    includeSkillIds: ReadonlySet<string> | null;
+    excludeMcpIds: ReadonlySet<string> | null;
+    includeMcpIds: ReadonlySet<string> | null;
+    excludeNativeSkillNames: ReadonlySet<string> | null;
+    managedServersEnabled: boolean;
+}>;
+
+function indexCapabilitySelection(selection: SessionCapabilitySelectionV1): IndexedCapabilitySelection {
+    const skills = selection.skills;
+    const mcp = selection.mcp;
+    return {
+        excludeSkillIds: skills?.forceExcludeSkillIds && skills.forceExcludeSkillIds.length > 0 ? new Set(skills.forceExcludeSkillIds) : null,
+        includeSkillIds: skills?.forceIncludeSkillIds && skills.forceIncludeSkillIds.length > 0 ? new Set(skills.forceIncludeSkillIds) : null,
+        excludeMcpIds: mcp?.forceExcludeServerIds && mcp.forceExcludeServerIds.length > 0 ? new Set(mcp.forceExcludeServerIds) : null,
+        includeMcpIds: mcp?.forceIncludeServerIds && mcp.forceIncludeServerIds.length > 0 ? new Set(mcp.forceIncludeServerIds) : null,
+        excludeNativeSkillNames: skills?.excludeNativeSkillNames && skills.excludeNativeSkillNames.length > 0 ? new Set(skills.excludeNativeSkillNames) : null,
+        managedServersEnabled: mcp?.managedServersEnabled !== false,
+    };
+}
+
+function readIndexedOverride(
+    indexed: IndexedCapabilitySelection,
+    kind: 'skill' | 'mcp_server' | 'native_skill',
+    id: string,
+): SessionCapabilityOverrideV1 {
+    if (kind === 'native_skill') return indexed.excludeNativeSkillNames?.has(id) ? 'off' : 'inherit';
+    const excludes = kind === 'mcp_server' ? indexed.excludeMcpIds : indexed.excludeSkillIds;
+    if (excludes?.has(id)) return 'off';
+    const includes = kind === 'mcp_server' ? indexed.includeMcpIds : indexed.includeSkillIds;
+    return includes?.has(id) ? 'on' : 'inherit';
+}
+
+function pickNonQuietStatus(statuses: readonly CapabilityStatus[]): CapabilityStatus | null {
+    if (statuses.length === 0) return null;
+    let nonQuiet: CapabilityStatus[] | null = null;
+    for (let i = 0; i < statuses.length; i += 1) {
+        const status = statuses[i]!;
+        if (presentCapabilityStatus(status, 'row').tone !== 'quiet') {
+            if (nonQuiet === null) nonQuiet = [status];
+            else nonQuiet.push(status);
+        }
+    }
+    return nonQuiet === null ? null : pickMostBlockingCapabilityStatus(nonQuiet, 'row');
+}
+
 /**
  * Scalar chip summary for the always-mounted closed composer chip: counts, attention bit, and apply line
  * using the exact same selection and notice owners as `buildSessionCapabilitiesModel`, without building
@@ -102,34 +167,34 @@ export function buildSessionCapabilitiesChipSummary(input: SessionCapabilitiesMo
     let mcpCount = 0;
     let attention = false;
     const plan = input.skillPlan ?? input.view?.skills.plan;
+    const maskedSkillIds = readMaskedSkillIds(plan);
+    const indexedSelection = input.selection ? indexCapabilitySelection(input.selection) : null;
     if (input.view) {
         for (const item of input.view.skills.items) {
-            const override = input.selection
-                ? readSessionCapabilityOverrideV1(input.selection, item.kind, item.id)
+            const override = indexedSelection
+                ? readIndexedOverride(indexedSelection, item.kind, item.id)
                 : item.sessionOverride === 'added' ? 'on' : item.sessionOverride === 'removed' ? 'off' : 'inherit';
-            const selected = input.selection
+            const selected = indexedSelection
                 ? resolveSessionCapabilityItemSelected(item, override, true)
                 : item.selected;
             if (selected) skillCount += 1;
             if (!attention && (selected || override === 'off')) {
-                const masked = plan?.items.some(fact => fact.skillId === item.id && fact.state === 'masked_by_native') === true;
-                const statuses = input.skillStatus(item.id);
-                const status = pickMostBlockingCapabilityStatus(statuses.filter(s => presentCapabilityStatus(s, 'row').tone !== 'quiet'), 'row')
+                const masked = maskedSkillIds !== null && maskedSkillIds.has(item.id);
+                const status = pickNonQuietStatus(input.skillStatus(item.id))
                     ?? (masked ? { kind: 'masked' as const, ...(input.machineName ? { machineName: input.machineName } : {}) } : null);
                 if (status && presentCapabilityStatus(status, 'row').tone === 'needs_you') attention = true;
             }
         }
         for (const item of input.view.mcp.items) {
-            const override = input.selection
-                ? readSessionCapabilityOverrideV1(input.selection, item.kind, item.id)
+            const override = indexedSelection
+                ? readIndexedOverride(indexedSelection, item.kind, item.id)
                 : item.sessionOverride === 'added' ? 'on' : item.sessionOverride === 'removed' ? 'off' : 'inherit';
-            const selected = input.selection
-                ? resolveSessionCapabilityItemSelected(item, override, input.selection.mcp?.managedServersEnabled !== false)
+            const selected = indexedSelection
+                ? resolveSessionCapabilityItemSelected(item, override, indexedSelection.managedServersEnabled)
                 : item.selected;
             if (selected) mcpCount += 1;
             if (!attention && (selected || override === 'off')) {
-                const statuses = input.mcpStatus(item.id);
-                const status = pickMostBlockingCapabilityStatus(statuses.filter(s => presentCapabilityStatus(s, 'row').tone !== 'quiet'), 'row');
+                const status = pickNonQuietStatus(input.mcpStatus(item.id));
                 if (status && presentCapabilityStatus(status, 'row').tone === 'needs_you') attention = true;
             }
         }
@@ -160,30 +225,44 @@ export function buildSessionCapabilitiesModel(input: SessionCapabilitiesModelInp
     const skills: SessionCapabilityRowModel[] = [], mcp: SessionCapabilityRowModel[] = [], addItems: SessionCapabilityAddItem[] = [];
     let attention = false, skillCount = 0, mcpCount = 0, perTurn = 0, costKnown = input.view !== null;
     const plan = input.skillPlan ?? input.view?.skills.plan;
+    const indexedSelection = input.selection ? indexCapabilitySelection(input.selection) : null;
+    const indexedBulkSelections = input.bulk ? input.bulk.selections.map(indexCapabilitySelection) : null;
     const policyItems = new Map<SessionCapabilitiesViewInput, ReadonlyMap<string, SessionCapabilitiesViewInput['skills']['items'][number] | SessionCapabilitiesViewInput['mcp']['items'][number]>>();
     for (const policy of input.bulk?.policyPreviews ?? []) {
-        if (!policyItems.has(policy)) policyItems.set(policy, new Map([...policy.skills.items, ...policy.mcp.items].map(item => [`${item.kind}:${item.id}`, item])));
+        if (!policyItems.has(policy)) {
+            const byKey = new Map<string, SessionCapabilitiesViewInput['skills']['items'][number] | SessionCapabilitiesViewInput['mcp']['items'][number]>();
+            for (const item of policy.skills.items) byKey.set(`${item.kind}:${item.id}`, item);
+            for (const item of policy.mcp.items) byKey.set(`${item.kind}:${item.id}`, item);
+            policyItems.set(policy, byKey);
+        }
     }
-    const maskedSkillIds = plan?.items.length
-        ? new Set(plan.items.filter(fact => fact.state === 'masked_by_native').map(fact => fact.skillId))
-        : null;
-    for (const item of [...input.view?.skills.items ?? [], ...input.view?.mcp.items ?? []]) {
+    const maskedSkillIds = readMaskedSkillIds(plan);
+    const processItem = (item: SessionCapabilitiesViewInput['skills']['items'][number] | SessionCapabilitiesViewInput['mcp']['items'][number]) => {
         const rules = input.rules(item.kind, item.id);
-        const override = input.selection ? readSessionCapabilityOverrideV1(input.selection, item.kind, item.id)
+        const override = indexedSelection ? readIndexedOverride(indexedSelection, item.kind, item.id)
             : item.sessionOverride === 'added' ? 'on' : item.sessionOverride === 'removed' ? 'off' : 'inherit';
         // The Machine preview owns reach (including its normalized workspace). Both
         // chip and sheet overlay the same optimistic Session selection on that fact.
-        const selected = input.selection ? resolveSessionCapabilityItemSelected(item, override,
-            item.kind !== 'mcp_server' || input.selection.mcp?.managedServersEnabled !== false) : item.selected;
+        const selected = indexedSelection ? resolveSessionCapabilityItemSelected(item, override,
+            item.kind !== 'mcp_server' || indexedSelection.managedServersEnabled) : item.selected;
         const itemKey = `${item.kind}:${item.id}`;
-        const onIn = input.bulk?.selections.reduce((count, selection, index) => {
-            const policy = input.bulk?.policyPreviews?.[index];
-            const policyItem = (policy && policyItems.get(policy)?.get(itemKey)) ?? item;
-            return count + Number(resolveSessionCapabilityItemSelected(policyItem,
-                readSessionCapabilityOverrideV1(selection, item.kind, item.id),
-                item.kind !== 'mcp_server' || selection.mcp?.managedServersEnabled !== false));
-        }, 0);
-        const mixed = onIn !== undefined && onIn > 0 && onIn < input.bulk!.selections.length;
+        let onIn: number | undefined;
+        if (indexedBulkSelections !== null) {
+            let count = 0;
+            const previews = input.bulk?.policyPreviews;
+            for (let index = 0; index < indexedBulkSelections.length; index += 1) {
+                const selection = indexedBulkSelections[index]!;
+                const policy = previews?.[index];
+                const policyItem = (policy && policyItems.get(policy)?.get(itemKey)) ?? item;
+                if (resolveSessionCapabilityItemSelected(policyItem,
+                    readIndexedOverride(selection, item.kind, item.id),
+                    item.kind !== 'mcp_server' || selection.managedServersEnabled)) {
+                    count += 1;
+                }
+            }
+            onIn = count;
+        }
+        const mixed = onIn !== undefined && onIn > 0 && onIn < indexedBulkSelections!.length;
         const timing = input.view?.applyTiming[item.kind === 'mcp_server' ? 'mcp' : 'skills'];
         const masked = item.kind === 'skill' && (maskedSkillIds?.has(item.id) ?? false);
         const readOnlyReason = input.readOnly || (input.bulk?.policyPreviews && !item.selectable) ? 'viewer'
@@ -191,12 +270,12 @@ export function buildSessionCapabilitiesModel(input: SessionCapabilitiesModelInp
         if (!mixed && !selected && override !== 'off') {
             addItems.push({ kind: item.kind, id: item.id, title: item.title ?? item.name,
                 readOnlyReason: !item.selectable ? 'viewer' : readOnlyReason });
-            continue;
+            return;
         }
         if (selected) { if (item.kind === 'skill') skillCount++; else mcpCount++; }
         const statuses = item.kind === 'skill' ? input.skillStatus(item.id) : input.mcpStatus(item.id);
         // A skill the machine's own copy masks is read-only; its row says so rather than going silent.
-        const status = pickMostBlockingCapabilityStatus(statuses.filter(status => presentCapabilityStatus(status, 'row').tone !== 'quiet'), 'row')
+        const status = pickNonQuietStatus(statuses)
             ?? (masked ? { kind: 'masked' as const, ...(input.machineName ? { machineName: input.machineName } : {}) } : null);
         if (status && presentCapabilityStatus(status, 'row').tone === 'needs_you') attention = true;
         const cost = input.cost?.(item.kind, item.id) ?? null;
@@ -238,26 +317,37 @@ export function buildSessionCapabilitiesModel(input: SessionCapabilitiesModelInp
             ...(input.bulk && (mixed || selected) ? { removalState: 'off' as const } : {}),
             dimmed: !mixed && !selected, readOnlyReason };
         (item.kind === 'skill' ? skills : mcp).push(row);
+    };
+    if (input.view) {
+        for (const item of input.view.skills.items) processItem(item);
+        for (const item of input.view.mcp.items) processItem(item);
     }
     const order = (left: SessionCapabilityRowModel, right: SessionCapabilityRowModel) => {
         const rank = (row: SessionCapabilityRowModel) => row.line2?.kind === 'status' ? 0 : row.line2?.kind === 'change' ? 1 : 2;
         return rank(left) - rank(right) || left.title.localeCompare(right.title);
     };
     skills.sort(order); mcp.sort(order); addItems.sort((a, b) => a.title.localeCompare(b.title));
+    const nativeReadOnlyReason = input.nativeSkills
+        ? (input.readOnly ? 'viewer' : input.nativeSkills.applyTiming.t === 'new_sessions_only' ? 'new_sessions_only'
+            : !input.nativeSkills.canDisable ? 'native_disable_unsupported' : null)
+        : null;
     const nativeRows = input.nativeSkills?.items.map((item): SessionCapabilityRowModel => {
-        const off = input.selection?.skills?.excludeNativeSkillNames.includes(item.name) === true;
-        const onIn = input.bulk?.selections.filter(selection =>
-            readSessionCapabilityOverrideV1(selection, 'native_skill', item.name) !== 'off').length ?? 0;
-        const mixed = input.bulk?.selections.some(selection =>
-            (readSessionCapabilityOverrideV1(selection, 'native_skill', item.name) === 'off') !== off) ?? false;
-        const readOnlyReason = input.readOnly ? 'viewer' : input.nativeSkills!.applyTiming.t === 'new_sessions_only' ? 'new_sessions_only'
-            : !input.nativeSkills!.canDisable ? 'native_disable_unsupported' : null;
+        const off = indexedSelection?.excludeNativeSkillNames?.has(item.name) === true;
+        let onIn = 0;
+        let mixed = false;
+        if (indexedBulkSelections !== null) {
+            for (let i = 0; i < indexedBulkSelections.length; i += 1) {
+                const selectionOff = indexedBulkSelections[i]!.excludeNativeSkillNames?.has(item.name) === true;
+                if (!selectionOff) onIn += 1;
+                if (selectionOff !== off) mixed = true;
+            }
+        }
         return { key: `native_skill:${item.name}`, id: item.name, kind: 'native_skill', title: item.name, mark: 'none',
             line2: off ? { kind: 'change', change: 'turned_off' } : null, scope: input.nativeSkills!.machineName,
             ...(mixed && input.bulk ? { mixedLabel: t('session.participants.bulk.onInSessions', { count: onIn, total: input.bulk.selections.length }),
                 removalState: 'off' as const } : {}),
-            dimmed: !mixed && off, readOnlyReason,
-            action: readOnlyReason ? { kind: 'none' } : mixed || off ? { kind: 'turn_on', state: 'inherit' } : { kind: 'remove' } };
+            dimmed: !mixed && off, readOnlyReason: nativeReadOnlyReason,
+            action: nativeReadOnlyReason ? { kind: 'none' } : mixed || off ? { kind: 'turn_on', state: 'inherit' } : { kind: 'remove' } };
     });
     const pendingApply = input.applyState?.pendingApply ?? (input.view && 'pendingApply' in input.view ? input.view.pendingApply : { mcp: false, skills: false });
     const timing = input.applyState?.applyTiming ?? input.view?.applyTiming ?? null;

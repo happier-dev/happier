@@ -78,10 +78,29 @@ export function storeDiscoverKind(
   }
 }
 
+function encodeReferencePart(value: string): string {
+  return `${value.length}:${value}`;
+}
+
+function referenceKey(reference: MarketplaceCatalogReferenceV1): string {
+  switch (reference.type) {
+    case 'registryItem':
+      return reference.version === undefined
+        ? `r|${encodeReferencePart(reference.kind)}|${encodeReferencePart(reference.sourceId)}|${encodeReferencePart(reference.itemId)}`
+        : `r|${encodeReferencePart(reference.kind)}|${encodeReferencePart(reference.sourceId)}|${encodeReferencePart(reference.itemId)}|v:${encodeReferencePart(reference.version)}`;
+    case 'providerContribution':
+      return `p|${encodeReferencePart(reference.contributionKey)}`;
+    case 'agentContribution':
+      return `a|${encodeReferencePart(reference.targetKey)}`;
+    case 'software':
+      return `s|${JSON.stringify(reference.value)}`;
+  }
+}
+
 function place(sourceId: string, item: DiscoveryItem): StoreDiscoverItem {
   const kind = storeDiscoverKind(item.reference);
   return {
-    key: JSON.stringify(item.reference),
+    key: referenceKey(item.reference),
     id: item.id,
     sourceId,
     reference: item.reference,
@@ -89,6 +108,22 @@ function place(sourceId: string, item: DiscoveryItem): StoreDiscoverItem {
     title: item.title,
     description: item.description?.trim() || null,
   };
+}
+
+function placeSelected(
+  sourceId: string,
+  items: readonly DiscoveryItem[],
+  neededIds: ReadonlySet<string>,
+): Map<string, StoreDiscoverItem> {
+  const placed = new Map<string, StoreDiscoverItem>();
+  if (neededIds.size === 0) return placed;
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]!;
+    if (neededIds.has(item.id)) {
+      placed.set(item.id, place(sourceId, item));
+    }
+  }
+  return placed;
 }
 
 function placeAll(sourceId: string, items: readonly DiscoveryItem[]): Map<string, StoreDiscoverItem> {
@@ -104,22 +139,34 @@ function projectJob(
   job: DiscoveryJob,
   items: ReadonlyMap<string, StoreDiscoverItem>,
 ): StoreDiscoverJob {
-  const groups = job.groups.map((group) => ({
-    title: group.title,
-    description: group.description?.trim() || null,
-    items: group.items.flatMap((id) => items.get(id) ?? []),
-  }));
-  const choices = groups.flatMap((group) => group.items);
   const kinds: StoreDiscoverKind[] = [];
-  for (const choice of choices)
-    if (!kinds.includes(choice.kind)) kinds.push(choice.kind);
+  const seenKinds = new Set<StoreDiscoverKind>();
+  let ways = 0;
+  const groups = job.groups.map((group) => {
+    const groupItems: StoreDiscoverItem[] = [];
+    for (let i = 0; i < group.items.length; i += 1) {
+      const item = items.get(group.items[i]!);
+      if (!item) continue;
+      groupItems.push(item);
+      ways += 1;
+      if (!seenKinds.has(item.kind)) {
+        seenKinds.add(item.kind);
+        kinds.push(item.kind);
+      }
+    }
+    return {
+      title: group.title,
+      description: group.description?.trim() || null,
+      items: groupItems,
+    };
+  });
   return {
     id: job.id,
     sourceId,
     title: job.title,
     description: job.description,
     glyph: job.glyph,
-    ways: choices.length,
+    ways,
     kinds,
     groups,
   };
@@ -202,27 +249,34 @@ export function findStoreDiscoverCategory(
   categoryId: string,
   sourceId?: string | null,
 ): StoreDiscoverSection | null {
-  const candidates = curation.filter(page => (sourceId === undefined || page.sourceId === sourceId)
-    && page.discovery.categories.some(category => category.id === categoryId));
-  if (candidates.length !== 1) return null;
-  for (const page of candidates) {
-    const category = page.discovery.categories.find(
-      (candidate) => candidate.id === categoryId,
-    );
+  let matchedPage: CurationPage | null = null;
+  let matchedCategory: MarketplaceCatalogDiscoveryV1['categories'][number] | null = null;
+  for (let i = 0; i < curation.length; i += 1) {
+    const page = curation[i]!;
+    if (sourceId !== undefined && page.sourceId !== sourceId) continue;
+    const category = page.discovery.categories.find((candidate) => candidate.id === categoryId);
     if (!category) continue;
-    const items = placeAll(page.sourceId, page.discovery.items);
-    const members = category.items.flatMap((id) => items.get(id) ?? []);
-    return {
-      id: `category:${storeEditorialGroupKey(page.sourceId, category.id)}`,
-      sourceId: page.sourceId,
-      categoryId: category.id,
-      title: category.title,
-      description: category.description?.trim() || null,
-      items: members,
-      total: members.length,
-    };
+    if (matchedPage !== null) return null;
+    matchedPage = page;
+    matchedCategory = category;
   }
-  return null;
+  if (!matchedPage || !matchedCategory) return null;
+  const neededIds = new Set(matchedCategory.items);
+  const items = placeSelected(matchedPage.sourceId, matchedPage.discovery.items, neededIds);
+  const members: StoreDiscoverItem[] = [];
+  for (let i = 0; i < matchedCategory.items.length; i += 1) {
+    const item = items.get(matchedCategory.items[i]!);
+    if (item) members.push(item);
+  }
+  return {
+    id: `category:${storeEditorialGroupKey(matchedPage.sourceId, matchedCategory.id)}`,
+    sourceId: matchedPage.sourceId,
+    categoryId: matchedCategory.id,
+    title: matchedCategory.title,
+    description: matchedCategory.description?.trim() || null,
+    items: members,
+    total: members.length,
+  };
 }
 
 export function findStoreDiscoverJob(
@@ -230,19 +284,30 @@ export function findStoreDiscoverJob(
   jobId: string,
   sourceId?: string | null,
 ): StoreDiscoverJob | null {
-  const candidates = curation.filter(page => (sourceId === undefined || page.sourceId === sourceId)
-    && page.discovery.jobs.some(job => job.id === jobId));
-  if (candidates.length !== 1) return null;
-  for (const page of candidates) {
+  let matchedPage: CurationPage | null = null;
+  let matchedJob: DiscoveryJob | null = null;
+  for (let i = 0; i < curation.length; i += 1) {
+    const page = curation[i]!;
+    if (sourceId !== undefined && page.sourceId !== sourceId) continue;
     const job = page.discovery.jobs.find((candidate) => candidate.id === jobId);
     if (!job) continue;
-    return projectJob(
-      page.sourceId,
-      job,
-      placeAll(page.sourceId, page.discovery.items),
-    );
+    if (matchedPage !== null) return null;
+    matchedPage = page;
+    matchedJob = job;
   }
-  return null;
+  if (!matchedPage || !matchedJob) return null;
+  const neededIds = new Set<string>();
+  for (let i = 0; i < matchedJob.groups.length; i += 1) {
+    const groupItems = matchedJob.groups[i]!.items;
+    for (let j = 0; j < groupItems.length; j += 1) {
+      neededIds.add(groupItems[j]!);
+    }
+  }
+  return projectJob(
+    matchedPage.sourceId,
+    matchedJob,
+    placeSelected(matchedPage.sourceId, matchedPage.discovery.items, neededIds),
+  );
 }
 
 function listStoreDiscoverJobsFromPlaced(

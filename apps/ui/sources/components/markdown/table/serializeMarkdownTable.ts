@@ -68,7 +68,14 @@ let graphemeSegmenterCtor: typeof Intl.Segmenter | undefined;
 let graphemeSegmenter: Intl.Segmenter | undefined;
 
 function displayWidth(text: string): number {
-    if (/^[\x00-\x7f]*$/u.test(text)) return text.length;
+    let isAscii = true;
+    for (let i = 0; i < text.length; i += 1) {
+        if (text.charCodeAt(i) > 0x7f) {
+            isAscii = false;
+            break;
+        }
+    }
+    if (isAscii) return text.length;
     const SegmenterCtor = typeof Intl !== 'undefined' ? Intl.Segmenter : undefined;
     if (typeof SegmenterCtor !== 'function') {
         // Older native runtimes lack Intl segmentation. Keep joined emoji together there too.
@@ -107,15 +114,44 @@ function displayWidth(text: string): number {
     return total;
 }
 
-function projectTableCells<Cell>(table: Table, project: (spans: readonly MarkdownSpan[]) => Cell): [Cell[], ...Cell[][]] {
-    const projectRow = (row: readonly string[], header: boolean) => table.headers.map((_, columnIndex) =>
-        project(parseMarkdownSpans(row[columnIndex] ?? '', header)),
-    );
-    return [projectRow(table.headers, true), ...table.rows.map(row => projectRow(row, false))];
+function hasInlineMarkdownTrigger(cell: string): boolean {
+    for (let i = 0; i < cell.length; i += 1) {
+        const code = cell.charCodeAt(i);
+        // Matches `hasUnstyledTriggerPattern` (`[\[`*]|https?:\/\/|www\.`).
+        if (code === 91 || code === 96 || code === 42) return true;
+        if (code === 58 && cell.charCodeAt(i + 1) === 47 && cell.charCodeAt(i + 2) === 47) return true;
+        if (code === 119 && cell.charCodeAt(i + 1) === 119 && cell.charCodeAt(i + 2) === 119 && cell.charCodeAt(i + 3) === 46) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function projectPlainTableCells(table: Table): [string[], ...string[][]] {
+    const colCount = table.headers.length;
+    const projectRow = (row: readonly string[], header: boolean): string[] => {
+        const out: string[] = new Array(colCount);
+        for (let c = 0; c < colCount; c += 1) {
+            const raw = row[c] ?? '';
+            out[c] = raw.length === 0 || !hasInlineMarkdownTrigger(raw)
+                ? raw
+                : plainCellText(parseMarkdownSpans(raw, header));
+        }
+        return out;
+    };
+    const rows: [string[], ...string[][]] = [projectRow(table.headers, true)];
+    for (let r = 0; r < table.rows.length; r += 1) {
+        rows.push(projectRow(table.rows[r]!, false));
+    }
+    return rows;
 }
 
 function plainCellText(spans: readonly MarkdownSpan[]): string {
-    return spans.map(span => span.text).join('');
+    if (spans.length === 0) return '';
+    if (spans.length === 1) return spans[0]!.text;
+    let out = '';
+    for (let i = 0; i < spans.length; i += 1) out += spans[i]!.text;
+    return out;
 }
 
 /** A menu sample uses the header alone, since column widths in the full copy depend on the body. */
@@ -131,27 +167,65 @@ export function serializeMarkdownTableHeaderPreview(
 }
 
 function alignTableText(rows: readonly (readonly string[])[], alignments: Table['alignments']): string {
-    const widths = rows[0]!.map(() => 0);
-    const measured = rows.map(row => row.map((text, column) => {
-        const width = displayWidth(text);
-        widths[column] = Math.max(widths[column]!, width);
-        return { text, width };
-    }));
-    return measured.map(row => row.map(({ text, width }, column) => {
-        const padding = widths[column]! - width;
-        const alignment = alignments[column];
-        const leading = alignment === 'right' ? padding : alignment === 'center' ? Math.floor(padding / 2) : 0;
-        return `${' '.repeat(leading)}${text}${' '.repeat(padding - leading)}`;
-    }).join('  ').trimEnd()).join('\n');
+    const rowCount = rows.length;
+    const colCount = rows[0]!.length;
+    const widths = new Int32Array(colCount);
+    const cellWidths = new Int32Array(rowCount * colCount);
+    for (let r = 0; r < rowCount; r += 1) {
+        const row = rows[r]!;
+        const rowOffset = r * colCount;
+        for (let c = 0; c < colCount; c += 1) {
+            const width = displayWidth(row[c]!);
+            cellWidths[rowOffset + c] = width;
+            if (width > widths[c]!) widths[c] = width;
+        }
+    }
+    const lines: string[] = new Array(rowCount);
+    const paddedCells: string[] = new Array(colCount);
+    for (let r = 0; r < rowCount; r += 1) {
+        const row = rows[r]!;
+        const rowOffset = r * colCount;
+        for (let c = 0; c < colCount; c += 1) {
+            const text = row[c]!;
+            const padding = widths[c]! - cellWidths[rowOffset + c]!;
+            if (padding === 0) {
+                paddedCells[c] = text;
+            } else {
+                const alignment = alignments[c];
+                const leading = alignment === 'right' ? padding : alignment === 'center' ? (padding >> 1) : 0;
+                const trailing = padding - leading;
+                paddedCells[c] = `${leading > 0 ? ' '.repeat(leading) : ''}${text}${trailing > 0 ? ' '.repeat(trailing) : ''}`;
+            }
+        }
+        lines[r] = paddedCells.join('  ').trimEnd();
+    }
+    return lines.join('\n');
 }
 
 export function serializeMarkdownTableAlignedText(table: Table): string {
-    return alignTableText(projectTableCells(table, plainCellText), table.alignments);
+    return alignTableText(projectPlainTableCells(table), table.alignments);
 }
 
 function escapeHtml(text: string): string {
-    return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-        .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+    let out = '';
+    let segmentStart = 0;
+    for (let i = 0; i < text.length; i += 1) {
+        const code = text.charCodeAt(i);
+        let replacement: string | null = null;
+        if (code === 38) replacement = '&amp;';
+        else if (code === 60) replacement = '&lt;';
+        else if (code === 62) replacement = '&gt;';
+        else if (code === 34) replacement = '&quot;';
+        else if (code === 39) replacement = '&#39;';
+        if (replacement !== null) {
+            if (i > segmentStart) out += text.slice(segmentStart, i);
+            out += replacement;
+            segmentStart = i + 1;
+        }
+    }
+    if (segmentStart === 0) return text;
+    if (segmentStart < text.length) out += text.slice(segmentStart);
+    return out;
 }
 
 const HTML_TAG_BY_SPAN_STYLE: Record<MarkdownSpan['styles'][number], string> = {
@@ -182,21 +256,57 @@ const HTML_ALIGNMENT_ATTRIBUTE: Record<MarkdownTableAlignment, string> = {
 };
 
 export function serializeMarkdownTableHtml(table: Table): Readonly<{ text: string; html: string }> {
-    const rows = projectTableCells(table, spans => ({
-        text: plainCellText(spans),
-        html: spans.map(spanHtml).join(''),
-    }));
-    const [header, ...body] = rows;
-    const rowHtml = (row: typeof header, headerRow: boolean) => {
-        const tag = headerRow ? 'th' : 'td';
-        const scope = headerRow ? ' scope="col"' : '';
-        return `<tr>${row.map(({ html }, column) => {
-            const alignment = HTML_ALIGNMENT_ATTRIBUTE[table.alignments[column] ?? 'default'];
-            return `<${tag}${scope}${alignment}>${html}</${tag}>`;
-        }).join('')}</tr>`;
+    const colCount = table.headers.length;
+    const alignAttrs: string[] = new Array(colCount);
+    for (let c = 0; c < colCount; c += 1) {
+        alignAttrs[c] = HTML_ALIGNMENT_ATTRIBUTE[table.alignments[c] ?? 'default'];
+    }
+    const plainRows: string[][] = new Array(table.rows.length + 1);
+    const renderHtmlCell = (spans: readonly MarkdownSpan[]): string => {
+        if (spans.length === 0) return '';
+        if (spans.length === 1) return spanHtml(spans[0]!);
+        let out = '';
+        for (let i = 0; i < spans.length; i += 1) out += spanHtml(spans[i]!);
+        return out;
     };
+    const headerPlain: string[] = new Array(colCount);
+    let headerHtml = '<tr>';
+    for (let c = 0; c < colCount; c += 1) {
+        const raw = table.headers[c] ?? '';
+        if (raw.length === 0 || !hasInlineMarkdownTrigger(raw)) {
+            headerPlain[c] = raw;
+            headerHtml += `<th scope="col"${alignAttrs[c]!}>${escapeHtml(raw)}</th>`;
+        } else {
+            const spans = parseMarkdownSpans(raw, true);
+            headerPlain[c] = plainCellText(spans);
+            headerHtml += `<th scope="col"${alignAttrs[c]!}>${renderHtmlCell(spans)}</th>`;
+        }
+    }
+    headerHtml += '</tr>';
+    plainRows[0] = headerPlain;
+
+    const bodyHtmlParts: string[] = new Array(table.rows.length);
+    for (let r = 0; r < table.rows.length; r += 1) {
+        const rawRow = table.rows[r]!;
+        const rowPlain: string[] = new Array(colCount);
+        let rowHtml = '<tr>';
+        for (let c = 0; c < colCount; c += 1) {
+            const raw = rawRow[c] ?? '';
+            if (raw.length === 0 || !hasInlineMarkdownTrigger(raw)) {
+                rowPlain[c] = raw;
+                rowHtml += `<td${alignAttrs[c]!}>${escapeHtml(raw)}</td>`;
+            } else {
+                const spans = parseMarkdownSpans(raw, false);
+                rowPlain[c] = plainCellText(spans);
+                rowHtml += `<td${alignAttrs[c]!}>${renderHtmlCell(spans)}</td>`;
+            }
+        }
+        rowHtml += '</tr>';
+        plainRows[r + 1] = rowPlain;
+        bodyHtmlParts[r] = rowHtml;
+    }
     return {
-        text: alignTableText(rows.map(row => row.map(cell => cell.text)), table.alignments),
-        html: `<table><thead>${rowHtml(header, true)}</thead><tbody>${body.map(row => rowHtml(row, false)).join('')}</tbody></table>`,
+        text: alignTableText(plainRows, table.alignments),
+        html: `<table><thead>${headerHtml}</thead><tbody>${bodyHtmlParts.join('')}</tbody></table>`,
     };
 }

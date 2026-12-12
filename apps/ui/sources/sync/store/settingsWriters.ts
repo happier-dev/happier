@@ -67,16 +67,25 @@ export type SettingsWrite = SettingsWriteDelta | ((current: Settings) => Setting
 
 // Only a whole-value binding names the public intent from its storage key. Compound,
 // secret and operational owners retain their own ingress rather than guessing an intent.
-const directAccountSettingDeclarations = BUILT_IN_SETTINGS_DECLARATIONS_V1.filter(declaration => {
+type BuiltInSettingDeclaration = (typeof BUILT_IN_SETTINGS_DECLARATIONS_V1)[number];
+const directAccountSettingDeclarationsByKey = new Map<string, BuiltInSettingDeclaration>();
+const directLocalSettingDeclarationsByKey = new Map<string, BuiltInSettingDeclaration>();
+for (const declaration of BUILT_IN_SETTINGS_DECLARATIONS_V1) {
   const binding = declaration.storage;
-  return binding?.scope === 'account' && binding.key && !binding.kind && !binding.path && !binding.owner
-    && binding.access === 'read_write' && !declaration.sensitive;
-});
-const directLocalSettingDeclarations = BUILT_IN_SETTINGS_DECLARATIONS_V1.filter(declaration => {
-  const binding = declaration.storage;
-  return binding?.scope === 'local' && binding.key && !binding.kind && !binding.path && !binding.owner
-    && binding.access === 'read_write' && !declaration.sensitive;
-});
+  if (!binding?.key || binding.kind || binding.path || binding.owner
+    || binding.access !== 'read_write' || declaration.sensitive) {
+    continue;
+  }
+  if (binding.scope === 'account' && !directAccountSettingDeclarationsByKey.has(binding.key)) {
+    directAccountSettingDeclarationsByKey.set(binding.key, declaration);
+  } else if (binding.scope === 'local' && !directLocalSettingDeclarationsByKey.has(binding.key)) {
+    directLocalSettingDeclarationsByKey.set(binding.key, declaration);
+  }
+}
+
+const NOOP_UNSUBSCRIBE = () => {};
+const NOOP_SUBSCRIBE = () => NOOP_UNSUBSCRIBE;
+const ZERO_REVISION = () => 0;
 
 export function useApplySettings(): (change: SettingsWrite) => Promise<void> {
   const expectedSettingsScope = useAccountSettingsScope();
@@ -97,7 +106,7 @@ export function useApplySettings(): (change: SettingsWrite) => Promise<void> {
     }
     const declaredWrites = (Object.keys(delta) as Array<keyof SettingsWriteDelta>).map(key => {
       // Equivalent declaration aliases share this same whole-value intent.
-      const declaration = directAccountSettingDeclarations.find(candidate => candidate.storage?.key === key);
+      const declaration = directAccountSettingDeclarationsByKey.get(key);
       if (!declaration) throw new HappyError('setting_not_found', false, { code: 'setting_not_found' });
       const stored = delta[key];
       const value = declaration.storage?.invertBoolean && typeof stored === 'boolean' ? !stored : stored;
@@ -152,9 +161,9 @@ export function useApplyVoiceSettingsEdit(): (before: VoiceSettings, next: Voice
   const { execute } = useMountedActionExecution(expectedScope);
   const providerId = useStorage((state) => state.settings.voice.providerId, { settings: ['voice'] });
   const registryRevision = React.useSyncExternalStore(
-    voiceSettingsEditRegistry.subscribe ?? (() => () => {}),
-    voiceSettingsEditRegistry.getRevision ?? (() => 0),
-    voiceSettingsEditRegistry.getRevision ?? (() => 0),
+    voiceSettingsEditRegistry.subscribe ?? NOOP_SUBSCRIBE,
+    voiceSettingsEditRegistry.getRevision ?? ZERO_REVISION,
+    voiceSettingsEditRegistry.getRevision ?? ZERO_REVISION,
   );
   const languageOwnerIsCurrent = React.useMemo(
     () => captureConversationLanguagePreferenceOwner(providerId, voiceSettingsEditRegistry),
@@ -318,7 +327,7 @@ export function useApplyLocalSettings(): (delta: Partial<LocalSettings>) => void
   const writeSetting = useSettingActionWriter();
   const apply = React.useCallback(async (delta: Partial<LocalSettings>) => {
     const declaredWrites = (Object.keys(delta) as Array<keyof LocalSettings>).flatMap(key => {
-      const declaration = directLocalSettingDeclarations.find(candidate => candidate.storage?.key === key);
+      const declaration = directLocalSettingDeclarationsByKey.get(key);
       if (!declaration) return [];
       const stored = delta[key];
       const value = declaration.storage?.invertBoolean && typeof stored === 'boolean' ? !stored : stored;

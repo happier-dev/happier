@@ -143,7 +143,31 @@ const ID_PREFIX = 'collection-filter:';
 type MenuId =
   | readonly ['field', string]
   | readonly ['value' | 'search-value', string, string, string | null];
-const encodeId = (id: MenuId) => ID_PREFIX + JSON.stringify(id);
+
+function fastJsonString(value: string): string {
+  let out = '"';
+  let segmentStart = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || (code >= 0xd800 && code <= 0xdfff)) {
+      return JSON.stringify(value);
+    }
+    if (code === 0x22 || code === 0x5c) {
+      if (i > segmentStart) out += value.slice(segmentStart, i);
+      out += code === 0x22 ? '\\"' : '\\\\';
+      segmentStart = i + 1;
+    }
+  }
+  if (segmentStart === 0) return `"${value}"`;
+  if (segmentStart < value.length) out += value.slice(segmentStart);
+  return `${out}"`;
+}
+
+function encodeId(id: MenuId): string {
+  if (id[0] === 'field') return `${ID_PREFIX}["field",${fastJsonString(id[1])}]`;
+  const [kind, field, value, rowId] = id;
+  return `${ID_PREFIX}["${kind}",${fastJsonString(field)},${fastJsonString(value)},${rowId === null ? 'null' : fastJsonString(rowId)}]`;
+}
 function decodeId(id: string): MenuId | null {
   if (!id.startsWith(ID_PREFIX)) return null;
   try {
@@ -162,7 +186,13 @@ export function isCollectionConditionMenuId(id: string): boolean {
   return decodeId(id) !== null;
 }
 
-const valueKey = (value: JsonValue) => JSON.stringify(value);
+function valueKey(value: JsonValue): string {
+  if (typeof value === 'string') return fastJsonString(value);
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : 'null';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (value === null) return 'null';
+  return JSON.stringify(value);
+}
 function buildValueKeySet(values: readonly JsonValue[]): ReadonlySet<string> {
   const keys = new Set<string>();
   for (const value of values) keys.add(valueKey(value));
@@ -192,8 +222,32 @@ function optionLabel(option: CollectionConditionValueOption): string {
 /** The row a property's values edit: the token's own, else the field's positive condition, else any of its rows. */
 function rowFor(model: CollectionConditionModel, fieldId: string, rowId: string | null): CollectionConditionRow | null {
   if (rowId !== null) return model.rows.find((row) => row.id === rowId) ?? null;
-  const rows = model.rows.filter((row) => row.fieldId === fieldId);
-  return rows.find((row) => row.operator === 'is') ?? rows.find((row) => row.operator !== 'unavailable') ?? rows[0] ?? null;
+  let liveFallback: CollectionConditionRow | null = null;
+  let firstFallback: CollectionConditionRow | null = null;
+  for (let i = 0; i < model.rows.length; i += 1) {
+    const row = model.rows[i]!;
+    if (row.fieldId !== fieldId) continue;
+    if (row.operator === 'is') return row;
+    if (liveFallback === null && row.operator !== 'unavailable') liveFallback = row;
+    if (firstFallback === null) firstFallback = row;
+  }
+  return liveFallback ?? firstFallback;
+}
+
+function buildRowsByFieldId(model: CollectionConditionModel): Map<string, CollectionConditionRow> {
+  const result = new Map<string, CollectionConditionRow>();
+  for (let i = 0; i < model.rows.length; i += 1) {
+    const row = model.rows[i]!;
+    const existing = result.get(row.fieldId);
+    if (!existing) {
+      result.set(row.fieldId, row);
+    } else if (existing.operator !== 'is') {
+      if (row.operator === 'is' || (existing.operator === 'unavailable' && row.operator !== 'unavailable')) {
+        result.set(row.fieldId, row);
+      }
+    }
+  }
+  return result;
 }
 
 function fieldFor(model: CollectionConditionModel, fieldId: string): CollectionConditionField | null {
@@ -336,22 +390,48 @@ type ConditionMenuOptions = Readonly<{
   renderTimeValues?: (field: CollectionConditionField, row: CollectionConditionRow | null, close: () => void) => ReactNode;
 }>;
 
+type SearchableConditionOption = Readonly<{
+  option: CollectionConditionValueOption;
+  key: string;
+  label: string;
+  lowerLabel: string;
+}>;
+
 /** The open funnel's property rows and the values it can find by their labels. */
 export function prepareCollectionConditionMenu(source: CollectionConditionSource, input: ConditionMenuOptions) {
+  const rowsByFieldId = buildRowsByFieldId(source.model);
   const fields = menuFields(source, input.renderTimeValues !== undefined).map((field) => {
     const icon = field.icon === undefined ? {} : { icon: field.icon };
     const oneChoice = isOneChoice(field, source);
     let options: readonly CollectionConditionValueOption[] | undefined;
     const readOptions = () => options ??= uniqueConditionOptions(field.valueOptions);
+    let searchableOptions: readonly SearchableConditionOption[] | undefined;
+    const readSearchableOptions = (): readonly SearchableConditionOption[] => {
+      if (searchableOptions !== undefined) return searchableOptions;
+      const unique = readOptions();
+      const built: SearchableConditionOption[] = new Array(unique.length);
+      for (let i = 0; i < unique.length; i += 1) {
+        const option = unique[i]!;
+        const label = optionLabel(option);
+        built[i] = {
+          option,
+          key: valueKey(option.value),
+          label,
+          lowerLabel: label.toLocaleLowerCase(),
+        };
+      }
+      searchableOptions = built;
+      return built;
+    };
     const checkedAtOpen = input.checkedAtOpen?.get(field.id);
     const property: CollectionConditionMenuItem = oneChoice
       ? { id: encodeId(['field', field.id]), label: field.label, kind: 'checkbox',
-        checked: liveRow(rowFor(source.model, field.id, null)) !== null, ...icon }
+        checked: liveRow(rowsByFieldId.get(field.id)) !== null, ...icon }
       : { id: encodeId(['field', field.id]), label: field.label, ...icon, submenu: valueSubmenu(source, field, {
         rowId: null, readOptions,
         ...(checkedAtOpen === undefined ? {} : { checkedAtOpen }),
         ...(input.renderTimeValues === undefined ? {} : { renderTimeValues: input.renderTimeValues }) }) };
-    return { field, property, oneChoice, readOptions };
+    return { field, property, oneChoice, readOptions, readSearchableOptions };
   });
   const groupsIn = source.fieldGroups ?? [];
   const grouped = new Set(groupsIn.flatMap((group) => group.fieldIds));
@@ -366,14 +446,61 @@ export function prepareCollectionConditionMenu(source: CollectionConditionSource
     id: group.id, title: group.title,
     items: group.fieldIds.flatMap((id) => propertiesByFieldId.get(id) ?? []),
   })).filter((group) => group.items.length > 0);
+  const rowValueKeysByFieldId = new Map<string, ReadonlySet<string> | null>();
   const search = (query: string) => {
     const needle = query.trim().toLocaleLowerCase();
     if (needle === '') return items;
     // Search results can coexist with their submenu rows. Each has its own id and the same edit.
-    const values = fields.flatMap(({ field, oneChoice, readOptions }) => oneChoice ? [] :
-      projectConditionValueItems(source, field, readOptions().filter(option => optionLabel(option).toLocaleLowerCase().includes(needle)),
-        { searchResult: true }));
-    return [...items, ...values];
+    const result: CollectionConditionMenuItem[] = [...items];
+    for (let f = 0; f < fields.length; f += 1) {
+      const entry = fields[f]!;
+      if (entry.oneChoice) continue;
+      const candidates = entry.readSearchableOptions();
+      let rowValueKeys: ReadonlySet<string> | null | undefined;
+      let leading: CollectionConditionValueMenuItem[] | null = null;
+      let remaining: CollectionConditionValueMenuItem[] | null = null;
+      for (let i = 0; i < candidates.length; i += 1) {
+        const candidate = candidates[i]!;
+        if (!candidate.lowerLabel.includes(needle)) continue;
+        if (rowValueKeys === undefined) {
+          if (rowValueKeysByFieldId.has(entry.field.id)) {
+            rowValueKeys = rowValueKeysByFieldId.get(entry.field.id) ?? null;
+          } else {
+            const row = liveRow(rowsByFieldId.get(entry.field.id));
+            rowValueKeys = row === null ? null : buildValueKeySet(row.values);
+            rowValueKeysByFieldId.set(entry.field.id, rowValueKeys);
+          }
+        }
+        const { option, key, label } = candidate;
+        const isChecked = rowValueKeys !== null && isOptionPickedInKeySet(rowValueKeys, option, key);
+        const menuItem: CollectionConditionValueMenuItem = {
+          id: encodeId(['search-value', entry.field.id, key, null]),
+          label,
+          kind: 'checkbox',
+          checked: isChecked,
+          subtitle: entry.field.label,
+          ...(option.disabled === true ? { disabled: true } : {}),
+          ...(option.count === undefined ? {} : { meta: String(option.count) }),
+          ...(option.icon === undefined ? {} : { icon: option.icon }),
+          ...(option.swatch === undefined ? {} : { swatch: option.swatch }),
+          ...(option.person === undefined ? {} : { person: option.person }),
+        };
+        if (isChecked) {
+          if (leading === null) leading = [menuItem];
+          else leading.push(menuItem);
+        } else {
+          if (remaining === null) remaining = [menuItem];
+          else remaining.push(menuItem);
+        }
+      }
+      if (leading !== null) {
+        for (let i = 0; i < leading.length; i += 1) result.push(leading[i]!);
+      }
+      if (remaining !== null) {
+        for (let i = 0; i < remaining.length; i += 1) result.push(remaining[i]!);
+      }
+    }
+    return result;
   };
   return { groups, search };
 }
@@ -489,6 +616,25 @@ export type CollectionConditionToken = Readonly<{
   removable: boolean;
 }>;
 
+const knownOptionKeysCache = new WeakMap<readonly CollectionConditionValueOption[], ReadonlySet<string>>();
+
+function readKnownOptionKeys(options: readonly CollectionConditionValueOption[]): ReadonlySet<string> {
+  let knownKeys = knownOptionKeysCache.get(options);
+  if (knownKeys === undefined) {
+    const built = new Set<string>();
+    for (let i = 0; i < options.length; i += 1) {
+      const option = options[i]!;
+      const optionValues = collectionConditionOptionValues(option);
+      for (let j = 0; j < optionValues.length; j += 1) {
+        built.add(valueKey(optionValues[j]!));
+      }
+    }
+    knownOptionKeysCache.set(options, built);
+    knownKeys = built;
+  }
+  return knownKeys;
+}
+
 export function buildCollectionConditionTokens(source: CollectionConditionSource): readonly CollectionConditionToken[] {
   const { labels } = source;
   return source.model.rows.filter((row) => !source.hiddenFieldIds?.has(row.fieldId) && !source.statedFieldIds?.has(row.fieldId))
@@ -500,12 +646,7 @@ export function buildCollectionConditionTokens(source: CollectionConditionSource
       let unknown = false;
       if (summary === null && source.formatValue === undefined && field.kind !== 'time'
         && field.valueOptions.length > 0 && row.values.length > 0) {
-        const knownKeys = new Set<string>();
-        for (const option of field.valueOptions) {
-          for (const candidate of collectionConditionOptionValues(option)) {
-            knownKeys.add(valueKey(candidate));
-          }
-        }
+        const knownKeys = readKnownOptionKeys(field.valueOptions);
         unknown = row.values.some((value) => !knownKeys.has(valueKey(value)));
       }
       const value = row.operator === 'unavailable' ? labels.operators.unavailable

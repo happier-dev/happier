@@ -115,13 +115,82 @@ function setsEqual(
   return true;
 }
 
+const eligibleDerivedFromVisible = new WeakMap<HappierListMultiSelectionState, boolean>();
+
+function markEligibleDerivedFromVisible(
+  state: HappierListMultiSelectionState,
+  derived: boolean,
+): HappierListMultiSelectionState {
+  if (derived) eligibleDerivedFromVisible.set(state, true);
+  return state;
+}
+
 function arraysEqual(
   left: readonly HappierListMultiSelectionKey[],
   right: readonly HappierListMultiSelectionKey[],
 ): boolean {
   if (left === right) return true;
-  if (left.length !== right.length) return false;
-  return left.every((value, index) => value === right[index]);
+  const len = left.length;
+  if (len !== right.length) return false;
+  for (let i = 0; i < len; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+
+function entityMappingsEqualForVisible(
+  visibleOrderedKeys: readonly HappierListMultiSelectionKey[],
+  left?: ReadonlyMap<HappierListMultiSelectionKey, HappierListMultiSelectionKey>,
+  right?: ReadonlyMap<HappierListMultiSelectionKey, HappierListMultiSelectionKey>,
+): boolean {
+  if (left === right) return true;
+  for (let i = 0; i < visibleOrderedKeys.length; i += 1) {
+    const key = visibleOrderedKeys[i]!;
+    if (readEntityKey(key, left) !== readEntityKey(key, right)) return false;
+  }
+  return true;
+}
+
+function canShortCircuitSetVisibleOrder(
+  state: HappierListMultiSelectionState,
+  action: Extract<HappierListMultiSelectionAction, { type: 'setVisibleOrder' }>,
+): boolean {
+  if (!arraysEqual(state.visibleOrderedKeys, action.visibleOrderedKeys)) return false;
+  if (!entityMappingsEqualForVisible(action.visibleOrderedKeys, state.entityKeysByOccurrenceKey, action.entityKeysByOccurrenceKey)) {
+    return false;
+  }
+  if (!action.eligibleKeys) {
+    if (eligibleDerivedFromVisible.get(state) !== true) return false;
+  } else if (action.eligibleKeys instanceof Set) {
+    if (!setsEqual(state.eligibleKeys, action.eligibleKeys)) return false;
+  } else {
+    return false;
+  }
+  for (const key of state.selectedKeys) {
+    if (!state.eligibleKeys.has(key)) return false;
+  }
+  const entityMap = action.entityKeysByOccurrenceKey;
+  if (state.selectedKeys.size > 0) {
+    if (!state.isSelectionMode) return false;
+    if (state.anchorKey === null || !state.selectedKeys.has(readEntityKey(state.anchorKey, entityMap))) {
+      const firstSelected = firstSelectedVisibleKey(state.selectedKeys, state.visibleOrderedKeys, entityMap);
+      if (state.anchorKey !== firstSelected) return false;
+    }
+    if (state.focusedKey === null
+      || !state.eligibleKeys.has(readEntityKey(state.focusedKey, entityMap))
+      || !state.visibleOrderedKeys.includes(state.focusedKey)) {
+      const firstSelected = firstSelectedVisibleKey(state.selectedKeys, state.visibleOrderedKeys, entityMap);
+      if (state.focusedKey !== firstSelected) return false;
+    }
+  } else {
+    if (state.anchorKey !== null) return false;
+    if (state.focusedKey !== null
+      && (!state.eligibleKeys.has(readEntityKey(state.focusedKey, entityMap))
+        || !state.visibleOrderedKeys.includes(state.focusedKey))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isEligible(
@@ -166,6 +235,7 @@ function pruneState(
 function commit(
   state: HappierListMultiSelectionState,
   next: Omit<HappierListMultiSelectionState, 'version'>,
+  derivedEligible?: boolean,
 ): HappierListMultiSelectionState {
   // Visible order and focus can change without changing what bulk actions act
   // on. Preserve that independently subscribed fact across those publications.
@@ -175,23 +245,29 @@ function commit(
     && state.anchorKey === next.anchorKey
     && state.focusedKey === next.focusedKey
     && arraysEqual(state.visibleOrderedKeys, next.visibleOrderedKeys)
-    && (state.entityKeysByOccurrenceKey === next.entityKeysByOccurrenceKey
-      || next.visibleOrderedKeys.every((key) => readEntityKey(key, state.entityKeysByOccurrenceKey) === readEntityKey(key, next.entityKeysByOccurrenceKey)))
+    && entityMappingsEqualForVisible(next.visibleOrderedKeys, state.entityKeysByOccurrenceKey, next.entityKeysByOccurrenceKey)
     && setsEqual(state.eligibleKeys, next.eligibleKeys)
     && state.selectedKeys === selectedKeys;
   if (same) return state;
-  return {
+  const committed: HappierListMultiSelectionState = {
     ...next,
     selectedKeys,
     version: state.version + 1,
   };
+  const nextDerived = derivedEligible !== undefined
+    ? derivedEligible
+    : (eligibleDerivedFromVisible.get(state) === true
+      && state.visibleOrderedKeys === next.visibleOrderedKeys
+      && state.eligibleKeys === next.eligibleKeys
+      && state.entityKeysByOccurrenceKey === next.entityKeysByOccurrenceKey);
+  return markEligibleDerivedFromVisible(committed, nextDerived);
 }
 
 export function createInitialHappierListMultiSelectionState(
   input: CreateHappierListMultiSelectionStateInput,
 ): HappierListMultiSelectionState {
   const visibleOrderedKeys = readKeys(input.visibleOrderedKeys);
-  return {
+  return markEligibleDerivedFromVisible({
     isSelectionMode: false,
     selectedKeys: new Set(),
     anchorKey: null,
@@ -201,7 +277,7 @@ export function createInitialHappierListMultiSelectionState(
     eligibleKeys: createEligibleKeys(visibleOrderedKeys, input.eligibleKeys, input.entityKeysByOccurrenceKey),
     scopeKey: input.scopeKey,
     version: 0,
-  };
+  }, !input.eligibleKeys);
 }
 
 export function reduceHappierListMultiSelection(
@@ -330,6 +406,9 @@ export function reduceHappierListMultiSelection(
       });
     }
     case 'setVisibleOrder': {
+      if (canShortCircuitSetVisibleOrder(state, action)) {
+        return state;
+      }
       const visibleOrderedKeys = readKeys(action.visibleOrderedKeys);
       const eligibleKeys = createEligibleKeys(visibleOrderedKeys, action.eligibleKeys, action.entityKeysByOccurrenceKey);
       const pruned = pruneState(state, visibleOrderedKeys, eligibleKeys, action.entityKeysByOccurrenceKey);
@@ -342,7 +421,7 @@ export function reduceHappierListMultiSelection(
         entityKeysByOccurrenceKey: action.entityKeysByOccurrenceKey,
         eligibleKeys,
         ...pruned,
-      });
+      }, !action.eligibleKeys);
     }
     case 'resetScope': {
       if (action.scopeKey === state.scopeKey) {
@@ -364,7 +443,7 @@ export function reduceHappierListMultiSelection(
         entityKeysByOccurrenceKey: action.entityKeysByOccurrenceKey,
         eligibleKeys,
         scopeKey: action.scopeKey,
-      });
+      }, !action.eligibleKeys);
     }
     default:
       return state;
