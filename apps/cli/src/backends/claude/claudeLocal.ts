@@ -30,7 +30,7 @@ import { HAPPIER_BASE_SYSTEM_PROMPT_V1 } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
 import { isNativeProcessExited, isProviderInLauncher } from '../../../scripts/native_process_exit.cjs';
 import { logClaudeRuntimeAuthEnvDiagnostic } from './spawn/logClaudeRuntimeAuthEnvDiagnostic';
-import { countClaudeCliOptionValues, isClaudeCliVariadicOption } from './cli/flagArity';
+import { countClaudeCliOptionValues, countClaudeTerminalOptionValues, isClaudeCliVariadicOption } from './cli/flagArity';
 import {
     buildClaudePermissionModeLaunchSettings,
     resolveClaudeLaunchSettingsOverlayArg,
@@ -92,6 +92,7 @@ export async function claudeLocal(opts: {
     sessionId: string | null,
     path: string,
     onSessionFound: (id: string) => void,
+    onProviderStarted?: () => void,
     onProcessExit?: (result: Readonly<{ providerStopped: boolean }>) => void,
     onThinkingChange?: (thinking: boolean) => void,
     onLifecycleGapDetected?: ((event: Readonly<{
@@ -243,6 +244,7 @@ export async function claudeLocal(opts: {
         const explicitLaunch = opts.initialPrompt === undefined
             ? null
             : extractClaudeTerminalInitialPrompt(claudeArgs, opts.initialPrompt, { keepPrintMode: true });
+        const optionValueCount = explicitLaunch ? countClaudeCliOptionValues : countClaudeTerminalOptionValues;
         const launchArgs = explicitLaunch?.claudeArgs ?? claudeArgs;
         const literalIndex = launchArgs.indexOf('--');
         const literalArgs = literalIndex < 0 ? [] : launchArgs.slice(literalIndex + 1);
@@ -252,7 +254,7 @@ export async function claudeLocal(opts: {
             ...(typeof opts.happierMcpConfigJson === 'string' && opts.happierMcpConfigJson.trim().length > 0
                 ? ['--mcp-config', opts.happierMcpConfigJson.trim()]
                 : []),
-        ]);
+        ], optionValueCount);
         const effectiveClaudeArgs = materializedMcpConfig.args;
         await new Promise<void>((r, reject) => {
             const args: string[] = []
@@ -314,7 +316,7 @@ export async function claudeLocal(opts: {
                         }
                     }
                     if (arg.startsWith('-')) {
-                        const valueCount = countClaudeCliOptionValues(effectiveClaudeArgs, i);
+                        const valueCount = optionValueCount(effectiveClaudeArgs, i);
                         flagArgs.push(...effectiveClaudeArgs.slice(i, i + 1 + valueCount));
                         i += valueCount;
                         continue;
@@ -439,8 +441,13 @@ export async function claudeLocal(opts: {
             if (shouldUseNodeLauncher) {
                 child.on('message', (message: unknown) => {
                     if (isNativeProcessExited(message)) nativeExited = true;
-                    if (isProviderInLauncher(message)) providerInLauncher = true;
+                    if (isProviderInLauncher(message) && !providerInLauncher) {
+                        providerInLauncher = true;
+                        opts.onProviderStarted?.();
+                    }
                 });
+            } else if (invocation.command === resolvedClaudeCliPath && opts.onProviderStarted) {
+                child.on('spawn', opts.onProviderStarted);
             }
             const processChannelClosed = shouldUseNodeLauncher && child.connected
                 ? new Promise<void>(resolve => { child.once('disconnect', resolve); })

@@ -477,7 +477,8 @@ export type AgentCatalogEntry = Readonly<{
   /** Root first-prompt support and option boundaries for default session admission. */
   defaultSessionCli?: {
     optionValueCount: import('@/cli/commands/shared/argvFlags').ArgvOptionValueCount;
-    findImplicitPositional: (args: readonly string[]) => string | null;
+    terminalOptionValueCount?: import('@/cli/commands/shared/argvFlags').ArgvOptionValueCount;
+    isExplicitLaunchOption: (arg: string) => boolean;
   };
   /**
    * Optional ACP backend factory for this agent.

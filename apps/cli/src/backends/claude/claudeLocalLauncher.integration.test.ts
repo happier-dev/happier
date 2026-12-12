@@ -921,6 +921,94 @@ describe('claudeLocalLauncher', () => {
     expect(session.claudeArgs).toContain('--continue');
   });
 
+  it.each(['switch', 'abort'] as const)('refuses %s that would abandon the first prompt before local spawn', async (request) => {
+    const env = createEnvKeyScope(['HAPPIER_CLAUDE_PATH']);
+    env.patch({ HAPPIER_CLAUDE_PATH: process.execPath });
+    const stdinWasPaused = process.stdin.isPaused();
+    const { session, switchHandlerReady, abortHandlerReady, sendSessionEvent } = createLocalHarness();
+    session.initialPrompt = 'Fix the tests';
+    const actualLocal = await vi.importActual<typeof import('./claudeLocal')>('./claudeLocal');
+    mockClaudeLocal.mockImplementation(async options => { await actualLocal.claudeLocal(options); });
+    const launches: string[][] = [];
+    vi.mocked(childProcess.spawn).mockImplementationOnce((_command, args) => {
+      launches.push(Array.isArray(args) ? [...args] : []);
+      const child = new ChildProcess();
+      queueMicrotask(() => {
+        child.emit('spawn');
+        child.emit('exit', 0, null);
+      });
+      return child;
+    });
+
+    try {
+      const { claudeLocalLauncher } = await import('./claudeLocalLauncher');
+      const launch = claudeLocalLauncher(session);
+      const rpc = await (request === 'switch' ? switchHandlerReady : abortHandlerReady);
+      const accepted = await rpc({ to: 'remote' });
+      const result = await launch;
+
+      expect(accepted).toBe(false);
+      expect(result).toEqual({ type: 'exit', code: 0 });
+      expect(launches).toHaveLength(1);
+      expect(launches[0]).toContain('Fix the tests');
+      expect(sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'message',
+        message: expect.stringContaining('first prompt'),
+      }));
+    } finally {
+      env.restore();
+      if (stdinWasPaused) process.stdin.pause();
+    }
+  });
+
+  it('lets a queued message switch to remote after local Claude has received the first prompt', async () => {
+    const env = createEnvKeyScope(['HAPPIER_CLAUDE_PATH']);
+    env.patch({ HAPPIER_CLAUDE_PATH: process.execPath });
+    const stdinWasPaused = process.stdin.isPaused();
+    const { session, switchHandlerReady, sendSessionEvent } = createLocalHarness({ sessionId: 'native-session' });
+    session.initialPrompt = 'Fix the tests';
+    const actualLocal = await vi.importActual<typeof import('./claudeLocal')>('./claudeLocal');
+    mockClaudeLocal.mockImplementation(async options => { await actualLocal.claudeLocal(options); });
+    const spawning = createDeferred<readonly string[]>();
+    const child = new ChildProcess();
+    Object.defineProperty(child, 'pid', { value: 123 });
+    let childExited = false;
+    child.once('exit', () => { childExited = true; });
+    const stop = vi.spyOn(child, 'kill').mockImplementation(() => {
+      queueMicrotask(() => child.emit('exit', 0, null));
+      return true;
+    });
+    vi.mocked(childProcess.spawn).mockImplementationOnce((_command, args) => {
+      spawning.resolve(Array.isArray(args) ? [...args] : []);
+      return child;
+    });
+
+    try {
+      const { claudeLocalLauncher } = await import('./claudeLocalLauncher');
+      const launch = claudeLocalLauncher(session);
+      await switchHandlerReady;
+      session.queue.push('hello from app', defaultMode);
+      const args = await Promise.race([spawning.promise, launch.then(() => [])]);
+      expect(args).toContain('Fix the tests');
+      expect(stop).not.toHaveBeenCalled();
+      expect(sendSessionEvent).not.toHaveBeenCalledWith(expect.objectContaining({
+        type: 'message',
+        message: expect.stringContaining('before switching'),
+      }));
+
+      child.emit('spawn');
+      session.onSessionFound('native-session', hookWithTranscript('/tmp/native-session.jsonl'));
+
+      await expect(launch).resolves.toEqual({ type: 'switch' });
+      expect(session.queue.size()).toBe(1);
+      expect(session.initialPrompt).toBeUndefined();
+    } finally {
+      if (!childExited) child.emit('exit', 0, null);
+      env.restore();
+      if (stdinWasPaused) process.stdin.pause();
+    }
+  });
+
   it('ends a local retry backoff promptly when runner termination aborts the launcher', async () => {
     const { session } = createLocalHarness();
     const launchFailed = createDeferred<void>();
@@ -1326,6 +1414,48 @@ describe('claudeLocalLauncher', () => {
     await vi.advanceTimersByTimeAsync(30_000);
     await expect(launcherPromise).resolves.toEqual({ type: 'switch' });
     expect(sendSessionEvent).toHaveBeenCalled();
+  });
+
+  it('fails local startup after repeated spawn failures while retaining the first prompt', async () => {
+    vi.useFakeTimers();
+    const env = createEnvKeyScope(['HAPPIER_CLAUDE_PATH']);
+    env.patch({ HAPPIER_CLAUDE_PATH: process.execPath });
+    const stdinWasPaused = process.stdin.isPaused();
+    const { session, sendSessionEvent } = createLocalHarness();
+    session.initialPrompt = 'Fix the tests';
+    const actualLocal = await vi.importActual<typeof import('./claudeLocal')>('./claudeLocal');
+    mockClaudeLocal.mockImplementation(async options => { await actualLocal.claudeLocal(options); });
+    const failures = Array.from({ length: 5 }, () => createDeferred<void>());
+    let failed = 0;
+    sendSessionEvent.mockImplementation(({ message }) => {
+      if (message?.includes('spawn failed')) failures[failed++]?.resolve(undefined);
+    });
+    for (const _ of failures) {
+      vi.mocked(childProcess.spawn).mockImplementationOnce(() => {
+        const child = new ChildProcess();
+        queueMicrotask(() => child.emit('error', Object.assign(new Error('spawn failed'), { code: 'ENOENT' })));
+        return child;
+      });
+    }
+
+    try {
+      const { claudeLocalLauncher } = await import('./claudeLocalLauncher');
+      const launch = claudeLocalLauncher(session);
+      for (const failure of failures) {
+        await failure.promise;
+        await vi.advanceTimersByTimeAsync(5_000);
+      }
+
+      await expect(launch).resolves.toEqual({ type: 'exit', code: 1 });
+      expect(session.initialPrompt).toBe('Fix the tests');
+      expect(sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'message',
+        message: expect.stringContaining('first prompt'),
+      }));
+    } finally {
+      env.restore();
+      if (stdinWasPaused) process.stdin.pause();
+    }
   });
 
   it('surfaces transcript missing warnings to the UI', async () => {

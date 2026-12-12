@@ -752,6 +752,28 @@ async function readOverlayFromArgs(args: readonly string[], hookSettingsPath: st
     expect(args[settingsIndex + 1]).toBe('/tmp/settings.json');
   });
 
+  it('keeps a settings-shaped system prompt and the managed settings overlay', async () => {
+    const spawn = await buildClaudeUnifiedTerminalSpawn({
+      path: '/workspace/project',
+      first: { message: 'hello', mode: { permissionMode: 'default' } },
+      claudeArgs: ['--system-prompt', '--settings'],
+      hookSettingsPath: '/tmp/managed-settings.json',
+      deps: {
+        resolveClaudeCliPath: () => '/opt/claude/cli.js',
+        isClaudeCliJavaScriptFile: () => true,
+        ensureClaudeJsRuntimeExecutable: async () => '/managed/node',
+        claudeLocalLauncherPath: '/happier/scripts/claude_local_launcher.cjs',
+        terminalLaunchSpecRunnerPath: '/happier/scripts/terminal_launch_spec_runner.cjs',
+        resolveCommandInvocation: ({ command, args }) => ({ command, args: [...args] }),
+      },
+    });
+    const args = (await readLaunchSpecFromSpawn(spawn)).args ?? [];
+    const systemPromptIndex = args.indexOf('--system-prompt');
+    const settingsIndex = args.lastIndexOf('--settings');
+    expect(args[systemPromptIndex + 1]).toBe('--settings');
+    expect(args[settingsIndex + 1]).toBe('/tmp/managed-settings.json');
+  });
+
   it('rejects user --settings path args so they cannot shadow the managed overlay', async () => {
     await expect(buildClaudeUnifiedTerminalSpawn({
       path: '/workspace/project',

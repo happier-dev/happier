@@ -1,5 +1,5 @@
-import { argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
-
+export const CLAUDE_CONTINUE_FLAGS = ['--continue', '-c'] as const;
+export const CLAUDE_RESUME_FLAGS = ['--resume', '-r'] as const;
 const flagsWithRequiredValue = new Set<string>([
     '--agent',
     '--agents',
@@ -29,17 +29,15 @@ const flagsWithRequiredValue = new Set<string>([
     '--system-prompt-snapshot',
 ]);
 
-export const CLAUDE_RESUME_FLAGS = ['--resume', '-r'] as const;
-export const CLAUDE_CONTINUE_FLAGS = ['--continue', '-c'] as const;
-
 const flagsWithOptionalValue = new Set<string>([
-    ...CLAUDE_RESUME_FLAGS,
     '--cloud',
     '--debug',
     '-d',
     '--from-pr',
     '--prompt-suggestions',
     '--remote-control',
+    '--resume',
+    '-r',
     '--teleport',
     '--worktree',
     '-w',
@@ -76,10 +74,10 @@ export function isClaudeCliVariadicOption(arg: string): boolean {
 export function countClaudeCliOptionValues(argv: readonly string[], optionIndex: number): number {
     const option = argv[optionIndex];
     const next = argv[optionIndex + 1];
-    if (next === undefined || next === '--') return 0;
+    if (next === undefined || next === '--' || option.includes('=')) return 0;
 
     if (isClaudeCliVariadicOption(option)) {
-        let count = option.includes('=') ? 0 : 1;
+        let count = 1;
         while (optionIndex + count + 1 < argv.length) {
             const value = argv[optionIndex + count + 1];
             // Claude treats a lone dash as an operand, even inside a variadic option.
@@ -94,20 +92,35 @@ export function countClaudeCliOptionValues(argv: readonly string[], optionIndex:
     return (claudeCliFlagHasOptionalValue(option) || isClaudePrintFlag(option)) && !next.startsWith('-') ? 1 : 0;
 }
 
-/** Find a bare word that would launch Claude without an explicit print or continuation option. */
-export function findImplicitClaudeCliPositional(args: readonly string[]): string | null {
-    const options = argvBeforeOptionTerminator(args);
-    const continuationFlags = new Set<string>([...CLAUDE_CONTINUE_FLAGS, ...CLAUDE_RESUME_FLAGS]);
-    let positional: string | null = null;
-    for (let index = 0; index < options.length; index += 1) {
-        const arg = options[index];
-        const [option] = arg.split('=', 1);
-        if (isClaudePrintFlag(option) || continuationFlags.has(option)) return null;
-        if (arg.startsWith('-')) {
-            index += countClaudeCliOptionValues(options, index);
-            continue;
-        }
-        positional ??= arg;
+/** Historical terminal invocations reserve only one value per separated MCP config option. */
+export function countClaudeTerminalOptionValues(argv: readonly string[], optionIndex: number): number {
+    return argv[optionIndex] === '--mcp-config'
+        ? Math.min(1, countClaudeCliOptionValues(argv, optionIndex))
+        : countClaudeCliOptionValues(argv, optionIndex);
+}
+
+/** Includes Happier's Claude wrapper options while parsing the original session invocation. */
+export function countClaudeSessionOptionValues(
+    argv: readonly string[],
+    optionIndex: number,
+): number {
+    if (argv[optionIndex] === '--js-runtime' || argv[optionIndex] === '--prompt') {
+        const value = argv[optionIndex + 1];
+        return value && !value.startsWith('-') ? 1 : 0;
     }
-    return positional;
+    return countClaudeCliOptionValues(argv, optionIndex);
+}
+
+export function countClaudeTerminalSessionOptionValues(argv: readonly string[], optionIndex: number): number {
+    return argv[optionIndex] === '--mcp-config'
+        ? countClaudeTerminalOptionValues(argv, optionIndex)
+        : countClaudeSessionOptionValues(argv, optionIndex);
+}
+
+/** Native print and continuation options are deliberate Session starts. */
+export function isClaudeExplicitLaunchOption(arg: string): boolean {
+    const [option] = arg.split('=', 1);
+    return isClaudePrintFlag(option)
+        || CLAUDE_CONTINUE_FLAGS.some((flag) => flag === option)
+        || CLAUDE_RESUME_FLAGS.some((flag) => flag === option);
 }

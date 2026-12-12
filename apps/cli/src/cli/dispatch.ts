@@ -9,7 +9,7 @@ import type { CommandContext, CommandHandler } from '@/cli/commandRegistry';
 import { prepareProfileSessionStart } from '@/cli/profileDefaultAgentRouting';
 import { resolveInheritedHerdrRuntime } from '@/terminal/runtime/inheritedHerdrRuntime';
 import { isInteractiveTerminal } from '@/terminal/prompts/promptInput';
-import { extractTmuxLaunchFlag } from '@/terminal/tmux/headlessTmuxArgs';
+import { argvForHeadlessTmuxChild, extractTmuxLaunchFlag } from '@/terminal/tmux/headlessTmuxArgs';
 import { applyDaemonAutostartEnvForSession } from '@/daemon/ensureDaemon';
 import { applyEphemeralServerSelectionFromPrefixArgs } from '@/server/serverSelection';
 import packageJson from '../../package.json';
@@ -98,25 +98,29 @@ export async function dispatchCli(params: Readonly<{
   const firstHandler = getCommandHandler(firstWord);
   const firstAgent = firstHandler ? findAgentCommand(firstWord) : undefined;
   const defaultPolicy = defaultEntry.defaultSessionCli;
-  const optionValueCount = firstHandler
-    ? firstAgent?.defaultSessionCli?.optionValueCount
-    : defaultPolicy?.optionValueCount;
-  const tmux = extractTmuxLaunchFlag(args, optionValueCount);
-  args = tmux.args;
-  const commandWord = args[0];
+  const invocationPolicy = firstHandler ? firstAgent?.defaultSessionCli : defaultPolicy;
+  const tmux = extractTmuxLaunchFlag(args, invocationPolicy?.optionValueCount);
+  const inputArgs = args;
+  const commandWord = tmux.args[0];
   let command = commandWord;
   let commandHandler = getCommandHandler(command);
   let agent = commandHandler ? findAgentCommand(command) : undefined;
-  const rootPrompt = commandHandler ? null : readRootPromptFlag(args, optionValueCount);
+  const rootPrompt = commandHandler ? null : readRootPromptFlag(inputArgs, invocationPolicy?.optionValueCount);
   if (rootPrompt && !rootPrompt.ok) {
     console.error(fail(rootPrompt.error));
     process.exit(1);
     return;
   }
   const initialPrompt = rootPrompt?.text;
-  args = rootPrompt?.args ?? args;
+  const optionValueCount = initialPrompt === undefined
+    ? invocationPolicy?.terminalOptionValueCount ?? invocationPolicy?.optionValueCount
+    : invocationPolicy?.optionValueCount;
+  const omittedArgIndices = new Set([...tmux.removedIndices, ...(rootPrompt?.removedIndices ?? [])]);
+  args = inputArgs.filter((_, index) => !omittedArgIndices.has(index));
   const optionArgs = argvBeforeOptionTerminator(args);
-  const optionNames = [...argvOptionIndices(args, optionValueCount)].map((index) => args[index]);
+  const optionNames = [...argvOptionIndices(inputArgs, optionValueCount)]
+    .filter((index) => !omittedArgIndices.has(index))
+    .map((index) => inputArgs[index]);
   const helpRequested = optionNames.includes('-h') || optionNames.includes('--help');
   const versionRequested = optionNames.includes('-v') || optionNames.includes('--version');
   if (initialPrompt === undefined && args.length === 1 && versionRequested) {
@@ -136,18 +140,20 @@ export async function dispatchCli(params: Readonly<{
   let parsed: ProviderSessionArgPartitionResult | null = null;
   if (!commandHandler) {
     parsed = partitionProviderSessionArgs({
-      args: optionArgs,
+      args: inputArgs,
       providerOptionValueCount: optionValueCount,
-      forwardResumeFlag: true,
+      omittedArgIndices,
     });
     const explicitLaunch = initialPrompt !== undefined || args.length !== optionArgs.length
-      || parsed.profileQuery || parsed.startedBy || parsed.existingSessionId;
+      || parsed.profileQuery || parsed.startedBy || parsed.existingSessionId
+      || optionNames.some((option) => defaultPolicy?.isExplicitLaunchOption(option));
     let unknownWord: string | null = null;
     if (helpRequested || versionRequested) {
       // A word before an information flag addresses a command, not a session prompt.
       if (commandWord && !commandWord.startsWith('-')) unknownWord = commandWord;
     } else if (!explicitLaunch && (tmux.requested || !isInteractiveTerminal())) {
-      unknownWord = defaultPolicy?.findImplicitPositional(parsed.providerArgs) ?? null;
+      const index = parsed.providerPositionalIndices[0];
+      unknownWord = inputArgs[index] ?? null;
     }
     if (unknownWord !== null) {
       const suggestion = findClosestCommand(unknownWord);
@@ -170,7 +176,14 @@ export async function dispatchCli(params: Readonly<{
       // Let the child resolve implicit profiles before it sets daemon policy.
       if (commandHandler) applySessionInvocationEnvironment(agent, optionArgs);
       const { startHappyHeadlessInTmux } = await import('@/terminal/tmux/startHappyHeadlessInTmux');
-      await startHappyHeadlessInTmux(tmux.args, agent ?? defaultEntry);
+      const positionalIndices = parsed?.providerPositionalIndices
+        ?? (optionValueCount ? partitionProviderSessionArgs({
+          args: inputArgs,
+          providerSubcommand: command,
+          providerOptionValueCount: optionValueCount,
+          omittedArgIndices,
+        }).providerPositionalIndices : []);
+      await startHappyHeadlessInTmux(argvForHeadlessTmuxChild(inputArgs, tmux, positionalIndices), agent ?? defaultEntry);
     } catch (error) {
       console.error(fail(error instanceof Error ? error.message : 'Unknown error'));
       if (process.env.DEBUG) {
@@ -215,9 +228,12 @@ export async function dispatchCli(params: Readonly<{
   if (startsSession && !helpRequested && !versionRequested) {
     applySessionInvocationEnvironment(agent ?? (!commandHandler ? defaultEntry : undefined), optionArgs);
   }
+  const commandArgs = initialPrompt !== undefined || (firstAgent && invocationPolicy)
+    ? { args: inputArgs, omittedArgIndices }
+    : { args };
   if (commandHandler) {
     await commandHandler({
-      args,
+      ...commandArgs,
       rawArgv,
       initialPrompt,
       ...(sessionStart ? { sessionStart } : {}),
@@ -233,7 +249,7 @@ export async function dispatchCli(params: Readonly<{
   }
   const defaultHandler = await defaultEntry.getCliCommandHandler();
   await defaultHandler({
-    args,
+    ...commandArgs,
     rawArgv,
     initialPrompt,
     ...(sessionStart ? { sessionStart } : {}),

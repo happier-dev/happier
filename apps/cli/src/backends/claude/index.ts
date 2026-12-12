@@ -1,6 +1,6 @@
 import { AGENTS_CORE } from '@happier-dev/agents';
 
-import { countClaudeCliOptionValues, findImplicitClaudeCliPositional } from '@/backends/claude/cli/flagArity';
+import { countClaudeSessionOptionValues, countClaudeTerminalSessionOptionValues, isClaudeExplicitLaunchOption } from '@/backends/claude/cli/flagArity';
 
 import { createClaudeConnectedServiceRuntimeAuthAdapter } from '@/backends/claude/connectedServices/createClaudeConnectedServiceRuntimeAuthAdapter';
 import { createClaudeConnectedServicesMaterializer } from '@/backends/claude/connectedServices/createClaudeConnectedServicesMaterializer';
@@ -83,8 +83,9 @@ export const agent = {
   cliSubcommand: AGENTS_CORE.claude.cliSubcommand,
   getCliCommandHandler: async () => (await import('@/backends/claude/cli/command')).handleClaudeCliCommand,
   defaultSessionCli: {
-    optionValueCount: countClaudeCliOptionValues,
-    findImplicitPositional: findImplicitClaudeCliPositional,
+    optionValueCount: countClaudeSessionOptionValues,
+    terminalOptionValueCount: countClaudeTerminalSessionOptionValues,
+    isExplicitLaunchOption: isClaudeExplicitLaunchOption,
   },
   getCliCapabilityOverride: async () => (await import('@/backends/claude/cli/capability')).cliCapability,
   getCliDetect: async () => (await import('@/backends/claude/cli/detect')).cliDetect,

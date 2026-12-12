@@ -34,6 +34,15 @@ describe('Claude pool launch settings', () => {
         expect(JSON.parse(readFileSync(settingsPath, 'utf8'))).toEqual(base);
     });
 
+    it('consumes only settings options, preserving a settings-shaped provider operand', () => {
+        const args = ['--system-prompt', '--settings', '--mcp-config', '{}', '--settings={"theme":"user"}'];
+        const overlay = resolveClaudeLaunchSettingsOverlayArg({
+            args, env: {}, settingsPath: undefined, launchSettings: {},
+        });
+        expect(args).toEqual(['--system-prompt', '--settings', '--mcp-config', '{}']);
+        expect(JSON.parse(overlay!)).toEqual({ theme: 'user' });
+    });
+
     it('retains required generated allow rules alongside explicit user permissions', () => {
         const root = mkdtempSync(join(tmpdir(), 'claude-user-permissions-')); roots.push(root);
         const generatedPath = join(root, 'generated.json');

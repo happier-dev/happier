@@ -1,14 +1,14 @@
 import { countClaudeCliOptionValues } from '@/backends/claude/cli/flagArity';
 import {
   ensureRemoteStartingModeArgs,
-  findStartingModeFlagIndexes,
   ensureUnifiedTerminalStartingModeArgs,
   HAPPY_STARTING_MODE_UNIFIED,
+  startingModeFlagIndices,
 } from '@/terminal/tmux/headlessTmuxArgs';
 
 export function ensureClaudeHeadlessTmuxStartingModeArgs(argv: string[]): string[] {
-  const optionValueCount = countClaudeCliOptionValues;
-  const unified = findStartingModeFlagIndexes(argv, optionValueCount)
+  const requestsUnified = startingModeFlagIndices(argv, countClaudeCliOptionValues)
     .some((index) => argv[index + 1] === HAPPY_STARTING_MODE_UNIFIED);
-  return unified ? ensureUnifiedTerminalStartingModeArgs(argv, optionValueCount) : ensureRemoteStartingModeArgs(argv, optionValueCount);
+  const ensureStartingMode = requestsUnified ? ensureUnifiedTerminalStartingModeArgs : ensureRemoteStartingModeArgs;
+  return ensureStartingMode(argv, countClaudeCliOptionValues);
 }

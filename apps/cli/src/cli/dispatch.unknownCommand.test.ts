@@ -7,6 +7,7 @@ import {
   stubClaudeCliSessionBoundaries,
 } from '@/testkit/cli/claudeCliSessionBoundaries';
 
+import { extractClaudeTerminalInitialPrompt } from '@/backends/claude/cli/terminalInitialPrompt';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { parseAndStripTerminalRuntimeFlags } from '@/terminal/runtime/terminalRuntimeFlags';
 import { dispatchCli } from './dispatch';
@@ -79,7 +80,7 @@ describe('dispatchCli unknown command', () => {
       Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
       Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
       await dispatch([prompt]);
-      expect(claudeArgs()).toEqual([prompt]);
+      expect(extractClaudeTerminalInitialPrompt(claudeArgs()).prompt).toBe(prompt);
     } finally {
       if (stdinIsTty) Object.defineProperty(process.stdin, 'isTTY', stdinIsTty);
       else Reflect.deleteProperty(process.stdin, 'isTTY');
@@ -116,17 +117,20 @@ describe('dispatchCli unknown command', () => {
   });
 
   it.each([
-    { args: [], expected: [] },
-    { args: ['--system-prompt', 'rules'], expected: ['--system-prompt', 'rules'] },
-    { args: ['review this change', '--print'], expected: ['review this change', '--print'] },
-    { args: ['-p', 'review this change'], expected: ['-p', 'review this change'] },
-    { args: ['--continue', 'review this change'], expected: ['--continue', 'review this change'] },
-    { args: ['--started-by', 'terminal', 'review this change'], expected: ['review this change'] },
-    { args: ['--yolo', '--', 'fix the bug'], expected: ['--dangerously-skip-permissions', '--', 'fix the bug'] },
-  ])('keeps deliberate noninteractive invocations on the session path for $args', async ({ args, expected }) => {
+    { args: [], flags: [], prompt: null },
+    { args: ['--system-prompt', 'rules'], flags: ['--system-prompt', 'rules'], prompt: null },
+    { args: ['review this change', '--print'], flags: ['--print'], prompt: 'review this change' },
+    { args: ['-p', 'review this change'], flags: ['-p'], prompt: 'review this change' },
+    { args: ['--continue', 'review this change'], flags: ['--continue'], prompt: 'review this change' },
+    { args: ['--started-by', 'terminal', 'review this change'], flags: [], prompt: 'review this change' },
+    { args: ['--yolo', '--', 'fix the bug'], flags: ['--dangerously-skip-permissions'], prompt: 'fix the bug' },
+  ])('keeps deliberate noninteractive invocations on the session path for $args', async ({ args, flags, prompt }) => {
     await dispatch(args);
     expect(runClaudeSpy).toHaveBeenCalled();
-    expect(claudeArgs()).toEqual(expected);
+    expect(extractClaudeTerminalInitialPrompt(claudeArgs(), undefined, { keepPrintMode: true })).toEqual({
+      prompt,
+      claudeArgs: flags,
+    });
   });
 
   it.each([
@@ -163,7 +167,7 @@ describe('dispatchCli unknown command', () => {
     }
 
     await dispatch(['claude', 'fix the bug']);
-    expect(claudeArgs()).toEqual(['fix the bug']);
+    expect(extractClaudeTerminalInitialPrompt(claudeArgs()).prompt).toBe('fix the bug');
   });
 
   it('does not set daemon autostart for a controller omitted from root help', async () => {
@@ -187,6 +191,16 @@ describe('dispatchCli unknown command', () => {
   ])('refuses unrecognized noninteractive fallback options in $args', async ({ args }) => {
     await expect(dispatch(args)).rejects.toThrow('process.exit(1)');
     expect(tmuxHostCalls.spawnInTmux).not.toHaveBeenCalled();
+    expect(runClaudeSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { args: ['--tools', 'Read', '--model', 'sonnet', 'presence'] },
+    { args: ['--add-dir=src', 'presence'] },
+    { args: ['--mcp-config', '/tmp/mcp.json', 'presence'] },
+  ])('refuses a bare word even when removing flags could reclassify it in $args', async ({ args }) => {
+    await expect(dispatch(args)).rejects.toThrow('process.exit(1)');
+    expect(stderr()).toContain('Unknown command "presence"');
     expect(runClaudeSpy).not.toHaveBeenCalled();
   });
 

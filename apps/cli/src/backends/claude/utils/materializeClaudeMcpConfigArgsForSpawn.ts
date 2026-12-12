@@ -3,6 +3,8 @@ import { rmdir, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
+import { argvOptionIndices, type ArgvOptionValueCount } from '@/cli/commands/shared/argvFlags';
+import { countClaudeCliOptionValues } from '../cli/flagArity';
 import { writeSecureMcpRuntimeConfigFile } from '@/mcp/runtime/writeSecureMcpRuntimeConfigFile';
 import { logger } from '@/ui/logger';
 
@@ -59,6 +61,7 @@ async function cleanupMaterializedConfigPaths(configPaths: readonly string[]): P
  */
 export async function materializeClaudeMcpConfigArgsForSpawn(
     inputArgs: readonly string[],
+    optionValueCount: ArgvOptionValueCount = countClaudeCliOptionValues,
 ): Promise<MaterializedClaudeMcpConfigArgs> {
     const args = [...inputArgs];
     const cleanupPaths: string[] = [];
@@ -91,19 +94,14 @@ export async function materializeClaudeMcpConfigArgsForSpawn(
     };
 
     try {
-        for (let index = 0; index < args.length; index += 1) {
-            const arg = args[index] ?? '';
+        for (const index of argvOptionIndices(inputArgs, optionValueCount)) {
+            const arg = inputArgs[index];
             if (arg === '--mcp-config') {
-                const valueIndex = index + 1;
-                const value = args[valueIndex];
-                if (typeof value === 'string') {
-                    args[valueIndex] = await materializeValue(value);
-                    index = valueIndex;
+                const end = index + 1 + optionValueCount(inputArgs, index);
+                for (let valueIndex = index + 1; valueIndex < end; valueIndex += 1) {
+                    args[valueIndex] = await materializeValue(inputArgs[valueIndex]);
                 }
-                continue;
-            }
-
-            if (arg.startsWith('--mcp-config=')) {
+            } else if (arg.startsWith('--mcp-config=')) {
                 const value = arg.slice('--mcp-config='.length);
                 args[index] = `--mcp-config=${await materializeValue(value)}`;
             }

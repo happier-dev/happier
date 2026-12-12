@@ -29,7 +29,7 @@ import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { handleResumeCommand } from '@/cli/commands/resume';
 import type { ProviderSessionArgPartitionResult } from '@/cli/providerSessionArgPartition';
 import { appendArgvOptions, argvOptionIndices } from '@/cli/commands/shared/argvFlags';
-import { countClaudeCliOptionValues } from './flagArity';
+import { countClaudeSessionOptionValues } from './flagArity';
 import { readExplicitClaudeResumeSessionIdFromArgs } from '@/backends/claude/utils/claudeResumeArgs';
 import { partitionClaudeSessionArgs } from '@/backends/claude/cli/partitionClaudeSessionArgs';
 import { HAPPY_STARTING_MODE_UNIFIED } from '@/terminal/tmux/headlessTmuxArgs';
@@ -51,7 +51,7 @@ export function stripHappyInternalSettingsFlag(
   const warn = opts?.warn ?? console.warn;
 
   const removed = new Set<number>();
-  for (const index of argvOptionIndices(args, countClaudeCliOptionValues)) {
+  for (const index of argvOptionIndices(args, countClaudeSessionOptionValues)) {
     if (args[index] !== '--settings') continue;
     const value = args[index + 1];
     removed.add(index);
@@ -72,7 +72,7 @@ function extractClaudeWrapperFlags(args: readonly string[]): {
   let chromeOverride: boolean | undefined;
   let jsRuntime: StartOptions['jsRuntime'];
 
-  for (const i of argvOptionIndices(args, countClaudeCliOptionValues)) {
+  for (const i of argvOptionIndices(args, countClaudeSessionOptionValues)) {
     const arg = args[i];
     if (arg === '--chrome') {
       removed.add(i);
@@ -140,14 +140,15 @@ function shouldPromoteTmuxRemoteStartToUnifiedLocal(params: Readonly<{
 }
 
 export async function handleClaudeCliCommand(context: CommandContext): Promise<void> {
-  const { initialPrompt } = context;
-  const explicitClaudeSubcommand = initialPrompt === undefined && context.args[0] === 'claude';
-  const args = explicitClaudeSubcommand ? context.args.slice(1) : context.args;
-
-  const strippedArgs = stripHappyInternalSettingsFlag(args);
-
+  const { initialPrompt, omittedArgIndices } = context;
+  const firstArg = context.args.find((_, index) => !omittedArgIndices?.has(index));
+  const explicitClaudeSubcommand = initialPrompt === undefined && firstArg === 'claude';
+  const parsed = partitionClaudeSessionArgs(context.args, explicitClaudeSubcommand ? 'claude' : null, {
+    explicitPrompt: initialPrompt !== undefined,
+    omittedArgIndices,
+  });
+  const strippedArgs = stripHappyInternalSettingsFlag(parsed.providerArgs);
   const claudeWrapperFlags = extractClaudeWrapperFlags(strippedArgs);
-  const parsed = partitionClaudeSessionArgs(claudeWrapperFlags.argsWithoutWrapperFlags, null);
 
   const options: StartOptions = buildClaudeStartOptionsFromParsedArgs(parsed, claudeWrapperFlags.jsRuntime);
   if (parsed.startingMode) {
@@ -157,8 +158,8 @@ export async function handleClaudeCliCommand(context: CommandContext): Promise<v
     }
     options.startingMode = parsed.startingMode === HAPPY_STARTING_MODE_UNIFIED ? 'local' : parsed.startingMode;
   }
-  if (parsed.providerArgs.length > 0) {
-    options.claudeArgs = [...parsed.providerArgs];
+  if (claudeWrapperFlags.argsWithoutWrapperFlags.length > 0) {
+    options.claudeArgs = claudeWrapperFlags.argsWithoutWrapperFlags;
   }
   options.initialPrompt = initialPrompt;
 
@@ -180,7 +181,7 @@ export async function handleClaudeCliCommand(context: CommandContext): Promise<v
   }
 
   if (showHelp) {
-    const providerHelpArgs = [...parsed.providerArgs, '--help'];
+    const providerHelpArgs = appendArgvOptions(claudeWrapperFlags.argsWithoutWrapperFlags, ['--help']);
     const providerHelpCommand = `claude ${providerHelpArgs.join(' ')}`;
     console.log(`${buildRootHelpText()}
 ${chalk.bold('Happier supports ALL Claude options!')}
