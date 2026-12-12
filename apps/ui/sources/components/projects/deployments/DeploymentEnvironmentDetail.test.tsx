@@ -5503,4 +5503,38 @@ it('preserves controllerMachineId: null when opening Use a platform for a Home-h
   }
 });
 
+it('passes the Environment overflow menu into PageHeader\'s canonical menu slot (ORCH-TOP #4)', async () => {
+  const { PageHeader } = await import('@/components/ui/layout/PageHeader');
+  const { PageHeaderMenu } = await import('@/components/ui/layout/PageHeaderEntityParts');
+  const detail = environmentDetailForHome();
+  const { controller } = controllerFor({ detail });
+  let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+  try {
+    screen = await renderScreen(
+      <DeploymentEnvironmentDetail
+        controller={controller}
+        environmentId={detail.environment.id}
+        demand={shown}
+        accountId={scope.accountId}
+        serverId={scope.serverId}
+        phone={false}
+        deploy={null}
+        review={noReview}
+        onOpenReceipt={() => {}}
+      />,
+    );
+    await waitForContent(screen, 'project-deployments.environment.menu');
+    const header = screen.findAllByType(PageHeader).find(node => node.props.testID === 'project-deployments.environment.header');
+    expect(header).toBeDefined();
+    expect(React.isValidElement(header!.props.menu)).toBe(true);
+    expect((header!.props.menu as React.ReactElement).type).toBe(PageHeaderMenu);
+    expect(header!.props.actions).toBeUndefined();
+    await screen.pressByTestIdAsync('project-deployments.environment.menu');
+    await waitForContent(screen, 'project-deployments.environment.menu.settings');
+  } finally {
+    await screen?.unmount();
+    controller.retire();
+  }
+});
+
 });

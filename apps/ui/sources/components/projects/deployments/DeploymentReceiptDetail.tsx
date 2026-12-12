@@ -28,6 +28,7 @@ import {
   PageHeaderPlaceholder,
   type PageHeaderMetaFact,
 } from '@/components/ui/layout/PageHeader';
+import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { DeploymentNoticeRecoveryChoices } from '@/components/inbox/cards/AccountNoticeRecoveryChoices';
 import { InvestigationOutcomeBanner } from '@/components/inbox/detail/InvestigationOutcomeBanner';
@@ -46,9 +47,7 @@ import { StatusDot } from '@/components/ui/status/StatusDot';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon } from '@/components/ui/icons/Icon';
-import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
@@ -599,27 +598,42 @@ export const DeploymentReceiptDetail = React.memo(
     const pinned = cancelButton ?? againButton;
     const pressInPinnedBar = phone && (latestPress === 'cancel' ? cancelButton !== null
       : latestPress === 'deploy' && cancelButton === null && againButton !== null);
-    const menu = (
-      <ReceiptMenu
-        onCancel={canCancel && !cancelLeads ? pressCancel : undefined}
-        linkPath={props.linkPath}
-        environmentName={props.environmentName}
-        onOpenEnvironment={onBack}
-        // A non-Production Environment promotes only to its Production: the item says so, as the sheet's title does.
-        promoteToProduction={environmentValue?.environment.protection === 'nonProduction'}
-        onPromote={environmentValue && promotionTarget && promote
-          ? () => showDeploymentPromotionSheet({ controller: props.controller, serverId: props.serverId,
-              target: promotionTarget, initialDestination: promotionDestination.current,
-              ...(environmentValue.environment.protection === 'nonProduction'
-                ? { production: { source: environmentValue.environment, create: props.onCreateProduction } } : {}),
-              onChooseDestination: (chosen) => { promotionDestination.current = chosen; },
-              sourceEnvironmentId: environmentId, sourceDeploymentId: deployment.id,
-              name: props.environmentName ?? environmentValue.content.name, version: sourceLabel ?? deployment.id,
-              promote, review: props.review,
-              onOpenReceipt: (destinationId, deploymentId) => props.onOpenPromotionReceipt?.(destinationId, deploymentId),
-            }) : undefined}
+    const copyReceiptLink = async (path: string) => {
+      const copied = await writeClipboard(`${resolvePublicShareApplicationBaseUrl()}${path}`);
+      if (!copied) {
+        Modal.alert(t('common.error'), t('shareSheet.copyLinkFailed'));
+        return;
+      }
+      announceAccessibilityMessage(t('shareSheet.linkCopied'));
+    };
+    const menuActions = buildReceiptMenuActions({
+      onCancel: canCancel && !cancelLeads ? pressCancel : undefined,
+      linkPath: props.linkPath,
+      onCopyLink: props.linkPath ? () => { void copyReceiptLink(props.linkPath!); } : undefined,
+      environmentName: props.environmentName,
+      onOpenEnvironment: onBack,
+      // A non-Production Environment promotes only to its Production: the item says so, as the sheet's title does.
+      promoteToProduction: environmentValue?.environment.protection === 'nonProduction',
+      onPromote: environmentValue && promotionTarget && promote
+        ? () => showDeploymentPromotionSheet({ controller: props.controller, serverId: props.serverId,
+            target: promotionTarget, initialDestination: promotionDestination.current,
+            ...(environmentValue.environment.protection === 'nonProduction'
+              ? { production: { source: environmentValue.environment, create: props.onCreateProduction } } : {}),
+            onChooseDestination: (chosen) => { promotionDestination.current = chosen; },
+            sourceEnvironmentId: environmentId, sourceDeploymentId: deployment.id,
+            name: props.environmentName ?? environmentValue.content.name, version: sourceLabel ?? deployment.id,
+            promote, review: props.review,
+            onOpenReceipt: (destinationId, deploymentId) => props.onOpenPromotionReceipt?.(destinationId, deploymentId),
+          }) : undefined,
+    });
+    const menu = menuActions.length > 0 ? (
+      <PageHeaderMenu
+        triggerTestID="project-deployments.receipt.menu"
+        accessibilityLabel={t('common.more')}
+        actions={menuActions}
+        onOpenChange={setMenuOpen}
       />
-    );
+    ) : undefined;
     // A failed deploy's notice offers its recovery choices on this, its one page; when the failure card already leads
     // with the rollback they would repeat, the card's own button is that choice.
     // A notice that offers its own rollback replaces the header's: one Roll back per page (R14-D5).
@@ -627,16 +641,16 @@ export const DeploymentReceiptDetail = React.memo(
       ? <DeploymentNoticeRecoveryChoices scope={props.controller?.scope ?? null} environmentId={environmentId}
           deploymentId={deployment.id} notices={noticeHeaders.items} testID="project-deployments.receipt.noticeRecovery" fallback={rollbackButton} onReview={review.request} /> : null;
     const headerRecovery = noticeRecovery ?? rollbackButton;
-    const headerActions = phone ? (
-      <View style={styles.headerActions}>{headerRecovery}{menu}</View>
-    ) : (
-      <View style={styles.headerActions}>
-        {headerRecovery}
-        {cancelButton}
-        {bannerAgain ? null : againButton}
-        {menu}
-      </View>
-    );
+    const headerAgain = bannerAgain ? null : againButton;
+    const headerActions = phone
+      ? headerRecovery ?? undefined
+      : headerRecovery || cancelButton || headerAgain ? (
+          <>
+            {headerRecovery}
+            {cancelButton}
+            {headerAgain}
+          </>
+        ) : undefined;
     // The canonical next action opens where the cause is fixed; it never retries anything.
     // A failed step's logs are on this page, right under the card: opening them here would point at itself (R14-D5).
     const recoveryNext = railpackRecovery && props.onOpenRecoveryDestination ? {
@@ -968,74 +982,68 @@ export const DeploymentReceiptDetail = React.memo(
   },
 );
 
+function ReceiptForgeCi({ sha, projectSourceId, sourceRevision, projectSource, checkout, serverId }: Readonly<{
+  sha: string;
+  projectSourceId: string;
+  sourceRevision: number;
+  projectSource: ProjectSourceV1;
+  checkout?: WorkspaceRefV1 | null;
+  serverId: string;
+}>) {
+  const router = useRouter();
+  const ownCheckout = useOwnSourceCheckout(projectSourceId, serverId);
+  const linkedCheckout = checkout && selectSourceCheckoutWorkspaceRefs([checkout], projectSourceId, serverId)[0];
+  const workspaceRefId = linkedCheckout?.id ?? ownCheckout?.id;
+  const sameSource = projectSource.id === projectSourceId && projectSource.revision === sourceRevision;
+  const route = sameSource && workspaceRefId ? buildPluginProjectPageRoutePath({
+    workspaceRefId, serverId, pluginId: GITHUB_CONNECTED_ACCOUNT_SERVICE.pluginId, localId: GITHUB_ACTIONS_PAGE_ID_V1,
+    subPath: `commits/${sha}/${projectSourceId}/${sourceRevision}`,
+  }) : null;
+  return (
+    <ItemGroup>
+      <Item
+        testID={route ? 'project-deployments.receipt.forgeCi.open' : 'project-deployments.receipt.forgeCi.unavailable'}
+        title={t('projects.deployments.receipt.forgeCi')}
+        subtitle={sameSource ? (route ? undefined : t('projects.deployments.receipt.forgeCiNeedsCheckout'))
+          : t('projects.deployments.receipt.forgeCiSourceChanged')}
+        onPress={route ? () => router.push(route as never) : undefined}
+        showChevron={route !== null}
+      />
+    </ItemGroup>
+  );
+}
+
 /** The receipt header's ⋯ (lab d3): its link, and the Environment it belongs to. */
-function ReceiptMenu(props: Readonly<{
+function buildReceiptMenuActions(props: Readonly<{
   linkPath: string | null;
+  onCopyLink?: () => void;
   environmentName: string | null;
   onOpenEnvironment: () => void;
   onPromote?: () => void;
   promoteToProduction?: boolean;
   onCancel?: () => void;
-}>) {
-  const { theme } = useUnistyles();
-  const [open, setOpen] = React.useState(false);
-  const writeClipboard = useClipboardWrite(undefined, { enabled: open });
-  const { linkPath, environmentName } = props;
-  const items = React.useMemo((): readonly DropdownMenuItem[] => [
+}>): readonly PageHeaderMenuAction[] {
+  return [
     ...(props.onCancel ? [{ id: 'cancel', testID: 'project-deployments.receipt.menu.cancel', title: t('common.cancel'),
-      icon: <Icon name="stop-circle" size={16} color={theme.colors.text.secondary} />,
-    }] : []),
+      icon: 'stop-circle' as const, onSelect: props.onCancel }] : []),
     ...(props.onPromote ? [{ id: 'promote', testID: 'project-deployments.receipt.promote',
       title: t(props.promoteToProduction ? 'projects.deployments.menuDeployProduction' : 'projects.deployments.promotion.open'),
-      icon: <Icon name="arrow-up-right" size={16} color={theme.colors.text.secondary} />,
-    }] : []),
-    ...(linkPath ? [{
+      icon: 'arrow-up-right' as const, onSelect: props.onPromote }] : []),
+    ...(props.linkPath && props.onCopyLink ? [{
       id: 'copy',
       testID: 'project-deployments.receipt.menu.copy',
       title: t('shareSheet.copyLink'),
-      icon: <Icon name="link" size={16} color={theme.colors.text.secondary} />,
+      icon: 'link' as const,
+      onSelect: props.onCopyLink,
     }] : []),
-    ...(environmentName ? [{
+    ...(props.environmentName ? [{
       id: 'environment',
       testID: 'project-deployments.receipt.menu.environment',
-      title: t('projects.deployments.menuOpenEnvironment', { name: environmentName }),
-      icon: <Icon name="hard-drives" size={16} color={theme.colors.text.secondary} />,
+      title: t('projects.deployments.menuOpenEnvironment', { name: props.environmentName }),
+      icon: 'hard-drives' as const,
+      onSelect: props.onOpenEnvironment,
     }] : []),
-  ], [environmentName, linkPath, props.onPromote, props.promoteToProduction, props.onCancel, theme.colors.text.secondary]);
-  if (items.length === 0) return null;
-  const copy = async (path: string) => {
-    const copied = await writeClipboard(`${resolvePublicShareApplicationBaseUrl()}${path}`);
-    if (!copied) {
-      Modal.alert(t('common.error'), t('shareSheet.copyLinkFailed'));
-      return;
-    }
-    announceAccessibilityMessage(t('shareSheet.linkCopied'));
-  };
-  return (
-    <DropdownMenu
-      open={open}
-      onOpenChange={setOpen}
-      items={items}
-      matchTriggerWidth={false}
-      placement="bottom"
-      popoverAccessibilityLabel={t('common.more')}
-      onSelect={(id) => {
-        if (id === 'cancel') props.onCancel?.();
-        else if (id === 'promote') props.onPromote?.();
-        else if (id === 'copy' && linkPath) void copy(linkPath);
-        else if (id === 'environment') props.onOpenEnvironment();
-      }}
-      trigger={({ toggle }) => (
-        <IconButton
-          testID="project-deployments.receipt.menu"
-          iconName="dots-three"
-          variant="plain"
-          accessibilityLabel={t('common.more')}
-          onPress={toggle}
-        />
-      )}
-    />
-  );
+  ];
 }
 
 /**
@@ -1254,7 +1262,6 @@ const NO_IMAGES: readonly never[] = Object.freeze([]);
 const styles = StyleSheet.create((theme) => ({
   mono: Typography.mono(),
   page: { flex: 1, minHeight: 0 },
-  headerActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
   phoneAction: { flexGrow: 1 },
   bar: { gap: theme.space.s12 },
   // The section stands the words on its text edge; the strip keeps a step of air before the log.

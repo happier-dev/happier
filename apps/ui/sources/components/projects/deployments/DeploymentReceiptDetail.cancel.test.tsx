@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
@@ -209,6 +210,19 @@ describe('Receipt → Cancel is the primary only while the work runs (PAGE-ACCEP
       // The menu closes before it runs its choice; the press then reaches the Action owner.
       await act(async () => { await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(1)); });
     } finally { await screen.unmount(); controller.retire(); vi.unstubAllGlobals(); }
+  });
+
+  it('passes the Receipt overflow menu into PageHeader\'s canonical menu slot (ORCH-TOP #4)', async () => {
+    const { PageHeader } = await import('@/components/ui/layout/PageHeader');
+    const { PageHeaderMenu } = await import('@/components/ui/layout/PageHeaderEntityParts');
+    const { screen, controller } = await renderRunning(null, 'outcome_unknown');
+    try {
+      const header = screen.findAllByType(PageHeader).find(node => node.props.testID === 'project-deployments.receipt.header');
+      expect(header).toBeDefined();
+      expect(React.isValidElement(header!.props.menu)).toBe(true);
+      expect((header!.props.menu as React.ReactElement).type).toBe(PageHeaderMenu);
+      expect(header!.props.actions).toBeUndefined();
+    } finally { await screen.unmount(); controller.retire(); }
   });
 });
 

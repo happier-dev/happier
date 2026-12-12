@@ -41,6 +41,7 @@ import {
   PageHeader,
   type PageHeaderMetaFact,
 } from '@/components/ui/layout/PageHeader';
+import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { DeploymentEnvironmentMark } from './rows/DeploymentEnvironmentRow';
 import { Item } from '@/components/ui/lists/Item';
@@ -171,7 +172,6 @@ import {
   DropdownMenu,
   type DropdownMenuItem,
 } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { IconButton } from '@/components/ui/buttons/IconButton';
 
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useDeploymentActorPresentations } from './useDeploymentActorPresentations';
@@ -1160,38 +1160,43 @@ export const DeploymentEnvironmentDetail = React.memo(
     } : null;
     const moveEligibility = readDeploymentMoveEligibility(detail, runtime, activeReceipt, lifetime);
     const promotionTarget = activeReceipt && readDeploymentPromotionTarget(activeReceipt, detail, platform?.promote);
+    const environmentMenuActions = buildEnvironmentMenuActions({
+      onDuplicate: props.onDuplicate ? () => props.onDuplicate?.(detail) : undefined,
+      move: moveEligibility.kind === 'ready' ? {
+        kind: 'ready', open: () => showDeploymentMoveSheet({ detail, move: moveEligibility }),
+      } : moveEligibility,
+      onOpenHistory: activeId !== null && history.result.items.some((receipt) => receipt.id !== activeId && isDeploymentRollbackSourceEligibleV1(receipt.state))
+        ? () => selectPage('history') : undefined,
+      onOpenSettings: () => selectPage('settings'),
+      maintenance: setMaintenance ? { on: maintenanceOn, toggle: () => setMaintenance(!maintenanceOn) } : undefined,
+      // The header opener for the Logs companion (ruling 11-08, option a): offered only while Logs is.
+      logs: logsOffered ? { open: navigation.companion.activeId === 'logs', toggle: () => {
+        if (navigation.companion.activeId === 'logs') navigation.companion.close();
+        else navigation.companion.open('logs');
+      } } : undefined,
+      deleteTitle: disposition.canDelete ? t('projects.deployments.menuDelete', { name: detail.content.name }) : null,
+      onDelete: () => openDisposition(null),
+      deployProduction: props.promote && detail.environment.protection === 'nonProduction' && activeReceipt
+        && promotionTarget ? async () => {
+          const { showDeploymentPromotionSheet } = await import('./DeploymentPromotionSheet');
+          showDeploymentPromotionSheet({
+            controller: props.controller, serverId: props.serverId, sourceEnvironmentId: detail.environment.id,
+            sourceDeploymentId: activeReceipt.deployment.id, target: promotionTarget,
+            production: { source: detail.environment, create: props.onCreateProduction },
+            name: detail.content.name, version: servingVersion ?? activeReceipt.deployment.id,
+            promote: props.promote!, review,
+            onOpenReceipt: (environmentId, deploymentId) => props.onOpenPromotionReceipt?.(environmentId, deploymentId),
+          });
+        } : undefined,
+      pin: { pinned: pinned.includes(detail.environment.id), toggle: () => {
+        void pinProjectService({ serverId: props.serverId, environmentId: detail.environment.id, pinned: !pinned.includes(detail.environment.id) });
+      } },
+    });
     const environmentMenu = (
-      <EnvironmentMenu
-        onDuplicate={props.onDuplicate ? () => props.onDuplicate?.(detail) : undefined}
-        move={moveEligibility.kind === 'ready' ? {
-          kind: 'ready', open: () => showDeploymentMoveSheet({ detail, move: moveEligibility }),
-        } : moveEligibility}
-        onOpenHistory={activeId !== null && history.result.items.some((receipt) => receipt.id !== activeId && isDeploymentRollbackSourceEligibleV1(receipt.state))
-          ? () => selectPage('history') : undefined}
-        onOpenSettings={() => selectPage('settings')}
-        maintenance={setMaintenance ? { on: maintenanceOn, toggle: () => setMaintenance(!maintenanceOn) } : undefined}
-        // The header opener for the Logs companion (ruling 11-08, option a): offered only while Logs is.
-        logs={logsOffered ? { open: navigation.companion.activeId === 'logs', toggle: () => {
-          if (navigation.companion.activeId === 'logs') navigation.companion.close();
-          else navigation.companion.open('logs');
-        } } : undefined}
-        deleteTitle={disposition.canDelete ? t('projects.deployments.menuDelete', { name: detail.content.name }) : null}
-        onDelete={() => openDisposition(null)}
-        deployProduction={props.promote && detail.environment.protection === 'nonProduction' && activeReceipt
-          && promotionTarget ? async () => {
-            const { showDeploymentPromotionSheet } = await import('./DeploymentPromotionSheet');
-            showDeploymentPromotionSheet({
-              controller: props.controller, serverId: props.serverId, sourceEnvironmentId: detail.environment.id,
-              sourceDeploymentId: activeReceipt.deployment.id, target: promotionTarget,
-              production: { source: detail.environment, create: props.onCreateProduction },
-              name: detail.content.name, version: servingVersion ?? activeReceipt.deployment.id,
-              promote: props.promote!, review,
-              onOpenReceipt: (environmentId, deploymentId) => props.onOpenPromotionReceipt?.(environmentId, deploymentId),
-            });
-          } : undefined}
-        pin={{ pinned: pinned.includes(detail.environment.id), toggle: () => {
-          void pinProjectService({ serverId: props.serverId, environmentId: detail.environment.id, pinned: !pinned.includes(detail.environment.id) });
-        } }}
+      <PageHeaderMenu
+        triggerTestID="project-deployments.environment.menu"
+        accessibilityLabel={t('common.more')}
+        actions={environmentMenuActions}
       />
     );
     const machineLabel = machineName(machineIds[0] ?? '');
@@ -1524,16 +1529,8 @@ export const DeploymentEnvironmentDetail = React.memo(
             {...(detail.environment.capabilities.deploy
               ? {}
               : { description: t('projects.deployments.managersOnly') })}
-            actions={
-              props.phone ? (
-                environmentMenu
-              ) : (
-                <View style={styles.headerActions}>
-                  {deployButton}
-                  {environmentMenu}
-                </View>
-              )
-            }
+            actions={props.phone ? undefined : deployButton}
+            menu={environmentMenu}
             actionsPlacement="page"
             // The mark and the actions hang from the name's line, as on a Machine page, so a long name never
             // pushes the phone's ⋯ onto a row of its own.
@@ -2228,11 +2225,6 @@ const styles = StyleSheet.create((theme) => ({
   phoneDeploy: { flexGrow: 1 },
   phoneSplit: { flexGrow: 1, alignSelf: 'stretch' },
   split: { flexDirection: 'row', alignItems: 'center', gap: 1 },
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space.s8,
-  },
   historyFilters: {
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -2666,7 +2658,7 @@ function DeployMoreMenu(
 }
 
 /** The header's ⋯ (lab d1): the Environment's rare operations, each leading to the page that owns it. */
-function EnvironmentMenu(
+function buildEnvironmentMenuActions(
   props: Readonly<{
     /** Roll back… leads to History; absent while nothing earlier served (D11). */
     onOpenHistory?: () => void;
@@ -2684,97 +2676,51 @@ function EnvironmentMenu(
     /** The maintenance page for the whole Environment (owner 11-28), beside Roll back. */
     maintenance?: Readonly<{ on: boolean; toggle: () => void }>;
   }>,
-) {
-  const { theme } = useUnistyles();
-  const [open, setOpen] = React.useState(false);
-  const items = React.useMemo(
-    (): readonly DropdownMenuItem[] => [
-      ...(props.deployProduction ? [{ id: 'deployProduction', testID: 'project-deployments.environment.menu.deployProduction',
-        title: t('projects.deployments.menuDeployProduction'),
-        icon: <Icon name="rocket" size={16} color={theme.colors.text.secondary} /> }] : []),
-      ...(props.pin ? [{ id: 'pin', testID: 'project-deployments.environment.menu.pin',
-        title: props.pin.pinned ? t('projects.actions.unpin') : t('projects.actions.pin'),
-        icon: <Icon name={props.pin.pinned ? 'push-pin-slash' : 'push-pin'} size={16} color={theme.colors.text.secondary} /> }] : []),
-      ...(props.onDuplicate ? [{ id: 'duplicate', testID: 'project-deployments.environment.menu.duplicate',
-        title: t('projects.deployments.copy.menu'),
-        icon: <Icon name="copy" size={16} color={theme.colors.text.secondary} /> }] : []),
-      ...(props.move?.kind === 'ready' ? [{ id: 'move', testID: 'project-deployments.environment.menu.move',
-        title: t('projects.deployments.move.menu'),
-        icon: <Icon name="arrow-right" size={16} color={theme.colors.text.secondary} /> }] : []),
-      ...(props.logs ? [{ id: 'logs', testID: 'project-deployments.environment.menu.logs',
-        title: t('projects.deployments.overviewStatus.logsTitle'), checked: props.logs.open,
-        icon: <Icon name="article" size={16} color={theme.colors.text.secondary} /> }] : []),
-      ...(props.onOpenHistory ? [{
-        id: 'history',
-        testID: 'project-deployments.environment.menu.history',
-        title: t('projects.deployments.menuRollBack'),
-        subtitle: t('projects.deployments.menuRollBackHint'),
-        icon: (
-          <Icon
-            name="clock-counter-clockwise"
-            size={16}
-            color={theme.colors.text.secondary}
-          />
-        ),
-      }] : []),
-      ...(props.maintenance ? [{ id: 'maintenance', testID: 'project-deployments.environment.menu.maintenance',
-        title: t(props.maintenance.on ? 'projects.deployments.maintenance.turnOffMenu' : 'projects.deployments.maintenance.turnOnMenu'),
-        subtitle: t('projects.deployments.maintenance.menuHint'),
-        icon: <Icon name="wrench" size={16} color={theme.colors.text.secondary} /> }] : []),
-      {
-        id: 'settings',
-        testID: 'project-deployments.environment.menu.settings',
-        title: t('projects.deployments.menuEdit'),
-        icon: (
-          <Icon
-            name="sliders-horizontal"
-            size={16}
-            color={theme.colors.text.secondary}
-          />
-        ),
-      },
-      ...(props.deleteTitle
-        ? [{
-            id: 'delete',
-            testID: 'project-deployments.environment.menu.delete',
-            title: props.deleteTitle,
-            destructive: true,
-            icon: <Icon name="trash" size={16} color={theme.colors.state.danger.foreground} />,
-          }]
-        : []),
-    ],
-    [Boolean(props.deployProduction), props.maintenance?.on, Boolean(props.maintenance), props.deleteTitle, props.onDuplicate, props.move?.kind, props.onOpenHistory, props.logs?.open, Boolean(props.logs), props.pin?.pinned, Boolean(props.pin), theme.colors.state.danger.foreground, theme.colors.text.secondary],
-  );
-  return (
-    <DropdownMenu
-      open={open}
-      onOpenChange={setOpen}
-      items={items}
-      matchTriggerWidth={false}
-      placement="bottom"
-      popoverAccessibilityLabel={t('common.more')}
-      onSelect={(id) => {
-        if (id === 'deployProduction') props.deployProduction?.();
-        else if (id === 'pin') props.pin?.toggle();
-        else if (id === 'history') props.onOpenHistory?.();
-        else if (id === 'maintenance') props.maintenance?.toggle();
-        else if (id === 'duplicate') props.onDuplicate?.();
-        else if (id === 'move' && props.move?.kind === 'ready') props.move.open();
-        else if (id === 'logs') props.logs?.toggle();
-        else if (id === 'settings') props.onOpenSettings();
-        else if (id === 'delete') props.onDelete();
-      }}
-      trigger={({ toggle }) => (
-        <IconButton
-          testID="project-deployments.environment.menu"
-          iconName="dots-three"
-          variant="plain"
-          accessibilityLabel={t('common.more')}
-          onPress={toggle}
-        />
-      )}
-    />
-  );
+): readonly PageHeaderMenuAction[] {
+  return [
+    ...(props.deployProduction ? [{ id: 'deployProduction', testID: 'project-deployments.environment.menu.deployProduction',
+      title: t('projects.deployments.menuDeployProduction'), icon: 'rocket' as const, onSelect: props.deployProduction }] : []),
+    ...(props.pin ? [{ id: 'pin', testID: 'project-deployments.environment.menu.pin',
+      title: props.pin.pinned ? t('projects.actions.unpin') : t('projects.actions.pin'),
+      icon: (props.pin.pinned ? 'push-pin-slash' : 'push-pin') as 'push-pin-slash' | 'push-pin',
+      onSelect: props.pin.toggle }] : []),
+    ...(props.onDuplicate ? [{ id: 'duplicate', testID: 'project-deployments.environment.menu.duplicate',
+      title: t('projects.deployments.copy.menu'), icon: 'copy' as const, onSelect: props.onDuplicate }] : []),
+    ...(props.move.kind === 'ready' ? [{ id: 'move', testID: 'project-deployments.environment.menu.move',
+      title: t('projects.deployments.move.menu'), icon: 'arrow-right' as const, onSelect: props.move.open }] : []),
+    ...(props.logs ? [{ id: 'logs', testID: 'project-deployments.environment.menu.logs',
+      title: t('projects.deployments.overviewStatus.logsTitle'), checked: props.logs.open,
+      icon: 'article' as const, onSelect: props.logs.toggle }] : []),
+    ...(props.onOpenHistory ? [{
+      id: 'history',
+      testID: 'project-deployments.environment.menu.history',
+      title: t('projects.deployments.menuRollBack'),
+      subtitle: t('projects.deployments.menuRollBackHint'),
+      icon: 'clock-counter-clockwise' as const,
+      onSelect: props.onOpenHistory,
+    }] : []),
+    ...(props.maintenance ? [{ id: 'maintenance', testID: 'project-deployments.environment.menu.maintenance',
+      title: t(props.maintenance.on ? 'projects.deployments.maintenance.turnOffMenu' : 'projects.deployments.maintenance.turnOnMenu'),
+      subtitle: t('projects.deployments.maintenance.menuHint'),
+      icon: 'wrench' as const, onSelect: props.maintenance.toggle }] : []),
+    {
+      id: 'settings',
+      testID: 'project-deployments.environment.menu.settings',
+      title: t('projects.deployments.menuEdit'),
+      icon: 'sliders-horizontal' as const,
+      onSelect: props.onOpenSettings,
+    },
+    ...(props.deleteTitle
+      ? [{
+          id: 'delete',
+          testID: 'project-deployments.environment.menu.delete',
+          title: props.deleteTitle,
+          destructive: true,
+          icon: 'trash' as const,
+          onSelect: props.onDelete,
+        }]
+      : []),
+  ];
 }
 
 /**
