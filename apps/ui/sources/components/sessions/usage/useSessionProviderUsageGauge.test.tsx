@@ -92,6 +92,25 @@ describe('useSessionProviderUsageGauge', () => {
     await hook.unmount();
   });
 
+  it('lets a measurement read an existing gauge without requesting quota', async () => {
+    const { useSessionProviderUsageGauge } = await import('./useSessionProviderUsage');
+    const session = connectedCodexSession();
+    const serverId = getActiveServerSnapshot().serverId;
+    const renderGauge = (fetchPolicy?: 'cache_only') => renderHook(
+      () => useSessionProviderUsageGauge({ session, serverId, fetchPolicy }).gauge,
+      { wrapper: Wrapper },
+    );
+    const measurement = await renderGauge('cache_only');
+    await flushHookEffects({ cycles: 12, turns: 12 });
+    expect.soft(boundary.plainRead).toHaveBeenCalledTimes(0);
+    const presented = await renderGauge();
+    await vi.waitFor(() => expect(presented.getCurrent()).toMatchObject({ remainingPct: 60 }));
+    expect(measurement.getCurrent()).toMatchObject({ remainingPct: 60 });
+    expect(boundary.plainRead).toHaveBeenCalledTimes(1);
+    await presented.unmount();
+    await measurement.unmount();
+  });
+
   it('does not show the current pool member when the Session binding names no member', async () => {
     const { useSessionProviderUsageGauge } = await import('./useSessionProviderUsage');
     const session = connectedCodexSession();

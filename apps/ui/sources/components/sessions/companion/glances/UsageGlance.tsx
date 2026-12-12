@@ -45,6 +45,7 @@ export function UsageGlance(
   const { gauge, quotaReadFailed, quotaRefreshFailedAsOf, retryQuotaRead } = useSessionProviderUsageGauge({
     session: props.session,
     serverId: props.serverId ?? props.session.serverId ?? '',
+    fetchPolicy: props.measurementOnly ? 'cache_only' : undefined,
   });
   const expiredAsOf = gauge?.expiredAsOf;
   const quotaAsOf = quotaRefreshFailedAsOf ?? expiredAsOf;
@@ -55,7 +56,7 @@ export function UsageGlance(
   const glyph = (name: React.ComponentProps<typeof Icon>['name']) => (
     <Icon name={name} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
   );
-  const retry = retryQuotaRead
+  const retry = !props.measurementOnly && retryQuotaRead
     ? <TextLinkButton label={t('common.retry')} size="meta" onPress={retryQuotaRead} testID={`${props.testID}.quota.retry`} />
     : undefined;
   return (

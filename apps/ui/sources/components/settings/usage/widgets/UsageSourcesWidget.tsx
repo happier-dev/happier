@@ -58,7 +58,6 @@ import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isMachineReplaced } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 import { useUsageDisclosureCommand } from './usageMountedControls';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useCurrentUiContextCommandBridge, useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { projectActionResultForCurrentUiCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import type { CurrentUiContextVoiceInvocationOutcome } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
@@ -426,17 +425,12 @@ const MachineSources = React.memo(function MachineSources(
   // grew once the page measured it (#6: +536 px on a warm revisit at 390). A far machine then holds its drawn height.
   const near = placement.near || !placement.measured;
   const [bodyHeight, setBodyHeight] = React.useState(0);
-  const { controller, snapshot, ready } = useUsageSourcesController({
+  const { controller, snapshot } = useUsageSourcesController({
     machineId: props.machineId,
     lifetime: props.lifetime,
+    discoverWhileOnline: props.online,
     ...(props.executor ? { executor: props.executor } : {}),
   });
-  const presented = useLayoutPresentationActive();
-  React.useEffect(() => {
-    if (!controller || !presented || !props.online || !ready) return;
-    void controller.discover();
-    return controller.stopWatching;
-  }, [controller, presented, props.online, ready]);
   const inScope = (source: UsageSourceV1) => matchesUsageSourceAccountingScope(source, props.accountingSources)
     && (!props.agentIds.length || props.agentIds.some(agentId =>
       areSameAgentRoutingIdentity(agentId, buildQualifiedPluginContributionKey(source.agent))));

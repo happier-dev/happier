@@ -468,10 +468,11 @@ function EmbedOutput(
       return parsed.data;
     };
     try {
+      const snippetRead = read({ theme: embedTheme, syntax });
       const [snippet, light, dark] = await Promise.all([
-        read({ theme: embedTheme, syntax }),
-        read({ theme: 'light', syntax: 'url' }),
-        read({ theme: 'dark', syntax: 'url' }),
+        snippetRead,
+        embedTheme === 'light' && syntax === 'url' ? snippetRead : read({ theme: 'light', syntax: 'url' }),
+        embedTheme === 'dark' && syntax === 'url' ? snippetRead : read({ theme: 'dark', syntax: 'url' }),
       ]);
       if (!execution.isCurrent()) return { ok: false as const, code: 'action_account_scope_changed', errorCode: 'action_account_scope_changed' };
       if (cancellation.signal.aborted) return { ok: false as const, code: 'cancelled', errorCode: 'cancelled' };

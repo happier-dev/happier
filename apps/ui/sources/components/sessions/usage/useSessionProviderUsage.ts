@@ -91,6 +91,7 @@ export type SessionProviderUsageInput = Readonly<{
   activeModelId: string | null | undefined;
   /** When true, no recovery-credit consumer is mounted; skip quota/PAU acquisition while gaugeMode is hidden. */
   gaugeOnly?: boolean;
+  fetchPolicy?: 'poll' | 'cache_only';
 }>;
 
 const EMPTY_QUOTA_PROFILES: readonly [] = Object.freeze([]);
@@ -147,7 +148,7 @@ export function useSessionProviderUsage(input: SessionProviderUsageInput) {
       : EMPTY_QUOTA_PROFILES),
     [acquireUsage, quotaProfileRef],
   );
-  const quotaSnapshots = useConnectedServiceQuotaSnapshots(quotaProfiles);
+  const quotaSnapshots = useConnectedServiceQuotaSnapshots(quotaProfiles, { fetchPolicy: input.fetchPolicy });
   /**
    * The released scalar identity the session quota corridor consumes (V2/V3
    * quota transports, the recovery-credit consume wire, V2 group facts). The
@@ -233,7 +234,7 @@ export function useSessionProviderUsage(input: SessionProviderUsageInput) {
   );
   const accountUsageSnapshots = useProviderAccountUsageSnapshots(
     accountUsageRecordIds,
-    { includeSources: true },
+    { includeSources: true, fetchPolicy: input.fetchPolicy },
   );
   const displaySource = React.useMemo(
     () =>
@@ -408,10 +409,7 @@ export type SessionProviderUsageGaugeRead = Pick<SessionProviderUsage, 'gauge' |
  * catalog summary (no daemon work), then delegates to the usage owner.
  */
 export function useSessionProviderUsageGauge(
-  input: Readonly<{
-    session: Session;
-    serverId: string;
-  }>,
+  input: Pick<SessionProviderUsageInput, 'session' | 'serverId' | 'fetchPolicy'>,
 ): SessionProviderUsageGaugeRead {
   const { session, serverId } = input;
   const ownerMetadata = readSessionOwnerMetadataView(session);
@@ -442,6 +440,7 @@ export function useSessionProviderUsageGauge(
     agentId: composerSubject.agentId,
     activeModelId,
     gaugeOnly: true,
+    fetchPolicy: input.fetchPolicy,
   });
   return { gauge, quotaReadFailed, quotaRefreshFailedAsOf, retryQuotaRead };
 }

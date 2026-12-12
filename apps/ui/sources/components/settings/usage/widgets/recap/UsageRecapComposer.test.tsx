@@ -615,6 +615,16 @@ describe('recap composer public outputs', () => {
     await act(async () => { choice(screen, 'usage-recap-share-syntax').props.onSelectTab('html'); });
     await act(async () => { choice(screen, 'usage-recap-share-theme').props.onSelectTab('dark'); });
     await vi.waitFor(() => expect(textOf(screen.findByTestId('usage-recap-share.snippet'))).toBe('html|badge|tokens|dark'));
+    const beforeUrl = requests.length;
+    await act(async () => { choice(screen, 'usage-recap-share-syntax').props.onSelectTab('url'); });
+    await vi.waitFor(() => expect(textOf(screen.findByTestId('usage-recap-share.snippet'))).toBe('url|badge|tokens|dark'));
+    expect.soft(requests.slice(beforeUrl).filter(line => {
+      if (!line.includes('/v1/account/public-profile/embed?')) return false;
+      const options = new URLSearchParams(line.split('?')[1]);
+      return options.get('theme') === 'dark' && options.get('syntax') === 'url';
+    })).toHaveLength(1);
+    await act(async () => { choice(screen, 'usage-recap-share-syntax').props.onSelectTab('html'); });
+    await vi.waitFor(() => expect(textOf(screen.findByTestId('usage-recap-share.snippet'))).toBe('html|badge|tokens|dark'));
     clipboard.mockResolvedValueOnce(undefined);
     await act(async () => { screen.findByTestId('usage-recap-share.copy')!.props.onPress(); });
     await vi.waitFor(() => expect(textOf(screen.findByTestId('usage-recap-share.note'))).toBe('publicIdentity.share.copied'));

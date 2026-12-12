@@ -29,6 +29,8 @@ import { UsageSourcesMachines } from './UsageSourcesWidget';
 import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 import { renderMountedCurrentUiContext as renderScreen } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { executeCurrentUiContextAction } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 const rpc = vi.hoisted(() => vi.fn());
 const homes = createHomeGovernanceHarness();
@@ -91,6 +93,30 @@ afterEach(async () => { standardCleanup(); restoreExecutorModuleLoader?.(); rest
     resetRuntimeFetch(); publishAppliedActiveServerRuntimeAvailability(false); vi.restoreAllMocks(); await homes.reset(); });
 
 describe('Usage shared outside-session candidates', () => {
+    it('releases Work source wakes while hidden and resumes discovery when presented', async () => {
+        restoreExecutorModuleLoader = await installRealActionExecutorModuleLoader();
+        const answer = rpc.getMockImplementation();
+        rpc.mockImplementation(async call => call.method === RPC_METHODS.USAGE_SOURCES_DISCOVER || call.method === RPC_METHODS.USAGE_SOURCES_GET
+            ? { sources: [] } : answer?.(call));
+        const query = normalizeUsageQuery({});
+        const page = (presented: boolean) => <PluginSurfaceFocusEligibilityProvider active={presented}>
+            <UsageOutsideSessions serverId={serverId} query={query} testID="work.outside" />
+        </PluginSurfaceFocusEligibilityProvider>;
+        const count = (method: string) => rpc.mock.calls.filter(([call]) => call.method === method).length;
+        const wake = async () => {
+            await act(async () => { publishHomeAccountChange(serverId, [], { usageSourcesMachineIds: ['machine-1'] }); });
+            await flushHookEffects({ cycles: 20 });
+        };
+        const screen = await renderScreen(page(true));
+        await waitForHomeGovernance(async () => { await flushHookEffects(); expect(count(RPC_METHODS.USAGE_SOURCES_DISCOVER)).toBe(1); });
+        await wake();
+        await waitForHomeGovernance(async () => { await flushHookEffects(); expect(count(RPC_METHODS.USAGE_SOURCES_GET)).toBe(1); });
+        await screen.update(page(false));
+        await wake();
+        expect.soft(count(RPC_METHODS.USAGE_SOURCES_GET)).toBe(1);
+        await screen.update(page(true));
+        await waitForHomeGovernance(async () => { await flushHookEffects(); expect(count(RPC_METHODS.USAGE_SOURCES_DISCOVER)).toBe(2); });
+    });
     it('holds Browse\'s row while a candidate\'s Agent projection is still reading, so the button never pushes the sources down (R142)', async () => {
         const described = createDeferred<unknown>();
         const answer = rpc.getMockImplementation();

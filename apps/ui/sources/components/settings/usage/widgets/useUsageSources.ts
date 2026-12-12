@@ -12,6 +12,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 
 export type UsageSourcesHookOptions = Omit<Parameters<typeof createUsageSourcesController>[0], 'lifetime' | 'credentials'> & Readonly<{
     lifetime: ServerAccountScopeLifetime | null;
+    discoverWhileOnline?: boolean;
 }>;
 
 const unavailable: UsageSourcesSnapshot = {
@@ -59,6 +60,13 @@ export function useUsageSourcesController(options: UsageSourcesHookOptions): Rea
         ? mounted.controller : null;
     const snapshot = useSyncExternalStore(controller?.subscribe ?? subscribeUnavailable,
         controller?.getSnapshot ?? readUnavailable, controller?.getSnapshot ?? readUnavailable);
+    const presented = useLayoutPresentationActive();
+    const discover = options.discoverWhileOnline === true;
+    useEffect(() => {
+        if (!controller || !presented || !discover || !ready) return;
+        void controller.discover();
+        return controller.stopWatching;
+    }, [controller, presented, discover, ready]);
     return { controller, snapshot, ready };
 }
 

@@ -247,8 +247,11 @@ const UsageOutsideCandidateList = React.memo(function UsageOutsideCandidateList(
 
 const OutsideMachine = React.memo(function OutsideMachine(props: Readonly<{ machineId: string; online: boolean; lifetime: ServerAccountScopeLifetime;
     query: UsageQuery; homeDir?: string; testID: string }>) {
-    const { controller, snapshot } = useUsageSourcesController({ machineId: props.machineId, lifetime: props.lifetime });
-    React.useEffect(() => { if (controller && props.online) void controller.discover(); }, [controller, props.online]);
+    const { snapshot } = useUsageSourcesController({
+        machineId: props.machineId,
+        lifetime: props.lifetime,
+        discoverWhileOnline: props.online,
+    });
     const matchingSources = React.useMemo(
         () => snapshot.sources.filter(source => source.externalSessionSource && matchesUsageSourceAccountingScope(source, props.query.sources)),
         [snapshot.sources, props.query.sources],
