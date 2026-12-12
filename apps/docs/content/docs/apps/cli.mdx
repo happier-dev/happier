@@ -186,6 +186,13 @@ session ID and first-message result should use
   Claude terminal, reconnect and retry, or open that terminal without
   `--prompt` and enter the first message there.
 
+In an interactive terminal, `happier "fix the bug"` starts the default agent with
+that prompt. In a noninteractive shell or a `--tmux` launch, a bare word with no
+explicit session selection is treated as a command. An unrecognized command exits
+with an error before a session or tmux window opens. To pass a prompt explicitly,
+name the agent (`happier claude "fix the bug"`), use `--prompt` for the default
+agent, or put provider arguments after `--`.
+
 ## Authenticate
 
 ```bash

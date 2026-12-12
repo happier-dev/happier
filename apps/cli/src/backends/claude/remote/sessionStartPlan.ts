@@ -1,4 +1,10 @@
 import {
+  CLAUDE_CONTINUE_FLAGS,
+  CLAUDE_RESUME_FLAGS,
+  findClaudeSessionOption,
+} from '@/backends/claude/utils/claudeResumeArgs';
+
+import {
   claudeCheckSession,
   ClaudeResumeSessionUnavailableError,
   hasClaudeMaterializedSessionTranscript,
@@ -66,34 +72,14 @@ export function resolveClaudeRemoteSessionStartPlan(
   }
 
   if (!startFrom && opts.claudeArgs) {
-    if (opts.claudeArgs.includes('--continue') || opts.claudeArgs.includes('-c')) {
-      shouldContinue = true;
-    }
-
-    for (let i = 0; i < opts.claudeArgs.length; i++) {
-      const arg = opts.claudeArgs[i];
-      if (arg !== '--resume' && arg !== '-r') continue;
-
-      const maybeValue = i + 1 < opts.claudeArgs.length ? opts.claudeArgs[i + 1] : undefined;
-      if (maybeValue && !maybeValue.startsWith('-')) {
-        startFrom = maybeValue;
-        effectiveDeps.logDebug(`[${effectiveDeps.logPrefix}] Found ${arg} with session ID: ${startFrom}`);
-      } else {
-        const lastSession = effectiveDeps.findLastSession(opts.path, opts.claudeConfigDir);
-        if (lastSession) {
-          startFrom = lastSession;
-          effectiveDeps.logDebug(
-            `[${effectiveDeps.logPrefix}] Found ${arg} without id; using last session: ${startFrom}`,
-          );
-        } else {
-          effectiveDeps.logDebug(
-            `[${effectiveDeps.logPrefix}] Found ${arg} without id but no valid last session was found`,
-          );
-        }
-      }
-
-      shouldContinue = false;
-      break;
+    const resume = findClaudeSessionOption(opts.claudeArgs, CLAUDE_RESUME_FLAGS);
+    if (resume) {
+      startFrom = resume.value ?? effectiveDeps.findLastSession(opts.path, opts.claudeConfigDir);
+      effectiveDeps.logDebug(
+        `[${effectiveDeps.logPrefix}] Resolve ${resume.name}: ${startFrom ?? 'no valid last session found'}`,
+      );
+    } else {
+      shouldContinue = findClaudeSessionOption(opts.claudeArgs, CLAUDE_CONTINUE_FLAGS) !== null;
     }
   }
 

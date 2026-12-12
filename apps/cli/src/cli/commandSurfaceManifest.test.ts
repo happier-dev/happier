@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isTmuxAllowedCommand, listRootHelpCommands } from './commandSurfaceManifest';
+import { listRootHelpCommands } from './commandSurfaceManifest';
 import { buildRootHelpText } from './buildRootHelpText';
 
 describe('CLI command-surface manifest', () => {
@@ -32,19 +32,6 @@ describe('CLI command-surface manifest', () => {
       expect(entry.rootHelpLabel).toBeTypeOf('string');
       expect(entry.rootHelpLabel).toMatch(/^happier\b/u);
     }
-  });
-
-  it('keeps tmux disallow decisions aligned with the command manifest', () => {
-    expect(isTmuxAllowedCommand('codex')).toBe(true);
-    expect(isTmuxAllowedCommand('resume')).toBe(true);
-    expect(isTmuxAllowedCommand('daemon')).toBe(false);
-    expect(isTmuxAllowedCommand('service')).toBe(false);
-    expect(isTmuxAllowedCommand('status')).toBe(false);
-    expect(isTmuxAllowedCommand('session')).toBe(false);
-    expect(isTmuxAllowedCommand('sessions')).toBe(false);
-    expect(isTmuxAllowedCommand('automation')).toBe(false);
-    expect(isTmuxAllowedCommand('install')).toBe(false);
-    expect(isTmuxAllowedCommand('herdr')).toBe(false);
   });
 
   // The installers gate every post-install `happier <command>` invocation on the

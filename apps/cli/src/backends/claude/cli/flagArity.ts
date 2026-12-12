@@ -1,3 +1,5 @@
+export const CLAUDE_CONTINUE_FLAGS = ['--continue', '-c'] as const;
+export const CLAUDE_RESUME_FLAGS = ['--resume', '-r'] as const;
 const flagsWithRequiredValue = new Set<string>([
     '--agent',
     '--agents',
@@ -131,4 +133,12 @@ export function countClaudeTerminalSessionOptionValues(argv: readonly string[], 
     return option === '--js-runtime' || option === '--prompt'
         ? countClaudeSessionOptionValues(argv, optionIndex)
         : countClaudeTerminalOptionValues(argv, optionIndex);
+}
+
+/** Native print and continuation options are deliberate Session starts. */
+export function isClaudeExplicitLaunchOption(arg: string): boolean {
+    const [option] = arg.split('=', 1);
+    return isClaudePrintFlag(option)
+        || CLAUDE_CONTINUE_FLAGS.some((flag) => flag === option)
+        || CLAUDE_RESUME_FLAGS.some((flag) => flag === option);
 }

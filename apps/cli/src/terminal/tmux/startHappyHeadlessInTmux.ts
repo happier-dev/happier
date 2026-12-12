@@ -43,7 +43,7 @@ export async function startHappyHeadlessInTmux(argv: string[], entry: AgentCatal
   const requestedSessionName = insideTmux ? '' : TmuxUtilities.DEFAULT_SESSION_NAME;
   const resolvedSessionName = await resolveTmuxSessionName({ requestedSessionName });
 
-  const windowName = `happy-${Date.now()}-${entry.cliSubcommand}`;
+  const windowName = `happy-${Date.now()}-${entry.id}`;
   const tmuxTarget = `${resolvedSessionName}:${windowName}`;
   const attachmentId = createTerminalAttachmentId();
 

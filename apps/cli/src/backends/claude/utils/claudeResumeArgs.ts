@@ -1,13 +1,19 @@
 import { argvOptionIndices } from '@/cli/commands/shared/argvFlags';
-import { countClaudeCliOptionValues } from '@/backends/claude/cli/flagArity';
+import {
+  CLAUDE_CONTINUE_FLAGS,
+  CLAUDE_RESUME_FLAGS,
+  countClaudeCliOptionValues,
+  claudeCliFlagHasOptionalValue,
+  claudeCliFlagHasRequiredValue,
+} from '@/backends/claude/cli/flagArity';
 
-export const CLAUDE_RESUME_FLAGS = ['--resume', '-r'] as const;
-export const CLAUDE_CONTINUE_FLAGS = ['--continue', '-c'] as const;
+export { CLAUDE_CONTINUE_FLAGS, CLAUDE_RESUME_FLAGS };
 export const CLAUDE_SESSION_ID_FLAGS = ['--session-id'] as const;
 
-export function readClaudeSessionOptionAt(args: readonly string[], index: number, names: readonly string[]): {
+function readClaudeSessionOptionAt(args: readonly string[], index: number, names: readonly string[]): {
   index: number;
   length: number;
+  name: string;
   value: string | null;
 } | null {
   const arg = args[index];
@@ -15,13 +21,14 @@ export function readClaudeSessionOptionAt(args: readonly string[], index: number
   const name = equals < 0 ? arg : arg.slice(0, equals);
   if (!names.includes(name)) return null;
 
-  if (equals >= 0) return { index, length: 1, value: arg.slice(equals + 1).trim() || null };
+  if (equals >= 0) return { index, name, length: 1, value: arg.slice(equals + 1).trim() || null };
 
   const next = args[index + 1];
-  if (!CLAUDE_CONTINUE_FLAGS.some((flag) => flag === name) && next && !next.startsWith('-')) {
-    return { index, length: 2, value: next.trim() || null };
+  const takesValue = claudeCliFlagHasOptionalValue(name) || claudeCliFlagHasRequiredValue(name);
+  if (takesValue && next && !next.startsWith('-')) {
+    return { index, name, length: 2, value: next.trim() || null };
   }
-  return { index, length: 1, value: null };
+  return { index, name, length: 1, value: null };
 }
 
 export function findClaudeSessionOption(args: readonly string[] | null | undefined, names: readonly string[]) {
@@ -31,6 +38,16 @@ export function findClaudeSessionOption(args: readonly string[] | null | undefin
     if (option) return option;
   }
   return null;
+}
+
+export function stripClaudeSessionOptions(args: readonly string[], names: readonly string[]): string[] {
+  const removed = new Set<number>();
+  for (const index of argvOptionIndices(args, countClaudeCliOptionValues)) {
+    const option = readClaudeSessionOptionAt(args, index, names);
+    if (!option) continue;
+    for (let i = index; i < index + option.length; i += 1) removed.add(i);
+  }
+  return args.filter((_, index) => !removed.has(index));
 }
 
 export function readExplicitClaudeResumeSessionIdFromArgs(args: readonly string[] | null | undefined): string | null {
