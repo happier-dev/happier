@@ -559,6 +559,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         copyName: ({ name }: { name: string }) => `${name} 副本`,
         short: "預設",
         title: "機器預設組合",
+        emptyTitle: "還沒有預設",
         empty: "儲存你建立機器時使用的選擇。",
         loading: "正在載入機器預設組合…",
         loadFailed: "無法載入機器預設組合。請再試一次。",

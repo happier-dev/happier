@@ -927,6 +927,7 @@ const deploymentSettingsTranslations = {
         ? 'Rimosso 1 backup vecchio'
         : `Rimossi ${count} backup vecchi`,
     prunedNothing: 'Niente oltre quelli che conservi',
+    rolloutStrategy: 'Strategia',
     rolloutRecreateShort: 'Riavvia sul posto',
     rolloutStartFirstShort: 'Prima le nuove',
     previewsTitle: 'Anteprime',

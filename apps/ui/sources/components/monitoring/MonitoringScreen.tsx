@@ -197,7 +197,7 @@ export const MonitoringBody = React.memo(function MonitoringBody(
         <EmptyState
           testID="monitoring.empty"
           layout="page"
-          iconName="pulse"
+          scene="nothingListening"
           title={t(`${m}.emptyTitle`)}
           subtitle={t(`${m}.emptyBody`)}
           primaryAction={{

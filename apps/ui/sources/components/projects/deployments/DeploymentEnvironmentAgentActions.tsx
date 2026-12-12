@@ -78,6 +78,6 @@ export function DeploymentEnvironmentAgentActions(props: Readonly<{
 }
 
 const styles = StyleSheet.create((theme) => ({
-  actions: { paddingHorizontal: theme.space.s16, alignItems: 'flex-start', gap: theme.space.s8 },
+  actions: { alignItems: 'flex-start', gap: theme.space.s8 },
   outcome: { alignSelf: 'stretch' },
 }));

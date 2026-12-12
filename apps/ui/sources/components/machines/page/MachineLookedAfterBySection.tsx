@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
 import { useAlwaysOnLookAfter } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import type { MachinePowerProvider } from '@/components/settings/machines/managed/machinePowerProvider';
@@ -54,7 +53,8 @@ export function MachineLookedAfterBySection(props: Readonly<{
                     : t('alwaysOnLookAfter.lookedAfterByMachineLine', { machine: props.machineName })}>
                 {null}
             </ItemGroup>
-            <ItemGroup title={t('alwaysOnLookAfter.whoLooksAfterIt')} titleRole="label" testID="machine-detail.alwaysOn">
+            {/* The choice is its own box, so its section draws no sheet or rule around it. */}
+            <ItemGroup title={t('alwaysOnLookAfter.whoLooksAfterIt')} titleRole="label" surface="none" testID="machine-detail.alwaysOn">
                 <View style={styles.body}>
                     {alwaysOn.field}
                     {alwaysOn.notice}
@@ -78,9 +78,7 @@ export function MachineLookedAfterBySection(props: Readonly<{
 }
 
 const styles = StyleSheet.create(theme => ({
-    // Inside the sheet on its text edge, as a row's content sits (the sheet's own row padding).
-    body: { gap: theme.space.s12, paddingHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
-        paddingVertical: HAPPIER_PAGE_METRICS.rowPaddingVerticalPx },
+    body: { gap: theme.space.s12 },
     // The flow footer's anatomy: the quiet result note leads, Cancel, then the one primary naming the charge.
     footer: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     note: { flex: 1, color: theme.colors.text.secondary },

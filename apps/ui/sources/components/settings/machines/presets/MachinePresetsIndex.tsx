@@ -14,6 +14,12 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
+import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
+import { usePageBackControl } from '@/components/ui/layout/usePageBackControl';
+import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
+import { machinesIndexHref } from '@/components/machines/page/machinePageHref';
+import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -110,6 +116,14 @@ export function MachinePresetsPage(props: Readonly<{
 }>) {
   const router = useRouter();
   const { sections, states } = props;
+  // Machines opens this page, so on a phone, which has no list beside it, it carries its own way back (as a Machine's
+  // page does). A Back it inherits (the Settings door's) keeps its place.
+  const phone = useDeviceType() === 'phone';
+  const door = useMachinesDoor();
+  const inheritedBack = useNavigationBackControl();
+  const goToMachines = React.useCallback(() => safeRouterBack({ router, fallbackHref: machinesIndexHref(door) }), [router, door]);
+  const pageBack = usePageBackControl('machine-presets.back', goToMachines);
+  const back = inheritedBack ?? (phone ? pageBack : null);
   const open = React.useCallback(
     (serverId: string, presetId: string) => {
       const result = runGuardedNavigation(() =>
@@ -256,8 +270,9 @@ export function MachinePresetsPage(props: Readonly<{
     },
   });
 
+  const blocked = sections.some((section) => states?.[section.serverId]?.error != null || states?.[section.serverId]?.approval != null);
   const header = (
-    <>
+    <NavigationBackChromeProvider control={back}>
       <MainScreenHeader
         testID="machine-presets.header"
         alwaysShowTitle
@@ -275,8 +290,26 @@ export function MachinePresetsPage(props: Readonly<{
           named={grouped}
         />
       ))}
-    </>
+    </NavigationBackChromeProvider>
   );
+  // Nothing saved yet is the page's own state, not a table with no rows; a Home that couldn't be read has said so.
+  if (!loading && items.length === 0 && archived.length === 0) {
+    return (
+      <ItemList pageColumn="wide">
+        {header}
+        {blocked ? null : (
+          <EmptyState
+            testID="machine-presets.empty"
+            layout="page"
+            scene="noPlugins"
+            title={t('machinePresets.emptyTitle')}
+            subtitle={t('machinePresets.empty')}
+            {...(create ? { primaryAction: { label: create.label, onPress: create.onPress, testID: 'machine-presets.empty.new' } } : {})}
+          />
+        )}
+      </ItemList>
+    );
+  }
   return (
     <PresetRowMenuContext.Provider value={menu}>
     <ItemList pageColumn="wide">
@@ -284,7 +317,7 @@ export function MachinePresetsPage(props: Readonly<{
         <PageContentColumn>
           <Collection<PresetTableItem & { sectionKey: string }>
             testID="machine-presets.table"
-                  useRowActions={usePresetRowActions}
+            useRowActions={usePresetRowActions}
             model={model}
             anatomy={anatomy}
             accessibilityLabel={t('machinePresets.short')}
@@ -296,20 +329,9 @@ export function MachinePresetsPage(props: Readonly<{
             preferredListRatio={1}
             header={header}
             // The purpose line ends the head (no count or band); a Home's notice section brings its own space.
-            {...(sections.some((section) => states?.[section.serverId]?.error != null || states?.[section.serverId]?.approval != null)
-              ? {} : { sheetAfter: 'purpose' as const })}
-            // The purpose line ends the head (no count or band); a Home's notice section brings its own space.
-            {...(sections.some((section) => states?.[section.serverId]?.error != null || states?.[section.serverId]?.approval != null)
-              ? {} : { sheetAfter: 'purpose' as const })}
+            {...(blocked ? {} : { sheetAfter: 'purpose' as const })}
             loading={loading}
             loadingRows={3}
-            empty={
-              <EmptyState
-                testID="machine-presets.empty"
-                layout="line"
-                title={t('machinePresets.empty')}
-              />
-            }
           />
           {archived.length > 0 ? (
             <ItemGroup header="none" surface="none" style={styles.after}>

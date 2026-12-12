@@ -559,6 +559,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         copyName: ({ name }: { name: string }) => `${name} cópia`,
         short: "Predefinições",
         title: "Predefinições de máquina",
+        emptyTitle: "Nenhuma predefinição ainda",
         empty: "Salve as escolhas que você usa para criar máquinas.",
         loading: "Carregando predefinições…",
         loadFailed: "Não foi possível carregar as predefinições. Tente novamente.",

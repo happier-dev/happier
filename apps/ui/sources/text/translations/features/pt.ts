@@ -930,6 +930,7 @@ const deploymentSettingsTranslations = {
         ? '1 backup antigo removido'
         : `${count} backups antigos removidos`,
     prunedNothing: 'Nada além do que mantém',
+    rolloutStrategy: 'Estratégia',
     rolloutRecreateShort: 'Reiniciar no local',
     rolloutStartFirstShort: 'Novas primeiro',
     previewsTitle: 'Pré-visualizações',

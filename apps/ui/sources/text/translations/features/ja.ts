@@ -922,6 +922,7 @@ const deploymentSettingsTranslations = {
     pruneAction: '削除',
     pruned: ({ count }) => `古いバックアップを ${count} 件削除しました`,
     prunedNothing: '保持数を超えたものはありません',
+    rolloutStrategy: '方式',
     rolloutRecreateShort: 'その場で再起動',
     rolloutStartFirstShort: '新しいものを先に',
     previewsTitle: 'プレビュー',

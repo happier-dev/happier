@@ -64,6 +64,9 @@ const styles = StyleSheet.create(() => ({
     tabsGroup: {
         paddingVertical: HAPPIER_PAGE_METRICS.pageTabsGapPx,
     },
+    phoneBodyGap: {
+        height: HAPPIER_PAGE_METRICS.pageTabsGapPx,
+    },
     tabBar: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -234,7 +237,8 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
                 {withHeaderBack(<ManagedMachinePageHeader target={target} managedEnrolled={managedEnrolled} renaming={rename.saving} onRename={rename.start} tab={tab.entry.id} />)}
                 {arrival === arrivalTarget ? <MachineArrivalHardening key={arrivalTarget} testID="machine-page.arrival-hardening"
                     serverId={serverId} machineId={machineId} machineName={machineName} /> : null}
-                {cockpit ? <MachinePhonePageStrip model={navigation.model} onSelect={onSelectPage} /> : tabs.length > 1 ? (
+                {/* The phone's tabs sit in the bar below, so the header keeps the strip's breath over whatever the tab opens with. */}
+                {cockpit ? <><MachinePhonePageStrip model={navigation.model} onSelect={onSelectPage} /><View style={styles.phoneBodyGap} /></> : tabs.length > 1 ? (
                     <MachinePageTabBar navigation={navigation} serverId={serverId} machineId={machineId}
                         machineName={target.machineName} inventoryAttentionCount={inventoryAttention.count}
                         onSelectPage={onSelectPage} customize={customize}

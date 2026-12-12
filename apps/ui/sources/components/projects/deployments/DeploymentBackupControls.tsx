@@ -192,11 +192,11 @@ export function DeploymentBackupControls(props: Readonly<{
       {operations.change.outcome ? <DeployOutcomeBanner controller={operations.change.banner}
         machine={operations.machineId ? props.machineName(operations.machineId) : null} copy="setting" /> : null}
       {facts === null || facts.status === 'unavailable' || (ready && !ready.history) ? (
-        <Item testID={`${props.testID}.history.unavailable`} title={t('projects.deployments.databaseHistoryUnavailable')} mode="info" />
+        <SurfaceStateCard testID={`${props.testID}.history.unavailable`} size="line" kind="unavailable" title={t('projects.deployments.databaseHistoryUnavailable')} />
       ) : !ready ? (
-        <Item testID={`${props.testID}.history.loading`} title={t('common.loading')} mode="info" />
+        <SurfaceStateCard testID={`${props.testID}.history.loading`} size="line" kind="loading" title={t('common.loading')} />
       ) : backups.length === 0 ? (
-        <Item testID={`${props.testID}.history.empty`} title={t('projects.deployments.databaseHistoryEmpty')} mode="info" />
+        <SurfaceStateCard testID={`${props.testID}.history.empty`} size="line" kind="empty" title={t('projects.deployments.databaseHistoryEmpty')} />
       ) : backups.map(entry => (
         <BackupRow key={entry.operationId} entry={entry} operations={operations}
           verified={verification?.backupOperationId === entry.operationId && verification.result === 'verified'}

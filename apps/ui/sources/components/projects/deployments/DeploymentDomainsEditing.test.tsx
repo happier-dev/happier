@@ -1552,7 +1552,7 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
       const text = screen.getTextContent();
       // Titled Addresses (lab servers-ia R3 q9a, superseding envDom's "2 domains"); the rows say how many.
       expect(text).toContain(t('projects.deployments.editors.addressesTitle'));
-      expect(text).toContain('web:3000 /');
+      expect(text).toContain('web:3000');
       expect(text).toContain(`Automatic · expires ${new Date(expiresAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`);
       expect(screen.findByTestId('project-deployments.environment.domains.serving.state')).not.toBeNull();
       expect(text).toContain('Serving');

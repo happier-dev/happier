@@ -397,13 +397,13 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
               mode="info"
             />
           )}
+          <DeploymentFleetIngress detail={detail} editing={editing} machineName={machineName} domains={props.domains} />
           {detail.runtimeTargetLink?.targetKind === 'ownServer' ? (
             <Item testID={`${section('servers-build')}.images`}
               title={t('projects.deployments.receipt.imagesTitle')}
               subtitle={t('projects.deployments.settingsSections.imageDistribution')}
               mode="info" />
           ) : null}
-          <DeploymentFleetIngress detail={detail} editing={editing} machineName={machineName} domains={props.domains} />
         </ItemGroup>
         </View>
 
@@ -452,7 +452,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
               <SegmentedChoiceItem<'recreate' | 'startFirst'>
                 testID={`${section('rollout')}.rollout`}
                 testIDPrefix={`${section('rollout')}.rollout`}
-                title={t('projects.deployments.sectionRollout')}
+                title={t('projects.deployments.settingsSections.rolloutStrategy')}
                 subtitle={ownServer.rollout === 'startFirst'
                   ? t('projects.deployments.rolloutStartFirst')
                   : t('projects.deployments.rolloutRecreate')}

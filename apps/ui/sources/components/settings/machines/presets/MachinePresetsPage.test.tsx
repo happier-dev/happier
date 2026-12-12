@@ -1,0 +1,51 @@
+// @vitest-environment jsdom
+import * as React from 'react';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+
+const probe = vi.hoisted(() => ({ width: 390 }));
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/machines/presets' }).module);
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+    useWindowDimensions: () => ({ width: probe.width, height: 844, scale: 1, fontScale: 1 }),
+    Dimensions: { get: () => ({ width: probe.width, height: 844, scale: 1, fontScale: 1 }),
+        addEventListener: () => ({ remove: () => {} }) },
+}));
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+const { MachinePresetsPage } = await import('./MachinePresetsIndex');
+
+afterEach(() => { standardCleanup(); });
+
+const section = { key: 'home-a', serverId: 'home-a', title: 'Home', rows: [], archivedRows: [] } as unknown as
+    React.ComponentProps<typeof MachinePresetsPage>['sections'][number];
+
+async function mount(width: number, state: Record<string, unknown>) {
+    probe.width = width;
+    const screen = await renderScreen(<MachinePresetsPage grouped={false} activeServerId="home-a" sections={[section]}
+        states={{ 'home-a': state as never }} />);
+    onTestFinished(() => screen.unmount());
+    return screen;
+}
+
+it('a phone Presets page, which Machines pushes, has its own way back', async () => {
+    const screen = await mount(390, { loading: false, value: [] });
+    expect(screen.findByTestId('machine-presets.back')).not.toBeNull();
+});
+
+it('a wide Presets page beside the Machines list draws no Back', async () => {
+    const screen = await mount(1440, { loading: false, value: [] });
+    expect(screen.findByTestId('machine-presets.back')).toBeNull();
+});
+
+it('a settled empty page offers the first preset and draws no table', async () => {
+    const screen = await mount(1440, { loading: false, value: [] });
+    expect(screen.findByTestId('machine-presets.empty.new')).not.toBeNull();
+    expect(screen.findByTestId('machine-presets.table')).toBeNull();
+});
+
+it('a failed read says so and never claims there are no presets', async () => {
+    const screen = await mount(1440, { loading: false, value: null, error: 'unavailable' });
+    expect(screen.findByTestId('machine-presets.error.home-a')).not.toBeNull();
+    expect(screen.findByTestId('machine-presets.empty')).toBeNull();
+});

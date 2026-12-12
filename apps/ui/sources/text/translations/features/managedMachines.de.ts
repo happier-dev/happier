@@ -559,6 +559,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         copyName: ({ name }: { name: string }) => `${name} Kopie`,
         short: "Vorlagen",
         title: "Rechnervorlagen",
+        emptyTitle: "Noch keine Vorlagen",
         empty: "Speichere die Auswahl, mit der du Rechner erstellst.",
         loading: "Rechnervorlagen werden geladen…",
         loadFailed: "Rechnervorlagen konnten nicht geladen werden. Versuche es erneut.",

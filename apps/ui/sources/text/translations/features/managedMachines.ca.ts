@@ -559,6 +559,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         copyName: ({ name }: { name: string }) => `${name} còpia`,
         short: "Predefinicions",
         title: "Valors predefinits de màquina",
+        emptyTitle: "Encara no hi ha cap predefinició",
         empty: "Desa les opcions que fas servir per crear màquines.",
         loading: "S’estan carregant els valors predefinits…",
         loadFailed: "No s’han pogut carregar els valors predefinits. Torna-ho a provar.",

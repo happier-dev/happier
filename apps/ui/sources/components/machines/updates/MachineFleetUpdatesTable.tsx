@@ -54,7 +54,7 @@ function describeFacts(row: FleetUpdatesRow): string {
 }
 
 /**
- * Machines → Updates as a table (pfc-redesign fUpd): the Machine with its system, then Security, All and Restart from
+ * Machines → Updates (pfc-redesign fUpd): the Machine with its system beneath it, then Security, All and Restart from
  * the facts it pushes. A count that needs you (security, a restart) carries the amber dot; what a Machine can't say
  * today reads "—", never zero. A phone keeps the Machine and says its facts beneath it. Rows open the Machine's
  * Security tab. The page owns the Collection scope and column it stands in.
@@ -76,9 +76,14 @@ export function MachineFleetUpdatesTable(
     },
     [onOpenChange],
   );
+  // One titled section, so the rows stand on the Machines index's sheet and window in the page with its columns.
+  const groups = React.useMemo(() => ({
+    axis: [{ key: 'machines', title: t('allMachines.allMachinesGroup') }], groupOf: () => 'machines',
+  }), [language]);
   const model = useHappierCollection<FleetUpdatesRow>({
     items: props.rows,
     keyOf: keyOfRow,
+    groups,
     selection: 'none',
     openKey: null,
     onOpenChange: open,
@@ -90,6 +95,7 @@ export function MachineFleetUpdatesTable(
         title: t(`${s}.columnSecurity`),
         minWidth: COUNT_COLUMN_WIDTH_PX,
         priority: 3,
+        listColumn: true,
         align: 'end',
         render: (row) => (
           <CountCell value={known(row) ? row.security : null} attention />
@@ -100,6 +106,7 @@ export function MachineFleetUpdatesTable(
         title: t(`${s}.columnAll`),
         minWidth: COUNT_COLUMN_WIDTH_PX,
         priority: 2,
+        listColumn: true,
         align: 'end',
         render: (row) => <CountCell value={known(row) ? row.all : null} />,
       },
@@ -108,6 +115,7 @@ export function MachineFleetUpdatesTable(
         title: t(`${s}.columnRestart`),
         minWidth: RESTART_COLUMN_WIDTH_PX,
         priority: 1,
+        listColumn: true,
         // Every fact column ends on its edge (DESIGN "Meta lines up"): a start-aligned Restart beside the end-aligned
         // All left one table gap between them, so the header read "All Restart" (QA89b F5).
         align: 'end',
@@ -118,6 +126,7 @@ export function MachineFleetUpdatesTable(
         title: t(`${s}.columnChecked`),
         minWidth: CHECKED_COLUMN_WIDTH_PX,
         priority: 0,
+        listColumn: true,
         align: 'end',
         render: (row) => <CheckedCell row={row} />,
       },
@@ -134,12 +143,11 @@ export function MachineFleetUpdatesTable(
         />
       ),
       title: (row) => row.name,
-      // What the Machine runs beside its name, as the Machines table says its facts (lab fUpd: \"Ubuntu 24.04\").
-      titleSuffix: (row) => phone ? null : [formatOSPlatform(row.platform), describeHolds(row)].filter(Boolean).join(' · ') || null,
-      // The list's second line (where the table recomposes on a phone, lab fUpd · 390): the system and the same facts
-      // as the columns; the table draws its columns instead. A phone keeps the check time at the row's end.
-      byline: (row) => [formatOSPlatform(row.platform), describeFacts(row)].filter(Boolean).join(' · '),
-      ...(phone ? { titleMeta: (row: FleetUpdatesRow) => <CheckedCell row={row} /> } : {}),
+      // The Machines list's row: the name alone, then what the Machine runs beneath it. Where the columns don't fit (a
+      // phone, lab fUpd · 390) that line also says their facts, and the check time stands at the row's end.
+      byline: (row, layout) => [formatOSPlatform(row.platform), layout?.fieldColumns ? describeHolds(row) : describeFacts(row)]
+        .filter(Boolean).join(' · ') || null,
+      ...(phone ? { titleMeta: (row: FleetUpdatesRow) => row.checkedAt === null ? null : <CheckedCell row={row} /> } : {}),
       fields,
       accessibilityLabel: (row) =>
         [row.name, formatOSPlatform(row.platform), describeFacts(row)]
@@ -155,8 +163,8 @@ export function MachineFleetUpdatesTable(
         model={model}
         anatomy={anatomy}
         accessibilityLabel={t(`${s}.title`)}
-        // Where no column fits beside the Machine (a phone), the table recomposes into its list (as the Machines index).
-        presentation="table"
+        // The Machines index's list: the same fleet on the same row, with this page's columns.
+        presentation="list"
         detail="none"
         // A fleet is user-sized data: the table windows its rows in the page.
         scroll="page-virtualized"

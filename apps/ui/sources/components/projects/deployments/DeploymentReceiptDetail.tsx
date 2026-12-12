@@ -42,6 +42,7 @@ import { WorkStatusGlyph } from '@/components/work/status/WorkStatusGlyph';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Typography } from '@/constants/Typography';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -1254,8 +1255,9 @@ const styles = StyleSheet.create((theme) => ({
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
   phoneAction: { flexGrow: 1 },
   bar: { gap: theme.space.s12 },
-  // The strip sits in a sheetless section, so it starts on the section's own edge like the title above it.
+  // Plain words on the page stand with its titles, a step in from the sheets.
   facts: {
+    paddingHorizontal: PAGE_LIST_METRICS.headingOpticalInsetPx,
     paddingBottom: theme.space.s8,
   },
   machineOfflineLine: {

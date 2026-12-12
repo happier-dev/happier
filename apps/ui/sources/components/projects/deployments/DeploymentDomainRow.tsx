@@ -29,8 +29,6 @@ import { ItemGroupRowPositionBoundary } from '@/components/ui/lists/ItemGroupRow
 import { useItemSubtitleTextStyle } from '@/components/ui/lists/ItemSubtitleText';
 import { StatusWord, type StatusPillVariant } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
-import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
-import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
 import { Typography } from '@/constants/Typography';
 import { actionOperationStore, isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
 import { actionOperationAddressKey } from '@/sync/domains/actionOperations/qualifiedActionOperation';
@@ -199,7 +197,7 @@ export function DeploymentDomainsList<Item extends DomainRowItem>(props: Readonl
         listColumn: true, render: (item: Item | BuiltInAddressRow) => isBuiltInAddress(item) ? null : <DomainCertificate item={item} /> }] : []),
       // The row ends in what its readiness offers and its ⋯; where it stands is its second line, which wraps whole
       // instead of a column that cut it ("Needs a loo…", BAG Q9).
-      { key: 'actions', title: '', minWidth: 128, priority: 4, listColumn: true,
+      { key: 'actions', title: '', minWidth: 152, priority: 4, listColumn: true,
         align: 'end', control: true, render: (item) => isBuiltInAddress(item) ? <BuiltInAddressEnd row={item} context={context} />
           : <DomainRowEnd item={item} context={context} /> },
     ],
@@ -437,13 +435,16 @@ function DomainReadinessMarks(props: Readonly<{ id: string; marks: readonly Doma
   </View>;
 }
 
-/** Reaches: the service and port it routes to, and its path when it is not every path. */
+/** Reaches: the service and port it routes to, with its path beneath when it is not every path. */
 function DomainReaches(props: Readonly<{ item: DomainItem }>) {
   const { theme } = useUnistyles();
   const { target } = props.item.content;
   if (target.kind === 'provider' || target.kind === 'telemetry') return null;
-  const text = target.redirectTo ? `→ ${target.redirectTo}` : `${target.service}:${target.containerPort} ${target.path ?? '/'}`;
-  return <Text variant="meta" numberOfLines={1} style={[Typography.mono(), { color: theme.colors.text.secondary }]}>{text}</Text>;
+  // A redirect reaches no service: the row's own line names where it leads.
+  if (target.redirectTo) return null;
+  const path = target.path && target.path !== '/' ? `\n${target.path}` : '';
+  return <Text variant="meta" numberOfLines={path ? 2 : 1} style={[Typography.mono(), { color: theme.colors.text.secondary }]}>
+    {`${target.service}:${target.containerPort}${path}`}</Text>;
 }
 
 /** An Environment's name in a list column (Domains, Databases): a quiet name, never an identifier's mono. */
@@ -561,8 +562,6 @@ function DomainRowControls(props: Readonly<{ item: DomainRowItem; context: Domai
   const { item, context } = props;
   const facts = domainRowFacts(item, context);
   const { attention, state, failure } = facts;
-  // A phone-width window gives the investigation its own line (the threshold the investigation's own buttons stack at).
-  const narrowWindow = !useWindowWidthAtLeast(PAGE_LIST_METRICS.rowStackBelowWidthPx);
   const id = `project-deployments.environment.domains.${item.domain.id}`;
   const verify = context.actions?.verify;
   const { comparison, mismatch, comparisonShown } = facts;
@@ -600,9 +599,9 @@ function DomainRowControls(props: Readonly<{ item: DomainRowItem; context: Domai
   const actions = adoptTunnel || addRecords || investigate ? <View style={styles.controls}>
     {adoptTunnel}
     {addRecords}
-    {/* The investigation can say why it has no actions in a sentence: on a phone it takes its own line and wraps
-        there, never running past the edge beside Check again. */}
-    {investigate ? <View style={narrowWindow ? styles.investigateLine : styles.investigate}>{investigate}</View> : null}
+    {/* The investigation can say why it has no actions in a sentence: it takes its own line and wraps there, never
+        running over the columns beside the host. */}
+    {investigate ? <View style={styles.investigateLine}>{investigate}</View> : null}
   </View> : null;
   // The comparison itself opens beneath the row (`DomainRowComparison`); opening it before any check runs the check once.
   const comparisonToggle = comparisonShown ? (
@@ -764,9 +763,8 @@ const styles = StyleSheet.create((theme) => ({
   rowEnd: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, minWidth: 0, maxWidth: '100%' },
   menuSlot: { width: HAPPIER_ICON_BUTTON_SIZE },
   controls: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
-  investigate: { flexShrink: 1, minWidth: 0, maxWidth: '100%' },
   investigateLine: { flexBasis: '100%', minWidth: 0 },
-  controlStack: { gap: theme.space.s4 },
+  controlStack: { gap: theme.space.s4, minWidth: 0, maxWidth: '100%' },
   comparison: { paddingTop: theme.space.s4 },
   // It shrinks within the row's line beside the comparison toggle, so a phone wraps it instead of running under the ⋯.
   marksLine: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s12, rowGap: theme.space.s2,

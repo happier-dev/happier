@@ -34,6 +34,7 @@ import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { MainScreenHeader, type MainScreenSearch } from '@/components/navigation/shell/MainScreenHeader';
 import type { PageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
@@ -343,13 +344,15 @@ function AllMachinesIndexBody() {
         || item.title.toLocaleLowerCase().includes(normalizedQuery)
         || (item.host?.toLocaleLowerCase().includes(normalizedQuery) ?? false)), [hideOffline, normalizedQuery, offlineKeys]);
 
+    const queryRef = React.useRef(query);
+    queryRef.current = query;
     const open = React.useCallback((key: string | null) => {
         const item = key ? items.find(candidate => candidate.key === key) : null;
         if (!item) return;
-        recordMachineCollectionVisit({ ...item, query });
+        recordMachineCollectionVisit({ ...item, query: queryRef.current });
         const result = runGuardedNavigation(() => router.push(machineCollectionHref(item, door) as never));
         if (result !== true) fireAndForget(result, { tag: 'AllMachinesIndex.open' });
-    }, [door, items, query, router]);
+    }, [door, items, router]);
     // The Grid leads with the machines that need you as their own cards (lab `FC`); the List says them above the table.
     const needsYouGrouped = view === 'grid' && needsYouKeys.size > 0;
     const groupAxis = useReconciledStableRows([
@@ -402,6 +405,10 @@ function AllMachinesIndexBody() {
     const searchPlaceholder = t('settingsMachines.searchPlaceholder');
     const search = React.useMemo<MainScreenSearch>(() => ({ value: query, onChangeText: setQuery, placeholder: searchPlaceholder, testID: 'machines.index.search' }),
         [query, searchPlaceholder]);
+    const addMenu = React.useMemo(
+        () => (besideList ? null : <AddMachineMenu options={addOptions} replaceInCollection={false} openerRef={addOpenerRef} />),
+        [addOptions, besideList],
+    );
     const header = (
         <>
             <AllMachinesHeader
@@ -412,7 +419,7 @@ function AllMachinesIndexBody() {
                 freshnessKeys={freshnessKeys}
                 view={view}
                 onViewChange={setView}
-                addMenu={besideList ? null : <AddMachineMenu options={addOptions} replaceInCollection={false} openerRef={addOpenerRef} />}
+                addMenu={addMenu}
                 create={besideList || addOptions.length === 0 ? null : addCreate}
                 // Beside the machine list the list's own search finds every machine; a second field would repeat it.
                 search={searchable && !besideList ? search : null}
@@ -450,10 +457,11 @@ function AllMachinesIndexBody() {
     }, [fleetFirst, fleetOnline, fleetPresenceLoaded]);
     // Where no machine list stands beside the page (a phone), the collection's configuration (Defaults, the archive,
     // pools, presets) follows the machines it governs, before the person's widgets (lab m-defaults Ap).
-    const after = (
+    const hasMachines = items.length > 0;
+    const after = React.useMemo(() => (
         <>
             {besideList ? null : <MachineCollectionList variant="configuration" viewModel={viewModel} addOptions={addOptions} collection={collection} poolProjections={poolProjections} />}
-            {items.length > 0 ? (
+            {hasMachines ? (
                 <MachineAttentionStatedAbove keys={statedAttentionKeys}>
                     <ItemGroup header="none" surface="none" style={stylesheet.afterMachines}>
                         <MachinesDashboardArea fleet={fleet} attention={attention} />
@@ -461,7 +469,7 @@ function AllMachinesIndexBody() {
                 </MachineAttentionStatedAbove>
             ) : null}
         </>
-    );
+    ), [addOptions, attention, besideList, collection, fleet, hasMachines, poolProjections, statedAttentionKeys, viewModel]);
 
     // With no machine to list there are no columns to head: the table's "Machine / Status" over nothing is dropped.
     const showsGrid = view === 'grid' || items.length === 0 && !answerPending;
@@ -562,15 +570,17 @@ const AllMachinesHeader = React.memo(function AllMachinesHeader(props: Readonly<
     ], [language, theme.colors.text.secondary]);
     // An empty fleet says nothing about counts (its add section below says what to do) and has nothing to view two ways.
     const emptyFleet = props.machineCount === 0;
-    // The facts line: which Homes, the fleet's reported counts, then how current they are. A healthy "Live" ends that
-    // line (MPG-11) rather than standing alone; stale or slow freshness keeps its Retry as a header fact.
-    const liveWord = freshness.length === 1 && !freshness[0]!.onPress ? freshness[0]!.text : null;
+    // The facts line: which Homes, the fleet's reported counts, then how current they are ("Live", "As of 10:42 · Retry",
+    // MPG-11). Freshness always ends that one line, so a machine going quiet never pushes the page down.
+    const freshnessWord = freshness[0]?.text ?? null;
+    const retry = freshness.find(fact => fact.onPress);
     const count = React.useMemo(() => emptyFleet ? undefined : [
-        props.scopeLabel || null,
+        // A phone's Home line above the title already names the Home.
+        props.phone ? null : props.scopeLabel || null,
         props.machineCount === null ? null : t('allMachines.machinesCount', { count: props.machineCount }),
         t('allMachines.sessionsWorking', { count: working }),
-        liveWord,
-    ], [emptyFleet, language, liveWord, props.machineCount, props.scopeLabel, working]);
+        freshnessWord,
+    ], [emptyFleet, freshnessWord, language, props.machineCount, props.phone, props.scopeLabel, working]);
     const viewSwitch = emptyFleet ? null : (
         <SettingAnchor setting={MACHINES_INDEX_SETTINGS.settings.indexView}>
             <SegmentedTabBar<MachinesIndexView>
@@ -593,9 +603,9 @@ const AllMachinesHeader = React.memo(function AllMachinesHeader(props: Readonly<
             // One description sentence; the Homes it covers lead the facts line below.
             description={props.sentence === null ? props.description ?? t('settingsMachines.pageDescription')
                 : [props.sentence, props.description].filter(Boolean).join('. ')}
-            // Only stale or slow freshness (with its Retry) stands as its own line; nothing reserves an empty one.
-            meta={liveWord === null && freshness.length > 0 ? freshness : undefined}
             {...(count === undefined ? {} : { count })}
+            countTrailing={retry?.onPress ? <TextLinkButton size="meta" tone="quiet" label={retry.text} onPress={retry.onPress}
+                testID={retry.testID} /> : undefined}
             search={props.search}
             actions={props.phone ? undefined : viewSwitch}
             create={props.create}
@@ -786,16 +796,28 @@ function useMachineIndexRowItem(item: MachineIndexItem, reader: MachineAttention
     return React.useMemo(() => facts || attentionReason ? { ...item, facts, attentionReason } : item, [attentionReason, facts, item]);
 }
 
+const singleMetricListCache = new Map<MachineSummaryMetric, readonly MachineSummaryMetric[]>();
+function singleMetricList(metric: MachineSummaryMetric): readonly MachineSummaryMetric[] {
+    let cached = singleMetricListCache.get(metric);
+    if (!cached) {
+        cached = [metric];
+        singleMetricListCache.set(metric, cached);
+    }
+    return cached;
+}
+
 /** The table, phone line and card anchor live demand to their actual metric band. */
-function MachineIndexMeter(props: Readonly<{ item: MachineIndexItem; enabled: boolean; fill?: boolean; children: React.ReactNode }>) {
+const MachineIndexMeter = React.memo(function MachineIndexMeter(props: Readonly<{ item: MachineIndexItem; enabled: boolean; fill?: boolean; children: React.ReactNode }>) {
     const ref = React.useRef<View>(null);
-    return <MachineResourceLiveDemand machineKeys={[machineKeyOf(props.item)]} detail="summary"
+    const { serverId, machineId } = machineKeyOf(props.item);
+    const machineKeys = React.useMemo(() => [{ serverId, machineId }], [serverId, machineId]);
+    return <MachineResourceLiveDemand machineKeys={machineKeys} detail="summary"
         enabled={props.enabled && props.item.kind === 'machine' && props.item.online} viewportRef={ref}>
     {measure => <View ref={ref} collapsable={false} onLayout={measure} style={props.fill ? { flex: 1 } : undefined}>
         {props.children}
     </View>}
     </MachineResourceLiveDemand>;
-}
+});
 
 /** Why a machine shows no figures: this device cannot read it (why), not online (its presence), or online on a Happier that does not report. */
 function describeQuiet(item: MachineIndexItem, availability: MachineResourceAvailability | null): string | null {
@@ -821,7 +843,7 @@ const MachineMetricCell = React.memo(function MachineMetricCell(props: Readonly<
     const content = !props.item.online ? <Text style={stylesheet.quiet}>—</Text>
         : quiet !== null ? (props.first ? <Text numberOfLines={2} style={stylesheet.quiet}>{quiet}</Text> : null)
         : <MachineSummaryStrip testID={`machines.index.metric.${props.item.key}.${props.metric}`}
-            availability={availability} style={props.style} metrics={[props.metric]} layout="cells" />;
+            availability={availability} style={props.style} metrics={singleMetricList(props.metric)} layout="cells" />;
     return props.first ? <MachineIndexMeter item={props.item} enabled>{content}</MachineIndexMeter> : content;
 });
 

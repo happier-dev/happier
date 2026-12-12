@@ -288,6 +288,7 @@ function describeDeployAsk(facts: readonly DeployReviewFact[], context: Readonly
 }
 
 const DEFAULT_COMPOSE_PATH = 'compose.yaml';
+const COMPOSE_PLACEHOLDER = 'services:\n  web:\n    image: nginx';
 /** The own-server target is the catalog's own identity, so a suggested `targetId` resolves to the Machine card as is. */
 const OWN_SERVER_TARGET = OWN_SERVER_DEPLOYMENT_TARGET_V1.id;
 /** Opens the canonical "Connect a machine" flow sheet (`presentMachineAddSheet`) without a second connect body. */
@@ -1876,6 +1877,8 @@ export const DeploymentEnvironmentDraft = React.memo(
               <Item title={t('projects.deployments.composeFile')} accessoryLayout="stacked" showChevron={false}
                 rightElement={<FieldTextInput testID="project-deployments.draft.composeDocument"
                   accessibilityLabel={t('projects.deployments.composeFile')} value={composeDocument}
+                  // The file's shape, so an empty field says what goes in it.
+                  placeholder={COMPOSE_PLACEHOLDER}
                   onChangeText={setComposeDocument} multiline growWithText monospace autoCapitalize="none" autoComplete="off" />}
               />
             ) : steppedRailpack ? <>

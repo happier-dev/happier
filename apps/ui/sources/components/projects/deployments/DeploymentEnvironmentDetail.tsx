@@ -1566,7 +1566,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                   moves when the receipt answers (PAGE-ACCEPT-176 R12-D3, R18-D7). */}
               {activeReceipt || cardRun || (activeId && active.snapshot.status !== 'unavailable') ? (
                 <>
-                  <ItemGroup testID="project-deployments.environment.serving">
+                  <ItemGroup surface="sheet" testID="project-deployments.environment.serving">
                     <DeploymentServingReceipt receipt={activeReceipt ?? null}
                       still={attention?.kind === 'latestFailed'}
                       address={liveUrl ? {
@@ -1587,14 +1587,14 @@ export const DeploymentEnvironmentDetail = React.memo(
                       an Environment with no receipt at all has none: no strip of dashes waiting for one that will not come. */}
                   {activeReceipt || activeId || failedFirstContent ? (
                     <ItemGroup header="none" surface="none" style={styles.factsGroup}>
-                      <FactStrip
+                      <View style={styles.facts}><FactStrip
                         testID="project-deployments.environment.facts"
                         layout="columns" narrow={props.phone}
                         facts={activeReceipt || failedFirstContent
                           ? overviewFacts(detail, services.length, activeReceipt ? activeReceipt.facts.retainedPreviousCount ?? null : 0, latest?.state,
                             deploymentNoHealthCheckDetail(runtime))
                           : overviewPendingFacts(detail, latest?.state, deploymentNoHealthCheckDetail(runtime))}
-                      />
+                      /></View>
                     </ItemGroup>
                   ) : null}
                 </>
@@ -2241,6 +2241,8 @@ const styles = StyleSheet.create((theme) => ({
   // The facts are their own card a grid gap under the receipt (lab `envOv`), not a second half of it.
   // The facts strip stands a section apart from the deploy card, on the page's one rhythm (DR4 D7).
   factsGroup: { marginTop: PAGE_LIST_METRICS.sectionGapPx },
+  // Plain words on the page stand with its titles, a step in from the sheets.
+  facts: { paddingHorizontal: PAGE_LIST_METRICS.headingOpticalInsetPx },
   cellQuiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
   cellDanger: { color: theme.colors.state.danger.textForeground },
   serviceByline: { minWidth: 0, maxWidth: '100%', alignSelf: 'stretch' },

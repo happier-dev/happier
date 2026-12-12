@@ -949,6 +949,7 @@ const deploymentSettingsTranslations = {
         ? '1 ancienne sauvegarde supprimée'
         : `${count} anciennes sauvegardes supprimées`,
     prunedNothing: 'Rien au-delà de ce que vous conservez',
+    rolloutStrategy: 'Stratégie',
     rolloutRecreateShort: 'Redémarrer sur place',
     rolloutStartFirstShort: 'Nouvelles d’abord',
     previewsTitle: 'Aperçus',

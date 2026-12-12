@@ -102,7 +102,7 @@ const styles = StyleSheet.create((theme) => ({
         maxWidth: '100%',
         gap: theme.space.s2,
         minHeight: 28,
-        marginLeft: -2,
+        marginLeft: PAGE_LIST_METRICS.headingOpticalInsetPx - 2,
     },
     backPressed: {
         opacity: 0.6,
@@ -121,6 +121,8 @@ const styles = StyleSheet.create((theme) => ({
         columnGap: theme.space.s12,
         rowGap: theme.space.s2,
         marginTop: theme.space.s4,
+        // Words on the page stand with the machine's name and its section titles, a step in from the sheets.
+        paddingLeft: PAGE_LIST_METRICS.headingOpticalInsetPx,
     },
     mark: {
         alignSelf: 'center',
@@ -140,9 +142,11 @@ const styles = StyleSheet.create((theme) => ({
         ...happierPageTextMetrics('pageDescription'),
         color: theme.colors.text.secondary,
         marginTop: theme.space.s4,
+        paddingLeft: PAGE_LIST_METRICS.headingOpticalInsetPx,
     },
     lead: {
         marginTop: theme.space.s4,
+        paddingLeft: PAGE_LIST_METRICS.headingOpticalInsetPx,
     },
     title: {
         ...Typography.default('semiBold'),

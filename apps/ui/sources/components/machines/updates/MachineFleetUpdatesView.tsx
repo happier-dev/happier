@@ -1,6 +1,4 @@
 import * as React from 'react';
-import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
 import type { WorkflowFailurePolicy } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -16,7 +14,6 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
-import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
@@ -29,7 +26,6 @@ import { resolveMachineAvailabilityReasonCopy } from '@/sync/domains/surfaces/co
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
-import { useDeviceType } from '@/utils/platform/responsive';
 import { joinList } from '@/utils/text/joinList';
 
 import type { MachineUpdatesScope } from '../security/machineUpdatesActions';
@@ -65,7 +61,6 @@ export function MachineFleetUpdatesView() {
   const router = useRouter();
   const { serverId } = useActiveServerSnapshot();
   const { machines, rows, summary } = useFleetUpdates(serverId);
-  const phone = useDeviceType() === 'phone';
 
   const [reviewing, setReviewing] = React.useState(false);
   const [scope, setScope] = React.useState<MachineUpdatesScope>('security');
@@ -159,7 +154,8 @@ export function MachineFleetUpdatesView() {
         description={t(`${s}.description`)}
         {...(status ? { count: status } : {})}
         actions={
-          showReview ? undefined : (
+          // Offered only while a Machine has something to roll out; the count line says when none does.
+          showReview || fleetRolloutCandidates(rows, 'all').length === 0 ? undefined : (
             <RoundButton
               testID="machines.updates.review"
               size="small"
@@ -206,16 +202,11 @@ export function MachineFleetUpdatesView() {
           subtitle={t(`${s}.emptyBody`)}
         />
       ) : (
-        <>
-        {/* The table is the page's next section: one section gap under what leads, as on the Machines index. The
-            phone's list brings its own group spacing. */}
-        {phone ? null : <View style={styles.beforeTable} />}
         <MachineFleetUpdatesTable
           testID="machines.updates.list"
           rows={rows}
           onOpen={openMachine}
         />
-        </>
       )}
     </PageContentColumn>
     </CoreCollectionScope></ItemList>
@@ -485,9 +476,3 @@ function FleetRolloutReview(
     </>
   );
 }
-
-const styles = StyleSheet.create(() => ({
-  beforeTable: {
-    height: PAGE_LIST_METRICS.sectionGapPx,
-  },
-}));

@@ -240,6 +240,7 @@ export type DeploymentSettingsTranslations = Readonly<{
   pruneAction: string;
   pruned: (params: { count: number }) => string;
   prunedNothing: string;
+  rolloutStrategy: string;
   rolloutRecreateShort: string;
   rolloutStartFirstShort: string;
   previewsTitle: string;
@@ -407,6 +408,7 @@ export const deploymentSettingsTranslations = {
     pruned: ({ count }) =>
       count === 1 ? 'Removed 1 old backup' : `Removed ${count} old backups`,
     prunedNothing: 'Nothing past what you keep',
+    rolloutStrategy: 'Strategy',
     rolloutRecreateShort: 'Restart in place',
     rolloutStartFirstShort: 'Start new first',
     previewsTitle: 'Previews',

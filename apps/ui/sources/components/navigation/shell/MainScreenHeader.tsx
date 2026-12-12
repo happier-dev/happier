@@ -24,6 +24,7 @@ import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import {
   PageHeader,
   type PageHeaderProps,
@@ -86,7 +87,10 @@ export type MainScreenHeaderProps = Readonly<{
   countPending?: boolean;
   /** What the open search reports (its scope, "Search everything"), under the field. Never a count. */
   status?: React.ReactNode;
-  /** A control at the count line's end (a phone's view switch). Drawn only with the line, so it never takes a row alone. */
+  /**
+   * A control after the count line's words (a Retry, or a phone's view switch pushed to the end). Drawn only with the
+   * line, so it never takes a row alone.
+   */
   countTrailing?: React.ReactNode;
 }>;
 
@@ -213,7 +217,7 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
           ) : searchField}
           {props.conditions}
           {props.status}
-          {countLine === null || props.countTrailing == null ? countLine : (
+          {countLine === null ? null : props.countTrailing == null ? <View style={styles.countLineText}>{countLine}</View> : (
             <View style={styles.countLine} {...(props.testID === undefined ? {} : { testID: `${props.testID}:countLine` })}>
               <View style={styles.countLineText}>{countLine}</View>
               {props.countTrailing}
@@ -268,9 +272,11 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center',
     gap: theme.space.s8,
   },
+  // Words on the page stand under its title, a step in from the sheets and controls.
   countLineText: {
-    flex: 1,
+    flexShrink: 1,
     minWidth: 0,
+    paddingLeft: PAGE_LIST_METRICS.headingOpticalInsetPx,
   },
   countDanger: {
     color: theme.colors.state.danger.textForeground,

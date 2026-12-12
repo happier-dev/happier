@@ -927,6 +927,7 @@ const deploymentSettingsTranslations = {
         ? 'Se eliminó 1 copia antigua'
         : `Se eliminaron ${count} copias antiguas`,
     prunedNothing: 'No hay nada que eliminar',
+    rolloutStrategy: 'Estrategia',
     rolloutRecreateShort: 'Reiniciar en sitio',
     rolloutStartFirstShort: 'Primero las nuevas',
     previewsTitle: 'Vistas previas',

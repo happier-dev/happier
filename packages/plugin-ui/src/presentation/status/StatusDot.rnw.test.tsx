@@ -54,6 +54,16 @@ describe('HappierStatusDot', () => {
     }
   });
 
+  it('draws a warning as its own shape, never a filled disc', () => {
+    const mounted = mountThroughReactNativeWeb(<HappierStatusDot color="rgb(217, 119, 6)" glyph="warning" size={14} testID="status" />);
+    try {
+      expect(byTestId(mounted.container, 'status')!.querySelector('svg')).not.toBeNull();
+      expect(byTestId(mounted.container, 'status')!.style.backgroundColor).toBe('');
+    } finally {
+      mounted.unmount();
+    }
+  });
+
   it('draws no ring when no halo is asked for', () => {
     const mounted = mountThroughReactNativeWeb(<HappierStatusDot color="red" size={8} testID="status-dot" />);
     try {

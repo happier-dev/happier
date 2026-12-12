@@ -559,6 +559,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         copyName: ({ name }: { name: string }) => `${name} (копия)`,
         short: "Пресеты",
         title: "Пресеты машин",
+        emptyTitle: "Пресетов пока нет",
         empty: "Сохраняйте выбор, по которому создаёте машины.",
         loading: "Загрузка пресетов…",
         loadFailed: "Не удалось загрузить пресеты. Попробуйте ещё раз.",

@@ -124,7 +124,8 @@ export function DeploymentProjectChoiceGroups(props: Readonly<{
           else if (id) { model.setNewProject(false); model.setSourceId(id); }
         }}
         itemTrigger={{
-          title: t('capabilities.store.appPage.projectTitle'),
+          // The section is named Project; its first row says what the choice does, never "Project" twice.
+          title: t('memoryContext.memory.sheetSaveTo'),
           placeholder: model.sources.status === 'loading' && model.sources.rows.length === 0
             ? t('capabilities.store.appPage.projectsLoading')
             : t('capabilities.store.appPage.projectPlaceholder'),

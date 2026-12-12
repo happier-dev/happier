@@ -23877,7 +23877,7 @@ const enProjects = {
       preparation: deploymentPreparationTranslations['en'],
       settingsSections: deploymentSettingsTranslations['en'],
       platformLink: deploymentPlatformLinkTranslations['en'],
-      targetLinkShareDescription: "Guests can read this Link's database and receipts, including after relink or Move. They can't edit.",
+      targetLinkShareDescription: "Guests can see this environment’s database and deploy receipts, even after it moves. They can’t change anything.",
       promotion: deploymentPromotionTranslations['en'],
       healthTitle: "Health",
       healthUp: "Passing",

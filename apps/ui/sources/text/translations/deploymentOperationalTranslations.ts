@@ -1,7 +1,7 @@
 import type { SupportedLanguage } from '../_all';
 
 const en = {
-  imageDistribution: "Each server fetches the images for its platform before rollout. Builds run on the build Machine, natively or with slower emulation. A registry with push and pull access distributes images; otherwise servers copy them directly from the build Machine.",
+  imageDistribution: "Built for each server’s platform on the build machine; another platform builds more slowly. Servers pull them from your registry, or copy them from the build machine.",
   migrationTitle: 'Migrations',
   migrationBody: 'Run one command in the candidate service before it starts serving. Rollback never runs it again.',
   migrationService: 'Service',

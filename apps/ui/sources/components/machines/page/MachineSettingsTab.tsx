@@ -163,6 +163,7 @@ function MachineSettingsBody(
           machine: props.machineName,
         })}
         columns={2}
+        surface="sheet"
       >
         <MachineTerminalCard
           serverId={serverId}
@@ -220,6 +221,7 @@ function MachineSettingsBody(
         title={t(`${s}.workTitle`)}
         description={t(`${s}.workDescription`)}
         columns={2}
+        surface="sheet"
       >
         <MachineComputerUseCard
           serverId={serverId}
@@ -247,6 +249,7 @@ function MachineSettingsBody(
           machine: props.machineName,
         })}
         columns={2}
+        surface="sheet"
       >
         <SettingCard
           testID="machine-settings-guard-row"
@@ -292,6 +295,7 @@ function MachineSettingsBody(
         title={t(`${s}.upkeepTitle`)}
         description={t(`${s}.upkeepDescription`)}
         columns={2}
+        surface="sheet"
       >
         <SettingCard
           testID="machine-settings-connection"

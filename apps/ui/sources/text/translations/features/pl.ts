@@ -922,6 +922,7 @@ const deploymentSettingsTranslations = {
     pruneAction: 'Usuń',
     pruned: ({ count }) => `Usunięto stare kopie: ${count}`,
     prunedNothing: 'Nic ponad to, co zachowujesz',
+    rolloutStrategy: 'Strategia',
     rolloutRecreateShort: 'Restart na miejscu',
     rolloutStartFirstShort: 'Najpierw nowe',
     previewsTitle: 'Podglądy',

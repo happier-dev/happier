@@ -929,6 +929,7 @@ const deploymentSettingsTranslations = {
         ? 'S’ha eliminat 1 còpia antiga'
         : `S’han eliminat ${count} còpies antigues`,
     prunedNothing: 'No hi ha res per eliminar',
+    rolloutStrategy: 'Estratègia',
     rolloutRecreateShort: 'Reinicia al lloc',
     rolloutStartFirstShort: 'Primer les noves',
     previewsTitle: 'Previsualitzacions',

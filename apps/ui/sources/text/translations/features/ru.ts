@@ -932,6 +932,7 @@ const deploymentSettingsTranslations = {
     pruneAction: 'Удалить',
     pruned: ({ count }) => `Удалено старых копий: ${count}`,
     prunedNothing: 'Нечего удалять',
+    rolloutStrategy: 'Стратегия',
     rolloutRecreateShort: 'Перезапуск на месте',
     rolloutStartFirstShort: 'Сначала новые',
     previewsTitle: 'Превью',

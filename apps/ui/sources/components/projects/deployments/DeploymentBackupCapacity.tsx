@@ -67,9 +67,10 @@ export function useBackupPathCapacity(serverId: string, machineId: string | unde
 
 export function BackupPathCapacityReview(props: Readonly<{ capacity?: StoragePathCapacityV1; machine: string; testID: string }>) {
   const { capacity } = props;
-  if (!capacity) return <Item testID={`${props.testID}.capacityReview`} mode="info"
+  // What can't be said is a state line, never a row that reads like another setting.
+  if (!capacity) return <SurfaceStateCard testID={`${props.testID}.capacityReview`} size="line" kind="unavailable"
     title={t('projects.deployments.settingsSections.setupCapacityUnknown')}
-    subtitle={t('projects.deployments.settingsSections.setupCapacityAtBackupMachine')} />;
+    reason={t('projects.deployments.settingsSections.setupCapacityAtBackupMachine')} />;
   // A read that couldn't say goes through the page's failure line: the sentence names where, the code stays behind Details.
   if (capacity.status !== 'known') return <SurfaceStateCard testID={`${props.testID}.capacity`} size="line" kind="unavailable"
     title={t('projects.deployments.settingsSections.setupCapacityUnknown')}

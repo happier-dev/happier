@@ -559,6 +559,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         copyName: ({ name }: { name: string }) => `${name} copia`,
         short: "Preimpostazioni",
         title: "Preset di macchina",
+        emptyTitle: "Ancora nessuna preimpostazione",
         empty: "Salva le scelte che usi per creare macchine.",
         loading: "Caricamento dei preset…",
         loadFailed: "Impossibile caricare i preset. Riprova.",

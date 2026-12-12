@@ -611,7 +611,7 @@ function BrowserHeader(props: Readonly<{
                 ) : null}
             </> : undefined}
             // A phone's view switch ends the count line; with nothing listed there is no line and nothing to switch.
-            countTrailing={phone ? props.viewSwitch : undefined}
+            countTrailing={phone ? <View style={{ marginLeft: 'auto' }}>{props.viewSwitch}</View> : undefined}
         />
     );
 }

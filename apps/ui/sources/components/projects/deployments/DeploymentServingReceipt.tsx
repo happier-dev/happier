@@ -388,12 +388,12 @@ export const DeploymentServingReceipt = React.memo(
               // The log folded into one line (lab siaR3 `r3-rcpt`): what the deploy did, how it was built, and its log.
               <View style={styles.receiptLine} testID="project-deployments.environment.serving.built">
                 {built.glyph ? <WorkStatusGlyph status={built.glyph} testIDSuffix="deployment-serving-built" /> : null}
-                {/* A phone wraps the line rather than cutting the builder's name (R10 D12: "Built on NLDW6-…"). */}
+                {/* A phone wraps the line rather than cutting the builder's name (R10 D12: "Built on NLDW6-…"); there the
+                    log stands beside the wrapped words, so no separator trails them. */}
                 {built.text ? <Text variant="meta" numberOfLines={props.phone ? 2 : 1} style={styles.receiptText}>
-                  {/* The separator keeps to the last word (a no-break space), so a wrapped phone line never ends on a lone "·". */}
                   {built.image ? <>{`${built.text} · `}<Text variant="meta" style={styles.receiptIdentifier}>
-                    {built.railpack || hasLog ? `${built.image}\u00A0·` : built.image}</Text></>
-                    : built.railpack || hasLog ? `${built.text}\u00A0·` : built.text}
+                    {!props.phone && (built.railpack || hasLog) ? `${built.image}\u00A0·` : built.image}</Text></>
+                    : !props.phone && (built.railpack || hasLog) ? `${built.text}\u00A0·` : built.text}
                 </Text> : null}
                 {built.railpack || hasLog ? <TextLinkButton testID="project-deployments.environment.serving.log" tone="quiet" size="meta"
                   label={t(built.railpack ? 'projects.deployments.preparation.railpack.buildPlan' : 'projects.deployments.deployLog')}

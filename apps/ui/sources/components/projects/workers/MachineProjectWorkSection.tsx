@@ -467,8 +467,9 @@ export function MachineAcceptWorkCard(props: MachineWorkCardProps) {
   );
   const failedRead = state.kind === 'refused' || state.kind === 'error';
   // The card's line says where new work stands now (and while it is read, that it is being read).
+  // A read that failed says so in its own line below, never that it is still loading.
   const acceptingState = !value
-    ? t('common.loading')
+    ? failedRead ? undefined : t('common.loading')
     : value.accepting
       // The switch says Accepting; the line says what that means.
       ? t('projectWorkers.acceptingDetail')

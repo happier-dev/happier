@@ -915,6 +915,7 @@ const deploymentSettingsTranslations = {
     pruneAction: '移除',
     pruned: ({ count }) => `已移除 ${count} 个旧备份`,
     prunedNothing: '没有超出保留数量的备份',
+    rolloutStrategy: '策略',
     rolloutRecreateShort: '原地重启',
     rolloutStartFirstShort: '先启动新副本',
     previewsTitle: '预览',

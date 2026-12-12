@@ -574,6 +574,7 @@ export const managedMachinesEn = {
         copyName: ({ name }: { name: string }) => `${name} copy`,
         short: "Presets",
         title: "Machine presets",
+        emptyTitle: "No presets yet",
         empty: "Save the choices you use to create machines.",
         loading: "Loading machine presets…",
         loadFailed: "Machine presets couldn’t load. Try again.",

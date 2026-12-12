@@ -440,7 +440,7 @@ export const deploymentEditorsTranslations = {
     definitionPrimaryService: "Primary service",
     versionDeployed: "Deployed definition",
     versionCurrent: "Current definition",
-    comparisonNeedsCheckout: "Open a checkout for this Source to compare versions or load a pull request head.",
+    comparisonNeedsCheckout: "Open a checkout of this project to compare versions or load a pull request.",
     checkoutUnreadable: ({ machine }) => `Couldn’t read your checkout on ${machine}. Refresh once it’s answering.`,
     openYourCheckout: "Open your checkout",
     compareInCheckout: "Compare versions and load pull request heads from your checkout of this Source.",

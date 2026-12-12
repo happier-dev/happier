@@ -66,6 +66,8 @@ const STATUS_GLYPH_PATHS: Partial<Record<HappierIconName, readonly string[]>> = 
   failure: ['M12 7.6v5M12 16.2h.01'],
   pause: [],
   unavailable: ['M4.5 15V7A1.5 1.5 0 0 1 6 5.5h12A1.5 1.5 0 0 1 19.5 7v8M3 18.5h18', 'm4 3.5 16 16'],
+  // A step that needs fixing (DNS points elsewhere): a triangle, apart from the failure ring.
+  warning: ['M12 4.5 3.6 19h16.8Z', 'M12 10v4M12 16.5h.01'],
   waiting: ['M7 3.5h10M7 20.5h10', 'M8 3.5c0 4.2 4 5.2 4 8.5s-4 4.3-4 8.5M16 3.5c0 4.2-4 5.2-4 8.5s4 4.3 4 8.5'],
   check: ['m8.6 12.2 2.3 2.3 4.6-4.8'],
   mention: ['M15.5 12v1.3a2.7 2.7 0 0 0 5.4 0V12a8.9 8.9 0 1 0-3.6 7.2'],
