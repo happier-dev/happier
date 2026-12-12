@@ -57,7 +57,7 @@ describe('authQRWait runtime active gating', () => {
         appState.currentState = 'background';
         vi.useFakeTimers();
 
-        const keypair = generateAuthKeyPair();
+        const keypair = await generateAuthKeyPair();
         const issuedAtMs = Date.now();
         const expiresAtMs = issuedAtMs + 5_000;
         const outPromise = authQRWait(keypair, target, {
@@ -86,7 +86,7 @@ describe('authQRWait runtime active gating', () => {
         appState.currentState = 'background';
         vi.useFakeTimers();
 
-        const keypair = generateAuthKeyPair();
+        const keypair = await generateAuthKeyPair();
         const issuedAtMs = Date.now();
         const expiresAtMs = issuedAtMs + 60_000;
         const controller = new AbortController();
@@ -114,7 +114,7 @@ describe('authQRWait runtime active gating', () => {
         appState.currentState = 'active';
         const schedule = vi.spyOn(globalThis, 'setTimeout');
         endpointFetchMock.mockImplementation(async () => Response.json({ state: 'requested' }));
-        const keypair = generateAuthKeyPair();
+        const keypair = await generateAuthKeyPair();
         const issuedAtMs = Date.now();
         const controller = new AbortController();
         const outPromise = authQRWait(keypair, target, {

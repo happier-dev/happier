@@ -8,7 +8,6 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch'
 import tweetnacl from 'tweetnacl';
 import { sealTerminalProvisioningV3Payload, sealTerminalProvisioningV3TokenOnlyPayload } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import { encodeBase64 } from '@/encryption/base64';
-import { generateAuthKeyPair } from './qrStart';
 
 import { authApproveAtEndpoint } from './approve';
 
@@ -26,7 +25,8 @@ describe('authApproveAtEndpoint explicit target', () => {
     beforeEach(() => {
         mocks.endpointFetch.mockReset();
         setRuntimeFetch(mocks.endpointFetch);
-        publicKey = generateAuthKeyPair().publicKey;
+        // The requesting terminal is the CLI, which pairs with a NaCl box key (remoteTerminalEnrollment).
+        publicKey = tweetnacl.box.keyPair.fromSecretKey(tweetnacl.randomBytes(32)).publicKey;
         const createdAtMs = Date.now();
         const input = { terminalEphemeralPublicKey: publicKey, pairingSecret: new Uint8Array(32).fill(7),
             createdAtMs, expiresAtMs: createdAtMs + 60_000, randomBytes: tweetnacl.randomBytes };

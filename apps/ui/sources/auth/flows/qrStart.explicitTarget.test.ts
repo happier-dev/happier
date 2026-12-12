@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
 import { authQRStart, generateAuthKeyPair } from './qrStart';
 import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { getHomeEnrollmentTokenRecipientProfile, readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
+import { encodeBase64 } from '@/encryption/base64';
 
 const endpointFetchMock = vi.hoisted(() => vi.fn());
 describe('authQRStart explicit target', () => {
@@ -26,10 +27,13 @@ describe('authQRStart explicit target', () => {
         resetRuntimeFetch();
     });
 
-    it('generates an X25519 public key from the retained secret scalar', async () => {
+    it('generates the requester key the Home enrollment profile selects, with its retained secret', async () => {
         const keypair = await generateAuthKeyPair();
-        expect(keypair.secretKey).toHaveLength(tweetnacl.box.secretKeyLength);
-        expect(keypair.publicKey).toEqual(tweetnacl.box.keyPair.fromSecretKey(keypair.secretKey).publicKey);
+        expect(keypair.secretKey.length).toBeGreaterThan(0);
+        expect(readHomeEnrollmentTokenRecipient(encodeBase64(keypair.publicKey))).toEqual({
+            profile: getHomeEnrollmentTokenRecipientProfile(),
+            publicKey: keypair.publicKey,
+        });
     });
 
     it('sends the enrollment request to the explicit Home endpoint without consulting the active server', async () => {
