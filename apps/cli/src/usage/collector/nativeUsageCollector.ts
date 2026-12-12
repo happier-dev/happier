@@ -174,7 +174,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         ready?: Publication,
         backfillUnavailable = false,
     ) {
-        if (!isActive(life) || (!last && !ready && !backfillUnavailable)) return;
+        if (!isActive(life) || (!last && !ready && !backfillUnavailable && !life.importRun)) return;
         // The passes admit disjoint rows. Preserve a typed refusal from
         // either pass ahead of generic failures while the refused row is pending.
         const readyFailure = ready?.failure;

@@ -832,6 +832,9 @@ describe('consented native accounting collector', () => {
                     expect(await Promise.all(publishedViews)).toEqual([started, ...progress, [expect.objectContaining({
                         status: 'ready', pendingCount: 0,
                     })]]);
+                    expect((await store.load()).sources[0]?.latestImport).toMatchObject({
+                        status: 'complete', sessionCount: mode === 'invalidate_paid' ? 1 : 0,
+                    });
                     expect((await budgetRegistry.getLiveWorkProducer().read()).items).toHaveLength(1);
                 } finally { releaseRead(); releaseOtherWork(); await collector.dispose(); }
                 return;
