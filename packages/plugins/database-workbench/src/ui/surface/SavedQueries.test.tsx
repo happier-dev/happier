@@ -205,7 +205,7 @@ async function mountConsole(
     teams?: readonly { id: string; name: string }[];
     showRail?: boolean;
     readRailPage?: (cursor?: string) => Promise<JsonValue>;
-    createAnalyticsView?: (input: JsonValue) => JsonValue;
+    createAnalyticsView?: (input: PluginUiTestkitExecuteActionInput['input']) => JsonValue;
   }>,
 ) {
   const remote = await daemon();

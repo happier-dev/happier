@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createCanonicalJsonSigningInput, type JsonValue } from '@happier-dev/plugin-sdk';
-import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import type { StorageScopeService } from '@happier-dev/plugin-sdk/storage';
+import { createWorkbenchAccountCollectionFixture } from './accountCollections.testkit.js';
 import { databaseConnections } from './databaseConnections.js';
 import {
   migrateManualDatabaseTargets,
@@ -45,7 +45,7 @@ describe('Database-Workbench migrateManualDatabaseTargets batch cost contract (W
       },
     };
 
-    const { collection } = createInMemoryAccountCollection({
+    const { collection } = createWorkbenchAccountCollectionFixture({
       definition: databaseConnections,
       pluginId: 'happier.database',
     });

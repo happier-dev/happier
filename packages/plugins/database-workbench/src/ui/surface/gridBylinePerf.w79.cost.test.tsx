@@ -4,7 +4,7 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it } from 'vitest';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
-import type { CollectionAnatomy } from '@happier-dev/plugin-ui';
+import type { CollectionAnatomy, PluginTranslate } from '@happier-dev/plugin-ui';
 import { createWorkbenchInstance, workbenchTargetKey } from '../workbench.js';
 import type { WorkbenchClient, WorkbenchLocation } from '../models.js';
 import { WorkbenchProvider, useWorkbenchDraft } from '../hooks.js';
@@ -12,13 +12,13 @@ import { useGridAnatomy, type GridColumn, type GridRow } from './grid.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const translate = (_key: string, fallback: string) => fallback;
+const translate: PluginTranslate = (key, fallback) => fallback ?? key;
 
 describe('Flow #31A Database Workbench grid byline & draft counts performance cost contracts', () => {
     it('useGridAnatomy byline exits early after BYLINE_VALUES (3) on wide tables instead of mapping all trailing columns', async () => {
         const totalColumns = 60;
         const columns: GridColumn[] = [
-            { name: 'id', typeLabel: 'bigint', kind: 'number', primaryKey: 1 },
+            { name: 'id', typeLabel: 'bigint', kind: 'number', primaryKey: true },
             ...Array.from({ length: totalColumns - 1 }, (_, idx) => ({
                 name: `col_${idx + 1}`,
                 typeLabel: 'text',
@@ -71,7 +71,7 @@ describe('Flow #31A Database Workbench grid byline & draft counts performance co
 
             // Reset counter after initial width measurement
             cellReads = 0;
-            const phoneByline = capturedAnatomy!.byline!(row, {});
+            const phoneByline = capturedAnatomy!.byline!(row, { fieldColumns: false });
             expect(phoneByline).toBe('val_1 · val_2 · val_3');
             // BEFORE: rest.map(...) touched all 59 trailing cells (cellReads >= 59).
             // AFTER: early-exit loop stops after 3 matching cells (cellReads <= 4).
@@ -79,7 +79,7 @@ describe('Flow #31A Database Workbench grid byline & draft counts performance co
 
             // Desktop table layout skips byline completely
             cellReads = 0;
-            expect(capturedAnatomy!.byline!(row, { fieldColumns: true } as never)).toBeNull();
+            expect(capturedAnatomy!.byline!(row, { fieldColumns: true })).toBeNull();
             expect(cellReads).toBe(0);
         } finally {
             await act(async () => {

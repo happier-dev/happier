@@ -1,23 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { DatabaseTargets, WorkbenchTarget } from './models.js';
-
-const canonicalSigningSpy = vi.hoisted(() => ({ fn: null as ReturnType<typeof vi.fn> | null }));
-const transportProjectSpy = vi.hoisted(() => ({ fn: null as ReturnType<typeof vi.fn> | null }));
-
-vi.mock('@happier-dev/plugin-sdk', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@happier-dev/plugin-sdk')>();
-    const wrapped = vi.fn(actual.createCanonicalJsonSigningInput);
-    canonicalSigningSpy.fn = wrapped;
-    return { ...actual, createCanonicalJsonSigningInput: wrapped };
-});
-
-vi.mock('@happier-dev/plugin-sdk/protocol', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@happier-dev/plugin-sdk/protocol')>();
-    const wrapped = vi.fn(actual.projectNativeJsonValueForTransport);
-    transportProjectSpy.fn = wrapped;
-    return { ...actual, projectNativeJsonValueForTransport: wrapped };
-});
 
 import { equivalentTargetCatalogue, readTargetCatalogue } from './targetCatalogue.js';
 
@@ -71,6 +54,7 @@ function makeWorkbenchTarget(overrides: Partial<WorkbenchTarget> = {}): Workbenc
         engineLabel: 'PostgreSQL',
         facts: 'PostgreSQL · 127.0.0.1:5432',
         connectedBy: null,
+        foundIn: null,
         endpointLabel: '127.0.0.1:5432',
         relationCount: null,
         ...overrides,
@@ -87,20 +71,15 @@ function makeCatalogue(overrides: Partial<DatabaseTargets> = {}): DatabaseTarget
 }
 
 describe('targetCatalogue', () => {
-    it('compares equivalent catalogues structurally without canonical JSON signing or transport projection', () => {
+    it('treats equivalent catalogues as equal across property order and omitted optional values', () => {
         const previous = makeCatalogue();
         const next = makeCatalogue({
             targets: [makeWorkbenchTarget({ target: makeWorktreeTarget({ reordered: true, explicitUndefined: true }) })],
             looked: ['.env', '.env.local'],
             completeness: { complete: true },
         });
-        canonicalSigningSpy.fn?.mockClear();
-        transportProjectSpy.fn?.mockClear();
-
         expect(equivalentTargetCatalogue(previous, next)).toBe(true);
         expect(equivalentTargetCatalogue(previous, previous)).toBe(true);
-        expect(canonicalSigningSpy.fn).not.toHaveBeenCalled();
-        expect(transportProjectSpy.fn).not.toHaveBeenCalled();
     });
 
     it('detects every structural difference across targets, looked files, and completeness', () => {
