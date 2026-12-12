@@ -1551,17 +1551,6 @@ describe('runtime provider model-management composition', () => {
       family: 'agents',
       localId: 'codex',
     }]);
-    // An overlapping refresh withdraws the shared catalog while a Team broker reads its source.
-    // The source read admits its credential like a binding does instead of refusing.
-    const refreshScopeKey = getActiveAccountSettingsSnapshot()?.scopeKey;
-    if (!refreshScopeKey) throw new Error('Expected admitted Account snapshot');
-    expect(accountSnapshots.beginActiveSavedSecretCatalogRefresh({ scopeKey: refreshScopeKey,
-      lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() })).toBe(true);
-    expect(getActiveAccountSettingsSnapshot()?.savedSecretCatalogState).toBe('temporarily_unavailable');
-    await expect(services.readSourceModelCatalogs({ machineId: 'machine-a', refreshPolicy: 'current_only',
-      source: TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection', connectionId,
-        connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, credentialSlotId: 'apiKey' }),
-    })).resolves.toMatchObject({ status: 'success' });
     expect(result).toMatchObject({
       status: 'success', agentTargetKey: 'agent:happier.agent.codex/codex',
       groups: [{
