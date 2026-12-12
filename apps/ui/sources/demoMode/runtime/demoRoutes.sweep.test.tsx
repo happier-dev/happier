@@ -625,6 +625,11 @@ async function renderRoute(file: string, load: (typeof routes)[number][1],
             window.history.replaceState(null, '', location);
             navigation.redirect = null;
             const { default: Screen } = await route.load();
+            // A route's demand-loaded Store kind surfaces are module graphs of their own; load them with the route so the
+            // bounded settle wait below covers rendering, not the cold import of a first-in-run route.
+            const { listStoreKindContributions, storeKindSurfaceLoader } = await import('@/components/store/catalog/storeKindContributions');
+            await Promise.all([...listStoreKindContributions(null).map(kind => kind.key), 'contributed-kind']
+                .map(key => storeKindSurfaceLoader(key)()));
             const outlet = await withRouteLayouts(route.file, <Screen />);
             const key = routeKey(route.file);
             await React.act(async () => {
