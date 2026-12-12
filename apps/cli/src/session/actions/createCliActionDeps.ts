@@ -884,8 +884,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
       if (!store) return executionRunActionFailure('client_required');
       const handle = await withProjectHome(() => store.readForUpdate(environment.contentArtifactId, { signal: context.signal,
         prepareRecipients: false, includeSharedAudience: false,
-        ...(authorization && !requester ? { authorizationHeaders: request => resolveAccountStorageHeaders(
-          context, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, request) } : {}),
+        ...(authorization && !requester ? { authorizationHeaders: async request => {
+          const headers = await resolveAccountStorageHeaders(context, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, request);
+          if (!headers) throw createActionExecuteFailureError(executionRunActionFailure('action_forbidden'));
+          return headers;
+        } } : {}),
       }));
       if (!handle) return executionRunActionFailure('deployment_content_unavailable');
       if (handle.storageMode === 'plain') return {};

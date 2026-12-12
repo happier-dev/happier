@@ -1370,6 +1370,7 @@ export function createAccountArtifactStore(params: Readonly<{
     artifact: AccountArtifact;
     storageMode: Codec['mode'];
     prepareJsonUpdate: (content: Pick<AccountArtifact, 'header'> & Readonly<{ body: ArtifactBodyV1; beforeWrite?: () => void | Promise<void> }>) => ReturnType<typeof prepareJsonUpdate>;
+    sealArtifactJsonBody: (body: string) => string;
     openAssociatedContent: (input: Readonly<{ artifactId: string; expectedRevision: AccountArtifactRevision; content: ArtifactAssociatedStoredContent }>) => unknown;
     sealAssociatedContent: (input: Readonly<{ artifactId: string; expectedRevision: AccountArtifactRevision; value: unknown }>) => ArtifactAssociatedStoredContent;
     associatedContentCommitment: (domain: string, components: readonly string[]) => string;
@@ -1398,6 +1399,10 @@ export function createAccountArtifactStore(params: Readonly<{
           expectedRevision: { headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion },
           ...(options?.signal ? { signal: options.signal } : {}),
           ...(options?.authorizationHeaders ? { authorizationHeaders: options.authorizationHeaders } : {}) }, stored, codec),
+      sealArtifactJsonBody: body => {
+        options?.signal?.throwIfAborted();
+        return codec.encode({ body });
+      },
       /** The admitted resource supplies its mode/key, never the recipient Account's codec. */
       openAssociatedContent: (input): unknown => {
         assertAssociatedResource(input);

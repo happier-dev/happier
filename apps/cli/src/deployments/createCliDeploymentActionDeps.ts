@@ -462,7 +462,9 @@ export function createCliDeploymentActionDeps(params: Readonly<{
         failureCause: projectActionFailureCauseV1({ code: rollback.code, status: response.status }, 'home.database.transaction') });
       const storageRefusal = readHomeStorageRefusal(response);
       if (storageRefusal) return withProviderEffect(storageRefusal);
-      const parsed = (approvalMetadata ? DeploymentApprovalEnvironmentResultV1Schema : actionId === 'deployments.environments.create'
+      const telemetrySave = preparedHostedTelemetry
+        ? DeploymentActionOutputSchemasV1[DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1].safeParse(response.data) : undefined;
+      const parsed = telemetrySave ?? (approvalMetadata ? DeploymentApprovalEnvironmentResultV1Schema : actionId === 'deployments.environments.create'
         ? DeploymentEnvironmentCreateResultV1Schema : DeploymentActionOutputSchemasV1[actionId]).safeParse(response.data);
       if (!parsed.success && providerVariables) return withProviderEffect(failure('outcome_unknown'));
       if (!parsed.success && (response.status === 401 || response.status === 403)) return projectUnsignedHomeAuthorizationHttpFailure(response.status);
@@ -505,12 +507,14 @@ export function createCliDeploymentActionDeps(params: Readonly<{
         return withProviderEffect(failure(parsed.data.error));
       if (actionId === 'deployments.environments.update' && 'ok' in parsed.data && parsed.data.ok && preparedUpdateArtifact)
         return { ...parsed.data, preparedArtifact: preparedUpdateArtifact };
-      if (preparedHostedTelemetry && 'ok' in parsed.data) {
-        if (!parsed.data.ok && 'error' in parsed.data) return failure(parsed.data.error);
-        if (preparedHostedTelemetry.eventsPublicKey && 'revision' in parsed.data && 'expectedRevision' in input
-            && typeof input.expectedRevision === 'number' && parsed.data.revision > input.expectedRevision) {
-          return { ...parsed.data, eventsPublicKey: preparedHostedTelemetry.eventsPublicKey };
+      if (telemetrySave?.success) {
+        const saved = telemetrySave.data;
+        if (!saved.ok) return failure(saved.error);
+        const eventsPublicKey = preparedHostedTelemetry?.eventsPublicKey;
+        if (eventsPublicKey && 'expectedRevision' in input && typeof input.expectedRevision === 'number' && saved.revision > input.expectedRevision) {
+          return { ...saved, eventsPublicKey };
         }
+        return saved;
       }
       if (actionId !== 'deployments.bindings.set' || !('ok' in parsed.data) || !parsed.data.ok
         || !preparedBindingArtifact) return parsed.data;
