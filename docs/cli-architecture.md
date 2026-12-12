@@ -643,6 +643,8 @@ validates process identity. An unverified publication remains explicit in status
 blocks service-update planning until authenticated presence can be observed. Initial startup-only
 locks outside an observable PID namespace,
 with no authenticated publication, cannot establish that namespace relationship.
+A matching version on an unverified publication cannot establish startup success.
+Both start commands use the same incumbent verification as lifecycle-lock acquisition.
 
 `multiDaemon.stopAllDaemonsBestEffort` attempts every durable publication under the home's
 servers directory, including removed profiles, all release-ring filenames, and startup-only

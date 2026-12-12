@@ -261,7 +261,7 @@ import { serializeDaemonInitialGoalForEnv, HAPPIER_DAEMON_INITIAL_GOAL_ENV_KEY }
 import { resolveExistingSessionAttachContext } from './sessionEncryption/resolveExistingSessionAttachContext';
 import { resolveWaitForAuthConfig } from './startup/waitForAuthConfig';
 import { ensureSessionDirectory } from './startup/ensureSessionDirectory';
-import { acquireDaemonStartupLock } from './startup/acquireDaemonStartupLock';
+import { acquireDaemonStartupLock, getDaemonStartupOwnerVerificationFailure } from './startup/acquireDaemonStartupLock';
 import { waitForInitialCredentials } from './startup/waitForInitialCredentials';
 import { resolveDaemonDiagnosticSubsystemGates } from './startup/diagnosticSubsystemGates';
 import { createDaemonEventLoopStallMonitor } from './diagnostics/daemonEventLoopStallMonitor';
@@ -1786,6 +1786,13 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
     } else if (machinePreflightDecision === 'skip_sync_preflight_for_self_restart') {
       logger.debug('[DAEMON RUN] Self-restart replacement detected matching daemon; skipping synchronous machine preflight and continuing takeover');
     } else if (machinePreflightDecision === 'run_sync_preflight') {
+      if (incumbent.status === 'starting') {
+        const failure = await getDaemonStartupOwnerVerificationFailure();
+        if (failure) {
+          process.stderr.write(failure.message + '\n');
+          throw new Error(failure.message);
+        }
+      }
       preflightMachineRegistration = await ensureMachineRegistered({
         api,
         machineId,
