@@ -638,7 +638,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
-  it('shows the Home refusal when the Account has no Voice allowance', async () => {
+  it('shows the Home refusal on cold Hosted Voice Start without a Machine-provided adapter', async () => {
     const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
     const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
     const { t } = await import('@/text');
@@ -657,8 +657,15 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     await environment.configureVoice({ ...voice, providers: { ...voice.providers, [providerId]: {
       ...provider, config: { ...provider.config as Readonly<Record<string, unknown>>, billingMode: 'happier' },
     } } });
-    const composed = await environment.createRuntime(browser);
-    const lifecycle = createVoiceSessionLifecycleController({ getRegistry: getVoiceAdapterRegistry });
+    const { createBuiltinVoiceAdapterAssembly } = await import('@/voice/adapters/registerBuiltinVoiceAdapters');
+    const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+    const releaseShell = publishCommittedAppShellPluginUiProjection(() => null, undefined, undefined, undefined,
+      provider => provider === HAPPIER_HOSTED_VOICE_PROVIDER_ID ? Promise.resolve() : null);
+    const assembly = createBuiltinVoiceAdapterAssembly();
+    const lifecycle = createVoiceSessionLifecycleController({
+      getRegistry: getVoiceAdapterRegistry,
+      activateProvider: id => assembly.activateProvider(id),
+    });
     lifecycle.setConfiguredProviderId(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
     setVoiceSessionLifecycleController(lifecycle);
     const unsubscribe = lifecycle.subscribe(() => setVoiceSessionSnapshot(lifecycle.getSnapshot()));
@@ -681,8 +688,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       unsubscribe();
       await lifecycle.dispose();
       setVoiceSessionLifecycleController(null);
-      await composed.runtime.dispose();
-      composed.hostLease.revoke();
+      await assembly.dispose();
+      releaseShell();
       browser.restore();
     }
   });

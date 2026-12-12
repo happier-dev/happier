@@ -1,3 +1,5 @@
+import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
+
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import type { PluginUiTranslationRuntime } from '@/sync/domains/plugins/ui/i18n';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -97,6 +99,8 @@ export function readCurrentAppShellPluginUiTranslationRuntime(projection: Plugin
 
 /** Borrows the activation owner's completion; reading it never starts another activation. */
 export function getCurrentAppShellVoiceProviderActivation(providerId: string): Promise<void> | null {
+    // The app's Hosted Voice assembly owns activation independently of Machine plug-ins.
+    if (providerId === HAPPIER_HOSTED_VOICE_PROVIDER_ID) return null;
     return committed?.getVoiceProviderActivation?.(providerId) ?? null;
 }
 
