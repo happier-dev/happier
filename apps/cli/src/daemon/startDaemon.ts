@@ -1775,7 +1775,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
 
     const incumbent = await inspectDaemonRunningStateAndCleanupStaleState();
     const machinePreflightDecision = resolveStartDaemonMachinePreflightDecision({
-      incumbent: incumbent.status,
+      incumbent,
       runningDaemonVersionMatches: daemonInspectionMatchesInstalledHappyVersion(incumbent, { expectedMachineId: machineId }),
       startupSource,
     });

@@ -8,14 +8,14 @@ export type StartDaemonMachinePreflightDecision =
   | 'acquire_lifecycle_lock';
 
 export function resolveStartDaemonMachinePreflightDecision(params: Readonly<{
-  incumbent: DaemonRunningInspection['status'];
+  incumbent: DaemonRunningInspection;
   runningDaemonVersionMatches: boolean;
   startupSource: DaemonStartupSource;
 }>): StartDaemonMachinePreflightDecision {
   if (params.startupSource === 'self-restart') {
     return 'skip_sync_preflight_for_self_restart';
   }
-  if (params.incumbent === 'not-running') return 'acquire_lifecycle_lock';
+  if (!('state' in params.incumbent)) return 'acquire_lifecycle_lock';
   if (params.runningDaemonVersionMatches) return 'run_sync_preflight';
-  return params.incumbent === 'running' ? 'stop_current_daemon' : 'acquire_lifecycle_lock';
+  return 'stop_current_daemon';
 }
