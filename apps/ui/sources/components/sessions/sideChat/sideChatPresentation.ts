@@ -196,7 +196,7 @@ export function createSideChatPresentation(
     function show(chat: SideChat) {
         const others = desktop ? chats.filter(entry => entry.address.sessionId !== chat.address.sessionId) : EMPTY_CHATS;
         update([
-            ...others.map(entry => chat.placement === 'docked' && entry.placement === 'docked' && !entry.collapsed
+            ...others.map(entry => !chat.collapsed && chat.placement === 'docked' && entry.placement === 'docked' && !entry.collapsed
                 ? { ...entry, collapsed: true } : entry),
             chat,
         ]);
@@ -351,12 +351,15 @@ export function createSideChatPresentation(
             if (!chats.some(entry => entry.address.sessionId === sessionId)) return;
             update(chats.filter(entry => entry.address.sessionId !== sessionId));
         },
-        place(sessionId: string, placement: SideChatPlacement) {
+        place(sessionId: string, placement: SideChatPlacement, options?: { remember: boolean }) {
             const existing = chats.find(chat => chat.address.sessionId === sessionId);
-            if (!existing || existing.placement === placement) return;
-            choosePlacement(placement);
+            if (!desktop || !existing) return false;
+            if (existing.placement === placement) return true;
+            const rememberChoice = options?.remember !== false;
+            if (rememberChoice) choosePlacement(placement);
             const alreadyFront = existing === chats.at(-1);
-            show({ ...existing, placement, collapsed: false, ...(alreadyFront ? {} : { zOrder: nextZOrder++ }) });
+            show({ ...existing, placement, collapsed: rememberChoice ? false : existing.collapsed, ...(alreadyFront ? {} : { zOrder: nextZOrder++ }) });
+            return true;
         },
         commitGeometry(sessionId: string, rect: FrameRect) {
             const existing = chats.find(entry => entry.address.sessionId === sessionId);
