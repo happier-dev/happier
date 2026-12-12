@@ -33,6 +33,12 @@ function github(pages) {
   const requests = [];
   const all = pages.flat();
   const capture = (command, args, options) => {
+    const output = respond(command, args, options);
+    // Node ends a child whose output passes maxBuffer, which defaults to 1 MiB.
+    if (Buffer.byteLength(output) > (options.maxBuffer ?? 1024 * 1024)) throw new Error(`spawnSync ${command} ENOBUFS`);
+    return output;
+  };
+  const respond = (command, args, options) => {
     requests.push([command, ...args]);
     if (command === 'unzip') return all.find(entry => entry.archive.equals(lastArchive)).archive.toString();
     assert.equal(command, 'gh');
@@ -80,6 +86,16 @@ test('native sources stay discoverable after the native archives expire', async 
   assert.deepEqual(await resume.resolveLatestProductionNativeBuildSources({ repository, capture: boundary.capture }), {
     android: { sourceSha: both.sourceSha, runId: 30 }, ios: { sourceSha: both.sourceSha, runId: 30 },
   });
+});
+
+// GitHub returned 1.5 MB for one page of release runs on 2026-12-12.
+test('native sources resolve from a run history larger than the default process buffer', async () => {
+  const both = origin(30, ['android', 'ios']);
+  const other = origin(40, [], { expoAction: 'ota' });
+  other.run.display_title = 'x'.repeat(1_600_000);
+  const boundary = github([[other, both]]);
+  const sources = await resume.resolveLatestProductionNativeBuildSources({ repository, capture: boundary.capture });
+  assert.deepEqual([sources.android.runId, sources.ios.runId], [30, 30]);
 });
 
 test('successful run and native artifact cannot replace failed native job proof', async () => {
