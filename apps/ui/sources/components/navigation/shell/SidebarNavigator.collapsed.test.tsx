@@ -545,6 +545,48 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
     expect(await at('/search')).toBeNull();
   });
 
+  it('fits the Workflow list by width until the person chooses, and remembers that choice only in the editor', async () => {
+    const { SidebarNavigator } = await import('./SidebarNavigator');
+    const { primeServerFeaturesSnapshot, deleteServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const serverId = getActiveServerSnapshot().serverId;
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse() } });
+    hoistedState.mockPathname = '/workflows/new';
+    hoistedState.mockWindowDimensions = { width: 1440, height: 900 };
+    const screen = await renderActionSidebar(<SidebarNavigator />);
+    const resize = (width: number) => act(async () => {
+      hoistedState.mockWindowDimensions = { width, height: 900 };
+      for (const listener of hoistedState.dimensionListeners) listener();
+    });
+    try {
+      expect(screen.findByTestId('app-shell-column-toggle')).not.toBeNull();
+      expect(columnPresented(screen.tree)).toBe(false);
+      await resize(1920);
+      expect(columnPresented(screen.tree)).toBe(true);
+      await resize(1440);
+      expect(columnPresented(screen.tree)).toBe(false);
+      await screen.pressByTestIdAsync('app-shell-column-toggle');
+      await waitForHomeGovernance(() => expect(columnPresented(screen.tree)).toBe(true));
+      await resize(1200);
+      expect(columnPresented(screen.tree)).toBe(true);
+      await screen.pressByTestIdAsync('app-shell-column-toggle');
+      await waitForHomeGovernance(() => expect(columnPresented(screen.tree)).toBe(false));
+      expect(mockLocalSettingsStore.sidebarCollapsed).toBe(false);
+    } finally {
+      await screen.unmount();
+    }
+    const reopened = await renderActionSidebar(<SidebarNavigator />);
+    try {
+      await resize(1920);
+      expect(reopened.findByTestId('app-shell-column-toggle')).not.toBeNull();
+      expect(columnPresented(reopened.tree)).toBe(false);
+    } finally {
+      await reopened.unmount();
+      deleteServerFeaturesSnapshot(serverId);
+    }
+  });
+
   it('toggles the column from the title strip and keeps the rail', async () => {
     const { SidebarNavigator } = await import('./SidebarNavigator');
     const tree = (await renderActionSidebar(<SidebarNavigator />)).tree;

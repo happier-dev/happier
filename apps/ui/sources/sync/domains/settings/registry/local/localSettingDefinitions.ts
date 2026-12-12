@@ -274,6 +274,12 @@ const localSettingInputs = {
         description: 'Collapse the permanent sidebar on tablets',
         storageScope: 'local',
     },
+    workflowEditorSidebarVisible: {
+        schema: z.enum(['auto', 'shown', 'hidden']),
+        default: 'auto',
+        description: 'Remember the Workflow list visibility while editing',
+        storageScope: 'local',
+    },
     titleStripThemeToggleVisible: {
         schema: z.boolean(),
         default: true,

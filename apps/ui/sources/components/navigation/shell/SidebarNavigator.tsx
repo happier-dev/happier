@@ -1,12 +1,12 @@
 import { usePaneGeometry, writePaneGeometry } from '@/sync/domains/state/paneGeometryUiState';
 import * as React from 'react';
-import { Stack } from 'expo-router';
+import { Stack, usePathname } from 'expo-router';
 import { View, useWindowDimensions, Platform } from 'react-native';
 import { getStorage, useActiveServerAccountScope, useLocalSetting } from '@/sync/domains/state/storage';
 import { ResizableDockedPane, type ResizableDockedPaneCommitMeta } from '@/components/ui/panels/ResizableDockedPane';
 import { resolveFoldAlignedSidebarWidthPx, resolveSidebarDockMaxWidthPx, SIDEBAR_DEFAULT_WIDTH_PX, SIDEBAR_DOCK_MIN_WIDTH_PX } from './sidebarSizing';
 import { AppRail } from './appRail/AppRail';
-import { HappierColumnLeadContext, useHappierColumnOfferClaims, type HappierColumnOffer } from '@happier-dev/plugin-ui/presentation';
+import { HappierColumnLeadContext, HAPPIER_PAGE_METRICS, useHappierColumnOfferClaims, type HappierColumnOffer } from '@happier-dev/plugin-ui/presentation';
 import { AppSidebarNavigation, AppSidebarNavigationFoot, AppSidebarNavigationTop, createAppSidebarNavigationModelStore } from './appRail/AppSidebarNavigation';
 import { useNavigationPresentation } from './appRail/navigationPresentation';
 import { AppShellColumn } from './appRail/AppShellColumn';
@@ -15,6 +15,7 @@ import { AppShellTitleMoreSlot } from './appShellTail';
 import { AppShellPeekCovered, AppShellPeekLayer, AppShellPeekProvider } from './appRail/AppShellPeek';
 import { APP_RAIL_WIDTH_PX } from './appRail/appRailMetrics';
 import {
+    builtinAppShellColumn,
     resolveAppRailEntryColumn,
     type AppShellColumn as AppShellColumnModel,
     type AppShellShownColumn,
@@ -30,7 +31,10 @@ import { AppShellMaterialFrame, resolveColumnDrawnWidthPx } from './AppShellMate
 import { InboxSummaryProvider } from '@/hooks/inbox/useInboxSummary';
 import { AccountNoticeInvestigationBoundary } from '@/hooks/inbox/AccountNoticeInvestigationProvider';
 import { useShallow } from 'zustand/react/shallow';
-import { useOptionalWorkspaceNavigation, useWorkspaceNavigationActive, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { useOptionalWorkspaceNavigation, useWorkspaceFocusedPathnameSelector, useWorkspaceNavigationActive, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { matchWorkspaceDestinationRoute } from '@/components/appShell/workspace/workspaceRoutes';
+import { DEFAULT_SESSION_WIDTH_PX } from '@/components/ui/panels/paneBreakpoints';
+import { APP_SHELL_SHEET_INSET_PX } from './appShellMaterialPlane';
 import { useWorkspaceShellEnabled } from '@/components/appShell/workspace/useWorkspaceShellEnabled';
 import { WorkspaceShell } from '@/components/appShell/workspace/WorkspaceShell';
 import type { CompactAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
@@ -100,6 +104,14 @@ const TITLE_STRIP_TRAILING = <View style={TITLE_STRIP_TRAILING_ROW}><AppShellTit
 
 /** Sessions is the column people return to most: once shown it stays mounted, hidden while another destination is open. */
 const SESSIONS_COLUMN: AppShellColumnModel = { kind: 'builtin', id: 'sessions' };
+
+function selectWorkflowEditor(pathname: string | null): boolean | null {
+    if (pathname === null) return null;
+    const route = matchWorkspaceDestinationRoute(pathname)?.routeKey;
+    return route === 'workflows/new' || route === 'workflows/[id]' || route === 'workflows/edit';
+}
+
+const ignoreColumnVisibility = () => {};
 
 const ROUTE_STACK_OPTIONS = { lazy: false, headerShown: false } as const;
 const DESTINATION_STACK_OPTIONS = { ...ROUTE_STACK_OPTIONS, contentStyle: { backgroundColor: 'transparent' } } as const;
@@ -202,13 +214,16 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     workspaceActive: boolean;
     chromeStore: SidebarChromeStore;
     columnActionRef: React.MutableRefObject<SidebarColumnActionState>;
-    onSetColumnVisible: (visible: boolean) => void;
 }>) {
-    const { showSidebar, workspaceActive, chromeStore, columnActionRef, onSetColumnVisible } = props;
+    const { showSidebar, workspaceActive, chromeStore, columnActionRef } = props;
     const accountScope = useActiveServerAccountScope();
     const { execute, isCurrent } = useMountedActionExecution(accountScope);
     const { catalog, location } = useAppShellLocation();
-    const column = location.column;
+    const pathname = usePathname();
+    const workspaceEditor = useWorkspaceFocusedPathnameSelector(selectWorkflowEditor);
+    const workflowEditor = (workspaceEditor ?? selectWorkflowEditor(pathname)) === true
+        && catalog.some((destination) => destination.id === 'workflows');
+    const column = workflowEditor ? builtinAppShellColumn('workflows') : location.column;
     const resolvePeekColumn = React.useCallback((destinationId: string): AppShellShownColumn | null => {
         const destination = catalog.find((candidate) => candidate.id === destinationId);
         return destination ? resolveAppRailEntryColumn(destination) : null;
@@ -217,6 +232,7 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     const foldMetrics = useWindowFoldMetrics();
     const horizontalSafeArea = useHorizontalSafeArea();
     const sidebarCollapsed = useLocalSetting('sidebarCollapsed');
+    const workflowEditorSidebarVisible = useLocalSetting('workflowEditorSidebarVisible');
     const sidebarWidthPx = usePaneGeometry('sidebarWidthPx');
     const rightPanelPlacement = useLocalSetting('rightPanelPlacement');
     // Where the destinations stand (owner 2026-12-10): on the rail, or in the column, which then always stands while
@@ -248,19 +264,26 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
 
     const effectiveSidebarWidthPx = Math.min(sidebarMaxWidthPx, Math.max(SIDEBAR_DOCK_MIN_WIDTH_PX, sidebarWidthPx));
 
-    // The column shows when the open destination has one and the person has not hidden it; the rail
-    // stays either way. Hidden chrome reserves no horizontal space.
-    const columnShown = showSidebar && !sidebarCollapsed && navigationColumn.kind !== 'none';
+    const railWidthPx = railShown ? APP_RAIL_WIDTH_PX : 0;
+    const foldWidthPx = resolveFoldAlignedSidebarWidthPx({
+        foldMetrics,
+        sidebarStartPx: horizontalSafeArea.left + railWidthPx,
+    });
+    const editorWidthWithList = windowWidth - horizontalSafeArea.left - horizontalSafeArea.right
+        - railWidthPx - (foldWidthPx ?? effectiveSidebarWidthPx) - 2 * APP_SHELL_SHEET_INSET_PX;
+    // Keep room for the editor toolbar and its companion pane at their existing widths.
+    const editorFitsWithList = editorWidthWithList >= HAPPIER_PAGE_METRICS.toolbarFoldBelowWidthPx + DEFAULT_SESSION_WIDTH_PX;
+    const columnVisible = workflowEditor
+        ? (workflowEditorSidebarVisible === 'auto' ? editorFitsWithList : workflowEditorSidebarVisible === 'shown')
+        : !sidebarCollapsed;
+    const columnShown = showSidebar && columnVisible && navigationColumn.kind !== 'none';
     const sessionsShown = columnShown && navigationColumn.kind === 'builtin' && navigationColumn.id === 'sessions';
     // Retained from its first presentation until the shell itself goes (a phone layout has no column).
     const [sessionsRetained, setSessionsRetained] = React.useState(sessionsShown);
     if (sessionsShown && !sessionsRetained) setSessionsRetained(true);
     if (!showSidebar && sessionsRetained) setSessionsRetained(false);
     const sessionsMounted = sessionsShown || (sessionsRetained && showSidebar);
-    const foldAlignedSidebarWidthPx = columnShown ? resolveFoldAlignedSidebarWidthPx({
-        foldMetrics,
-        sidebarStartPx: horizontalSafeArea.left + (railShown ? APP_RAIL_WIDTH_PX : 0),
-    }) : null;
+    const foldAlignedSidebarWidthPx = columnShown ? foldWidthPx : null;
     const columnFocus = usePaneRegionFocusBoundary('navigation', columnShown);
     const sidebarWidth = React.useMemo(() => {
         if (!columnShown) return 0;
@@ -304,8 +327,8 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     }, [handleSidebarWidthCommit]);
 
     const handleToggleColumn = React.useCallback(() => {
-        fireAndForget(requestSetColumnVisible(sidebarCollapsed), { tag: 'SidebarNavigator.toggleColumn' });
-    }, [sidebarCollapsed, requestSetColumnVisible]);
+        fireAndForget(requestSetColumnVisible(!columnShown), { tag: 'SidebarNavigator.toggleColumn' });
+    }, [columnShown, requestSetColumnVisible]);
     useKeyboardShortcutHandlers(React.useMemo(() => showSidebar && navigationColumn.kind !== 'none'
         ? { 'shell.column.toggle': handleToggleColumn }
         : {}, [navigationColumn.kind, handleToggleColumn, showSidebar]));
@@ -419,25 +442,32 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
         titleStrip,
     ]);
 
+    const setColumnVisible = React.useCallback((visible: boolean) => {
+        getStorage().getState().applyLocalSettings(
+            workflowEditor ? { workflowEditorSidebarVisible: visible ? 'shown' : 'hidden' } : { sidebarCollapsed: !visible },
+            { source: 'ui' },
+        );
+    }, [workflowEditor]);
+
     React.useLayoutEffect(() => {
         columnActionRef.current = {
             present: showSidebar,
             visible: columnShown,
             available: navigationColumn.kind !== 'none',
-            setVisible: onSetColumnVisible,
+            setVisible: setColumnVisible,
         };
         chromeStore.setSnapshot(nextSnapshot);
-    }, [chromeStore, navigationColumn.kind, columnActionRef, columnShown, nextSnapshot, onSetColumnVisible, showSidebar]);
+    }, [chromeStore, navigationColumn.kind, columnActionRef, columnShown, nextSnapshot, setColumnVisible, showSidebar]);
 
     React.useLayoutEffect(() => () => {
         columnActionRef.current = {
             present: false,
             visible: false,
             available: false,
-            setVisible: onSetColumnVisible,
+            setVisible: ignoreColumnVisibility,
         };
         chromeStore.setSnapshot(PHONE_CHROME_SNAPSHOT);
-    }, [chromeStore, columnActionRef, onSetColumnVisible]);
+    }, [chromeStore, columnActionRef]);
 
     return null;
 });
@@ -518,14 +548,11 @@ const FullSidebarNavigator = React.memo(() => {
     // The title strip carries the top-row panes' tabs; the panes report where they sit under it.
     const [workspaceBarGeometry] = React.useState(createWorkspaceBarGeometry);
     const [chromeStore] = React.useState(createSidebarChromeStore);
-    const handleSetColumnVisible = React.useCallback((visible: boolean) => {
-        getStorage().getState().applyLocalSettings({ sidebarCollapsed: !visible }, { source: 'ui' });
-    }, []);
     const columnActionRef = React.useRef<SidebarColumnActionState>({
         present: false,
         visible: false,
         available: false,
-        setVisible: handleSetColumnVisible,
+        setVisible: ignoreColumnVisibility,
     });
     React.useEffect(() => registerShellColumnActionOwner('navigation', () => columnActionRef.current), []);
 
@@ -537,7 +564,6 @@ const FullSidebarNavigator = React.memo(() => {
                     workspaceActive={workspaceActive}
                     chromeStore={chromeStore}
                     columnActionRef={columnActionRef}
-                    onSetColumnVisible={handleSetColumnVisible}
                 />
             ) : null}
             <SidebarNavigatorShellFrame
