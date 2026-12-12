@@ -240,9 +240,7 @@ vi.mock('@/components/sessions/keyboardAvoidance/useComposerKeyboardLayout.nativ
     }),
 }));
 
-vi.mock('@/modal', () => ({
-    useOptionalModal: () => ({ isKeyboardLiftSuppressedByModal: false, state: { modals: [] } }),
-}));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
 vi.mock('@/modal/context/ModalBoundaryContext', () => ({
     useIsInsideModalBoundary: () => false,

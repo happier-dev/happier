@@ -49,8 +49,8 @@ vi.mock('./CurrentUiContextCommands', () => ({
     },
 }));
 
-vi.mock('@/modal', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('@/modal')>()),
+vi.mock('@/modal', async () => ({
+    ...(await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module,
     useVisibleModalKind: () => observerMetrics.visibleModalKind,
 }));
 

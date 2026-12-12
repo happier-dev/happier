@@ -9,17 +9,12 @@ const platformState = vi.hoisted(() => ({
 }));
 
 vi.mock('react-native', async () => {
-    const actual = await vi.importActual<typeof import('react-native')>('react-native');
-    return {
-        ...actual,
-        Platform: new Proxy(actual.Platform, {
-            get(target, prop, receiver) {
-                if (prop === 'OS') return platformState.os;
-                return Reflect.get(target, prop, receiver);
-            },
-        }),
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock({
+        // A getter keeps the platform readable from the mutable test state.
+        Platform: { get OS() { return platformState.os; } },
         useWindowDimensions: () => ({ width: 1280, height: 800, scale: 1, fontScale: 1 }),
-    };
+    });
 });
 
 vi.mock('@/utils/platform/responsive', () => ({

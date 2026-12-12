@@ -15,11 +15,8 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { getHomeAccountChangeDemandedServerIds, publishSessionRecordHistorySocketUpdate } from '@/sync/runtime/orchestration/homeAccountChange';
 import { SideChatSwitcher } from './SideChatSwitcher';
 
-vi.mock('react-native', async () => {
-    const { createRequire } = await import('node:module');
-    const load = createRequire(process.cwd() + '/package.json');
-    return load(load.resolve('react-native-web'));
-});
+vi.mock('react-native', async () =>
+    (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('react-native-reanimated', async () => {
     const { View, ScrollView, Text } = await import('react-native');

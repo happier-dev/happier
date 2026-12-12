@@ -31,9 +31,8 @@ vi.mock('@/sync/runtime/connectivity/serverReachabilitySupervisorPool', async (i
     isServerReachabilityNetworkAllowed: () => true,
     subscribeServerReachabilityNetworkAllowed: () => () => undefined,
 }));
-vi.mock('@/text', async (importOriginal) => ({
-    ...(await importOriginal<Record<string, unknown>>()),
-    t: (key: string, params?: { title?: string; count?: number }) =>
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
+    translate: (key, params) =>
         params?.title ? `${key}:${params.title}` : params?.count !== undefined ? `${key}:${params.count}` : key,
 }));
 
@@ -265,10 +264,10 @@ describe('Session follow UI render-cost contracts (real Zustand store)', () => {
             refresh: async () => snapshot,
             loading: false,
         };
-        const filterA = normalizeSessionListFilterV1({ scope: 'all_accessible', show: 'sessions' });
-        const filterB = normalizeSessionListFilterV1({ scope: 'my_work', show: 'sessions' });
-        const filterC = normalizeSessionListFilterV1({ scope: 'all_accessible', show: 'both' });
-        const filterD = normalizeSessionListFilterV1({ scope: 'my_work', show: 'both' });
+        const filterA = normalizeSessionListFilterV1({ scope: 'all_accessible', show: ['sessions'] });
+        const filterB = normalizeSessionListFilterV1({ scope: 'my_work', show: ['sessions'] });
+        const filterC = normalizeSessionListFilterV1({ scope: 'all_accessible', show: ['sessions', 'runs'] });
+        const filterD = normalizeSessionListFilterV1({ scope: 'my_work', show: ['sessions', 'runs'] });
         const rules = [
             { key: 'r1', filter: filterA },
             { key: 'r2', filter: filterA }, // duplicate of r1

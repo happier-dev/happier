@@ -11,7 +11,11 @@ import { resolveArtifactReadOnlyViewer } from '@/components/artifacts/artifactRe
 
 import { openStorePayloadPreview } from './storePayloadPreview';
 
-vi.mock('react-native', async () => vi.importActual('react-native-web'));
+// jsdom lays nothing out, so the browser's size observer has nothing to report.
+globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
+
+vi.mock('react-native', async () =>
+  (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock());
 
 it('opens a frozen Store Workflow in the shared viewer and keeps its exact public text', async () => {
   const payload = freezeRegistryWorkflowV1({

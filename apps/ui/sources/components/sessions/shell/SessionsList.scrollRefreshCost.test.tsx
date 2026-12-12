@@ -125,13 +125,13 @@ vi.mock('./search/SessionListSearchChrome', () => ({ SessionListSearchChrome: (p
 vi.mock('@/components/markdown/enriched/preloadEnrichedMarkdownRuntime', () => ({
     preloadEnrichedMarkdownRuntime: () => Promise.resolve(),
 }));
-vi.mock('@/sync/domains/state/storage', async importOriginal => ({
-    ...(await importOriginal<typeof import('@/sync/domains/state/storage')>()),
-    useActiveServerAccountScopeLifetime: (enabled: boolean) => {
-        draftLifetime.current ??= { scope: draftLifetime.scope, isCurrent: () => true };
-        return enabled ? draftLifetime.current : null;
-    },
-}));
+vi.mock('@/sync/domains/state/storage', async importOriginal =>
+    (await import('@/dev/testkit/mocks/storage')).createPartialStorageModuleMock(importOriginal, {
+        useActiveServerAccountScopeLifetime: (enabled: boolean) => {
+            draftLifetime.current ??= { scope: draftLifetime.scope, isCurrent: () => true };
+            return enabled ? draftLifetime.current : null;
+        },
+    }));
 vi.mock('@/hooks/session/sessionListLayoutIntent', () => ({
     useSessionListLayoutChoice: () => 'recent_activity',
 }));

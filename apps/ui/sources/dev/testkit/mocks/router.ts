@@ -16,6 +16,10 @@ export type { ExpoRouterParams, StackOptionsCapture, StackScreenOptions, StackSc
 export type ExpoRouterMockOptions = ExpoRouterRuntimeOptions;
 export { createStackOptionsCapture };
 
+export function loadActualExpoRouterModule(moduleId: 'expo-router' | 'expo-router/build/index') {
+    return vi.importActual<typeof import('expo-router')>(moduleId);
+}
+
 type RouterMethod<TArgs extends unknown[], TResult> = (...args: TArgs) => TResult;
 
 function isVitestMockFunction<TArgs extends unknown[], TResult>(

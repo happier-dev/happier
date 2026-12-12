@@ -130,17 +130,18 @@ vi.mock('react-native-safe-area-context', async (importOriginal) => {
     };
 });
 
-vi.mock('@/sync/domains/state/storage', () => ({
-    useSetting: () => undefined,
-}));
+vi.mock('@/sync/domains/state/storage', async () => {
+    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+    return createStorageModuleStub({
+        useSetting: () => undefined,
+    });
+});
 
 vi.mock('@/sync/store/settingsReadHooks', () => ({
     useLocalSetting: () => 'auto',
 }));
 
-vi.mock('@/modal', () => ({
-    useOptionalModal: () => null,
-}));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
 describe('W31-D Native Mobile Pass 4 — Listener & Keyboard Cost Contracts', () => {
     beforeEach(() => {

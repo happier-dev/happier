@@ -50,11 +50,11 @@ vi.mock('@/agents/machineAgents/useMachineAgents', () => ({
     selectMachineAgentUpdateFacts: () => [],
     useMachineAgentsByMachine: () => new Map(),
 }));
-vi.mock('@/sync/domains/state/storage', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('@/sync/domains/state/storage')>()),
-    useActiveMachineFacts: () => uiMocks.machines,
-    useActiveServerAccountScope: () => ({ serverId: 'srv-1', accountId: 'acct-1' }),
-}));
+vi.mock('@/sync/domains/state/storage', async (importOriginal) =>
+    (await import('@/dev/testkit/mocks/storage')).createPartialStorageModuleMock(importOriginal, {
+        useActiveMachineFacts: () => uiMocks.machines,
+        useActiveServerAccountScope: () => ({ serverId: 'srv-1', accountId: 'acct-1' }),
+    }));
 vi.mock('@/sync/domains/machines/reachability/useMachineReachabilityRevision', () => ({
     useMachineReachabilityRevision: () => 0,
 }));
