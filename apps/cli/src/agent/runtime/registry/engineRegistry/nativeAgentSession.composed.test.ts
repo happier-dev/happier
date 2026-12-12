@@ -3339,12 +3339,9 @@ describe('native Agent session host adapter', () => {
         expect(JSON.stringify(issue)).not.toContain('after acceptance');
     });
 
-    it.each([
-        { cleanupFails: false, expectedContext: 'native open failed' },
-        { cleanupFails: true, expectedContext: 'host cleanup failed' },
-    ])(
-        'sanitizes a secret-bearing late open boundary error when cleanupFails=$cleanupFails',
-        async ({ cleanupFails, expectedContext }) => {
+    it.each([{ cleanupFails: false }, { cleanupFails: true }])(
+        'preserves and sanitizes the native open failure when cleanupFails=$cleanupFails',
+        async ({ cleanupFails }) => {
             const agentId = cleanupFails
                 ? 'acme-native-late-cleanup-error'
                 : 'acme-native-late-open-error';
@@ -3422,7 +3419,7 @@ describe('native Agent session host adapter', () => {
 
             expect(propagated).toBeInstanceOf(Error);
             const propagatedError = propagated as Error;
-            expect(propagatedError.message).toContain(expectedContext);
+            expect(propagatedError.message).toContain('native open failed');
             expect(
                 `${propagatedError.name}\n`
                 + `${propagatedError.message}\n`
