@@ -2854,7 +2854,6 @@ async function runHostedSessionRuntime(
   const effectiveRunnerMcpAccountSettings = runtimeAuthority.accountCredentials
     ? runnerMcpAccountSettings
     : null;
-  const agentToolCapabilities = (sessionAgentCatalog ?? readAgentCatalogSnapshot({ agentId: policyAgentId })).catalogEntriesById[policyAgentId];
   const mcpToolControl = agentToolCapabilities?.mcpToolControl;
   const mcpAccountLifetimeToken = sessionOpenContext.lifetimeToken;
   const mcpAccountScopeKey = sessionOpenContext.scopeKey;
