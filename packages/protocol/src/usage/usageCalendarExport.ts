@@ -69,8 +69,7 @@ function foldLine(line: string): string {
   }
   return output;
 }
-export function buildUsageCalendarFileResult(input: UsageCalendarExportInput, reads: readonly ConnectedServiceQuotaGetResultV1[]): UsageFileResult | null {
-  const request = UsageCalendarExportInputSchema.parse(input);
+export function buildUsageCalendarFileResult(request: UsageCalendarExportInput, reads: readonly ConnectedServiceQuotaGetResultV1[]): UsageFileResult | null {
   const facts = projectUsageScheduledEvents(reads);
   const selected = new Map<string, UsageScheduledEvent>();
   for (const selection of request.selectedEvents) {

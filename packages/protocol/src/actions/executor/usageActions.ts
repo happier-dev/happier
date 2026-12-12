@@ -9,18 +9,19 @@ import { USAGE_HISTORY_ACTION_IDS, USAGE_PRICE_ACTION_IDS, USAGE_PUBLIC_RECAP_AC
   isUsagePriceActionIdV1, isUsagePublicRecapActionIdV1, isUsagePrivateRecapActionIdV1, USAGE_QUERY_ACTION_ID_V1, USAGE_CALENDAR_EXPORT_ACTION_ID_V1 } from '../../usage/usageActionIdsV1.js';
 import { UsageHistoryReadInputSchema, UsageHistoryReadStateSchema, type UsageHistoryReadInput, type UsageHistoryReadState } from '../../inputs/usageQuery.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
-import { UsageRecapPrivateComposeInputSchema, UsageRecapPublicComposeInputSchema, UsageRecapExportResultSchema,
+import { UsageRecapPrivateComposeInputSchema, UsageRecapPublicComposeInputSchema, UsageRecapImageResultSchema,
   UsageRecapPrivateDeliveryInputSchema, UsageRecapPublicDeliveryInputSchema,
-  UsageRecapDeliveryOutcomeSchema, UsageRecapDeliveryResultSchema, usageRecapImageFileName,
+  UsageRecapDeliveryOutcomeSchema, usageRecapImageFileName,
   resolveUsageRecapQuery,
-  type UsageRecapComposed, type UsageRecapImageResult, type UsageRecapDeliveryInput, type UsageRecapDeliveryOutcome } from '../../usage/usageRecap.js';
+  type UsageRecapComposed, type UsageRecapImageResult, type UsageRecapDeliveryInput, type UsageRecapDeliveryOutcome,
+  type UsageRecapDeliveryResult, type UsageRecapExportResult } from '../../usage/usageRecap.js';
 import { composeUsageRecap } from '../../usage/composeUsageRecap.js';
 import { UsageCalendarExportInputSchema, buildUsageCalendarFileResult } from '../../usage/usageCalendarExport.js';
-import { ConnectedServiceQuotaGetResultV1Schema, type ConnectedServiceQuotaGetInputV1, type ConnectedServiceQuotaGetResultV1 } from '../../connect/providerAccountUsageHistory.js';
+import type { ConnectedServiceQuotaGetInputV1, ConnectedServiceQuotaGetResultV1 } from '../../connect/providerAccountUsageHistory.js';
 import { sameQualifiedConnectedAccountRef } from '../../connect/qualifiedConnectedAccountPersistence.js';
-import { UsageModelPriceCatalogSchema, type UsageModelPriceCatalog } from '../../usage/usageModelPriceSchemas.js';
+import type { UsageModelPriceCatalog } from '../../usage/usageModelPriceSchemas.js';
 import { projectUsageModelPriceDelivery, UsageModelPriceReadInputSchema } from '../../usage/usageModelPriceDelivery.js';
-import { PublicProfileReadResultV1Schema, type PublicProfileReadResultV1 } from '../../account/publicProfilePublication.js';
+import type { PublicProfileReadResultV1 } from '../../account/publicProfilePublication.js';
 import { composePublicUsageRecap } from '../../usage/composePublicUsageRecap.js';
 import { projectUsageQueryDelivery } from '../../usage/projectUsageQueryDelivery.js';
 import { readUsageAppCallsEnvironmentIds } from '../../usage/usageVocabularyV1.js';
@@ -37,11 +38,12 @@ export type UsageActionPorts = Readonly<{
   history?(input: UsageHistoryReadInput, context: ActionExecutorContext): Promise<UsageHistoryReadState | ActionExecuteFailure>;
   coachSuppressions?(context: ActionExecutorContext): import('../../usage/coach/coachActions.js').UsageCoachSuppressionPort;
   prices?: Readonly<{
+    /** Returns the catalog admitted by the Account's price reader. */
     get(context: ActionExecutorContext): Promise<UsageModelPriceCatalog | ActionExecuteFailure>;
     refresh(context: ActionExecutorContext): Promise<UsageModelPriceCatalog | ActionExecuteFailure>;
   }>;
   query(request: UsageQueryBatchInput, context: ActionExecutorContext, readChild?: UsageActionReadChild): Promise<UsageQueryBatchResult | ActionExecuteFailure>;
-  /** Optional authorized retained-B opener for explicitly selected calendar accounts. Never refreshes a provider. */
+  /** Returns admitted retained B for selected calendar Accounts. Never refreshes a provider. */
   readQuota?(input: ConnectedServiceQuotaGetInputV1, context: ActionExecutorContext): Promise<ConnectedServiceQuotaGetResultV1 | ActionExecuteFailure>;
   /** Optional client-only rasterization boundary. Headless hosts can read query/B facts without image rendering. */
   renderRecap?(compose: UsageRecapComposed, context: ActionExecutorContext): Promise<
@@ -50,6 +52,7 @@ export type UsageActionPorts = Readonly<{
   reviewRecapPreview?(compose: UsageRecapComposed): boolean;
   /** Consumes only bytes produced and validated by the same admitted invocation. */
   deliverRecap?(file: UsageRecapImageResult, intent: UsageRecapDeliveryInput['intent'], context: ActionExecutorContext): Promise<UsageRecapDeliveryOutcome>;
+  /** Returns the current public view admitted by the Account's publication reader. */
   readPublicProfile?(context: ActionExecutorContext): Promise<PublicProfileReadResultV1 | ActionExecuteFailure>;
   /** Invocation-local recipient for authorized document bytes. It never travels in Action input or output. */
   receiveExportDocument?(document: UsageExportDocument): void;
@@ -80,11 +83,8 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
     const request = UsageModelPriceReadInputSchema.parse(value);
     const raw = await ports.prices[actionId === USAGE_PRICE_ACTION_IDS.get ? 'get' : 'refresh'](context);
     if (context.signal?.aborted) return failure('cancelled');
-    const refusal = readActionFailureEnvelope(raw);
-    if (refusal) return refusal;
-    const parsed = UsageModelPriceCatalogSchema.safeParse(raw);
-    return parsed.success ? { ok: true, result: projectUsageModelPriceDelivery(parsed.data, request) }
-      : failure('usage_price_catalog_invalid');
+    if ('ok' in raw) return readActionFailureEnvelope(raw) ?? failure('usage_price_catalog_invalid');
+    return { ok: true, result: projectUsageModelPriceDelivery(raw, request) };
   }
   const read = async (input: UsageQueryBatchInput, recapSourceSelection?: readonly string[]): Promise<UsageQueryBatchResult | ActionExecuteFailure> => {
     const grant = context.externalActionCredential?.grant;
@@ -126,10 +126,8 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
         if (!ports.readPublicProfile) return { kind: 'unavailable' as const, reason: 'public_profile_source_unavailable' as const };
         const raw = await ports.readPublicProfile(context);
         if (context.signal?.aborted) return failure('cancelled');
-        const refusal = readActionFailureEnvelope(raw);
-        if (refusal) return refusal;
-        const source = PublicProfileReadResultV1Schema.safeParse(raw);
-        return source.success ? composePublicUsageRecap(request, source.data) : failure('usage_recap_result_invalid');
+        if ('ok' in raw) return readActionFailureEnvelope(raw) ?? failure('usage_recap_result_invalid');
+        return composePublicUsageRecap(request, raw);
       }
       // The originating widget supplies scope, not the card's fact demand.
       // Explicit selected evidence still uses the negotiated query delivery.
@@ -163,18 +161,17 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
     const rendered = await ports.renderRecap(compose, context);
     if (context.signal?.aborted) return failure('cancelled');
     if (rendered.kind === 'unavailable') return { ok: true, result: { kind: 'unavailable', reason: rendered.reason, compose } };
-    const result = UsageRecapExportResultSchema.safeParse({ kind: 'exported', compose,
-      file: { v: 1, mediaType: 'image/png', fileName: usageRecapImageFileName(compose), base64: rendered.base64,
-        selectedFields: compose.selectedFields, asOfMs: compose.asOfMs } });
-    if (!result.success || result.data.kind !== 'exported') return failure('usage_recap_result_invalid');
-    if (!delivery) return { ok: true, result: result.data };
+    const file = UsageRecapImageResultSchema.safeParse({ v: 1, mediaType: 'image/png', fileName: usageRecapImageFileName(compose),
+      base64: rendered.base64, selectedFields: compose.selectedFields, asOfMs: compose.asOfMs });
+    if (!file.success) return failure('usage_recap_result_invalid');
+    if (!delivery) return { ok: true, result: { kind: 'exported', compose, file: file.data } satisfies UsageRecapExportResult };
     if (!ports.deliverRecap) return { ok: true, result: { kind: 'unavailable', reason: 'delivery_target_unavailable', compose } };
-    const delivered = await ports.deliverRecap(result.data.file, delivery.intent, context);
+    const delivered = await ports.deliverRecap(file.data, delivery.intent, context);
     // Delivery owns the issued device effect. Later cancellation cannot undo
     // its acknowledged or explicitly unobservable outcome.
     const outcome = UsageRecapDeliveryOutcomeSchema.safeParse(delivered);
     if (!outcome.success) return failure('usage_recap_result_invalid');
-    return { ok: true, result: UsageRecapDeliveryResultSchema.parse({ ...outcome.data, compose }) };
+    return { ok: true, result: { ...outcome.data, compose } satisfies UsageRecapDeliveryResult };
   }
   if (actionId === USAGE_CALENDAR_EXPORT_ACTION_ID_V1) {
     const request = UsageCalendarExportInputSchema.parse(value);
@@ -185,12 +182,10 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
       if (context.signal?.aborted) return failure('cancelled');
       const quota: ConnectedServiceQuotaGetResultV1[] = [];
       for (const [index, raw] of results.entries()) {
-        const refusal = readActionFailureEnvelope(raw);
-        if (refusal) return refusal;
-        const result = ConnectedServiceQuotaGetResultV1Schema.safeParse(raw);
-        if (!result.success || result.data.source.bindingKind !== 'account'
-          || !sameQualifiedConnectedAccountRef(result.data.source.ref, accounts[index]!)) return failure('usage_quota_result_invalid');
-        quota.push(result.data);
+        if ('ok' in raw) return readActionFailureEnvelope(raw) ?? failure('usage_quota_result_invalid');
+        if (raw.source.bindingKind !== 'account'
+          || !sameQualifiedConnectedAccountRef(raw.source.ref, accounts[index]!)) return failure('usage_quota_result_invalid');
+        quota.push(raw);
       }
       const file = buildUsageCalendarFileResult(request, quota);
       return file ? { ok: true, result: file } : failure('usage_calendar_fact_unavailable');

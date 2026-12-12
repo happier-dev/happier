@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { type ActionExecutorContext, type ActionExecutorDeps } from './actionExecutor.js';
 import { createActionExecutorWithEmptyAutomationPort } from './executor/actionAutomationAdmission.testkit.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
@@ -44,7 +44,12 @@ describe('model price Action delivery', () => {
             kind: 'plugin', pluginId: 'acme.pricing', contributionLocalId: 'pricing',
           } }
           : { surface, authority: 'present_user' };
-      const summary = await executor.execute(actionId, {}, context);
+      const fullCatalogParse = vi.spyOn(UsageModelPriceCatalogSchema, 'safeParse');
+      const summary = await executor.execute(actionId, {}, context).finally(() => {
+        const extraParses = fullCatalogParse.mock.calls.length;
+        fullCatalogParse.mockRestore();
+        expect(extraParses, 'extra full catalog parses after the admitted price read').toBe(0);
+      });
       expect(summary.ok, `${surface}: ${summary.ok ? 'ok' : summary.errorCode}`).toBe(true);
       if (!summary.ok) throw new Error('Expected public price summary');
       expect(measureExternalActionResultResponseEnvelopeUtf8BytesV1(summary.result)).toBeLessThan(50 * 1024);

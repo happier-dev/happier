@@ -7,9 +7,9 @@ import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, type ApiTokenGrantV1 } 
 import { normalizeUsageQuery } from '../../inputs/usageQuery.js';
 import { resolveUsagePageAggregation } from '../../usage/resolveUsagePageAggregation.js';
 import { UsageFileResultSchema } from '../../usage/usageExport.js';
-import { projectUsageScheduledEvents } from '../../usage/usageCalendarExport.js';
+import { projectUsageScheduledEvents, UsageCalendarExportInputSchema } from '../../usage/usageCalendarExport.js';
 import { decodeBase64 } from '../../crypto/base64.js';
-import type { ConnectedServiceQuotaGetResultV1 } from '../../connect/providerAccountUsageHistorySchemasV1.js';
+import { ConnectedServiceQuotaGetResultV1Schema, type ConnectedServiceQuotaGetResultV1 } from '../../connect/providerAccountUsageHistorySchemasV1.js';
 import { buildProviderAccountUsageRecordId } from '../../connect/providerAccountUsagePrimitives.js';
 
 const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 }, timeZoneOffsetMinutes: -240 });
@@ -22,7 +22,7 @@ const quota: ConnectedServiceQuotaGetResultV1 = {
   current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey, providerId: 'openai',
     accountSubject: { kind: 'providerSubject', id: 'work' }, observedAtMs: 100, fetchedAtMs: 100,
     source: 'providerHttp', confidence: 'confirmed', staleAfterMs: 1000, state: 'loaded_data',
-    meters: [{ meterId: 'week', label: `Week\nBEGIN:VEVENT${'🗓️'.repeat(30)}`, used: 20, limit: 100, usedPct: 20, utilizationPct: 20, unit: 'count', status: 'ok', resetAtMs, resetsAt: resetAtMs }],
+    meters: [{ meterId: 'week', label: `Week\nBEGIN:VEVENT${'🗓️'.repeat(30)}`, used: 20, limit: 100, usedPct: 20, utilizationPct: 20, unit: 'count', status: 'ok', resetAtMs, resetsAt: resetAtMs, details: {} }],
     subscription: { status: 'subscribed', observedAtMs: 100, staleAfterMs: 1000, renewal: 'on', currentPeriodEndAtMs: renewalAtMs } },
   pace: [], targets: [], waitingWork: { status: 'available', entries: [] },
 };
@@ -67,9 +67,14 @@ describe('calendar export through admitted Usage Action reads', () => {
   });
 
   it('returns only selected witnessed reset/renewal instants, stable identities and escaped calendar text', async () => {
+    const selectionParse = vi.spyOn(UsageCalendarExportInputSchema, 'parse');
     const result = await executeUsageAction('usage.calendar.export', { query, selectedEvents }, {
       query: async request => read([quota])(request.queries),
-    }, {});
+    }, {}).finally(() => {
+      const parses = selectionParse.mock.calls.length;
+      selectionParse.mockRestore();
+      expect(parses, 'calendar selection parses per export').toBe(1);
+    });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const file = UsageFileResultSchema.parse(result.result);
@@ -135,10 +140,15 @@ describe('calendar export through admitted Usage Action reads', () => {
 
   it('uses the explicit retained-B port without stale query fallback and verifies its exact qualified source', async () => {
     const requested: unknown[] = [];
+    const quotaParse = vi.spyOn(ConnectedServiceQuotaGetResultV1Schema, 'safeParse');
     const explicit = await executeUsageAction('usage.calendar.export', { query, selectedEvents }, {
       query: async () => { throw new Error('Calendar selected B does not require accounting'); },
       readQuota: async input => { requested.push(input); return quota; },
-    }, {});
+    }, {}).finally(() => {
+      const parses = quotaParse.mock.calls.length;
+      quotaParse.mockRestore();
+      expect(parses, 'extra full quota result parses after the admitted B read').toBe(0);
+    });
     expect(explicit.ok).toBe(true);
     expect(requested).toEqual([{ source: quota.source }]);
     for (const result of [{ ok: false, errorCode: 'denied', error: 'denied' },

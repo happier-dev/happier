@@ -1,12 +1,11 @@
 import { PUBLIC_PROFILE_FIELDS_V1, type PublicProfileField, type PublicProfilePolicyV1 } from '../account/publicProfile.js';
-import { PublicProfileReadResultV1Schema, type PublicProfileReadResultV1 } from '../account/publicProfilePublication.js';
+import type { PublicProfileReadResultV1 } from '../account/publicProfilePublication.js';
 import { projectPublicProfileSnapshot } from '../account/projectPublicProfile.js';
 import { UsageRecapComposeResultSchema, USAGE_RECAP_FIELDS, type UsageRecapComposeResult,
   type UsageRecapPublicComposeInput } from './usageRecap.js';
 
 /** Select within an already admitted current public view; never opens private Usage. */
-export function composePublicUsageRecap(input: UsageRecapPublicComposeInput, raw: PublicProfileReadResultV1): UsageRecapComposeResult {
-  const source = PublicProfileReadResultV1Schema.parse(raw);
+export function composePublicUsageRecap(input: UsageRecapPublicComposeInput, source: PublicProfileReadResultV1): UsageRecapComposeResult {
   if (source.kind !== 'published') return { kind: 'unavailable', reason: 'public_profile_unavailable' };
   const selectedFields = USAGE_RECAP_FIELDS.filter(field => input.selectedFields.some(selected => selected === field));
   const selected = new Set(selectedFields);

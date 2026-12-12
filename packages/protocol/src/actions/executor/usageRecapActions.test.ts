@@ -1,5 +1,5 @@
 import { bundledUsageModelPriceCatalog } from '../../usage/usageModelPriceCatalog.js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { executeUsageAction } from './usageActions.js';
 import { normalizeUsageQuery, usageQueryToAnalyticsRequest } from '../../inputs/usageQuery.js';
 import { resolveUsagePageAggregation } from '../../usage/resolveUsagePageAggregation.js';
@@ -10,7 +10,8 @@ import type { ActionExecutorDeps } from './types.js';
 import { clientActionUnavailable } from '../clientDispatchV1.js';
 import { projectPublicProfile } from '../../account/projectPublicProfile.js';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '../../account/publicProfile.js';
-import { UsageRecapExportResultSchema } from '../../usage/usageRecap.js';
+import { PublicProfileReadResultV1Schema } from '../../account/publicProfilePublication.js';
+import { UsageRecapDeliveryResultSchema, UsageRecapExportResultSchema } from '../../usage/usageRecap.js';
 import { projectUsageAnalyticsSummary } from '../../usage/usageSummary.js';
 import { normalizeActionsSettingsV1 } from '../actionSettings.js';
 
@@ -57,8 +58,9 @@ describe('usage recap Action composition', () => {
       selectedFields: ['tokens', 'activeDays', 'streak', 'modelMix', 'agentMix', 'cache', 'rhythm', 'parallel', 'night', 'work', 'coach', 'highlights'],
     }, { query: async request => {
       const demanded = request.queries[0]!;
+      expect(demanded.includeCoach).not.toBe(false);
       expect(demanded).toMatchObject({ includeAccounting: true, includeInsights: true, includeActivity: true,
-        includeSeries: true, includeSessionEvidence: true, includeTranscriptEvidence: true, includeCoach: true,
+        includeSeries: true, includeSessionEvidence: true, includeTranscriptEvidence: true,
         includeWorkEvidence: true, includeLeaders: false, includeComparison: false, includeQuotaHistory: false,
         includeContributions: false, includeModelTimeline: false, includeMessageStats: false, breakdown: ['agent', 'model'] });
       return resolveUsagePageAggregation({ queries: request.queries,
@@ -125,7 +127,14 @@ describe('usage recap Action composition', () => {
     } };
     const executor = createActionExecutor(deps as ActionExecutorDeps);
     const input = { source: { kind: 'public_profile' }, selectedFields: ['tokens', 'activeDays', 'agentMix'] };
-    const result = await executor.execute('usage.recap.compose', input, { surface: 'ui' });
+    const sourceParse = vi.spyOn(PublicProfileReadResultV1Schema, 'parse');
+    const sourceSafeParse = vi.spyOn(PublicProfileReadResultV1Schema, 'safeParse');
+    const result = await executor.execute('usage.recap.compose', input, { surface: 'ui' }).finally(() => {
+      const parses = sourceParse.mock.calls.length + sourceSafeParse.mock.calls.length;
+      sourceParse.mockRestore();
+      sourceSafeParse.mockRestore();
+      expect(parses, 'extra full public-view parses during recap composition').toBe(0);
+    });
     expect(result).toMatchObject({ ok: true, result: { kind: 'composed', source: 'public_profile', asOfMs: null, facts: {},
       unavailableFields: ['tokens'], publicSnapshot: { facts: { activeDays: 3, agentMix: [{ share: 1 }] } } } });
     expect(JSON.stringify(result)).not.toContain('987654321');
@@ -175,6 +184,8 @@ describe('usage recap Action composition', () => {
     'preserves the device delivery outcome %j after the effect settles during cancellation', async delivered => {
       const controller = new AbortController();
       let effects = 0;
+      const exportParse = vi.spyOn(UsageRecapExportResultSchema, 'safeParse');
+      const deliveryParse = vi.spyOn(UsageRecapDeliveryResultSchema, 'parse');
       const result = await executeUsageAction('usage.recap.private.deliver', {
         query, intent: 'share', selectedFields: ['tokens'],
       }, {
@@ -182,11 +193,28 @@ describe('usage recap Action composition', () => {
           accounting: [{ query: request.queries[0]!, value: response, status: 'available' }] }, bundledUsageModelPriceCatalog),
         renderRecap: async () => ({ kind: 'rendered', base64: 'iVBORw==' }),
         deliverRecap: async () => { effects += 1; controller.abort(); return delivered; },
-      }, { signal: controller.signal });
+      }, { signal: controller.signal }).finally(() => {
+        const parses = [exportParse.mock.calls.length, deliveryParse.mock.calls.length];
+        exportParse.mockRestore();
+        deliveryParse.mockRestore();
+        expect(parses, 'whole-result parses after composing the admitted recap').toEqual([0, 0]);
+      });
       expect(effects).toBe(1);
       expect(result).toMatchObject({ ok: true, result: delivered });
     },
   );
+
+  it('refuses malformed bytes from the renderer before any delivery effect', async () => {
+    let effects = 0;
+    const result = await executeUsageAction('usage.recap.private.deliver', { query, intent: 'share', selectedFields: ['tokens'] }, {
+      query: async request => resolveUsagePageAggregation({ queries: request.queries,
+        accounting: [{ query: request.queries[0]!, value: response, status: 'available' }] }, bundledUsageModelPriceCatalog),
+      renderRecap: async () => ({ kind: 'rendered', base64: 'not base64' }),
+      deliverRecap: async () => { effects++; return { kind: 'delivered' }; },
+    }, {});
+    expect(result).toMatchObject({ ok: false, errorCode: 'usage_recap_result_invalid' });
+    expect(effects).toBe(0);
+  });
 
   it('refuses delivery after render cancellation and reports headless unavailability with safe composed data', async () => {
     const controller = new AbortController();

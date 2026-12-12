@@ -21,6 +21,28 @@ const composition: UsagePromptComposition = { v: 1, evidenceId: 'prompt', sessio
     components: [component], nativePrefix: null, contextWindowTokens: null };
 
 describe('evidence-bound usage coach', () => {
+    it('visits each owner proposal once and withholds Apply when exact evidence has two proposals', () => {
+        const prompt = { ...composition, components: [component, { ...component, sourceId: '2'.repeat(64) }] };
+        const permission = { workId: 'w', requestId: 'approval', requestedAtMs: 10, decidedAtMs: 40,
+            toolId: 'shell', answeringClientCategory: null };
+        const input = { ...base, composition: [prompt], detail: { coverage: 'partial' as const, permissions: [permission] } };
+        const remedy = { kind: 'setting' as const, anchor: 'instructions', value: true };
+        let proposalVisits = 0;
+        const admittedRemedies = ['other-prompt', 'other-approval', 'prompt'].map((evidenceId, index) => ({
+            get detectorId() {
+                proposalVisits++;
+                return index === 1 ? 'approval_friction' as const : 'duplicated_instructions' as const;
+            },
+            evidenceIds: [evidenceId, evidenceId], remedy,
+        }));
+        const evaluated = evaluateUsageCoach({ ...input, admittedRemedies }, bundledUsageModelPriceCatalog);
+        expect(evaluated.findings.find(finding => finding.detectorId === 'duplicated_instructions')?.remedy).toEqual(remedy);
+        expect(evaluated.findings.find(finding => finding.detectorId === 'approval_friction')?.remedy).toBeNull();
+        expect(proposalVisits).toBe(admittedRemedies.length);
+        const ambiguous = evaluateUsageCoach({ ...input, admittedRemedies: [...admittedRemedies,
+            { detectorId: 'duplicated_instructions', evidenceIds: ['prompt'], remedy }] }, bundledUsageModelPriceCatalog);
+        expect(ambiguous.findings.find(finding => finding.detectorId === 'duplicated_instructions')?.action).toBeNull();
+    });
     it('sends one canonical SHA-256 input per finding to the native digest and preserves its full key and state', async () => {
         const duplicate = { ...composition, components: [component, { ...component, sourceId: '2'.repeat(64) }] };
         const input = { ...base, composition: [duplicate, { ...duplicate, evidenceId: 'earlier', observedAtMs: 8 }],

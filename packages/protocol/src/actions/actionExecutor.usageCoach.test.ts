@@ -11,6 +11,7 @@ import { UsageCoachPreferencesV1Schema } from '../account/settings/usageCoachPre
 import { buildUsageCoachRemedies } from '../usage/coach/buildUsageCoachRemedies.js';
 import { applyUsageCoachPreferences, evaluateUsageCoach } from '../usage/coach/evaluateUsageCoach.js';
 import { UsageMcpBindingUsageSchema } from '../usage/coach/usageMcpBindingUsage.js';
+import { UsageCoachEvaluationSchema } from '../usage/coach/coachFinding.js';
 import { UsageCoachApplyResultSchema, createUsageCoachSuppressionPort, UsageCoachSuppressionStateV1Schema } from '../usage/coach/coachActions.js';
 import { createMcpServerActionExecuteV1 } from '../mcp/servers/serverActionsV1.js';
 import { commitMcpServerCatalogMutationV1, loadMcpServerCatalogV1 } from '../mcp/servers/serverCatalogV1.js';
@@ -283,7 +284,12 @@ describe('evidence-bound Coach Action admission', () => {
         const evaluation = resolveUsagePageAggregation({ queries: [query], howYouWork: [{ query, asOfMs: 200,
             detail: { status: 'partial', coach: { detail: { coverage: 'partial', mcpUsage: [usage] } } } }] }, bundledUsageModelPriceCatalog);
         const evidenceKey = evaluation.results[0]!.coach!.findings.find(row => row.detectorId === 'mcp_overhead')!.evidenceKey;
-        const apply = await executor.execute('usage.coach.apply', { query, evidenceKey }, context);
+        const standaloneEvidenceParse = vi.spyOn(UsageCoachEvaluationSchema, 'safeParse');
+        const apply = await executor.execute('usage.coach.apply', { query, evidenceKey }, context).finally(() => {
+            const repeatedEvidenceParses = standaloneEvidenceParse.mock.calls.length;
+            standaloneEvidenceParse.mockRestore();
+            expect(repeatedEvidenceParses, 'extra full evidence parses after the admitted Usage batch').toBe(0);
+        });
         expect(apply, JSON.stringify(apply)).toMatchObject({ ok: true, result: { kind: 'applied', reversal: { kind: 'mcp_binding' } } });
         if (!apply.ok) throw Error('Apply failed');
         const receipt = UsageCoachApplyResultSchema.parse(apply.result);

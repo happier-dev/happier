@@ -6,7 +6,6 @@ import { ActionApprovalRequestCreatedResultSchema } from '../actionExecutionResu
 import { SettingsDeclarationActionOutputSchemasV1 } from '../settingsDeclarationActionFamily.js';
 import { UsageCoachApplyInputSchema, UsageCoachUndoInputSchema, UsageCoachDismissInputSchema,
     UsageCoachSnoozeInputSchema, type UsageCoachReversal } from '../../usage/coach/coachActions.js';
-import { UsageCoachEvaluationSchema } from '../../usage/coach/coachFinding.js';
 import type { UsageCoachActionId } from '../specs/usageCoach.js';
 import type { UsageCoachSuppressionPort } from '../../usage/coach/coachActions.js';
 import { UsageQueryBatchResultSchema } from '../../usage/projectUsageQueryDelivery.js';
@@ -88,10 +87,9 @@ export async function executeUsageCoachAction(actionId: UsageCoachActionId, valu
     const batch = UsageQueryBatchResultSchema.safeParse(queried.ok ? queried.result : undefined);
     if (!batch.success || batch.data.results.length !== 1 || batch.data.results[0]?.key !== getUsageQueryKey(request.query))
         return failure('usage_query_result_invalid');
-    const slice = record(batch.data.results[0]);
-    const coach = UsageCoachEvaluationSchema.safeParse(slice?.coach);
-    if (!coach.success || coach.data.currentness !== 'current') return failure('coach_evidence_not_current');
-    const matches = coach.data.findings.filter(finding => finding.evidenceKey === request.evidenceKey);
+    const coach = batch.data.results[0]?.coach;
+    if (coach?.currentness !== 'current') return failure('coach_evidence_not_current');
+    const matches = coach.findings.filter(finding => finding.evidenceKey === request.evidenceKey);
     const finding = matches.length === 1 ? matches[0] : undefined;
     if (!finding || finding.currentness !== 'current' || finding.queryKey !== getUsageQueryKey(request.query))
         return failure('coach_evidence_not_current');

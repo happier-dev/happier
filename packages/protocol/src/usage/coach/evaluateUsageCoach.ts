@@ -114,13 +114,17 @@ export function applyUsageCoachPreferences(evaluation: UsageCoachEvaluation, pre
 /** Supported owner effects attach only to the exact observed evidence, never by detector id alone. */
 export function admitUsageCoachRemedies(evaluation: UsageCoachEvaluation, admittedRemedies: readonly UsageCoachAdmittedRemedy[]): UsageCoachEvaluation {
     if (evaluation.currentness !== 'current' || admittedRemedies.length === 0) return evaluation;
+    const keyOf = (detectorId: UsageCoachDetectorId, evidenceIds: readonly string[]) =>
+        JSON.stringify([detectorId, [...new Set(evidenceIds)].sort()]);
+    const remedies = new Map<string, UsageCoachAdmittedRemedy['remedy'] | null>();
+    for (const proposal of admittedRemedies) {
+        const key = keyOf(proposal.detectorId, proposal.evidenceIds);
+        // Ambiguous owner proposals grant no Apply. The Action owner revalidates at execution.
+        remedies.set(key, remedies.has(key) ? null : proposal.remedy);
+    }
     const evaluations = evaluation.evaluations.map(row => {
         if (row.status !== 'finding') return row;
-        const evidenceIds = [...new Set(row.finding.evidence.map(ref => ref.id))].sort();
-        const remedies = admittedRemedies.filter(proposal => proposal.detectorId === row.detectorId
-            && JSON.stringify([...new Set(proposal.evidenceIds)].sort()) === JSON.stringify(evidenceIds));
-        // Ambiguous owner proposals grant no Apply. The Action owner revalidates at execution.
-        const remedy = remedies.length === 1 ? remedies[0]!.remedy : null;
+        const remedy = remedies.get(keyOf(row.detectorId, row.finding.evidence.map(ref => ref.id))) ?? null;
         return { ...row, finding: { ...row.finding, remedy,
             action: remedy ? { actionId: USAGE_COACH_APPLY_ACTION_ID, detectorId: row.detectorId, evidenceKey: row.finding.evidenceKey } : null } };
     });
