@@ -4646,7 +4646,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         draftId,
         router,
         selectedMachineId,
-        onResolvedPoolMachine: selectMachinePoolTarget,
         selectedPath: cloudUsesManagedDirectory ? '' : rememberedPath,
         managedMachineSelection,
         managedMachineAcquisition,

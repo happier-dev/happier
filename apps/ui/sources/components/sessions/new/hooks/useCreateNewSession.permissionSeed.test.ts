@@ -246,7 +246,6 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: accountMode });
     const profileRows = new Map<string, ProfileRecordV1>();
     const unservedReads = createUnservedHttpReadLedger();
-    unservedReads.reportOnFailure();
     const sessionMetadata = createSessionMetadataHttpBoundary(() => ({}));
     const fetchSpy = vi.fn(createSessionReadBatchFetchBoundary(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const authoringResponse = await authoringMemoryHttp.handle(input, init);
@@ -693,6 +692,7 @@ describe('useCreateNewSession permission seeding', () => {
         localStorageBoundary.restore();
     });
     beforeEach(() => {
+        harness?.unservedReads.reportOnFailure();
         routerSearchParamsState.value = {};
     });
 
@@ -1208,8 +1208,9 @@ describe('useCreateNewSession permission seeding', () => {
         }
     });
 
-    it.each(['m1', 'm2'] as const)('uses repository Pool resolution without mixing Machine facts (%s)', async resolvedMachineId => {
-        const { useCreateNewSession, captured, setPoolResolveMachineId, poolResolveRequests, sessionSpawnNewRpcSpy, modalAlertSpy, fetchSpy } = await setupUseCreateNewSessionHarness();
+    it.each([false, true])('resolves once in the placement popover and Send consumes its pin (stale: %s)', async (stale) => {
+        const { useCreateNewSession, captured, setPoolResolveMachineId, poolResolveRequests, sessionSpawnNewRpcSpy, modalAlertSpy, spawnActions, renderWithActionExecutor } = await setupUseCreateNewSessionHarness();
+        const { useSessionMachineChoicePopover } = await import('../placement/sessionPlacementPopovers');
         const poolId = '3a948f0c-bc30-491c-b764-37f0e6744d1f';
         const selectedMachine = createMachineFixture({ id: 'm1' });
         const onResolvedPoolMachine = vi.fn();
@@ -1229,11 +1230,20 @@ describe('useCreateNewSession permission seeding', () => {
             connectedServices: null, terminal: null, windowsRemoteSessionLaunchMode: null,
             windowsRemoteSessionConsole: null, acpSessionModeId: null, sessionConfigOptionOverrides: null, automation: null,
         });
-        setPoolResolveMachineId(resolvedMachineId);
+        setPoolResolveMachineId('m1');
         let send: (() => Promise<void>) | null = null;
+        const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'acme/web' };
+        const pool = { pool: { id: poolId, name: 'Development', description: null, revision: 1,
+            createdAt: 1, updatedAt: 1, members: [] },
+            availability: { state: 'known' as const, connectedCount: 1, enabledCount: 1 } };
         function Test() {
+            useSessionMachineChoicePopover({ selectedMachine, selectedServerId: 'server-a', targetServerId: 'server-a',
+                selectMachineTarget: vi.fn(), executionTarget: authoringDraft.executionTarget, repository,
+                machinePoolRequestKey: 'draft-pool-repo', selectMachinePoolTarget: onResolvedPoolMachine,
+                machinePoolGroups: [{ serverId: 'server-a', serverName: 'Home', accountId: 'account-plain',
+                    pools: [pool] }] });
             const hook = useCreateNewSession({
-                launchIntentSignature: 'pool-repository-change', router: { push: vi.fn(), replace: vi.fn() },
+                launchIntentSignature: 'draft-pool-repo', router: { push: vi.fn(), replace: vi.fn() },
                 selectedMachineId: 'm1', selectedPath: '/tmp', selectedMachine,
                 setIsCreating: vi.fn(), setIsResumeSupportChecking: vi.fn(), useProfiles: false,
                 selectedProfileId: null, profileMap: new Map(), recentMachinePaths: [],
@@ -1243,24 +1253,26 @@ describe('useCreateNewSession permission seeding', () => {
                 secrets: [], secretBindingsByProfileId: {}, selectedSecretIdByProfileIdByEnvVarName: {},
                 sessionOnlySecretValueByProfileIdByEnvVarName: {}, selectedMachineCapabilities: null,
                 targetServerId: 'server-a', allowedTargetServerIds: ['server-a'], authoringDraft,
-                draftId: 'draft-pool-repo', onResolvedPoolMachine,
+                draftId: 'draft-pool-repo',
             });
             send = hook.handleCreateSession as () => Promise<void>;
             return React.createElement('View');
         }
-        await renderScreen(React.createElement(Test));
+        await renderWithActionExecutor(React.createElement(Test));
+        await vi.waitFor(() => expect(onResolvedPoolMachine).toHaveBeenCalledExactlyOnceWith({
+            serverId: 'server-a', poolId, machineId: 'm1',
+        }));
+        expect(poolResolveRequests).toHaveLength(1);
+        // A second selection would pick another Machine. Send must retain the selected pin.
+        setPoolResolveMachineId('m2');
+        if (stale) sessionSpawnNewRpcSpy.mockResolvedValueOnce({ type: 'error', code: 'machine_offline', retryable: true });
         await act(async () => { await send?.(); });
-        expect(poolResolveRequests, JSON.stringify({ alerts: modalAlertSpy.mock.calls,
-            paths: fetchSpy.mock.calls.map(([url]) => String(url instanceof Request ? url.url : url)) })).toEqual([expect.objectContaining({
-            poolId, repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/web' },
-        })]);
-        if (resolvedMachineId === 'm2') {
-            expect(onResolvedPoolMachine).toHaveBeenCalledExactlyOnceWith({ serverId: 'server-a', poolId, machineId: 'm2' });
-            expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
-            expect(captured.value).toBeNull();
+        expect(poolResolveRequests).toHaveLength(1);
+        expect(onResolvedPoolMachine).toHaveBeenCalledTimes(1);
+        expect(sessionSpawnNewRpcSpy, JSON.stringify(modalAlertSpy.mock.calls)).toHaveBeenCalledTimes(1);
+        if (stale) {
+            expect(spawnActions.at(-1)).toMatchObject({ ok: false, errorCode: 'machine_offline' });
         } else {
-            expect(onResolvedPoolMachine).not.toHaveBeenCalled();
-            expect(sessionSpawnNewRpcSpy).toHaveBeenCalledTimes(1);
             expect(captured.value).toMatchObject({ executionTarget: { serverId: 'server-a', machineId: 'm1' },
                 sessionPlacement: { kind: 'machine', target: { serverId: 'server-a', machineId: 'm1' },
                     projectFiles: { kind: 'git_clone', source, branch: 'main' } } });
