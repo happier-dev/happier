@@ -12,6 +12,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { DeferredAnchoredTooltip } from '@/components/ui/overlays/DeferredAnchoredTooltip';
 import { StatusDot } from '@/components/ui/status/StatusDot';
+import { Text } from '@/components/ui/text/Text';
 import { formatAccountDisplayName, resolveViewerAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { getAvatarUrl } from '@/sync/domains/profiles/profile';
 import { useProfile } from '@/sync/domains/state/storage';
@@ -36,10 +37,13 @@ type AccountIdentity =
  */
 export const AppRailAccount = React.memo(function AppRailAccount(props: Readonly<{
     renderTrigger?: (state: ConnectionStatusTriggerState) => React.ReactNode;
+    /** The person's name beside the avatar: the column's foot names who is here (design lab `shell-top-1212`). */
+    showName?: boolean;
 }>) {
+    const showName = props.showName === true;
     const renderTrigger = React.useCallback(
-        (state: ConnectionStatusTriggerState) => <AppRailAccountTrigger state={state} />,
-        [],
+        (state: ConnectionStatusTriggerState) => <AppRailAccountTrigger state={state} showName={showName} />,
+        [showName],
     );
     const side = useAppRailPopoverSide();
 
@@ -73,6 +77,7 @@ function resolveAccountIdentity(
 
 const AppRailAccountTrigger = React.memo(function AppRailAccountTrigger(props: Readonly<{
     state: ConnectionStatusTriggerState;
+    showName?: boolean;
 }>) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
@@ -112,6 +117,7 @@ const AppRailAccountTrigger = React.memo(function AppRailAccountTrigger(props: R
                 onFocusChange={setFocused}
                 style={(pressState) => [
                     styles.trigger,
+                    props.showName && identity.kind === 'signedIn' ? styles.triggerNamed : null,
                     pressState.hovered || state.open ? styles.triggerActive : null,
                     pressState.pressed ? [styles.triggerPressed, { backgroundColor: materialColor(theme.colors.surface.pressed, theme.colors.surface.pressedOverlay) }] : null,
                     focusRingStyle({ focused: pressState.focused, color: theme.colors.border.focus }),
@@ -127,8 +133,11 @@ const AppRailAccountTrigger = React.memo(function AppRailAccountTrigger(props: R
                 ) : (
                     <Icon name="user-circle" size={ICON_SIZE.lg} color={theme.colors.text.secondary} />
                 )}
+                {props.showName && identity.kind === 'signedIn' ? (
+                    <Text variant="body" emphasis="medium" numberOfLines={1} style={styles.name}>{identity.name}</Text>
+                ) : null}
                 {/* The Home's state on the avatar's corner; a Home that needs the person shows a warning mark. */}
-                <View style={[styles.status, { backgroundColor: materialColor(theme.colors.background.canvas, 'transparent') }]}>
+                <View style={[styles.status, props.showName && identity.kind === 'signedIn' ? styles.statusNamed : null, { backgroundColor: materialColor(theme.colors.background.canvas, 'transparent') }]}>
                     {state.needsAttention ? (
                         <Icon name="warning" size={10} color={state.statusColor} />
                     ) : (
@@ -157,11 +166,30 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         justifyContent: 'center',
     },
+    // With the person's name the trigger widens past the avatar's circle and keeps the circle's radius.
+    triggerNamed: {
+        width: undefined,
+        minWidth: APP_RAIL_ITEM_SIZE_PX,
+        flexDirection: 'row',
+        gap: theme.space.s8,
+        paddingLeft: (APP_RAIL_ITEM_SIZE_PX - APP_RAIL_AVATAR_SIZE_PX) / 2,
+        paddingRight: theme.space.s12,
+    },
+    name: {
+        flexShrink: 1,
+        minWidth: 0,
+        color: theme.colors.text.primary,
+    },
     triggerActive: {
         backgroundColor: theme.colors.surface.selected,
     },
     triggerPressed: {
         backgroundColor: theme.colors.surface.pressed,
+    },
+    // The dot stays on the avatar's corner, not the trigger's.
+    statusNamed: {
+        right: undefined,
+        left: (APP_RAIL_ITEM_SIZE_PX - APP_RAIL_AVATAR_SIZE_PX) / 2 + APP_RAIL_AVATAR_SIZE_PX - 9,
     },
     status: {
         position: 'absolute',

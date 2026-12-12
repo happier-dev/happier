@@ -24,11 +24,20 @@ import {
 import { useDesktopSidebarHistoryNavigationAvailability } from '../desktopChrome/useDesktopSidebarHistoryNavigationAvailability';
 import { useResolvedDesktopWindowControls } from '../desktopChrome/useResolvedDesktopWindowControls';
 import { SidebarCollapseIcon, SidebarExpandIcon } from '../SidebarIcons';
-import { APP_SHELL_TITLE_STRIP_HEIGHT_PX, APP_SHELL_TITLE_STRIP_LEADING, APP_SHELL_TITLE_STRIP_LOGO_INSET_PX, APP_SHELL_TITLE_STRIP_LOGO_PX } from './appRailMetrics';
+import {
+    APP_SHELL_TITLE_STRIP_HEIGHT_PX,
+    APP_SHELL_TITLE_STRIP_HISTORY_END_INSET_PX,
+    APP_SHELL_TITLE_STRIP_LEADING,
+    APP_SHELL_TITLE_STRIP_LOGO_INSET_PX,
+    APP_SHELL_TITLE_STRIP_LOGO_PX,
+    APP_SHELL_TITLE_STRIP_MAC_CONTROLS_START_PX,
+    APP_SHELL_TITLE_STRIP_MAC_FULL_SCREEN_CONTROLS_START_PX,
+} from './appRailMetrics';
+import { useDesktopWindowChromePolicy } from '@/hooks/ui/useDesktopWindowChromePolicy';
+import { DESKTOP_WINDOW_CONTROLS_SLOT_MIN_WIDTH_PX } from '../desktopChrome/desktopChromeMetrics';
 import { usePaneArrangement, usePaneArrangementAvailable } from '@/components/appShell/panes/arrangement/usePaneArrangement';
 import { PANE_ACTION_RAIL_CANVAS_AXIS_FROM_END_PX } from '@/components/appShell/panes/PaneActionRailContext';
 import { VOICE_TOP_BAR_PILL_HEIGHT } from '@/components/voice/presence/voicePresenceAnatomy';
-import { AppShellThemeToggle } from './AppShellThemeToggle';
 import type { CompactAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { WorkspaceTitleBar } from '@/components/appShell/workspace/titleBar/WorkspaceTitleBar';
 import { WORKSPACE_BAR_CONTROL_GAP_PX } from '@/components/appShell/workspace/titleBar/workspaceBarGeometry';
@@ -36,12 +45,13 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 /**
- * The strip across the top of the window (lab `xrail-R1`): the window's own controls where the host
- * draws them (macOS traffic lights, or custom controls), the Happier logo over the rail column (it
- * opens the home screen), then back, forward, the column toggle and the light/dark toggle. On the web
- * the logo is the top-left corner. Hiding the column keeps the rail. The strip is a window drag region
- * on desktop; with the workspace open it also carries the top-row panes' tabs, each over its pane
- * (workspace lab T/S), and the gaps between them stay part of the drag region.
+ * The strip across the top of the window (lab `xrail-R1`, `shell-top-1212`): the window's own controls where the host
+ * draws them (macOS traffic lights, or custom controls), the Happier logo (it opens the home screen; not where macOS
+ * draws its own window buttons), the column toggle and the layout controls, and back and forward standing against the
+ * end of the navigation column, above its own controls. On the web the logo is the top-left corner. Hiding the column
+ * keeps the rail; back and forward then follow the toggle. The strip is a window drag region on desktop; with the
+ * workspace open it also carries the top-row panes' tabs, each over its pane (workspace lab T/S), and the gaps between
+ * them stay part of the drag region.
  */
 export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: Readonly<{
     columnVisible: boolean;
@@ -50,6 +60,11 @@ export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: 
     /** False where the open destination has no column to show or hide. */
     columnToggleAvailable: boolean;
     onToggleColumn: () => void;
+    /**
+     * Where the open navigation column ends, from the window's leading edge (the rail and the column); back and
+     * forward stand against it. `null` while no column is shown: they follow the toggle.
+     */
+    columnEndPx?: number | null;
     navigation?: Readonly<{
         canGoBack: boolean;
         canGoForward: boolean;
@@ -90,6 +105,7 @@ export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: 
         }, 'history');
         if (result !== true) fireAndForget(result, { tag: 'AppShellTitleStrip.forward' });
     }, [props.navigation]);
+    const mac = useDesktopWindowChromePolicy().strategy === 'native-macos-traffic-lights';
     const [clusterEndPx, setClusterEndPx] = React.useState(0);
     // The trailing accessories sit at the strip's end, so their start follows from the strip's and
     // their own widths. Both are sizes, which the web reports on every change; the accessories' own
@@ -118,76 +134,84 @@ export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: 
     const forwardLabel = t('common.next');
     const toggleLabel = props.columnVisible ? t('common.collapse') : t('common.expand');
     const leading = props.railShown === false ? 'column' : 'rail';
+    // macOS draws the window buttons (or none, in full screen), so the strip carries no logo and its first control
+    // stands where the lab puts it; elsewhere the logo leads and the control follows the shell's grid.
+    const controlsMarginLeft = !mac ? undefined
+        : windowControls
+            ? APP_SHELL_TITLE_STRIP_MAC_CONTROLS_START_PX - DESKTOP_WINDOW_CONTROLS_SLOT_MIN_WIDTH_PX - TITLE_STRIP_GAP_PX
+            : APP_SHELL_TITLE_STRIP_MAC_FULL_SCREEN_CONTROLS_START_PX;
+    const columnEndPx = props.columnEndPx ?? null;
     return (
         <View {...dragProps} testID="app-shell-title-strip" dataSet={themeSurfaceDataSet('sidebar', 'header', 'default')}
             style={[styles.strip, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'sidebar', part: 'header' } : undefined)]} onLayout={onStripLayout}>
-            <DesktopShellWindowControlsHost>{windowControls}</DesktopShellWindowControlsHost>
-            <View style={leading === 'rail' ? styles.logoSlotRail : styles.logoSlotColumn}>
-                <HappierPressable
-                    testID="app-shell-logo"
-                    accessibilityRole="button"
-                    accessibilityLabel={t('common.home')}
-                    onPress={home}
-                >
-                    <HeaderLogo size={APP_SHELL_TITLE_STRIP_LOGO_PX} inset={APP_SHELL_TITLE_STRIP_LOGO_INSET_PX} />
-                </HappierPressable>
-            </View>
-            <View style={[styles.controls, leading === 'rail' ? styles.controlsRail : styles.controlsColumn]} onLayout={onClusterLayout}>
-                <IconButton
-                    testID="app-shell-back"
-                    variant="plain"
-                    size={DESKTOP_SIDEBAR_CHROME_TOP_NAV_ICON_TARGET_SIZE_PX}
-                    interactiveTargetGapPx={TITLE_STRIP_CONTROL_GAP_PX}
-                    accessibilityLabel={backLabel}
-                    tooltip={backLabel}
-                    shortcutCommandId="workspace.history.back"
-                    disabled={!(props.navigation?.canGoBack ?? history.canNavigateBack)}
-                    icon={<ChromeGlyph name="arrow-left" size={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX} />}
-                    onPress={back}
-                />
-                <IconButton
-                    testID="app-shell-forward"
-                    variant="plain"
-                    size={DESKTOP_SIDEBAR_CHROME_TOP_NAV_ICON_TARGET_SIZE_PX}
-                    interactiveTargetGapPx={TITLE_STRIP_CONTROL_GAP_PX}
-                    accessibilityLabel={forwardLabel}
-                    tooltip={forwardLabel}
-                    shortcutCommandId="workspace.history.forward"
-                    disabled={!(props.navigation?.canGoForward ?? history.canNavigateForward)}
-                    icon={<ChromeGlyph name="arrow-right" size={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX} />}
-                    onPress={forward}
-                />
-                {props.columnToggleAvailable ? (
+            <View style={[styles.leading, columnEndPx === null ? null : { width: columnEndPx }]}>
+                <DesktopShellWindowControlsHost>{windowControls}</DesktopShellWindowControlsHost>
+                {mac ? null : <View style={leading === 'rail' ? styles.logoSlotRail : styles.logoSlotColumn}>
+                    <HappierPressable
+                        testID="app-shell-logo"
+                        accessibilityRole="button"
+                        accessibilityLabel={t('common.home')}
+                        onPress={home}
+                    >
+                        <HeaderLogo size={APP_SHELL_TITLE_STRIP_LOGO_PX} inset={APP_SHELL_TITLE_STRIP_LOGO_INSET_PX} />
+                    </HappierPressable>
+                </View>}
+                <View style={[styles.controls, controlsMarginLeft === undefined
+                    ? (leading === 'rail' ? styles.controlsRail : styles.controlsColumn)
+                    : { marginLeft: controlsMarginLeft }]}>
+                    {props.columnToggleAvailable ? (
+                        <IconButton
+                            testID="app-shell-column-toggle"
+                            variant="plain"
+                            size={DESKTOP_SIDEBAR_CHROME_TOP_NAV_ICON_TARGET_SIZE_PX}
+                            interactiveTargetGapPx={TITLE_STRIP_CONTROL_GAP_PX}
+                            accessibilityLabel={toggleLabel}
+                            // Named by its command, as Settings → Keyboard names it; the key is added by the tooltip owner.
+                            tooltip={t('settingsKeyboard.commands.shellColumnToggle')}
+                            shortcutCommandId="shell.column.toggle"
+                            tooltipPlacement="bottom"
+                            icon={<ChromeGlyph size={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX}>{ink => <View style={ink.style}>
+                                {props.columnVisible
+                                    ? <SidebarCollapseIcon size={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX} color={ink.color} />
+                                    : <SidebarExpandIcon size={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX} color={ink.color} />}
+                            </View>}</ChromeGlyph>}
+                            onPress={props.onToggleColumn}
+                        />
+                    ) : null}
+                    <PaneArrangementToggle />
+                    <ActionOperationActivityButton
+                        testID="app-shell-action-operations"
+                        buttonSize={DESKTOP_SIDEBAR_CHROME_TOP_NAV_ICON_TARGET_SIZE_PX}
+                        interactiveTargetGapPx={TITLE_STRIP_CONTROL_GAP_PX}
+                        iconSize={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX}
+                    />
+                </View>
+                <View style={[styles.controls, styles.history, columnEndPx === null ? null : styles.historyAtColumnEnd]} onLayout={onClusterLayout}>
                     <IconButton
-                        testID="app-shell-column-toggle"
+                        testID="app-shell-back"
                         variant="plain"
                         size={DESKTOP_SIDEBAR_CHROME_TOP_NAV_ICON_TARGET_SIZE_PX}
                         interactiveTargetGapPx={TITLE_STRIP_CONTROL_GAP_PX}
-                        accessibilityLabel={toggleLabel}
-                        // Named by its command, as Settings → Keyboard names it; the key is added by the tooltip owner.
-                        tooltip={t('settingsKeyboard.commands.shellColumnToggle')}
-                        shortcutCommandId="shell.column.toggle"
-                        tooltipPlacement="bottom"
-                        icon={<ChromeGlyph size={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX}>{ink => <View style={ink.style}>
-                            {props.columnVisible
-                                ? <SidebarCollapseIcon size={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX} color={ink.color} />
-                                : <SidebarExpandIcon size={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX} color={ink.color} />}
-                        </View>}</ChromeGlyph>}
-                        onPress={props.onToggleColumn}
+                        accessibilityLabel={backLabel}
+                        tooltip={backLabel}
+                        shortcutCommandId="workspace.history.back"
+                        disabled={!(props.navigation?.canGoBack ?? history.canNavigateBack)}
+                        icon={<ChromeGlyph name="arrow-left" size={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX} />}
+                        onPress={back}
                     />
-                ) : null}
-                <PaneArrangementToggle />
-                <AppShellThemeToggle
-                    buttonSize={DESKTOP_SIDEBAR_CHROME_TOP_NAV_ICON_TARGET_SIZE_PX}
-                    interactiveTargetGapPx={TITLE_STRIP_CONTROL_GAP_PX}
-                    glyphSize={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX}
-                />
-                <ActionOperationActivityButton
-                    testID="app-shell-action-operations"
-                    buttonSize={DESKTOP_SIDEBAR_CHROME_TOP_NAV_ICON_TARGET_SIZE_PX}
-                    interactiveTargetGapPx={TITLE_STRIP_CONTROL_GAP_PX}
-                    iconSize={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX}
-                />
+                    <IconButton
+                        testID="app-shell-forward"
+                        variant="plain"
+                        size={DESKTOP_SIDEBAR_CHROME_TOP_NAV_ICON_TARGET_SIZE_PX}
+                        interactiveTargetGapPx={TITLE_STRIP_CONTROL_GAP_PX}
+                        accessibilityLabel={forwardLabel}
+                        tooltip={forwardLabel}
+                        shortcutCommandId="workspace.history.forward"
+                        disabled={!(props.navigation?.canGoForward ?? history.canNavigateForward)}
+                        icon={<ChromeGlyph name="arrow-right" size={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX} />}
+                        onPress={forward}
+                    />
+                </View>
             </View>
             {props.workspaceCatalog ? (
                 <WorkspaceTitleBar
@@ -263,6 +287,13 @@ function controlsMarginLeft(leading: keyof typeof APP_SHELL_TITLE_STRIP_LEADING)
 }
 
 const stylesheet = StyleSheet.create(() => ({
+    // The window's controls, the logo and the strip's own controls: one row, as wide as the rail and column when they stand.
+    leading: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        flexShrink: 0,
+        gap: TITLE_STRIP_GAP_PX,
+    },
     strip: {
         backgroundColor: sidebarWrapperPaint().color,
         position: 'relative',
@@ -281,6 +312,9 @@ const stylesheet = StyleSheet.create(() => ({
         alignItems: 'center',
         gap: TITLE_STRIP_CONTROL_GAP_PX,
     },
+    // Back and forward follow the toggle, or stand against the end of the open column.
+    history: { marginLeft: TITLE_STRIP_CONTROL_GAP_PX },
+    historyAtColumnEnd: { marginLeft: 'auto', marginRight: APP_SHELL_TITLE_STRIP_HISTORY_END_INSET_PX },
     // The first control's glyph stands on the shell grid.
     controlsRail: { marginLeft: controlsMarginLeft('rail') },
     controlsColumn: { marginLeft: controlsMarginLeft('column') },

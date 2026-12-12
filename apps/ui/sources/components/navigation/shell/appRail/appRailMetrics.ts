@@ -52,25 +52,34 @@ export const APP_SHELL_TITLE_STRIP_CONTROLS_START_PX = APP_RAIL_WIDTH_PX + HAPPI
 /** The Happier logo at the head of the title strip: its mark, and the inset its pressable box adds around it. */
 export const APP_SHELL_TITLE_STRIP_LOGO_PX = 20;
 export const APP_SHELL_TITLE_STRIP_LOGO_INSET_PX = 8;
-const TITLE_STRIP_CONTROL_GLYPH_INSET_PX = (DESKTOP_SIDEBAR_CHROME_TOP_NAV_ICON_TARGET_SIZE_PX - DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX) / 2;
+/** The air between the logo's pressable box and the first control's box where the column stands alone. */
+const TITLE_STRIP_LOGO_TO_CONTROLS_PX = 8;
 const RAIL_LOGO_START_PX = (APP_RAIL_WIDTH_PX - APP_SHELL_TITLE_STRIP_LOGO_PX) / 2;
-/** From the logo's end to the first control's glyph, as the rail's grid sets it. */
-const TITLE_STRIP_LOGO_TO_FIRST_GLYPH_PX = APP_SHELL_TITLE_STRIP_CONTROLS_START_PX + TITLE_STRIP_CONTROL_GLYPH_INSET_PX
-    - (RAIL_LOGO_START_PX + APP_SHELL_TITLE_STRIP_LOGO_PX);
 /**
  * The title strip's leading edge in each navigation placement, from the window's leading edge. Over the rail the logo
  * centres on the rail's icons and the first control's glyph stands on the column's text edge. Without the rail (the
  * destinations in the column) the logo stands on the column's text edge, where the title, the group labels and each
- * row's glyph start below it, and the controls keep the rail's spacing after it (owner, 2026-12-10).
+ * row's glyph start below it, and the controls follow the logo's box (design lab `shell-top-1212`).
  */
 export const APP_SHELL_TITLE_STRIP_LEADING = Object.freeze({
     rail: Object.freeze({ logoStartPx: RAIL_LOGO_START_PX, controlsStartPx: APP_SHELL_TITLE_STRIP_CONTROLS_START_PX }),
     column: Object.freeze({
         logoStartPx: HAPPIER_COLLECTION_LIST_METRICS.contentInset,
-        controlsStartPx: HAPPIER_COLLECTION_LIST_METRICS.contentInset + APP_SHELL_TITLE_STRIP_LOGO_PX
-            + TITLE_STRIP_LOGO_TO_FIRST_GLYPH_PX - TITLE_STRIP_CONTROL_GLYPH_INSET_PX,
+        // The column toggle follows the logo's pressable box (design lab `shell-top-1212`: logo box at 16, toggle at 52).
+        controlsStartPx: HAPPIER_COLLECTION_LIST_METRICS.contentInset - APP_SHELL_TITLE_STRIP_LOGO_INSET_PX / 2
+            + APP_SHELL_TITLE_STRIP_LOGO_PX + APP_SHELL_TITLE_STRIP_LOGO_INSET_PX + TITLE_STRIP_LOGO_TO_CONTROLS_PX,
     }),
 });
+
+/**
+ * Where the strip's first control stands where macOS draws the window buttons itself (design lab `shell-top-1212`): the
+ * buttons run from 12 to 72 (`window_chrome.rs`), so the sidebar button's box starts at 84, and the Happier logo is not
+ * drawn. In full screen, with no buttons, it starts at 16.
+ */
+export const APP_SHELL_TITLE_STRIP_MAC_CONTROLS_START_PX = 84;
+export const APP_SHELL_TITLE_STRIP_MAC_FULL_SCREEN_CONTROLS_START_PX = 16;
+/** Back and forward stand against the end of the navigation column, this far inside it. */
+export const APP_SHELL_TITLE_STRIP_HISTORY_END_INSET_PX = 16;
 
 const GLYPH_RIGHT_PX = APP_RAIL_WIDTH_PX / 2 + APP_RAIL_ICON_GLYPH_SIZE_PX / 2;
 const GLYPH_TOP_PX = APP_RAIL_ITEM_SLOT_PX / 2 - APP_RAIL_ICON_GLYPH_SIZE_PX / 2;

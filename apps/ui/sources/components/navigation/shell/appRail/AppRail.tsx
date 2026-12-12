@@ -35,6 +35,7 @@ import { SidebarFooterPopoverButton, type SidebarFooterDestination, type Sidebar
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { RAIL_POPOVER_WIDE_WIDTH_PX } from '../sidebarFooter/sidebarFooterLayout';
 import { AppRailAccount } from './AppRailAccount';
+import { AppShellThemeToggle } from './AppShellThemeToggle';
 import { AppRailMachines } from './AppRailMachines';
 import { AppRailBotMenuIcon, AppRailBotPin, AppRailBots, useAppRailBotHomes } from './AppRailBots';
 import {
@@ -270,6 +271,10 @@ export const AppRailSurface = React.memo(function AppRailSurface(props: Readonly
             </View>
             <View testID="app-rail-bottom" dataSet={themeSurfaceDataSet('sidebar', 'footer', 'default')}
                 style={[styles.group, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'sidebar', part: 'footer' } : undefined)]}>
+                {/* Theme stood in the title strip; the rail keeps it above its own foot (the column's foot has its own). */}
+                {!props.waitingForPlacement ? <AppRailSlot>
+                    <AppShellThemeToggle buttonSize={APP_RAIL_ITEM_SIZE_PX} glyphSize={APP_RAIL_ICON_GLYPH_SIZE_PX} interactiveTargetGapPx={0} placement="top" />
+                </AppRailSlot> : null}
                 {!props.waitingForPlacement && shownBottom.map(item => item.kind === 'destination'
                     ? <AppRailItem key={item.id} entry={item.entry} active={activeId === item.id} onOpen={open} onCustomize={props.onCustomize} />
                     : <React.Fragment key={item.id}>{renderFooter(item)}</React.Fragment>)}
@@ -649,6 +654,8 @@ export const AppRailFooterItem = React.memo(function AppRailFooterItem(props: Re
     renderTrigger?: SidebarFooterPopoverTrigger;
     /** The open rail entry: a footer control whose destination is open shows selected (Machines' rail door). */
     activeId?: string | null;
+    /** The column's foot names the person beside the avatar; the rail shows the avatar alone. */
+    showAccountName?: boolean;
 }>) {
     const entry = props.item.kind === 'footer' ? props.item.destination : undefined;
     const { onOpen } = props;
@@ -660,9 +667,9 @@ export const AppRailFooterItem = React.memo(function AppRailFooterItem(props: Re
         selected={props.activeId === entry?.id} />;
     if (props.item.id === 'app-rail-updates') return <AppRailUpdates renderTrigger={props.renderTrigger} />;
     if (props.item.id === 'app-rail-account') {
-        const account = <AppRailAccount renderTrigger={props.renderTrigger
+        const account = <AppRailAccount showName={props.showAccountName} renderTrigger={props.renderTrigger
             ? state => props.renderTrigger?.({ onPress: state.activate, open: state.open }) : undefined} />;
-        return props.renderTrigger ? account : <AppRailSlot>{account}</AppRailSlot>;
+        return props.renderTrigger || props.showAccountName ? account : <AppRailSlot>{account}</AppRailSlot>;
     }
     return null;
 });

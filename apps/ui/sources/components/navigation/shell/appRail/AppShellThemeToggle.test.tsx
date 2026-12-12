@@ -20,7 +20,7 @@ installDisconnectedServerSocketBoundary();
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
-// The real local-settings store: hiding the switch is a device-local preference the strip must obey.
+// The real local-settings store: hiding the switch is a device-local preference the toggle must obey.
 installNavigationShellCommonModuleMocks({
     storage: (importOriginal) => importOriginal(),
     modal: async () => {
@@ -96,9 +96,10 @@ function toggleWith(screen: Awaited<ReturnType<typeof renderScreen>>, handler: '
     return node?.props[handler] as ((event?: unknown) => void) | undefined;
 }
 
+/** The toggle stands at the column's foot (`AppSidebarNavigation`); it is rendered alone, as the foot hosts it. */
 async function renderStrip() {
-    const { AppShellTitleStrip } = await import('./AppShellTitleStrip');
-    return renderScreen(<AppShellTitleStrip columnVisible columnToggleAvailable onToggleColumn={() => {}} />);
+    const { AppShellThemeToggle } = await import('./AppShellThemeToggle');
+    return renderScreen(<AppShellThemeToggle buttonSize={32} glyphSize={16} placement="top" />);
 }
 
 describe('AppShellThemeToggle', () => {
@@ -239,7 +240,6 @@ describe('AppShellThemeToggle', () => {
         act(() => { storage.getState().applyLocalSettings({ titleStripThemeToggleVisible: false }); });
         const screen = await renderStrip();
         expect(screen.findByTestId('app-shell-theme-toggle')).toBeNull();
-        expect(screen.findByTestId('app-shell-column-toggle')).not.toBeNull();
     });
 
     it('edits Elements without leaving Auto and keeps non-card layer choices Custom', async () => {

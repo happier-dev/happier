@@ -98,17 +98,19 @@ describe('AppShellTitleStrip', () => {
         expect(navigation.openHref).toHaveBeenCalledWith('/');
         expect(router.push).not.toHaveBeenCalled();
     });
-    it('leads with the Happier logo, which opens the home screen, then back, forward and the column toggle', async () => {
+    it('leads with the Happier logo, which opens the home screen, then the column toggle, back and forward', async () => {
         const { AppShellTitleStrip } = await import('./AppShellTitleStrip');
         const screen = await renderScreen(
             <AppShellTitleStrip columnVisible columnToggleAvailable onToggleColumn={() => {}} />,
         );
-        const order = ['app-shell-logo', 'app-shell-back', 'app-shell-forward', 'app-shell-column-toggle'];
+        const order = ['app-shell-logo', 'app-shell-column-toggle', 'app-shell-back', 'app-shell-forward'];
         const rendered = screen.root
             .findAll((node) => typeof node.props?.testID === 'string' && order.includes(node.props.testID))
             .map((node) => node.props.testID as string)
             .filter((id, index, all) => all.indexOf(id) === index);
         expect(rendered).toEqual(order);
+        // Theme lives at the column's foot now, not in the strip.
+        expect(screen.findAllByTestId('app-shell-theme-toggle')).toHaveLength(0);
 
         await screen.pressByTestIdAsync('app-shell-logo');
         const opened = [...router.navigate.mock.calls, ...router.push.mock.calls].map((call) => call[0]);

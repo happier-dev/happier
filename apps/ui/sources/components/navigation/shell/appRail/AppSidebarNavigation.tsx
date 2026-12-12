@@ -25,10 +25,11 @@ import {
   type AppRailTopItem,
 } from './AppRail';
 import { AppRailArrivals } from './AppRailArrivals';
+import { AppShellThemeToggle } from './AppShellThemeToggle';
 import { AppRailBotPin } from './AppRailBots';
 import { AppRailSlot } from './AppRailSlot';
 import { AppRailHoverScope } from './AppShellPeek';
-import { APP_RAIL_ITEM_SLOT_PX } from './appRailMetrics';
+import { APP_RAIL_ICON_GLYPH_SIZE_PX, APP_RAIL_ITEM_SIZE_PX, APP_RAIL_ITEM_SLOT_PX } from './appRailMetrics';
 import type { AppRailEntry, AppRailPlacementItem } from './appRailModel';
 import {
   AppRailPopoverSideContext,
@@ -287,6 +288,17 @@ const AppSidebarNavigationPart = React.memo(function AppSidebarNavigationPart(
         }
       : null;
 
+  // The column's foot reads: you, then the controls, then Theme, then Settings (design lab `shell-top-1212`).
+  const accountItem =
+    presentation === 'sidebarTop'
+      ? shownBottom.find((item) => item.id === 'app-rail-account')
+      : undefined;
+  const settingsItem = shownBottom.find(
+    (item) => item.kind === 'destination' && item.id === 'settings',
+  );
+  const footControls = shownBottom.filter(
+    (item) => item !== accountItem && item !== settingsItem,
+  );
   let content: React.ReactNode;
   if (part === 'top') {
     // Rows in the rail's order; the pinned Bots are in More.
@@ -318,7 +330,7 @@ const AppSidebarNavigationPart = React.memo(function AppSidebarNavigationPart(
     content = (
       <View
         testID="app-sidebar-nav-foot"
-        style={styles.foot}
+        style={[styles.foot, presentation === 'sidebarTop' ? styles.footPlain : null]}
         onLayout={measured ? onLayout : undefined}
         {...contextMenu}
       >
@@ -332,8 +344,22 @@ const AppSidebarNavigationPart = React.memo(function AppSidebarNavigationPart(
             ) : null}
             <View style={styles.spacer} />
           </>
+        ) : accountItem ? (
+          <>
+            <AppRailFooterItem item={accountItem} activeId={activeId} onOpen={open} showAccountName />
+            <View style={styles.spacer} />
+          </>
         ) : null}
-        {shownBottom.map(footSlot)}
+        {footControls.map(footSlot)}
+        <View key="theme" style={styles.footSlot}>
+          <AppShellThemeToggle
+            buttonSize={APP_RAIL_ITEM_SIZE_PX}
+            glyphSize={APP_RAIL_ICON_GLYPH_SIZE_PX}
+            interactiveTargetGapPx={0}
+            placement="top"
+          />
+        </View>
+        {settingsItem ? footSlot(settingsItem) : null}
       </View>
     );
   }
@@ -405,6 +431,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     paddingHorizontal: FOOT_PADDING_HORIZONTAL_PX,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: theme.colors.border.default,
+  },
+  // The account foot is not parted from the list by a line (design lab `shell-top-1212`).
+  footPlain: {
+    borderTopWidth: 0,
   },
   footSlot: {
     width: APP_RAIL_ITEM_SLOT_PX,

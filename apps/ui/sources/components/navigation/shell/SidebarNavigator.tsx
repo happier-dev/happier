@@ -83,11 +83,14 @@ function ShellTitleStrip(props: Readonly<{
     railShown: boolean;
     columnToggleAvailable: boolean;
     onToggleColumn: () => void;
+    /** Where the open rail and column end: back and forward stand against it. */
+    columnEndPx: number | null;
     catalog: readonly CompactAppDestination[];
 }>) {
     const navigation = useOptionalWorkspaceNavigation(useShallow(selectTitleStripNavigation));
     return <AppShellTitleStrip columnVisible={props.columnVisible} railShown={props.railShown}
         columnToggleAvailable={props.columnToggleAvailable} onToggleColumn={props.onToggleColumn}
+        columnEndPx={props.columnEndPx}
         navigation={navigation ?? undefined}
         workspaceCatalog={navigation ? props.catalog : undefined}
         trailing={TITLE_STRIP_TRAILING} />;
@@ -418,8 +421,9 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     const titleStrip = React.useMemo(() => (showSidebar || workspaceActive ? (
         <ShellTitleStrip key="title-strip" columnVisible={columnShown} railShown={railShown}
             columnToggleAvailable={columnToggleAvailable} onToggleColumn={handleToggleColumn}
+            columnEndPx={columnShown ? railWidthPx + sidebarWidth : null}
             catalog={catalog} />
-    ) : null), [catalog, columnShown, columnToggleAvailable, handleToggleColumn, railShown, showSidebar, workspaceActive]);
+    ) : null), [catalog, columnShown, columnToggleAvailable, handleToggleColumn, railShown, railWidthPx, showSidebar, sidebarWidth, workspaceActive]);
 
     const columnResizeState = React.useMemo<SidebarColumnResizeState>(() => (
         foldAlignedSidebarWidthPx === null

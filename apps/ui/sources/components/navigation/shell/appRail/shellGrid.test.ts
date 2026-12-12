@@ -15,6 +15,7 @@ import {
   APP_RAIL_WIDTH_PX,
   APP_SHELL_TITLE_STRIP_CONTROLS_START_PX,
   APP_SHELL_TITLE_STRIP_LEADING,
+  APP_SHELL_TITLE_STRIP_LOGO_INSET_PX,
   APP_SHELL_TITLE_STRIP_LOGO_PX,
 } from './appRailMetrics';
 
@@ -44,17 +45,14 @@ describe('the shell grid', () => {
     );
   });
 
-  it("without the rail, starts the logo on the column's text edge and keeps the rail's spacing to the first glyph", () => {
-    const glyphInsetPx =
-      (DESKTOP_SIDEBAR_CHROME_TOP_NAV_ICON_TARGET_SIZE_PX -
-        DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX) /
-      2;
-    const logoToGlyph = (leading: { logoStartPx: number; controlsStartPx: number }) =>
-      leading.controlsStartPx + glyphInsetPx - (leading.logoStartPx + APP_SHELL_TITLE_STRIP_LOGO_PX);
+  it("without the rail, starts the logo on the column's text edge and the column toggle right after the logo's box", () => {
     const { rail, column } = APP_SHELL_TITLE_STRIP_LEADING;
     expect(rail.logoStartPx * 2 + APP_SHELL_TITLE_STRIP_LOGO_PX).toBe(APP_RAIL_WIDTH_PX);
     expect(column.logoStartPx).toBe(HAPPIER_COLLECTION_LIST_METRICS.contentInset);
-    expect(logoToGlyph(column)).toBe(logoToGlyph(rail));
-    expect(logoToGlyph(column)).toBeGreaterThan(0);
+    // Design lab `shell-top-1212`: the logo's 28 px box stands at 16, the toggle's box 8 px after it, at 52.
+    const logoBoxEndPx = column.logoStartPx - APP_SHELL_TITLE_STRIP_LOGO_INSET_PX / 2
+      + APP_SHELL_TITLE_STRIP_LOGO_PX + APP_SHELL_TITLE_STRIP_LOGO_INSET_PX;
+    expect(column.controlsStartPx).toBe(logoBoxEndPx + 8);
+    expect(column.controlsStartPx).toBe(52);
   });
 });

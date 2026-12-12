@@ -31,6 +31,8 @@ export const AppShellThemeToggle = React.memo(function AppShellThemeToggle(props
     /** A header's own ink; omitted, the glyph is shell chrome (`useChromeGlyphInk`). */
     color?: string;
     interactiveTargetGapPx?: number;
+    /** Which side of the button its menu and tooltip open: below in a header, above at the column's foot. */
+    placement?: 'top' | 'bottom';
 }>) {
     const [visible, setVisible] = useLocalSettingMutable('titleStripThemeToggleVisible');
     if (visible === false) return null;
@@ -42,8 +44,10 @@ function ThemeToggleButton(props: Readonly<{
     glyphSize: number;
     color?: string;
     interactiveTargetGapPx?: number;
+    placement?: 'top' | 'bottom';
     onHide: () => void;
 }>) {
+    const placement = props.placement ?? 'bottom';
     const { theme } = useUnistyles();
     const toggle = useToggleThemeMode();
     const [menuOpen, setMenuOpen] = React.useState(false);
@@ -67,7 +71,7 @@ function ThemeToggleButton(props: Readonly<{
                 interactiveTargetGapPx={props.interactiveTargetGapPx}
                 accessibilityLabel={label}
                 tooltip={label}
-                tooltipPlacement="bottom"
+                tooltipPlacement={placement}
                 tooltipHidden={menuOpen}
                 hasPopup="dialog"
                 expanded={menuOpen}
@@ -88,7 +92,7 @@ function ThemeToggleButton(props: Readonly<{
             onRequestClose={() => setMenuOpen(false)}
             autoFocusOnOpen
             maxWidthCap={320}
-            placement="bottom"
+            placement={placement}
             portal={{ web: true, native: true, matchAnchorWidth: false, anchorAlign: 'start' }}
         >
             {({ maxHeight }) => <FloatingOverlay maxHeight={maxHeight} surfaceChrome="theme">
