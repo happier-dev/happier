@@ -300,6 +300,14 @@ select:focus-visible {
   color: var(--text2);
 }
 
+.xp-note {
+  display: block;
+  padding: 8px 8px 4px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text2);
+}
+
 .xp-st em {
   font-style: normal;
   font-weight: 400;
