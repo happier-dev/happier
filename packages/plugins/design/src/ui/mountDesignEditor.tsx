@@ -72,7 +72,7 @@ import {
   type DesignEditorChrome,
   type DesignShareChoice,
 } from './editor/DesignCanvasEditor.js';
-import type { DesignFillControls, DesignFillCreateRequest } from './editor/DesignFill.js';
+import type { DesignFillControls, DesignFillCreateRequest, DesignFilledFormat } from './editor/DesignFill.js';
 import type { DesignBulkRow, DesignParameterValue } from './editor/designBulkRows.js';
 import { designNextViewports, designWorkWithEffectiveViewports, type DesignFramePlacement } from './editor/designWorkProjection.js';
 import {
@@ -1397,6 +1397,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!fill || fill.media !== media) fill = { media, controls: {
       ...(media ? { media: { assets: media.assets, fontFaces: media.fontFaces } } : {}),
       onCreate: createFromTemplate,
+      ...(!input.readOnly && openSurface ? { onSendToSocial: async (formats: readonly DesignFilledFormat[], values: DesignBulkRow['values']) => {
+        const issues = await sendFormatsToSocial(formats.map(({ altText, ...target }) => ({ target, altText })), values);
+        return issues.find(({ issue }) => issue.severity === 'error')?.issue.message;
+      } } : {}),
       canCreatePerRow: !repo,
       ...(input.hostApi ? { onAskAgent: (frameId: string) => {
         void reportOperation(async () => {

@@ -12,6 +12,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
+import { designCaptureAltText } from '../designWorkIntents.js';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 
@@ -59,10 +60,14 @@ export type DesignFillCreateRequest = Readonly<{
   frameIds?: readonly string[];
   output?: 'per-row';
 }>;
+export type DesignFilledFormat = Readonly<{
+  frameId: string; frameRevision: number; viewportId: string; modeId?: string; altText: string;
+}>;
 /** What the mount gives Fill: the Work's packaged media (images the parameters point at) and Create. */
 export type DesignFillControls = Readonly<{
   media?: DesignParameterMedia;
   canCreatePerRow?: boolean;
+  onSendToSocial?(formats: readonly DesignFilledFormat[], values: DesignBulkRow['values']): Promise<string | undefined>;
   onAskAgent?(frameId: string): void;
   onCreate(request: DesignFillCreateRequest): Promise<void>;
 }>;
@@ -1215,6 +1220,8 @@ export function DesignFill(props: {
     {},
   );
   const [creating, setCreating] = useState(false);
+  const [sendingSocial, setSendingSocial] = useState(false);
+  const [socialError, setSocialError] = useState<string>();
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string>();
   const [selected, setSelected] = useState(0);
@@ -1257,6 +1264,21 @@ export function DesignFill(props: {
       title: title ?? props.title,
       rows: [{ ...(title ? { title } : {}), values: { ...values } }],
     });
+  };
+  const sendFilledFormats = () => {
+    const result = applyRow(work, media, { values: { ...values } });
+    if (!result.ok) return;
+    setSendingSocial(true);
+    setSocialError(undefined);
+    const formats = result.frames.map(({ sourceFrameId, frameId }) => {
+      const frame = result.work.frames[frameId]!;
+      const modeId = frame.modeId ?? props.modeId ?? work.themeModes[0]?.id;
+      return { frameId: sourceFrameId, frameRevision: work.frames[sourceFrameId]!.frameRevision,
+        viewportId: viewportOf(work, sourceFrameId).id, ...(modeId ? { modeId } : {}), altText: designCaptureAltText(frame) };
+    });
+    void controls.onSendToSocial!(formats, { ...values }).then(setSocialError).catch(error => {
+      setSocialError(error instanceof Error ? error.message : 'The formats could not be sent to Social.');
+    }).finally(() => setSendingSocial(false));
   };
   const createBulk = () =>
     create({
@@ -1349,6 +1371,11 @@ export function DesignFill(props: {
       {creating ? 'Creating…' : 'Create design'}
     </button>
   );
+  const sendToSocial = controls.onSendToSocial ? <>
+    {socialError ? <p className="dcf-err" role="alert">{socialError}</p> : null}
+    <button type="button" className="dce-btn secondary" disabled={!single.ok || sendingSocial}
+      onClick={sendFilledFormats}>{sendingSocial ? 'Preparing formats…' : 'Send to Social'}</button>
+  </> : null;
   const slides = bulk.length;
   const askAgent = controls.onAskAgent ? (
     <button type="button" className="dce-btn secondary" onClick={() => controls.onAskAgent?.(bulk.format)}>
@@ -1492,7 +1519,7 @@ export function DesignFill(props: {
                   </p>
                 ) : null}
               </div>
-              <div className="dcf-foot">{createDesign}</div>
+              <div className="dcf-foot">{sendToSocial}{createDesign}</div>
             </DesignSheet>
           </>
         ) : (
@@ -1587,6 +1614,7 @@ export function DesignFill(props: {
                   {singleProblem}
                 </p>
               ) : null}
+              {sendToSocial}
               {createDesign}
             </>
           ) : (

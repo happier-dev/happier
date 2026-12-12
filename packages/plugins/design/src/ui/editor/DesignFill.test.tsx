@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { act } from 'react';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { openZipEntriesV1 } from '@happier-dev/plugin-sdk/resources';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import { runDesignRenderAction, type DesignRenderEffects } from '../../actions/designRenderActions.js';
 import {
   createFillTemplate,
   FILL_TEMPLATE_MEDIA,
@@ -20,7 +22,8 @@ const emptyDiscussions = {
 const revision = { headerVersion: 1, bodyVersion: 4 };
 
 /** The Studio on the launch kit, with `template/apply` and the page's open-created-Work hook as the host boundary. */
-async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work: ReturnType<typeof createFillTemplate>) => void) {
+async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work: ReturnType<typeof createFillTemplate>) => void,
+  render?: (id: typeof DESIGN_ACTION_IDS.lint | typeof DESIGN_ACTION_IDS.screenshot, input: JsonValue) => Promise<JsonValue>) {
   const work = createFillTemplate();
   configure?.(work);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -43,11 +46,13 @@ async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work
         ],
       };
     }
+    if (render && (id === DESIGN_ACTION_IDS.lint || id === DESIGN_ACTION_IDS.screenshot)) return render(id, input as JsonValue);
     throw new Error(id);
   });
   const onCreatedWork = vi.fn(async () => {});
   const onStatus = vi.fn();
   const openSideChat = vi.fn(async () => {});
+  const openSurface = vi.fn(async () => {});
   let detach: (() => void) | undefined;
   onTestFinished(async () => {
     await act(async () => detach?.());
@@ -63,7 +68,7 @@ async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work
       serverId: 'home',
       chrome,
       canEdit: true,
-      hostApi: { openSideChat, publishCurrentUiContext() {} },
+      hostApi: { openSideChat, ...(render ? { openSurface } : {}), publishCurrentUiContext() {} },
       opened: {
         artifactId: 'kit',
         revision,
@@ -120,6 +125,7 @@ async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work
     onCreatedWork,
     onStatus,
     openSideChat,
+    openSurface,
     press,
     type,
     drawn,
@@ -409,6 +415,43 @@ describe('Design Fill', () => {
       expect(archive.entries.map(entry => entry.path)).toEqual(['1.png', '2.png']);
       expect(new TextDecoder().decode(await archive.read('1.png'))).toMatch(/^\d+×\d+$/u);
     } finally { await archive.close(); }
+    expect(kit.applied).toEqual([]);
+  });
+
+  it('sends the filled formats in preview order to Social with matching ALT and no new Design Work', async () => {
+    const source = createFillTemplate();
+    const screenshots: Array<{ viewport: { width: number; height: number }; expression: string }> = [];
+    const effects: DesignRenderEffects = {
+      requesterAccountId: 'designer', signal: new AbortController().signal,
+      reverse: async () => { throw new Error('A saved scene cannot stand in for the filled preview.'); },
+      open: async () => ({ artifact: { artifactId: 'kit', header: { kind: source.kind }, revision, body: JSON.stringify(source) } }),
+      openRepo: async () => { throw new Error('Use the exact Artifact revision.'); },
+      render: async ([frame]) => {
+        if (frame?.operation.kind === 'lint/geometry') return { ok: true, observations: [{ kind: 'lint/geometry', nodes: [] }] };
+        if (frame && 'rasterExpression' in frame) {
+          screenshots.push({ viewport: frame.viewport, expression: frame.rasterExpression });
+          return { ok: true, observations: [{ kind: 'screenshot', pngBase64: 'image' }] };
+        }
+        throw new Error('Use the PNG renderer.');
+      },
+      persist: async () => ({ artifactRef: { serverId: 'home', artifactId: `capture-${screenshots.length}`, revision },
+        digest: 'c'.repeat(64), byteSize: 64, mime: 'image/png' }),
+    };
+    const kit = await mountKit('studio', work => {
+      work.parameters = work.parameters?.filter(parameter => parameter.kind !== 'image');
+      work.assets = [];
+      Object.assign(source, work);
+    }, (id, value) => runDesignRenderAction(id, value, effects));
+    await kit.press('Fill');
+    await kit.type(kit.host.querySelector<HTMLInputElement>('[aria-label="Headline"]')!, 'Filled launch week');
+    await kit.press('Send to Social');
+    await vi.waitFor(() => expect(kit.openSurface).toHaveBeenCalledOnce());
+    expect(screenshots.map(({ viewport }) => viewport)).toEqual(source.viewports.map(({ width, height }) => ({ width, height })));
+    expect(screenshots.every(({ expression }) => expression.includes('Filled launch week'))).toBe(true);
+    expect(kit.openSurface).toHaveBeenCalledWith({ pluginId: 'happier.social', localId: 'posts' }, { compose: {
+      media: source.viewports.map((_, index) => expect.objectContaining({ artifactId: `capture-${index + 1}`,
+        altText: expect.stringContaining('Filled launch week') })),
+    } }, expect.anything());
     expect(kit.applied).toEqual([]);
   });
 
