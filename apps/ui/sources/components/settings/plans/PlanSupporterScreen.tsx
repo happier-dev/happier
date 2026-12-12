@@ -8,10 +8,10 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
-import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { withoutHostedVoiceAllowance, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SUPPORTER_GITHUB_LINK_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
-import { accountPlanOnHome, buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanDate, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planColumnInterval, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
+import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanDate, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planColumnInterval, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
 import { checkCheckoutReceipt } from '@/components/plans/offer/checkCheckoutReceipt';
 import { showSupporterThanks } from '@/components/plans/offer/SupporterThanks';
@@ -47,11 +47,12 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { useHappierVoiceSupport } from '@/hooks/server/useHappierVoiceSupport';
+import { useFeatureLocalPolicySettings } from '@/hooks/server/useFeatureLocalPolicySettings';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { fetchAccountPlanSwitchEstimate, fetchAccountSupporter, fetchCloudNextSupporterNumber } from '@/sync/api/account/apiAccountPlan';
 import { setClipboardStringSafe, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyViewed';
+import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
 import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { hasSupporterPerks } from '@/sync/domains/plans/supporterPerks';
 import { type CheckoutOpenResult, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
@@ -105,12 +106,15 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
     const { paidPlans } = usePlanSurfacePresentation(props.plans);
     const { serverUrl } = useActiveServerSnapshot();
     const isOfficialCloud = isHappierCloudServerUrl(serverUrl);
-    const hostedVoice = useHappierVoiceSupport();
+    const showVoice = resolveLocalFeaturePolicyEnabled('voice', useFeatureLocalPolicySettings());
     const focused = useIsFocused();
     useBackupVaultCheckoutEmailOffer(focused ? props.vaultCheckoutId : undefined);
     // The paid Plans page shows this month's quota, so its plan read asks for it.
-    const entry = useAccountPlan(selectEntry, { quota: paidPlans, enabled: focused });
-    return <PlanSupporterBody {...props} entry={entry} paidPlans={paidPlans} isOfficialCloud={isOfficialCloud} hostedVoice={hostedVoice}
+    const plan = useAccountPlan(selectEntry, { quota: paidPlans, enabled: focused });
+    // The Home projects what it offers. The person's local Voice preference still controls presentation.
+    const entry = React.useMemo(() => showVoice || !plan.data ? plan
+        : { ...plan, data: withoutHostedVoiceAllowance(plan.data) }, [plan, showVoice]);
+    return <PlanSupporterBody {...props} entry={entry} paidPlans={paidPlans} isOfficialCloud={isOfficialCloud}
         loadSwitchEstimate={fetchAccountPlanSwitchEstimate} />;
 });
 
@@ -120,15 +124,13 @@ export type PlanSupporterBodyProps = PlanSupporterScreenProps & Readonly<{
     /** The Home offers paid plans or Team seats. */
     paidPlans: boolean;
     isOfficialCloud: boolean;
-    /** The Home runs hosted Voice; without it the page names no voice minutes. */
-    hostedVoice: boolean;
 }>;
 
 /** The page over the plan read it is given: the screen binds the owners, `/dev/plans` binds fixtures. */
 export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const { theme } = useUnistyles();
     const router = useRouter();
-    const { entry, paidPlans, isOfficialCloud, hostedVoice } = props;
+    const { entry, paidPlans, isOfficialCloud } = props;
     const actions = React.useMemo(() => createDefaultActionExecutor(), []);
     const accountId = useStorage((state) => state.profile.id);
     const firstName = useStorage((state) => state.profile.firstName);
@@ -151,7 +153,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const [checking, setChecking] = React.useState(false);
     const [chosenInterval, setChosenInterval] = React.useState<PlanInterval | null>(null);
 
-    const data = React.useMemo(() => entry.data && accountPlanOnHome(entry.data, { hostedVoice }), [entry.data, hostedVoice]);
+    const data = entry.data;
     // A self-hosted server cannot say which number Cloud would issue next, so the preview asks Cloud.
     const cloudNextNumber = useCloudNextSupporterNumber(
         Boolean(data) && !isOfficialCloud && !(data?.supporter.active && data.supporter.number !== null) && data?.nextSupporterNumber == null,

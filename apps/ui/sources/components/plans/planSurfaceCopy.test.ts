@@ -215,15 +215,14 @@ describe('a Home that offers no hosted Voice', () => {
     };
 
     it('names no voice minutes in the plans or the month, and keeps every other limit', async () => {
-        const { accountPlanOnHome } = await import('./planSurfaceCopy');
+        const { withoutHostedVoiceAllowance } = await import('@happier-dev/protocol/plans/accountPlanV1');
         const { buildPlanQuotaGroups } = await import('./planQuotaRows');
         const rows = (plan: AccountPlanResponseV1) => buildPlanQuotaGroups(plan, 'en').flatMap((group) => group.rows.map((row) => row.id));
 
-        expect(accountPlanOnHome(read, { hostedVoice: true })).toBe(read);
         expect(await facts(read)).toEqual(expect.arrayContaining(['voice', 'voiceSessions', 'monitors']));
         expect(rows(read)).toContain('voice_seconds');
 
-        const bare = accountPlanOnHome(read, { hostedVoice: false });
+        const bare = withoutHostedVoiceAllowance(read);
         const ids = await facts(bare);
         expect(ids).toContain('monitors');
         expect(ids.filter((id) => id.startsWith('voice'))).toEqual([]);

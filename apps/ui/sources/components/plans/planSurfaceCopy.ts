@@ -87,33 +87,6 @@ export function yearlySaving(column: Pick<PlanLadderColumn, 'price' | 'yearlyPri
     return saved > 0 ? formatMinorAmount(saved, year.currency) : null;
 }
 
-const withoutVoice = (limits: AccountLimitsV1): AccountLimitsV1 => ({ ...limits, voiceMinutesPerMonth: 0, voiceConcurrentSessions: 0 });
-
-/**
- * The plan read as this Home can honour it. A plan's limits carry its voice minutes whether or not the Home runs
- * hosted Voice; where it does not, no plan, change or month names them. Voice already used this month stays a fact.
- */
-export function accountPlanOnHome(data: AccountPlanResponseV1, home: Readonly<{ hostedVoice: boolean }>): AccountPlanResponseV1 {
-    if (home.hostedVoice) return data;
-    return {
-        ...data,
-        limits: withoutVoice(data.limits),
-        ...(data.quota ? {
-            quota: {
-                ...data.quota,
-                meters: data.quota.meters.map((meter) => meter.metric === 'voice_seconds' ? { ...meter, baseLimit: 0, limit: meter.granted, remaining: Math.max(0, meter.granted - meter.used) } : meter),
-            },
-        } : {}),
-        ...(data.offers ? {
-            offers: {
-                ...data.offers,
-                baseLimits: data.offers.baseLimits ? withoutVoice(data.offers.baseLimits) : null,
-                plans: data.offers.plans.map((plan) => ({ ...plan, limits: withoutVoice(plan.limits) })),
-            },
-        } : {}),
-    };
-}
-
 /**
  * The comparison drawn in "Keep more": Free (only when the server publishes base limits) followed by
  * the offered plans in the server's order, low to high. An offer the server did not send is absent.

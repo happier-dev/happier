@@ -183,5 +183,5 @@ export function PlansSpecimen(props: Readonly<{ state: PlansSpecimenState }>) {
     }, [state]);
     const paidPlans = state !== 'selfhosted';
     return <PlanSupporterBody plans={paidPlans} supporter entry={entry} loadSwitchEstimate={loadSwitchEstimate}
-        paidPlans={paidPlans} isOfficialCloud={paidPlans} hostedVoice />;
+        paidPlans={paidPlans} isOfficialCloud={paidPlans} />;
 }
