@@ -2669,6 +2669,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/server/http/requestBodyBoundsV1': () => import('../../server/http/requestBodyBoundsV1.js'),
     '@happier-dev/protocol/server/relayDrift': () => import('../../server/relayDrift.js'),
     '@happier-dev/protocol/server/urls': () => import('../../server/urls/index.js'),
+    '@happier-dev/protocol/server/urls/encodeRootedUrlPath': () => import('../../server/urls/encodeRootedUrlPath.js'),
+    '@happier-dev/protocol/server/urls/formatOriginRelativeLocation': () => import('../../server/urls/formatOriginRelativeLocation.js'),
     '@happier-dev/protocol/server/urls/hostedWebappUrl': () => import('../../server/urls/hostedWebappUrl.js'),
     '@happier-dev/protocol/server/urls/index': () => import('../../server/urls/index.js'),
     '@happier-dev/protocol/server/urls/loopbackHostname': () => import('../../server/urls/loopbackHostname.js'),

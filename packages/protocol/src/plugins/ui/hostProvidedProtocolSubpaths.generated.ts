@@ -2667,6 +2667,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/server/http/requestBodyBoundsV1',
     '@happier-dev/protocol/server/relayDrift',
     '@happier-dev/protocol/server/urls',
+    '@happier-dev/protocol/server/urls/encodeRootedUrlPath',
+    '@happier-dev/protocol/server/urls/formatOriginRelativeLocation',
     '@happier-dev/protocol/server/urls/hostedWebappUrl',
     '@happier-dev/protocol/server/urls/index',
     '@happier-dev/protocol/server/urls/loopbackHostname',

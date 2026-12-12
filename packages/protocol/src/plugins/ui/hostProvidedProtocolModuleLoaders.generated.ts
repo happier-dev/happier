@@ -2668,6 +2668,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/server/http/requestBodyBoundsV1': () => require('@happier-dev/protocol/server/http/requestBodyBoundsV1'),
     '@happier-dev/protocol/server/relayDrift': () => require('@happier-dev/protocol/server/relayDrift'),
     '@happier-dev/protocol/server/urls': () => require('@happier-dev/protocol/server/urls'),
+    '@happier-dev/protocol/server/urls/encodeRootedUrlPath': () => require('@happier-dev/protocol/server/urls/encodeRootedUrlPath'),
+    '@happier-dev/protocol/server/urls/formatOriginRelativeLocation': () => require('@happier-dev/protocol/server/urls/formatOriginRelativeLocation'),
     '@happier-dev/protocol/server/urls/hostedWebappUrl': () => require('@happier-dev/protocol/server/urls/hostedWebappUrl'),
     '@happier-dev/protocol/server/urls/index': () => require('@happier-dev/protocol/server/urls/index'),
     '@happier-dev/protocol/server/urls/loopbackHostname': () => require('@happier-dev/protocol/server/urls/loopbackHostname'),
