@@ -6,6 +6,7 @@ import { readHostedSessionScope, runAddedHostedSession } from '@/agent/runtime/l
 import { readSessionRunnerFailureCause } from '@/session/shared/spawnSessionContract';
 import { logger } from '@/ui/logger';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { subscribeSessionRuntimePublicationToMetadata } from '@/agent/runtime/identity/metadata/subscription';
 
 it.each(['plugin_mcp_preparation_unavailable', 'agent_runtime_daemon_service_generation_not_current',
   'native_agent_privileged_effect_authority_unavailable', 'native_agent_privileged_effect_outcome_unknown',
@@ -61,6 +62,36 @@ it('preserves the typed model-selection refusal on hosted and process runner exi
     expect(reportSessionRunnerFailure(error)).toBe(1);
     expect(readSessionRunnerFailureCause(stderr.mock.calls.flat().join('\n'))).toMatchObject(expected);
   } finally {
+    stderr.mockRestore();
+    log.mockRestore();
+    fatal.mockRestore();
+  }
+});
+
+it('preserves a native identity publication failure on hosted and process runner exits', async () => {
+  const publication = subscribeSessionRuntimePublicationToMetadata({
+    session: { sessionId: 'native-fork-child', updateMetadata: async () => {} },
+    sessionState: { writeHappierField: async () => ({ ok: false, reason: 'unknown_error' }) },
+    runtime: { readSessionIdentity: () => ({ sessionId: null }) },
+  });
+  const failure = await publication.waitForProviderSessionIdPublication('native-child', new AbortController().signal)
+    .catch((error: unknown) => error);
+  expect(failure).toMatchObject({ code: 'native_agent_identity_publication_unavailable' });
+
+  const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const log = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+  const fatal = vi.spyOn(logger, 'fatal').mockImplementation(() => {});
+  const expected = { code: 'native_agent_identity_publication_unavailable', phase: 'client_start' };
+  try {
+    runAddedHostedSession({ environment: {}, workingDirectory: process.cwd(), end: () => {} }, () => {
+      expect(reportSessionRunnerFailure(failure)).toBe(1);
+      expect(readHostedSessionScope()?.failureCause).toMatchObject(expected);
+    });
+    stderr.mockClear();
+    expect(reportSessionRunnerFailure(failure)).toBe(1);
+    expect(readSessionRunnerFailureCause(stderr.mock.calls.flat().join('\n'))).toMatchObject(expected);
+  } finally {
+    publication();
     stderr.mockRestore();
     log.mockRestore();
     fatal.mockRestore();

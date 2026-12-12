@@ -7,8 +7,17 @@ import type { Metadata } from '@/api/types';
 import type { RuntimeTurnOperations, RuntimeTurnMessageHandler } from '@/agent/runtime/turns/runtimeTurnOperations';
 import type { SessionStateSyncEngine } from '@happier-dev/agents';
 import { SessionCapabilityAgentFactsV1Schema, type CapabilityApplyTimingInputV1 } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
-import type { RuntimeDescriptorV1 } from '@happier-dev/protocol';
+import type { RuntimeDescriptorV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { logger } from '@/ui/logger';
+
+export function createNativeSessionIdentityPublicationError(message: string): Error {
+  const failureCause = {
+    code: 'native_agent_identity_publication_unavailable',
+    phase: 'client_start',
+    failureReason: 'unknown',
+  } satisfies NonNullable<SessionRuntimeIssueV1['failureCause']>;
+  return Object.assign(new Error(message), { code: failureCause.code, failureCause });
+}
 
 function updateRuntimePublicationMetadata(
   metadata: Metadata,
@@ -36,6 +45,7 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   resolveCapabilitySelectionForDescriptor?: (descriptor: RuntimeDescriptorV1) => Promise<CapabilityApplyTimingInputV1['agent']>;
 }>): (() => void) & Readonly<{
   observeRuntimeEvent: RuntimeTurnMessageHandler;
+  /** null waits for the opening Agent's first identity. A supplied identity must match exactly. */
   waitForProviderSessionIdPublication(providerSessionId: string | null, signal: AbortSignal): Promise<void>;
 }> {
   let lastPublishedNativeIdentity: Readonly<{
@@ -47,6 +57,10 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
     providerSessionId: string;
     result: ReturnType<SessionStateSyncEngine['writeHappierField']>;
   }> | null = null;
+  let initialProviderIdentity: Promise<string> | undefined;
+  let resolveInitialProviderIdentity: ((providerSessionId: string) => void) | undefined;
+  let openingPublicationLifetime: AbortController | undefined;
+  let runtimeEnded = false;
   let lastPublishedDescriptor: unknown = undefined;
   let lastPublishedCapabilities: unknown = undefined;
   let lastPublishedFacets: unknown = undefined;
@@ -117,6 +131,8 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
       mirrorToProvider: false,
     });
     nativeIdentityPublication = { providerSessionId, result };
+    resolveInitialProviderIdentity?.(providerSessionId);
+    resolveInitialProviderIdentity = undefined;
     void result.then((result) => {
       if (!result.ok && lastPublishedNativeIdentity === nativeIdentityKey) {
         lastPublishedNativeIdentity = previousNativeIdentity;
@@ -131,6 +147,10 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   // The Session lifecycle feeds this observer from its canonical event watch.
   const observeRuntimeEvent: RuntimeTurnMessageHandler = (message) => {
     if (disposed) return;
+    if (message.kind === 'runtime-ended') {
+      runtimeEnded = true;
+      openingPublicationLifetime?.abort(createNativeSessionIdentityPublicationError('Agent ended before native Session identity publication completed'));
+    }
     if (message.kind === 'provider-session-id') {
       publishProviderSessionId(
         message.providerSessionId,
@@ -221,15 +241,20 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
 
   const unsubscribe = () => {
     disposed = true;
+    openingPublicationLifetime?.abort(createNativeSessionIdentityPublicationError('Native Session identity publisher retired'));
     unsubscribeIdentityPublication?.();
   };
   return Object.assign(unsubscribe, {
     observeRuntimeEvent,
     async waitForProviderSessionIdPublication(providerSessionId: string | null, signal: AbortSignal): Promise<void> {
       signal.throwIfAborted();
-      const unavailable = () => Object.assign(new Error('Native Session identity publication is unavailable'), {
-        code: 'native_agent_identity_publication_unavailable',
-      });
+      const unavailable = () => createNativeSessionIdentityPublicationError('Native Session identity publication is unavailable');
+      if (disposed) throw unavailable();
+      if (providerSessionId === null) {
+        if (runtimeEnded) throw unavailable();
+        openingPublicationLifetime ??= new AbortController();
+        signal = AbortSignal.any([signal, openingPublicationLifetime.signal]);
+      }
       let onAbort: (() => void) | undefined;
       const aborted = new Promise<never>((_resolve, reject) => {
         onAbort = () => reject(signal.reason);
@@ -237,12 +262,19 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
         if (signal.aborted) onAbort();
       });
       try {
+        // Opening events may have been buffered before the lifecycle attached
+        // its watch. Use the same event that starts the durable write.
+        const publishedId = providerSessionId ?? nativeIdentityPublication?.providerSessionId
+          ?? await Promise.race([initialProviderIdentity ??= new Promise<string>(resolve => {
+            resolveInitialProviderIdentity = resolve;
+          }), aborted]);
+        signal.throwIfAborted();
         while (true) {
           const publication = nativeIdentityPublication;
-          if (disposed || publication?.providerSessionId !== providerSessionId) throw unavailable();
+          if (disposed || publication?.providerSessionId !== publishedId) throw unavailable();
           const result = await Promise.race([publication.result, aborted]);
           signal.throwIfAborted();
-          if (disposed || nativeIdentityPublication?.providerSessionId !== providerSessionId) throw unavailable();
+          if (disposed || nativeIdentityPublication?.providerSessionId !== publishedId) throw unavailable();
           // Learning the transcript path upgrades this same native identity.
           // Its current write, rather than the earlier path-less write, owns admission.
           if (nativeIdentityPublication !== publication) continue;

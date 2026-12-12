@@ -7,6 +7,7 @@ import type { NormalizedRuntimeIdentityPublicationV1 } from '@/agent/runtime/eve
 import { createSessionOwnerMetadataV1, SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { readSessionCapabilityAgentFactsV1 } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
 import { createCliRuntimeSessionStateBridge } from '@/agent/runtime/state/bridge';
+import { createAgentSessionRuntimeEventStream } from '@/agent/runtime/session/events/agentSessionRuntimeEventStream';
 
 import { subscribeSessionRuntimePublicationToMetadata } from './subscription';
 
@@ -66,6 +67,54 @@ function createHarness(options?: Readonly<{ providerSessionId?: string | null }>
 }
 
 describe('subscribeSessionRuntimePublicationToMetadata', () => {
+  it.each(['publish', 'runtime-ended', 'dispose'] as const)(
+    'settles a native Fork awaiting its first identity (%s)',
+    async outcome => {
+      const { session, runtime } = createHarness();
+      const stream = createAgentSessionRuntimeEventStream();
+      let metadata = createTestMetadata();
+      const state = createCliRuntimeSessionStateBridge({
+        session, credentials: { token: 'test-home', encryption: null },
+        metadataPort: { update: async (_sessionId, updater) => {
+          metadata = createTestMetadata(updater(metadata));
+          return { ok: true, version: 1 };
+        } },
+      });
+      const publication = subscribeSessionRuntimePublicationToMetadata({
+        session, sessionState: state.engine, runtime, providerSessionMetadataKey: 'claudeSessionId',
+      });
+      const controller = new AbortController();
+      try {
+        const stamp = { sequence: 1, sessionId: session.sessionId, emittedAtMs: 1 };
+        if (outcome === 'publish') {
+          await stream.publish({ ...stamp, kind: 'provider-session-id', providerSessionId: 'native-fork-child' });
+        }
+        // The Agent's opening event is buffered before watch and drains asynchronously.
+        stream.watch(publication.observeRuntimeEvent);
+        const waiting = publication.waitForProviderSessionIdPublication(null, controller.signal);
+        let settled = false;
+        void waiting.then(() => { settled = true; }, () => { settled = true; });
+        if (outcome === 'publish') {
+          await waiting;
+          expect(metadata.claudeSessionId).toBe('native-fork-child');
+        } else {
+          await setImmediate();
+          expect(settled).toBe(false);
+          if (outcome === 'runtime-ended') {
+            await stream.publish({ ...stamp, kind: 'runtime-ended', cause: 'processExited', retryable: false });
+          } else {
+            publication();
+          }
+          await expect(waiting).rejects.toMatchObject({ code: 'native_agent_identity_publication_unavailable' });
+        }
+      } finally {
+        controller.abort();
+        publication();
+        await stream.dispose();
+      }
+    },
+  );
+
   it('waits for the current matched native identity when its transcript path is promoted during publication', async () => {
     const harness = createHarness();
     const writes: Array<{ finish: () => void; completed: Promise<void> }> = [];

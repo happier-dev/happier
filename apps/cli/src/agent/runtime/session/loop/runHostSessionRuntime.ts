@@ -193,7 +193,10 @@ import {
   type PermissionModeQueuedPrompt,
   type PermissionModeQueuedPromptMode,
 } from '@/agent/runtime/permissions/queuedPrompt';
-import { subscribeSessionRuntimePublicationToMetadata } from '@/agent/runtime/identity/metadata/subscription';
+import {
+  createNativeSessionIdentityPublicationError,
+  subscribeSessionRuntimePublicationToMetadata,
+} from '@/agent/runtime/identity/metadata/subscription';
 import { createCliRuntimeSessionStateBridge } from '@/agent/runtime/state/bridge';
 import { observeCanonicalSessionStateMetadata } from '@/agent/runtime/state/observeCanonicalSessionStateMetadata';
 import type { HostRuntimeLimitMeasurementRecorder } from '@/agent/runtime/state/runtimeLimitMeasurement';
@@ -3361,9 +3364,7 @@ async function runHostedSessionRuntime(
         signal.throwIfAborted();
         const metadata = currentLifecycleSession.getMetadataSnapshot();
         if (metadata && readProviderSessionIdSessionState(metadata).value === providerSessionId) return;
-        throw Object.assign(new Error('Native Session identity publisher is not bound'), {
-          code: 'native_agent_identity_publication_unavailable',
-        });
+        throw createNativeSessionIdentityPublicationError('Native Session identity publisher is not bound');
       }
       await runtimePublicationMetadata.waitForProviderSessionIdPublication(providerSessionId, signal);
     },
@@ -4400,11 +4401,12 @@ async function runHostedSessionRuntime(
       terminalRemoteModeLoop: initialTerminalRemoteModeLoop,
       prepareStartupPresentation: async () => {
         if (commitNativeForkOpen) {
-          // The lifecycle has subscribed to native events. The Fork result must
-          // wait for the existing metadata owner to commit the child identity.
-          await unsubscribeRuntimePublication.waitForProviderSessionIdPublication(
-            runtime.readSessionIdentity().sessionId, startupRegistrationLifetime.signal,
-          );
+          // The opening identity may arrive after the lifecycle attaches its watch.
+          const nativeLifetime = runtime.getRuntimeLifetimeSignal?.();
+          const signal = nativeLifetime
+            ? AbortSignal.any([startupRegistrationLifetime.signal, nativeLifetime])
+            : startupRegistrationLifetime.signal;
+          await unsubscribeRuntimePublication.waitForProviderSessionIdPublication(null, signal);
           await commitNativeForkOpen();
         }
         const presentation = await createdRuntime.prepareStartupPresentation?.();
