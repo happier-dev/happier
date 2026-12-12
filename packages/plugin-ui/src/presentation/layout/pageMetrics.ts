@@ -251,6 +251,12 @@ export const HAPPIER_PAGE_METRICS = Object.freeze({
    * field spans the row instead (the field box's `inlineMinWidthPx`).
    */
   fieldInlineMinWidthPx: 240,
+  /**
+   * The label column of an inspector pane's label-left rows (the Workflow editor's Step I/O and Step options,
+   * `DESIGN.md` Option A amendment): one-line labels at the default text size, the control after it. Phone
+   * widths stack the label above its control instead. Flow sheets and modals never use it.
+   */
+  inspectorLabelColumnPx: 120,
   /** Between the back arrow in the gutter and the content's left edge. */
   backGutterGapPx: 12,
   /**
