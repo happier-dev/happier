@@ -162,7 +162,7 @@ describe('/restore (web phone)', () => {
         expect(restoreRouteIngressState.scannerProps?.entryIntent).toBe('add_home');
     });
 
-    it('frames a routed reverse-direction invite as approving the new device, not adding a Home', async () => {
+    it('opens approval when a reverse-direction handoff reaches an already-mounted restore route', async () => {
         const pairingLink = buildHomeQrInviteDeepLink({
             invite: {
                 v: 2,
@@ -182,11 +182,11 @@ describe('/restore (web phone)', () => {
                 expiresAtMs: Date.now() + 60_000,
             },
         });
+        const screen = await renderScreen(<Screen />);
         const restorePath = buildHomeQrInviteRestoreRoutePath(pairingLink, 'add_home');
         const routeUrl = new URL(restorePath!, 'https://app.example.test');
         restoreRouteIngressState.params = Object.fromEntries(routeUrl.searchParams.entries());
-
-        const screen = await renderScreen(<Screen />);
+        await screen.update(<Screen />);
 
         expect(restoreRouteIngressState.scannerProps?.initialPairingLink).toBe(pairingLink);
         const chrome = screen.getTextContent();

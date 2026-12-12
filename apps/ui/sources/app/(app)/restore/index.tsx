@@ -38,25 +38,32 @@ export default function RestoreIndex() {
     const routedPairingHandoff = Array.isArray(params[HOME_QR_INVITE_RESTORE_ROUTE_PARAM])
         ? params[HOME_QR_INVITE_RESTORE_ROUTE_PARAM][0] ?? null
         : params[HOME_QR_INVITE_RESTORE_ROUTE_PARAM] ?? null;
-    const [routedPairingLink] = React.useState(() => (
-        routedPairingHandoff && routedEntryIntent
-            ? consumeHomeQrInviteRestoreHandoff(routedPairingHandoff)
-            : null
-    ));
+    const [routedInvite, setRoutedInvite] = React.useState<{
+        handle: string;
+        intent: NonNullable<typeof routedEntryIntent>;
+        link: string | null;
+    } | null>(null);
+    const [inviteDirection, setInviteDirection] = React.useState<HomeQrInviteV2['direction'] | null>(null);
+    React.useEffect(() => {
+        // Navigation can deliver the handoff to an existing restore route. Consume
+        // it once the parameters have committed, even when the route has already rendered.
+        if (!routedPairingHandoff || !routedEntryIntent) return;
+        const link = consumeHomeQrInviteRestoreHandoff(routedPairingHandoff);
+        setRoutedInvite((current) => current?.handle === routedPairingHandoff && current.intent === routedEntryIntent
+            ? current
+            : { handle: routedPairingHandoff, intent: routedEntryIntent, link });
+        if (link) setInviteDirection(parseHomeQrInviteDeepLink(link)?.invite.direction ?? null);
+    }, [routedPairingHandoff, routedEntryIntent]);
     // A plain Welcome route owns `enter_home`, but routed authority-bearing input
     // must carry its entry point's explicit closed intent.
-    const initialPairingLink = routedPairingLink && routedEntryIntent
-        ? routedPairingLink
+    const currentRoutedInvite = routedInvite && routedInvite.handle === routedPairingHandoff && routedInvite.intent === routedEntryIntent
+        ? routedInvite
         : null;
+    const awaitingRoutedInvite = Boolean(routedPairingHandoff && routedEntryIntent && !currentRoutedInvite);
     // A reverse-direction invite makes this device the approver: it links the new
     // device to its Home rather than adding or restoring a Home here. The routed
     // link seeds the chrome; the embedded scanner then reports the direction of the
     // invite it is actually processing (including one scanned or pasted in place).
-    const [inviteDirection, setInviteDirection] = React.useState<HomeQrInviteV2['direction'] | null>(() => (
-        initialPairingLink
-            ? parseHomeQrInviteDeepLink(initialPairingLink)?.invite.direction ?? null
-            : null
-    ));
     const approvesRequesterDevice = inviteDirection === 'requester_displays';
     const [navigationLocked, setNavigationLocked] = React.useState(false);
     // `view=link` (a dead terminal link's "Enter URL manually") opens on the link field.
@@ -109,15 +116,15 @@ export default function RestoreIndex() {
                 bodyOwnsHeading={entryIntent === 'enter_home' && !approvesRequesterDevice}
             >
                 <View testID="restore-route-content">
-                    <RestoreIndexEmbedded
+                    {awaitingRoutedInvite ? null : <RestoreIndexEmbedded
                         entryIntent={entryIntent}
                         initialView={hasProviderRestoreRedirect ? 'qr' : requestedView === 'link' ? 'paste' : undefined}
                         onBack={handleBack}
-                        initialPairingLink={initialPairingLink}
+                        initialPairingLink={currentRoutedInvite?.link ?? null}
                         initialResult={legacyPairingUpdateRequired ? 'legacy_pairing' : expiredPairing ? 'expired' : undefined}
                         onNavigationLockChange={setNavigationLocked}
                         onInviteDirectionChange={setInviteDirection}
-                    />
+                    />}
                 </View>
             </AuthRouteStepFrame>
         </View>
