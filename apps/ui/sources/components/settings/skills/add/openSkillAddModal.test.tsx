@@ -303,7 +303,8 @@ describe('Skills Add modal through the real Account and registry owners', () => 
             action={() => <RoundButton testID="shelf.add" title="Add" onPress={onAdd} />} />;
         const screen = await renderScreen(shelf([], true));
         expect(screen.findHostByTestId('shelf:skeleton-card')).not.toBeNull();
-        await React.act(async () => screen.update(shelf([skill.item.summary], false)));
+        // One suggestion is drawn as one catalog row; a shelf of cards needs more than one.
+        await React.act(async () => screen.update(shelf([skill.item.summary, { ...skill.item.summary, itemId: 'review-two', title: 'Review two' }], false)));
         await React.act(async () => {
             screen.find(node => node.props.testID === 'shelf:stage' && typeof node.props.onLayout === 'function')
                 .props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 900, height: 800 } } });
@@ -330,13 +331,10 @@ describe('Skills Add modal through the real Account and registry owners', () => 
                 error: null, status: null, sourceFailures: [], refresh: async () => {} }} brandNew={false} />;
         }
         const screen = await renderScreen(<Shelf />);
-        await React.act(async () => {
-            screen.find(node => node.props.testID === 'skills.home.shelf:stage' && typeof node.props.onLayout === 'function')
-                .props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 900, height: 800 } } });
-        });
         vi.mocked(Modal.show).mockClear();
         promptRegistriesRouterPushSpy.mockClear();
-        await screen.pressByTestIdAsync('skills.home.shelf.review');
+        // A lone suggestion is one catalog row (RegistryShelf draws cards only from two up).
+        await screen.pressByTestIdAsync('skills.home.shelf.review.row');
         expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({ component: SkillAddModal,
             props: expect.objectContaining({ params: expect.objectContaining({ modeKey: 'browse', sourceId, query: skill.item.summary.title }) }) }));
         expect(home.boundary.list()).toHaveLength(0);
@@ -346,7 +344,7 @@ describe('Skills Add modal through the real Account and registry owners', () => 
         await waitForHomeGovernance(() => expect(screen.findByTestId('skills.home.shelf.review.added')).not.toBeNull());
         expect(Modal.show).not.toHaveBeenCalled();
         expect(promptRegistriesRouterPushSpy).not.toHaveBeenCalled();
-        await screen.pressByTestIdAsync('skills.home.shelf.review');
+        await screen.pressByTestIdAsync('skills.home.shelf.review.row');
         expect(promptRegistriesRouterPushSpy).toHaveBeenCalledExactlyOnceWith(skillHref(home.boundary.list()[0]!.id));
         expect(Modal.show).not.toHaveBeenCalled();
     });
