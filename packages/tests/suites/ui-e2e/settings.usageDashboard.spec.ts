@@ -247,7 +247,7 @@ test.describe('ui e2e: usage dashboard', () => {
           await route.continue();
         });
         const cards = [daily, summary];
-        const heldHeights: number[] = [];
+        const heldGeometry: Array<{ x: number; y: number; width: number; height: number }> = [];
         try {
           const query = new URLSearchParams({ happier_hmr: '0', layoutId: overview, period: '30days', metric: 'tokens' });
           await Promise.all([
@@ -264,9 +264,9 @@ test.describe('ui e2e: usage dashboard', () => {
           await page.evaluate(() => document.fonts.ready.then(() => undefined));
           for (const card of cards) {
             await expect(page.getByTestId(`${card}.body.loading`)).toBeVisible();
-            const height = await page.getByTestId(card).evaluate(element => element.getBoundingClientRect().height);
-            expect(height).toBeGreaterThan(0);
-            heldHeights.push(height);
+            const box = await page.getByTestId(card).boundingBox();
+            expect(box?.height).toBeGreaterThan(0);
+            heldGeometry.push(box!);
           }
         } finally {
           release();
@@ -275,8 +275,14 @@ test.describe('ui e2e: usage dashboard', () => {
         await page.waitForFunction(usageViewReadyExpression([{ testId: summaryHeroId, text: '254' }], overview));
         for (const [index, card] of cards.entries()) {
           await expect(page.getByTestId(`${card}.body.loading`)).toHaveCount(0);
-          const settled = await page.getByTestId(card).evaluate(element => element.getBoundingClientRect().height);
-          expect(Math.round(settled), `${card} must preserve its held height`).toBeGreaterThanOrEqual(Math.round(heldHeights[index]));
+          const settled = (await page.getByTestId(card).boundingBox())!;
+          const placeholder = heldGeometry[index]!;
+          for (const edge of ['x', 'y', 'width'] as const) {
+            expect(Math.abs(settled[edge] - placeholder[edge]), `${card} ${edge} shift`).toBeLessThanOrEqual(1);
+          }
+          // Allow one frame-title line for text in the settled presentation.
+          const title = await page.getByTestId(`${card}.frame.title`).boundingBox();
+          expect(Math.abs(settled.height - placeholder.height), `${card} height shift`).toBeLessThanOrEqual(title!.height);
         }
       });
 
