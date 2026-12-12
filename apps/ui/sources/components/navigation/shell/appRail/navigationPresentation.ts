@@ -5,7 +5,7 @@ import { useApplyLocalSettings } from '@/sync/store/settingsWriters';
 
 /**
  * Where the desktop shell presents the app's destinations (owner 2026-12-10): `rail`, the icon rail at the window's
- * leading edge (the default); `sidebarTop`, rows at the top of the navigation column; `sidebarBottom`, one row of
+ * leading edge; `sidebarTop`, rows at the top of the navigation column (the default); `sidebarBottom`, one row of
  * icons pinned at the column's foot. Every presentation draws the one rail model (`useAppRailModel`): the same
  * destinations, order, placements, badges, active entry and shortcuts. Phones keep their own tab bar.
  */
@@ -15,7 +15,7 @@ export const NAVIGATION_PRESENTATIONS: readonly NavigationPresentation[] = [
   'sidebarTop',
   'sidebarBottom',
 ];
-export const DEFAULT_NAVIGATION_PRESENTATION: NavigationPresentation = 'rail';
+export const DEFAULT_NAVIGATION_PRESENTATION: NavigationPresentation = 'sidebarTop';
 
 export function isNavigationPresentation(
   value: unknown,

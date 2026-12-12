@@ -28,10 +28,10 @@ export const LAYOUT_LOCAL_SETTING_DEFINITIONS = {
         description: 'Right panel separation on this device', storageScope: 'local',
     },
     // Where the desktop shell presents the app's destinations (owner 2026-12-10): the icon `rail` at the window's
-    // edge (the default), rows at the top of the navigation column (`sidebarTop`), or one row of icons at its foot
+    // edge, rows at the top of the navigation column (`sidebarTop`, the default), or one row of icons at its foot
     // (`sidebarBottom`). Window geometry, like the arrangement; anything unknown reads as the default.
     navigationPresentation: {
-        schema: z.catch(z.enum(['rail', 'sidebarTop', 'sidebarBottom']), 'rail'), default: 'rail',
+        schema: z.catch(z.enum(['rail', 'sidebarTop', 'sidebarBottom']), 'sidebarTop'), default: 'sidebarTop',
         description: 'Where the app destinations stand on this device', storageScope: 'local',
     },
     // How a session that needs you stands out in the list (owner ruling 2026-11-01): Dot (the amber dot alone),
