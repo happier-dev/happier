@@ -674,10 +674,12 @@ test('withStackEnv preserves runtime mode and source admission for the selected 
   });
 });
 
-test('withStackEnv scopes prepared source reload to the effective checkout through the child loader', async () => {
+test('withStackEnv carries admitted tooling and scopes source reload through the child loader', async () => {
   await withTempStackEnvFixture(async ({ stackName, storageDir }) => {
     const oldRepo = join(storageDir, 'old-repo');
     const newRepo = join(storageDir, 'new-repo');
+    const oldTooling = join(storageDir, 'old-tooling');
+    const newTooling = join(storageDir, 'new-tooling');
     await Promise.all([ensureMinimalMonorepoLayout(oldRepo), ensureMinimalMonorepoLayout(newRepo)]);
     const envPath = join(storageDir, stackName, 'env');
     await writeFile(envPath, `HAPPIER_STACK_REPO_DIR=${oldRepo}\n`, 'utf8');
@@ -686,6 +688,7 @@ test('withStackEnv scopes prepared source reload to the effective checkout throu
       HAPPIER_STACK_ENV_FILE: envPath,
       HAPPIER_STACK_REPO_DIR: oldRepo,
       HAPPIER_STACK_PREPARED_SOURCE_RELOAD: '1',
+      HAPPIER_STACK_COMMITTED_TOOLING_REPO: oldTooling,
       HAPPIER_STACK_HOME_DIR: join(storageDir, 'home'),
       HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     });
@@ -697,25 +700,27 @@ test('withStackEnv scopes prepared source reload to the effective checkout throu
       fn: ({ env }) => runNodeCapture(['--input-type=module', '-e', `
         await import(${JSON.stringify(loader)});
         console.log(JSON.stringify({ repo: process.env.HAPPIER_STACK_REPO_DIR,
-          prepared: process.env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD ?? null }));
+          prepared: process.env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD ?? null,
+          tooling: process.env.HAPPIER_STACK_COMMITTED_TOOLING_REPO ?? null }));
       `], { env }),
     }).then(result => {
       assert.equal(result.code, 0, result.stderr);
       return JSON.parse(result.stdout);
     });
     try {
-      assert.deepEqual(await readChildEnv(), { repo: oldRepo, prepared: '1' });
+      assert.deepEqual(await readChildEnv(), { repo: oldRepo, prepared: '1', tooling: oldTooling });
       const override = resolveTransientRepoOverrides({
         rootDir: oldRepo, kv: new Map([['--repo', newRepo]]),
       });
-      assert.deepEqual(await readChildEnv(override), { repo: newRepo, prepared: null });
+      assert.deepEqual(await readChildEnv(override), { repo: newRepo, prepared: null, tooling: null });
       await writeFile(envPath, `HAPPIER_STACK_REPO_DIR=${newRepo}\n`, 'utf8');
-      assert.deepEqual(await readChildEnv(), { repo: newRepo, prepared: null });
+      assert.deepEqual(await readChildEnv(), { repo: newRepo, prepared: null, tooling: null });
       // A repeated wrapper hop in the already-prepared transient checkout
       // retains its preparation even though the persisted stack points elsewhere.
       await writeFile(envPath, `HAPPIER_STACK_REPO_DIR=${oldRepo}\n`, 'utf8');
       process.env.HAPPIER_STACK_REPO_DIR = newRepo;
-      assert.deepEqual(await readChildEnv(override), { repo: newRepo, prepared: '1' });
+      process.env.HAPPIER_STACK_COMMITTED_TOOLING_REPO = newTooling;
+      assert.deepEqual(await readChildEnv(override), { repo: newRepo, prepared: '1', tooling: newTooling });
     } finally {
       restore();
     }
@@ -729,6 +734,7 @@ test('withStackEnv does not carry foreign stack runtime or Expo selections into 
       'HAPPIER_STACK_ENV_FILE',
       'HAPPIER_STACK_RUNTIME_MODE',
       'HAPPIER_STACK_PREPARED_SOURCE_RELOAD',
+      'HAPPIER_STACK_COMMITTED_TOOLING_REPO',
       'HAPPIER_STACK_EXPO_SOURCE_STACK',
       'HAPPIER_STACK_EXPO_DEV_PORT',
       'HAPPIER_STACK_EXPO_DEV_PORT_STRATEGY',
@@ -741,6 +747,7 @@ test('withStackEnv does not carry foreign stack runtime or Expo selections into 
     process.env.HAPPIER_STACK_ENV_FILE = join(storageDir, 'source-stack', 'env');
     process.env.HAPPIER_STACK_RUNTIME_MODE = 'require';
     process.env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD = '1';
+    process.env.HAPPIER_STACK_COMMITTED_TOOLING_REPO = join(storageDir, 'foreign-tooling');
     process.env.HAPPIER_STACK_EXPO_SOURCE_STACK = 'source-expo-owner';
     process.env.HAPPIER_STACK_EXPO_DEV_PORT = '18829';
     process.env.HAPPIER_STACK_EXPO_DEV_PORT_STRATEGY = 'stable';
@@ -754,6 +761,7 @@ test('withStackEnv does not carry foreign stack runtime or Expo selections into 
           assert.equal(env.HAPPIER_STACK_STACK, stackName);
           assert.equal(env.HAPPIER_STACK_RUNTIME_MODE, undefined);
           assert.equal(env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD, undefined);
+          assert.equal(env.HAPPIER_STACK_COMMITTED_TOOLING_REPO, undefined);
           assert.equal(env.HAPPIER_STACK_EXPO_SOURCE_STACK, undefined);
           assert.equal(env.HAPPIER_STACK_EXPO_DEV_PORT, undefined);
           assert.equal(env.HAPPIER_STACK_EXPO_DEV_PORT_STRATEGY, undefined);
