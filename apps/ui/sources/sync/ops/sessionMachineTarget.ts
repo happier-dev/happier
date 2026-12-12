@@ -1,4 +1,4 @@
-import { isSameMachineLocality, resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol';
+import { isSameMachineLocality } from '@happier-dev/protocol';
 import {
   isRpcMethodNotAvailableError,
   isRpcMethodNotFoundError,
@@ -6,7 +6,11 @@ import {
   type RpcErrorCarrier,
 } from '@happier-dev/protocol/rpcErrors';
 import { resolveSessionMachineRpcTarget } from '@/sync/domains/session/resolveSessionReachableMachineId';
-import { resolveSessionBasePathForMachine, resolveSessionDisplayTarget } from '@/sync/domains/machines/identity/resolveSessionMachineTargets';
+import {
+  resolveSessionBasePathForMachine,
+  resolveSessionDisplayTarget,
+  resolveWorkspaceLocationForMachineTarget,
+} from '@/sync/domains/machines/identity/resolveSessionMachineTargets';
 import { storage } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDisplayRenderable';
@@ -158,25 +162,7 @@ export function resolveMachineTargetForSessionFromState(
     projectMachineId,
     machines: Object.values(machinesById) as Machine[],
   });
-  return resolveWorkspaceLocationForMachineTarget(metadata, resolvedTarget);
-}
-
-function resolveWorkspaceLocationForMachineTarget(
-  metadata: SessionTargetMetadataLike,
-  target: Readonly<{ machineId: string; basePath: string }> | null,
-): SessionMachineTarget | null {
-  if (!target) return null;
-  const resolved = resolveSessionWorkspaceRootForMachine({
-    metadata,
-    machineId: target.machineId,
-    candidatePath: target.basePath,
-  });
-  if (!resolved.agentPath || resolved.machinePath === resolved.agentPath) return target;
-  return {
-    machineId: target.machineId,
-    basePath: resolved.machinePath,
-    agentBasePath: resolved.agentPath,
-  };
+  return resolvedTarget ? resolveWorkspaceLocationForMachineTarget(metadata, resolvedTarget) : null;
 }
 
 function hasKnownUnavailableMachineState(machine: MachineControlCandidate | undefined): boolean {
@@ -257,7 +243,7 @@ export function resolveMachineControlTargetForSessionFromState(
       });
       if (!basePath) return null;
       const workspaceTarget = resolveWorkspaceLocationForMachineTarget(metadata, { machineId: replacement.id, basePath });
-      return workspaceTarget ? { ...workspaceTarget, confidence: 'reachable' } : null;
+      return { ...workspaceTarget, confidence: 'reachable' };
     }
     if (knownMachine) return null;
   }
@@ -283,7 +269,6 @@ export function resolveMachineControlTargetForSessionFromState(
   }
 
   const workspaceTarget = resolveWorkspaceLocationForMachineTarget(session?.metadata ?? null, displayTarget);
-  if (!workspaceTarget) return null;
   return {
     ...workspaceTarget,
     confidence: 'metadata_direct',

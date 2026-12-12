@@ -6,6 +6,21 @@ import { findMachineInCollection, type MachineCollection } from './machineCollec
 import { normalizeMachineIdentityString, type MachineTargetResolution } from './machineIdentityTypes';
 import { resolveCanonicalMachineId } from './resolveCanonicalMachineId';
 
+export function resolveWorkspaceLocationForMachineTarget(
+    metadata: unknown,
+    target: Readonly<{ machineId: string; basePath: string }>,
+): Readonly<{ machineId: string; basePath: string; agentBasePath?: string }> {
+    const resolved = resolveSessionWorkspaceRootForMachine({
+        metadata,
+        machineId: target.machineId,
+        candidatePath: normalizeMachineIdentityString(target.basePath) ?? '',
+    });
+    if (!resolved.agentPath || resolved.machinePath === resolved.agentPath) {
+        return resolved.machinePath === target.basePath ? target : { ...target, basePath: resolved.machinePath };
+    }
+    return { machineId: target.machineId, basePath: resolved.machinePath, agentBasePath: resolved.agentPath };
+}
+
 export function resolveSessionBasePathForMachine(input: Readonly<{
     sessionActive?: boolean | null;
     sessionPath?: string | null;
@@ -16,12 +31,14 @@ export function resolveSessionBasePathForMachine(input: Readonly<{
     targetMachineId?: string | null;
 }>): string | null {
     const targetMachineId = normalizeMachineIdentityString(input.targetMachineId);
-    const sessionPath = readNonBlankPath(input.sessionPath)
-        ?? (targetMachineId ? resolveSessionWorkspaceRootForMachine({
-            metadata: input.sessionWorkspaceMetadata,
+    let sessionPath = readNonBlankPath(input.sessionPath);
+    if (!sessionPath && targetMachineId) {
+        const workspace = resolveWorkspaceLocationForMachineTarget(input.sessionWorkspaceMetadata, {
             machineId: targetMachineId,
-            candidatePath: '',
-        }).agentPath ?? null : null);
+            basePath: '',
+        });
+        sessionPath = workspace.agentBasePath ?? (workspace.basePath || null);
+    }
     const projectPath = readNonBlankPath(input.projectPath);
     const projectMachineId = normalizeMachineIdentityString(input.projectMachineId);
     const originMachineId = normalizeMachineIdentityString(input.originMachineId);

@@ -1,5 +1,4 @@
-import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol';
-
+import { resolveWorkspaceLocationForMachineTarget } from '@/sync/domains/machines/identity/resolveSessionMachineTargets';
 import { deriveSessionAuthoringSnapshot } from '@/sync/domains/sessionAuthoring/deriveSessionAuthoringSnapshot';
 import {
     normalizeOptionalString,
@@ -27,11 +26,10 @@ export function buildNewSessionTempDataFromSessionConfiguration(params: Readonly
     const directoryOverride = normalizeOptionalString(params.directoryOverride);
     const metadata = params.session.metadata;
     const directory = directoryOverride ?? (params.machineId
-        ? normalizeOptionalString(resolveSessionWorkspaceRootForMachine({
-            metadata,
+        ? normalizeOptionalString(resolveWorkspaceLocationForMachineTarget(metadata, {
             machineId: params.machineId,
-            candidatePath: metadata?.path ?? '',
-        }).machinePath)
+            basePath: metadata?.path ?? '',
+        }).basePath)
         : null) ?? snapshot.directory;
     const draft = buildNewSessionAuthoringDraft({
         directory,
