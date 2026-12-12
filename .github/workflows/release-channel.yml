@@ -950,11 +950,13 @@ jobs:
             --issues-json "$SOURCE_ISSUES_JSON" \
             --from-stage "stage:source" \
             --to-stage "$TO_STAGE"
-          node scripts/pipeline/github/reconcile-issue-stage.mjs advance \
-            --repo "$GITHUB_REPOSITORY" \
-            --issues-json "$DEV_ISSUES_JSON" \
-            --from-stage "stage:dev" \
-            --to-stage "$TO_STAGE"
+          if [ "$TO_STAGE" != "stage:dev" ]; then
+            node scripts/pipeline/github/reconcile-issue-stage.mjs advance \
+              --repo "$GITHUB_REPOSITORY" \
+              --issues-json "$DEV_ISSUES_JSON" \
+              --from-stage "stage:dev" \
+              --to-stage "$TO_STAGE"
+          fi
           if [ "$INCLUDE_PREVIEW_STAGE" = "true" ]; then
             node scripts/pipeline/github/reconcile-issue-stage.mjs advance \
               --repo "$GITHUB_REPOSITORY" \

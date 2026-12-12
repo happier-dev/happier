@@ -2,7 +2,7 @@ import YAML from 'yaml';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, access, mkdtemp, writeFile, rm } from 'node:fs/promises';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -205,6 +205,22 @@ test('dev issue advancement consumes the initial source snapshot only after exac
   assert.equal(evaluate(reconcile.env.TO_STAGE, inputs, context), 'stage:dev');
   assert.match(reconcile.run, /reconcile-issue-stage\.mjs advance/);
   assert.match(reconcile.run, /--from-stage "stage:source"/);
+});
+
+test('every channel advances issues only to a later stage', async () => {
+  const channel = await workflow('release-channel.yml');
+  const job = channel.jobs.advance_release_issues;
+  const step = job.steps.find(candidate => candidate.env?.SOURCE_ISSUES_JSON);
+  // Empty snapshots validate every transition in the real reconciler without any GitHub request.
+  for (const environment of ['dev', 'production']) {
+    const run = spawnSync('bash', ['-c', step.run], { encoding: 'utf8', cwd: repoRoot, env: { ...process.env,
+      GITHUB_REPOSITORY: 'happier-dev/happier', GITHUB_TOKEN: 'unused',
+      SOURCE_ISSUES_JSON: '[]', DEV_ISSUES_JSON: '[]', PREVIEW_ISSUES_JSON: '[]',
+      INCLUDE_PREVIEW_STAGE: String(evaluate(step.env.INCLUDE_PREVIEW_STAGE, { environment }, {})),
+      TO_STAGE: evaluate(step.env.TO_STAGE, { environment }, {}),
+    } });
+    assert.equal(run.status, 0, `${environment}: ${run.stderr}`);
+  }
 });
 
 test('nightly status projector emits the strict summarizer contract', () => {
