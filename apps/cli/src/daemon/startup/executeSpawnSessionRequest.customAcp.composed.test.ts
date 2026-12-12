@@ -29,7 +29,7 @@ import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { AgentExecutionTargetV1Schema, CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { AcpCatalogRecordV1Schema, type AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
-import { SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1, SessionBirthLaunchWitnessV1Schema } from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
+import { SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1, SESSION_BIRTH_PROJECT_HEADER_V1, SessionBirthLaunchWitnessV1Schema, readSessionBirthProjectHeaderV1 } from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { configuration } from '@/configuration';
 import { ApiClient } from '@/api/api';
@@ -39,6 +39,7 @@ import { createDeferred } from '@/testkit/async/deferred';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createSpawnHappyCliEnvScope } from '@/testkit/process/spawnHappyCliHarness';
 import { SESSION_REQUESTED_DIRECTORY_ENV } from '@/agent/runtime/resolveRequestedSessionDirectory';
+import { resolveSessionAttachBaseDir } from '@/agent/runtime/sessionAttachPaths';
 import { createConnectedAccountPurposeBindingOwner } from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { QualifiedConnectedAccountPurposeBindingsV1Schema } from '@happier-dev/protocol';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
@@ -582,26 +583,45 @@ function createFixturePlainSession(body: unknown, sessionId: string,
 function fixturePlainSessionBirthResponse(session: V2SessionByIdResponse['session'], config?: AxiosRequestConfig, created = true) {
   const launchWitness = created && config?.headers?.[SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1] === '1'
     ? SessionBirthLaunchWitnessV1Schema.parse({
-      v: 1, accountEncryptionMode: 'plain', acceptedTeamCredentialBinding: null, projectKey: null, pendingExecutionRunIds: [],
+      v: 1, accountEncryptionMode: 'plain', acceptedTeamCredentialBinding: null,
+      projectKey: readSessionBirthProjectHeaderV1(config.headers[SESSION_BIRTH_PROJECT_HEADER_V1]) ?? null,
+      pendingExecutionRunIds: [],
     })
     : undefined;
   return homeResponse({ session, created, organizationPlacement: { folderId: null, tagIds: [] }, launchWitness });
 }
 
-function installPlainLaunchHomeBoundary() {
+function installPlainLaunchFeatures() {
   const fetchHome = globalThis.fetch;
   const homeOrigin = new URL(configuration.serverUrl).origin;
   const features = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.origin === homeOrigin && url.pathname === '/v1/features') {
-      return Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {
-        encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' },
-      } }));
+      return Response.json(FeaturesResponseSchema.parse({
+        features: {},
+        capabilities: {
+          encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' },
+        },
+      }));
     }
     return fetchHome(input, init);
   });
-  const postToHome = vi.mocked(axios.post).getMockImplementation()!;
-  vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+  let restored = false;
+  const restore = () => {
+    if (restored) return;
+    restored = true;
+    features.mockRestore();
+  };
+  onTestFinished(restore);
+  return restore;
+}
+
+function installPlainLaunchHomeBoundary() {
+  const restoreFeatures = installPlainLaunchFeatures();
+  const homeOrigin = new URL(configuration.serverUrl).origin;
+  const post = vi.mocked(axios.post);
+  const postToHome = post.getMockImplementation()!;
+  post.mockImplementation(async (url, body, config) => {
     const target = new URL(String(url));
     if (target.origin === homeOrigin && target.pathname === '/v1/sessions') {
       const session = createFixturePlainSession(body, 'cplaincommand00000000001');
@@ -609,10 +629,15 @@ function installPlainLaunchHomeBoundary() {
     }
     return postToHome(url, body, config);
   });
-  onTestFinished(() => {
-    vi.mocked(axios.post).mockImplementation(postToHome);
-    features.mockRestore();
-  });
+  let restored = false;
+  const restore = () => {
+    if (restored) return;
+    restored = true;
+    post.mockImplementation(postToHome);
+    restoreFeatures();
+  };
+  onTestFinished(restore);
+  return restore;
 }
 
 function installFixturePluginAvailabilityBoundary() {
@@ -880,7 +905,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     }
   }, 120_000);
 
-  it.skipIf(process.platform !== 'linux')('does not reject a member-installed Claude at the daemon precommit presence check', async () => {
+  it.skipIf(process.platform !== 'linux')('launches member-installed Claude with the committed Home Session', async () => {
     const home = join(storage.home, 'member');
     await mkdir(home);
     const spec = { ...getAgentCliRuntimeSpec('claude')!, manualInstallRecipes: { linux: [{ cmd: '/bin/sh', args: ['-c',
@@ -917,7 +942,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         request: command => executeNativeSessionDirectoryPreparation(NativeSessionDirectoryCommandSchema.parse(command)),
         async dispose() {},
       });
-      let reachedCommit = false;
+      let committedSessions = 0;
       const originalFetch = globalThis.fetch;
       vi.stubGlobal('fetch', async (input: string | URL | Request) => {
         const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
@@ -927,16 +952,22 @@ describe('Custom ACP fresh daemon launch composition', () => {
         if (path === '/v1/account/profile') return Response.json({ id: 'df38-owner' });
         throw new Error(`Unexpected member launch Home fetch ${path}`);
       });
-      const writes = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
-        const availability = readBundledPluginAvailabilityHttpFixture(new URL(String(url)).pathname, body);
-        if (availability) return homeResponse(availability);
+      const writes = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
         const path = new URL(String(url)).pathname;
-        reachedCommit = path === '/v2/sessions/lookup-by-tags' || path === '/v1/sessions';
-        throw new Error('member_precommit_home_boundary');
+        const availability = readBundledPluginAvailabilityHttpFixture(path, body);
+        if (availability) return homeResponse(availability);
+        if (path === '/v2/sessions/lookup-by-tags') return homeResponse({ sessions: [] });
+        if (path === '/v1/sessions') {
+          expect(memberRunAs.sessionLaunches).toEqual([]);
+          committedSessions++;
+          return fixturePlainSessionBirthResponse(createFixturePlainSession(body, 'cmemberclaude00000000001'), config);
+        }
+        throw new Error(`Unexpected member launch Home POST ${path}`);
       });
       try {
         const result = await executeSpawnSessionRequest(launch);
-        expect({ launches: memberRunAs.sessionLaunches, reachedCommit }, JSON.stringify(result)).toEqual({ launches: [expect.any(String)], reachedCommit: false });
+        expect({ launches: memberRunAs.sessionLaunches, committedSessions }, JSON.stringify(result))
+          .toEqual({ launches: [expect.any(String)], committedSessions: 1 });
       } finally { writes.mockRestore(); vi.stubGlobal('fetch', originalFetch); }
     } finally { memberRunAs.resolvedPath = ''; memberRunAs.sessionLaunches = null; input.destroy(); output.destroy(); }
   });
@@ -1250,6 +1281,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   });
 
   it('realizes a recovered checkout draft and carries its nested directory to the Agent', async () => {
+    installPlainLaunchHomeBoundary();
     const repository = join(storage.home, 'repository');
     const sourceDirectory = join(repository, 'packages', 'app');
     await mkdir(sourceDirectory, { recursive: true });
@@ -1435,6 +1467,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     ['claude', 'unifiedTerminal', 'runtime'], ['claude', 'agentSdk', undefined],
     ['opencode', 'server', 'runtime'],
   ] as const)('carries the selected %s %s terminal owner into the private runner bootstrap', async (agentId, backendMode, terminalHostOwner) => {
+    installPlainLaunchHomeBoundary();
     const previousFeature = process.env.HAPPIER_FEATURE_AGENTS_CLAUDE_UNIFIED_TERMINAL__ENABLED;
     process.env.HAPPIER_FEATURE_AGENTS_CLAUDE_UNIFIED_TERMINAL__ENABLED = '1';
     let inspected = false;
@@ -1589,14 +1622,19 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const originalSocket = storage.io.getMockImplementation();
     let retainedDescriptor: ReturnType<typeof RuntimeDescriptorV1Schema.parse> | undefined;
     if (nativeResume || outcome === 'delayed-local-stop-resume' || managerResume) {
-      await executeSpawnSessionRequest(params('alpha', async () => {
-        const directory = join(storage.home, 'tmp', 'runner-agent-session-bootstraps');
-        const [file] = await readdir(directory);
-        const bootstrap = AgentRuntimeRunnerBootstrapV1Schema.parse(JSON.parse(await readFile(join(directory, file!), 'utf8')));
-        retainedDescriptor = bootstrap.launch?.runtimeDescriptorV1;
-        return false;
-      }));
-      if (!retainedDescriptor) throw new Error('Real preparation must produce the retained resume descriptor');
+      const restoreLaunchHome = installPlainLaunchHomeBoundary();
+      try {
+        const descriptorPreparation = await executeSpawnSessionRequest(params('alpha', async () => {
+          const directory = join(storage.home, 'tmp', 'runner-agent-session-bootstraps');
+          const [file] = await readdir(directory);
+          const bootstrap = AgentRuntimeRunnerBootstrapV1Schema.parse(JSON.parse(await readFile(join(directory, file!), 'utf8')));
+          retainedDescriptor = bootstrap.launch?.runtimeDescriptorV1;
+          return false;
+        }));
+        if (!retainedDescriptor) throw new Error(`Real preparation must produce the retained resume descriptor: ${JSON.stringify(descriptorPreparation)}`);
+      } finally {
+        restoreLaunchHome();
+      }
     }
     const sourceStop = { v: 1, cause: 'explicit_stop', requestId: 'signed-stop-attempt', requestedAtMs: 1,
       ...(managerResume && outcome !== 'manager-person-hold-resume' ? {
@@ -2869,7 +2907,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         if (parsedUrl.pathname === '/v1/home/governance/get') return homeResponse({ homeDefaults: null });
         if (parsedUrl.pathname === '/v1/sessions') {
           sessionRow = createFixturePlainSession(body, sessionId, sessionRow);
-          return homeResponse({ session: sessionRow, created: true, organizationPlacement: { folderId: null, tagIds: [] } });
+          return fixturePlainSessionBirthResponse(sessionRow, config);
         }
         if (parsedUrl.pathname === '/v2/sessions/lookup-by-tags') return homeResponse({ sessions: [] });
         if (parsedUrl.pathname === '/v1/machines/df38-machine/admission/verify') return machineAdmissionResponse(body, installation);
@@ -3523,6 +3561,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   });
 
   it('carries each qualified definition through execution surfaces and bootstrap into its exact spawn specification', async () => {
+    installPlainLaunchHomeBoundary();
     for (const definitionId of ['alpha', 'beta']) {
       let reachedLaunch = false;
       const result = await executeSpawnSessionRequest(params(definitionId, async () => {
@@ -3553,6 +3592,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   });
 
   it.each([{ permissionCeiling: 'default' as const }, {}])('carries ceiling-admitted permission in the protected runner bootstrap (%j)', async limits => {
+    installPlainLaunchHomeBoundary();
     let launchBootstrap: ReturnType<typeof AgentRuntimeRunnerBootstrapV1Schema.parse> | undefined;
     const request = params('alpha', async () => {
       const bootstrapDir = join(configuration.happyHomeDir, 'tmp', 'runner-agent-session-bootstraps');
@@ -3574,6 +3614,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   });
 
   it('verifies member Machine authority once per start and independently admits the next start', async () => {
+    installPlainLaunchFeatures();
     const memberCredentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'df38-member' })).toString('base64url')}.signature`,
       encryption: null };
     const installation = await readOrCreateInstallationIdentity();
@@ -3596,12 +3637,15 @@ describe('Custom ACP fresh daemon launch composition', () => {
       throw new Error(`Unexpected member start GET ${path}`);
     });
     const postedPaths: string[] = [];
-    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown, config) => {
       const path = new URL(String(url)).pathname;
       postedPaths.push(path);
       const availability = readBundledPluginAvailabilityHttpFixture(path, body);
       if (availability) return homeResponse(availability);
       if (path === '/v2/sessions/lookup-by-tags') return homeResponse({ sessions: [] });
+      if (path === '/v1/sessions') {
+        return fixturePlainSessionBirthResponse(createFixturePlainSession(body, 'cmemberstart000000000001'), config);
+      }
       if (path !== '/v1/machines/df38-machine/admission/verify') throw new Error(`Unexpected member start POST ${path}`);
       if (!body || typeof body !== 'object' || !('context' in body) || !('purpose' in body) || !('proof' in body)) {
         throw new Error('Missing signed member admission request');
@@ -3738,6 +3782,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   );
 
   it.each(['permission', 'ceiling'] as const)('retains a thrown typed %s launch cause through the Session result presenter', async cause => {
+    installPlainLaunchHomeBoundary();
     const code = cause === 'ceiling' ? 'SPAWN_VALIDATION_FAILED' : 'EACCES';
     const result = await executeSpawnSessionRequest(params('alpha', async () => {
       if (cause === 'ceiling') {
@@ -3874,6 +3919,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   });
 
   it('supplies a cause code for an unexpected uncoded launch failure', async () => {
+    installPlainLaunchHomeBoundary();
     const result = await executeSpawnSessionRequest(params('alpha', async () => { throw new Error('Unexpected launch failure'); }));
     expect(result).toMatchObject({ type: 'error', errorCode: 'SPAWN_FAILED',
       errorDetail: { kind: 'launch_error', code: 'SPAWN_FAILED', message: 'Unexpected launch failure' } });
@@ -3882,24 +3928,25 @@ describe('Custom ACP fresh daemon launch composition', () => {
   });
 
   it.each(['retires', 'fails retirement'] as const)('carries a typed launch refusal when cleanup %s', async (cleanup) => {
+    installPlainLaunchHomeBoundary();
     const refusal = new ConnectedServicesDefaultUnavailableError(
       'connected_account_purpose_catalog_unavailable', 'purpose_binding', 'scope-retired',
     );
     const cleanupWarning = vi.spyOn(logger, 'warn');
+    const attachDirectory = resolveSessionAttachBaseDir(configuration.happyHomeDir, configuration.publicReleaseRing);
     const input = params('alpha', async () => {
+      const entries = await readdir(attachDirectory);
+      expect(entries).toHaveLength(1);
       if (cleanup === 'fails retirement') {
-        // Simulate a filesystem replacement after admitting the private draft file.
-        const directory = join(storage.home, 'session-initial-access');
-        const entries = await readdir(directory);
-        expect(entries).toHaveLength(1);
-        const file = join(directory, entries[0]!);
+        // A directory in place of the private attach file makes its real unlink fail.
+        const file = join(attachDirectory, entries[0]!);
         await rm(file);
         await mkdir(file);
       }
       throw refusal;
     });
     try {
-      const result = await executeSpawnSessionRequest({ ...input, options: { ...input.options, initialAccess: { grants: [] } } });
+      const result = await executeSpawnSessionRequest(input);
 
       expect(result).toMatchObject({ type: 'error', errorCode: 'SPAWN_FAILED', errorDetail: {
         kind: 'launch_error', code: refusal.code, failureCause: refusal.failureCause,
@@ -3909,12 +3956,16 @@ describe('Custom ACP fresh daemon launch composition', () => {
       expect(projectSessionSpawnFailure({
         errorCode: response.errorCode!, errorMessage: response.error, errorDetail: response.errorDetail,
       })).toMatchObject({ type: 'error', code: 'spawn_failed', launchError: { failureCause: refusal.failureCause } });
-      const observedCleanupWarning = cleanupWarning.mock.calls.some(([label]) => label === '[DAEMON RUN] Provider launch cleanup failed');
-      expect(observedCleanupWarning).toBe(cleanup === 'fails retirement');
+      const observedCleanupWarning = cleanupWarning.mock.calls.some(
+        ([label]) => label === '[DAEMON RUN] Session attach cleanup failed during startup retirement',
+      );
+      const leftover = await readdir(attachDirectory);
+      expect([observedCleanupWarning, leftover.length]).toEqual(cleanup === 'fails retirement' ? [true, 1] : [false, 0]);
     } finally { cleanupWarning.mockRestore(); }
   });
 
   it('carries the managed Provider preparation Action cause into the launch refusal', async () => {
+    installPlainLaunchHomeBoundary();
     const refusal = createManagedProviderAuthorityError('retained_hard_revocation');
     const result = await executeSpawnSessionRequest(params('alpha', async () => { throw refusal; }));
 
