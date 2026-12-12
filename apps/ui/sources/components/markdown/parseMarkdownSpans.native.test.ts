@@ -4,7 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { transformSync } from '@babel/core';
 import { expect, it } from 'vitest';
 
-import * as linkHandling from './enriched/enrichedMarkdownLinkHandling';
+import * as markdownLinkPolicy from './markdownLinkPolicy';
+import * as markdownSyntax from './markdownSyntax';
 import type { parseMarkdownSpans as Parse } from './parseMarkdownSpans';
 
 const appRequire = createRequire(import.meta.url);
@@ -23,7 +24,8 @@ it('parses styled spans with the native regex transform and Hermes matchAll', ()
     if (!compiled?.code) throw new Error('Could not compile parseMarkdownSpans');
     const module = { exports: {} as { parseMarkdownSpans: typeof Parse } };
     const requireBoundary = (request: string): unknown => {
-        if (request === './enriched/enrichedMarkdownLinkHandling') return linkHandling;
+        if (request === './markdownLinkPolicy') return markdownLinkPolicy;
+        if (request === './markdownSyntax') return markdownSyntax;
         throw new Error(`Unexpected parseMarkdownSpans dependency: ${request}`);
     };
     new Function('require', 'module', 'exports', compiled.code)(requireBoundary, module, module.exports);
