@@ -114,6 +114,14 @@ describe('dispatchCli --prompt', () => {
     });
   });
 
+  it('keeps repeated MCP configs and a positional prompt in an existing named Claude launch', async () => {
+    await dispatch(['claude', '--mcp-config', 'a.json', '--mcp-config', 'b.json', 'Explain the code']);
+    expect(extractClaudeTerminalInitialPrompt(claudeArgs())).toEqual({
+      prompt: 'Explain the code',
+      claudeArgs: ['--mcp-config', 'a.json', '--mcp-config', 'b.json'],
+    });
+  });
+
   it('refuses a missing or blank --prompt value', async () => {
     for (const args of [['--prompt'], ['--prompt', '   '], ['--prompt', '--']]) {
       await expect(dispatch(args)).rejects.toThrow('process.exit(1)');
