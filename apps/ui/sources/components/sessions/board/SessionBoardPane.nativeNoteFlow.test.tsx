@@ -23,6 +23,7 @@ import { SessionBoardContinuityProvider } from './SessionBoardContinuity';
 import { SessionBoardControllerOwner } from './SessionBoardControllerProvider';
 import { SessionBoardPane } from './SessionBoardPane';
 import { createSessionBoardSourceAvailabilityResolver } from './sessionBoardItemPresentation';
+import { storage } from '@/sync/domains/state/storage';
 import { realBoardActions } from './sessionBoardActionsTestkit';
 import { unavailableSessionBoardActions } from '@/sync/domains/session/board/sessionBoardActionsPort';
 
@@ -180,9 +181,16 @@ function itemActionIds(
 }
 
 describe('SessionBoardPane native Note flow', () => {
-    afterEach(() => standardCleanup());
+    const initialStorageState = storage.getState();
+    afterEach(async () => {
+        await standardCleanup();
+        storage.setState(initialStorageState, true);
+    });
 
     it('creates and rereads a blank-Board Note through the mounted Action port without losing the final editor value', async () => {
+        // The WebView-hosted rich surface is the other embedded-editor boundary; this flow
+        // exercises the raw CodeMirror one the mock above stands in for.
+        storage.setState((state) => ({ settings: { ...state.settings, markdownDefaultEditMode: 'raw' } }));
         const mutations: Array<ReturnType<typeof SessionBoardMutationV1Schema.parse>> = [];
         const actions = realBoardActions(async (_path, init) => {
             if (init?.method !== 'PUT') return Response.json({ record: null });
