@@ -11,6 +11,7 @@ const componentGraphs = Object.freeze({ daemon: 'daemon', cli: 'cli', server: 's
 /** @typedef {{component?: string, entryGraph?: string, firstFailingModule?: string,
  * code?: string|number, phase?: string, retryable?: boolean, sourceStack?: string,
  * reason?: string, nextAction?: string, missingMigrations?: string[], failedMigration?: string,
+ * dependencyIdentity?: string,
  * pluginFailures?: {pluginId: string, diagnostic: {code: string, message?: string}}[]}} SourceReloadRefusal */
 
 function publicIdentifier(value, env) {
@@ -28,6 +29,9 @@ export function readSourceReloadRefusal(error, env = process.env) {
     if (value) refusal[field] = value;
   }
   if (typeof error.code === 'string' || Number.isInteger(error.code)) refusal.code = error.code;
+  if (typeof error.dependencyIdentity === 'string' && /^[a-f0-9]{64}$/.test(error.dependencyIdentity)) {
+    refusal.dependencyIdentity = error.dependencyIdentity;
+  }
   if (typeof error.retryable === 'boolean') refusal.retryable = error.retryable;
   if (Array.isArray(error.missingMigrations)) {
     refusal.missingMigrations = error.missingMigrations.map(value => publicIdentifier(value, env)).filter(Boolean);
@@ -124,3 +128,5 @@ export async function recordSourceReloadRecovery({ stackBaseDir, component, env 
     console.error('[reload] recovery diagnostic publication failed:', redactFailureDiagnostic(String(diagnostic?.message ?? diagnostic), env));
   }
 }
+
+export { refusalPrefix as sourceReloadRefusalPrefix };

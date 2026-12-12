@@ -1852,7 +1852,7 @@ export function powershellQuote(value) {
   return `'${String(value).replace(/'/g, "''")}'`;
 }
 
-function powershellNativeArgument(value) {
+export function powershellNativeArgument(value) {
   const escaped = String(value).replace(/(\\*)"/g, (_match, backslashes) => (
     `${backslashes}${backslashes}\\"`
   ));
@@ -1927,8 +1927,9 @@ const RUN_ADMISSION_DURATION_KEYS = ['HAPPIER_ADMISSION_DURATION_CLASS', 'HAPPIE
 
 export function buildRemoteExecCommand(
   target,
-  { executionId, cwd = '.', commandArgs, environment = {}, preparation = null, commandPolicy = null, admissionClass = '', admissionMode = 'wait', lifetimeStdin = false, controlStdin = false } = {},
+  { executionId, cwd = '.', commandArgs, environment = {}, preparation = null, commandPolicy = null, admissionClass = '', admissionMode = 'wait', lifetimeStdin = false, controlStdin = false, toolingRepoDir } = {},
 ) {
+  if (toolingRepoDir) target = { ...target, repoDir: toolingRepoDir };
   let args = Array.isArray(commandArgs) ? commandArgs.map(String) : [];
   if (args.length === 0 || !args[0]) {
     throw new Error('[dev-targets] remote command is required');
@@ -2047,7 +2048,8 @@ export function buildRemoteQaBrowserStopCommand(target, { stackName }) {
   return wrapRemoteScript(target, `set -e; if ! test -f ${posixQuote(helper)}; then echo 'browser cleanup helper unavailable' >&2; exec /bin/sh -c 'exit 127'; fi; exec env -u NODE_OPTIONS node --experimental-strip-types ${posixQuote(helper)} --stop-stack ${posixQuote(stackName)} ${posixQuote(paths.stackEnvPath)}`);
 }
 
-export function buildRemoteCancelCommand(target, { executionId } = {}) {
+export function buildRemoteCancelCommand(target, { executionId, toolingRepoDir } = {}) {
+  if (toolingRepoDir) target = { ...target, repoDir: toolingRepoDir };
   const normalizedExecutionId = requireRemoteExecutionId(executionId);
   const pidFile = resolveRemoteExecutionPidFile(target, normalizedExecutionId);
   if (target.platform === 'windows') {

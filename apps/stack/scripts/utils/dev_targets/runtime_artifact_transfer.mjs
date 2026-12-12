@@ -25,7 +25,7 @@ export async function transferRuntimeFile({ target, direction, localPath, remote
 /** Controller relay: the canonical nl3 publication, never a new export job.
  * Both endpoints use the source-web publication owner; SSH only moves bytes. */
 export async function reuseSourceWebPublicationFromTarget({ sourceTarget, destinationTarget, repoDir,
-  producerStackBaseDir, producerStackName, revision, buildOnSource, env = process.env, signal, logger = console },
+  producerStackBaseDir, producerStackName, revision, buildOnSource, controlPreparation, env = process.env, signal, logger = console },
   { transferFile = transferRuntimeFile, runCommand } = {}) {
   if (!revision) return false;
   const { resolveRemoteStackStatePaths } = await import('./remote_commands.mjs');
@@ -34,6 +34,7 @@ export async function reuseSourceWebPublicationFromTarget({ sourceTarget, destin
     let out = '';
     let err = '';
     const result = await runDevTargetCommand({ target, stackBaseDir: producerStackBaseDir, sourceDir: repoDir,
+      toolingRepoDir: await controlPreparation?.toolingRoot(target),
       commandArgs: ['node', '--conditions=happier-source', '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs',
         './apps/stack/scripts/build/source_web_transfer.mjs', operation, JSON.stringify(input)],
       dependencyAdmission: 'skip', workspacePreparation: 'skip', provenance: 'skip',

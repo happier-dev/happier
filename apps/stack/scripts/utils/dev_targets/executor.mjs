@@ -319,6 +319,7 @@ export async function runDevTargetCommand(
     workspacePreparation = 'auto',
     provenance = 'auto',
     syncAlreadyVerified = false,
+    toolingRepoDir,
     sourceDir = fileURLToPath(new URL('../../../../../', import.meta.url)),
     onLine,
     silent = false,
@@ -406,6 +407,7 @@ export async function runDevTargetCommand(
   const remoteCommand = buildRemoteExecCommand(target, {
     executionId,
     cwd,
+    toolingRepoDir,
     commandArgs,
     commandPolicy,
     ...(target.platform === 'windows' ? {} : {
@@ -420,6 +422,7 @@ export async function runDevTargetCommand(
     }),
     environment: {
       ...environment,
+      ...(toolingRepoDir ? { HAPPIER_STACK_COMMITTED_TOOLING_REPO: toolingRepoDir } : {}),
       [RETAINED_QA_CUTS_ENV]: JSON.stringify([...await readRetainedNamedQaCuts({
         repoDir: sourceDir, stacksRoot: resolveStacksStorageRoot(env), env,
       })]),
@@ -491,7 +494,7 @@ export async function runDevTargetCommand(
         .then(async () => {
           let cancellationError = null;
           try {
-            const cancelCommand = buildRemoteCancelCommand(target, { executionId });
+            const cancelCommand = buildRemoteCancelCommand(target, { executionId, toolingRepoDir });
             const cancelResult = await runCaptureResultImpl({
               command: 'ssh',
               args: buildSshWorkerArgs(target, {

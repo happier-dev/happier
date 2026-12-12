@@ -20,14 +20,30 @@ export function createSourceRevisionArchiveRequests({ control, output = process.
   });
 }
 
-async function uploadSourceRevisionArchive({ target, repoDir, request, transferFile, signal }) {
-  if (!/^[a-f0-9]{40,64}$/.test(request?.revision ?? '') || typeof request.path !== 'string') throw new Error('invalid revision archive request');
+/** One exact source archive can be sent to several hosts during an operation. */
+export async function createSourceRevisionArchive({ repoDir, revision }) {
+  if (!/^[a-f0-9]{40,64}$/.test(revision ?? '')) throw new Error('invalid revision archive request');
   const { writeSourceRevisionArchive } = await import('../../build/source_revision_tree.mjs');
   const directory = await mkdtemp(join(tmpdir(), 'hstack-source-revision-archive-'));
+  const close = async () => {
+    await rm(directory, { recursive: true, force: true }).catch(error =>
+      console.error(`[source-tree] revision archive cleanup failed (${error.code ?? error.name})`));
+  };
   try {
-    const localPath = await writeSourceRevisionArchive({ repoDir, revision: request.revision, outputPath: join(directory, 'revision.tar.gz') });
+    const localPath = await writeSourceRevisionArchive({ repoDir, revision, outputPath: join(directory, 'revision.tar.gz') });
+    return { localPath, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+async function uploadSourceRevisionArchive({ target, repoDir, request, transferFile, signal }) {
+  if (typeof request?.path !== 'string') throw new Error('invalid revision archive request');
+  const { localPath, close } = await createSourceRevisionArchive({ repoDir, revision: request.revision });
+  try {
     await transferFile({ target, direction: 'upload', localPath, remotePath: request.path, signal });
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  } finally { await close(); }
 }
 
 export function respondToSourceRevisionArchiveRequest({ stream, line, target, repoDir, transferFile, signal, writeControl }) {

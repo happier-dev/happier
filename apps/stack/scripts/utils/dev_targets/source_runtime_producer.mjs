@@ -33,7 +33,8 @@ function unavailableTarget({ target, producerStackName, reason, cause, refusal }
 /** Use the existing source mirror/transport; the execution host's producer
  * owns compilation, matching and publication in its existing source-bundles. */
 export async function prepareSourceRuntimeProducerOnTarget({ target, repoDir, syncSourceDir = repoDir, producerStackBaseDir,
-  producerStackName, components, sourceCapturedAfter, sourceRevisionDescriptorPath, web, env = process.env, signal, logger = console },
+  producerStackName, components, sourceCapturedAfter, sourceRevisionDescriptorPath, web, controlPreparation,
+  env = process.env, signal, logger = console },
   executorDependencies, { transferFile = transferRuntimeFile } = {}) {
   const paths = resolveRemoteStackStatePaths(target, { stackName: producerStackName, runtimeMode: 'source-snapshot' });
   let result;
@@ -42,14 +43,16 @@ export async function prepareSourceRuntimeProducerOnTarget({ target, repoDir, sy
   let child;
   let upload;
   try {
+    const toolingRepoDir = await controlPreparation?.toolingRoot(target);
     if (sourceRevisionDescriptorPath) {
       // The mirror has no Git metadata; the worker deletes this description after use.
       const descriptorPath = `${dirname(paths.stackBaseDir)}/source-revision-${randomUUID()}.json.gz`;
       upload = await uploadSourceRevisionDescriptor({ target, localPath: sourceRevisionDescriptorPath, remotePath: descriptorPath,
-        repoDir, stackBaseDir: producerStackBaseDir, env, signal, logger }, executorDependencies, transferFile);
+        repoDir, stackBaseDir: producerStackBaseDir, toolingRepoDir, env, signal, logger }, executorDependencies, transferFile);
       sourceRevision = { descriptorPath };
     }
     result = await runDevTargetCommand({ target, stackBaseDir: producerStackBaseDir, sourceDir: repoDir,
+      toolingRepoDir,
       commandArgs: ['node', '--conditions=happier-source', '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs',
         `./${workerPath}`, '--worker', JSON.stringify({ repoDir: target.repoDir, stackBaseDir: paths.stackBaseDir,
           components, sourceCapturedAfter, sourceRevision, web })],

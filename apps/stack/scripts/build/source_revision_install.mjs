@@ -99,7 +99,7 @@ export async function extractRevision({ repoDir, revision, outputDir, archivePat
  * base, so another lane's uncommitted dependency edit never reaches a base.
  * @returns {Promise<{ dir: string, identity: string, prepared: boolean }>}
  */
-export async function prepareRevisionInstall({ repoDir, baseDir, treesRoot, workspaceDirs, env, signal, pins, pinPath, beforeInstall }) {
+export async function prepareRevisionInstall({ repoDir, baseDir, treesRoot, workspaceDirs, env, signal, pins, pinPath, beforeInstall, snapshotOnly = false }) {
   const { installIdentity: identity } = await inspectDependencyInputs({ installDir: baseDir });
   const dir = join(resolve(treesRoot), INSTALLS, identity);
   await mkdir(dirname(dir), { recursive: true });
@@ -133,6 +133,10 @@ export async function prepareRevisionInstall({ repoDir, baseDir, treesRoot, work
         return true;
       });
       if (!snapshotted) {
+        if (snapshotOnly) {
+          throw Object.assign(new Error(`[source-revision] no published dependency installation matches ${identity}`),
+            { code: REVISION_DEPENDENCIES_MISMATCH_CODE, dependencyIdentity: identity });
+        }
         await beforeInstall?.();
         await installRevisionDependencies({ baseDir, ...linkLayout, env, signal });
       }

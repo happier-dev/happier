@@ -76,13 +76,14 @@ export async function removeSourceRevisionUpload(path, logger = console) {
 /** The upload owns partial transfers and worker-start failures; the worker
  * also unlinks after consumption. Cleanup never replaces either result. */
 export async function uploadSourceRevisionDescriptor({ target, localPath, remotePath, repoDir,
-  stackBaseDir, env, signal, logger = console }, executorDependencies, transferFile) {
+  stackBaseDir, toolingRepoDir, env, signal, logger = console }, executorDependencies, transferFile) {
   const { runDevTargetCommand } = await import('./executor.mjs');
   transferFile ??= (await import('./runtime_artifact_transfer.mjs')).transferRuntimeFile;
   const cleanup = async () => {
     try {
       // Cancellation ends consumption, not the cleanup's transport lifetime.
       const result = await runDevTargetCommand({ target, stackBaseDir, sourceDir: repoDir,
+        toolingRepoDir,
         commandArgs: ['node', entry, '--remove-source-revision-upload', remotePath],
         sourceAdmission: 'skip', dependencyAdmission: 'skip', workspacePreparation: 'skip', provenance: 'skip',
         env, silent: true, onLine: ({ stream, line }) => {

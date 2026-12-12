@@ -497,6 +497,12 @@ ignored `node_modules` under a removed package, preflight removes that artifact
 and rechecks synchronization. It refuses repair when the replica directory
 holds authored content or the controller still names the package.
 
+A placed `--rev` preparation runs Stack tooling from the controller's committed
+revision. The `--rev` value selects the product source separately. Each execution
+host reuses the exact published dependency installation for the tooling revision.
+If it is missing, preparation reports the dependency identity and its publication
+command before cutover.
+
 The incumbent serves through dependency refresh and the sync flush of each
 placed target. The cutover then retires the incumbent, starts the prepared
 replacement, and waits for its readiness. Activation records the selection it

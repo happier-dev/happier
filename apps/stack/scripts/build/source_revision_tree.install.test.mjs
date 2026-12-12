@@ -14,6 +14,7 @@ import { inspectDependencyRefresh, resolveDependencyRefreshMarkerPath } from '..
 import { readSourceRevisionDescriptor, resolveSourceRevision } from './source_revision.mjs';
 import { captureSourceRuntimeSharedInputs, captureSourceWebBuildInputs } from './build_source_runtime.mjs';
 import { prepareSourceRuntimeReload } from '../runtime/launch/prepareSourceRuntimeReload.mjs';
+import { extractRevision, prepareRevisionInstall, REVISION_DEPENDENCIES_MISMATCH_CODE } from './source_revision_install.mjs';
 import { prepareSourceRevisionBase, resolveSourceTreeRevision, setSourceRevisionTreeWritable, writeSourceRevisionArchive } from './source_revision_tree.mjs';
 
 // A pnpm workspace with a committed lockfile. Its only external dependency is a
@@ -160,6 +161,29 @@ test('a base reuses the checkout installation when it is exactly the revision\'s
   const checkoutDep = await realpath(join(context.repoDir, 'apps/server/node_modules/fixture-dep/index.js'));
   const baseDep = await realpath(join(baseDir, 'apps/server/node_modules/fixture-dep/index.js'));
   assert.equal((await lstat(baseDep)).ino, (await lstat(checkoutDep)).ino, 'the snapshot shares the checkout\'s installed bytes instead of installing again');
+});
+
+test('committed tooling requires a matching published installation and shares its files', async t => {
+  const context = await createPnpmRevisionFixture(t);
+  const { fixture, repoDir, env } = context;
+  const baseDir = fixture.path('tooling');
+  await mkdir(baseDir);
+  await extractRevision({ repoDir, revision: 'HEAD', outputDir: baseDir });
+  const workspaceDirs = ['apps/cli', 'apps/server', 'apps/ui', 'packages/shared'];
+  const options = { repoDir, baseDir, treesRoot: fixture.path('trees'), workspaceDirs, env, snapshotOnly: true };
+  const expected = (await inspectDependencyRefresh({ installDir: baseDir, env })).installIdentity;
+  await assert.rejects(prepareRevisionInstall(options), { code: REVISION_DEPENDENCIES_MISMATCH_CODE, dependencyIdentity: expected });
+
+  await publishCheckoutInstall(context);
+  const install = await prepareRevisionInstall(options);
+  const fixturePath = 'apps/server/node_modules/fixture-dep/index.js';
+  const original = await realpath(join(repoDir, fixturePath));
+  const snapshot = await realpath(join(install.dir, fixturePath));
+  assert.equal(install.identity, expected);
+  assert.equal((await lstat(snapshot)).ino, (await lstat(original)).ino);
+  await rm(join(repoDir, 'node_modules'), { recursive: true, force: true });
+  assert.match(await readFile(snapshot, 'utf8'), /committed/);
+  assert.deepEqual(await prepareRevisionInstall(options), { dir: install.dir, identity: expected, prepared: false });
 });
 
 test('remote revision preparation never refreshes a dirty checkout manifest against its committed lockfile', async t => {

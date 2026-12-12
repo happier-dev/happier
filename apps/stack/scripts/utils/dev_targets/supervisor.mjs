@@ -70,7 +70,7 @@ const TARGET_SYNC_READY = Symbol('TARGET_SYNC_READY');
  * worker; only the existing restart owner may subsequently retire services.
  */
 export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDir, repoDir, placement, args, env, signal, serverRequested, onPhase, onLog, sourceStartRequestId,
-  sourceRevisionDescriptorPath, uiExportAdmission },
+  sourceRevisionDescriptorPath, uiExportAdmission, controlPreparation },
   { runProcess = runDevTargetControlProcess, executorDependencies = {}, transferFile = transferRuntimeFile } = {}) {
   env = { ...env, HAPPIER_STACK_SYNC_SOURCE_DIR: repoDir, HAPPIER_STACK_PROCESS_KIND: 'infra',
     HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: placement.authority.producerStackName
@@ -110,6 +110,7 @@ export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDi
       const hostArgs = args.filter(arg => arg !== '--restart' && arg !== '--reuse-source-runtime');
       if (!plan.services.server) hostArgs.push('--no-server', '--no-ui');
       if (!plan.services.daemon) hostArgs.push('--no-daemon');
+      const toolingRepoDir = await controlPreparation?.toolingRoot(plan.target);
       let upload;
       if (sourceRevisionDescriptorPath) {
         // Mirrors carry no Git metadata: ship the controller's revision description.
@@ -118,7 +119,7 @@ export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDi
         // state directory yet, so use the host's shared stack-state root.
         const remotePath = `${paths.stackStorageDir}/source-revision-${paths.stackName}-${randomUUID()}.json.gz`;
         upload = await uploadSourceRevisionDescriptor({ target: plan.target, localPath: sourceRevisionDescriptorPath, remotePath,
-          repoDir, stackBaseDir: producerStackBaseDir, env, signal: cancellation.signal }, executorDependencies, transferFile);
+          repoDir, stackBaseDir: producerStackBaseDir, toolingRepoDir, env, signal: cancellation.signal }, executorDependencies, transferFile);
         hostArgs.push(`--source-revision=${remotePath}`);
       }
       let prepared;
@@ -135,6 +136,7 @@ export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDi
       workers.push(worker);
       worker.completion = runDevTargetCommand({ target: plan.target,
         stackBaseDir: placement.authority.producerStackBaseDir, sourceDir: repoDir,
+        toolingRepoDir,
         commandArgs: ['node', '--conditions=happier-source', '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs',
           './apps/stack/scripts/runtime/launch/prepareSourceRuntimeReload.mjs', '--worker',
           JSON.stringify({ stackName, stackBaseDir: paths.stackBaseDir, repoDir: plan.target.repoDir, args: hostArgs, sourceStartRequestId, uiExportAdmission })],

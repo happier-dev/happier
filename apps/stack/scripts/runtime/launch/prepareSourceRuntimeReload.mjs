@@ -166,10 +166,11 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
     }
     // Activation starts this live launcher after incumbent retirement. Exercise
     // its real load now, while refusal can still preserve the incumbent.
-    const launcher = join(repoDir, 'apps/stack/scripts/stack.mjs');
+    const toolingRepoDir = env.HAPPIER_STACK_COMMITTED_TOOLING_REPO || repoDir;
+    const launcher = join(toolingRepoDir, 'apps/stack/scripts/stack.mjs');
     const launcherLoad = await probeRuntimeImport({ entrypoint: launcher, args: ['--help'],
-      nodeArgs: sourceBuildNodeArgs({ repoDir, scriptPath: launcher }).slice(0, -1),
-      cwd: repoDir, env, signal: pending.signal });
+      nodeArgs: sourceBuildNodeArgs({ repoDir: toolingRepoDir, scriptPath: launcher }).slice(0, -1),
+      cwd: toolingRepoDir, env, signal: pending.signal });
     if (launcherLoad.status === 'failed') {
       throw Object.assign(new Error(`[reload] activation launcher failed to load: ${launcherLoad.loadError.message}`), {
         entryGraph: 'stack-launcher', firstFailingModule: launcherLoad.firstFailingModule,
@@ -215,6 +216,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
     }
     let remote = null;
     let preparations = [];
+    let controlPreparation;
     try {
       if (serverComponent !== 'happier-server-light' && connection.startServer) {
         throw new Error('[reload] full-server smoke requires isolated managed infrastructure; incumbent retained');
@@ -230,6 +232,13 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
         ...(connection.startServer && !placement?.target ? [{ component: 'server', serverComponent, dbProvider }] : []),
         ...(daemonRequested ? [{ component: 'daemon' }] : []),
       ];
+      if (request.rev && (placement?.target || placement?.daemonTarget)) {
+        const { createRemoteStackControlPreparation } = await import('../../utils/dev_targets/source_stack_control.mjs');
+        const toolingSourceDir = fileURLToPath(new URL('../../../../../', import.meta.url));
+        const toolingRevision = (await resolveSourceRevisionIdentity({ repoDir: toolingSourceDir })).revision;
+        controlPreparation = createRemoteStackControlPreparation({ repoDir: toolingSourceDir, stackName,
+          stackBaseDir: placement.authority.producerStackBaseDir, revision: toolingRevision, env, signal: pending.signal });
+      }
       finishPhase('setup');
       // Only the controller has fleet credentials. Reuse nl3's completed export
       // before a serving host can request its own finite export; misses retain
@@ -242,7 +251,8 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
           const sourceTarget = placement.config.targets.find(target => target.name === 'nl3');
           await reuseSourceWebPublicationFromTarget({ sourceTarget,
             destinationTarget: placement.target, repoDir, producerStackBaseDir: placement.authority.producerStackBaseDir,
-            producerStackName: placement.authority.producerStackName, revision: webRevision, env, signal: pending.signal, logger,
+            producerStackName: placement.authority.producerStackName, revision: webRevision, controlPreparation,
+            env, signal: pending.signal, logger,
             buildOnSource: webRevision.overlayDigest ? undefined : async () => {
               const { readSourceWebRevisionInputDigest } = await import('../../build/build_source_web_ui.mjs');
               const { prepareSourceRuntimeProducerOnTarget } = await import('../../utils/dev_targets/source_runtime_producer.mjs');
@@ -251,7 +261,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
                   outputDir: revisionDir ??= await mkdtemp(join(sourceRoot, 'revision-')), components: ['expo'] });
               await prepareSourceRuntimeProducerOnTarget({ target: sourceTarget, repoDir,
                 producerStackBaseDir: placement.authority.producerStackBaseDir, producerStackName: placement.authority.producerStackName,
-                components: [], sourceRevisionDescriptorPath: descriptorPath,
+                components: [], sourceRevisionDescriptorPath: descriptorPath, controlPreparation,
                 web: { revision: webRevision.revision,
                   uiInputDigest: await readSourceWebRevisionInputDigest({ repoDir, revision: webRevision.revision }) },
                 env, signal: pending.signal, logger });
@@ -266,6 +276,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
             components: ['server', 'daemon', ...(uiMode === 'export' ? ['expo'] : [])] }) : undefined);
           remote = await (await import('../../utils/dev_targets/supervisor.mjs')).prepareStackDevTargetSourceReload({
             stackName, stackBaseDir, repoDir, placement, args, serverRequested: connection.startServer, sourceRevisionDescriptorPath,
+            controlPreparation,
             env: { ...env, HAPPIER_STACK_SERVER_COMPONENT: serverComponent,
               HAPPIER_SERVER_URL: connection.startServer
                 ? (await resolveStackServerEndpoint({ env, stackName })).internalServerUrl : connection.internalServerUrl },
@@ -353,6 +364,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
     } finally {
       await Promise.allSettled(preparations);
       await remote?.close();
+      await controlPreparation?.close();
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
