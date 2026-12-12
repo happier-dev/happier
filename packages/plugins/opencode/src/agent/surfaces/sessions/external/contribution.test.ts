@@ -526,6 +526,37 @@ describe('OpenCode public External Sessions contribution', () => {
     expect(recycledUnauthenticatedFetch).not.toHaveBeenCalled();
   });
 
+  it.each([404, 200])('refuses a retained exact source when its native Session lookup returns %s without the requested ID', async (status) => {
+    const source = { kind: 'opencodeServer' as const, managedEndpoint: true as const, directory: '/tmp/project' };
+    const managedEndpointRead: AgentExternalSessionsManagedEndpointRead = async ({ pathAndQuery }) => {
+      const probe = v1ProbeResponse(pathAndQuery);
+      const response = probe ?? new Response(JSON.stringify({ id: 'another-session', directory: source.directory }), { status });
+      return { ok: response.ok, status: response.status, statusText: response.statusText,
+        headers: Object.fromEntries(response.headers.entries()), body: response.body };
+    };
+    await expect(createOpenCodeExternalSessionsContribution({ env }).resolveLinkIdentity({
+      source, remoteSessionId: 'original-session', ...invocation({ managedEndpointRead }),
+      linkData: { runtimeDescriptorV1: { v: 1, agentId: 'opencode', agent: {},
+        nativeExternalTranscriptSource: { machineId: 'owning-machine', remoteSessionId: 'original-session', source } } },
+    })).resolves.toMatchObject({ ok: false, code: status === 404 ? 'candidate_not_found' : 'source_invalid' });
+  });
+
+  it('uses the verified native ID after the runtime replaces its original ID', async () => {
+    const source = { kind: 'opencodeServer' as const, managedEndpoint: true as const, directory: '/tmp/project' };
+    const managedEndpointRead: AgentExternalSessionsManagedEndpointRead = async ({ pathAndQuery }) => {
+      const response = v1ProbeResponse(pathAndQuery) ?? Response.json({ id: 'new-native-id', directory: source.directory });
+      return { ok: response.ok, status: response.status, statusText: response.statusText,
+        headers: Object.fromEntries(response.headers.entries()), body: response.body };
+    };
+    await expect(createOpenCodeExternalSessionsContribution({ env }).resolveLinkIdentity({
+      source, remoteSessionId: 'new-native-id', ...invocation({ managedEndpointRead }),
+      linkData: { runtimeDescriptorV1: {
+        ...buildOpenCodeAgentRuntimeDescriptorV1({ backendMode: 'server', providerSessionId: 'old-native-id' }),
+        nativeExternalTranscriptSource: { machineId: 'owning-machine', remoteSessionId: 'new-native-id', source },
+      } },
+    })).resolves.toMatchObject({ ok: true, value: { remoteSessionId: 'new-native-id', source } });
+  });
+
   it('reconstructs an explicit external linked source without endpoint authority fields', async () => {
     const contribution = createOpenCodeExternalSessionsContribution({ env });
 

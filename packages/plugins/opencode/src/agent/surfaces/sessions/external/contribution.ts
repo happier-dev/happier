@@ -480,11 +480,32 @@ export function createOpenCodeExternalSessionsContribution(params: Readonly<{
         baseUrlAuthority: 'canonical',
       });
       if (!validation.ok) return validation;
+      const runtimeDescriptor = readRuntimeDescriptor(request.linkData);
+      const recorded = asRecord(asRecord(runtimeDescriptor)?.nativeExternalTranscriptSource);
+      const useRecordedSource = recorded?.remoteSessionId === request.remoteSessionId;
+      if (useRecordedSource) {
+        try {
+          const client = await historyClient(validation.value.source, request);
+          try {
+            const native = asRecord(await client.sessionGet({ sessionId: request.remoteSessionId, signal: request.signal }));
+            if (native?.id !== request.remoteSessionId || native.directory !== validation.value.source.directory) {
+              return failed('source_invalid', 'OpenCode returned a different native Session identity.');
+            }
+          } finally {
+            await client.dispose().catch(() => undefined);
+          }
+        } catch (error) {
+          if (error instanceof OpenCodeExternalSessionHttpError && error.status === 404) {
+            return failed('candidate_not_found', 'The native OpenCode Session was not found.');
+          }
+          return operationFailure(request, error, 'OpenCode database session metadata is unavailable.');
+        }
+      }
       const canonical = await canonicalizeMissingOpenCodeDirectory({
         resolved: resolveOpenCodeExternalSessionIdentity({
           providerSessionId: request.remoteSessionId,
           source: withAdmittedBaseUrl(validation.value.source, request.source),
-          runtimeDescriptor: readRuntimeDescriptor(request.linkData),
+          runtimeDescriptor: useRecordedSource ? undefined : runtimeDescriptor,
         }),
         invocation: request,
         env,

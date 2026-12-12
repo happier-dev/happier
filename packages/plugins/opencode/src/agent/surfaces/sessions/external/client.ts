@@ -31,6 +31,17 @@ export type OpenCodeExternalSessionSource = AgentExternalSessionSource & Readonl
   managedEndpoint?: true;
 }>;
 
+export function describeOpenedOpenCodeTranscriptSource(
+  directory: string,
+  baseUrl?: string,
+): OpenCodeExternalSessionSource | null {
+  const resolved = validateOpenCodeExternalSessionsSource({
+    source: { kind: 'opencodeServer', directory, ...(baseUrl ? { baseUrl } : { managedEndpoint: true }) },
+    baseUrlAuthority: 'canonical',
+  });
+  return resolved.ok ? resolved.source : null;
+}
+
 export function projectOpenCodeExternalSessionSource(
   source: AgentExternalSessionSource,
 ): OpenCodeExternalSessionSource | null {

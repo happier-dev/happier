@@ -52,6 +52,7 @@ import type { HostExternalTranscriptFollowEvent } from './privateContract';
 import type { ContextualExternalSessionTakeoverAdapter } from './contextualTakeoverAdmission';
 import {
   createBoundedAgentExternalSessionsContribution,
+  type AgentExternalSessionsManagedEndpointReadHost,
 } from './agentExternalSessionsInvocation';
 import {
   createAgentExternalSessionsExecutionSurface,
@@ -303,6 +304,7 @@ async function loadCodexExternalSessionsContribution(params: Readonly<{
 function providerOpsFromRealContribution(
   contribution: AgentExternalSessionsContribution,
   identity = { pluginId: CODEX_PLUGIN_MANIFEST.id, agentId: 'codex' },
+  managedEndpointRead?: AgentExternalSessionsManagedEndpointReadHost,
 ): ExternalSessionProviderOps {
   const retirement = new AbortController();
   const surface = createAgentExternalSessionsExecutionSurface(
@@ -320,6 +322,7 @@ function providerOpsFromRealContribution(
       },
       isCurrent: () => true,
       retirementSignal: retirement.signal,
+      managedEndpointRead,
       createInvocationExec: async () => createUnavailablePluginServices().exec,
     }),
   );
@@ -1647,6 +1650,123 @@ describe('configured external-session source materializer', () => {
       unsubscribeIdentity(); unsubscribe(); await hostOperations.resetOrDisposeRuntime(); await follow.releaseActiveBindings(); activity.dispose();
       for (const handle of fileHandles) await handle.close();
       await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reopens the retained OpenCode Session from the exact store its native start selected', async () => {
+    const assemblyPath = '../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.js';
+    const fixturePath = '../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit.js';
+    const contributionPath = '../../../../../packages/plugins/opencode/src/agent/surfaces/sessions/external/contribution.js';
+    const { createOpenCodeServerRuntimeAssembly } = await import(assemblyPath);
+    const { createContextFixture } = await import(fixturePath);
+    const { createOpenCodeExternalSessionsContribution } = await import(contributionPath);
+    const cwd = '/repo/isolated-project';
+    const remoteSessionId = 'oc-started-native';
+    const sessionId = 'retained-opencode-row';
+    const nativeReads: string[] = [];
+    let nativeStarted = false;
+    const nativeRequest = async ({ pathAndQuery, method }: { pathAndQuery: string; method: string }) => {
+      const path = pathAndQuery.split('?')[0];
+      let body: unknown = {};
+      let status = 200;
+      if (path === '/session' && method === 'POST') {
+        nativeStarted = true;
+        body = { id: remoteSessionId, directory: cwd };
+      } else if (path === '/api/info') {
+        status = 404;
+      } else if (path === '/global/health') {
+        body = { healthy: true, version: '1.14.9' };
+      } else if (path === `/session/${remoteSessionId}` && nativeStarted) {
+        nativeReads.push(path);
+        body = { id: remoteSessionId, directory: cwd, time: { created: 1 } };
+      } else if (path === `/session/${remoteSessionId}/message` && nativeStarted) {
+        nativeReads.push(path);
+        body = [
+          { info: { id: 'human', role: 'user', time: { created: 1 } },
+            parts: [{ type: 'text', id: 'prompt', text: 'Start in the isolated store.' }] },
+          { info: { id: 'agent', role: 'assistant', time: { created: 2 } },
+            parts: [{ type: 'text', id: 'answer', text: 'Opened the isolated store.' }] },
+        ];
+      } else if (path?.startsWith('/experimental/session')) {
+        throw new Error('Reopen searched the native store');
+      }
+      return { ok: status === 200, status, statusText: status === 200 ? 'OK' : 'Not Found',
+        headers: { 'content-type': 'application/json' }, body: new Response(JSON.stringify(body)).body };
+    };
+    const assembly: { runtime: AgentSessionRuntime; dispose(): Promise<void> } =
+      await createOpenCodeServerRuntimeAssembly({
+        ctx: createContextFixture({ managedServerBaseUrl: 'http://127.0.0.1:49194', managedServerRequest: nativeRequest }),
+        directory: cwd, happierSessionId: sessionId, endpoint: { mode: 'managed-spawn' },
+        request: { kind: 'create', sessionId, cwd },
+      });
+    const presentation = await assembly.runtime.prepareTerminalPresentation?.();
+    if (presentation?.kind !== 'provider_attach') throw new Error('Expected the native OpenCode descriptor');
+    const descriptor = presentation.metadata.runtimeDescriptorV1;
+    if (!descriptor) throw new Error('OpenCode did not publish its native runtime descriptor');
+    let metadata = createTestMetadata(applyRuntimeDescriptorSessionMetadata({
+      machineId: 'machine-1', path: cwd, flavor: 'opencode',
+    }, descriptor));
+    const metadataSession = { sessionId, updateMetadata: async (update: (value: typeof metadata) => typeof metadata) => {
+      metadata = update(metadata);
+    } };
+    const credentials = { token: 'hosted-test-account', encryption: null };
+    const sessionState = createCliRuntimeSessionStateBridge({ session: metadataSession, credentials, metadataPort: {
+      update: async (_sessionId, update) => {
+        metadata = createTestMetadata(update(metadata));
+        return { ok: true, version: 1 };
+      },
+    } }).engine;
+    const context = {
+      session: { services: { activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) } } },
+    } as unknown as AgentSessionRuntimeContext;
+    const operations = createNativeAgentSessionOperations(assembly.runtime, sessionId,
+      undefined, undefined, undefined, undefined, undefined, {
+        context, cwd, connectedAccounts: [],
+        capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+        cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+      });
+    const observe = subscribeSessionRuntimePublicationToMetadata({ session: metadataSession, sessionState,
+      runtime: operations, providerSessionMetadataKey: 'opencodeSessionId' });
+    const stopWatch = operations.subscribeRuntimeEvents(event => {
+      if ('kind' in event) observe.observeRuntimeEvent(event);
+    });
+    try {
+      await observe.waitForProviderSessionIdPublication(remoteSessionId, new AbortController().signal);
+      const exact = deriveLinkFromHostedMetadata(metadata, { requireExactSource: true });
+      expect(exact?.source).toEqual({ kind: 'opencodeServer', managedEndpoint: true, directory: cwd });
+      if (!exact) throw new Error('The fresh runtime did not record its native store');
+      const contribution: AgentExternalSessionsContribution = createOpenCodeExternalSessionsContribution({ env: {} });
+      const definition = readManifestAgentContribution(OPENCODE_PLUGIN_MANIFEST, 'opencode');
+      const sourceKeyOwner = createExternalSessionSourceKeyOwnerFromAgentProjection({
+        agents: [{ id: 'opencode', richDefinition: { provenance: 'first_party', definition } }],
+      }, exact.agentId, exact.source);
+      const surface = providerOpsFromRealContribution(contribution,
+        { pluginId: OPENCODE_PLUGIN_MANIFEST.id, agentId: 'opencode' },
+        async () => request => nativeRequest({ ...request, method: 'GET' }));
+      const packed = buildSessionMetadataEnvelopeFields({
+        credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+        writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), metadata, agentState: {},
+      });
+      const retained = { ...createSessionNotificationContextFixture(sessionId), encryptionMode: 'plain' as const,
+        currentStorageState: 'machine_only' as const, metadataLayoutVersion: 1,
+        metadata: packed.sharedMetadata.ciphertext, ownerMetadata: packed.ownerMetadata, agentState: packed.agentState };
+      const loaded = await loadLinkedExternalSessionFromRaw({
+        rawSession: retained, credentials, accountEncryptionMode: 'plain', machineId: exact.machineId, expectedIdentity: exact,
+      }, { resolveExternalSessionProviderOps: async () => surface, resolveExternalSessionSourceKeyOwner: async () => sourceKeyOwner });
+      if (!loaded.ok) throw new Error(loaded.error);
+      expect(loaded.session.rawSession.id).toBe(sessionId);
+      const page = await surface.pageTranscript!({
+        source: loaded.session.source, remoteSessionId: loaded.session.remoteSessionId, direction: 'older',
+        maxItems: 10, maxBytes: 524_288,
+      });
+      expect(page.hasMore).toBe(false);
+      expect(page.items.map(({ raw }) => JSON.stringify(raw)).join(' ')).toContain('Start in the isolated store.');
+      expect(page.items.map(({ raw }) => JSON.stringify(raw)).join(' ')).toContain('Opened the isolated store.');
+      expect(nativeReads).toContain(`/session/${remoteSessionId}`);
+    } finally {
+      stopWatch();
+      observe();
+      await assembly.dispose();
     }
   });
 

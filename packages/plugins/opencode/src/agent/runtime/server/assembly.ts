@@ -9,6 +9,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { AGENT_DEFINITION } from '../../definition.js';
+import { describeOpenedOpenCodeTranscriptSource } from '../../surfaces/sessions/external/client.js';
 import type {
   ManagedServiceHandle,
   ManagedServiceSnapshot,
@@ -433,6 +434,11 @@ export async function createOpenCodeServerRuntimeAssembly(
           ...(params.bindActiveSkillsReader
             ? { bindActiveSkillsReader: params.bindActiveSkillsReader }
             : {}),
+          describeExternalTranscriptSource({ providerSessionId }) {
+            if (operations.readSessionIdentity().sessionId !== providerSessionId) return undefined;
+            return describeOpenedOpenCodeTranscriptSource(params.directory,
+              params.endpoint.mode === 'external-attach' ? params.endpoint.baseUrl : undefined);
+          },
         })
       : createOpenCodeExecutionRunConversation({
           operations,

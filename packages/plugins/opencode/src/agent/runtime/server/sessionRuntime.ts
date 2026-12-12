@@ -225,6 +225,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
   runtimeCapabilities: AgentAuthoredSessionRuntimeCapabilities;
   conversationRollback?: AgentSessionConversationRollbackControl;
   prepareTerminalPresentation?: NonNullable<AgentSessionRuntime['prepareTerminalPresentation']>;
+  describeExternalTranscriptSource?: NonNullable<AgentSessionRuntime['describeExternalTranscriptSource']>;
 }>): OpenCodeNativeSessionRuntime {
   const launchPermissionIntent = params.request.configuration?.permissionIntent.value ?? null;
   const launchWorkspaceWrites = params.request.configuration?.workspaceWrites ?? 'allow';
@@ -596,6 +597,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
   ) ?? null;
   return {
     runtimeCapabilities: params.runtimeCapabilities,
+    describeExternalTranscriptSource: params.describeExternalTranscriptSource,
     ...(params.conversationRollback ? { conversationRollback: params.conversationRollback } : {}),
     inFlightSteerSupported: params.operations.steerInFlightTurn !== undefined,
     ...(params.prepareTerminalPresentation

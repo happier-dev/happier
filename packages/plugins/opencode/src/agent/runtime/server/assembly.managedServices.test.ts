@@ -561,6 +561,9 @@ describe('OpenCode server managed-service assembly', () => {
       });
       expect(result.status).toBe(failure === 'agent' ? 'rejected' : 'applied');
       expect(nativeAgent).toBe(failure === 'agent' ? 'build' : 'plan');
+      expect(assembly.runtime.describeExternalTranscriptSource?.({
+        providerSessionId: 'oc-session-zero-turn', nativeSessionLogPath: null,
+      })).toEqual({ kind: 'opencodeServer', managedEndpoint: true, directory: '/repo' });
       if (failure !== 'agent') {
         expect(nativeModel).toEqual({ id: 'gpt-5.6-luna', providerID: 'openai', variant: 'low' });
         expect(requests).toContainEqual({ path: '/api/session/oc-session-zero-turn/model', body: { model: nativeModel } });
