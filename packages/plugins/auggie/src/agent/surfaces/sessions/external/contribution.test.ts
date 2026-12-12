@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -72,7 +72,13 @@ describe('Auggie 0.36.0 native snapshot reader', () => {
   it('observes native files, advances an append, and resets a rewritten snapshot or compaction', async () => {
     const { contribution: c, invocation: i, source, path, directory } = await setup();
     const resolved = await c.resolveSource({ ...i, source });
-    expect(resolved).toMatchObject({ ok: true, value: { accountingSource: { changeObservation: 'watch_file_changes', watchFileChanges: { files: [path], topologyDirectories: [directory] } } } });
+    expect(resolved).toMatchObject({
+      ok: true,
+      value: { accountingSource: {
+        changeObservation: 'watch_file_changes',
+        watchFileChanges: { files: [await realpath(path)], topologyDirectories: [await realpath(directory)] },
+      } },
+    });
     expect(await c.resolveSource({ ...i, source, includeAccountingSource: false })).not.toHaveProperty('value.accountingSource');
     const page = await c.pageTranscript({ ...i, source, remoteSessionId: 'native-session', direction: 'older', maxItems: 100 });
     if (!page.ok || !page.value.tailCursor) throw new Error('Expected tail');
