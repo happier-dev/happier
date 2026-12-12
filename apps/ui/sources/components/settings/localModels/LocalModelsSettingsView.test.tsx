@@ -172,6 +172,46 @@ describe('LocalModelsSettingsView', () => {
         await settle();
     });
 
+    it('retries a failed download on the same Machine from its accessible control', async () => {
+        const { serverId } = await restore();
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const packId = BIREFNET_LITE_MODEL_PACK_ID;
+        const failed = status(packId, { installState: 'error', lastError: 'Download interrupted' });
+        let push: ((value: unknown) => Promise<void>) | undefined;
+        respond = async (request, context) => {
+            if (request.method.endsWith('.models.status') && context.continueRpc) {
+                push = context.continueRpc;
+                await push({ kind: 'snapshot', models: [failed] });
+                await new Promise<void>(resolve => context.signal.addEventListener('abort', () => resolve(), { once: true }));
+                return { ok: false, errorCode: 'cancelled' };
+            }
+            if (request.method.endsWith('.install')) {
+                const model = status(packId, { installState: 'installed' });
+                await push!({ kind: 'change', models: [model] });
+                return DaemonVoiceInferenceModelsInstallResponseSchema.parse({ ok: true, model });
+            }
+            const result = answerVoiceModelCatalogRpcRequest(request, [failed]);
+            if (result) return result;
+            throw new Error(`Unexpected model RPC: ${request.method}`);
+        };
+        const tree = await mount();
+        const retry = byTestId(tree, `local-model-${packId}-download`)[0]!;
+        expect(retry.props.accessibilityLabel).toContain(t('common.retry'));
+
+        const tasks = await import('@/utils/system/fireAndForget');
+        const dispatch = vi.spyOn(tasks, 'fireAndForget');
+        await act(async () => {
+            retry.props.onPress();
+            const install = dispatch.mock.calls.find(([, options]) => options?.tag === 'LocalModelItem.install')?.[0];
+            if (!install) throw new Error('Expected the mounted shelf to retry the install');
+            await install;
+        });
+        expect(requests.filter(request => request.method.endsWith('.install')).map(request => request.method))
+            .toEqual(['machine-b:daemon.inference.models.install']);
+        expect(byTestId(tree, `local-model-${packId}-more`).length).toBeGreaterThan(0);
+        await act(async () => { tree.unmount(); });
+    });
+
     it('shows a completed download from the Machine response without rereading the catalog', async () => {
         const { serverId } = await restore();
         await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
