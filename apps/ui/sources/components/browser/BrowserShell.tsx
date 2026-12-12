@@ -25,6 +25,7 @@ import { useMountedDetailsTabCloser } from '@/components/appShell/panes/details/
 import { useClaimedStackHeaderActions, useLentHeaderMenuRows } from '@/components/navigation/stackHeaderActions';
 import { resolveAgentBrowserPrerequisite } from '@/components/browser/launchpad/BrowserLaunchpad';
 import { useBrowserStreamedChrome } from '@/components/browser/streamed/BrowserStreamedSurfaceScope';
+import { isBrowserCloseUnanswered } from '@/sync/domains/browser/control/closeOutcome';
 import type {
     BrowserControlState,
     BrowserControlViewState,
@@ -620,12 +621,12 @@ export function BrowserShell(props: Readonly<{
         : null), [activeDiagnostics, props.supplementalDiagnostics]);
     const closeView = React.useCallback(async () => {
         const result = await dispatchViewCommand('closeView');
-        if (!result?.ok) return false;
+        if (!result?.ok) return result ? isBrowserCloseUnanswered(result) : false;
         const dispatch = BrowserCommandDispatchResultV1Schema.safeParse(result.result);
         return dispatch.success && dispatch.data.status === 'dispatched';
     }, [dispatchViewCommand]);
     useMountedDetailsTabCloser(activeView ? closeView : null);
-    // The host removes the tab on the view-closed receipt. An empty launchpad can close directly.
+    // The host removes the tab on the view-closed receipt, or when the Machine never answers. An empty launchpad can close directly.
     const closePage = activeView ? closeView : props.onCloseTab ?? closeView;
     // A Session viewer docked here floats again from the page menu (the Computer pane's same entry).
     const inViewer = useSessionViewerBodyPresentation() === 'viewer';

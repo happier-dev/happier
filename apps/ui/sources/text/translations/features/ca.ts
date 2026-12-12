@@ -4734,6 +4734,7 @@ const browserPresenceTranslations = { ca: {
         lastActionMayHaveLanded: ({ agent }) => `La darrera acció de ${agent} potser s’ha fet`,
         youHaveControl: 'Tens el control',
         stopUnconfirmed: 'No s’ha pogut confirmar l’aturada',
+        closedUnanswered: 'S’ha tancat la pestanya. La seva màquina no ha respost, així que la pàgina encara hi pot estar oberta.',
         checkAgain: 'Torna-ho a comprovar',
         pausedUntilHandBack: ({ agent }) => `${agent} està en pausa fins que li tornis el control`,
         handBack: 'Torna el control',

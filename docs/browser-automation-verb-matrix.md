@@ -650,6 +650,12 @@ Load matching development Protocol, daemon and App sources for this optional fie
 on the closed discovery record. No engine survives the daemon, and no page opens
 automatically.
 
+Closing a managed page waits for the Machine's `viewClosed` receipt. A refusal from a reachable
+Machine keeps the tab. When nothing answers (the Machine is offline, its Home is unreachable, or
+the answer was lost), the close holds on that device: the tab goes and one notice says the page may
+still be open on its Machine. Nothing is queued or replayed. A page that survived is discovered again
+the next time that Session's Browser opens, and closing it there or stopping the Session ends it.
+
 An agent's Session-owned Chromium profile is its browser workspace. Ephemeral
 storage retention does not make it private browsing: its owning Session may
 capture screenshots. Session-bound daemon Actions reject a different Session's

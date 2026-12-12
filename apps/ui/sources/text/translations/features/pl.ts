@@ -4757,6 +4757,7 @@ const browserPresenceTranslations = { pl: {
         lastActionMayHaveLanded: ({ agent }) => `Ostatnia czynność (${agent}) mogła zostać wykonana`,
         youHaveControl: 'Masz sterowanie',
         stopUnconfirmed: 'Nie udało się potwierdzić zatrzymania',
+        closedUnanswered: 'Karta zamknięta. Jej maszyna nie odpowiedziała, więc strona może być tam nadal otwarta.',
         checkAgain: 'Sprawdź ponownie',
         pausedUntilHandBack: ({ agent }) => `${agent} czeka, aż oddasz sterowanie`,
         handBack: 'Oddaj',

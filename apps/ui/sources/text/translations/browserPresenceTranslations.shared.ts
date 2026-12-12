@@ -39,6 +39,8 @@ export type BrowserPresenceTranslations = Readonly<{
     youHaveControl: string;
     /** The person stopped the agent but the release of its input is not confirmed (never “You have control”). */
     stopUnconfirmed: string;
+    /** The person closed a page whose Machine never answered: the tab is gone here, the page may not be. */
+    closedUnanswered: string;
     checkAgain: string;
     pausedUntilHandBack: (params: AgentParams) => string;
     /** A takeover interrupted an agent action whose effect could not be confirmed. */
@@ -149,6 +151,7 @@ export const browserPresenceTranslationsEnglish = { en: {
         lastActionMayHaveLanded: ({ agent }) => `${agent}’s last action may have landed`,
         youHaveControl: 'You have control',
         stopUnconfirmed: 'Couldn’t confirm the stop',
+        closedUnanswered: 'Tab closed. Its machine didn’t answer, so the page may still be open there.',
         checkAgain: 'Check again',
         pausedUntilHandBack: ({ agent }) => `${agent} is paused until you hand back`,
         handBack: 'Hand back',

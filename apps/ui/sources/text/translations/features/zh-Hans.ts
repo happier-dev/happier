@@ -4632,6 +4632,7 @@ const browserPresenceTranslations = { 'zh-Hans': {
         lastActionMayHaveLanded: ({ agent }) => `${agent}的最后一个操作可能已生效`,
         youHaveControl: '你正在控制',
         stopUnconfirmed: '无法确认已停止',
+        closedUnanswered: '标签页已关闭。其所在机器没有响应，页面可能仍在那里打开。',
         checkAgain: '再次检查',
         pausedUntilHandBack: ({ agent }) => `在你交还控制之前，${agent} 会暂停`,
         handBack: '交还',

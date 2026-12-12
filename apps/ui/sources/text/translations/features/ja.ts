@@ -4692,6 +4692,7 @@ const browserPresenceTranslations = { ja: {
         lastActionMayHaveLanded: ({ agent }) => `${agent}の最後の操作は実行された可能性があります`,
         youHaveControl: 'あなたが操作中',
         stopUnconfirmed: '停止を確認できませんでした',
+        closedUnanswered: 'タブを閉じました。マシンから応答がなかったため、ページはまだそこで開いている可能性があります。',
         checkAgain: 'もう一度確認',
         pausedUntilHandBack: ({ agent }) => `操作を戻すまで ${agent} は一時停止します`,
         handBack: '操作を戻す',

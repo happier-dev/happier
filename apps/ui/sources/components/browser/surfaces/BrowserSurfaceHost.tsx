@@ -95,6 +95,8 @@ import { useRetainedPresentationSlotGeometry } from '@/components/ui/presentatio
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { t } from '@/text';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { isBrowserCloseUnanswered } from '@/sync/domains/browser/control/closeOutcome';
 
 type BrowserSurfaceState = Readonly<{
     browserState: BrowserControlState;
@@ -827,8 +829,17 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
                 rememberOpenedBrowserTarget(browserActionAccountLifetime.scope, recentTarget);
             }
         }
+        // The person's close holds while the Machine is away. Its page can outlive this tab: the Session's Browser shows
+        // a kept page again through discovery, and ending the Session closes it.
+        if (command.kind === 'closeView' && isBrowserCloseUnanswered(result)
+            && surfaceStateRef.current.browserState.viewsById[command.viewId]) {
+            applyDaemonEvents([{ kind: 'viewClosed', eventId: `${command.commandId}:viewClosed`,
+                browserSessionId: command.browserSessionId, viewId: command.viewId, occurredAt: 0 }]);
+            publishPresentationNotice({ key: `browser-close-unanswered:${command.viewId}`, severity: 'info',
+                message: t('browserPresence.closedUnanswered') });
+        }
         return result;
-    }, [executeBrowserAction, browserActionAccountLifetime, props.pluginBrowserActionContext?.sessionId, browserActionTarget]);
+    }, [executeBrowserAction, applyDaemonEvents, browserActionAccountLifetime, props.pluginBrowserActionContext?.sessionId, browserActionTarget]);
 
     // The Machine that runs this browser receives the sign-ins; the sheet reads its sources only while open.
     const onImportLogins = React.useMemo(() => (browserOperationScope && browserMachineId

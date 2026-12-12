@@ -27,9 +27,11 @@ import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { useAppPaneScope, type AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { DetailsSplitWorkspace } from '@/components/appShell/panes/details/workspace/DetailsSplitWorkspace';
 import { createBrowserViewDetailsTab } from './browserSurfaceDetailsTabModel';
+import { readPresentationNotices, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { BrowserToolbarOverflowItem } from '@/components/browser/toolbar/BrowserToolbarOverflowMenu';
 import { BrowserPresenceCapsule } from '@/components/browser/copresence/BrowserPresenceCapsule';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
@@ -860,5 +862,63 @@ describe('BrowserSurfaceHost runtime control registration', () => {
             });
         }
         expect(paneRef.current!.scopeState?.details.tabs).toEqual([]);
+    });
+    it.each(['machine-offline', 'home-unreachable', 'session-route-unreachable', 'refused'] as const)(
+        'settles a managed tab close from what the Machine answered (%s)', async condition => {
+        const browserSessionId = 'browser_session_offline';
+        const viewId = 'view_offline';
+        const pageTarget = { kind: 'externalUrl', targetId: 'external_offline', url: 'https://browser.example.test/start' } satisfies BrowserViewTargetV1;
+        const initialBrowserState = stateFromEvents([
+            { kind: 'sessionCreated', eventId: 'event_session', browserSessionId, profileId: 'profile_1', occurredAt: 1_000 },
+            { kind: 'viewOpened', eventId: 'event_view', browserSessionId, viewId, target: pageTarget, platform: 'desktop',
+                currentUrl: pageTarget.url, adapterKind: 'chromiumSidecar', engineKind: 'desktopWebView',
+                adapterCapabilities: buildBrowserAdapterCapabilities({ adapterKind: 'chromiumSidecar',
+                    supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['desktopWebView'] }), occurredAt: 1_001 },
+            { kind: 'viewFocused', eventId: 'event_focus', browserSessionId, viewId, occurredAt: 1_002 },
+        ]);
+        const machineId = 'machine-offline';
+        let closeAttempts = 0;
+        const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://browser-control-home.example.test',
+            serverIdentityId: 'srv_browser_fresh', accountId: 'account-a', machineId, actionId: 'browser.view.close', tokenEpoch: 1,
+            requesterInvocation: 'none', execute: () => { throw new Error('unexpected execution'); } });
+        actionRequest = async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname !== '/v1/actions/browser.view.close') return boundary.handle(url, init);
+            closeAttempts += 1;
+            if (condition === 'home-unreachable') throw new TypeError('Failed to fetch');
+            const refusal = projectExternalActionHttpError(condition === 'refused' ? 'action_forbidden' : 'target_unavailable',
+                undefined, undefined, undefined, undefined, condition === 'refused' ? undefined
+                    : { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' });
+            return Response.json(refusal.payload, { status: refusal.statusCode });
+        };
+        const sendDaemonCommand = vi.fn<BrowserDaemonControlCommandSender>(async () => {
+            closeAttempts += 1;
+            return { ok: false, reason: 'request_failed', errorCode: 'RPC_METHOD_NOT_AVAILABLE' };
+        });
+        const tab = createBrowserViewDetailsTab({ browserSessionId, viewId, target: pageTarget });
+        const paneRef: { current?: AppPaneScopeApi } = {};
+        function Workspace() {
+            const pane = useAppPaneScope('session:offline-browser-close');
+            paneRef.current = pane;
+            return <DetailsSplitWorkspace pane={pane} testIds={{ tabClose: () => 'offline-browser-close-tab' }}
+                renderTabContent={() => <BrowserSurfaceHost browserSessionId={browserSessionId} platform="desktop"
+                    initialBrowserState={initialBrowserState} sendDaemonCommand={sendDaemonCommand}
+                    {...(condition === 'session-route-unreachable' ? {} : { pluginBrowserActionContext: { machineId, sessionId: 'session-offline' } })}
+                    policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: false,
+                        contextEnabled: false, automationEnabled: false, recordingEnabled: false }}
+                    testID="browser-surface" onCloseTab={() => pane.closeDetailsTab(tab.key)} />} />;
+        }
+        const screen = await renderScreen(<AppPaneProvider><Workspace /></AppPaneProvider>);
+        await act(async () => { paneRef.current!.openDetailsTab(tab, { intent: 'pinned' }); });
+        await flushHookEffects();
+        await act(async () => { screen.findByTestId('offline-browser-close-tab')!.props.onPress({}); });
+        await vi.waitFor(() => expect(closeAttempts).toBe(1), { timeout: 5_000 });
+        await flushHookEffects();
+        expect(paneRef.current!.scopeState?.details.tabs.map(item => item.key)).toEqual(condition === 'refused' ? [tab.key] : []);
+        // A page the Machine may still hold is stated; a refusal keeps the page in view and says nothing here.
+        const stated = readPresentationNotices().filter(notice => notice.message === 'browserPresence.closedUnanswered');
+        retirePresentationNotice();
+        expect(stated).toHaveLength(condition === 'refused' ? 0 : 1);
+        await screen.unmount();
     });
 });

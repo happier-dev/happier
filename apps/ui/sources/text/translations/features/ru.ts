@@ -4767,6 +4767,7 @@ const browserPresenceTranslations = { ru: {
         lastActionMayHaveLanded: ({ agent }) => `Последнее действие (${agent}), возможно, выполнено`,
         youHaveControl: 'Управление у вас',
         stopUnconfirmed: 'Не удалось подтвердить остановку',
+        closedUnanswered: 'Вкладка закрыта. Её машина не ответила, поэтому страница там может быть всё ещё открыта.',
         checkAgain: 'Проверить снова',
         pausedUntilHandBack: ({ agent }) => `${agent} ждёт, пока вы вернёте управление`,
         handBack: 'Вернуть',
