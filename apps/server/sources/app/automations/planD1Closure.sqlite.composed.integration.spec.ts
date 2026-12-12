@@ -310,6 +310,59 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
         })).resolves.toEqual(overlapTriggerAfter2);
     });
 
+    it.each([
+        { name: "new default", overlapPolicy: undefined, legacy: false, state: "skipped" },
+        { name: "explicit concurrency", overlapPolicy: "allow_concurrent", legacy: false, state: "queued" },
+        { name: "existing policy-less schedule", overlapPolicy: undefined, legacy: true, state: null },
+    ] as const)("settles an overlapping Account schedule tick with $name", async ({ overlapPolicy, legacy, state }) => {
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const firstDue = new Date("2026-12-09T14:00:00.000Z");
+        const secondDue = new Date(firstDue.getTime() + 60_000);
+        const created = await createAutomation({
+            accountId,
+            input: {
+                automationId: randomUUID(),
+                name: "Account schedule overlap",
+                enabled: true,
+                executionRecipe: executionRecipe(),
+                assignments: [{ machineId: MACHINE_ID }],
+                triggers: [{
+                    triggerId,
+                    trigger: {
+                        kind: "schedule",
+                        enabled: true,
+                        ...(overlapPolicy ? { overlapPolicy } : {}),
+                        schedule: { kind: "interval", everyMs: 60_000, scheduleExpr: null, timezone: null },
+                    },
+                }],
+            },
+        });
+        await db.automationTrigger.update({
+            where: { id: triggerId },
+            data: { nextRunAt: firstDue, ...(legacy ? { schedulePolicyEnvelope: null } : {}) },
+        });
+        await runAutomationScheduleWorkerPass({ now: firstDue });
+        const firstRun = await db.automationRun.findFirstOrThrow({
+            where: { automationId: created.id, triggerId },
+        });
+        expect(firstRun.state).toBe("queued");
+
+        await runAutomationScheduleWorkerPass({ now: secondDue });
+        await expect(db.automationRun.findMany({
+            where: { automationId: created.id, triggerId, id: { not: firstRun.id } },
+            select: { state: true, errorCode: true },
+        })).resolves.toEqual(state === null ? [] : [{
+            state,
+            errorCode: state === "skipped" ? "overlap_coalesced" : null,
+        }]);
+        await expect(db.automationTrigger.findUniqueOrThrow({
+            where: { id: triggerId },
+            select: { nextRunAt: true },
+        })).resolves.toEqual({
+            nextRunAt: state === null ? firstDue : new Date(secondDue.getTime() + 60_000),
+        });
+    });
+
     it.each([undefined, "keep_latest"] as const)("retains only the newest pending Session schedule tick (%s)", async (overlapPolicy) => {
         const session = await db.session.create({
             data: { accountId, tag: randomUUID(), metadata: "{}", active: true },

@@ -44,7 +44,7 @@ describe('PLAN-D1 Server Trigger Preflight, Atomic Observation Fingerprint & Ove
     });
 
     it('encodes and decodes persisted schedule preflightFilter and overlapPolicy envelopes cleanly', () => {
-        expect(encodeScheduleTriggerPolicyEnvelopeV1({})).toBeNull();
+        expect(encodeScheduleTriggerPolicyEnvelopeV1({}, null)).toBeNull();
         expect(decodeScheduleTriggerPolicyEnvelopeV1(null)).toEqual({});
         expect(decodeScheduleTriggerPolicyEnvelopeV1('not-json')).toEqual({});
 

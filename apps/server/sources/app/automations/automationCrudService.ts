@@ -1109,7 +1109,7 @@ function automationTriggerInputMatches(params: Readonly<{
         const requestedPolicyEnvelope = encodeScheduleTriggerPolicyEnvelopeV1({
             preflightFilter: requested.trigger.preflightFilter,
             overlapPolicy: requested.trigger.overlapPolicy,
-        });
+        }, existing.schedulePolicyEnvelope ?? null);
         return hasSameAutomationScheduleFields(existing, schedule)
             && (existing.schedulePolicyEnvelope ?? null) === requestedPolicyEnvelope;
     }
@@ -4823,7 +4823,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
         const policyEnvelope = encodeScheduleTriggerPolicyEnvelopeV1({
             preflightFilter: params.input.preflightFilter,
             overlapPolicy: params.input.overlapPolicy,
-        });
+        }, params.existing?.kind === "schedule" ? params.existing.schedulePolicyEnvelope ?? null : undefined);
         const unchangedSchedule = params.existing?.kind === "schedule"
             && hasSameAutomationScheduleFields(params.existing, schedule)
             && (params.existing.schedulePolicyEnvelope ?? null) === policyEnvelope;

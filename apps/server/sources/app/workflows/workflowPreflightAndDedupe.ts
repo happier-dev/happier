@@ -143,17 +143,19 @@ export type ScheduleTriggerPolicyV1 = Readonly<{
 }>;
 
 /**
- * Encodes optional authored schedule `preflightFilter` and `overlapPolicy` into the
- * trigger's `schedulePolicyEnvelope` column. Returns `null` when neither field is
- * configured so ordinary schedules retain a null envelope.
+ * Encodes schedule policy for a write or semantic replay. An existing null
+ * envelope keeps the predecessor's one-open behavior when neither field is
+ * supplied. New schedules use the current default.
  */
 export function encodeScheduleTriggerPolicyEnvelopeV1(policy: Readonly<{
     preflightFilter?: AutomationEventFilterV1 | null;
     overlapPolicy?: AutomationOverlapPolicyV1 | null;
-}>): string | null {
+}>, existingEnvelope?: string | null): string | null {
     const preflightFilter = policy.preflightFilter ?? undefined;
     const overlapPolicy = policy.overlapPolicy
-        ?? (preflightFilter === undefined ? undefined : resolveDefaultAutomationOverlapPolicyV1('schedule'));
+        ?? (existingEnvelope === null && preflightFilter === undefined
+            ? undefined
+            : resolveDefaultAutomationOverlapPolicyV1('schedule'));
     if (preflightFilter === undefined && overlapPolicy === undefined) {
         return null;
     }
