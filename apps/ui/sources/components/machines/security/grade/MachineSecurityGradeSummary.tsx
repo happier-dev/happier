@@ -122,8 +122,8 @@ export function MachineSecurityGradeSummary(
         const rows = view.result.rows.filter((row) => row.state === state);
         if (rows.length === 0) return null;
         return (
-          <React.Fragment key={state}>
           <ItemGroup
+            key={state}
             testID={`machine-security-grade-${state}`}
             title={t(SECTION_TITLE[state])}
             titleAccessory={<SectionCount count={rows.length} />}
@@ -140,22 +140,22 @@ export function MachineSecurityGradeSummary(
             ) } : {})}
           >
             {state === 'unread' && adminCheck?.question ? adminCheck.question : null}
+            {/* A refused check says so inside its section, on the section's column, with Retry beside it. */}
+            {state === 'unread' && adminCheck?.failure ? (
+              <SurfaceStateCard
+                testID="machine-security-grade-check-administrator-failed"
+                kind="error"
+                size="line"
+                title={adminCheck.failure}
+                action={{ label: t('common.retry'), onPress: adminCheck.onCheck }}
+              />
+            ) : null}
             {rows.map((row, index) => (
               <CheckRow key={row.repair ? JSON.stringify(row.repair.target) + row.check : `${row.check}:${index}`}
                 row={row} fix={props.fix} suffix={row.check === 'privateExposure' && rows[index - 1]?.check === row.check
                   ? `-${index}` : ''} />
             ))}
           </ItemGroup>
-          {state === 'unread' && adminCheck?.failure ? (
-            <SurfaceStateCard
-              testID="machine-security-grade-check-administrator-failed"
-              kind="error"
-              size="line"
-              title={adminCheck.failure}
-              action={{ label: t('common.retry'), onPress: adminCheck.onCheck }}
-            />
-          ) : null}
-          </React.Fragment>
         );
       })}
     </>

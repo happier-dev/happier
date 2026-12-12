@@ -4,13 +4,14 @@ import { LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1 } from '@happier-dev/p
 
 import {
   MachineSecurityGradeSummary,
+  type MachineSecurityAdministratorCheckControl,
   type MachineSecurityGradeView,
 } from '@/components/machines/security/grade/MachineSecurityGradeSummary';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { t } from '@/text';
 
-export const MACHINE_SECURITY_GRADE_SPECIMEN_STATES = ['toFix', 'exposed', 'incomplete', 'clear', 'noEvidence', 'offline', 'reading', 'failed', 'guest'] as const;
+export const MACHINE_SECURITY_GRADE_SPECIMEN_STATES = ['toFix', 'exposed', 'incomplete', 'checking', 'checkFailed', 'clear', 'noEvidence', 'offline', 'reading', 'failed', 'guest'] as const;
 export type MachineSecurityGradeSpecimenState = (typeof MACHINE_SECURITY_GRADE_SPECIMEN_STATES)[number];
 
 const machine = 'hetzner-fsn1';
@@ -65,8 +66,15 @@ function viewFor(state: MachineSecurityGradeSpecimenState): MachineSecurityGrade
     case 'reading': return { kind: 'reading' };
     case 'failed': return { kind: 'failed', message: 'hetzner-fsn1 refused the read.', onRetry: () => undefined };
     case 'guest': return { kind: 'ready', result: RESULTS.toFix };
+    case 'checking': case 'checkFailed': return { kind: 'ready', result: RESULTS.incomplete };
     default: return { kind: 'ready', result: RESULTS[state] };
   }
+}
+
+// The administrator check on the Not checked section: idle, running, and refused.
+function administratorCheckFor(state: MachineSecurityGradeSpecimenState): MachineSecurityAdministratorCheckControl {
+  return { onCheck: () => undefined, checking: state === 'checking', question: null,
+    failure: state === 'checkFailed' ? 'hetzner-fsn1 refused the administrator check.' : null };
 }
 
 /** Machine → Security's grade summary in each state, on the production component. */
@@ -75,7 +83,8 @@ export function MachineSecurityGradeSpecimen(props: Readonly<{ state: MachineSec
     <ItemList testID="machine-security-grade-specimen">
       <PageHeader title={machine} description={t('machineDetailPage.security.description', { machine })} />
       <MachineSecurityGradeSummary view={viewFor(props.state)} machineName={machine}
-        fix={{ onFix: () => undefined, onRecover: () => undefined, busy: false, canFix: props.state !== 'guest', canRecheck: true }} />
+        fix={{ onFix: () => undefined, onRecover: () => undefined, busy: false, canFix: props.state !== 'guest', canRecheck: true }}
+        administratorCheck={administratorCheckFor(props.state)} />
     </ItemList>
   );
 }
