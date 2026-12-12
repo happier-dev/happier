@@ -57,8 +57,9 @@ export function projectLocalServiceInventorySnapshotDeltaV1(
         upserts: upserts.map(projectEntry),
         removedIds,
         ...(sameOrder ? {} : { order: next.entries.map(entry => entry.id) }),
-        ...(next.backgroundPrograms !== undefined || base.backgroundPrograms !== undefined
-            ? { backgroundPrograms: [...(next.backgroundPrograms ?? [])] }
+        // The registry retains the program list reference until its material facts change.
+        ...(next.backgroundPrograms !== base.backgroundPrograms
+            ? { backgroundPrograms: next.backgroundPrograms ?? [] }
             : {}),
         diagnostics: next.diagnostics,
     });

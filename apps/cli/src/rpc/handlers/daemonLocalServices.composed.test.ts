@@ -716,8 +716,13 @@ describe('daemon local services machine rpc handlers', () => {
             protocol: 'tcp', detectedAt: 1_000, lastSeenAt, state: 'listening', source: 'detected', labels: [],
             confidence: 'high', processOwnershipConfidence: 'medium', workspaceAssociationConfidence: 'high', diagnostics: [],
         }) as const;
+        const worker = {
+            id: 'bg:session_1:terminal_1:8123', sessionId: 'session_1', terminalId: 'terminal_1', workspacePath: '/foo',
+            pid: 8123, command: 'python worker.py', label: 'worker', startedAt: 500, uptimeMs: 500,
+            status: 'running', ports: [],
+        } as const;
         const registry = createLocalServiceInventoryRegistry();
-        registry.replaceSnapshot({ ...inventorySnapshot,
+        registry.replaceSnapshot({ ...inventorySnapshot, backgroundPrograms: [worker],
             entries: [entry('entry-1', 3001, 1_000), entry('entry-2', 3002, 1_000), entry('entry-3', 3003, 1_000)] });
         const held = registry.getSnapshot().generatedAt;
         const { handlers, registrar } = createRegistrar();
@@ -729,7 +734,7 @@ describe('daemon local services machine rpc handlers', () => {
         const pending = watch({ machineId: 'machine_1', sinceGeneratedAt: held });
         await Promise.resolve();
         // One material change (entry-2 went stale) and one removal; every scan observation moved.
-        registry.replaceSnapshot({ ...inventorySnapshot, generatedAt: 2_000,
+        registry.replaceSnapshot({ ...inventorySnapshot, generatedAt: 2_000, backgroundPrograms: [{ ...worker, uptimeMs: 1_500 }],
             entries: [entry('entry-1', 3001, 2_000), { ...entry('entry-2', 3002, 2_000), state: 'stale' }] });
         const response = DaemonLocalServiceInventoryWatchResponseV1Schema.parse(await pending);
 
@@ -739,9 +744,17 @@ describe('daemon local services machine rpc handlers', () => {
             removedIds: ['entry-3'], upserts: [expect.objectContaining({ id: 'entry-2', state: 'stale' })],
         } });
         expect((response as { delta: { upserts: unknown[] } }).delta.upserts).toHaveLength(1);
+        expect(response).not.toHaveProperty('delta.backgroundPrograms');
         // A caller whose held snapshot the daemon no longer has still receives the whole snapshot.
         const stale = DaemonLocalServiceInventoryWatchResponseV1Schema.parse(await watch({ machineId: 'machine_1', sinceGeneratedAt: held }));
-        expect(stale).toMatchObject({ changed: true, snapshot: { entries: [{ id: 'entry-1' }, { id: 'entry-2' }] } });
+        expect(stale).toMatchObject({ changed: true, snapshot: {
+            entries: [{ id: 'entry-1' }, { id: 'entry-2' }], backgroundPrograms: [worker],
+        } });
+
+        const nextWatch = watch({ machineId: 'machine_1', sinceGeneratedAt: registry.getSnapshot().generatedAt });
+        await Promise.resolve();
+        registry.replaceSnapshot({ ...registry.getSnapshot(), generatedAt: 3_000, backgroundPrograms: [] });
+        expect(await nextWatch).toMatchObject({ changed: true, delta: { upserts: [], removedIds: [], backgroundPrograms: [] } });
     });
 
     it('serves inventory, launcher, and action routes through one daemon-owned registration point', async () => {
