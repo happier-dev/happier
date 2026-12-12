@@ -27,7 +27,7 @@ it('one committed definition save publishes one fact and reads only that Artifac
     const accountId = 'definition-change-account';
     const definitionId = '00000000-0000-4000-8000-000000000273';
     const boundary = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
-    const requests: { path: string; method: string; afterSave: boolean; ids?: unknown }[] = [];
+    const requests: { path: string; method: string; afterSave: boolean; ids?: unknown; projection?: unknown }[] = [];
     let afterSave = false;
     let deletionReadBaseline = 0;
     let unrelatedChange: ChangeEntry | undefined;
@@ -42,7 +42,8 @@ it('one committed definition save publishes one fact and reads only that Artifac
             const method = init?.method ?? 'GET';
             const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
             requests.push({ path, method, afterSave,
-                ...(body && typeof body === 'object' && 'artifactIds' in body ? { ids: body.artifactIds } : {}) });
+                ...(body && typeof body === 'object' && 'artifactIds' in body ? { ids: body.artifactIds } : {}),
+                ...(body && typeof body === 'object' && 'projection' in body ? { projection: body.projection } : {}) });
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
@@ -108,11 +109,18 @@ it('one committed definition save publishes one fact and reads only that Artifac
         expect(hook.getCurrent().definitions.find(row => row.definitionId === neighborIds[0])).toBe(neighbor);
         expect.soft(wakes, 'A mutation receipt and its feed row describe one change fact').toHaveLength(1);
         expect.soft(requests.filter(r => r.afterSave && r.path === '/v1/artifacts'), 'An exact change must not list the inventory').toHaveLength(0);
-        expect.soft(requests.filter(r => r.afterSave && r.path === '/v1/artifacts/read').map(r => r.ids), 'Only the changed Artifact is refreshed').toEqual([[definitionId]]);
+        // Change catch-up reads the changed Artifact's header by id (9d9275ef443); the header-only demand stays
+        // header-only (df8680f9be0), and the body is read once because the reader demands it. Count each projection:
+        // a body request carries no `projection`, so a repeated header read cannot pass as the body read.
+        const saveReads = requests.filter(r => r.afterSave && r.path === '/v1/artifacts/read');
+        expect.soft(saveReads.filter(r => r.projection === 'headers').map(r => r.ids), 'One header read of the changed Artifact').toEqual([[definitionId]]);
+        expect.soft(saveReads.filter(r => r.projection === undefined).map(r => r.ids), 'One body read of the changed Artifact').toEqual([[definitionId]]);
+        expect.soft(saveReads, 'No read beyond that header and body').toHaveLength(2);
 
         const saveCounts = { definitions: 11, readers: 2, wakes: wakes.length,
             inventoryReads: requests.filter(r => r.afterSave && r.path === '/v1/artifacts').length,
-            exactReads: requests.filter(r => r.afterSave && r.path === '/v1/artifacts/read').length };
+            headerReads: requests.filter(r => r.afterSave && r.path === '/v1/artifacts/read' && r.projection === 'headers').length,
+            bodyReads: requests.filter(r => r.afterSave && r.path === '/v1/artifacts/read' && r.projection === undefined).length };
         afterSave = false;
         const mutations = () => requests.filter(r => r.path === `/v1/artifacts/${definitionId}` && r.method === 'POST');
         const writesBefore = mutations().length;
@@ -140,10 +148,12 @@ it('one committed definition save publishes one fact and reads only that Artifac
         await act(async () => { await sync.resumeSync('changes-catch-up'); });
         await waitForHomeGovernance(() => expect(hook.getCurrent().definitions).toHaveLength(10));
         const deleteWakes = wakes.length - deleteWakesBefore;
-        const deleteReads = requests.filter(r => r.path === '/v1/artifacts/read').length - deletionReadBaseline;
+        const deleteReadRequests = requests.filter(r => r.path === '/v1/artifacts/read').slice(deletionReadBaseline);
+        const deleteReads = deleteReadRequests.length;
         expect(deleteWakes, 'Deletion acknowledgement must not publish a competing change fact').toBe(1);
         expect(requests.filter(r => r.path === '/v1/artifacts')).toHaveLength(deleteInventoryBefore);
-        expect(deleteReads).toBe(1);
+        // The same contract as a save: the catch-up reads the changed header by id, then the demanded body, once each.
+        expect(deleteReadRequests.map(r => [r.projection ?? 'body', r.ids])).toEqual([['headers', [definitionId]], ['body', [definitionId]]]);
 
         // The external Session-only page is last so its fixture cursor never
         // replaces the Artifact boundary's independently committed ledger.

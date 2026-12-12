@@ -92,7 +92,16 @@ beforeEach(async () => {
     },
     request: async (url, init) => await sessionRequest(url, init) ?? await relay.handle(new URL(String(url)), init) ?? await http.fetch(url, init),
   });
-  await (await import('@/sync/sync')).sync.refreshMachines();
+  const { sync } = await import('@/sync/sync');
+  await sync.refreshMachines();
+  // Every Socket connection catches up the demanded Run addresses (the bus's reconnect notification, added in
+  // dc391aa89de and kept by fce3380f761's retained-socket verify). Settle the connect before a row demands a
+  // header, so a test counts the reads its own demand makes, not the catch-up of a connection still opening.
+  await sync.resumeSync('server-reachable');
+  const { apiSocket } = await import('@/sync/api/session/apiSocket');
+  await new Promise<void>(resolve => {
+    const stop = apiSocket.onStatusChange(status => { if (status === 'connected') { queueMicrotask(() => stop()); resolve(); } });
+  });
 });
 afterEach(async () => { await standardCleanup(); await connection?.dispose(); connection = undefined; });
 

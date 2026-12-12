@@ -18,6 +18,8 @@ describe('WorkflowExamplesSection inside a Session', () => {
     it('lists the examples made for a Session first, then the general templates', async () => {
         const screen = await renderScreen(<WorkflowExamplesSection presentation="list" session={{ sessionId: 's1', machineId: 'm1' }} />);
         const keys = WORKFLOW_STARTER_EXAMPLES_V1.map((example) => example.key);
+        // The catalog arrives through the `workflow.starters.list` Action; its rows render once it settles.
+        await vi.waitFor(() => expect(screen.findHostByTestId(`workflow-examples:${keys[0]}`)).not.toBeNull());
         const order = screen.findAll((node) => typeof node.props?.testID === 'string' && /^workflow-examples:[a-z-]+$/.test(node.props.testID))
             .map((node) => String(node.props.testID).slice('workflow-examples:'.length))
             .filter((key, index, all) => all.indexOf(key) === index);

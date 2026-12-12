@@ -3,7 +3,7 @@ import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 
-import { renderScreen } from '@/dev/testkit';
+import { renderScreen, type RenderScreenResult } from '@/dev/testkit';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -31,9 +31,15 @@ type Section = Readonly<{
   items: readonly Readonly<{ key: string }>[];
 }>;
 
+/** The catalog arrives through the `workflow.starters.list` Action; its cards render once it settles. */
+async function waitForExampleCards(screen: RenderScreenResult) {
+  await vi.waitFor(() => expect(screen.findHostByTestId('workflow-examples:cards')).not.toBeNull());
+}
+
 describe('the full examples picker (#184 F2)', () => {
   it('groups the catalog by how each example starts, so an event starter is found with its kind, not last of all', async () => {
     const screen = await renderScreen(<WorkflowExamplesSection />);
+    await waitForExampleCards(screen);
     const cards = screen
       .findAllByType(HostCollection)
       .find((node) => node.props.testID === 'workflow-examples:cards')!;
@@ -57,20 +63,23 @@ describe('the full examples picker (#184 F2)', () => {
 
   it('narrows the catalog from its search field by name and description', async () => {
     const screen = await renderScreen(<WorkflowExamplesSection />);
-    const field = screen.findHostByTestId('workflow-examples:search');
-    expect(field).not.toBeNull();
-    await act(async () => field!.props.onChangeText('sentry'));
-    const cards = screen
-      .findAllByType(HostCollection)
-      .find((node) => node.props.testID === 'workflow-examples:cards')!;
-    const keys = (cards.props.model.sections as readonly Section[]).flatMap(
-      (section) => section.items.map((item) => item.key),
-    );
-    expect(keys).toEqual(['investigate-new-sentry-issue']);
+    await waitForExampleCards(screen);
+    await act(async () => screen.changeTextByTestId('workflow-examples:search', 'sentry'));
+    const narrowedKeys = () => {
+      const cards = screen
+        .findAllByType(HostCollection)
+        .find((node) => node.props.testID === 'workflow-examples:cards')!;
+      return (cards.props.model.sections as readonly Section[]).flatMap(
+        (section) => section.items.map((item) => item.key),
+      );
+    };
+    // Two starters mention Sentry: the issue investigation and the check-first regression starter.
+    await vi.waitFor(() => expect([...narrowedKeys()].sort()).toEqual(['check-first-sentry-regression', 'investigate-new-sentry-issue']));
   });
 
   it('offers the maintenance and Task-work starters side by side, in the start group they belong to (lab rule:v:template)', async () => {
     const screen = await renderScreen(<WorkflowExamplesSection />);
+    await waitForExampleCards(screen);
     const cards = screen
       .findAllByType(HostCollection)
       .find((node) => node.props.testID === 'workflow-examples:cards')!;
