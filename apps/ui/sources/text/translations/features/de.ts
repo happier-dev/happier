@@ -6582,7 +6582,7 @@ const externalSessionOperationTranslations = { de: {
     transcriptLoadFailedFrom: ({ place }: { place: string }) => `Dieses Transkript konnte nicht von ${place} geladen werden`,
     transcriptUnreachable: 'Happier erreicht es von hier aus nicht. Prüfe deine Verbindung und versuche es erneut.',
     transcriptLoadFailed: 'Happier konnte dieses Transkript nicht laden.',
-    retainedSessionSourceNotRecorded: 'Happier hat den genauen Speicherort dieses Transkripts nicht aufgezeichnet.',
+    retainedSessionSourceNotRecorded: 'Happier hat den genauen Speicherort dieses Transkripts nicht aufgezeichnet. Aus diesem Speicher lässt sich die Sitzung nicht erneut öffnen.',
     retainedSessionNativeTranscriptMissing: 'Das ursprüngliche Transkript wurde auf diesem Rechner nicht gefunden.',
     retainedSessionNativeTranscriptMissingSince: ({ date }: { date: string }) =>
         `Das ursprüngliche Transkript wurde auf diesem Rechner nicht gefunden. Die Cloud-Kopie wurde am ${date} entfernt.`,

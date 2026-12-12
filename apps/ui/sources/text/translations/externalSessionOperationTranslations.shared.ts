@@ -98,7 +98,7 @@ export const en = {
     transcriptLoadFailedFrom: ({ place }: { place: string }) => `Couldn’t load this transcript from ${place}`,
     transcriptUnreachable: 'Happier can’t reach it from here. Check your connection, then retry.',
     transcriptLoadFailed: 'Happier could not load this transcript.',
-    retainedSessionSourceNotRecorded: 'Happier did not record the exact location of this transcript.',
+    retainedSessionSourceNotRecorded: 'Happier did not record the exact location of this transcript. Reopening from this store is unavailable.',
     retainedSessionNativeTranscriptMissing: 'The original transcript could not be found on this machine.',
     retainedSessionNativeTranscriptMissingSince: ({ date }: { date: string }) =>
         `The original transcript could not be found on this machine. The cloud copy was removed on ${date}.`,

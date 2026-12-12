@@ -6487,7 +6487,7 @@ const externalSessionOperationTranslations = { zhHant: {
     transcriptLoadFailedFrom: ({ place }: { place: string }) => `無法從 ${place} 載入此對話記錄`,
     transcriptUnreachable: 'Happier 無法從這裡連線。請檢查網路連線，然後重試。',
     transcriptLoadFailed: 'Happier 無法載入此工作階段記錄。',
-    retainedSessionSourceNotRecorded: 'Happier 沒有記錄此工作階段記錄的確切位置。',
+    retainedSessionSourceNotRecorded: 'Happier 沒有記錄此工作階段記錄的確切位置。無法從此儲存位置重新開啟工作階段。',
     retainedSessionNativeTranscriptMissing: '在這台機器上找不到原始工作階段記錄。',
     retainedSessionNativeTranscriptMissingSince: ({ date }: { date: string }) =>
         `在這台機器上找不到原始工作階段記錄。雲端副本已於 ${date} 刪除。`,

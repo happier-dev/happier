@@ -6602,7 +6602,7 @@ const externalSessionOperationTranslations = { ru: {
     transcriptLoadFailedFrom: ({ place }: { place: string }) => `Не удалось загрузить эту расшифровку из ${place}`,
     transcriptUnreachable: 'Happier не может подключиться отсюда. Проверьте соединение и повторите попытку.',
     transcriptLoadFailed: 'Happier не смог загрузить эту историю.',
-    retainedSessionSourceNotRecorded: 'Happier не записал точное расположение этой истории.',
+    retainedSessionSourceNotRecorded: 'Happier не записал точное расположение этой истории. Повторно открыть сеанс из этого хранилища невозможно.',
     retainedSessionNativeTranscriptMissing: 'Исходная история не найдена на этой машине.',
     retainedSessionNativeTranscriptMissingSince: ({ date }: { date: string }) =>
         `Исходная история не найдена на этой машине. Облачная копия удалена ${date}.`,

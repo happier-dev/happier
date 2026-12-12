@@ -6565,7 +6565,7 @@ const externalSessionOperationTranslations = { pt: {
     transcriptLoadFailedFrom: ({ place }: { place: string }) => `Não foi possível carregar esta transcrição de ${place}`,
     transcriptUnreachable: 'O Happier não consegue alcançá-lo daqui. Verifique a sua ligação e tente novamente.',
     transcriptLoadFailed: 'O Happier não conseguiu carregar esta transcrição.',
-    retainedSessionSourceNotRecorded: 'O Happier não guardou a localização exata desta transcrição.',
+    retainedSessionSourceNotRecorded: 'O Happier não guardou a localização exata desta transcrição. Não é possível reabrir a sessão a partir deste armazenamento.',
     retainedSessionNativeTranscriptMissing: 'Não foi possível encontrar a transcrição original nesta máquina.',
     retainedSessionNativeTranscriptMissingSince: ({ date }: { date: string }) =>
         `Não foi possível encontrar a transcrição original nesta máquina. A cópia na nuvem foi removida em ${date}.`,

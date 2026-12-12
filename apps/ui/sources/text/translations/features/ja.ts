@@ -6527,7 +6527,7 @@ const externalSessionOperationTranslations = { ja: {
     transcriptLoadFailedFrom: ({ place }: { place: string }) => `${place} からこのトランスクリプトを読み込めませんでした`,
     transcriptUnreachable: 'ここから接続できません。接続を確認してから再試行してください。',
     transcriptLoadFailed: 'Happier はこのトランスクリプトを読み込めませんでした。',
-    retainedSessionSourceNotRecorded: 'Happier はこのトランスクリプトの正確な場所を記録していませんでした。',
+    retainedSessionSourceNotRecorded: 'Happier はこのトランスクリプトの正確な場所を記録していませんでした。この保存先からセッションを開き直すことはできません。',
     retainedSessionNativeTranscriptMissing: '元のトランスクリプトがこのマシンで見つかりませんでした。',
     retainedSessionNativeTranscriptMissingSince: ({ date }: { date: string }) =>
         `元のトランスクリプトがこのマシンで見つかりませんでした。クラウド上のコピーは ${date} に削除されました。`,

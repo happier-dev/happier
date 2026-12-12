@@ -6594,7 +6594,7 @@ const externalSessionOperationTranslations = { pl: {
     transcriptLoadFailedFrom: ({ place }: { place: string }) => `Nie udało się wczytać tej transkrypcji z ${place}`,
     transcriptUnreachable: 'Happier nie może się z tym połączyć stąd. Sprawdź połączenie i spróbuj ponownie.',
     transcriptLoadFailed: 'Happier nie mógł wczytać tej transkrypcji.',
-    retainedSessionSourceNotRecorded: 'Happier nie zapisał dokładnej lokalizacji tej transkrypcji.',
+    retainedSessionSourceNotRecorded: 'Happier nie zapisał dokładnej lokalizacji tej transkrypcji. Nie można ponownie otworzyć sesji z tego magazynu.',
     retainedSessionNativeTranscriptMissing: 'Nie znaleziono oryginalnej transkrypcji na tej maszynie.',
     retainedSessionNativeTranscriptMissingSince: ({ date }: { date: string }) =>
         `Nie znaleziono oryginalnej transkrypcji na tej maszynie. Kopia w chmurze została usunięta ${date}.`,

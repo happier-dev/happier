@@ -6606,7 +6606,7 @@ const externalSessionOperationTranslations = { fr: {
     transcriptLoadFailedFrom: ({ place }: { place: string }) => `Impossible de charger cette transcription depuis ${place}`,
     transcriptUnreachable: 'Happier ne peut pas y accéder d’ici. Vérifiez votre connexion, puis réessayez.',
     transcriptLoadFailed: 'Happier n’a pas pu charger cette transcription.',
-    retainedSessionSourceNotRecorded: 'Happier n’a pas enregistré l’emplacement exact de cette transcription.',
+    retainedSessionSourceNotRecorded: 'Happier n’a pas enregistré l’emplacement exact de cette transcription. Impossible de rouvrir cette session depuis cet espace de stockage.',
     retainedSessionNativeTranscriptMissing: 'La transcription d’origine est introuvable sur cette machine.',
     retainedSessionNativeTranscriptMissingSince: ({ date }: { date: string }) =>
         `La transcription d’origine est introuvable sur cette machine. La copie dans le cloud a été supprimée le ${date}.`,
