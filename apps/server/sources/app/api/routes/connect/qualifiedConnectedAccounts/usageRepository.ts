@@ -30,7 +30,6 @@ import {
     deleteProviderAccountUsageRecord,
     deleteProviderAccountUsageRecordsForAccount,
     parseRawProviderAccountUsageRecordRow,
-    readProviderAccountUsageHistoryWitness,
     readProviderAccountUsageHistoryPageRows,
     readProviderAccountUsageHistoryWitnessRow,
     parseProviderAccountUsageHistoryEntry,
@@ -741,18 +740,6 @@ export async function readExactQualifiedConnectedServiceUsageSource(
     return await readExactQualifiedConnectedServiceUsageSourceWithCredentialAdmission(
         params,
     );
-}
-
-export async function readExactQualifiedProviderAccountUsageHead(
-    params: Readonly<{ accountId: string; source: QualifiedConnectedServiceUsageSourceV4 }>,
-) {
-    return await inReadSnapshot(async tx => {
-        const source = await readExactQualifiedConnectedServiceUsageSourceWithCredentialAdmission(params, tx);
-        const current = source && !('status' in source)
-            ? await admitQualifiedProviderAccountUsageRecordInTx(tx, { accountId: params.accountId, ...source })
-            : null;
-        return { source, current };
-    });
 }
 
 async function upsertQualifiedSourceInTx(

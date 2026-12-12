@@ -71,8 +71,8 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
     const reportSelect = prismaRuntime.join(Object.keys(usageReportSelect).map(key => prismaRuntime.raw(`"${key}"`)));
     const reportOrder = prismaRuntime.join(legacyUsageReportCanonicalOrder.flatMap(order => Object.entries(order)
         .map(([key, direction]) => prismaRuntime.raw(`r."${key}" ${direction}`))));
-    const body = prismaRuntime.sql`SELECT json_build_array('body', ${selectPackedFields(bodyFields, 'e')})::text AS payload,
-        e."observedAt", e."createdAt", NULL::timestamp AS "reportUpdatedAt"`;
+    const bodyPayload = prismaRuntime.sql`json_build_array('body', ${selectPackedFields(bodyFields, 'e')})::text AS payload`;
+    const body = prismaRuntime.sql`SELECT ${bodyPayload}, e."observedAt", e."createdAt", NULL::timestamp AS "reportUpdatedAt"`;
     const scopedSessionIds = queries.length > 0 && queries.every(query => (query.filters?.sessionIds?.length ?? 0) > 0)
         ? [...new Set(queries.flatMap(query => query.filters!.sessionIds!))] : undefined;
     if (scopedSessionIds) {
@@ -87,7 +87,7 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
                 FROM "UsageReport" WHERE "accountId" = ${accountId} ${reportEnd}
                     AND "sessionId" = ANY(CAST(${scopedSessionIds} AS text[]))
             ), session_seed AS MATERIALIZED (
-                SELECT json_build_array('body', ${selectPackedFields(bodyFields, 'e')})::text AS payload,
+                SELECT ${bodyPayload},
                     e."observedAt", e."createdAt", e."machineId", ${selectedAgentId} AS "agentMatchId",
                     (${hints}) #>> '{accountingSubject,sourceRootKey}' AS root,
                     (${hints}) #>> '{accountingSubject,nativeSessionKey}' AS native,
@@ -149,8 +149,8 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
     // non-null observedAt, the time complement excludes the same unique rows
     // without joining and materializing the captured identities again.
     const candidates = allHistory ? prismaRuntime.empty : prismaRuntime.sql`, window_rows AS MATERIALIZED (
-        SELECT ${identities}
-        FROM "UsageEvent" WHERE ${accountingScope} AND (${windows})
+        SELECT ${identities}, e."createdAt", ${bodyPayload}
+        FROM "UsageEvent" e WHERE ${accountingScope} AND (${windows})
     ), history AS MATERIALIZED (
         SELECT ${identities}, "createdAt", ${historyDimensions}, ${endPartition} AS "endPartition",
             CASE WHEN ${canGroup} THEN NULL ELSE "id" END AS "exactId",
@@ -192,7 +192,8 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
         WHERE c."id" IS NULL
         GROUP BY ${groupColumns}, h."metadata", h."endPartition", h."exactId"
     )`;
-    const windowPredicate = allHistory ? prismaRuntime.empty : prismaRuntime.sql`AND (${windows})`;
+    const windowBodies = allHistory ? prismaRuntime.sql`${body} FROM "UsageEvent" e WHERE ${accountingScope}`
+        : prismaRuntime.sql`SELECT w.payload, w."observedAt", w."createdAt", NULL::timestamp AS "reportUpdatedAt" FROM window_rows w`;
     // Window rows already qualify by date. Rejoin only the distinct historical
     // IDs selected by the replay closure and keep the two body populations disjoint.
     const historicalBodies = allHistory ? prismaRuntime.empty : prismaRuntime.sql`
@@ -210,7 +211,7 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
             SELECT ${reportSelect}
             FROM "UsageReport" WHERE "accountId" = ${accountId} ${reportEnd}
         ) ${candidates}
-        ${body} FROM "UsageEvent" e WHERE ${accountingScope} ${windowPredicate}
+        ${windowBodies}
         ${historicalBodies} ${evidence}
         UNION ALL (SELECT json_build_array('report', ${selectPackedFields(reportFields, 'r')})::text,
             NULL::timestamp, r."createdAt", r."updatedAt"

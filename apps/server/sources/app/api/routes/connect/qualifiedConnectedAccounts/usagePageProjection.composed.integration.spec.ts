@@ -1,6 +1,7 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Session } from 'node:inspector/promises';
+import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -160,11 +161,30 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
                 query: encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedProviderAccountUsageHistoryRequestV4Schema,
                     { recordId: first.recordId, projection: demand }),
             }).toString()}`;
-            const demandRead = await app.inject({ method: 'GET', url: demandUrl, headers });
+            let validatorCiphertextBytes = 0;
+            const stringifyJson = JSON.stringify;
+            const serialization = vi.spyOn(JSON, 'stringify').mockImplementation((...args: Parameters<typeof JSON.stringify>) => {
+                const serialized = stringifyJson(...args);
+                const value: unknown = args[0];
+                if (value && typeof value === 'object' && 'complete' in value && 'projection' in value) {
+                    const projection = value.projection;
+                    if (projection && typeof projection === 'object' && 'content' in projection) {
+                        const content = projection.content;
+                        if (content && typeof content === 'object' && 'c' in content && typeof content.c === 'string') {
+                            validatorCiphertextBytes += Buffer.byteLength(content.c);
+                        }
+                    }
+                }
+                return serialized;
+            });
+            const demandRead = await app.inject({ method: 'GET', url: demandUrl, headers })
+                .finally(() => serialization.mockRestore());
             expect(demandRead.statusCode, demandRead.body).toBe(200);
             expect(ProviderAccountUsagePageProjectionReadV1Schema.parse(demandRead.json()))
                 .toMatchObject({ complete: true, projection: { recordId: first.recordId } });
-            expect(demandRead.headers.etag).toEqual(expect.any(String));
+            const projectionBody = ProviderAccountUsagePageProjectionReadV1Schema.parse(demandRead.json());
+            expect(demandRead.headers.etag).toBe('"' + createHash('sha256').update(JSON.stringify(projectionBody)).digest('hex') + '"');
+            expect(validatorCiphertextBytes).toBe(0);
             const unchangedDemand = await app.inject({ method: 'GET', url: demandUrl,
                 headers: { ...headers, 'if-none-match': String(demandRead.headers.etag) } });
             expect(unchangedDemand.statusCode, unchangedDemand.body).toBe(304);

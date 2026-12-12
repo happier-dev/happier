@@ -1,8 +1,7 @@
 import { z } from "zod/mini";
 
 import { ConnectedServiceIdSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { ConnectedServiceQuotaRecoveryCreditDetailsByIdV1Schema, ConnectedServiceUsageSourceV1Schema, SealedConnectedServiceQuotaSnapshotV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
-import { ProviderAccountUsageRecordIdSchema } from '@happier-dev/protocol/connect/account-usage-primitives';
+import { ConnectedServiceQuotaRecoveryCreditDetailsByIdV1Schema, SealedConnectedServiceQuotaSnapshotV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { ProviderAccountUsageRecordWriteV1Schema } from '@happier-dev/protocol/connect/accountUsage';
 import { ProviderAccountSubscriptionV1Schema } from '@happier-dev/protocol/connect/accountSubscription';
 import { ProviderAccountUsagePageProjectionMetadataV1Schema } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
@@ -30,46 +29,3 @@ export const UpsertProviderAccountUsageRecordSchema = z.safeExtend(ProviderAccou
     accountId: z.string().check(z.trim(), z.minLength(1)),
     metadata: z.optional(ProviderAccountUsageRecordMetadataSchema),
 });
-
-export const ProviderAccountUsageInvalidParamsReasonSchema = z.enum([
-    "provider_account_usage_e2ee_required",
-    "provider_account_usage_plaintext_required",
-    "provider_account_usage_legacy_aliases_rejected",
-    "provider_account_usage_record_id_mismatch",
-    "provider_account_usage_payload_invalid",
-    "connected_service_usage_source_incompatible",
-    "connected_service_usage_source_invalid",
-]);
-
-export type ProviderAccountUsageInvalidParamsReason =
-    z.infer<typeof ProviderAccountUsageInvalidParamsReasonSchema>;
-
-export const ProviderAccountUsageInvalidParamsResponseSchema = z.union([
-    z.object({
-        error: z.literal("invalid-params"),
-        reason: z.optional(ProviderAccountUsageInvalidParamsReasonSchema),
-    }),
-    z.looseObject({
-        statusCode: z.literal(400),
-        error: z.string().check(z.minLength(1)),
-        message: z.string().check(z.minLength(1)),
-    }),
-]);
-
-export const ProviderAccountUsageSourceLinkOutcomeResponseSchema = z.union([
-    z.strictObject({ status: z.literal("linked") }),
-    z.strictObject({
-        status: z.literal("skipped"),
-        reason: z.enum(["binding_unavailable", "ownership_unproven"]),
-    }),
-]);
-
-export const ProviderAccountUsageWriteSuccessResponseSchema = z.strictObject({
-    success: z.literal(true),
-    source: z.optional(ProviderAccountUsageSourceLinkOutcomeResponseSchema),
-});
-
-export const UpsertConnectedServiceUsageSourceSchema = z.intersection(z.strictObject({
-    accountId: z.string().check(z.trim(), z.minLength(1)),
-    providerAccountUsageRecordId: ProviderAccountUsageRecordIdSchema,
-}), ConnectedServiceUsageSourceV1Schema);

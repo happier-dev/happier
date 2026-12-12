@@ -21,6 +21,13 @@ function findSubplans(plan: unknown, name: string): unknown[] {
     return Object.values(plan).flatMap(child => findSubplans(child, name));
 }
 
+function countEventRowsOutsideHistory(plan: unknown): number {
+    if (!plan || typeof plan !== 'object' || Reflect.get(plan, 'Subplan Name') === 'CTE history') return 0;
+    const ownRows = Reflect.get(plan, 'Relation Name') === 'UsageEvent'
+        ? Number(Reflect.get(plan, 'Actual Rows')) * Number(Reflect.get(plan, 'Actual Loops')) : 0;
+    return ownRows + Object.values(plan).reduce<number>((sum, child) => sum + countEventRowsOutsideHistory(child), 0);
+}
+
 describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('Usage accounting result materialization on PostgreSQL', () => {
     beforeAll(async () => {
         if (!process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL || process.env.DATABASE_URL !== process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL)
@@ -63,6 +70,14 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('U
                 expect(candidatePlans).toHaveLength(1);
                 expect(sumWindowMembershipRows(candidatePlans[0]),
                     'an empty history must not push in-window identities through the historical candidate join').toBe(0);
+                const windowPlans = findSubplans(explain, 'CTE window_rows');
+                expect(windowPlans).toHaveLength(1);
+                const windowRows = countEventRowsOutsideHistory(windowPlans[0]);
+                expect(windowRows, 'the materialized window scan supplies every returned body').toBe(eventCount);
+                // PostgreSQL may prime the historical body join with a single
+                // base-table row while discovering the empty candidate input.
+                expect(countEventRowsOutsideHistory(explain) - windowRows,
+                    'no separate full in-window body scan').toBeLessThanOrEqual(1);
             });
         } finally {
             await db.account.delete({ where: { id: account.id } });

@@ -4,7 +4,7 @@ import { QualifiedConnectedAccountQuotaNotFoundV4Schema, QualifiedProviderAccoun
 import { createHash, randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { QualifiedProviderAccountUsageHistoryRequestV4Schema, QualifiedProviderAccountUsageHistoryResponseV4Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
-import { ProviderAccountUsagePageProjectionReadV1Schema, ProviderAccountUsagePageProjectionWriteV1Schema } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
+import { ProviderAccountUsagePageProjectionReadV1Schema, ProviderAccountUsagePageProjectionWriteV1Schema, type StoredProviderAccountUsagePageProjectionV1Schema } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
 import { ProviderAccountUsageDaySummaryReadV1Schema, ProviderAccountUsageDaySummaryWriteV1Schema,
     ProviderAccountUsageDaySummaryBatchReadV1Schema, type ProviderAccountUsageDaySummaryBatchFrameV1,
     ProviderAccountUsageDaySummaryResponseV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
@@ -1713,6 +1713,20 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
     );
 }
 
-function providerAccountUsageProjectionEtag(projection: unknown, complete = false): string {
-    return '"' + createHash('sha256').update(JSON.stringify({ projection, complete })).digest('hex') + '"';
+function providerAccountUsageProjectionEtag(
+    projection: z.infer<typeof StoredProviderAccountUsagePageProjectionV1Schema>,
+    complete = false,
+): string {
+    const hash = createHash('sha256');
+    const content = projection.content;
+    if (content.t === 'encrypted' && /^[A-Za-z0-9+/_=:.-]+$/u.test(content.c)) {
+        // Keep the validator byte-for-byte compatible. The admitted envelope's
+        // only c field is a JSON string whose encoded contents need no escaping.
+        const envelope = JSON.stringify({ projection: { ...projection, content: { ...content, c: '' } }, complete });
+        const ciphertextOffset = envelope.indexOf('"c":""') + '"c":"'.length;
+        hash.update(envelope.slice(0, ciphertextOffset)).update(content.c).update(envelope.slice(ciphertextOffset));
+    } else {
+        hash.update(JSON.stringify({ projection, complete }));
+    }
+    return '"' + hash.digest('hex') + '"';
 }
