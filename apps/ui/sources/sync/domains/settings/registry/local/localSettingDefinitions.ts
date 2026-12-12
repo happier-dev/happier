@@ -269,9 +269,9 @@ const localSettingInputs = {
         storageScope: 'local',
     },
     sidebarCollapsed: {
-        schema: z.boolean(),
-        default: false,
-        description: 'Collapse the permanent sidebar on tablets',
+        schema: z.nullable(z.boolean()),
+        default: null,
+        description: 'Collapse the sidebar; null follows first-use placement behavior until a deliberate choice',
         storageScope: 'local',
     },
     workflowEditorSidebarVisible: {

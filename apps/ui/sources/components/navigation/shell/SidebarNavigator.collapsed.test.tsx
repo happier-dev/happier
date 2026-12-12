@@ -349,6 +349,7 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
       actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } },
     }) });
     hoistedState.mockPlatformOS = 'web';
+    storage.getState().applyLocalSettings({ navigationPresentation: 'rail' }, { source: 'ui' });
     hoistedState.mockWindowDimensions = { width: 1000, height: 800 };
     hoistedState.mockPathname = '/';
     hoistedState.mockSegments = ['(app)'];

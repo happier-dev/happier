@@ -278,7 +278,7 @@ const initialStorageState = storage.getState();
 
 beforeEach(() => {
     storage.setState({ ...initialStorageState, localSettings: { ...initialStorageState.localSettings,
-        sidebarCollapsed: false, sidebarWidthPx: 320 } }, true);
+        sidebarCollapsed: false, sidebarWidthPx: 320, navigationPresentation: 'rail' } }, true);
 });
 afterEach(async () => {
     hoistedState.isDesktopHost = false;
@@ -301,6 +301,16 @@ function flattenStyle(style: unknown): Record<string, unknown> {
 }
 
 describe('SidebarNavigator real sidebar render stability', () => {
+    it('keeps an expand control visible for persisted 0.2 collapsed settings in the new default', async () => {
+        const { localSettingsParse } = await import('@/sync/domains/settings/localSettings');
+        // The real 0.2 registry at e5f186288996 persists this boolean without a navigation placement.
+        storage.setState({ localSettings: localSettingsParse({ sidebarCollapsed: true }) });
+        const screen = await renderScreen(<AppPaneProvider><SidebarNavigator /></AppPaneProvider>);
+        expect(screen.findByType(AppShellMaterialFrame)?.props.columnShown).toBe(false);
+        expect(screen.findByTestId('app-rail')).toBeNull();
+        expect(screen.findByTestId('app-shell-column-toggle')).toBeTruthy();
+        expect(screen.findByTestId('app-shell-column-toggle')?.props.disabled).not.toBe(true);
+    });
     it('renders the authenticated app shell with the real rail and Sessions column on web', async () => {
         const screen = await renderScreen(<AppPaneProvider><SidebarNavigator /></AppPaneProvider>);
 

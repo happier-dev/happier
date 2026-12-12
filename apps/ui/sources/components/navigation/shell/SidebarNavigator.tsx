@@ -2,7 +2,8 @@ import { usePaneGeometry, writePaneGeometry } from '@/sync/domains/state/paneGeo
 import * as React from 'react';
 import { Stack, usePathname } from 'expo-router';
 import { View, useWindowDimensions, Platform } from 'react-native';
-import { getStorage, useActiveServerAccountScope, useLocalSetting } from '@/sync/domains/state/storage';
+import { getStorage, useActiveServerAccountScope, useLocalSetting, useStorage, useAccountInventoryDemand } from '@/sync/domains/state/storage';
+import { useSidebarColumnVisible } from './sidebarColumnVisibility';
 import { ResizableDockedPane, type ResizableDockedPaneCommitMeta } from '@/components/ui/panels/ResizableDockedPane';
 import { resolveFoldAlignedSidebarWidthPx, resolveSidebarDockMaxWidthPx, SIDEBAR_DEFAULT_WIDTH_PX, SIDEBAR_DOCK_MIN_WIDTH_PX } from './sidebarSizing';
 import { AppRail } from './appRail/AppRail';
@@ -110,6 +111,7 @@ function selectWorkflowEditor(pathname: string | null): boolean | null {
     const route = matchWorkspaceDestinationRoute(pathname)?.routeKey;
     return route === 'workflows/new' || route === 'workflows/[id]' || route === 'workflows/edit';
 }
+const selectFocusedPage = (pathname: string | null) => pathname;
 
 const ignoreColumnVisibility = () => {};
 
@@ -220,8 +222,8 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     const { execute, isCurrent } = useMountedActionExecution(accountScope);
     const { catalog, location } = useAppShellLocation();
     const pathname = usePathname();
-    const workspaceEditor = useWorkspaceFocusedPathnameSelector(selectWorkflowEditor);
-    const workflowEditor = (workspaceEditor ?? selectWorkflowEditor(pathname)) === true
+    const workspacePage = useWorkspaceFocusedPathnameSelector(selectFocusedPage);
+    const workflowEditor = selectWorkflowEditor(workspacePage ?? pathname) === true
         && catalog.some((destination) => destination.id === 'workflows');
     const column = workflowEditor ? builtinAppShellColumn('workflows') : location.column;
     const resolvePeekColumn = React.useCallback((destinationId: string): AppShellShownColumn | null => {
@@ -239,6 +241,15 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     // shown, a full-page destination keeping the Sessions column under them.
     const { presentation } = useNavigationPresentation();
     const railShown = presentation === 'rail';
+    const automaticRail = railShown && sidebarCollapsed === null;
+    // The Account inventory owns membership. Select just existence, so ordinary row updates never redraw chrome.
+    const hasSession = useStorage(React.useCallback(state => automaticRail && accountScope !== null && (
+        (state.ordinarySessionListMembershipByServerId[accountScope.serverId]?.length ?? 0) > 0
+        || (state.archivedSessionListMembershipByServerId[accountScope.serverId]?.length ?? 0) > 0
+    ), [accountScope, automaticRail]));
+    useAccountInventoryDemand(['sessions'], automaticRail);
+    const ordinaryColumnVisible = useSidebarColumnVisible(sidebarCollapsed, railShown, hasSession,
+        workspacePage ?? pathname, accountScope ? `${accountScope.serverId}:${accountScope.accountId}` : '');
     const [navigationModelStore] = React.useState(createAppSidebarNavigationModelStore);
     // One scroll per column (owner 2026-12-10): the destination rows (`sidebarTop`) are offered to the open column, which
     // draws them above its title so they scroll away; a column that cannot leaves them here, above it.
@@ -275,7 +286,7 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     const editorFitsWithList = editorWidthWithList >= HAPPIER_PAGE_METRICS.toolbarFoldBelowWidthPx + DEFAULT_SESSION_WIDTH_PX;
     const columnVisible = workflowEditor
         ? (workflowEditorSidebarVisible === 'auto' ? editorFitsWithList : workflowEditorSidebarVisible === 'shown')
-        : !sidebarCollapsed;
+        : ordinaryColumnVisible;
     const columnShown = showSidebar && columnVisible && navigationColumn.kind !== 'none';
     const sessionsShown = columnShown && navigationColumn.kind === 'builtin' && navigationColumn.id === 'sessions';
     // Retained from its first presentation until the shell itself goes (a phone layout has no column).
