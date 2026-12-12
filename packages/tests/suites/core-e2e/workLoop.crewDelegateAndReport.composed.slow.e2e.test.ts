@@ -1,0 +1,410 @@
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { prepareActionCompletionV1 } from '@happier-dev/protocol/actions/actionCompletion';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isRecord } from '@happier-dev/protocol/common/records';
+import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
+import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
+import { SessionInitialTriggerV1Schema, WorkflowTriggerListResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+
+import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { readFakeCodexAppServerRequestLog, writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
+import { createIsolatedFakeClaudeControlShim, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { createRunDirs } from '../../src/testkit/runDir';
+import { fetchSessionV2 } from '../../src/testkit/sessions';
+import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
+import { waitFor } from '../../src/testkit/timing';
+
+const run = createRunDirs({ runLabel: 'core' });
+const turnWaitMs = 60_000;
+type Account = Awaited<ReturnType<TeamSetupFFixture['createAccount']>>;
+type Machine = Awaited<ReturnType<TeamSetupFFixture['enrollDaemon']>>;
+
+function succeeded(result: ActionExecuteResult, actionId: string): unknown {
+  if (!result.ok) throw new Error(`${actionId} refused: ${result.errorCode}`);
+  return result.result;
+}
+
+function readCrewId(result: unknown): string {
+  if (typeof result === 'object' && result !== null && 'crewId' in result && typeof result.crewId === 'string') {
+    return result.crewId;
+  }
+  throw new Error('Crew creation did not return a Crew identity');
+}
+
+function readSessionId(result: unknown): string {
+  const created = SessionSpawnNewActionResultV1Schema.parse(result);
+  if (created.type !== 'success') throw new Error(`Session birth did not succeed: ${created.type}`);
+  return created.sessionId;
+}
+
+const lead = { rowId: 'lead', as: 'session', roleId: 'orchestrator', label: 'Release lead', job: 'Coordinate the release' };
+const claude = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+const codex = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+const builder = { rowId: 'builder', as: 'session', label: 'Builder',
+  job: 'Prepare the release', instructions: 'Verify the release notes before changing them.',
+  setup: { kind: 'custom', setup: { preferredAgentTargetKey: buildBackendTargetKeyV2(claude) } } };
+const check = { rowId: 'check', as: 'subagent', label: 'Release check',
+  job: 'Check the release evidence', instructions: 'Report the verification result.' };
+
+describe('Crew delegation through a signed Home and native Session Actions', () => {
+  let fixture: TeamSetupFFixture;
+  let owner: Account;
+  let requester: Account;
+  let outsider: Account;
+  let machine: Machine;
+  let nativeLog: string;
+  let codexLog: string;
+
+  beforeAll(async () => {
+    const testDir = run.testDir('work-loop-crew-delegate-and-report');
+    fixture = await startTeamSetupFFixture({ testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
+      observeActionRequests: true, advertiseRequestObservationEndpoint: true });
+    const native = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'native'),
+      captureEnvironmentKeys: [], logFullStdin: true, captureStartupInstructions: true, scenario: 'delegate-evidence-json' });
+    nativeLog = native.logPath;
+    codexLog = join(testDir, 'codex-native-requests.jsonl');
+    const codexExecutable = await writeFakeCodexAppServerScript({ dir: testDir, requestLogPath: codexLog,
+      assistantReply: 'The release evidence is ready for review.' });
+    [owner, requester, outsider] = await Promise.all([
+      fixture.createAccount('crew-machine-custodian'), fixture.createAccount('crew-lead-requester'),
+      fixture.createAccount('crew-outsider'),
+    ]);
+    expect((await fixture.claimHomeOwner(owner)).result.status).toBe('claimed');
+    machine = await fixture.enrollDaemon(owner, { env: { HAPPIER_CLAUDE_PATH: native.executablePath,
+      HAPPIER_CODEX_PATH: codexExecutable, HAPPIER_CODEX_APP_SERVER_BIN: codexExecutable,
+      HAPPIER_CODEX_BACKEND_MODE: 'appServer' } });
+  }, 0);
+
+  afterAll(async () => fixture?.stop());
+
+  async function createCrew(crew: unknown, author = owner) {
+    // The approved wire ID reaches the real registry even while U3 is absent.
+    const result = await author.executeReviewed('crews.create' as ActionId, { crew });
+    return readCrewId(succeeded(result, 'crews.create'));
+  }
+
+  function spawn(crewId: string, keepRunningAsBot = false, author = owner) {
+    return author.executeAsPerson('session.spawn_new', { crewId, keepRunningAsBot,
+      executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' } })
+      .then(result => readSessionId(succeeded(result, 'session.spawn_new')));
+  }
+
+  async function nativeAction(sessionId: string, actionId: ActionId, input: unknown, author = owner) {
+    const previous = await fetchSessionV2(fixture.server.baseUrl, author.auth.token, sessionId);
+    const result = await fixture.executeSessionMcpAction(author, { sessionId, logPath: nativeLog }, actionId, input);
+    await waitFor(async () => {
+      const current = await fetchSessionV2(fixture.server.baseUrl, author.auth.token, sessionId);
+      return current.latestTurnId !== previous.latestTurnId && current.latestTurnStatus === 'completed';
+    }, { context: `${actionId} native caller turn completes`, timeoutMs: turnWaitMs });
+    return result;
+  }
+
+  it('commits an ordinary native control turn through the same Home and daemon', async () => {
+    await fixture.assertKnownGoodMachineControl(owner, machine);
+    const start = { executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+      terminal: { mode: 'plain' },
+    };
+    const sessionId = readSessionId(succeeded(await owner.executeAsPerson('session.spawn_new', start), 'session.spawn_new'));
+    expect(await fetchSessionV2(fixture.server.baseUrl, owner.auth.token, sessionId)).toMatchObject({ id: sessionId });
+    expect(await outsider.executeAsPerson('session.spawn_new', start)).toMatchObject({ ok: false });
+    const prompt = 'Crew fixture control: finish the ordinary Session turn.';
+    expect(await owner.executeAsPerson('session.message.send', { sessionId, message: prompt, reply: 'none' }))
+      .toMatchObject({ ok: true, result: { status: 'accepted' } });
+    await waitForFakeClaudeUserText(nativeLog, text => text.includes(prompt), { timeoutMs: turnWaitMs });
+    await waitFor(async () => (await fetchSessionV2(fixture.server.baseUrl, owner.auth.token, sessionId))
+      .latestTurnStatus === 'completed', { context: 'ordinary native turn settles', timeoutMs: turnWaitMs });
+  });
+
+  async function roster(sessionId: string, author = owner): Promise<string> {
+    const { work } = await author.readSessionMetadata(sessionId);
+    return JSON.stringify(isRecord(work) ? work.sessionRolesV1 ?? null : null);
+  }
+
+  function artifactReads(crewIds: string[]) {
+    return fixture.takeRequestObservations().filter(({ method, path }) => method === 'GET'
+      && crewIds.some(id => `/v1/artifacts/${id}` === path.split('?')[0]));
+  }
+
+  it.fails('saves an authored branch and refuses a stale change without overwriting it (Presets and Crews U3, F5)', async () => {
+    const child = { ...check, parentRowId: builder.rowId };
+    const crew = { name: 'Release editor', lead, members: [builder, child] };
+    const crewId = await createCrew(crew);
+    const read = async () => succeeded(await owner.execute('crews.get' as ActionId, { crewId }), 'crews.get');
+    const original = await read();
+    expect(original).toMatchObject({ crew, revision: expect.anything() });
+    if (typeof original !== 'object' || original === null || !('revision' in original)) throw new Error('Missing Crew revision');
+    const edited = { ...crew, members: [builder, { ...child, job: 'Check the signed release notes' }] };
+    fixture.takeRequestObservations();
+    succeeded(await owner.executeReviewed('crews.update' as ActionId, {
+      crewId, crew: edited, expectedRevision: original.revision,
+    }), 'crews.update');
+    const writes = () => fixture.takeRequestObservations().filter(({ method, path }) =>
+      ['POST', 'PUT', 'PATCH'].includes(method) && path.split('?')[0] === `/v1/artifacts/${crewId}`,
+    );
+    expect(writes()).toHaveLength(1);
+    const committed = await read();
+    expect(committed).toMatchObject({ crew: edited });
+    expect(await owner.executeReviewed('crews.update' as ActionId, {
+      crewId, crew: { ...crew, name: 'Stale editor draft' }, expectedRevision: original.revision,
+    })).toMatchObject({ ok: false, errorCode: expect.stringMatching(/revision|conflict/) });
+    expect(await read()).toEqual(committed);
+  });
+
+  it.fails('saves the edited Session branch as a reusable Crew (Presets and Crews U3 and U11, F11)', async () => {
+    const crewId = await createCrew({ name: 'Working Crew', lead, members: [builder, check] });
+    const leadId = await spawn(crewId);
+    const builderId = readSessionId(succeeded(await nativeAction(leadId, 'session.spawn_new', {
+      crewRowId: builder.rowId,
+    }), 'session.spawn_new'));
+    const local = { ...check, rowId: 'branch-local-check', job: 'Check Web release notes' };
+    succeeded(await owner.executeReviewed('session.roles.add', { sessionId: builderId, row: local,
+    }), 'session.roles.add');
+    expect(await roster(builderId)).toContain(local.rowId);
+    expect(await roster(leadId)).not.toContain(local.rowId);
+    const descendantId = readSessionId(succeeded(await nativeAction(builderId, 'session.spawn_new', {
+      directory: { kind: 'path', path: machine.workspaceDir },
+    }), 'session.spawn_new'));
+    expect(await roster(descendantId)).toContain(local.rowId);
+    const saved = await createCrew({ name: 'Web release Crew', lead: builder, members: [local] });
+    expect(succeeded(await owner.execute('crews.get' as ActionId, { crewId: saved }), 'crews.get')).toMatchObject({
+      crew: { lead: builder, members: [local] },
+    });
+  });
+
+  it.fails('starts and reports on the requester’s Crew from a Session on another Account’s Machine (Presets and Crews U3, F4)', async () => {
+    const requesterId = readAccountIdFromToken(requester.credentials.token);
+    if (!requesterId) throw new Error('Expected the signed Crew requester’s Account identity');
+    expect(await owner.executeAsPerson('machines.access.grant.set', {
+      ...machine.target, principal: { kind: 'account', accountId: requesterId }, level: 'view',
+    })).toMatchObject({ ok: true, result: { kind: 'saved' } });
+    const readGrant = () => requester.execute('machines.access.grants.list', machine.target);
+    const access = await readGrant();
+    if (access.ok && MachineAccessGrantsListResponseV1Schema.parse(access.result).access?.accessState === 'key_pending') {
+      await owner.executeAsPerson('machines.access.prepareKeys', machine.target);
+    }
+    expect(await readGrant()).toMatchObject({ ok: true, result: { access: { accessState: 'ready' } } });
+    const crewId = await createCrew({ name: 'Release Crew', lead, members: [builder, check] }, requester);
+    fixture.takeRequestObservations();
+    const leadId = await spawn(crewId, true, requester);
+    const readsOfCrew = () => artifactReads([crewId]);
+    expect(readsOfCrew()).toHaveLength(1);
+    const leadMetadata = await requester.readSessionMetadata(leadId);
+    expect(await roster(leadId, requester)).toContain(builder.rowId);
+    expect(readSessionBotV1(leadMetadata.bot)).toEqual({ kind: 'bot' });
+
+    expect(await outsider.executeAsPerson('session.message.send', { sessionId: leadId, message: 'Run the release check.', reply: 'none' }))
+      .toMatchObject({ ok: false });
+    const childResult = await nativeAction(leadId, 'session.spawn_new', { crewRowId: builder.rowId }, requester);
+    const childId = readSessionId(succeeded(childResult, 'session.spawn_new'));
+    expect(childId).not.toBe(leadId);
+    expect(await roster(childId, requester)).toContain(builder.instructions);
+    expect(readsOfCrew()).toEqual([]);
+
+    const direct = ExecutionRunStartResponseSchema.parse(succeeded(await nativeAction(childId, 'execution.run.start', {
+      sessionId: childId, crewRowId: check.rowId, intent: 'delegate', instructions: 'Read the release notes.',
+      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+    }, requester), 'execution.run.start'));
+    expect(direct.runId).toBeTypeOf('string');
+
+    const actionId = 'subagents.delegate.start';
+    const delegate = await nativeAction(childId, actionId, {
+      sessionId: childId, crewRowId: check.rowId,
+      instructions: 'Work Loop delegate: describe the file change and its check outcome.',
+      notifyParentOnCompletion: true,
+    }, requester);
+    const prepared = prepareActionCompletionV1(getActionSpec(actionId).completion, delegate);
+    if (prepared.kind !== 'awaiting') throw new Error(`Crew member's delegate did not retain a Run: ${prepared.kind}`);
+    expect(prepared.state.awaitedRuns).toHaveLength(1);
+    const runId = prepared.state.awaitedRuns?.[0]?.runId;
+    if (!runId) throw new Error('Crew member returned no Run identity');
+    expect(runId).not.toBe(direct.runId);
+    const readRun = async () => ExecutionRunGetResponseSchema.parse(succeeded(
+      await requester.execute('execution.run.get', { sessionId: childId, runId, includeStructured: true }), 'execution.run.get'));
+    await waitFor(async () => (await readRun()).run.attention?.kind === 'user_action_required',
+      { context: 'Crew worker question reaches Builder', timeoutMs: turnWaitMs });
+    const pending = await readRun();
+    expect(pending.run.attention?.requestIds).toHaveLength(1);
+    const requestId = pending.run.attention?.requestIds[0];
+    expect(succeeded(await requester.execute('session.user_action.answer', {
+      sessionId: childId, requestId, answers: [{ question: 'path', answer: 'choice-1' }],
+    }), 'session.user_action.answer')).toMatchObject({ ok: true });
+    await waitFor(async () => (await readRun()).run.status === 'succeeded',
+      { context: 'Crew worker publishes its structured report', timeoutMs: turnWaitMs });
+    expect((await readRun()).structuredMeta?.payload).toMatchObject({ workerReport: {
+      deliverables: [{ kind: 'check_outcome', name: 'worker verification', outcome: 'passed' }],
+    } });
+    await waitForFakeClaudeUserText(nativeLog, prompt => prompt.includes('FAKE_DELEGATE_SUMMARY_'), { timeoutMs: turnWaitMs });
+    expect(readsOfCrew()).toEqual([]);
+    expect(await outsider.execute('execution.run.get', { sessionId: childId, runId, includeStructured: true }))
+      .toMatchObject({ ok: false });
+  }, 480_000);
+
+  it.fails('refuses a deleted Role at the member or lead admission that needs it (Presets and Crews U3, F4)', async () => {
+    const authoredRole = RoleActionOutputSchemasV1['roles.create'].parse(succeeded(await owner.executeReviewed('roles.create', {
+      role: { ...BUILT_IN_ROLES_V1.builder, name: 'Release notes reader' },
+    }), 'roles.create'));
+    const privateMember = { ...builder, roleId: authoredRole.roleId };
+    const crewId = await createCrew({ name: 'Release with notes reader', lead, members: [privateMember] });
+    const leadUsesRole = await createCrew({ name: 'Release notes lead', lead: { ...privateMember, rowId: lead.rowId }, members: [] });
+    const leadId = await spawn(crewId);
+    expect(await roster(leadId)).toContain(privateMember.rowId);
+    succeeded(await owner.executeReviewed('roles.delete', { roleId: authoredRole.roleId,
+      expectedRevision: authoredRole.revision }), 'roles.delete');
+
+    fixture.takeRequestObservations();
+    expect(await nativeAction(leadId, 'session.spawn_new', { crewRowId: privateMember.rowId })).toMatchObject({
+      ok: false, errorCode: 'role_target_unavailable', effectAttempted: false,
+    });
+    expect(await owner.executeAsPerson('session.spawn_new', { crewId: leadUsesRole,
+      executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' },
+    })).toMatchObject({ ok: false, errorCode: 'role_target_unavailable', effectAttempted: false });
+    expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'POST' && path === '/v1/sessions'))
+      .toEqual([]);
+    expect((await fetchSessionV2(fixture.server.baseUrl, owner.auth.token, leadId)).active).toBe(true);
+  }, 480_000);
+
+  it.fails('selects the second Agent from the member Preset and keeps the launch read-only (Presets and Crews U1 and U3, F4)', async () => {
+    const presetId = randomUUID();
+    const now = Date.now();
+    const targetKey = buildBackendTargetKeyV2(codex);
+    succeeded(await owner.executeReviewed('session_presets.create' as ActionId, { expectedRevision: 'absent', profile: {
+      v: 3, id: presetId, name: 'Codex release reviewer', createdAt: now, updatedAt: now,
+      startsAs: { kind: 'role', roleId: 'reviewer' }, preferredAgentTargetKey: targetKey,
+      defaultPermissionModeByTargetKey: { [targetKey]: 'read-only' },
+    } }), 'session_presets.create');
+    const reviewer = { rowId: 'review', as: 'session', roleId: 'reviewer', label: 'Reviewer',
+      job: 'Read the release diff', instructions: 'Verify the release check output.',
+      setup: { kind: 'preset', presetId, presetName: 'Codex release reviewer' } };
+    const crewId = await createCrew({ name: 'Release implementation and review', lead, members: [builder, reviewer] });
+    const leadId = await spawn(crewId);
+    const reviewerId = readSessionId(succeeded(await nativeAction(leadId, 'session.spawn_new', {
+      crewRowId: reviewer.rowId,
+    }), 'session.spawn_new'));
+    expect(await roster(reviewerId)).toContain(reviewer.instructions);
+    const prompt = 'Review the release evidence in the current folder.';
+    expect(await owner.executeAsPerson('session.message.send', { sessionId: reviewerId, message: prompt, reply: 'none' }))
+      .toMatchObject({ ok: true, result: { status: 'accepted' } });
+    await waitFor(async () => (await fetchSessionV2(fixture.server.baseUrl, owner.auth.token, reviewerId))
+      .latestTurnStatus === 'completed', { context: 'the reviewer finishes its native Codex turn', timeoutMs: turnWaitMs });
+    const requests = await readFakeCodexAppServerRequestLog(codexLog);
+    expect(requests.filter(row => row.method === 'turn/start' && JSON.stringify(row.params?.input ?? []).includes(prompt)))
+      .toHaveLength(1);
+    expect(requests).toContainEqual(expect.objectContaining({ method: 'thread/start', params: expect.objectContaining({ sandbox: 'read-only' }) }));
+  }, 480_000);
+
+  it.fails('attaches the member Role automation with its own Session birth (Presets and Crews U7 and U3, F10)', async () => {
+    const ref = 'builtin:review-and-converge';
+    const habit = SessionInitialTriggerV1Schema.parse({ target: { kind: 'workflow', ref },
+      trigger: { kind: 'sessionLifecycle', enabled: true, events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } } });
+    const role = RoleActionOutputSchemasV1['roles.create'].parse(succeeded(await owner.executeReviewed('roles.create', {
+      role: { ...BUILT_IN_ROLES_V1.builder, name: 'Release Builder with review', habits: [habit] },
+    }), 'roles.create'));
+    const crewId = await createCrew({ name: 'Release and review', lead, members: [{ ...builder, roleId: role.roleId }] });
+    const leadId = await spawn(crewId);
+    fixture.takeRequestObservations();
+    const memberId = readSessionId(succeeded(await nativeAction(leadId, 'session.spawn_new', {
+      crewRowId: builder.rowId,
+    }), 'session.spawn_new'));
+    const list = async (sessionId: string) => WorkflowTriggerListResultV1Schema.parse(succeeded(
+      await owner.execute('workflow.trigger.list', { lifetimeSession: { sessionId } }), 'workflow.trigger.list')).sets
+      .filter(set => set.target?.kind === 'workflow' && set.target.ref === ref).flatMap(set => set.triggers);
+    expect(await list(memberId)).toEqual([expect.objectContaining({ kind: 'sessionLifecycle', events: ['parentTurnCompleted'] })]);
+    expect(await list(leadId)).toEqual([]);
+    expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'POST' && path === '/v3/automations'))
+      .toEqual([]);
+  }, 480_000);
+
+  it.fails('keeps inline rows scoped to their branch and replaces the roster for a referenced Crew (Presets and Crews U3, F13)', async () => {
+    const apiCheck = { ...check, rowId: 'api-check', job: 'Check the API release' };
+    const apiCrewId = await createCrew({ name: 'API Crew', lead, members: [apiCheck] });
+    const apiLead = { rowId: 'api-lead', as: 'session', label: 'API lead', job: 'Lead the API release',
+      instructions: 'Use the API changelog.', setup: { kind: 'crew', crewId: apiCrewId, crewName: 'API Crew' } };
+    const crewId = await createCrew({ name: 'Release branches', lead, members: [builder, { ...check, parentRowId: builder.rowId }, apiLead] });
+    const leadId = await spawn(crewId);
+    fixture.takeRequestObservations();
+    const apiId = readSessionId(succeeded(await nativeAction(leadId, 'session.spawn_new', {
+      crewRowId: apiLead.rowId,
+    }), 'session.spawn_new'));
+    expect(artifactReads([crewId, apiCrewId]).map(request => request.path.split('?')[0])).toEqual([`/v1/artifacts/${apiCrewId}`]);
+    const apiRoster = await roster(apiId);
+    expect(apiRoster).toContain(apiLead.instructions);
+    expect(apiRoster).toContain(apiCheck.rowId);
+    expect(apiRoster).not.toContain(builder.rowId);
+    const hidden = await nativeAction(apiId, 'subagents.delegate.start', { sessionId: apiId, crewRowId: check.rowId,
+      instructions: 'This row belongs to the Web branch.' });
+    expect(hidden).toMatchObject({ ok: false, errorCode: expect.any(String) });
+
+    const builderId = readSessionId(succeeded(await nativeAction(leadId, 'session.spawn_new', {
+      crewRowId: builder.rowId,
+    }), 'session.spawn_new'));
+    const delegate = await nativeAction(builderId, 'subagents.delegate.start', {
+      sessionId: builderId, crewRowId: check.rowId, instructions: 'Check the Web release evidence.',
+    });
+    expect(prepareActionCompletionV1(getActionSpec('subagents.delegate.start').completion, delegate))
+      .toMatchObject({ kind: 'awaiting' });
+    expect(artifactReads([crewId, apiCrewId])).toEqual([]);
+  }, 480_000);
+
+  it.fails('lets the existing work depth stop a cycle of Crew references (Presets and Crews U3, F13)', async () => {
+    const branch = (crewId: string, crewName: string) => ({ ...builder, setup: { kind: 'crew', crewId, crewName } });
+    const webCrewId = await createCrew({ name: 'Web release', lead, members: [builder] });
+    const apiCrewId = await createCrew({ name: 'API release', lead, members: [branch(webCrewId, 'Web release')] });
+    const saved = succeeded(await owner.execute('crews.get' as ActionId, { crewId: webCrewId }), 'crews.get');
+    if (!isRecord(saved)) throw new Error('The saved Web Crew is unavailable');
+    succeeded(await owner.executeReviewed('crews.update' as ActionId, { crewId: webCrewId,
+      expectedRevision: saved.revision, crew: { name: 'Web release', lead, members: [branch(apiCrewId, 'API release')] },
+    }), 'crews.update');
+    const anchor = 'delegation.workDepthLimit';
+    const original = succeeded(await owner.execute('settings.get', { anchor }), 'settings.get');
+    if (!isRecord(original)) throw new Error('The Account work depth is unavailable');
+    succeeded(await owner.executeReviewed('settings.set', { anchor, value: 2 }), 'settings.set');
+    try {
+      let sessionId = await spawn(webCrewId);
+      for (let depth = 1; depth <= 2; depth += 1) {
+        sessionId = readSessionId(succeeded(await nativeAction(sessionId, 'session.spawn_new', {
+          crewRowId: builder.rowId,
+        }), 'session.spawn_new'));
+      }
+      fixture.takeRequestObservations();
+      expect(await nativeAction(sessionId, 'session.spawn_new', { crewRowId: builder.rowId }))
+        .toMatchObject({ ok: false, errorCode: 'work_depth_exceeded' });
+      expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'POST' && path === '/v1/sessions'))
+        .toEqual([]);
+    } finally {
+      succeeded(await owner.executeReviewed('settings.set', { anchor, value: original.value }), 'settings.set');
+    }
+  }, 480_000);
+
+  it.fails('applies the allowed-Role policy to the referenced Crew lead before launch (Presets and Crews U3, F13)', async () => {
+    const nested = await createCrew({ name: 'Orchestrated release branch', lead, members: [check] });
+    const inline = { ...builder, roleId: 'builder' };
+    const reference = { ...inline, rowId: 'other-lead', setup: { kind: 'crew', crewId: nested, crewName: 'Orchestrated release branch' } };
+    const outer = await createCrew({ name: 'Release branches', lead, members: [inline, reference] });
+    const anchor = 'actions.createSession.allowedRoleIds';
+    const original = succeeded(await owner.execute('settings.get', { anchor }), 'settings.get');
+    if (!isRecord(original)) throw new Error('The Account Role policy is unavailable');
+    succeeded(await owner.executeReviewed('settings.set', { anchor, value: ['builder'] }), 'settings.set');
+    try {
+      const sessionId = await spawn(outer);
+      readSessionId(succeeded(await nativeAction(sessionId, 'session.spawn_new', { crewRowId: inline.rowId }), 'session.spawn_new'));
+      fixture.takeRequestObservations();
+      expect(await nativeAction(sessionId, 'session.spawn_new', { crewRowId: reference.rowId })).toMatchObject({
+        ok: false, errorCode: 'policy_denied_field', details: { field: 'roleId' },
+      });
+      expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'POST' && path === '/v1/sessions'))
+        .toEqual([]);
+    } finally {
+      succeeded(await owner.executeReviewed('settings.set', { anchor, value: original.value }), 'settings.set');
+    }
+  }, 480_000);
+});
