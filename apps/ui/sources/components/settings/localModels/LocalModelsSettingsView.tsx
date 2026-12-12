@@ -97,8 +97,7 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
     const daemonCatalog = useDaemonVoiceModelCatalogState({
         // An away Machine or active This-device view does not query the daemon.
         enabled: presented && !usingDevice && online,
-        refreshKey: target?.target.machineId ?? '',
-        mutationOwner: 'target',
+        target: target?.target ?? null,
     });
 
     const activeCatalog = usingDevice ? deviceCatalog : daemonCatalog;

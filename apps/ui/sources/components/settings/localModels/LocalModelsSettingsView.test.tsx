@@ -219,6 +219,60 @@ describe('LocalModelsSettingsView', () => {
         expect(catalogReads()).toEqual([]);
     });
 
+    it('uses the selected Home and Account when two Homes list the same Machine id', async () => {
+        await restore();
+        const peerUrl = 'https://local-models-peer.test';
+        const remoteAccountId = 'local-models-peer';
+        const peerServerId = await account.addHome({ name: 'Local models peer', serverUrl: peerUrl,
+            accountId: remoteAccountId, serverIdentityId: 'srv_local_models_peer', active: false,
+            machines: [createMachineFixture({ id: 'machine-b', activeAt: Date.now() })],
+            features: createRootLayoutFeaturesResponse({ features: { voice: { enabled: true } } }),
+        });
+        account.home.answer(peerServerId, '/v1/machines/machine-b', { body: {
+            machine: createPlainMachineRowFixture({ id: 'machine-b', accountId: remoteAccountId }),
+        } });
+        account.home.answer(peerServerId, '/v2/account/settings', { body: {
+            version: 1, content: { t: 'plain', v: storage.getState().settings },
+        } });
+        await account.selectMachine(peerServerId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const packId = BIREFNET_LITE_MODEL_PACK_ID;
+        const downloadPackId = BIREFNET_GENERAL_MODEL_PACK_ID;
+        const reads: (string | undefined)[] = [];
+        const installs: (string | undefined)[] = [];
+        respond = async (request, context) => {
+            if (request.method.endsWith('.models.status')) {
+                if (readStatusWait(request.params)) return await new Promise((_resolve, reject) => {
+                    context.signal.addEventListener('abort', () => reject(context.signal.reason), { once: true });
+                });
+                reads.push(context.serverUrl);
+            }
+            if (request.method.endsWith('.install')) {
+                installs.push(context.serverUrl);
+                return DaemonVoiceInferenceModelsInstallResponseSchema.parse({ ok: true,
+                    model: status(downloadPackId, { installState: 'installed' }) });
+            }
+            return answerVoiceModelCatalogRpcRequest(request, [status(downloadPackId), status(packId, {
+                installState: context.serverUrl?.startsWith(peerUrl) ? 'installed' : 'not_installed',
+            })]) ?? { ok: false };
+        };
+        const tree = await mount();
+
+        await vi.waitFor(() => {
+            expect(reads.map(url => url && new URL(url).origin)).toEqual([peerUrl]);
+            expect(byTestId(tree, `local-model-${packId}-more`).length).toBeGreaterThan(0);
+        });
+        const tasks = await import('@/utils/system/fireAndForget');
+        const dispatch = vi.spyOn(tasks, 'fireAndForget');
+        await act(async () => {
+            byTestId(tree, `local-model-${downloadPackId}-download`)[0]!.props.onPress();
+            const install = dispatch.mock.calls.find(([, options]) => options?.tag === 'LocalModelItem.install')?.[0];
+            if (!install) throw new Error('Expected the mounted shelf to start the install');
+            await install;
+        });
+        expect(installs.map(url => url && new URL(url).origin)).toEqual([peerUrl]);
+        expect(storage.getState().settings.voice.executionMachine).toEqual({ mode: 'fixed', machineId: 'machine-a' });
+    });
+
     it('updates an idle row when another client installs its pack', async () => {
         const { serverId } = await restore();
         await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);

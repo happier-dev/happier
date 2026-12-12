@@ -1,16 +1,19 @@
 import * as React from 'react';
 
+import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import type { DaemonVoiceInferenceModelStatus } from '@happier-dev/protocol/daemon/voiceInference';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { LOCAL_MODELS_SETTINGS } from '@/components/settings/localModels/localModelsSettings';
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { VOICE_ADVANCED_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
+import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
 import {
     captureActiveServerAccountScopeCurrentness,
     captureActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useVoiceExecutionMachineId } from '@/voice/credentials/useExecutionMachinePresentation';
@@ -70,11 +73,8 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
     client?: DaemonVoiceModelCatalogClient;
     /** Re-fetch when the canonical execution-machine identity changes. */
     refreshKey?: unknown;
-    /**
-     * Who admits install and remove. Voice pages admit through their Settings Action on the
-     * Voice execution Machine; the Local models Settings Action admits on the Machine it shows.
-     */
-    mutationOwner?: 'voiceSettings' | 'target';
+    /** Local models owns this complete selection. Voice uses its existing execution selection. */
+    target?: MachineAdministrationTargetV1 | null;
 }>): Readonly<{
     state: DaemonVoiceModelCatalogState;
     refresh: () => Promise<void>;
@@ -83,26 +83,30 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
     cancel: () => void;
 }> {
     const providedClient = params?.client;
-    const mutationOwner = params?.mutationOwner ?? 'voiceSettings';
+    const target = params?.target;
+    const isLocalModels = target !== undefined;
     const daemonInferenceEnabled = useFeatureEnabled('voice.daemonInference', { scopeKind: 'runtime' });
     const settingsScope = useAccountSettingsScope();
-    const actions = useMountedActionExecution(settingsScope);
+    const actions = useMountedActionExecution(isLocalModels ? target?.serverIdentityId : settingsScope);
+    const scope = isLocalModels ? actions.binding?.scope ?? null : settingsScope;
     const capturedAccount = captureActiveServerAccountScopeLifetime();
-    const account = capturedAccount && areServerAccountScopesEqual(settingsScope, capturedAccount.scope)
-        ? capturedAccount : null;
+    const account = capturedAccount && areServerAccountScopesEqual(scope, capturedAccount.scope)
+        ? capturedAccount : isLocalModels ? actions.binding?.accountLifetime ?? null : null;
     const selectedMachineId = useVoiceExecutionMachineId();
     const shownMachineId = typeof params?.refreshKey === 'string' ? params.refreshKey.trim() : '';
-    // A target-owned screen addresses only the Machine it shows, never Voice's as a fallback.
-    const machineId = mutationOwner === 'target' ? shownMachineId || null : shownMachineId || selectedMachineId;
-    const targetClient = React.useMemo(() => mutationOwner === 'target' && machineId
-        ? new DaemonVoiceInferenceClient({ resolveVoiceHomeDaemonMachineId: () => machineId }) : null,
-    [machineId, mutationOwner]);
-    const enabled = params?.enabled !== false && (mutationOwner !== 'target' || machineId !== null);
+    const machineId = isLocalModels ? target?.machineId ?? null : shownMachineId || selectedMachineId;
+    const targetClient = React.useMemo(() => isLocalModels && machineId && scope
+        ? new DaemonVoiceInferenceClient({
+            resolveVoiceHomeDaemonMachineId: () => machineId,
+            isRuntimeFeatureEnabled: input => isRuntimeFeatureEnabled({ ...input, serverId: scope.serverId }),
+            machineRpcWithServerScope: request => machineRpcWithServerScope({ ...request, ...scope }),
+        }) : null, [isLocalModels, machineId, scope]);
+    const enabled = params?.enabled !== false && (!isLocalModels || (machineId !== null && account !== null));
     const client = React.useMemo<DaemonVoiceModelCatalogClient>(
         () => providedClient ?? targetClient ?? new DaemonVoiceInferenceClient(),
         [providedClient, targetClient],
     );
-    const serverId = account?.scope.serverId ?? settingsScope?.serverId ?? null;
+    const serverId = scope?.serverId ?? null;
     const subscribeRevision = React.useCallback((listener: () => void) => machineId
         ? subscribeMachineContributionRegistryProjectionInvalidation({ machineId, serverId }, listener)
         : () => {}, [machineId, serverId]);
@@ -222,9 +226,9 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
     React.useEffect(() => {
         if (!enabled) return;
         return followSignal(presentation, (presented) => {
-            if (presented) return observation.watchInstallProgress({ client, includeIdlePacks: mutationOwner === 'target' });
+            if (presented) return observation.watchInstallProgress({ client, includeIdlePacks: isLocalModels });
         });
-    }, [client, enabled, mutationOwner, observation, presentation]);
+    }, [client, enabled, isLocalModels, observation, presentation]);
 
     const runAction = React.useCallback(async (
         packId: string,
@@ -238,8 +242,8 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
         const actionToken = ++nextActionTokenRef.current;
         const actionScopeGeneration = actionScopeGenerationRef.current;
         const actionAbortController = new AbortController();
-        const account = captureActiveServerAccountScopeCurrentness();
-        const retirement = account.onRetire(() => actionAbortController.abort());
+        const actionAccount = account ?? captureActiveServerAccountScopeCurrentness();
+        const retirement = actionAccount.onRetire(() => actionAbortController.abort());
         activeActionTokenRef.current = actionToken;
         activeActionAbortControllerRef.current = actionAbortController;
         const actionStillOwnsState = () => (
@@ -249,7 +253,7 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
         );
         const command = createVoiceModelCancellationCommand({ packId, execution: 'daemon',
             machineId: machineScope?.machineId ?? resolveVoiceExecutionMachineId(),
-            account: 'scope' in account ? account : null,
+            account: 'scope' in actionAccount ? actionAccount : null,
             isCurrent: () => actionStillOwnsState() && !actionAbortController.signal.aborted,
             cancel: () => actionAbortController.abort() });
         setCancellationCommand(command);
@@ -261,7 +265,7 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
         }));
         let reconcileFailure = false;
         try {
-            await action(packId, () => actionStillOwnsState() && account.isCurrent(), actionAbortController.signal);
+            await action(packId, () => actionStillOwnsState() && actionAccount.isCurrent(), actionAbortController.signal);
         } catch (error) {
             if (!actionStillOwnsState()) return;
             if (actionAbortController.signal.aborted) return;
@@ -281,15 +285,15 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
                 activeActionAbortControllerRef.current = null;
             }
             // A thrown mutation may still have changed the Machine's inventory.
-            if (reconcileFailure && account.isCurrent()) void refreshCatalog();
+            if (reconcileFailure && actionAccount.isCurrent()) void refreshCatalog();
         }
-    }, [enabled, machineScope, refreshCatalog, observation]);
+    }, [account, enabled, machineScope, refreshCatalog, observation]);
 
     const mutate = React.useCallback((packId: string, operation: 'install' | 'remove') =>
         runAction(packId, operation, async (id, isCurrent, signal) => {
             if (!isCurrent()) return;
-            if (mutationOwner === 'target' && !machineScope) return;
-            const setting = mutationOwner === 'target'
+            if (isLocalModels && !machineScope) return;
+            const setting = isLocalModels
                 ? LOCAL_MODELS_SETTINGS.settings[operation === 'install' ? 'installModel' : 'removeModel']
                 : VOICE_ADVANCED_SETTINGS.settings[operation === 'install' ? 'installSpeechModel' : 'removeSpeechModel'];
             const failure: { error?: unknown } = {};
@@ -300,7 +304,7 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
                 isCurrent, onError: error => { failure.error = error; },
             } } });
             if ('error' in failure) throw failure.error;
-        }), [actions.execute, machineScope, mutationOwner, runAction]);
+        }), [actions.execute, machineScope, isLocalModels, runAction]);
     const install = React.useCallback((packId: string) => mutate(packId, 'install'), [mutate]);
     const remove = React.useCallback((packId: string) => mutate(packId, 'remove'), [mutate]);
 
