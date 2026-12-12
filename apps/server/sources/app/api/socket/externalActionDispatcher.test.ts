@@ -21,6 +21,10 @@ import {
 import { RPC_ERROR_CODES } from "@happier-dev/protocol/rpc/errors";
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
 import { auth } from "@/app/auth/auth";
+import {
+    readSessionPublisherAuthorityProjection,
+    SESSION_PUBLISHER_AUTHORITY_SOCKET_DATA_KEY,
+} from "@/app/presence/sessionPublisherPresence";
 import { db } from "@/storage/db";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -1328,7 +1332,11 @@ describe("createExternalActionDaemonDispatcher", () => {
             accountId: "account-1",
             sessionId: "session-1",
             presence: {
-                async resolveProjectedCurrentPublisher({ projection }) {
+                async resolveProjectedCurrentPublisher({ projection: candidate }) {
+                    const projection = readSessionPublisherAuthorityProjection({
+                        [SESSION_PUBLISHER_AUTHORITY_SOCKET_DATA_KEY]: candidate,
+                    });
+                    if (!projection) throw new Error("Expected a valid publisher projection");
                     totalCalls += 1;
                     inFlight += 1;
                     peakInFlight = Math.max(peakInFlight, inFlight);
