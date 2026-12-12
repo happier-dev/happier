@@ -36,6 +36,7 @@ import { useMachineDisplayNamesById, useServerScopedMachineLabel } from '@/sync/
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import {
@@ -81,6 +82,10 @@ import {
     type WorkflowTriggerRowRef,
     type WorkflowTriggerStartContext,
 } from './workflowTriggerStarts';
+
+const AccountScheduleEditor = retryableLazy(async () => ({
+    default: (await import('./AccountTriggersSection')).NewAccountTriggerPopover,
+}));
 
 const styles = StyleSheet.create((theme) => ({
     /** A hairline between triggers, and above Add a trigger (lab `trig-card-two`). */
@@ -245,6 +250,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const setEdits = (update: (current: WorkflowTriggerIncomplete['edits']) => WorkflowTriggerIncomplete['edits']) =>
         updateIncomplete((current) => ({ ...current, edits: update(current.edits) }));
     const [addOpen, setAddOpen] = React.useState(false);
+    const [scheduleOpen, setScheduleOpen] = React.useState(false);
+    const scheduleAnchor = React.useRef<View>(null);
     // The plugin Event catalog is read once a menu that lists it opens, or while a plugin trigger shows.
     const [catalogDemanded, setCatalogDemanded] = React.useState(false);
     const demandCatalog = React.useCallback((open: boolean) => { if (open) setCatalogDemanded(true); }, []);
@@ -478,9 +485,22 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     );
     const addStart = (id: string) => {
         const when = createWorkflowTriggerStartWhen(id, null, props.startContext);
+        if (when?.kind === 'schedule' && lifetimeSessionId === undefined) {
+            setScheduleOpen(true);
+            return;
+        }
         if (when !== null) addWorkflowTriggerWhen({ draft: props.draft, when, onChangeDraft: change, updateIncomplete,
             sessionId: lifetimeSessionId });
     };
+    const scheduleEditor = scheduleOpen ? <React.Suspense fallback={null}>
+        <AccountScheduleEditor anchorRef={scheduleAnchor} scheduleOnly accountLifetime={props.accountLifetime}
+            initialProject={runsOn ?? undefined} onRequestClose={() => setScheduleOpen(false)}
+            onAddWorkflowSchedule={(when, project) => {
+                const draft = project === null || project === runsOn ? props.draft
+                    : editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } });
+                addWorkflowTriggerWhen({ draft, when, onChangeDraft: change, updateIncomplete, sessionId: lifetimeSessionId });
+            }} />
+    </React.Suspense> : null;
     if (props.presentation === 'sentence') {
         // The same rows, handlers and pickers as the card: each line's detail chip opens that trigger's own block.
         const lines: WorkflowTriggerSentenceLine[] = [
@@ -521,13 +541,16 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 renderRows: () => blocks[rows.length + index] })),
         ];
         return (
-            <WorkflowTriggerSentenceLines testIDPrefix={props.testIDPrefix} lines={lines} startOptions={startOptions}
-                onAdd={addStart} onStartsOpenChange={demandCatalog} addFooter={addFooter}
-                status={props.status === 'failed' ? readState : !pendingReason ? null : (
-                    // About the Machine that watches: inside a sentence it reads under "on ⟨Machine⟩" (R15).
-                    <WorkflowSentenceWhereStatusLine testID={`${props.testIDPrefix}-triggers-pending-reason`}
-                        style={styles.pendingReason}>{pendingReason}</WorkflowSentenceWhereStatusLine>
-                )} editable />
+            <View ref={scheduleAnchor} collapsable={false}>
+                <WorkflowTriggerSentenceLines testIDPrefix={props.testIDPrefix} lines={lines} startOptions={startOptions}
+                    onAdd={addStart} onStartsOpenChange={demandCatalog} addFooter={addFooter}
+                    status={props.status === 'failed' ? readState : !pendingReason ? null : (
+                        // About the Machine that watches: inside a sentence it reads under "on ⟨Machine⟩" (R15).
+                        <WorkflowSentenceWhereStatusLine testID={`${props.testIDPrefix}-triggers-pending-reason`}
+                            style={styles.pendingReason}>{pendingReason}</WorkflowSentenceWhereStatusLine>
+                    )} editable />
+                {scheduleEditor}
+            </View>
         );
     }
     const after = sharedTriggers.length > 0 || shared.status === 'failed' || rows.length > 0;
@@ -571,7 +594,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 </ItemGroup>
             ) : null}
             {ownNone && !sharedSettled ? null : (
-                <View style={styles.rule}>
+                <View ref={scheduleAnchor} collapsable={false} style={styles.rule}>
                     <DropdownMenu
                         testID={`${props.testIDPrefix}-triggers-add-menu`}
                         open={addOpen}
@@ -621,6 +644,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                             </View>
                         )}
                     />
+                    {scheduleEditor}
                 </View>
             )}
         </View>

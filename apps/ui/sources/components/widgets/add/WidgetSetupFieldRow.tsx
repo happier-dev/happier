@@ -80,6 +80,7 @@ export function WidgetSetupFieldRow(props: Readonly<{
     options: readonly WidgetSetupValue[];
     /** The choices read's state; a failure is said once for the whole form (`WidgetSetupOptionsNotice`). */
     optionsStatus: 'loading' | 'ready' | 'failed';
+    choiceFooterAction?: React.ComponentProps<typeof HappierInputField<JsonValue>>['choiceFooterAction'];
     /** A primitive value currently pinned (text, number, boolean) for the plain controls. */
     plainValue: JsonValue | undefined;
     phone: boolean;
@@ -322,7 +323,8 @@ function InputFieldRow(props: React.ComponentProps<typeof WidgetSetupFieldRow>):
     // A source that settled with nothing to offer and nothing chosen: no choice field that cannot succeed, but what is
     // missing and, where the source names one, the place to make the first choice (DESIGN-1118-B M6).
     if (inherited === undefined && field.optionsSourceId !== undefined && isNothingToChoose({ field, optionsStatus: props.optionsStatus,
-        optionCount: choicesOptions.length, value, follows: binding.kind === 'group' || binding.kind === 'page' })) {
+        optionCount: choicesOptions.length, hasNextPage: props.choiceFooterAction !== undefined,
+        value, follows: binding.kind === 'group' || binding.kind === 'page' })) {
         return <NothingToChooseRow title={field.prompt ?? field.title} optionsSourceId={field.optionsSourceId}
             phone={props.phone} testID={props.testID} bindingMenu={bindingMenu} />;
     }
@@ -366,6 +368,7 @@ function InputFieldRow(props: React.ComponentProps<typeof WidgetSetupFieldRow>):
                     value={value}
                     selection={selection as JsonValue | readonly JsonValue[] | undefined}
                     options={options}
+                    choiceFooterAction={props.choiceFooterAction}
                     renderChoiceControls={control => <WidgetChoiceControls control={control} label={field.prompt ?? field.title} />}
                     renderPicker={control => <WidgetPickerControl control={control} label={field.prompt ?? field.title} />}
                     {...(valueLabel === undefined ? {} : { valueLabel })}

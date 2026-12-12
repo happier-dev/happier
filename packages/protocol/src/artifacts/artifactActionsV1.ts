@@ -366,3 +366,15 @@ export type ArtifactActionResultV1<T extends ArtifactActionIdV1> = z.output<(typ
 
 /** Public feature protocols consume the same admitted Artifact read result. */
 export const ArtifactGetOutputV1ProtocolSchema = projectZodProtocolSchema(ArtifactActionOutputSchemasV1['artifact.get']);
+
+/** Projects the admitted Saved View inventory without reading Artifact bodies. */
+export function projectAnalyticsViewOptionsV1(
+  { items }: ArtifactActionResultV1<'artifact.list'>,
+  access: 'readable' | 'owner',
+) {
+  return items.flatMap(({ access: itemAccess, artifactId, header }) => {
+    if (header.kind !== ANALYTICS_VIEW_ARTIFACT_KIND_V1 || (access === 'owner' && itemAccess !== 'owner')) return [];
+    const label = typeof header.title === 'string' ? header.title.trim() : '';
+    return label ? [{ value: artifactId, label }] : [];
+  });
+}

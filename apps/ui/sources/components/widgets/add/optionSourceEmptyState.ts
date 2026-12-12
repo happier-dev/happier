@@ -18,13 +18,14 @@ export function isNothingToChoose(input: Readonly<{
     field: Pick<InputFieldHint, 'widget' | 'optionsSourceId' | 'inputType' | 'allowCustomValue'>;
     optionsStatus: 'loading' | 'ready' | 'failed';
     optionCount: number;
+    hasNextPage?: boolean;
     value: unknown;
     follows: boolean;
 }>): boolean {
     const { field } = input;
     return (field.widget === 'select' || field.widget === 'multiselect') && field.optionsSourceId !== undefined
         && field.inputType === undefined && field.allowCustomValue !== true && input.optionsStatus === 'ready'
-        && input.optionCount === 0 && input.value === undefined && !input.follows;
+        && input.optionCount === 0 && !input.hasNextPage && input.value === undefined && !input.follows;
 }
 
 /**

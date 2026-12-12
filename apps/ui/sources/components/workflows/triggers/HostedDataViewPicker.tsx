@@ -1,12 +1,11 @@
 import * as React from 'react';
-import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactActionOutputSchemasV1, projectAnalyticsViewOptionsV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
-import { normalizeNonEmptyString } from '@/utils/strings/normalizeNonEmptyString';
 
 import { FieldSelect } from './TriggerPopover';
 
@@ -44,10 +43,7 @@ export function HostedDataViewPicker(props: Readonly<{
             signal: controller.signal,
         }).then(result => {
             if (controller.signal.aborted) return;
-            const items = result.items.flatMap(({ access, artifactId, header }) => {
-                const title = normalizeNonEmptyString(header.title);
-                return access === 'owner' && title ? [{ artifactId, title }] : [];
-            });
+            const items = projectAnalyticsViewOptionsV1(result, 'owner').map(({ value, label }) => ({ artifactId: value, title: label }));
             setPage(previous => ({ items: nextCursor && previous ? [...previous.items, ...items] : items, nextCursor: result.nextCursor }));
         }, () => {
             if (!controller.signal.aborted) setFailed(true);

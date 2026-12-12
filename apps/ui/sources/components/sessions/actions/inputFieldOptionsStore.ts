@@ -14,6 +14,7 @@ import { actionInputOptionValueKey } from '@happier-dev/protocol/actions/actionI
 export type InputFieldOptionsState = Readonly<Pick<PublicActionResultById['action.options.resolve'], 'nextCursor' | 'emptyAction'> & {
     options: readonly ActionFieldOption[];
     status: 'loading' | 'ready' | 'failed';
+    loadingMore?: boolean;
     errorCode?: string;
     diagnostic?: Readonly<{ reason: ActionRefusalReasonV1 }>;
     requestId?: string;
@@ -39,6 +40,7 @@ type ReadEntry = {
     projection: { state: InputFieldOptionsState; refreshKey?: string };
     controller: AbortController;
     listeners: Set<() => void>;
+    pending?: boolean;
     refreshKey?: string;
     retirement?: Readonly<{ dispose(): void }>;
 };
@@ -81,7 +83,7 @@ function reuseReadItems<T>(previous: readonly T[] | undefined, next: readonly T[
     return items.length === previous.length && items.every((item, index) => item === previous[index]) ? previous : items;
 }
 
-function load(read: InputOptionsRead, entry: ReadEntry, callerContext?: ActionExecutorContext): void {
+function load(read: InputOptionsRead, entry: ReadEntry, callerContext?: ActionExecutorContext, cursor?: string): void {
     const controller = entry.controller;
     if (read.unavailableReasonCode) {
         entry.state = { status: 'failed', options: EMPTY_INPUT_OPTIONS, errorCode: read.unavailableReasonCode };
@@ -90,24 +92,32 @@ function load(read: InputOptionsRead, entry: ReadEntry, callerContext?: ActionEx
         return;
     }
     const { hostedDeploymentTarget, accountLifetime } = read;
+    entry.pending = true;
     const resultPromise: Promise<PublicActionResultById['action.options.resolve']> = hostedDeploymentTarget && accountLifetime
         ? import('@/sync/api/deployments/deploymentActions').then(async ({ readHostedDeploymentTargetOptions }) => {
-            const page = await readHostedDeploymentTargetOptions(hostedDeploymentTarget, { accountLifetime, signal: controller.signal });
+            const page = await readHostedDeploymentTargetOptions(cursor === undefined ? hostedDeploymentTarget : { ...hostedDeploymentTarget, cursor },
+                { accountLifetime, signal: controller.signal });
             return { ...page, fieldPath: hostedDeploymentTarget.fieldPath, optionsSourceId: null, actionId: null };
         })
         : callWorkflowAction({
-            actionId: 'action.options.resolve', input: read.input, context: { ...callerContext, ...read.context }, signal: controller.signal,
+            actionId: 'action.options.resolve', input: cursor === undefined ? read.input : { ...read.input, cursor },
+            context: { ...callerContext, ...read.context }, signal: controller.signal,
             ...(accountLifetime === undefined ? {} : { accountLifetime }),
             parseResult: (value) => getActionSpec('action.options.resolve').outputSchema!.parse(value) as PublicActionResultById['action.options.resolve'],
         });
     void resultPromise.then((result) => {
         if (controller.signal.aborted) return;
+        entry.pending = false;
         const projected = result.optionsSourceId ? buildSessionActionFieldOptionsResolver({ [result.optionsSourceId]: result.options })({ optionsSourceId: result.optionsSourceId }) : result.options;
-        const options = reuseReadItems(entry.state.options, projected, option => actionInputOptionValueKey(option.value));
+        const key = (option: ActionFieldOption) => actionInputOptionValueKey(option.value);
+        const choices = cursor === undefined ? projected : [
+            ...new Map([...entry.state.options, ...projected].map(option => [key(option), option])).values(),
+        ];
+        const options = reuseReadItems(entry.state.options, choices, key);
         const machineRecipeDetails = result.machineRecipeDetails === undefined ? undefined
             : reuseReadItems(entry.state.machineRecipeDetails, result.machineRecipeDetails, recipe => recipe.id);
         const emptyAction = retainDeep(entry.state.emptyAction, result.emptyAction);
-        const next = entry.state.status === 'ready' && entry.state.errorCode === undefined && options === entry.state.options
+        const next = entry.state.status === 'ready' && entry.state.loadingMore !== true && entry.state.errorCode === undefined && options === entry.state.options
             && machineRecipeDetails === entry.state.machineRecipeDetails && result.nextCursor === entry.state.nextCursor
             && emptyAction === entry.state.emptyAction ? entry.state
             : { status: 'ready' as const, options, ...(machineRecipeDetails === undefined ? {} : { machineRecipeDetails }),
@@ -120,6 +130,7 @@ function load(read: InputOptionsRead, entry: ReadEntry, callerContext?: ActionEx
         if (changed) entry.listeners.forEach((listener) => listener());
     }).catch((error: unknown) => {
         if (controller.signal.aborted) return;
+        entry.pending = false;
         const errorCode = error instanceof WorkflowActionError ? error.rawCode ?? 'action_failed' : 'action_failed';
         const details = error instanceof WorkflowActionError ? error.rawDetails : undefined;
         const requestId = error instanceof WorkflowActionError ? error.requestId : undefined;
@@ -128,7 +139,8 @@ function load(read: InputOptionsRead, entry: ReadEntry, callerContext?: ActionEx
         const requiredDraftPath = errorCode === 'missing_option_dependency' && typeof details === 'object' && details !== null
             && typeof (details as { requiredDraftPath?: unknown }).requiredDraftPath === 'string'
             ? (details as { requiredDraftPath: string }).requiredDraftPath : undefined;
-        entry.state = { status: 'failed', options: entry.state.options, errorCode,
+        entry.state = { status: cursor === undefined ? 'failed' : 'ready', options: entry.state.options, errorCode,
+            ...(cursor === undefined ? {} : { nextCursor: cursor }),
             ...(requestId === undefined ? {} : { requestId }),
             ...(diagnostic === undefined ? {} : { diagnostic }),
             ...(requiredDraftPath === undefined ? {} : { requiredDraftPath }) };
@@ -196,7 +208,7 @@ export function retryInputFieldOptions(read: InputOptionsRead, callerContext?: A
         entry.projection.state = INPUT_OPTIONS_LOADING;
         entry.projection = { state: INPUT_OPTIONS_LOADING, refreshKey: entry.refreshKey };
     }
-    const next = entry.state.status === 'ready' ? entry.state
+    const next = entry.state.status === 'ready' ? (entry.state.loadingMore ? { ...entry.state, loadingMore: false } : entry.state)
         : { status: entry.state.options.length ? 'ready' as const : 'loading' as const, options: entry.state.options };
     const changed = next !== entry.state;
     entry.state = next;
@@ -204,6 +216,14 @@ export function retryInputFieldOptions(read: InputOptionsRead, callerContext?: A
     retainEntry(read, entry);
     if (changed) entry.listeners.forEach((listener) => listener());
     load(read, entry, callerContext);
+}
+
+export function loadMoreInputFieldOptions(read: InputOptionsRead, callerContext?: ActionExecutorContext): void {
+    const entry = reads.get(read.key);
+    if (!entry || entry.pending || entry.controller.signal.aborted || entry.state.status !== 'ready' || entry.state.nextCursor === undefined) return;
+    entry.state = { ...entry.state, loadingMore: true };
+    load(read, entry, callerContext ?? read.initialCallerContext, entry.state.nextCursor);
+    entry.listeners.forEach(listener => listener());
 }
 
 export function refreshInputFieldOptions(read: InputOptionsRead, refreshKey: string | undefined): void {

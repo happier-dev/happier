@@ -36,10 +36,13 @@ import capturedBuiltinTriggerSet from './builtinTriggerSet.testFixture.json';
 
 const routerPush = vi.hoisted(() => vi.fn());
 const routeState = vi.hoisted(() => ({ params: {} as Record<string, string> }));
+const viewport = vi.hoisted(() => ({ width: 1440, height: 900, scale: 1, fontScale: 1 }));
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 // Native/web rendering and Radix are SDK boundaries. Confirmation, provider
 // custody, alert buttons and dismissal stay with the actual Modal owners.
-vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative'))
+    .createReactNativeWebMock({ useWindowDimensions: () => viewport }));
+vi.mock('@shopify/react-native-skia', async () => (await import('@/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaMock());
 vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router'))
     .createExpoRouterMock({ params: () => routeState.params, router: { push: routerPush } }).module);
@@ -2008,12 +2011,14 @@ describe('Account Workflow Library and settings', () => {
         expect(writes()).toHaveLength(0);
     });
 
-    it.each(['saved SQL', 'native Analytics'] as const)('requires the installed signer before scheduling a %s View in the browser', async (viewKind) => {
+    it.each([['saved SQL', 'desktop'], ['native Analytics', 'desktop'], ['native Analytics', 'phone']] as const)
+    ('requires the installed signer before scheduling a %s View from the %s editor', async (viewKind, entry) => {
         const { encodeAnalyticsViewArtifact } = await import('@happier-dev/database-protocol/v1');
         const { deriveArtifactStoredKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
         const { AutomationSchedulePreviewRequestSchema } = await import('@happier-dev/protocol/automations/automationSchedule');
         const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const { WorkflowsColumnActions } = await import('../column/WorkflowsColumnActions');
+        const { WorkflowTriggerSection } = await import('./WorkflowTriggerSection');
         const id = 'view-revenue';
         const title = 'Revenue by day';
         const { header, body } = encodeAnalyticsViewArtifact(viewKind === 'saved SQL' ? {
@@ -2033,28 +2038,38 @@ describe('Account Workflow Library and settings', () => {
             const preview = AutomationSchedulePreviewRequestSchema.safeParse(raw);
             return { body: preview.success ? { status: 'ready', nextRunAt: Date.now() } : listRows() };
         } });
-        const screen = await renderAccountScreen(<WorkflowsColumnActions canCreate />);
+        const onChangeDraft = vi.fn();
+        if (entry === 'phone') Object.assign(viewport, { width: 390, height: 844 });
+        const screen = await renderAccountScreen(entry === 'desktop' ? <WorkflowsColumnActions canCreate /> :
+            <WorkflowTriggerSection testIDPrefix="workflow-editor" set={null} draft={{ adds: [], updates: {}, removes: [] }}
+                onChangeDraft={onChangeDraft} status="ready" onRetry={() => {}} whereTarget={null} whereSummary={null} inputs={[]} />);
         const menu = (testID: string) => screen.findAllByType(DropdownMenu).find(node => node.props.testID === testID);
         const view = () => menu('workflows-column-new-trigger-data-view');
         const submit = 'workflows-column-new-trigger-popover-submit';
-        const addMenu = menu('workflows-column:add:menu');
-        expect(addMenu?.props.items).toContainEqual(expect.objectContaining({ id: 'schedule' }));
-        await act(async () => addMenu?.props.onSelect('schedule'));
-        await waitForHomeGovernance(() => expect(menu('workflows-column-new-trigger-runs-on-placement')).toBeDefined());
-        await act(async () => menu('workflows-column-new-trigger-runs-on-placement')?.props.onSelect('cloud'));
-        expect(view()).toBeDefined();
-        expect(menu('workflows-column-new-trigger-popover-then')).toBeUndefined();
-        expect(screen.findByTestId(submit)?.props.disabled).toBe(true);
-        await act(async () => view()?.props.onOpenChange(true));
-        await waitForHomeGovernance(() => expect(view()?.props.items).toMatchObject([{ id: `view:${id}` }]));
-        await act(async () => view()?.props.onSelect(`view:${id}`));
-        await screen.pressByTestIdAsync(submit);
-        const scheduleWrites = () => home.requests.filter(request => request.method === 'POST' && request.path === '/v3/automations');
-        expect(scheduleWrites()).toEqual([]);
-        await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-new-trigger-popover-failure')).toBeTruthy());
-        expect(screen.getTextContent()).toContain('workflows.bi.hostedBrokerSignerUnavailable');
-        expect(screen.findByTestId('hosted-terms-accept')).toBeNull();
-        expect(scheduleWrites()).toEqual([]);
+        const addMenu = menu(entry === 'desktop' ? 'workflows-column:add:menu' : 'workflow-editor-triggers-add-menu');
+        try {
+            expect(addMenu?.props.items).toContainEqual(expect.objectContaining({ id: 'schedule' }));
+            await act(async () => addMenu?.props.onSelect('schedule'));
+            await waitForHomeGovernance(() => expect(menu('workflows-column-new-trigger-runs-on-placement')).toBeDefined());
+            await act(async () => menu('workflows-column-new-trigger-runs-on-placement')?.props.onSelect('cloud'));
+            expect(view()).toBeDefined();
+            expect(menu('workflows-column-new-trigger-popover-then')).toBeUndefined();
+            expect(screen.findByTestId(submit)?.props.disabled).toBe(true);
+            await act(async () => view()?.props.onOpenChange(true));
+            await waitForHomeGovernance(() => expect(view()?.props.items).toMatchObject([{ id: `view:${id}` }]));
+            await act(async () => view()?.props.onSelect(`view:${id}`));
+            await screen.pressByTestIdAsync(submit);
+            const scheduleWrites = () => home.requests.filter(request => request.method === 'POST' && request.path === '/v3/automations');
+            expect(scheduleWrites()).toEqual([]);
+            await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-new-trigger-popover-failure')).toBeTruthy());
+            expect(screen.getTextContent()).toContain('workflows.bi.hostedBrokerSignerUnavailable');
+            expect(screen.findByTestId('hosted-terms-accept')).toBeNull();
+            expect(scheduleWrites()).toEqual([]);
+            expect(onChangeDraft).not.toHaveBeenCalled();
+        } finally {
+            await screen.unmount();
+            Object.assign(viewport, { width: 1440, height: 900 });
+        }
     });
 
     it('settles acknowledged trigger creation while the unrelated Automation listing refresh is pending', async () => {

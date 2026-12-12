@@ -98,7 +98,7 @@ export function HappierChoiceField<Value = string>(
      * One action after the choices, under a divider ("New folder…"): it makes a choice rather than being one, so it
      * closes the rows and never changes the value itself. The host selects what it made.
      */
-    footerAction?: Readonly<{ label: string; onPress: () => void; testID?: string }>;
+    footerAction?: Readonly<{ label: string; onPress: () => void; testID?: string; keepOpen?: boolean; disabled?: boolean }>;
     /** Bind the field's own visibility and search controls to a host's presentation commands. */
     renderControls?: (controls: Readonly<{
       open: boolean;
@@ -258,9 +258,9 @@ export function HappierChoiceField<Value = string>(
         testID={footerAction.testID ?? (props.testID === undefined ? undefined : `${props.testID}.footer`)}
         accessibilityRole="button"
         accessibilityLabel={footerAction.label}
-        disabled={disabled}
+        disabled={disabled || footerAction.disabled}
         onPress={() => {
-          onOpenChange(false);
+          if (!footerAction.keepOpen) onOpenChange(false);
           footerAction.onPress();
         }}
         style={(state) => ({

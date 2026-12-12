@@ -160,7 +160,8 @@ export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): 
         onChange={props.onChange}
       />
     );
-  } else if (presentation.kind === 'select' && !allowsCustomValue && resolveHappierChoiceControl(presentation, props.options ?? []) === 'segmented') {
+  } else if (presentation.kind === 'select' && !allowsCustomValue && props.choiceFooterAction === undefined
+    && resolveHappierChoiceControl(presentation, props.options ?? []) === 'segmented') {
     // Two to four short choices: one segmented control, the same shape as every other few-way choice.
     const plan = planHappierSelectOptions<Value>({
       options: props.options ?? [],

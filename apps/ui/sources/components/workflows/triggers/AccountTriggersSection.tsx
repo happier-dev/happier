@@ -53,7 +53,7 @@ import { DeploymentPushTriggerFields, showDeploymentPushDeliveryResult } from '.
 import { buildDeploymentPushFilter, readDeploymentPushManagedRepositoryId } from './deploymentPushSetup';
 import { TriggerRunsOnRow } from './TriggerRunsOnRow';
 import { HostedDataViewPicker, type HostedDataViewSelection } from './HostedDataViewPicker';
-import { buildTriggerExecutionTarget, readWorkflowTriggerSetForm } from './sessionTriggerForm';
+import { buildTriggerExecutionTarget, readWorkflowTriggerSetForm, type TriggerWhenValue } from './sessionTriggerForm';
 import { useTriggerThenOptions } from './useTriggerThenOptions';
 import { useOpenTriggerAsWorkflow } from './useOpenTriggerAsWorkflow';
 import { useWorkflowTriggerSets } from './useWorkflowTriggerSets';
@@ -447,6 +447,8 @@ type NewAccountTriggerPopoverProps = Readonly<{
     initialActionTargets?: readonly TriggerTargetV1[];
     /** The Library's New schedule entry starts at the schedule picker. */
     scheduleOnly?: true;
+    /** A Machine schedule opened inside a Workflow is added to that Workflow's unsaved draft. */
+    onAddWorkflowSchedule?: (when: Extract<TriggerWhenValue, { kind: 'schedule' }>, project: WorkflowProjectTargetV1 | null) => void;
 }>;
 
 export function NewAccountTriggerPopover(props: NewAccountTriggerPopoverProps): React.ReactElement {
@@ -527,7 +529,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
         <TriggerPopover
             testID="workflows-column-new-trigger-popover"
             newTitle={t(props.scheduleOnly ? 'workflows.triggers.hosted.newSchedule' : 'workflows.triggers.editor.title')}
-            submitLabel={t('common.create')}
+            submitLabel={t(props.onAddWorkflowSchedule && !cloud ? 'common.add' : 'common.create')}
             anchorRef={props.anchorRef}
             onRequestClose={props.onRequestClose}
             whenKinds={props.scheduleOnly ? ['schedule'] : ['schedule', 'pluginEvent']}
@@ -541,9 +543,9 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
             workflowOptions={thenOptions.workflowOptions}
             machineId={project?.machineId ?? null}
             directory={project?.directory ?? null}
-            showThen={!cloud}
+            showThen={!cloud && props.onAddWorkflowSchedule === undefined}
             recurringScheduleTimezone={cloud ? 'UTC' : undefined}
-            hostComplete={cloud ? view !== null : project !== null}
+            hostComplete={cloud ? view !== null : props.onAddWorkflowSchedule !== undefined || project !== null}
             setRows={(when) => <>
                 <TriggerRunsOnRow
                     testID="workflows-column-new-trigger-runs-on"
@@ -567,6 +569,10 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     cloudDraft.current ??= newHostedDataViewAutomationDraft(view.artifactId);
                     if (!await saveHostedDataViewAutomation(cloudDraft.current, write.trigger, lifetime)) return false;
                     fireAndForget(sync.refreshAutomations());
+                    return;
+                }
+                if (props.onAddWorkflowSchedule && value.when.kind === 'schedule') {
+                    props.onAddWorkflowSchedule(value.when, project);
                     return;
                 }
                 if (write.observationOnly && write.trigger !== null) {

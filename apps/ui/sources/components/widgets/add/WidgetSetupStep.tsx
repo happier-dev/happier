@@ -320,6 +320,12 @@ export function WidgetSetupStep(props: Readonly<{
                             row={row}
                             options={values}
                             optionsStatus={state.status}
+                            choiceFooterAction={state.nextCursor === undefined ? undefined : {
+                                label: t(state.loadingMore ? 'common.loading' : state.errorCode ? 'common.retry' : 'common.loadMore'),
+                                disabled: state.loadingMore,
+                                keepOpen: true,
+                                onPress: () => options.loadMore(request.field, request),
+                            }}
                             plainValue={binding?.kind === 'value' ? binding.value : undefined}
                             phone={props.phone}
                             autoOpen={props.focusPath === entry.field.path}
@@ -350,7 +356,7 @@ export function WidgetSetupStep(props: Readonly<{
     const blockerState = blockerEntry && blockerRequest ? options.state(blockerRequest.field, blockerRequest) : null;
     const blockerBinding = blockerEntry ? draft.bindings[blockerEntry.field.path] : undefined;
     const blockerSaidOnRow = !!blockerEntry && !!blockerState && isNothingToChoose({ field: blockerEntry.field,
-        optionsStatus: blockerState.status, optionCount: blockerState.options.length,
+        optionsStatus: blockerState.status, optionCount: blockerState.options.length, hasNextPage: blockerState.nextCursor !== undefined,
         value: blockerBinding?.kind === 'value' ? blockerBinding.value : undefined, follows: blockerBinding?.kind === 'context' });
     const admissionNotice = readAdmission && admission === undefined ? t('common.loading') : admission?.ok === false ? admission.message : null;
     const neededNotice = blocker && (blocker.status === 'selection_required' || !admissionNotice)

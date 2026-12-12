@@ -300,24 +300,13 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                 title: 'Visits', source: productSource, presentation,
             }, owner)).resolves.toMatchObject({ artifactId });
             expect(lists).toEqual([]);
-            const field = widget.inputs.fields.find(field => field.path === 'artifactId');
-            expect(field?.widget).toBe('select');
-            const inputType = field?.inputType;
-            const optionsRef = inputType && 'localId' in inputType ? registeredPlugin.manifest.contributes?.inputTypes
-                ?.find(type => type.id === inputType.localId)?.options?.resource : undefined;
-            if (typeof optionsRef !== 'string') throw new Error('The Saved View field has no local options Resource');
-            const optionsResource = kit.registration('resources', optionsRef);
-            if (!optionsResource) throw new Error('The Saved View options Resource is unavailable');
-            const options = JSON.parse(String(await optionsResource.read(createTestResourceInvocationContext({
-                readAction: async (ref, input) => {
-                    expect(ref).toEqual({ pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.list });
-                    return { ok: true, result: await kit.invokeAction(ref.localId, input, owner) };
-                },
-            }))));
-            expect(options).toEqual({ options: [{ value: artifactId, label: 'Visits' }] });
+            const inventory = ArtifactActionOutputSchemasV1['artifact.list'].parse(
+                await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.list, {}, owner));
+            expect(inventory.items.map(item => ({ artifactId: item.artifactId, title: item.header.title })))
+                .toEqual([{ artifactId, title: 'Visits' }]);
             expect(lists).toEqual([surface.accountId]);
             await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.place, {
-                artifactId: options.options[0].value, serverId: surface.serverId, accountId: surface.accountId,
+                artifactId: inventory.items[0]!.artifactId, serverId: surface.serverId, accountId: surface.accountId,
                 boardId: surface.owner.boardId, instanceId: 'visits',
             }, owner);
             const placement = (await boardStore.readBoard(surface.owner.boardId))?.widgets?.[0]?.instance;

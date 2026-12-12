@@ -20,7 +20,7 @@ import type { ResolveSessionActionFieldOptions, InputFieldOptionsContext } from 
 import type { InputTypePickerHostContext } from './InputTypePickerHostProvider';
 import {
     EMPTY_INPUT_OPTIONS, INPUT_OPTIONS_LOADING, readInputFieldOptionsState, subscribeInputFieldOptions,
-    retryInputFieldOptions, refreshInputFieldOptions, type InputFieldOptionsState, type InputOptionsRead,
+    loadMoreInputFieldOptions, retryInputFieldOptions, refreshInputFieldOptions, type InputFieldOptionsState, type InputOptionsRead,
 } from './inputFieldOptionsStore';
 
 export type InputFieldOptionsRequest = InputFieldOptionsContext & Readonly<{
@@ -224,7 +224,7 @@ export function useInputFieldOptions(params: Readonly<{
             const hostedTarget = params.hostedDeploymentTarget && request.field.inputType && 'pluginId' in request.field.inputType
                 ? params.hostedDeploymentTarget : undefined;
             const requestMachineId = accountSource || hostedTarget ? undefined : params.machineId ?? producer?.machineId;
-            const optionsSourceId = accountSource ?? request.field.optionsSourceId ?? (!requestMachineId && request.field.inputType
+            const optionsSourceId = accountSource ?? (request.consumer ? undefined : request.field.optionsSourceId) ?? (!requestMachineId && request.field.inputType
                 ? inputTypeOptionsSourceId(request.field.inputType) : undefined);
             // A host inventory can be read directly on its Home. Contributed inventories still
             // travel with their Action or consumer so their serving Machine admits the field.
@@ -291,14 +291,21 @@ export function useInputFieldOptions(params: Readonly<{
         }
         return activeReads.map(read => states.get(read.key) ?? INPUT_OPTIONS_LOADING);
     }, [activeReads, accountReads.reads, accountReads.snapshot, machineReads.reads, machineReads.snapshot]);
-    const state = React.useCallback((field: InputFieldOptionsRequest['field'], context?: InputFieldOptionsContext): InputFieldOptionsState => {
-        if (!needsOptionsRead(field, params.declaredInputTypes)) return { options: field.options ?? EMPTY_INPUT_OPTIONS, status: 'ready' };
-        if (activeReads.length === 0) return INPUT_OPTIONS_LOADING;
+    const findReadIndex = React.useCallback((field: InputFieldOptionsRequest['field'], context?: InputFieldOptionsContext) => {
+        if (activeReads.length === 0) return undefined;
         const effectiveContext = context ?? defaultContexts.get(JSON.stringify([field.path, field.optionsSourceId, field.inputType]));
         const key = keys.get(fieldKey(field, effectiveContext));
-        const index = key === undefined ? undefined : readIndexByKey.get(key);
+        return key === undefined ? undefined : readIndexByKey.get(key);
+    }, [activeReads.length, readIndexByKey, keys, defaultContexts]);
+    const state = React.useCallback((field: InputFieldOptionsRequest['field'], context?: InputFieldOptionsContext): InputFieldOptionsState => {
+        if (!needsOptionsRead(field, params.declaredInputTypes)) return { options: field.options ?? EMPTY_INPUT_OPTIONS, status: 'ready' };
+        const index = findReadIndex(field, context);
         return index === undefined ? INPUT_OPTIONS_LOADING : snapshot[index] ?? INPUT_OPTIONS_LOADING;
-    }, [activeReads.length, readIndexByKey, keys, defaultContexts, snapshot, params.declaredInputTypes]);
+    }, [findReadIndex, snapshot, params.declaredInputTypes]);
+    const loadMore = React.useCallback((field: InputFieldOptionsRequest['field'], context?: InputFieldOptionsContext, callerContext?: ActionExecutorContext) => {
+        const index = findReadIndex(field, context);
+        if (index !== undefined) loadMoreInputFieldOptions(activeReads[index]!, callerContext);
+    }, [activeReads, findReadIndex]);
     const retry = React.useCallback((callerContext?: ActionExecutorContext) => activeReads.forEach(read => retryInputFieldOptions(read, callerContext)), [activeReads]);
     const pickerMachineId = params.pluginUiProjection === undefined ? machineId ?? pickerRelays.find(id => id !== null) ?? null
         : params.machineId ?? params.pluginUiMachineId ?? null;
@@ -316,5 +323,5 @@ export function useInputFieldOptions(params: Readonly<{
             serverId: params.serverId ?? accountScope?.serverId,
             contextKey: pickerContextKey } },
     ), [state, retry, signature, snapshot, pickerContextKey, params.accountLifetime]);
-    return { resolveOptions, state, retry, snapshot };
+    return { resolveOptions, state, retry, loadMore, snapshot };
 }

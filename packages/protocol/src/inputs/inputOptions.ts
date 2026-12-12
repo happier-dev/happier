@@ -26,6 +26,8 @@ import { resolveActionBackendTargetSelection, resolveExecutionBackendTargetSelec
 import { readRecord, readRecordListProperty, readNonEmptyString, isRecord, hasOwn } from './inputRecords.js';
 import { ARTIFACT_FOLDERS_OPTIONS_SOURCE_ID_V1, projectArtifactFolderChoicesV1 } from '../prompts/library/artifactFolderOptionsV1.js';
 import { ArtifactFolderListResultV1Schema } from '../prompts/library/promptFolderActionSchemasV1.js';
+import { ArtifactActionOutputSchemasV1, projectAnalyticsViewOptionsV1 } from '../artifacts/artifactActionsV1.js';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import { projectInputOptionsDependencies } from './inputOptionsDependencies.js';
 import { inputTypeOptionsSourceId, parseInputTypeOptionsSourceId, SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from './inputTypes.js';
 import { resolveInputTypeOptions, narrowInputFieldOptions, type InputTypeOptionsQueryV1 } from './inputTypeRuntime.js';
@@ -421,6 +423,26 @@ export async function resolveInputOptions(params: Readonly<{
     return { ok: true, result: projectArtifactFolderChoicesV1(parsed.data.items) };
   }
 
+
+  if (optionsSourceId === ANALYTICS_VIEW_ARTIFACT_KIND_V1) {
+    if (!params.executeOwnerAction) return { ok: false, errorCode: 'unavailable', error: optionsSourceId };
+    const artifactIds = params.values?.filter((value): value is string => typeof value === 'string' && value.length > 0);
+    if (artifactIds?.length === 0) return { ok: true, result: [] };
+    // Validate a pinned View by exact identity, even when it is on another inventory page.
+    const selection = artifactIds ? { artifactIds } : {
+      kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1,
+      ...(params.query?.cursor === undefined ? {} : { cursor: params.query.cursor }),
+      ...(params.query?.query === undefined ? {} : { search: params.query.query }),
+      ...(typeof params.input.limit === 'number' ? { limit: params.input.limit } : {}),
+    };
+    const executed = await params.executeOwnerAction('artifact.list', selection);
+    if (!executed.ok) return executed;
+    const parsed = ArtifactActionOutputSchemasV1['artifact.list'].safeParse(executed.result);
+    if (!parsed.success) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+    const { nextCursor } = parsed.data;
+    return { ok: true, result: projectAnalyticsViewOptionsV1(parsed.data, 'readable'),
+      ...(nextCursor === undefined ? {} : { nextCursor }) };
+  }
 
   if (optionsSourceId === 'desktop.displays.list') {
     let result: unknown;

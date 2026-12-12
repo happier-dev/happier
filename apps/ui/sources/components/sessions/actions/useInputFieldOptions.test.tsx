@@ -521,7 +521,8 @@ describe('qualified input field options scope', () => {
                 await new Promise<void>(resolve => request.signal?.addEventListener('abort', () => resolve(), { once: true }));
                 return reply('Closed page');
             }
-            return request.input.cursor === 'second' ? reply('Second repository')
+            return request.input.cursor === 'second' ? { ...reply('Second repository'),
+                options: [{ value: { repositoryId: 'example/second' }, label: 'Second repository' }] }
                 : { ...reply('First repository'), nextCursor: 'second' };
         });
         let observed: ReturnType<typeof useInputFieldOptions> | undefined;
@@ -539,8 +540,9 @@ describe('qualified input field options scope', () => {
             expect(observed!.state(field)).toMatchObject({ status: 'ready', nextCursor: 'second' });
             expect(descriptorReads).toBeGreaterThan(0);
             expect(rpc.read).toHaveBeenCalledTimes(1);
-            await screen.update(body(true, 'second'));
+            await act(async () => observed!.loadMore(field));
             await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Second repository'));
+            expect(screen.getTextContent()).toContain('First repository');
             expect(observed!.state(field).nextCursor).toBeUndefined();
             expect(rpc.read).toHaveBeenCalledTimes(2);
             await screen.update(body(true, 'pending'));
