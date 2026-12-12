@@ -20,7 +20,8 @@ const readClippedText = (page: Page) => page.evaluate(() => {
         const box = node.getBoundingClientRect();
         const clipped = node.scrollHeight > node.clientHeight + 1 || node.scrollWidth > node.clientWidth + 1
             || box.left < frame.left - 1 || box.right > frame.right + 1 || box.bottom > footer.top + 1;
-        return clipped ? [node.textContent ?? ''] : [];
+        return clipped ? [{ text: node.textContent, width: box.width, height: box.height,
+            scrollWidth: node.scrollWidth, scrollHeight: node.scrollHeight, bottom: box.bottom, footerTop: footer.top }] : [];
     });
 });
 
@@ -70,7 +71,7 @@ it('plays full screen on a phone and as one card on a wide window, by key, tap a
                     })).toBe(1);
                     await page.waitForTimeout(shots ? 600 : 50);
                     if (shots) await page.screenshot({ path: path.join(shots, `${id}-${viewport.width}x${viewport.height}-${theme}.png`) });
-                    expect(await readClippedText(page), id).toEqual([]);
+                    expect(await readClippedText(page), `${id} at ${viewport.width}×${viewport.height} (${theme})`).toEqual([]);
                 }
                 if (viewport.width < 900) {
                     const root = (await page.getByTestId('usage-recap-story').boundingBox())!;

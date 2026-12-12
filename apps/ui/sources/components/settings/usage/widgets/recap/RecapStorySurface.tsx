@@ -105,6 +105,7 @@ const styles = StyleSheet.create((theme) => ({
     closeGround: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
     body: { position: 'absolute' },
     facts: { gap: theme.space.s24, flexShrink: 0 },
+    shortFacts: { gap: theme.space.s12 },
     sentenceGroup: { gap: theme.space.s8 },
     sentence: { ...Typography.variant('lead'), fontSize: 18, lineHeight: 26 },
     qualifier: { ...Typography.variant('lead') },
@@ -313,6 +314,7 @@ export function RecapStorySurface(props: RecapStorySurfaceProps): React.ReactEle
     }
 
     const animate = motion.level !== 'minimal';
+    const short = size.height < SHORT_FRAME;
     const scene = SCENES[slide.id];
     // A phone on its side keeps the portrait composition in the middle of the window.
     const column = Math.min(size.width, Math.max(320, size.height * 9 / 16));
@@ -341,11 +343,12 @@ export function RecapStorySurface(props: RecapStorySurfaceProps): React.ReactEle
                                 y={planet.fromBottom ? size.height - horizon - column * planet.y : column * planet.y} /></View>
                         </StoryEnter>
                     ) : null}
-                    <StoryEnter animate={animate} travel={12}>
+                    <StoryEnter animate={animate} travel={short ? 0 : 12}>
                         <View style={[styles.body, { left: inset, width, top: bodyTop, bottom: horizon + (activity ? VALUES_HEIGHT : 0) }]}>
                             {/* Gives way first, so a short frame moves its words up instead of running under the footer. */}
                             <View style={{ flexShrink: 1, height: Math.max(0, size.height * scene.body - bodyTop) }} />
-                            <View testID="usage-recap-story-facts" accessible accessibilityRole="summary" accessibilityLabel={describeSlide(slide)} style={styles.facts}>
+                            <View testID="usage-recap-story-facts" accessible accessibilityRole="summary" accessibilityLabel={describeSlide(slide)}
+                                style={[styles.facts, short && styles.shortFacts]}>
                                 <View style={styles.sentenceGroup}>
                                     {slide.qualifier ? <Text style={[styles.qualifier, { color: palette.inkSecondary }]}>{slide.qualifier}</Text> : null}
                                     <StoryFigure {...draw} column={column} />
@@ -354,7 +357,7 @@ export function RecapStorySurface(props: RecapStorySurfaceProps): React.ReactEle
                                     <Text style={[styles.sentence, { color: palette.inkSecondary }]}>{slide.sentence}</Text>
                                     {slide.note ? <Text style={[styles.note, { color: palette.inkSecondary }]}>{slide.note}</Text> : null}
                                 </View>
-                                {size.height < SHORT_FRAME ? null : <StoryVisual {...draw} recap={props.recap} timeZoneOffsetMinutes={timeZoneOffsetMinutes} />}
+                                {short ? null : <StoryVisual {...draw} recap={props.recap} timeZoneOffsetMinutes={timeZoneOffsetMinutes} />}
                             </View>
                         </View>
                     </StoryEnter>
