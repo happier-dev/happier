@@ -3300,17 +3300,18 @@ test('kick recognizes a live rolling follower after its other scopes finish', as
   const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
   const detached = [];
   const spawned = t.mock.method(childProcess, 'spawn', (_program, args) => {
-    detached.push(args.at(-1));
+    detached.push(args.slice(1));
     return { unref() {} };
   });
   syncBuiltinESMExports();
   try {
     const path = join(state, 'rolling-packages.lock');
     await withWorkspaceBundleLock(() => kickRollingHeadTypecheck({ repo, env }), { lockPath: path });
-    assert.ok(!detached.includes('--rolling'), JSON.stringify(detached));
+    assert.ok(!detached.some(args => args.includes('--rolling')), JSON.stringify(detached));
     await writeFile(path, JSON.stringify({ pid: 2147483647, createdAtMs: 1, updatedAtMs: 1 }));
     kickRollingHeadTypecheck({ repo, env });
-    assert.ok(detached.includes('--rolling'), 'a dead owner must not suppress a kick');
+    assert.ok(detached.some(args => args.includes('--rolling') && args.includes('--follow')),
+      'the replacement must keep the coordinator timer active while HEAD is idle');
   } finally {
     spawned.mock.restore();
     syncBuiltinESMExports();

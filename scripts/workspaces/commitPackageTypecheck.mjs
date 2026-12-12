@@ -3231,7 +3231,9 @@ function spawnRollingModes(repo, env, state, modes) {
   const descriptor = openSync(join(state, 'runs', 'rolling.log'), 'a');
   try {
     for (const mode of ready) {
-      spawn(process.execPath, [fileURLToPath(import.meta.url), mode], {
+      const args = [fileURLToPath(import.meta.url), mode];
+      if (mode === '--rolling') args.push('--follow');
+      spawn(process.execPath, args, {
         cwd: repo, env, detached: true, stdio: ['ignore', descriptor, descriptor],
       }).unref();
     }
@@ -3242,8 +3244,8 @@ function spawnRollingModes(repo, env, state, modes) {
 
 /**
  * Commit paths call this after HEAD moved (commit-partial.sh, commitFromPrivateIndex, the coherence
- * finalizer). It never waits: the detached passes use separate locks. If a pass is already
- * running, its holder re-reads HEAD before exiting.
+ * finalizer). It never waits: the detached checks use separate locks. The compiler
+ * coordinator follows HEAD so its freshness timer stays active between commits.
  */
 export function kickRollingHeadTypecheck({ repo, env = process.env }) {
   const state = commitPackageTypecheckStateDir(repo, env);
