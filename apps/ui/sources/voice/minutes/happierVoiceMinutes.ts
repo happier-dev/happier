@@ -11,6 +11,7 @@ import {
   useHostedVoiceBalance,
   type HostedVoiceBalanceEntry,
 } from '@/sync/domains/voice/hostedVoiceBalanceResource';
+import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
 import { t } from '@/text';
 import { supportsHappierVoicePackCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -98,6 +99,20 @@ export function formatHappierVoicePackExpiry(expiry: HappierVoiceMinutes['packNe
     }),
     minutes: expiry.minutes,
   });
+}
+
+/**
+ * The button that opens the minutes sheet: the pack the sheet opens on and its price once nothing is left, so the
+ * person knows what talking again costs; a plain Add minutes while minutes remain.
+ */
+export function happierVoiceAddMinutesLabel(minutes: HappierVoiceMinutes | null): string {
+  const pack = minutes?.leftMinutes === 0 ? minutes.packOffers[0] : undefined;
+  return pack
+    ? t('settingsVoice.pages.minutes.addPack', {
+        minutes: pack.minutes,
+        amount: formatMinorAmount(pack.amountMinor, pack.currency),
+      })
+    : t('settingsVoice.pages.minutes.addMinutes');
 }
 
 const selectBalanceEntry = (entry: HostedVoiceBalanceEntry) => entry;

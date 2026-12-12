@@ -46,7 +46,8 @@ export type VoiceSettingsPagesCopy = Readonly<{
       minutesValue: (params: { minutes: number }) => string;
       plusMinutesValue: (params: { minutes: number }) => string;
       perMonthValue: (params: { minutes: number }) => string;
-      continueToCheckout: string;
+      pay: (params: { amount: string }) => string;
+      addPack: (params: { minutes: number; amount: string }) => string;
       packFine: string;
       addonFine: string;
       pendingTitle: string;
@@ -386,7 +387,8 @@ export const en: VoiceSettingsPagesCopy = {
       minutesValue: ({ minutes }) => `${minutes} min`,
       plusMinutesValue: ({ minutes }) => `+${minutes} min`,
       perMonthValue: ({ minutes }) => `+${minutes} / mo`,
-      continueToCheckout: 'Continue to checkout',
+      pay: ({ amount }) => `Pay ${amount}`,
+      addPack: ({ minutes, amount }) => `Add ${minutes} min · ${amount}`,
       packFine: 'Opens checkout · never renews',
       addonFine: 'Billed with your plan · cancel any time',
       pendingTitle: 'Finishing checkout',

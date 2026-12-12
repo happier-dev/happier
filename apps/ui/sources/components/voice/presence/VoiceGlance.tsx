@@ -40,7 +40,12 @@ import {
 } from './VoiceStatusLine';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { applyVoiceConversationsMode } from '@happier-dev/protocol/voice/settings/providerSelection';
-import { formatHappierVoiceResetDate, useHappierVoiceMinutes } from '@/voice/minutes/happierVoiceMinutes';
+import {
+  formatHappierVoiceResetDate,
+  happierVoiceAddMinutesLabel,
+  useHappierVoiceMinutes,
+  type HappierVoiceMinutes,
+} from '@/voice/minutes/happierVoiceMinutes';
 import { showHappierVoiceMinutesSheet } from '@/voice/minutes/showHappierVoiceMinutesSheet';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { useVoiceSettingsMutable } from '@/voice/settings/useVoiceSettingsMutable';
@@ -460,7 +465,7 @@ const VoiceGlanceEnded = React.memo(function VoiceGlanceEnded(
 });
 
 function VoiceGlanceQuotaActions(props: Readonly<{
-  canPurchaseTopUp: boolean;
+  minutes: HappierVoiceMinutes | null;
   sheet: boolean;
   testID: string;
   onSwitched?: () => void;
@@ -483,11 +488,11 @@ function VoiceGlanceQuotaActions(props: Readonly<{
   const size = props.sheet ? 'normal' : 'small';
   return (
     <View style={stylesheet.endedControls}>
-      {props.canPurchaseTopUp ? (
+      {props.minutes?.canPurchaseTopUp ? (
         <RoundButton
           testID={`${props.testID}-add-minutes`}
           size={size}
-          title={t('settingsVoice.pages.minutes.addMinutes')}
+          title={happierVoiceAddMinutesLabel(props.minutes)}
           onPress={() => showHappierVoiceMinutesSheet()}
         />
       ) : null}
@@ -514,7 +519,7 @@ const VoiceGlanceQuotaLow = React.memo(function VoiceGlanceQuotaLow(
         {t('settingsVoice.pages.minutes.lowLeaseWarning', { minutes: props.minutes })}
       </Text>
       <VoiceGlanceQuotaActions
-        canPurchaseTopUp={balance?.canPurchaseTopUp === true}
+        minutes={balance}
         sheet={props.sheet}
         testID={props.testID}
       />
@@ -545,7 +550,7 @@ const VoiceGlanceQuotaStop = React.memo(function VoiceGlanceQuotaStop(
         </View>
       </View>
       <VoiceGlanceQuotaActions
-        canPurchaseTopUp={minutes?.canPurchaseTopUp === true}
+        minutes={minutes}
         sheet={sheet}
         testID={props.testID}
         onSwitched={voice.onDismissFailedAttempt}

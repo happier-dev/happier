@@ -166,6 +166,9 @@ describe('HappierVoiceMinutesSheet', () => {
     expect(screen.getTextContent()).toContain('€8.75');
     await press('voice-minutes-pack-size:240');
     expect(screen.getTextContent()).toContain('€21.95');
+    // The one action names what it charges, and follows the chosen pack.
+    expect(screen.root.findAll((node) => node.props.testID === 'voice-minutes-pay' && node.props.title !== undefined)
+      .map((node) => node.props.title)).toContain(t('settingsVoice.pages.minutes.pay', { amount: '€21.95' }));
     await press('voice-minutes-pay');
     expect(checkouts, screen.getTextContent()).toEqual([
       expect.objectContaining({

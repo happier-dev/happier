@@ -372,9 +372,14 @@ function AddMinutesPane(
       {offer && props.minutes ? (
         <>
           <View style={styles.column} testID="voice-minutes-pack">
-            <Text style={styles.columnTitle}>
-              {t('settingsVoice.pages.minutes.packTitle')}
-            </Text>
+            <View style={styles.columnHead}>
+              <Text style={styles.columnTitle}>
+                {t('settingsVoice.pages.minutes.packTitle')}
+              </Text>
+              <Text style={styles.columnPrice} testID="voice-minutes-price">
+                {formatMinorAmount(offer.amountMinor, offer.currency)}
+              </Text>
+            </View>
             <SegmentedTabBar
               testIDPrefix="voice-minutes-pack-size"
               tabs={props.minutes.packOffers.map((candidate) => ({
@@ -409,15 +414,6 @@ function AddMinutesPane(
               theme={pluginTheme}
               testID="voice-minutes-recap"
             />
-            <HappierMetadata
-              presentation="prices"
-              entries={[{
-                label: t('settingsVoice.pages.minutes.thisPack'),
-                value: formatMinorAmount(offer.amountMinor, offer.currency),
-              }]}
-              theme={pluginTheme}
-              testID="voice-minutes-price"
-            />
           </View>
         </>
       ) : null}
@@ -426,16 +422,19 @@ function AddMinutesPane(
           {props.error}
         </Text>
       ) : null}
-      <SheetFooter split={props.split} fine={t('settingsVoice.pages.minutes.packFine')}>
-        <RoundButton
-          testID="voice-minutes-pay"
-          size="normal"
-          title={t('settingsVoice.pages.minutes.continueToCheckout')}
-          loading={props.busy}
-          disabled={props.busy || !offer}
-          onPress={props.onPay}
-        />
-      </SheetFooter>
+      {/* Nothing to buy: the lede says so, and the sheet only closes. */}
+      {offer ? (
+        <SheetFooter split={props.split} fine={t('settingsVoice.pages.minutes.packFine')}>
+          <RoundButton
+            testID="voice-minutes-pay"
+            size="normal"
+            title={t('settingsVoice.pages.minutes.pay', { amount: formatMinorAmount(offer.amountMinor, offer.currency) })}
+            loading={props.busy}
+            disabled={props.busy}
+            onPress={props.onPay}
+          />
+        </SheetFooter>
+      ) : null}
     </View>
   );
 }
@@ -757,9 +756,20 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s8,
     paddingVertical: theme.space.s16,
   },
+  columnHead: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    gap: theme.space.s12,
+  },
   columnTitle: {
     ...Typography.variant('label', 'semiBold'),
     color: theme.colors.text.primary,
+  },
+  columnPrice: {
+    ...Typography.variant('heading'),
+    color: theme.colors.text.primary,
+    fontVariant: ['tabular-nums'],
   },
   recap: {
     paddingVertical: theme.space.s12,
