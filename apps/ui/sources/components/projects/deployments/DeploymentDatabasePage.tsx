@@ -879,7 +879,7 @@ function DeploymentAddSheetContent(props: AddSheetProps & Readonly<{
     <StoreMachineScopeContext.Provider value={machineScope}>
     <DeploymentAddReview item={chosen} detail={detail} lifetime={props.lifetime} review={props.review}
       machine={props.machineName(member.machineId)} onBack={back!} onClose={onClose} setChrome={setChrome} update={Boolean(props.update)}
-      onManageSource={() => showDeploymentAppSourcesSheet(chosen.sourceId)}
+      onManageSource={() => showDeploymentAppSourcesSheet(chosen.sourceId, props.lifetime)}
       {...(props.onOpenRecovery ? { onOpenRecovery: props.onOpenRecovery } : {})}
       {...(props.onNavigate ? { onNavigate: props.onNavigate } : {})}
       operands={{ ...(props.update ? {} : { intent: 'add' }), machineId: member.machineId, projectSourceId: detail.environment.projectSourceId,

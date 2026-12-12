@@ -5,7 +5,7 @@ import { readPresentationNotice, retirePresentationNotice } from '@/components/s
 import type { IModal } from '@/modal';
 import type { ConnectSheetKeyRequest, ConnectSheetKeyResult } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE, deriveMarketplaceSourceId, MarketplaceIndexSourceSnapshotV1Schema } from '@happier-dev/protocol/marketplace';
-import { HAPPIER_PICKS_SOURCE_ID, readRegistrySourcesRecordV1 } from '@happier-dev/protocol/registries';
+import { BUILT_IN_REGISTRY_SOURCES_V1, HAPPIER_PICKS_SOURCE_ID, readRegistrySourcesRecordV1 } from '@happier-dev/protocol/registries';
 import { setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 import { createRegistryPluginCatalogFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
@@ -40,6 +40,65 @@ const { CapabilityDetailHeader } = await import('@/components/capabilities/detai
 const actionFrontDoor = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
 
 describe('RegistrySourcesView through real registry Actions', () => {
+    it('manages the selected app source on the Environment Home even when another Home is active', async () => {
+        const [
+            { installRealActionExecutorModuleLoader, serveAccountHomes },
+            { createPromptLibraryCatalogBoundary },
+            { captureLazyActionAccountContext },
+        ] = await Promise.all([
+            import('@/dev/testkit/harness/actionHomesHttpHarness'),
+            import('@/dev/testkit/harness/promptLibraryCatalogBoundary'),
+            import('@/sync/ops/actions/actionAccountContext'),
+        ]);
+        const source = {
+            id: 'my-app-catalog', url: 'https://registry.acme.test/apps.json',
+            format: 'happier-catalog' as const, kinds: ['app' as const], enabled: true, addedAt: 1,
+        };
+        const catalog = (title: string) => createPromptLibraryCatalogBoundary({ records: [{
+            key: 'registry-sources', value: { v: 2, disabledSourceIds: BUILT_IN_REGISTRY_SOURCES_V1.map(row => row.id), sources: [{ ...source, title }] },
+        }] });
+        const deploymentCatalog = catalog('Environment apps');
+        const activeCatalog = catalog('Active Home apps');
+        const accountIds = { deployment: 'deployment-account', active: 'active-account' };
+        const homes = await serveAccountHomes({ homes: [
+            { key: 'deployment', serverUrl: 'https://deployment-app-sources.test', serverIdentityId: `srv_${'c'.repeat(32)}`,
+                accountId: accountIds.deployment, currentAccount: true },
+            { key: 'active', serverUrl: 'https://active-app-sources.test', serverIdentityId: `srv_${'d'.repeat(32)}`,
+                accountId: accountIds.active, currentAccount: true },
+        ], route: async request => {
+            const home = request.home === 'deployment' ? 'deployment' : 'active';
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json({});
+            if (request.accountId !== accountIds[home]) return undefined;
+            const init = { method: request.method, headers: request.headers,
+                ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) };
+            return await (home === 'deployment' ? deploymentCatalog : activeCatalog).handle(request.path, init) ?? undefined;
+        } });
+        onTestFinished(() => homes.dispose());
+        onTestFinished(await installRealActionExecutorModuleLoader());
+        const account = await captureLazyActionAccountContext(homes.homes.deployment!.id);
+        onTestFinished(() => account.dispose());
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        const activeScope = { serverId: homes.homes.active!.id, accountId: accountIds.active };
+        await storage.getState().activateSettingsScope(activeScope);
+        storage.getState().applySettingsForScope(activeScope, storage.getState().settings, 1);
+        storage.getState().activateProfileScope(activeScope);
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const screen = await renderScreen(<RegistrySourcesView kind="app" initialIntent="manage" testID="registries" lifetime={account.accountLifetime}
+            selection={{ value: source.id, onChange() {}, onStale() {}, navigationBackClosesDetail: true }} />);
+        const promptLibraryReads = () => homes.httpRequests.filter(request => request.path.includes('/prompt-library'))
+            .map(({ home, method, path }) => ({ home, method, path }));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('registries:detail:name')?.props.value,
+            JSON.stringify(promptLibraryReads())).toBe('Environment apps'));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('registries:detail:enabled')?.props.disabled).toBe(false));
+        await React.act(async () => { screen.findByTestId('registries:detail:enabled')!.props.onValueChange(false); });
+        await waitForHomeGovernance(() => expect(deploymentCatalog.read('registry-sources').value)
+            .toMatchObject({ sources: [expect.objectContaining({ id: source.id, enabled: false })] }));
+        expect(activeCatalog.read('registry-sources').value)
+            .toMatchObject({ sources: [expect.objectContaining({ id: source.id, enabled: true })] });
+    });
+
     it('withdraws the prior detection when the edited registry link changes', async () => {
         const urlA = 'https://registry.acme.test/catalog-a.json';
         const urlB = 'https://registry.acme.test/catalog-b.json';

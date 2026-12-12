@@ -8,10 +8,11 @@ import { Modal } from '@/modal';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
-export function useRegistrySourceMutations() {
-    const scope = useAccountSettingsScope();
-    const execution = useMountedActionExecution(scope);
+export function useRegistrySourceMutations(scope?: ServerAccountScope) {
+    const activeScope = useAccountSettingsScope(scope === undefined);
+    const execution = useMountedActionExecution(scope ?? activeScope);
     const execute = React.useCallback(async <K extends 'registries.sources.detect' | 'registries.sources.create' | 'registries.sources.update' | 'registries.sources.token.set' | 'registries.sources.delete'>(
         actionId: K, input: z.infer<(typeof REGISTRY_ACTION_INPUT_SCHEMAS_V1)[K]>, operation?: Pick<UiActionOperation, 'confirmed'>): Promise<z.infer<(typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1)[K]>> => {
         const result = await execution.execute(actionId, input, operation);

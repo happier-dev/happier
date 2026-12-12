@@ -1468,8 +1468,10 @@ export const DeploymentEnvironmentDetail = React.memo(
                 label: t('projects.deployments.overviewStatus.catalogUpdateReview'), onPress: openTemplateUpdate,
               } } : {} : templateRef ? { action: { label: t('capabilities.registries.select.manage'),
                 onPress: async () => {
+                  const lifetime = props.lifetime;
+                  if (!lifetime) return;
                   const { showDeploymentAppSourcesSheet } = await import('./DeploymentDatabasePage');
-                  showDeploymentAppSourcesSheet(templateRef.sourceId);
+                  showDeploymentAppSourcesSheet(templateRef.sourceId, lifetime);
                 } },
                 secondaryAction: { label: t('common.retry'), onPress: () => { void catalogUpdate.refresh(); } } } : {})}
             />

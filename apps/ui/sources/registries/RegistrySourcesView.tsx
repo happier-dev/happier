@@ -52,6 +52,7 @@ import { useRegistrySourceMutations } from './useRegistrySourceMutations';
 import { useRegistrySources } from './useRegistrySources';
 import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 type Detected = z.infer<typeof RegistryDetectedSourceV1Schema>;
 export type RegistrySourcesViewItemFromSource = Readonly<{
@@ -78,6 +79,7 @@ export function RegistrySourcesView(
     kind: RegistryKindV1;
     /** A retained management surface can withdraw acquisition without losing its draft/selection. */
     enabled?: boolean;
+    lifetime?: ServerAccountScopeLifetime;
     initialIntent?: 'manage' | 'add';
     itemsFromSource?: (
       sourceId: string,
@@ -103,7 +105,7 @@ export function RegistrySourcesView(
     testID: string;
   }>,
 ): React.ReactElement {
-  const sources = useRegistrySources(props.kind, props.enabled !== false);
+  const sources = useRegistrySources(props.kind, props.enabled !== false, props.lifetime?.scope);
   return <RegistrySourcesViewWithSources {...props} registry={sources} />;
 }
 
@@ -199,6 +201,7 @@ export function RegistrySourcesViewWithSources(
       return (
         <RegistryAddForm
           kind={props.kind}
+          scope={props.lifetime?.scope}
           pushed={context.pushed}
           onCancel={() => setOpenKey(null)}
           onAdded={(sourceId) => {
@@ -216,6 +219,7 @@ export function RegistrySourcesViewWithSources(
         key={source.id}
         kind={props.kind}
         enabled={props.enabled !== false}
+        lifetime={props.lifetime}
         sourceLoading={sources.loading}
         source={source}
         pushed={context.pushed}
@@ -259,11 +263,16 @@ export function RegistrySourcesViewWithSources(
  * The source's token (P4 F4): names where it is sent before the tap, binds a private Saved Secret through
  * `registries.sources.token.set` (applied directly, D22) and offers Undo for the change just made.
  */
-function RegistrySourceTokenRow(props: Readonly<{ source: RegistryRemoteSourceDescriptorV1; sourceLoading: boolean; testID: string }>) {
+function RegistrySourceTokenRow(props: Readonly<{
+  source: RegistryRemoteSourceDescriptorV1;
+  sourceLoading: boolean;
+  scope?: ServerAccountScope;
+  testID: string;
+}>) {
   const { theme } = useUnistyles();
   const { source } = props;
-  const mutations = useRegistrySourceMutations();
-  const picker = useRegistryTokenPicker();
+  const mutations = useRegistrySourceMutations(props.scope);
+  const picker = useRegistryTokenPicker(props.scope);
   const [busy, setBusy] = React.useState(false);
   const [last, setLast] = React.useState<Readonly<{ added: boolean; previous: RegistryRemoteSourceDescriptorV1['token'] | null }> | null>(null);
   const [failed, setFailed] = React.useState(false);
@@ -364,6 +373,7 @@ function RegistrySourceDetail(
   props: Readonly<{
     kind: RegistryKindV1;
     enabled: boolean;
+    lifetime?: ServerAccountScopeLifetime;
     sourceLoading: boolean;
     source: RegistrySourceDescriptorV1;
     pushed: boolean;
@@ -374,9 +384,11 @@ function RegistrySourceDetail(
 ) {
   const { theme } = useUnistyles();
   const { source } = props;
-  const mutations = useRegistrySourceMutations();
+  const scope = props.lifetime?.scope;
+  const mutations = useRegistrySourceMutations(scope);
   const [name, setName] = React.useState(source.title);
-  const lifetime = useActiveServerAccountScopeLifetime();
+  const activeLifetime = useActiveServerAccountScopeLifetime(!props.lifetime);
+  const lifetime = props.lifetime ?? activeLifetime;
   const noticeKey = `registry-source:${JSON.stringify(lifetime?.scope)}:${source.id}`;
   React.useEffect(() => {
     const retirement = lifetime?.onRetire(() => retirePresentationNotice(noticeKey));
@@ -388,6 +400,7 @@ function RegistrySourceDetail(
   const items = useRegistryItems(
     { kind: props.kind, sourceIds: [source.id] },
     props.enabled && source.enabled,
+    scope,
   );
   const page =
     items.pages.find((candidate) => candidate.sourceId === source.id) ?? null;
@@ -585,7 +598,7 @@ function RegistrySourceDetail(
           }
         />
         {editable && !('packageContent' in source) ? (
-          <RegistrySourceTokenRow source={source} sourceLoading={props.sourceLoading} testID={`${props.testID}:token`} />
+          <RegistrySourceTokenRow source={source} sourceLoading={props.sourceLoading} scope={scope} testID={`${props.testID}:token`} />
         ) : null}
         <Item
           title={t('capabilities.registries.detail.useTitle')}
@@ -699,6 +712,7 @@ const DETECT_SETTLE_MS = 400;
 function RegistryAddForm(
   props: Readonly<{
     kind: RegistryKindV1;
+    scope?: ServerAccountScope;
     pushed: boolean;
     onCancel: () => void;
     onAdded: (sourceId: string) => void;
@@ -706,7 +720,7 @@ function RegistryAddForm(
   }>,
 ) {
   const { theme } = useUnistyles();
-  const mutations = useRegistrySourceMutations();
+  const mutations = useRegistrySourceMutations(props.scope);
   const [link, setLink] = React.useState('');
   const [name, setName] = React.useState('');
   const [nameTouched, setNameTouched] = React.useState(false);
@@ -719,7 +733,7 @@ function RegistryAddForm(
   const [adding, setAdding] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [token, setToken] = React.useState<string | null>(null);
-  const picker = useRegistryTokenPicker();
+  const picker = useRegistryTokenPicker(props.scope);
 
   React.useEffect(() => {
     const url = link.trim();

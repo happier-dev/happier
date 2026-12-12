@@ -330,14 +330,19 @@ export function DeploymentAddRefusal(props: Readonly<{
       onPress: () => onOpenRecovery(recovery.nextAction.destination) } } : {})} />;
 }
 
-export function showDeploymentAppSourcesSheet(sourceId: string): void {
-  showDeploymentSheet({ component: DeploymentAppSourcesSheet, props: { sourceId },
+export function showDeploymentAppSourcesSheet(sourceId: string, lifetime: ServerAccountScopeLifetime): void {
+  if (!lifetime.isCurrent()) return;
+  showDeploymentSheet({ component: DeploymentAppSourcesSheet, props: { sourceId, lifetime },
     title: t('capabilities.registries.select.manage'), testID: 'project-deployments.template.sources' });
 }
 
-function DeploymentAppSourcesSheet(props: Readonly<{ sourceId: string }> & CustomModalInjectedProps) {
-  const [selected, setSelected] = React.useState<string | null>(props.sourceId);
-  return <RegistrySourcesView kind="app" enabled initialIntent="manage" onBack={props.onClose}
+function DeploymentAppSourcesSheet({ sourceId, lifetime, onClose }: Readonly<{
+  sourceId: string;
+  lifetime: ServerAccountScopeLifetime;
+}> & CustomModalInjectedProps) {
+  const [selected, setSelected] = React.useState<string | null>(sourceId);
+  React.useEffect(() => lifetime.onRetire(onClose).dispose, [lifetime, onClose]);
+  return <RegistrySourcesView kind="app" enabled lifetime={lifetime} initialIntent="manage" onBack={onClose}
     selection={{ value: selected, onChange: setSelected, onStale: () => setSelected(null), navigationBackClosesDetail: false }}
     testID="project-deployments.template.sources.view" />;
 }
