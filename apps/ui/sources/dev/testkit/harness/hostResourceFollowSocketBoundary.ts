@@ -6,6 +6,8 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS, SocketRpcContinuationDeliveryV1Schema } from '@happier-dev/protocol/socketRpc';
 import { configureConnectedServerSocketBoundary } from './serverAccountConnectionHarness';
 
+const originalEmit = new WeakMap<Socket, Socket['emit']>();
+
 /** One finite Resource page, in the wire form the daemon's follow stream carries. */
 export type HostResourceFollowPage = Readonly<{ contentType: string; digest: string; bytesBase64: string }>;
 
@@ -29,7 +31,9 @@ export function createHostResourceFollowSocketBoundary(params: Readonly<{
         configure(socket: Socket): void {
             configureConnectedServerSocketBoundary(socket);
             vi.spyOn(socket, 'timeout').mockReturnValue(socket);
-            const emit = socket.emit.bind(socket);
+            // A retained pooled socket is configured again when a later fixture answers it: wrap the real emit once.
+            const emit = originalEmit.get(socket) ?? socket.emit.bind(socket);
+            originalEmit.set(socket, emit);
             vi.spyOn(socket, 'emit').mockImplementation(((event: string, ...args: unknown[]) => {
                 const cancelled = event === SOCKET_RPC_EVENTS.CANCEL && args[0] && typeof args[0] === 'object' ? Reflect.get(args[0], 'requestId') : undefined;
                 if (typeof cancelled === 'string') live.get(cancelled)?.close();

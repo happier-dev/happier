@@ -11,7 +11,7 @@ import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@ha
 import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { bindCallerInput } from '@happier-dev/protocol/actions/executor/callerInput';
-import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { answerExternalActionAccountForHome, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createHash } from 'node:crypto';
 import { projectExternalActionHttpError, projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -40,7 +40,8 @@ import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixtur
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
-import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createHostResourceFollowSocketBoundary } from '@/dev/testkit/harness/hostResourceFollowSocketBoundary';
 import { keepHyphenatedNameTogether } from '@/utils/sessions/machineDisplayNames';
 import { readPresentationNotice, retirePresentationNotice, subscribePresentationNotices } from '@/components/sessions/presentation/presentationNotices';
 import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
@@ -754,11 +755,12 @@ describe('captured Account Action response decoding', () => {
                 await entered;
                 caller.abort();
                 release();
-                expect(await settled).toMatchObject(phase === 'effect-before-issuance'
+                // An issued effect is never reported as cancelled: its receipt settles. A read has no effect to
+                // reconcile (a0c320ac33f reports a lost read reply as a network failure, not an unknown outcome),
+                // so the caller's own cancellation of an issued read stays its cancellation.
+                expect(await settled).toMatchObject(phase === 'effect-before-issuance' || phase === 'read-issued'
                     ? { error: { name: 'AbortError' } }
-                    : phase === 'read-issued'
-                        ? { result: { ok: false, errorCode: 'outcome_unknown' } }
-                        : { result: { ok: true, result: { completed: true } } });
+                    : { result: { ok: true, result: { completed: true } } });
                 expect(homes.requestsFor(effectPath)).toHaveLength(phase === 'effect-before-issuance' ? 0 : 1);
             } finally { release(); await settled; captured.dispose(); }
         },
@@ -850,7 +852,8 @@ describe('captured Account Action response decoding', () => {
             surface: 'ui', authority: 'present_user', ...(captureDefaults ? { sessionCreationDefaults } : {}),
         });
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { sessionId: 'created-session' } });
-        if (captureDefaults) expect(receivedCapture).toEqual(sessionCreationDefaults);
+        // The admitted capture also carries the Session's multi-provider pool decision (c6e036f6292): none here.
+        if (captureDefaults) expect(receivedCapture).toEqual({ ...sessionCreationDefaults, multiProviderPool: null });
         else expect(receivedCapture).toMatchObject({ authoredChoices: {
             executionTarget: input.executionTarget, agentTarget: input.agentTarget,
         } });
@@ -928,7 +931,7 @@ describe('captured Account Action response decoding', () => {
             } }) };
         } });
         let boundaryFailure: unknown;
-        homes.answer(serverId, actionPath, { select: () => {
+        homes.answer(serverId, actionPath, { select: body => {
             try {
             const parsed = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
             if (!parsed.success) throw parsed.error;
@@ -1329,43 +1332,35 @@ describe('captured Account Action response decoding', () => {
         const actionId = 'machines.services.list';
         const actionPath = `/v1/actions/${actionId}`;
         const input = { serverId, machineId: 'machine-1' };
-        const row = { ...createPlainMachineRowFixture({ id: input.machineId, accountId: 'owner' }), installationId: 'installation-1' };
+        // The front door carries a requester invocation for machine services (82d48c39aab), which seals to the installation key.
+        const row = { ...createPlainMachineRowFixture({ id: input.machineId, accountId: 'owner' }), installationId: 'installation-1',
+            installationPublicKey: await servedMachineActionRelayInstallationPublicKey() };
         answerOwnedMachine();
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, () => row).json(),
         }) });
-        homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
+        let finishRead!: () => void;
+        const readGate = new Promise<void>(resolve => { finishRead = resolve; });
+        let heldReads = 0;
+        let resourceReads = 0;
+        let checkingAddressedFrontDoor = true;
+        // The mounted list's answer is admitted by this mint (the follow stream opens after it), so holding it keeps the list loading.
+        homes.answer(serverId, `${actionPath}/execution-authorization`, { select: async body => {
+            if (!checkingAddressedFrontDoor) { heldReads++; await readGate; }
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
             return { body: { v: 1, token: 'home-list-loading-proof', binding: { ...binding, actionId, requestId: envelope.requestId,
                 machineId: input.machineId, installationId: row.installationId, custodianAccountId: 'owner', accountEncryptionMode: 'plain',
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
         } });
-        let finishRead!: () => void;
-        const readGate = new Promise<void>(resolve => { finishRead = resolve; });
-        let heldReads = 0;
-        let resourceReads = 0;
-        let invalidate: (() => void) | undefined;
         let current: { kind: 'snapshot'; services: [] } | { kind: 'unavailable'; reason: 'admission_unavailable' } = { kind: 'snapshot', services: [] };
         const content = () => { const bytes = Buffer.from(JSON.stringify(current)); return { contentType: 'application/json',
             digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}`, bytesBase64: bytes.toString('base64') }; };
         if (!account) throw new Error('Captured Services list Account unavailable');
-        const rpcInput = { ...input, serverId: account.serverId };
-        let checkingAddressedFrontDoor = true;
-        // Keep the Socket boundary available while the finite Action and mounted
-        // Resource send their requests through Home HTTP.
-        const socketBoundary = installDisconnectedServerSocketBoundary(socket => {
-            configureConnectedServerSocketBoundary(socket);
-            socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, payload) => {
-                if (event !== SOCKET_RPC_EVENTS.CALL || !payload || typeof payload !== 'object'
-                    || !('method' in payload) || payload.method !== `${input.machineId}:${actionId}`
-                    || !('params' in payload)) throw new Error('Unexpected Services list Socket.IO request');
-                expect(payload.params).toEqual(rpcInput);
-                if (checkingAddressedFrontDoor) return { ok: true, result: current };
-                heldReads++;
-                await readGate;
-                return { ok: true, result: current };
-            });
-        }, { serverUrl: 'https://plugin-transport.test', token: credentials.token });
+        // The mounted list follows its Resource over the daemon's host Resource follow stream (5db64ab785b); Home HTTP
+        // keeps the finite Action and Resource reads.
+        const follow = createHostResourceFollowSocketBoundary({ readBaseline: content });
+        const socketBoundary = installDisconnectedServerSocketBoundary(follow.configure,
+            { serverUrl: 'https://plugin-transport.test', token: credentials.token });
         homes.answer(serverId, actionPath, { select: async (body, request) => {
             const authorized = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse(authorized.success ? authorized.data.envelope : body);
@@ -1380,20 +1375,6 @@ describe('captured Account Action response decoding', () => {
             if (continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ) {
                 heldReads++; resourceReads++; await readGate; return reply({ ok: true, resource: continuation.params.resource, ...content() });
             }
-            if (continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN)
-                return reply({ ok: true, subscriptionId: continuation.params.subscriptionId, digest: content().digest });
-            if (continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT)
-                return new Promise<ReturnType<typeof reply>>(resolve => {
-                    const subscriptionId = continuation.params.subscriptionId;
-                    const finish = (value: unknown) => { invalidate = undefined;
-                        request.signal?.removeEventListener('abort', aborted); resolve(reply(value)); };
-                    const aborted = () => finish({ ok: true, status: 'idle' });
-                    invalidate = () => finish({ ok: true, status: 'event', event: {
-                        version: 1, kind: 'invalidated', subscriptionId, digest: content().digest,
-                    } });
-                    request.signal?.addEventListener('abort', aborted, { once: true });
-                    if (request.signal?.aborted) aborted();
-                });
             return reply({ ok: true, closed: true });
         } });
         const { useMachineServicesList } = await import('@/components/machines/services/useMachineServices');
@@ -1417,10 +1398,10 @@ describe('captured Account Action response decoding', () => {
             expect(observations.every(value => value.pending && value.rows === null && value.unavailable === null)).toBe(true);
             await act(async () => { finishRead(); });
             await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ rows: [], unavailable: null, pending: false }));
-            await vi.waitFor(() => expect(invalidate).toBeTypeOf('function'));
+            await vi.waitFor(() => expect(follow.opened).toBeGreaterThan(0));
             const beforeInvalidation = resourceReads;
             current = { kind: 'unavailable', reason: 'admission_unavailable' };
-            await act(async () => { invalidate?.(); });
+            await act(async () => { follow.invalidate(content().digest); });
             await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ rows: null, unavailable: 'admission_unavailable', pending: false }));
             // This is the client READ half of the existing digest-then-READ transport.
             expect(resourceReads).toBe(beforeInvalidation + 1);
@@ -1450,7 +1431,8 @@ describe('captured Account Action response decoding', () => {
         await restoreConnectionToActiveServer(credentials);
         const actionId = 'machines.services.logs.read';
         const input = { serverId, machineId: 'machine-1', serviceId: 'worker' };
-        const row = { ...createPlainMachineRowFixture({ id: input.machineId, accountId: 'owner' }), installationId: 'installation-1' };
+        const row = { ...createPlainMachineRowFixture({ id: input.machineId, accountId: 'owner' }), installationId: 'installation-1',
+            installationPublicKey: await servedMachineActionRelayInstallationPublicKey() };
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, () => row).json(),
         }) });
@@ -1564,7 +1546,7 @@ describe('captured Account Action response decoding', () => {
         const input = { serverId, machineId: 'machine-1', serviceId: 'worker' };
         const machineServiceLogsGeneration = { expectedGeneration: 'selected-native-generation' };
         const row = { ...createPlainMachineRowFixture({ id: input.machineId, accountId: 'owner' }),
-            installationId: 'installation-1' };
+            installationId: 'installation-1', installationPublicKey: await servedMachineActionRelayInstallationPublicKey() };
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, () => row).json(),
         }) });
@@ -1589,7 +1571,7 @@ describe('captured Account Action response decoding', () => {
         expect(await createFrontDoorActionExecute()(actionId, input, { surface: 'ui', serverId,
             expectedAccountId: 'owner', machineServiceLogsResource: machineServiceLogsGeneration }))
             .toEqual({ ok: true, result: page });
-        expect(receivedEnvelope).toMatchObject({ input, machineServiceLogsGeneration });
+        expect(receivedEnvelope).toMatchObject({ input: { ...input, serverId: binding.serverIdentityId }, machineServiceLogsGeneration });
         expect(receivedEnvelope).not.toHaveProperty('resourceContinuation');
     });
 
