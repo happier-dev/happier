@@ -37,8 +37,9 @@ export type VoiceSetupPanelModel = Readonly<{
     serviceTiles: readonly VoiceServiceTile[];
     /** The readiness owner's reason and recovery wording, localized; null while it is unknown. */
     readiness: Readonly<{ reason: string | null; action: string | null }> | null;
-    /** True while the person's first try is running: the try step shows the live status and heard words. */
+    /** A retained Try attempt supplies the status and heard words. */
     tryLive: boolean;
+    tryFailure?: string | null;
     canStart: boolean;
     startRefusal?: VoiceAttemptControlProjection['startRefusal'];
     /** The first genuine turn completed setup here: the planet's dots gather once (lab SD). */
@@ -171,7 +172,7 @@ export const VoiceSetupPanel = React.memo(function VoiceSetupPanel(props: Readon
                             <View style={styles.steps}>
                                 <SetupSteps testID={`${props.testID}.steps`} steps={steps} />
                             </View>
-                            {model.tryLive ? (
+                            {model.tryLive && !model.tryFailure ? (
                                 // In the call the try is already the conversation; Done leaves the card and the call
                                 // goes on (End stays with the call). Its first reply finishes setup (lab T1).
                                 <View style={styles.stepsFooter}>
@@ -392,7 +393,14 @@ function buildStep(
         case 'first_turn': {
             // While the call runs the try stays in its doing state, even once its first reply completes it.
             if (model.tryLive && context.renderTry) {
-                return { key: step.id, testID, state: 'current', title: t('voiceMoments.setupTryTitle'), body: context.renderTry };
+                return {
+                    key: step.id,
+                    testID,
+                    state: 'current',
+                    title: t('voiceMoments.setupTryTitle'),
+                    detail: model.tryFailure ?? undefined,
+                    body: context.renderTry,
+                };
             }
             if (step.state === 'done') return { key: step.id, testID, state: 'done', title: t('voiceMoments.setupTryDone') };
             const current = isCurrentStep(step.state);

@@ -70,6 +70,17 @@ afterEach(async () => {
 });
 
 describe('VoiceSetupPanel', () => {
+    it('shows the failed Try reason without describing the attempt as a running call', async () => {
+        const reason = t('settingsVoice.pages.minutes.noMinutesYourPlan');
+        const failed = { ...model({ done: [true, true, true, false] }), tryLive: true, tryFailure: reason };
+        screen = await renderScreen(
+            <VoiceSetupPanel testID="setup" model={failed} actions={actions()} renderTry={<Text>{t('common.error')}</Text>} />,
+        );
+
+        expect(screen.getTextContent()).toContain(reason);
+        expect(screen.getTextContent()).not.toContain(t('voiceMoments.setupInCallNote'));
+    });
+
     it('asks only for the current step and never again for a step that is already true', async () => {
         const handlers = actions();
         screen = await renderScreen(<VoiceSetupPanel testID="setup" model={model({ done: [true, true, false, false] })} actions={handlers} />);

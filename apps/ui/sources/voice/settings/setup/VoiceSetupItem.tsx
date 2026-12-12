@@ -176,19 +176,21 @@ function usePresentedVoiceSetupBlock(input: VoiceSetupBlockInput, presentation: 
     // Step 2 names its fact once ready: where the speech models live, when the service keeps them on a machine.
     const executionMachinePresentation = useVoiceExecutionMachinePresentation();
     const speechModelsMachine = inputs.requiresDaemonModels ? executionMachinePresentation.machineLabel : null;
+    const tryFailure = voice.surfaceState === 'error' ? voice.captionLabel : null;
     const model = React.useMemo((): VoiceSetupPanelModel => ({
         facts: setup.facts,
         serviceTitle,
         serviceTiles: readinessModel.serviceTiles,
         readiness: readinessText,
         tryLive: voice.live,
+        tryFailure,
         canStart: voice.canStart,
         startRefusal: voice.startRefusal,
         firstSuccess,
         // The chord is shown where there is a keyboard to press it.
         shortcutLabel: phone ? null : shortcutLabel,
         speechModelsMachine,
-    }), [firstSuccess, phone, readinessModel.serviceTiles, readinessText, serviceTitle, setup.facts, shortcutLabel, speechModelsMachine, voice.live, voice.canStart, voice.startRefusal]);
+    }), [firstSuccess, phone, readinessModel.serviceTiles, readinessText, serviceTitle, setup.facts, shortcutLabel, speechModelsMachine, tryFailure, voice.live, voice.canStart, voice.startRefusal]);
 
     const registerPresentation = React.useCallback<NonNullable<SetupBlockItem['registerPresentation']>>(({ open, close }) => registerVoiceSetupPresentation((expanded) => {
         if (!(expanded ? open() : close())) return false;
