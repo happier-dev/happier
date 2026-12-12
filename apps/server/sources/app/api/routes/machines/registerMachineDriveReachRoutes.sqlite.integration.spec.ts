@@ -163,6 +163,9 @@ describe('registerMachineDriveReachRoutes (canonical Home-domain Actions)', () =
 
         try {
             const bound = bindHomeDomainActionHttpRequestV1(ACCOUNT_MACHINE_DRIVE_REACH_GET_ACTION_ID_V1, {});
+            if (bound.method !== 'GET') {
+                throw new Error(`Unexpected Account Drive Reach read method: ${bound.method}`);
+            }
             const response = await app.inject({
                 method: bound.method,
                 url: bound.path,
