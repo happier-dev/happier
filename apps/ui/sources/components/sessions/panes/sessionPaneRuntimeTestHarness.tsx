@@ -19,6 +19,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { paneUiState } from '@/sync/domains/state/filePaneUiState';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import type { UnservedHttpReadLedger } from '@/dev/testkit/harness/unservedHttpReads';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -78,6 +79,8 @@ export function installSessionPaneRuntimeTestHarness(params: Readonly<{
     request?: (...args: Parameters<RuntimeFetch>) => Promise<Response | null>;
     /** Observe every HTTP request at the existing transport boundary, including bootstrap routes. */
     onHttpRequest?: (...args: Parameters<RuntimeFetch>) => void;
+    /** Names every read this Home leaves unserved instead of answering an anonymous 404. */
+    unservedReads?: Pick<UnservedHttpReadLedger, 'refuse'>;
     configureSocket?: (socket: Socket, serverUrl?: string) => void;
     rpc?: (method: string, input: unknown, targetId: string, context: Readonly<{ serverUrl: string | undefined; targetId: string }>) => Promise<unknown>;
 }> = {}) {
@@ -235,7 +238,7 @@ export function installSessionPaneRuntimeTestHarness(params: Readonly<{
                 }
                 if ((init?.method ?? 'GET') === 'GET' && path === `/v2/sessions/${sessionId}/pending`) return json({ pending: [] });
                 if ((init?.method ?? 'GET') === 'GET' && path === `/v1/sessions/${sessionId}/messages`) return json({ messages: [], hasMore: false, nextBeforeSeq: null });
-                return new Response('{}', { status: 404 });
+                return params.unservedReads?.refuse(init?.method ?? 'GET', String(url)) ?? new Response('{}', { status: 404 });
             },
         });
         accountDisposed = false;

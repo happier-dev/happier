@@ -1,4 +1,5 @@
 import type { PrivateLabelReadV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { createUnservedHttpReadLedger } from '@/dev/testkit/harness/unservedHttpReads';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -89,6 +90,8 @@ beforeEach(async () => {
     const { Modal } = await import('@/modal');
     vi.mocked(Modal.confirm).mockReset().mockResolvedValue(false);
     vi.mocked(Modal.prompt).mockReset().mockResolvedValue(null);
+    unservedReads.reset();
+    unservedReads.reportOnFailure();
     spawnRequests.length = 0;
     projectionBoundaryRequests.length = 0;
     purposeInitializationRequests.length = 0;
@@ -123,7 +126,9 @@ afterEach(async () => {
     (await import('@/sync/domains/actionOperations/actionOperationStore')).actionOperationStore.reset();
 });
 installNewSessionScreenModelCommonModuleMocks();
+const unservedReads = createUnservedHttpReadLedger();
 const runtime = installSessionPaneRuntimeTestHarness({
+    unservedReads,
     sessionId: 'created-session',
     credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: 'account-a', tokenEpoch: 0,
         provenance: AuthTokenProvenanceSchema.parse({ v: 1, kind: 'account', authority: 'present_user' }),
@@ -644,7 +649,9 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 expect(original.composerDocumentRevision !== refreshed.composerDocumentRevision).toBe(cause.startsWith('Send composer flush'));
                 expect(before).toBe(after);
             }
-            expect(spawnRequests).toHaveLength(preserved ? 1 : 0);
+            const { Modal } = await import('@/modal');
+            expect(spawnRequests, JSON.stringify({ alerts: vi.mocked(Modal.alert).mock.calls, projectionBoundaryRequests }))
+                .toHaveLength(preserved ? 1 : 0);
             if (cause === 'Send composer flush with retained attempt') {
                 const { buildManualSessionCreationKey } = await import('@/sync/ops/actions/sessionSpawnNewAction');
                 expect(spawnRequests[0].creationKey).not.toBe(buildManualSessionCreationKey('obsolete-attempt'));

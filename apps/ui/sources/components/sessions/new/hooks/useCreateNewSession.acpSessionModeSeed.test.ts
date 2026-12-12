@@ -30,12 +30,14 @@ import { BROWSER_BRIDGE_ATTACH_TAB_ACTION_ID } from '@happier-dev/protocol/actio
 import { BrowserBridgeAttachTabInputV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
 import { TRIAGE_APP_PAGE_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createUnservedHttpReadLedger } from '@/dev/testkit/harness/unservedHttpReads';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createPromptDocInLibrary } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import type { HomeCredentialWriteRollback } from '@/auth/storage/tokenStorage';
 import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV2RequestSchema, ActionOperationGetV1ResponseSchema,
   type ActionOperationGetV2Request, type ActionOperationGetV1Response } from '@happier-dev/protocol/actions/operations/v1';
 
+const unservedReads = createUnservedHttpReadLedger();
 const localStorageBoundary = installLocalStorageMock();
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -187,7 +189,7 @@ async function createHarness() {
           canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
         });
       }
-      return Response.json({ error: 'not_found' }, { status: 404 });
+      return unservedReads.refuse(init?.method ?? 'GET', String(url));
     }),
   });
   let account = await restoreAccount();
@@ -410,6 +412,8 @@ afterAll(async () => {
 
 describe('useCreateNewSession (ACP mode seeding)', () => {
   beforeEach(() => {
+    unservedReads.reset();
+    unservedReads.reportOnFailure();
     modalAlertSpy.mockReset();
     modalConfirmSpy.mockReset();
     modalConfirmSpy.mockResolvedValue(false);

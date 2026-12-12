@@ -3,6 +3,8 @@ import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderHook } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createAuthoringMemoryHttpBoundary } from '@/dev/testkit/mocks/authoringMemoryHttp';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { buildNewSessionAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
@@ -11,7 +13,7 @@ import { installNewSessionScreenModelCommonModuleMocks } from './newSessionScree
 import type { useCreateNewSession } from './useCreateNewSession';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { writePersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readLastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
@@ -33,6 +35,7 @@ beforeEach(() => {
 });
 installNewSessionScreenModelCommonModuleMocks();
 const runtime = installSessionPaneRuntimeTestHarness({
+    credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
     request: async (...args: Parameters<RuntimeFetch>) => {
         const [input, init] = args;
         const path = new URL(String(input)).pathname;
@@ -40,18 +43,9 @@ const runtime = installSessionPaneRuntimeTestHarness({
         if (path === '/v1/machines/m1') return Response.json({ machine: { id: 'm1', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } });
         return await authoringHttp.handle(input, init);
     },
-    configureSocket: (socket) => {
-        // Socket.IO is the external daemon boundary; no Action or Sync owner is replaced.
-        socket.connected = true;
-        vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event, payload) => {
-            if (event !== SOCKET_RPC_EVENTS.CALL) return { v: 1, ok: true, admittedSessionIds: [] };
-            if (!payload || typeof payload !== 'object' || !('method' in payload)
-                || typeof payload.method !== 'string' || !('params' in payload)) {
-                throw new Error('Malformed daemon RPC');
-            }
-            rpcRequests.push({ method: payload.method, params: payload.params });
-            return { ok: false, error: 'RPC method not found', errorCode: 'METHOD_NOT_FOUND' };
-        });
+    rpc: async (method, params, machineId) => {
+        rpcRequests.push({ method: `${machineId}:${method}`, params });
+        throw new RpcError('RPC method not found', RPC_ERROR_CODES.METHOD_NOT_FOUND);
     },
 });
 
@@ -62,8 +56,8 @@ async function mount(overrides: Partial<CreateParams> = {}) {
     const { storage } = await import('@/sync/domains/state/storageStore');
     const { useCreateNewSession: owner } = await import('./useCreateNewSession');
     const machine = createMachineFixture({ id: 'm1' });
-    storage.getState().applyMachines([machine], true, { sourceServerId: runtime.serverId });
     const scope = { serverId: runtime.serverId, accountId: 'account-a' };
+    await publishMachineInventoryForTest(scope, [machine]);
     const router = { push: vi.fn(), replace: vi.fn() };
     const disableDraftPersistence = vi.fn();
     const params: CreateParams = {

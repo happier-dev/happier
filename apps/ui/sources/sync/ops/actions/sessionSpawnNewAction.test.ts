@@ -493,6 +493,15 @@ type FailureMessageKeyResolver = (result: Readonly<{
 type ResultFailureMessageKeyResolver = typeof import('./sessionSpawnFailurePresentation').resolveSessionSpawnNewResultFailureMessageKey;
 
 describe('session.spawn_new Action failure presentation', () => {
+    it('keeps the typed pool refusal inside the canonical spawn settlement', () => {
+        const code = 'multi_provider_pool_unavailable';
+        const message = sessionSpawnNewAction.resolveSessionSpawnNewResultFailureMessage({
+            type: 'error', code: 'target_unavailable', retryable: false,
+            failureCause: { phase: 'session.multi_provider_pool', errorClass: 'Error', errorCode: code, httpStatus: null },
+        });
+        expect(message).toContain(t('multiProviderPools.missingPool'));
+        expect(message).toContain(code);
+    });
     it.each([
         ['policy_denied_field', 'limits.allowedAgents', 'organizationPolicy.launchAgentRefused'],
         ['permission_exceeds_ceiling', 'limits.permissionCeiling', 'organizationPolicy.launchPermissionRefused'],

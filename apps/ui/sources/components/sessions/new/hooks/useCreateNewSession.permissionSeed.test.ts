@@ -7,15 +7,20 @@ import { createMachineFixture, createMachineReadBatchResponseFixture, createPlai
 import { createSessionListSourceFixture, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createEmptyAccountBootstrapHttpResponse, createEmptyAccountMigrationCensusHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createUnservedHttpReadLedger } from '@/dev/testkit/harness/unservedHttpReads';
+import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
+import { ConnectedAccountCatalogRowReadResponseV1Schema, emptyConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import React from 'react';
 import { createAuthoringMemoryHttpBoundary } from '@/dev/testkit/mocks/authoringMemoryHttp';
 import { createNewSessionPromptStore } from '@/components/sessions/new/hooks/screenModel/newSessionPromptStore';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
-import { buildNewSessionAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
+import { buildNewSessionAuthoringDraft, buildNewSessionAuthoringDraftFromTempData } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import type { PermissionMode, ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import type { Settings } from '@/sync/domains/settings/settings';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { NewSessionAutomationDraft } from '@/sync/domains/automations/automationDraft';
 import type { UseMachineEnvPresenceResult } from '@/hooks/machine/useMachineEnvPresence';
 import { normalizeSessionAuthoringConnectedServices } from '@/sync/domains/sessionAuthoring/sessionAuthoringNormalization';
@@ -54,6 +59,7 @@ import {
     ProfileRowReadResponseV1Schema, type ProfileRecordV1,
 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 
 import { installNewSessionScreenModelCommonModuleMocks, selectNewSessionTestHome } from './newSessionScreenModelTestHelpers';
 
@@ -190,6 +196,7 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
     const modalAlertSpy = vi.fn((..._args: unknown[]) => {});
     const modalConfirmSpy = vi.fn(async () => false);
     let poolResolveMachineId: string | null = null;
+    const servedMachines = new Map<string, Machine>();
     const poolResolveRequests: unknown[] = [];
     const captureSessionSpawnNewRequest = (request: SessionSpawnNewRpcRequest): void => {
         sessionSpawnNewRpcRequest.value = request;
@@ -204,10 +211,12 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
             request: SessionSpawnNewRpcRequest,
         ): Promise<SessionSpawnNewSuccessResult> => {
             captureSessionSpawnNewRequest(request);
-            createdSessions.set(sessionId, createPlainSessionCurrentProjectionRecordFixture({
+            const created = createPlainSessionCurrentProjectionRecordFixture({
                 id: sessionId,
                 metadata: { path: '/tmp', host: 'test-machine', machineId: request.machineId },
-            }));
+            });
+            createdSessions.set(sessionId, created);
+            sessionMetadata.replaceSession(sessionId, created);
             return {
                 type: 'success',
                 disposition: 'created',
@@ -236,6 +245,9 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
     const authoringMemoryHttp = createAuthoringMemoryHttpBoundary();
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: accountMode });
     const profileRows = new Map<string, ProfileRecordV1>();
+    const unservedReads = createUnservedHttpReadLedger();
+    unservedReads.reportOnFailure();
+    const sessionMetadata = createSessionMetadataHttpBoundary(() => ({}));
     const fetchSpy = vi.fn(createSessionReadBatchFetchBoundary(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const authoringResponse = await authoringMemoryHttp.handle(input, init);
         if (authoringResponse) return authoringResponse;
@@ -271,6 +283,13 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
                 sessions: [...createdSessions.values()], nextCursor: null, hasNext: false,
             }));
         }
+        if (method === 'PATCH' && /^\/v2\/sessions\/[^/]+$/.test(path)) {
+            const patched = sessionMetadata.handle(url, init ?? { method, body: input instanceof Request ? await input.clone().text() : undefined });
+            if (patched) return patched;
+        }
+        if (method === 'GET' && /^\/v1\/sessions\/[^/]+\/messages$/.test(path)) return Response.json({ messages: [], hasMore: false });
+        if (path === '/v1/account/entity-rows/connected-accounts/purposes') return Response.json(ConnectedAccountCatalogRowReadResponseV1Schema.parse({
+            status: 'present', revision: 1, content: { t: 'plain', v: emptyConnectedAccountCatalogRecordV1('purposes') } }));
         const sessionRead = /^\/v2\/sessions\/([^/]+)$/.exec(path);
         if (sessionRead && method === 'GET') {
             const session = createdSessions.get(decodeURIComponent(sessionRead[1]));
@@ -283,7 +302,7 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
             return Response.json({ ok: true });
         }
         if (path === '/v1/machines/read-batch' && method === 'POST') {
-            return createMachineReadBatchResponseFixture(init?.body, id => id === 'm1' ? createPlainMachineRowFixture({ id, accountId }) : null);
+            return createMachineReadBatchResponseFixture(init?.body, id => id === 'm1' ? createPlainMachineRowFixture({ id, accountId, machine: servedMachines.get(id) }) : null);
         }
         if (path === '/v1/machines/pools/resolve' && method === 'POST' && poolResolveMachineId) {
             const body = input instanceof Request ? await input.clone().text() : String(init?.body);
@@ -295,7 +314,7 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
         if (url.endsWith('/v1/machines/m1')) {
             return Response.json({ machine: createPlainMachineRowFixture({ id: 'm1', accountId }) });
         }
-        if (url.endsWith('/v1/machines/m1/access')) {
+        if (path === '/v1/machines/m1/access') {
             const custodian = { accountId, displayName: 'Test Account' };
             return Response.json(MachineAccessGrantsListResponseV1Schema.parse({
                 machineId: 'm1', custodian,
@@ -371,7 +390,9 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
             lastCreatedAutomation = created;
             return Response.json(created);
         }
-        return Response.json({ error: 'not_found' }, { status: 404 });
+        const bootstrapResponse = createEmptyAccountMigrationCensusHttpResponse(path, init) ?? createEmptyAccountBootstrapHttpResponse(path, init);
+        if (bootstrapResponse) return bootstrapResponse;
+        return unservedReads.refuse(method, url);
     }));
 
     installNewSessionScreenModelCommonModuleMocks({
@@ -530,6 +551,7 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
     const defaultSpawn = sessionSpawnNewRpcSpy.getMockImplementation()!;
     return {
         async reset() {
+            unservedReads.reset();
             authoringMemoryHttp.reset();
             artifacts.clear();
             createdSessions.clear();
@@ -611,11 +633,13 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
         fetchSpy,
         poolResolveRequests,
         setPoolResolveMachineId(machineId: string) { poolResolveMachineId = machineId; },
+        serveMachine(machine: Machine) { servedMachines.set(machine.id, machine); },
         storage: scopeStorage,
         setLocalSearchParams(nextParams: Record<string, string | string[] | undefined>) {
             routerSearchParamsState.value = { ...nextParams };
         },
         captured,
+        unservedReads,
         automationCaptured,
         modalAlertSpy,
         modalConfirmSpy,
@@ -720,8 +744,10 @@ describe('useCreateNewSession permission seeding', () => {
         }
     });
 
-    it.each([true, false])('passes continuation intent and canonical permissions into the strict Action request (%s)', async continuation => {
+    it.each([true, false])('passes continuation intent with qualified Project context and canonical permissions into the strict Action request (%s)', async continuation => {
         const { useCreateNewSession, captured, modalAlertSpy } = await setupUseCreateNewSessionHarness();
+        const projectContext = { projectRef: { serverId: 'server-a', projectKey: 'project-a' },
+            sourceRef: { serverId: 'server-a', sourceId: 'source-a' } };
 
         let handleCreateSession: null | (() => Promise<void>) = null;
         const settings = { experiments: false } as unknown as Settings;
@@ -748,6 +774,8 @@ describe('useCreateNewSession permission seeding', () => {
                 recentMachinePaths: [],
                 agentType: 'codex',
                 backendTarget: { kind: 'backend', backendId: 'codex' },
+                authoringDraft: buildNewSessionAuthoringDraftFromTempData({ prompt: '', agentType: 'codex', projectContext }),
+                managedDefaultsContext: buildManagedSessionDefaultsContext({}),
                 permissionMode: 'acceptEdits' as unknown as PermissionMode,
                 modelMode: 'default' as ModelMode,
                 promptStore: createNewSessionPromptStore(''),
@@ -789,6 +817,7 @@ describe('useCreateNewSession permission seeding', () => {
         );
         await next.unmount();
         expect(captured.value?.permissionMode).toBe('safe-yolo');
+        expect(captured.value?.projectContext).toEqual(projectContext);
         expect(captured.value?.sourceContext).toEqual({ v: 1, kind: 'session_replay', sourceSessionId: 'parent',
             forkPoint: { type: 'latest' }, ...(continuation ? { continuation: true } : {}) });
         expect(typeof captured.value?.configuration?.permissionIntent.updatedAtMs).toBe('number');
@@ -1089,7 +1118,7 @@ describe('useCreateNewSession permission seeding', () => {
         ['different Home', 'server-b', 'm1', true, false],
         ['different Machine', 'server-a', 'm2', true, false],
     ] as const)('emits Machine Pool origin only for a %s', async (_case, originServerId, originMachineId, supportsOrigin, expectedOrigin) => {
-        const { useCreateNewSession, captured, storage } = await setupUseCreateNewSessionHarness();
+        const { useCreateNewSession, captured, storage, serveMachine, modalAlertSpy } = await setupUseCreateNewSessionHarness();
         let handleCreateSession: null | (() => Promise<void>) = null;
         const poolId = '3a948f0c-bc30-491c-b764-37f0e6744d1f';
         const selectedMachine = createMachineFixture({
@@ -1099,6 +1128,7 @@ describe('useCreateNewSession permission seeding', () => {
                 : null,
         });
         storage.getState().applyMachines([selectedMachine], true, { sourceServerId: 'server-a' });
+        serveMachine(selectedMachine);
         const authoringDraft = buildNewSessionAuthoringDraft({
             executionTarget: {
                 kind: 'machine',
@@ -1172,7 +1202,7 @@ describe('useCreateNewSession permission seeding', () => {
         });
 
         if (expectedOrigin) {
-            expect(captured.value?.placementOrigin).toEqual({ kind: 'machine_pool', poolId });
+            expect(captured.value?.placementOrigin, JSON.stringify(modalAlertSpy.mock.calls)).toEqual({ kind: 'machine_pool', poolId });
         } else {
             expect(captured.value).not.toHaveProperty('placementOrigin');
         }
@@ -1638,7 +1668,9 @@ describe('useCreateNewSession permission seeding', () => {
         });
 
         // The launch dialog passes its optional buttons through; `undefined` keeps the default OK.
-        expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'newSession.failedToStart', undefined);
+        // e5c68e969e6 gives this pre-flight refusal its own typed code and message.
+        expect(modalAlertSpy).toHaveBeenCalledWith('common.error',
+            'errors.errorWithCode(message=newSession.targetHomeUnavailable,code=session_target_home_unavailable)', undefined);
         expect(captured.value).toBeNull();
     });
 

@@ -16,6 +16,7 @@ import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent
 import { createDeferred, createPlainAccountEncryptionCurrentnessFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createExistingSessionDirectoryPreflightResult, createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createUnservedHttpReadLedger } from '@/dev/testkit/harness/unservedHttpReads';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionListSourceFixture, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -44,6 +45,8 @@ const resolveSavedSecretReference = (ref: string): SavedSecretReferenceResolutio
 
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+const unservedReads = createUnservedHttpReadLedger();
 
 const socketRpcBoundary = vi.hoisted(() => ({
   respond: null as ((method: string, input: unknown) => Promise<unknown>) | null,
@@ -239,10 +242,11 @@ async function createHarness() {
     if (new URL(url).pathname === '/v1/machines/read-batch' && init?.method === 'POST') {
       return createMachineReadBatchResponseFixture(init.body, id => id === 'm1' ? machineRow : createPlainMachineRowFixture({ id, accountId: 'account-a' }));
     }
-    const machineId = new URL(url).pathname.match(/^\/v1\/machines\/([^/]+)(?:\/access)?$/)?.[1];
-    if (machineId && !url.endsWith('/access')) return Response.json({ machine: machineId === 'm1' ? machineRow : createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' }) });
+    const machinePath = new URL(url).pathname;
+    const machineId = machinePath.match(/^\/v1\/machines\/([^/]+)(?:\/access)?$/)?.[1];
+    if (machineId && !machinePath.endsWith('/access')) return Response.json({ machine: machineId === 'm1' ? machineRow : createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' }) });
     // Session creation reads current Machine custody through the real HTTP owner.
-    if (machineId && url.endsWith('/access')) return Response.json(MachineAccessGrantsListResponseV1Schema.parse({
+    if (machineId && machinePath.endsWith('/access')) return Response.json(MachineAccessGrantsListResponseV1Schema.parse({
       machineId, custodian: { accountId: 'account-a', displayName: 'Test Account' },
       access: { custodian: { accountId: 'account-a', displayName: 'Test Account' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
       canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
@@ -263,7 +267,7 @@ async function createHarness() {
       } });
     }
     if (url.endsWith('/health') || url.endsWith('/v1/auth/ping')) return Response.json({ ok: true });
-    return Response.json({ error: 'not_found' }, { status: 404 });
+    return unservedReads.refuse(init?.method ?? 'GET', url);
   });
   const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-a' })).toString('base64url')}.signature`;
   vi.spyOn(sync, 'sendMessage');
@@ -749,6 +753,8 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     vi.restoreAllMocks();
   });
   beforeEach(() => {
+    unservedReads.reset();
+    unservedReads.reportOnFailure();
     // Launches use real asynchronous batch dispatch; only the asserted clock is synthetic.
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-02-05T00:00:00.000Z'));

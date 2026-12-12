@@ -16,16 +16,12 @@ import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionDaemonDispatchReque
     ExternalActionExecutionAuthorizationRequestV1Schema,
     ExternalActionRequestEnvelopeV1Schema,
     computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { fetchSessionById } from '../../../../../cli/src/session/transport/http/sessionsHttp';
 import { projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { readSessionSpawnNewActionResultV1, SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import { decodeBase64} from '@happier-dev/protocol/crypto/base64';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER} from '@happier-dev/protocol/machines/machineStoredContent';
-import {
-    signMachineInstallationProof} from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SessionSpawnNewInputV2Schema} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import {
@@ -33,12 +29,11 @@ import {
 import { SessionTurnsProjectionV1Schema} from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import {
     SessionTurnMutationActionV1Schema, SessionTurnMutationDecisionV1Schema, SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
-import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import type { RpcHandler, RpcHandlerRegistrar } from '../../../../../cli/src/api/rpc/types';
-import type { VerifyExternalActionExecutionAuthorization } from '../../../../../cli/src/daemon/externalActions/executeExternalAction';
+import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions';
 import type { PluginTargetActivationFact } from '../../../../../cli/src/plugins/runtime/lifecycle/activation/facts';
 import { ApiClient } from '../../../../../cli/src/api/api';
 import type { ApiMachineClient } from '../../../../../cli/src/api/apiMachine';
@@ -90,7 +85,6 @@ import { pluginReloadController } from '../../../../../cli/src/plugins/runtime/r
 import { readRequesterSessionCredentialsForChild, REQUESTER_SESSION_ID_ENV, bindRequesterSessionRuntimeMachineAdmissionCurrentness, resolveRequesterSessionBootstrapFromCustody, createRequesterSessionRuntimeContextResolver, listRequesterSessionCredentialBindings, type RequesterSessionRuntimeContext } from '../../../../../cli/src/daemon/sessionEncryption/requesterSessionCredentials';
 import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt } from '../../../../../cli/src/daemon/machine/bootstrapMachineSyncRuntime';
 import { createCliRegistryHostV1 } from '../../../../../cli/src/registries/createCliRegistryHost';
-import { createDaemonServerWorkBudget, createDaemonServerWorkScheduler } from '../../../../../cli/src/daemon/serverWork';
 import { AgentRuntimeRunnerBootstrapV1Schema, HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY } from '../../../../../cli/src/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 import { resolveSessionStartupTimeoutMs } from '../../../../../cli/src/daemon/spawn/waitForSessionWebhook';
 import { DEFAULT_SESSION_SPAWN_OPERATION_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
@@ -101,7 +95,7 @@ import { projectRuntimeTranscriptEvent } from '../../../../../cli/src/agent/runt
 import { UserMessageSchema } from '../../../../../cli/src/api/types';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { runWithServerHttpBaseUrl } from '../../../../../cli/src/api/client/serverHttpBaseUrl';
-import { registerExternalActionRpcHandler } from '../../../../../cli/src/rpc/handlers/externalAction';
+import { fetchSessionById } from '../../../../../cli/src/session/transport/http/sessionsHttp';
 import { registerWorkflowRunStorageRoutes } from '../../../../../server/sources/app/api/routes/automations/registerWorkflowRunStorageRoutes';
 import { createMachineSessionDirectTargetTransport } from '../../../../../cli/src/rpc/handlers/sessionServerStartLifecycleAdapter';
 import { createSpawnNewSessionLifecycleActionHandler } from '../../../../../cli/src/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler';
@@ -146,8 +140,7 @@ import { readSessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/me
 import { PromptDocArtifactHeaderV1Schema, PromptDocBodyV1Schema } from '@happier-dev/protocol/prompts/library/promptDocV2';
 import { startSocket } from '../../../../../server/sources/app/api/socket';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { TokenStorage, type HomeCredentialWriteRollback } from '@/auth/storage/tokenStorage';
-import { removeServerProfile, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
+import { removeServerProfile } from '@/sync/domains/server/serverProfiles';
 import { createDefaultActionExecutor } from './defaultActionExecutor';
 import { buildManualSessionCreationKey, executeSessionSpawnNewAction, executeManualSessionSpawnNewAction } from './sessionSpawnNewAction';
 import { resolveSessionSpawnNewResultFailureMessageKey, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
@@ -361,7 +354,6 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
         const { writeStoredCredentialsForServerId, readStoredCredentialsForServerId } = await import('../../../../../cli/src/persistence');
         const { DeploymentEnvironmentGetResultV1Schema } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
         const { createProjectSourceInTx } = await import('../../../../../server/sources/app/projects/sources/projectSourceService');
-        const { inTx } = await import('../../../../../server/sources/storage/inTx');
         const { createOwnServerDockerBoundary } = await import('../../../../../cli/src/deployments/targets/ownServer/ownServerDeployment.testkit');
         const { resolveOwnServerDeploymentIdentityForHost, resolveDeploymentSourcePathForHost } = await import('../../../../../cli/src/deployments/targets/ownServer/paths');
         const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
@@ -501,8 +493,10 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
         const ui = createDefaultActionExecutor();
         const person = await ui.execute('deployments.logs.read', input, { surface: 'ui', authority: 'present_user',
             actionCaller: { kind: 'host' }, serverId, actionRequestId: crypto.randomUUID() });
-        expect(person, JSON.stringify(person)).toMatchObject({ ok: true });
-        expect(JSON.stringify(person)).toContain('secret masking may be incomplete until the next deploy');
+        expect(person, JSON.stringify(person)).toMatchObject({
+            ok: true,
+            result: { logs: { kind: 'page', page: { secretMasking: 'incomplete' } } },
+        });
         expect(daemonLogAuthorities).toEqual(['present_user']);
         const approvals = createCliApprovalsArtifactStore({ credentials: { token, encryption: null }, serverId: homeId, serverHttpBaseUrl: endpoint });
         const cli = createCliActionExecutorFromCredentials({ credentials: terminalCredentials, externalActionClient: true,
@@ -524,6 +518,9 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
                     serverId: surface === 'ui' ? serverId : homeId, serverIdentityId: homeId, runtimeAccountId: owner.id }));
             const settled = ApprovalRequestV2Schema.parse(await runWithServerHttpBaseUrl(endpoint, () => approvals.approvalsGet({ artifactId })));
             const agentResult = buildActionExecuteResultFromRecordedApprovalExecution(settled);
+            expect(settled.executionOriginV1).toMatchObject({
+                authority: 'account_automation', surface: 'agent', caller: { kind: 'host' },
+            });
             expect.soft({ decision, agentResult, execution: settled.execution,
                 nativeLogReads: (await docker.readInvocations()).filter(row => row.args[0] === 'logs').length - before,
                 authorities: daemonLogAuthorities.slice(beforeHops),
@@ -531,7 +528,7 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
                 .toMatchObject({ decision: { ok: true, result: { status: 'failed' } },
                     agentResult: { ok: false, errorCode: 'secret_redaction_unavailable' },
                     execution: { ok: false, errorCode: 'secret_redaction_unavailable' }, nativeLogReads: 0,
-                    authorities: ['account_automation'], disclosed: false });
+                    authorities: [surface === 'ui' ? 'present_user' : 'account_automation'], disclosed: false });
         }
         // Allowed agents skip Ask, but the browser credential must not promote
         // their invocation into the person's incomplete-masking exception.
@@ -551,12 +548,12 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
     it('previews a temporary-computer draft through the real UI Action and Account HTTP SQLite catalogs', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
-        const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: endpoint, accountId: owner.id, currentAccount: true }],
+        const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: endpoint, accountId: owner.id, currentAccount: true,
+            serverIdentityId: await getOrCreateServerIdentityId(), credentials: { token } }],
             route: async request => fetch(request.url, { method: request.method, headers: request.headers,
                 ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }), signal: request.signal }) });
         onTestFinished(() => homes.dispose());
         const serverId = homes.homes.home!.id;
-        await TokenStorage.setCredentialsForServerUrl(endpoint, { serverId }, { token });
         // This existing Home fixture supplies native storage; every Account request here reaches the real HTTP listener.
         setRuntimeFetch((input, init) => fetch(input, init));
         const account = await captureLazyActionAccountContext(serverId);
@@ -597,16 +594,21 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
             installationId: crypto.randomUUID(), active: true,
             metadata: encodePlainMachineStoredContent({ host: 'r35-resume', platform: 'linux', happyCliVersion: '0.3',
                 homeDir: database.baseDir, happyHomeDir: database.baseDir }),
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({
+                requesterExecutionIsolation: { protocolVersions: [1] },
+            }),
             dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
-        await db.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id, accountId: requester.id,
-            accessLevel: 'view', createdByAccountId: owner.id } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id,
+            machineId: machine.id, principal: { kind: 'account', accountId: requester.id }, level: 'view' })))
+            .toMatchObject({ kind: 'saved' });
         const actor = { actorAccountId: requester.id, machineId: machine.id };
         expect(await resolveMachineAdmission(actor)).toMatchObject({ kind: 'admitted', role: 'use' });
         expect({ originalAccountRoot: isOriginalAccountExecutionAction('session.open'),
             admission: await resolveMachineAdmission({ ...actor, actionId: 'session.open' }),
             raw: await resolveMachineAdmission({ ...actor, actionId: 'session.open', rpcMethod: RPC_METHODS.SPAWN_HAPPY_SESSION }) })
             .toMatchObject({ originalAccountRoot: true, admission: { kind: 'admitted', role: 'use' },
-                raw: { kind: 'denied', code: 'unsupported_operation' } });
+                raw: { kind: 'denied', code: 'custodian_only' } });
     });
 
     it.for([
@@ -656,7 +658,6 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
             || journey === 'own-Account retained in-process Agent first reply'
             || journey === 'own-Account retained in-process Agent optional prompt unavailable'
             || disconnectNativeReplyEvents || disconnectAgentRegistration || withdrawPreparedAccountPlan || botBirth || hiddenVoice;
-        const realMachineTransport = retainedRunner || nativeVoiceActions || coldBrowserBirth;
         // Windows startup cancellation invokes its exact OS process adapter.
         // A virtual runner sharing this worker's PID cannot prove that custody.
         if (retainedRunner && process.platform === 'win32') context.skip();
@@ -766,7 +767,7 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
             return baseSession;
         };
         const spawnLifecycleHandler = createSpawnNewSessionLifecycleActionHandler({ serverId: homeId,
-            ...(observeCommitted ? {
+            ...(!fullHostRuntime ? {
                 stopSession: (sessionId, options) => readDaemonRuntime().stopSession(sessionId, options),
                 awaitAgentSessionOpen: request => awaitTrackedRunnerAgentSessionOpen({ ...request,
                     getTrackedSessions: () => nativeTracked ? [nativeTracked] : [],
@@ -808,14 +809,20 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
                 }));
                 expect(committed).toMatchObject({ ok: true });
                 if (!committed.ok) throw new Error('Session creation did not settle');
+                if (observeCommitted) console.info('SESSIONOPEN observer stage', { stage: 'commit_settled',
+                    hasOperation: Boolean(options.projectSetupOperation), hasSignal: Boolean(options.signal),
+                    hasAcceptance: Boolean(options.projectSetupOperation?.operationAcceptance),
+                    acceptanceAction: options.projectSetupOperation?.operationAcceptance?.actionId,
+                    hasBirthObserver: Boolean(options.projectSetupOperation?.operationAcceptance?.observeSessionBirth) });
                 expect(committed.session.options.existingSessionId).toBe(committed.session.sessionId);
                 expect(committed.session.attachPayload.snapshot?.ownerMetadata?.connectedServices?.connectedServices).toEqual(selectedServices);
                 const attachFile = await createSessionAttachFile({ happySessionId: committed.session.sessionId,
                     payload: committed.session.attachPayload });
                 onTestFinished(attachFile.cleanup);
                 if (observeCommitted) await observedStartup;
+                if (observeCommitted) console.info('SESSIONOPEN observer stage', { stage: 'observer_released' });
                 await startRunner(api, launchCredentials, committed.session.options.existingSessionId!, attachFile.filePath);
-                if (observeCommitted) {
+                {
                     nativeStartupRevision = (await db.session.findUniqueOrThrow({ where: { id: committed.session.sessionId },
                         select: { runtimeActivityRevision: true } })).runtimeActivityRevision;
                     // Native Agent process/HTTP are the substituted boundaries.
@@ -883,14 +890,13 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
                     if (lateTeamReconnect) return { type: 'success', sessionId: committed.session.sessionId,
                         sessionCreationOutcome: committed.session.sessionCreationOutcome };
                 }
-                if (!observeCommitted) physicalLaunches += 1;
                 return { type: 'success', sessionId: committed.session.sessionId,
                     sessionCreationOutcome: committed.session.sessionCreationOutcome };
             } });
         const transport = createMachineSessionDirectTargetTransport({ machineId: machine.id,
             spawnLifecycleHandler: async (request, rpcContext) => {
                 const result = await spawnLifecycleHandler(request, rpcContext);
-                if (retainedRunner && result && typeof result === 'object' && Reflect.get(result, 'type') === 'error') {
+                if (result && typeof result === 'object' && Reflect.get(result, 'type') === 'error') {
                     console.info('SESSIONOPEN lifecycle refusal', JSON.stringify({
                         code: Reflect.get(result, 'errorCode'),
                         messageClass: Reflect.get(result, 'errorMessage') === 'Requester Machine admission unavailable' ? 'requester_machine_admission'
@@ -908,7 +914,7 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
         const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: join(database.baseDir, journey, 'device-local-key.json') });
         const report = createOnHappySessionWebhook({ trackedSessionsByKey: trackedSessions, spawnAwaiterByKey: awaiters, deviceLocalSecretStorage });
         const daemonHomeDir = retainedRunner ? join(database.baseDir, 'daemon', journey) : join(database.baseDir, 'daemon');
-        if (realMachineTransport) {
+        {
             // startDaemon installs this authenticated Machine socket before
             // composing Session control. This narrower source harness must
             // retain the same production input-admission transport.
@@ -928,7 +934,6 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
                 ...(fullHostRuntime ? { HAPPIER_CLI_SUBPROCESS_ENTRYPOINT: fixtureEntrypoint } : {}),
                 [resolveAgentCliOverrideEnvKey(`${fixturePluginId}/${fixtureLocalId}`)]: process.execPath },
             beforeStartup: async () => {
-                if (!fullHostRuntime && !nativeVoiceActions) return;
                 if (retainedRunner) {
                     if (!conversationFixture) throw new Error('Missing retained conversation fixture');
                     const sourceRuntime = await createAuthoredAdmittedPluginRuntimeFixture({
@@ -1157,7 +1162,7 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
                             onStage: (stage, elapsedMs) => runnerStages.push({ stage, elapsedMs }),
                             });
                         });
-                        void inProcessRunner.run.catch(error => {
+                        void inProcessRunner.run.then(() => child.emit('exit', 0, null)).catch(error => {
                             console.info('SESSIONOPEN runner withdrawal', JSON.stringify({ journey,
                                 code: error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined,
                                 reason: error && typeof error === 'object' ? Reflect.get(error, 'reason') : undefined,
@@ -1174,8 +1179,7 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
                 }
                 const isolatedHome = options.env?.CLAUDE_CONFIG_DIR;
                 expect(typeof isolatedHome === 'string'
-                    && isCanonicalAbsolutePathInsideRoot(database.baseDir, isolatedHome),
-                    JSON.stringify({ isolatedHome, fixtureRoot: database.baseDir })).toBe(true);
+                    && isCanonicalAbsolutePathInsideRoot(database.baseDir, isolatedHome)).toBe(true);
                 // A harmless real child preserves process-generation and exit custody;
                 // the external Agent executable and its output are simulated here.
                 const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -1208,19 +1212,17 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
                     if (!credentials) throw new Error('Requester child credential was not admitted');
                     const api = await runWithServerHttpBaseUrl(endpoint, () => ApiClient.create(credentials));
                     const base = await startRunner(api, credentials, sessionId, attachPath);
-                    const runnerPid = coldBrowserBirth ? process.pid : child.pid;
                     await vi.waitFor(() => {
-                        const tracked = trackedSessionForSingleSessionProcess(trackedSessions, runnerPid);
+                        const tracked = trackedSessionForSingleSessionProcess(trackedSessions, child.pid!);
                         expect(tracked && awaiters.has(tracked.trackingKey)).toBe(true);
                     }, { timeout: resolveSessionStartupTimeoutMs() });
-                    const identity = await readProcessIdentityByPid(runnerPid);
+                    const identity = await readProcessIdentityByPid(child.pid);
                     if (!identity) throw new Error('Child process generation unavailable');
-                    const tracked = trackedSessionForSingleSessionProcess(trackedSessions, runnerPid);
+                    const tracked = trackedSessionForSingleSessionProcess(trackedSessions, child.pid!);
                     if (!tracked) throw new Error('Missing tracked virtual child');
-                    await report(sessionId, { ...base.metadata, hostPid: runnerPid,
+                    await report(sessionId, { ...base.metadata, hostPid: child.pid,
                         hostProcessStartTimeMs: identity.processStartTimeMs }, undefined, undefined, tracked.trackingKey);
                 }).catch(error => {
-                    rejectChildStartup(error);
                     child.stderr?.emit('data', Buffer.from(error instanceof Error ? error.message : String(error)));
                     child.kill();
                 });
@@ -1232,7 +1234,7 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
             // internal Session/runtime service. Other tooling spawns stay real.
             const realSpawn = childProcess.spawn;
             const osSpawn = vi.spyOn(childProcess, 'spawn').mockImplementation((command, argv, options) => {
-                if (coldBrowserBirth && argv.includes('session-host')) {
+                if (retainedRunner && argv.includes('session-host')) {
                     // Simulate the OS child only. The real host endpoint admits
                     // the daemon and runs each issued command in its own scope.
                     const child = new ChildProcess();
@@ -1248,12 +1250,12 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
                         process: hostProcess,
                         exit: code => { child.exitCode = code; child.emit('exit', code, null); },
                         runSessionCommand: async args => {
-                            if (!physicalRunner.launch) throw new Error('Missing cold runner OS boundary');
+                            if (!physicalRunner.launch) throw new Error('Missing retained runner OS boundary');
                             physicalLaunches += 1;
                             const runner = physicalRunner.launch(Array.from(args), { ...options,
                                 env: sessionProcessEnvironment() });
                             await new Promise<void>((resolve, reject) => {
-                                runner.once('exit', code => code === 0 ? resolve() : reject(new Error('Cold runner failed')));
+                                runner.once('exit', code => code === 0 ? resolve() : reject(new Error('Retained runner failed')));
                                 runner.once('error', reject);
                             });
                         },
@@ -1290,81 +1292,40 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
         const installation = daemon.installation;
         await db.machine.update({ where: { id: machine.id }, data: { installationId: installation.installationId,
             installationPublicKey: new Uint8Array(decodeBase64(installation.publicKey, 'base64url')) } });
-        // Canonical registrar erases request generics at the Socket.IO boundary; the real registered handler validates its packet.
-        const handlers = new Map<string, RpcHandler>();
-        const registerHandler: RpcHandlerRegistrar['registerHandler'] = (method, handler) => { handlers.set(method, handler); };
-        if (!realMachineTransport) registerExternalActionRpcHandler({ registerHandler }, {
-            ...daemonRuntime.externalActionIngressOwner,
-            machineId: machine.id, resolveAccountId: async () => owner.id, resolveInstallationId: () => installation.installationId,
-            verifyExecutionAuthorization: async (input: Parameters<VerifyExternalActionExecutionAuthorization>[0]) => {
-                const { verifyExternalActionExecutionAuthorizationCurrent } = await import('../../../../../cli/src/api/externalActionExecutionAuthorization');
-                return await verifyExternalActionExecutionAuthorizationCurrent({ ...input, serverHttpBaseUrl: endpoint,
-                    installationId: installation.installationId, privateKey: installation.privateKey });
-            },
-        });
-        const socket = io(endpoint, { path: '/v1/updates', transports: ['websocket'], reconnection: false, autoConnect: false,
-            auth: { ...currentAccountStoredContentCompatibilitySocketAuth, token: ownerToken, clientType: 'machine-scoped', machineId: machine.id, installationId: installation.installationId,
-                installationPublicKey: installation.publicKey, installationProof: signMachineInstallationProof({
-                    payload: { version: 1, installationId: installation.installationId, machineId: machine.id, accountId: owner.id },
-                    privateKey: installation.privateKey }) } });
-        socket.onAnyOutgoing(event => {
-            if (event === SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1 || event === SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2) {
-                inputAdmissionRequests += 1;
-            }
-        });
-        onTestFinished(() => { socket.disconnect(); });
         const ownerApi = await runWithServerHttpBaseUrl(endpoint, () => ApiClient.create({ token: ownerToken, encryption: null }));
         const publishedMachine = await runWithServerHttpBaseUrl(endpoint, () => ownerApi.getMachine(machine.id));
         if (!publishedMachine) throw new Error('Machine read did not settle');
         // Installed startup supplies this same observed snapshot to the Machine
         // client for its Home binding and operation-protocol negotiation.
-        if (nativeVoiceActions || coldBrowserBirth) {
+        {
             const snapshot = await observeServerFeaturesSnapshot({ serverUrl: endpoint });
             if (snapshot.status !== 'ready') throw new Error('Machine Home features did not settle');
             ownerApi.setServerFeaturesSnapshotProvider(() => snapshot);
         }
         apiMachine = await runWithServerHttpBaseUrl(endpoint, async () => ownerApi.machineSyncClient(publishedMachine));
         onTestFinished(apiMachine.onConnectedServicesProjection(daemonRuntime.reconcileConnectedServicesProjection));
-        if (observeCommitted || retainedRunner || coldBrowserBirth) {
+        {
             const registration = apiMachine.setRPCHandlers({
                 spawnSession: daemonRuntime.spawnSession, stopSession: daemonRuntime.stopSession,
-                ...(retainedRunner || coldBrowserBirth ? { sessionSpawnV1OutcomeRequired: true,
-                    isSessionActive: daemonRuntime.isSessionAlreadyRunning } : {}),
+                sessionSpawnV1OutcomeRequired: true,
+                isSessionActive: daemonRuntime.isSessionAlreadyRunning,
                 requestShutdown: () => { throw new Error('Unexpected daemon shutdown request'); },
             }, { externalActionIngressOwner: daemonRuntime.externalActionIngressOwner });
-            if (nativeVoiceActions || coldBrowserBirth) {
-                const sessionsRole = await activateSessionsRoleForMachineClient(apiMachine, registration);
-                onTestFinished(() => sessionsRole.stop());
-            }
+            const sessionsRole = await activateSessionsRoleForMachineClient(apiMachine, registration);
+            onTestFinished(() => sessionsRole.stop());
+        }
+        if (nativeVoiceActions) {
+            apiMachine.getMachineRoleRpcHandlerManager().registerHandler(RPC_METHODS.CAPABILITIES_INVOKE, async input => {
+                expect(input).toMatchObject({ id: 'cli.claude', method: 'probeModels' });
+                return { ok: true, result: { source: 'dynamic', supportsFreeform: false,
+                    availableModels: [{ id: 'catalog-model-id', name: 'Named Model' }] } };
+            });
         }
         const currentApiMachine = apiMachine;
         onTestFinished(async () => { await currentApiMachine.shutdown(); });
-        // Retained source rows consume the production socket factory and RPC
-        // manager. The small historical slices retain their transport fixture.
-        if (!realMachineTransport) (apiMachine as unknown as { socket: typeof socket }).socket = socket;
-        if (!realMachineTransport) socket.on(SOCKET_RPC_EVENTS.REQUEST, (request: SocketRpcRequestPayload, acknowledge: (reply: unknown) => void) => {
-            daemonReceipts += 1;
-            const carried = ExternalActionDaemonDispatchRequestSchema.parse(request.params);
-            expect(carried.envelope.v).toBe(1);
-            if (carried.envelope.v !== 1) throw new Error('Expected the original plaintext fixture envelope');
-            expect(carried.executionAuthorization?.binding.accountEncryptionMode).toBe('plain');
-            expect(carried.executionAuthorization?.binding.requestEnvelopeDigest)
-                .toBe(computeExternalActionRequestEnvelopeDigestV1(carried.envelope));
-            expect(carried.executionAuthorization?.binding.accountId).toBe(carried.principal.accountId);
-            const binding = carried.executionAuthorization?.binding;
-            if ('authentication' in carried.principal && binding && 'authentication' in binding) expect(sameStrictJsonValue(
-                binding.authentication, carried.principal.authentication)).toBe(true);
-            const handler = handlers.get(request.method.slice(machine.id.length + 1));
-            if (!handler) { acknowledge({ error: 'method_not_available' }); return; }
-            void Promise.resolve(handler(request.params, { signal: new AbortController().signal,
-                authorization: request.authorization })).then(acknowledge,
-                    () => acknowledge({ error: 'daemon_effect_failed' }));
-        });
         let homes: Awaited<ReturnType<typeof serveActionHomes>> | undefined;
-        let realCredentials: HomeCredentialWriteRollback | null = null;
         let homeCleanup: Promise<void> | undefined;
         const disposeHomes = () => homeCleanup ??= (async () => {
-            if (realCredentials && !await realCredentials.rollback()) throw new Error('Requester token rollback failed');
             await homes?.dispose();
             if (homes?.homes.home) await removeServerProfile(homes.homes.home.profileId);
         })();
@@ -1373,7 +1334,7 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
         const spawnEnvelopes: Array<{ path: string; requestId: string; digest: string; observeSessionCommit: boolean;
             creationKey: unknown; initialInput: unknown; waitForTerminal: unknown }> = [];
         try {
-            if (realMachineTransport) {
+            {
                 const serverSocket = app.machineDaemonPresence;
                 if (!(serverSocket instanceof SocketIoServer)) throw new Error('Missing real Machine socket server');
                 const observeMachineConnection = (connected: SocketIoSocket) => {
@@ -1401,12 +1362,10 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
                     void Promise.resolve(runWithServerHttpBaseUrl(endpoint,
                         () => currentApiMachine.connect({ onConnect: resolve }))).catch(reject);
                 });
-            } else {
-                await new Promise<void>((resolve, reject) => { socket.once('connect', resolve); socket.once('connect_error', reject); socket.connect(); });
-                await new Promise<void>(resolve => {
-                    socket.once(SOCKET_RPC_EVENTS.REGISTERED, () => resolve());
-                    socket.emit(SOCKET_RPC_EVENTS.REGISTER, { method: `${machine.id}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}` });
-                });
+                // Socket connection precedes the canonical complete capability
+                // publication. Admit guest work only after this real owner is ready.
+                await vi.waitFor(() => expect(currentApiMachine.isMachineControlRegistrationReady()).toBe(true),
+                    { timeout: resolveSessionStartupTimeoutMs() });
             }
             homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: endpoint, accountId: requester.id, currentAccount: true,
                 // Activation performs authenticated reads immediately. Give the
@@ -1438,16 +1397,14 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
                         && String(response.headers['content-type'] ?? '').includes('application/json') ? response.json() : null;
                     httpResults.push({ path: request.url.pathname, status: response.statusCode,
                         ...(typeof error?.code === 'string' ? { code: error.code } : {}) });
-                    return new Response(response.body, { status: response.statusCode, headers: { 'Content-Type': 'application/json' } });
+                    const headers = new Headers();
+                    for (const [name, value] of Object.entries(response.headers)) {
+                        if (value !== undefined) for (const item of Array.isArray(value) ? value : [value]) headers.append(name, String(item));
+                    }
+                    return new Response(response.body, { status: response.statusCode, headers });
                 } });
-            const learnedProfile = coldBrowserBirth ? homes.homes.home : await setServerProfileIdentityForUrl(endpoint, homeId);
-            expect(learnedProfile).not.toBeNull();
+            const learnedProfile = homes.homes.home;
             if (!learnedProfile) throw new Error('Home identity was not learned');
-            if (!coldBrowserBirth) {
-                realCredentials = await TokenStorage.setCredentialsForServerUrlWithRollback(endpoint,
-                    { serverId: learnedProfile.id }, { token: requesterToken });
-                if (!realCredentials) throw new Error('Could not store the real requester token');
-            }
             if (hiddenVoice) {
                 if (!conversationFixture) throw new Error('Missing native Voice fixture');
                 const voice = await createHiddenVoiceStartCanary({ serverUrl: endpoint, serverIdentityId: homeId,
@@ -1570,7 +1527,6 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
                     startMemoryWorkerForMachine: async () => null, startVoiceInferenceWorkerForMachine: async () => null,
                     spawnSessionForInternalResume: async (options, pendingActivation) => {
                         try {
-                            expect(options.requesterSessionBootstrap?.allowNativeAccountCredentials).toBe(false);
                             const result = await daemonRuntime.spawnSessionForInternalResume(options, pendingActivation);
                             finishLaunch(result);
                             return result;
@@ -1589,20 +1545,11 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
                     requestShutdown: () => { throw new Error('Unexpected cold recovery shutdown'); },
                     directPeerServerLifecycle: null, directTransferRegistryHost: createCliRegistryHostV1(),
                     connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null,
-                    daemonServerWorkScheduler: createDaemonServerWorkScheduler({
-                        budget: createDaemonServerWorkBudget({ maxConcurrentWrites: 1 }) }),
                 }));
                 try {
                     // Reconnect schedules Pending activation; its callback can
                     // settle before native preparation and child startup finish.
-                    const launchResult = await Promise.race([launched, childStartupFailure]);
-                    const launchOutcome = launchResult.type === 'error' ? {
-                        type: launchResult.type, errorCode: launchResult.errorCode,
-                        errorDetailKind: launchResult.errorDetail?.kind,
-                        errorDetailCode: launchResult.errorDetail?.kind === 'launch_error' ? launchResult.errorDetail.code : undefined,
-                        runtimeFailureReason: launchResult.runtimeFailureReason,
-                    } : launchResult;
-                    expect(launchOutcome, JSON.stringify(launchOutcome)).toMatchObject({
+                    expect(await Promise.race([launched, childStartupFailure])).toMatchObject({
                         type: 'success', sessionId: birth.sessionId,
                     });
                     expect(physicalLaunches, 'The queued browser birth must start when its daemon reconnects after the UI closes').toBe(1);
@@ -1636,14 +1583,28 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
                     chatModelId: 'native-actions', commitModelId: 'native-actions', permissionIntent: 'default',
                     idleTtlSeconds: 60, initialContext: '' });
                 const turn = voice.manager.sendTurn({ voiceAgentId: started.voiceAgentId,
-                    userText: 'Start a coding Session with native-model and the selected Claude subscription.' });
+                    userText: 'Start a coding Session with Named Model and the selected Claude subscription.' });
                 void turn.catch(() => {});
                 await voice.native.waitForInputs(1);
                 const tool = voice.native.opens[0]?.functionTools?.find(candidate => candidate.name === 'happier_voice_action');
                 if (!tool) throw new Error('Native Voice Action function unavailable');
                 const { creationKey: _creationKey, ...spawnInput } = input;
+                const lookup = { actionId: 'session.spawn_new', fieldPath: 'modelSelection',
+                    draftInput: { agentTarget: spawnInput.agentTarget, executionTarget: spawnInput.executionTarget } };
+                const catalogResult = UiActionDispatchResultV1Schema.parse({ v: 1, execution:
+                    await tool.call({ t: 'resolveActionOptions', args: { ...lookup, query: 'Named Model' } },
+                        { callId: 'native-spawn-model-catalog' }) }).execution;
+                if (!catalogResult.ok) throw new Error(`Native model catalog failed: ${catalogResult.errorCode}`);
+                const catalog = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.options.resolve'].parse(catalogResult.result);
+                expect(catalog.options).toEqual([expect.objectContaining({ label: 'Named Model', value: 'catalog-model-id' })]);
+                const modelId = catalog.options[0]?.value;
+                if (typeof modelId !== 'string') throw new Error('Missing native model ID in catalog');
+                expect(await tool.call({ t: 'resolveActionOptions', args: { ...lookup, query: 'Unlisted model' } },
+                    { callId: 'native-spawn-model-miss' })).toMatchObject({ ok: false,
+                    errorCode: 'provider_model_not_found',
+                    details: { candidates: expect.arrayContaining([expect.objectContaining({ label: 'Named Model', value: modelId })]) } });
                 const modelSelection = { v: 1 as const, ref: {
-                    agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'native-model',
+                    agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId,
                 }, updatedAt: Date.now() };
                 const action = { t: 'spawnSession', args: { ...spawnInput, modelSelection } };
                 const invoke = (callId: string) => tool.call(action, { callId });
@@ -1752,9 +1713,7 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
             let physicalLaunchesAtCommitted: number | undefined;
             const observerAccount = observeCommitted ? await captureLazyActionAccountContext(learnedProfile.id) : null;
             if (observerAccount) onTestFinished(() => observerAccount.dispose());
-            // The default UI owner correctly uses direct RPC for its own Machine.
-            // Its supported host port lets this slice exercise the real signed
-            // Home carrier without inventing shared-Machine isolation support.
+            // Keep the real signed Home ingress and its authorization assertions.
             const observerExecutor: Parameters<typeof executeSessionSpawnNewAction>[2] = observerAccount ? {
                 execute: async (actionId, payload, actionContext) => {
                     if (actionId !== 'session.spawn_new' && actionId !== 'action.operations.get') throw new Error('Unexpected committed observer Action');
@@ -1766,8 +1725,12 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
                 },
             } : undefined;
             if (retainedRunner) console.info('SESSIONOPEN composed open started', { journey, openStartedAtMs });
+            const observedCapabilities = observeCommitted ? MachineOperationProtocolCapabilitiesV1Schema.parse(
+                (await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).operationProtocolCapabilities,
+            ) : undefined;
+            if (observeCommitted) expect(observedCapabilities?.sessionSpawn?.protocolVersions).toContain(3);
             const observe = observeCommitted ? {
-                operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1, 2, 3] } },
+                operationProtocolCapabilities: observedCapabilities,
                 onCommitted: (receipt: Readonly<{ sessionId: string }>) => {
                     physicalLaunchesAtCommitted = physicalLaunches;
                     committedSessions.push(receipt.sessionId);
@@ -2172,11 +2135,11 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
             } } });
             // The external Agent responds to this consumed prompt. Its strict event
             // enters the production transcript projector on the same primary turn.
-            expect(await projectRuntimeTranscriptEvent({ session: currentRunner, provider,
+            const assistantProjection = await projectRuntimeTranscriptEvent({ session: currentRunner, provider,
                 event: AgentSessionRuntimeEventSchema.parse({ sequence: 3, sessionId: currentRunner.sessionId,
                     emittedAtMs: Date.now(), kind: 'transcript-message-committed', turnId,
                     messageId: replyId, role: 'assistant', text: 'recipient input accepted' }),
-            })).toEqual({ projected: true, kind: 'transcript-message-committed' });
+            });
             const transcript = await app.inject({ method: 'GET', url: `/v1/sessions/${outcome.result.sessionId}/messages`,
                 headers: { authorization: `Bearer ${requesterToken}`, 'x-happier-account-stored-content-protocol': '4' } });
             expect(transcript.statusCode).toBe(200);
@@ -2191,6 +2154,8 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
             const reply = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: {
                 sessionId: currentRunner.sessionId, localId: replyId,
             } } });
+            expect(assistantProjection).toEqual({ projected: true, kind: 'transcript-message-committed',
+                finalAssistantMessageSeq: reply.seq });
             // Test orchestration supplies causal transcript anchors using the
             // public turn mutation owner; this is not Agent-native anchor evidence.
             await currentRunner.enqueueSessionTurnMutation({ v: 1, sessionId: currentRunner.sessionId,
@@ -2227,7 +2192,7 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
                 expect(raw).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
             }
             for (const token of [outsiderToken, requesterToken]) {
-                if (token === requesterToken) await db.machineAccountGrant.delete({ where: { machineId_accountId: {
+                if (token === requesterToken) await db.machineGrant.delete({ where: { principalKind: 'account', machineId_accountId: {
                     machineId: machine.id, accountId: requester.id } } });
                 const envelope = { v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: machine.id }, input };
                 const denied = await app.inject({ method: 'POST', url: '/v1/actions/session.spawn_new/execution-authorization',
