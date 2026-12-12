@@ -4,6 +4,7 @@ import { lazySchema } from '../../lazySchema.js';
 export const KNOWN_CANONICAL_TOOL_NAMES_V2 = [
   'Bash',
   'Read',
+  'SendUserFile',
   'Write',
   'Edit',
   'MultiEdit',

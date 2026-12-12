@@ -16,6 +16,7 @@ import { AcpHistoryImportView } from '../system/AcpHistoryImportView';
 import { GlobView } from '../fileOps/GlobView';
 import { GrepView } from '../fileOps/GrepView';
 import { ReadView } from '../fileOps/ReadView';
+import { SendUserFileView } from '../fileOps/SendUserFileView';
 import { WebFetchView } from '../web/WebFetchView';
 import { WebSearchView } from '../web/WebSearchView';
 import { CodeSearchView } from '../fileOps/CodeSearchView';
@@ -60,6 +61,7 @@ export const toolViewRegistry: Record<KnownCanonicalToolNameV2, ToolViewComponen
     Reasoning: ReasoningView,
     Write: WriteView,
     Read: ReadView,
+    SendUserFile: SendUserFileView,
     Glob: GlobView,
     Grep: GrepView,
     LS: LSView,
