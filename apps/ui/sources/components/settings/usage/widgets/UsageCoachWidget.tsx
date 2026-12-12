@@ -11,6 +11,7 @@ import type {
   UsageCoachDigestSuggestion,
 } from '@happier-dev/protocol/usage/coach/coachFinding';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { TriggerPopover } from '@/components/workflows/triggers/TriggerPopover';
 import { useOpenNewSession } from '@/components/sessions/new/navigation/newSessionEntry';
@@ -23,6 +24,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { NoticeLine } from '@/components/ui/lists/NoticeLine';
+import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { Item } from '@/components/ui/lists/Item';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
@@ -34,6 +36,7 @@ import { useActiveServerAccountScope, useStorage } from '@/sync/domains/state/st
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { UsagePooledValueDetails } from './plans/UsagePooledValueDetails';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { alertActionExecutionFailure, presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
@@ -291,16 +294,31 @@ function useUsageCoachController(
 }
 
 /** A finding's own outcome line: a failed Action says so (announced), a waiting approval says it is waiting. */
-function CoachNotice(props: Readonly<{ kind: 'error' | 'pending'; message: string; testID?: string }>) {
+function CoachNotice(props: Readonly<
+  | { kind: 'error'; error: NonNullable<UsageCoachSnapshot['error']>; testID: string }
+  | { kind: 'pending'; message: string; testID?: string }
+>) {
   const { theme } = useUnistyles();
-  const line = props.kind === 'error' ? (
-    <NoticeLine testID={props.testID ?? 'usage-coach-error'} iconName="warning"
-      iconColor={theme.colors.state.danger.foreground} title={props.message} />
-  ) : (
-    <NoticeLine testID={props.testID ?? 'usage-coach-approval-pending'} iconName="info"
-      iconColor={theme.colors.text.secondary} title={props.message} />
+  if (props.kind === 'pending') {
+    return <NoticeLine testID={props.testID ?? 'usage-coach-approval-pending'} iconName="info"
+      iconColor={theme.colors.text.secondary} title={props.message} />;
+  }
+  const { failure } = props.error;
+  if (isActionApprovalDeclinedErrorCode(failure.errorCode)) return null;
+  const messageKey = readUsageCoachFailureMessage(props.error);
+  const fallbackMessage = t(messageKey);
+  const presentation = presentActionExecutionFailure(failure, fallbackMessage);
+  const reason = messageKey === 'usage.board.coach.undoConflict' ? fallbackMessage : presentation.reason;
+  return (
+    <View>
+      <View accessibilityRole="alert">
+        <NoticeLine testID={props.testID} iconName="warning" wrap
+          iconColor={theme.colors.state.danger.foreground} title={reason} />
+      </View>
+      <TechnicalDetailsDisclosure title={t('approvals.technicalDetails')}
+        testID={`${props.testID}.technicalDetails`} lines={presentation.technicalDetails} />
+    </View>
   );
-  return props.kind === 'error' ? <View accessibilityRole="alert">{line}</View> : line;
 }
 
 /**
@@ -461,6 +479,8 @@ export function UsageCoachWidget(props: UsageBodyProps) {
                 <Text style={styles.quiet}>{snoozedUntilMs !== null
                   ? t('usage.board.coach.hiddenSnoozed', { time: formatAsOfTime(snoozedUntilMs) })
                   : t('usage.board.coach.hiddenDismissed')}</Text>
+                {snapshot.error?.evidenceKey === finding.evidenceKey ? <CoachNotice kind="error"
+                  testID={`${props.testID}.hidden.${finding.detectorId}.error`} error={snapshot.error} /> : null}
               </View>
               <RoundButton size="small" display="secondary" testID={`${props.testID}.hidden.${finding.detectorId}.restore`}
                 title={t('common.restore')} disabled={!controller || snapshot.retired || snapshot.pending.some(row => row.evidenceKey === finding.evidenceKey)}
@@ -468,7 +488,6 @@ export function UsageCoachWidget(props: UsageBodyProps) {
                   if (!controller) return;
                   await restoreUsageCoachFinding(controller, props.query, hidden);
                 }} />
-              {snapshot.error?.evidenceKey === finding.evidenceKey ? <CoachNotice kind="error" message={t('usage.board.coach.actionFailed')} /> : null}
               {snapshot.approval?.evidenceKey === finding.evidenceKey ? <CoachNotice kind="pending" message={t('usage.board.coach.approvalPending')} /> : null}
             </View>;
           })}
@@ -522,7 +541,7 @@ function UsageCoachDigestSuggestionRow(props: Readonly<{
   const { suggestion, controller, snapshot } = props;
   const pending = snapshot.pending.some(row => row.evidenceKey === suggestion.queryKey);
   const approval = snapshot.approval?.evidenceKey === suggestion.queryKey ? snapshot.approval : null;
-  const error = snapshot.error?.evidenceKey === suggestion.queryKey;
+  const error = snapshot.error?.evidenceKey === suggestion.queryKey ? snapshot.error : null;
   const created = snapshot.digest?.queryKey === suggestion.queryKey ? snapshot.digest.result : null;
   const canConfigure = controller !== null && !snapshot.retired && !pending;
   const commands = useCurrentUiContextLocalCommands([
@@ -556,7 +575,7 @@ function UsageCoachDigestSuggestionRow(props: Readonly<{
             testID={`${props.testID}.manage`} onPress={() => { void commands.invoke('manage'); }} />
         </View>
       ) : null}
-      {error && !editing ? <CoachNotice kind="error" testID={`${props.testID}.error`} message={t('usage.board.coach.actionFailed')} /> : null}
+      {error && !editing ? <CoachNotice kind="error" testID={`${props.testID}.error`} error={error} /> : null}
       {created ? (
         <View style={styles.appliedRow}>
           <Text style={[styles.applied, subtitle]}>{t('usage.board.coach.digestCreated')}</Text>
@@ -583,7 +602,12 @@ function UsageCoachDigestSuggestionRow(props: Readonly<{
           onSubmit={async (_value, write, context) => {
             if (!controller || !project || write.trigger?.kind !== 'schedule') throw new Error(t('usage.board.coach.actionFailed'));
             const result = await controller.createDigest(suggestion, project, write.trigger, context);
-            if (!result.ok) throw new Error(t('usage.board.coach.actionFailed'));
+            if (!result.ok) {
+              if (!isActionApprovalDeclinedErrorCode(result.errorCode)) {
+                alertActionExecutionFailure(result, { fallbackMessage: t('usage.board.coach.actionFailed') });
+              }
+              return false;
+            }
             setEditing(false);
           }}
         />
@@ -844,7 +868,7 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
           <CoachNotice
             kind="error"
             testID={`${props.testID}.error`}
-            message={t(readUsageCoachFailureMessage(error))}
+            error={error}
           />
         ) : null}
         {wide ? null : <View style={styles.actionsBelow}>{action}</View>}

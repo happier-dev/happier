@@ -204,7 +204,10 @@ describe('Usage settings UI Action admission', () => {
             await waitForHomeGovernance(() => expect(screen.findByTestId(`${findingId}.error`)).toBeTruthy());
             const announced = screen.findAll(node => typeof node.type === 'string' && node.props.accessibilityRole === 'alert');
             expect(announced.some(node => node.findAll(child => child.props.testID === `${findingId}.error`).length > 0)).toBe(true);
-            expect(screen.getTextContent()).toContain(t('usage.board.coach.actionFailed'));
+            expect(screen.getTextContent()).toContain(t('actionConfirmations.turnedOffUnnamedMessage'));
+            expect(screen.getTextContent()).not.toContain('action_disabled');
+            await screen.pressByTestIdAsync(`${findingId}.error.technicalDetails`);
+            expect(screen.getTextContent()).toContain('action_disabled');
             expect(screen.findByTestId('usage-coach-approval-pending')).toBeNull();
         } else {
             await waitForHomeGovernance(() => expect(confirmationControl(screen, 'approve')).toBeTruthy());
