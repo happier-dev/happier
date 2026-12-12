@@ -56,13 +56,14 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
     const lastAgentEdit = React.useRef<Readonly<{ before: string; after: string }> | null>(null);
     const draftId = React.useId();
     const canEditText = mode === 'new' || (opening?.isDecrypted === true && typeof opening.body === 'string');
+    const contextLabel = title.trim() || t('artifacts.untitled');
     const mountedContext = React.useMemo<CurrentUiContextMountedEnrichment | null>(() => {
         if (!scope || !canEditText) return null;
         const unavailable = () => ({ ok: false as const, code: 'unavailable' as const });
         return {
             recordRef: opening ? { kind: 'artifact', id: opening.id } : { kind: 'artifact-draft', id: draftId },
             recordScope: scope,
-            entity: { kind: 'artifact', label: t('artifacts.bodyLabel') },
+            entity: { kind: 'artifact', label: contextLabel },
             commands: [{
                 title: t('common.edit'),
                 description: 'Replace the draft text using expectedText and replacement. The expected text must match the current draft.',
@@ -97,7 +98,7 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
                 } },
             }],
         };
-    }, [canEditText, draftId, opening, scope]);
+    }, [canEditText, contextLabel, draftId, opening, scope]);
     usePublishCurrentUiContext(mountedContext);
     const initialFocusRequested = React.useRef(false);
     // Engines boot after the page mounts. Ask once when the active surface can accept focus;

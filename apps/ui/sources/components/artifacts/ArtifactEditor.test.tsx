@@ -147,6 +147,8 @@ describe('ArtifactEditor', () => {
         if (!current) throw new Error('Expected the mounted context reader');
         const record = current.readCurrentRecordRef?.();
         expect(record).toMatchObject({ kind: 'artifact-draft', id: expect.any(String) });
+        // What a Side Chat says it sees is the document, not the name of its text field.
+        expect(current.readCurrentUiContext(record ?? undefined)?.entity?.label).toBe('artifacts.untitled');
         const port = createCurrentUiContextVoiceToolPort({ reader: current, invocationSurface: 'agent', readProjection: () => null, readNavigationBinding: () => null });
         const command = (title: string) => {
             const result = current.readCurrentUiContext(record ?? undefined)?.commands.find(item => item.title === title);
