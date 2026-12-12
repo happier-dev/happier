@@ -552,9 +552,11 @@ describe('P8c Machine mode-compliance 18-case matrix & projection cost contracts
                         ['api_token', apiTokenById.get(ec.id)],
                     ] as const) {
                         expect(row, `${ec.label} missing in ${projectionName}`).toBeDefined();
-                        expect(row!.access, `${ec.label} access mismatch in ${projectionName}`).toMatchObject(expectedAccess);
+                        expect(row!.access, `${ec.label} missing access in ${projectionName}`).toBeDefined();
+                        const access = row!.access!;
+                        expect(access, `${ec.label} access mismatch in ${projectionName}`).toMatchObject(expectedAccess);
                         if (!ec.expectedAccessReason) {
-                            expect(row!.access.reason, `${ec.label} unexpected reason in ${projectionName}`).toBeUndefined();
+                            expect(access.reason, `${ec.label} unexpected reason in ${projectionName}`).toBeUndefined();
                         }
                     }
                 }
