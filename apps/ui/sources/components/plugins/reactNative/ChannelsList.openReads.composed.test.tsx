@@ -160,7 +160,8 @@ it('budgets cold and returning Channels List reads on a 600-Machine, 1,000-Sessi
         // owns the separate occurrence-routes batch budget.
         const budget = {
             ...messageBudget,
-            '/v1/account/encryption/currentness': mountedGroupSize,
+            // The Account currentness owner joins reads from all mounted rows.
+            '/v1/account/encryption/currentness': 1,
             '/v1/auth/ping': 1,
             '/v2/sessions/read-batch': 1,
             '/v2/sessions/query': 0,
