@@ -73,12 +73,17 @@ export type ProviderAccountUsageInBandSnapshotOptions = Readonly<{
   forceFreshness?: boolean;
   source?: ConnectedServiceUsageSourceV1;
   sources?: readonly ConnectedServiceUsageSourceV1[];
-  /**
-   * Called once a write for this record lands on the server, including on a retry. Not called
-   * when nothing was queued (`already_persisted`) or when the queued write is dropped unrun.
-   */
-  onPersisted?: () => void;
-}>;
+}> & (
+  | Readonly<{ confirmationSessionId?: never; onPersisted?: never }>
+  | Readonly<{
+    confirmationSessionId: string;
+    /**
+     * Confirms a queued write after it lands on the relay. Repeated observations
+     * replace a session's pending confirmation for the same persistence key.
+     */
+    onPersisted: () => void;
+  }>
+);
 
 export type ProviderAccountUsagePersistenceScheduler = Readonly<{
   recordInBandSnapshot(
@@ -256,14 +261,15 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
     stateByPersistenceKey.set(_key, payload.materialState);
   }
 
-  // Confirmation callbacks of queued writes. Any write that lands for a key proves its record
-  // exists, so it releases every callback waiting on that key. A failed write is retried (or kept
-  // for a later flush), so its callbacks stay pending; they are dropped only with the payload.
-  const persistedCallbacksByKey = new Map<string, Array<() => void>>();
+  // A successful write proves the record exists for every waiting session. Keep
+  // one confirmation per session while these observations share a queued write.
+  const persistedCallbacksByKey = new Map<string, Map<string, () => void>>();
   function releasePersistedCallbacks(key: string): void {
     const callbacks = persistedCallbacksByKey.get(key);
     persistedCallbacksByKey.delete(key);
-    for (const callback of callbacks ?? []) callback();
+    if (callbacks) {
+      for (const callback of callbacks.values()) callback();
+    }
   }
 
   const scheduler = createConnectedServiceQuotaPersistenceScheduler<string, ProviderAccountUsagePersistencePayload>({
@@ -342,11 +348,10 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
         if (enqueue.type === 'suppressed') {
           throw new Error(`provider_account_usage_persistence_${enqueue.reason}`);
         }
-        if (onPersisted) {
-          persistedCallbacksByKey.set(persistenceKey, [
-            ...(persistedCallbacksByKey.get(persistenceKey) ?? []),
-            confirmOnce,
-          ]);
+        if (options?.onPersisted) {
+          const callbacks = persistedCallbacksByKey.get(persistenceKey) ?? new Map<string, () => void>();
+          callbacks.set(options.confirmationSessionId, confirmOnce);
+          persistedCallbacksByKey.set(persistenceKey, callbacks);
         }
       }
       if (accepted || coalesced) {

@@ -199,7 +199,8 @@ export async function recordProviderAccountUsageSnapshotForSession(input: Readon
       input.store.resolveRecordId(recorded.recordId) ?? snapshot,
       {
         ...(authorizedObservation?.sources?.length ? { sources: authorizedObservation.sources } : {}),
-        // A queued write is confirmed later, when it lands; only then may sessions reference it.
+        // Only publish a reference after the relay has the record.
+        confirmationSessionId: input.sessionId,
         onPersisted: publishRecordId,
       },
     ) as ProviderAccountUsagePersistenceResult;
