@@ -11,8 +11,11 @@ export function workflowBlockReferenceLabel(block: WorkflowBlock, fallbackLabel?
   if (authoredName) return authoredName;
   if (fallbackLabel !== undefined) return fallbackLabel;
   switch (block.kind) {
-    case 'step': return t('workflows.editor.addStep');
-    case 'wait': return t('workflows.page.blocks.waitTitle');
+    case 'step':
+    case 'wait':
+    case 'parallel':
+    case 'group':
+    case 'if': return workflowBlockKindLabel(block.kind) ?? '';
     case 'action': {
       // A Machine setup leaf is named after the software it installs, not the Action's generic title.
       const packages = readWorkflowSetupInstallPackagesV1(block)?.requested;
@@ -23,11 +26,23 @@ export function workflowBlockReferenceLabel(block: WorkflowBlock, fallbackLabel?
       const builtin = getBuiltinWorkflowCatalogV1().find(entry => entry.id === block.workflowRef);
       return builtin === undefined ? t('workflows.page.blocks.menuRun') : t(builtin.titleKey as never);
     }
+    case 'loop': return block.repetition.kind === 'items' ? t('workflows.loop.modeItems')
+      : block.repetition.kind === 'until' ? t('workflows.loop.modeUntil') : t('workflows.editor.addLoop');
+  }
+}
+
+/** A kind's own noun ("Agent step", "Action", "Repeat"): what a named block is, said once beside its name. */
+export function workflowBlockKindLabel(kind: WorkflowBlock['kind']): string | null {
+  switch (kind) {
+    case 'step': return t('workflows.editor.addStep');
+    case 'wait': return t('workflows.page.blocks.waitTitle');
+    case 'action': return t('workflows.page.blocks.menuAction');
+    case 'workflow': return t('workflows.page.blocks.menuRun');
     case 'parallel': return t('workflows.editor.addParallel');
     case 'group': return t('workflows.editor.addGroup');
     case 'if': return t('workflows.editor.addIf');
-    case 'loop': return block.repetition.kind === 'items' ? t('workflows.loop.modeItems')
-      : block.repetition.kind === 'until' ? t('workflows.loop.modeUntil') : t('workflows.editor.addLoop');
+    case 'loop': return t('workflows.editor.addLoop');
+    default: return null;
   }
 }
 

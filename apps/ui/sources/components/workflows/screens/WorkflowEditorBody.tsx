@@ -309,6 +309,13 @@ const styles = StyleSheet.create((theme) => ({
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
     },
+    canvasReason: {
+        position: 'absolute',
+        top: theme.space.s12,
+        left: theme.space.s16,
+        right: theme.space.s16,
+        zIndex: 1,
+    },
     action: {
         paddingHorizontal: theme.space.s4,
         borderRadius: theme.borderRadius.sm,
@@ -879,7 +886,9 @@ function WorkflowEditorFlowContent(props: Readonly<{
     if (flowProjection === null || drawn === null) return blockingIssue;
     return (
         <>
-            {props.canvas === undefined || props.revealIssues !== true ? null : blockingIssue}
+            {/* On the Canvas the reason floats in the map's top inset, so revealing it never pushes the map down. */}
+            {props.canvas === undefined || props.revealIssues !== true || blockingIssue === null ? null
+                : <View style={styles.canvasReason} pointerEvents="none">{blockingIssue}</View>}
             {flowChildren.problem === null ? null : (
                 <View>
                     <Text accessibilityRole="alert" style={styles.reason} testID={`${testIDPrefix}-flow-child-error`}>
@@ -1007,6 +1016,13 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         if (widthPx === null) return;
         const narrow = widthPx < HAPPIER_PAGE_METRICS.toolbarFoldBelowWidthPx;
         setBandNarrow((current) => current === narrow ? current : narrow);
+    }, []);
+    // Where the tool band ends: the Step I/O overlay opens under it, so the band stays in view (lab wc `io-*`).
+    const [bandBottomPx, setBandBottomPx] = React.useState(0);
+    const measureBand = React.useCallback((event: LayoutChangeEvent) => {
+        const { y, height } = event.nativeEvent.layout;
+        const bottom = Math.round(y + height);
+        setBandBottomPx((current) => current === bottom ? current : bottom);
     }, []);
     const hostedDestination = useDestinationInstanceKey() !== null;
     // The editable name lives in the page; navigation chrome names the kind only ("Workflow", P12).
@@ -1396,6 +1412,12 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const settingsBlockKind = useWorkflowEditorSelector(draftStore, (draft) => settingsPopover === null ? null
         : findWorkflowBlock(draft, settingsPopover.blockId)?.kind ?? null);
     const settingsPopoverShown = settingsPopover !== null && settingsBlockKind !== null;
+    // The overlay's previous and next steps reopen it through the same opener, focus still returning to its first anchor.
+    const openStepIoBlock = React.useCallback((blockId: string) => {
+        if (settingsPopover === null) return;
+        const kind = findWorkflowBlock(readDraft(), blockId)?.kind;
+        openInspector(blockId, settingsPopover.anchorRef, kind === 'step' || kind === 'code' ? 'step' : 'settings');
+    }, [openInspector, readDraft, settingsPopover]);
 
     // Undo and Redo are icon buttons: at the end of the chip line when wide (04 §4.1), at the document
     // foot on a phone. Only the commandless composition keeps the labelled pair.
@@ -1501,6 +1523,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             {...(props.onTestStep === undefined ? {} : { onTestStep: props.onTestStep })}
             testStepPending={props.testStepPending === true}
             onClose={closeSettingsPopover}
+            onOpenBlock={openStepIoBlock}
+            topInsetPx={!compactLayout && hasPageCommands ? bandBottomPx : 0}
             testIDPrefix={testIDPrefix}
         />
     );
@@ -1963,7 +1987,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // view tabs scroll with the document (the lab's phone page).
     const page = (
         <View testID={`${testIDPrefix}-band-shell`} style={styles.bandShell} onLayout={compactLayout ? undefined : measureBandShell}>
-            {toolBand ? identity : null}
+            {toolBand ? <View onLayout={measureBand}>{identity}</View> : null}
             <WorkflowEditorCompanionFit flowOpen={flowOpen} foldedRef={flowFoldedRef} requestedRef={flowRequestedBesideRef}
                 onFlowFolded={closeSettings} />
             {desktopCanvasFullBleed ? (

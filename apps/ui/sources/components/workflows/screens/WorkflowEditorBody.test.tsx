@@ -1845,7 +1845,9 @@ describe('workflow editor body', () => {
         expect(screen.findByTestId('workflow-editor-flow-slot-root-1')).not.toBeNull();
 
         await act(async () => setDraft(midEdit));
-        // The map and its connections stay; the one thing the draft needs reads above them.
+        // What the draft needs waits for a Run now press; then it reads over the map, which keeps its connections.
+        expect(screen.findByTestId('workflow-editor-flow-unavailable')).toBeNull();
+        await screen.pressByTestIdAsync('workflow-editor-run-now');
         expect(screen.findByTestId('workflow-editor-flow-node-fetch')).not.toBeNull();
         expect(screen.findByTestId('workflow-editor-flow-slot-root-1')).not.toBeNull();
         expect(screen.findByTestId('workflow-editor-flow-unavailable')?.props.accessibilityRole).toBe('alert');
@@ -2794,7 +2796,7 @@ describe('workflow editor body', () => {
         expect(draft.blocks[0]).not.toHaveProperty('onlyWhen');
     });
 
-    it('reads each Step options row as label and control on one line, its helper beneath the whole row (WF-ACCEPT-1119 item 1)', async () => {
+    it('reads each Step options row as label and control on one line, its helper under the control (wc Round 7d)', async () => {
         const harness = await loadHarness();
         const { WorkflowFieldPair } = await import('@/components/workflows/editor/WorkflowStepDataEditor');
         let draft: WorkflowEditorDraft = buildDraft(harness);
@@ -2809,25 +2811,26 @@ describe('workflow editor body', () => {
         }
         const screen = await renderScreen(React.createElement(Controlled));
         await screen.pressByTestIdAsync('workflow-editor-step-analyze-customize');
-        // The label column and the control column of a Step options row (the How card has its own Conversation row); a
-        // helper is in neither.
+        // The label column and the control column of a Step options row (the How card has its own Conversation row).
         const columnsOf = (trackKey: string) => {
             const options = screen.findByTestId('workflow-editor-inspector-options');
             expect(options).not.toBeNull();
             const pair = options!.findAllByType(WorkflowFieldPair).find((node) => node.props.trackKey === trackKey);
             expect(pair).toBeDefined();
-            const [label, control] = pair!.children as [ReactTestInstance, ReactTestInstance];
-            return { pair: pair!, label, control };
+            // The pair draws one wrapper around its two columns.
+            let row = pair!;
+            while (row.children.length === 1) row = row.children[0] as ReactTestInstance;
+            const [label, control] = row.children as [ReactTestInstance, ReactTestInstance];
+            return { label, control };
         };
         const inside = (node: ReactTestInstance, testID: string) => node.findAll((child) => child.props.testID === testID).length > 0;
 
         for (const [trackKey, helper] of [
             ['review', 'workflow-editor-inspector-review-note'],
         ] as const) {
-            const { pair, label, control } = columnsOf(trackKey);
-            expect(inside(pair, helper)).toBe(true);
+            const { label, control } = columnsOf(trackKey);
             expect(inside(label, helper)).toBe(false);
-            expect(inside(control, helper)).toBe(false);
+            expect(inside(control, helper)).toBe(true);
         }
 
         // Runs in shows where its value comes from in its control, as the chips do: nothing while it follows the

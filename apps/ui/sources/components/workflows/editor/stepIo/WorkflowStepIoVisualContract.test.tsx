@@ -181,6 +181,48 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     expect(centreBar?.props.segmentSizing).toBe('content');
   });
 
+  it('opens under the tool band and heads the step with its mark, its kind and its place among the numbered steps', async () => {
+    const draftStore = createWorkflowEditorReadable({ name: 'Weekly triage', ...twoStepDefinition });
+    const onOpenBlock = vi.fn();
+    const screen = await renderScreen(
+      <WorkflowStepIoOverlay
+        draftStore={draftStore}
+        blockId="step-2"
+        initialTab="step"
+        onChange={vi.fn()}
+        editable
+        compact={false}
+        anchorRef={{ current: null }}
+        renderStepTab={() => null}
+        settings={null}
+        runId={null}
+        runChoices={[]}
+        onSelectRun={vi.fn()}
+        runDefinition={null}
+        runHistory={emptyHistory}
+        runLifetime={null}
+        debugCut={null}
+        canSeedRun={false}
+        pinScope={null}
+        onClose={vi.fn()}
+        onOpenBlock={onOpenBlock}
+        topInsetPx={64}
+        testIDPrefix="wf"
+      />,
+    );
+
+    const layer = screen.findHostByTestId('wf-step-io');
+    const layerStyle = Object.assign({}, ...[layer?.props.style].flat(Infinity).filter(Boolean));
+    expect(layerStyle.top).toBe(64);
+    expect(screen.findByTestId('wf-step-io-mark')).not.toBeNull();
+    expect(screen.findByTestId('wf-step-io-kind')?.props.children).toBe('workflows.editor.addStep');
+    expect(screen.findByTestId('wf-step-io-position')).not.toBeNull();
+    // Extract cards is step 2 of 2 (the Repeat is a container, not a numbered step): Next has nowhere to go.
+    expect(screen.findByTestId('wf-step-io-next')?.props.disabled).toBe(true);
+    screen.pressByTestId('wf-step-io-previous');
+    expect(onOpenBlock).toHaveBeenCalledWith('step-1');
+  });
+
   it('does not duplicate the Repeat group title above the Repeat mode control in WorkflowLoopOptions', async () => {
     const draft = { name: 'Weekly triage', ...twoStepDefinition };
     const loopBlock = twoStepDefinition.blocks[2];

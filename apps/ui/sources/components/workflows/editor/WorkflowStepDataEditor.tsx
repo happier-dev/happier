@@ -351,8 +351,8 @@ export function WorkflowFieldPair(props: Readonly<{
      */
     labelAlign?: 'center' | 'control';
     /**
-     * What the row's choice means, as quiet copy beneath the whole row (label edge to row edge), never inside the label
-     * or the control column, so the label stays level with its control (WF-ACCEPT-1119 item 1).
+     * What the row's choice means, as quiet copy under the control in the value column, never inside the label, so the
+     * label stays level with its control's first line (lab wc Round 7d).
      */
     note?: React.ReactNode;
     children: React.ReactNode;

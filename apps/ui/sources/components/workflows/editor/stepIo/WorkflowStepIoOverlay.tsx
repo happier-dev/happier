@@ -6,7 +6,7 @@ import {
   View,
   type LayoutChangeEvent,
 } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import {
   findWorkflowBlock,
@@ -15,9 +15,11 @@ import {
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
+import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -32,7 +34,8 @@ import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { WorkflowRunOccurrenceSelector } from '@/components/workflows/run/WorkflowRunSteps';
 import type { WorkflowRunInvocationHistoryRead } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
-import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { WORKFLOW_BLOCK_KIND_GLYPH } from '@/components/workflows/presentation/workflowBlockKindGlyph';
+import { workflowBlockKindLabel, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowPinnedOutput } from '@/sync/domains/workflows/workflowPinnedOutputs';
 import { t } from '@/text';
@@ -95,6 +98,13 @@ function readBlockFacts(
       ]);
 }
 
+/** Where the open step sits among the numbered steps (the one ordinal owner), and its neighbours; `null` for a container. */
+function readStepPosition(draft: WorkflowEditorDraft, blockId: string): string | null {
+  const ids = [...listWorkflowBlockOrdinalsV1(draft.blocks).keys()];
+  const index = ids.indexOf(blockId);
+  return index < 0 ? null : JSON.stringify([index + 1, ids.length, ids[index - 1] ?? null, ids[index + 1] ?? null]);
+}
+
 /**
  * The Step I/O overlay (Plan D `UD4`, `OD-D3`): one step opened over the dimmed editor, with what it reads (Input),
  * what it is and how it runs (Step | Settings), and what it returns (Output) side by side. Its header renames the step
@@ -142,11 +152,17 @@ export function WorkflowStepIoOverlay(
     onTestStep?: (request: WorkflowTestStepRequest) => void;
     testStepPending?: boolean;
     onClose: () => void;
+    /** Opens another step in the overlay (its previous and next arrows). */
+    onOpenBlock?: (blockId: string) => void;
+    /** Where the page's tool band ends: the overlay opens under it. */
+    topInsetPx?: number;
     testIDPrefix: string;
   }>,
 ): React.ReactElement | null {
   const { draftStore, blockId, testIDPrefix } = props;
+  const { theme } = useUnistyles();
   const id = `${testIDPrefix}-step-io`;
+  const position = useWorkflowEditorSelector(draftStore, (draft) => readStepPosition(draft, blockId));
   const facts = useWorkflowEditorSelector(draftStore, (draft) =>
     readBlockFacts(draft, blockId),
   );
@@ -263,8 +279,19 @@ export function WorkflowStepIoOverlay(
       testIDPrefix={id}
     />
   );
+  // Lab wc `io-*` head: the step's mark, its name over its kind, then its place among the numbered steps.
+  const kindLabel = kind === null ? null : workflowBlockKindLabel(kind as WorkflowBlock['kind']);
+  const kindLine = kindLabel !== null && (name.trim() !== '' || label !== kindLabel) ? kindLabel : null;
+  const glyph = kind === null ? null : WORKFLOW_BLOCK_KIND_GLYPH[kind as WorkflowBlock['kind']];
+  const [stepPosition, stepTotal, previousId, nextId] = position === null || props.onOpenBlock === undefined
+    ? [null, null, null, null] : (JSON.parse(position) as [number, number, string | null, string | null]);
   const header = (
     <>
+      {glyph === null || glyph === undefined ? null : (
+        <View testID={`${id}-mark`} style={styles.mark}>
+          <Icon name={glyph} size={ICON_SIZE.md} color={theme.colors.text.secondary} />
+        </View>
+      )}
       <View style={styles.title}>
         <InlineTextField
           style={styles.titleText}
@@ -287,7 +314,35 @@ export function WorkflowStepIoOverlay(
             testID: `${id}-name`,
           }}
         />
+        {kindLine === null ? null : (
+          <Text testID={`${id}-kind`} style={styles.kindLine} numberOfLines={1}>{kindLine}</Text>
+        )}
       </View>
+      {stepPosition === null ? null : (
+        <View style={styles.stepNav}>
+          <IconButton
+            iconName="caret-left"
+            variant="plain"
+            accessibilityLabel={t('workflows.run.stepIo.previousStep')}
+            tooltip={t('workflows.run.stepIo.previousStep')}
+            disabled={previousId === null}
+            onPress={() => { if (previousId !== null) props.onOpenBlock?.(previousId); }}
+            testID={`${id}-previous`}
+          />
+          <Text testID={`${id}-position`} style={styles.stepPosition}>
+            {t('workflows.run.stepIo.position', { position: stepPosition, total: stepTotal })}
+          </Text>
+          <IconButton
+            iconName="caret-right"
+            variant="plain"
+            accessibilityLabel={t('workflows.run.stepIo.nextStep')}
+            tooltip={t('workflows.run.stepIo.nextStep')}
+            disabled={nextId === null}
+            onPress={() => { if (nextId !== null) props.onOpenBlock?.(nextId); }}
+            testID={`${id}-next`}
+          />
+        </View>
+      )}
       {props.onTestStep === undefined ||
       kind === 'if' ||
       kind === 'loop' ||
@@ -326,6 +381,7 @@ export function WorkflowStepIoOverlay(
       outputPane={outputPane}
       renderStepTab={renderStepTab}
       settings={props.settings}
+      {...(props.topInsetPx === undefined ? {} : { topInsetPx: props.topInsetPx })}
     />
   );
 }
@@ -343,6 +399,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
   outputPane: React.ReactNode;
   renderStepTab?: ((navigation: WorkflowStepIoNavigation) => React.ReactNode) | null;
   settings: WorkflowStepIoSettings;
+  /** Where the host's tool band ends; the layer, its dim and the surface start below it. */
+  topInsetPx?: number;
 }>): React.ReactElement {
   const { testID: id, label, inputPane, outputPane } = props;
   const remembered = useWorkflowStepIoPaneWidths();
@@ -529,7 +587,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
 
   const flush = tabs || expanded;
   return (
-    <View style={styles.layer} testID={id}>
+    <View style={[styles.layer, props.topInsetPx ? { top: props.topInsetPx } : null]} testID={id}>
       <FloatingScrim mode="dim" style={styles.fillAbsolute} />
       <Pressable
         style={styles.fillAbsolute}
@@ -582,12 +640,13 @@ const styles = StyleSheet.create((theme) => ({
     zIndex: 10,
   },
   fillAbsolute: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
+  // Lab wc `.wc-io.ovl`: inset from the canvas below the band, a little closer at the top than at the sides and foot.
   frame: {
     position: 'absolute',
-    top: theme.space.s12,
-    right: theme.space.s16,
-    bottom: theme.space.s12,
-    left: theme.space.s16,
+    top: theme.space.s20,
+    right: theme.space.s24,
+    bottom: theme.space.s24,
+    left: theme.space.s24,
   },
   frameFlush: { top: 0, right: 0, bottom: 0, left: 0 },
   surface: { flex: 1, overflow: 'hidden' },
@@ -606,6 +665,18 @@ const styles = StyleSheet.create((theme) => ({
   titleText: {
     ...Typography.variant('heading', 'semiBold'),
     color: theme.colors.text.primary,
+  },
+  mark: { alignSelf: 'center' },
+  kindLine: {
+    ...Typography.variant('meta'),
+    color: theme.colors.text.secondary,
+  },
+  stepNav: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
+  stepPosition: {
+    ...Typography.variant('meta'),
+    color: theme.colors.text.secondary,
+    fontVariant: ['tabular-nums'],
+    textAlign: 'center',
   },
   columns: { flex: 1, minHeight: 0, flexDirection: 'row' },
   inputPaneFrame: {
