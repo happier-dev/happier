@@ -814,6 +814,18 @@ describe('Machine current access (real SQLite)', () => {
         }
     });
 
+    it('admits installed plugin diagnostics with the exact Account for the custodian and a guest', async () => {
+        const { owner, machine } = await fixture();
+        const guest = await account();
+        await grant(owner.id, machine.id, guest.id);
+        const admit = (actorAccountId: string) => access.resolveMachineAdmission({
+            actorAccountId, machineId: machine.id, rpcMethod: RPC_METHODS.DAEMON_PLUGIN_INVOCATION_LOGS_READ,
+        });
+        await expect(admit(owner.id)).resolves.toMatchObject({ kind: 'admitted', actorAccountId: owner.id });
+        await expect(admit(guest.id)).resolves.toMatchObject({ kind: 'admitted', role: 'use',
+            actorAccountId: guest.id, custodianAccountId: owner.id });
+    });
+
     it('admits host Computer controls and raw relay Start only for the custodian and Manage grantees', async () => {
         const f = await fixture();
         const viewer = await account();
