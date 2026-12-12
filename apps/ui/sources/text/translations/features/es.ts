@@ -20469,6 +20469,7 @@ const es: VoiceSettingsPagesCopy = {
       stepMinutesAdded: 'Minutos añadidos',
       pendingFine: 'No se cobra nada hasta que se confirme el pago.',
       notConfirmedYet: 'Aún no se ha confirmado. Vuelve a comprobarlo en un momento.',
+      paymentFailed: 'El pago no se completó.',
       addedTitle: ({ minutes }) => `${minutes} minutos añadidos`,
       addedLede: 'Se usan después de tus minutos mensuales.',
     },

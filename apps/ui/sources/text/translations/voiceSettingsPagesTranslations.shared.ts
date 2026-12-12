@@ -58,6 +58,7 @@ export type VoiceSettingsPagesCopy = Readonly<{
       stepMinutesAdded: string;
       pendingFine: string;
       notConfirmedYet: string;
+      paymentFailed: string;
       addedTitle: (params: { minutes: number }) => string;
       addedLede: string;
     }>;
@@ -399,6 +400,7 @@ export const en: VoiceSettingsPagesCopy = {
       stepMinutesAdded: 'Minutes added',
       pendingFine: 'Nothing is charged until the payment is confirmed.',
       notConfirmedYet: 'Not confirmed yet. Check again in a moment.',
+      paymentFailed: 'Payment didn’t complete.',
       addedTitle: ({ minutes }) => `${minutes} minutes added`,
       addedLede: 'They’re used after your monthly minutes.',
     },

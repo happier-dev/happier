@@ -20429,6 +20429,7 @@ const zhHant: VoiceSettingsPagesCopy = {
       stepMinutesAdded: '分鐘數已新增',
       pendingFine: '付款確認前不會收費。',
       notConfirmedYet: '尚未確認。請稍後再檢查一次。',
+      paymentFailed: '付款未完成。',
       addedTitle: ({ minutes }) => `已新增 ${minutes} 分鐘`,
       addedLede: '它們會在每月分鐘數之後使用。',
     },

@@ -7,10 +7,11 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { HappierMetadata } from '@happier-dev/plugin-ui/presentation';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+import { BillingCheckoutIdV1Schema, BillingRefreshResultV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
 import { hostedVoicePackOfferIdV1 } from '@happier-dev/protocol/voice/hostedVoice';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
+import { formatMinorAmount, formatPlanCheckoutActionError } from '@/components/plans/planSurfaceCopy';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -38,7 +39,9 @@ import {
 const SPLIT_MIN_WINDOW_PX = 760;
 const SHEET_WIDTH_PX = 780;
 
-type Step = 'add' | 'pending';
+type CheckoutProgress =
+  | { screen: 'pending'; id: string; checked: boolean }
+  | { screen: 'added'; minutes: number };
 
 export type HappierVoiceMinutesSheetProps = CustomModalInjectedProps &
   Readonly<{
@@ -48,33 +51,22 @@ export type HappierVoiceMinutesSheetProps = CustomModalInjectedProps &
   }>;
 
 /**
- * The Happier Voice minutes sheet (lab v12 Split Stage): the planet whose light is the minutes left beside one
- * pane that adds minutes, waits for checkout and says what arrived. Every number it prints comes from the balance
- * owner; "added" is the difference between two authoritative reads, never what the app hoped to buy.
+ * The stage displays the current Account balance. The result pane displays the minutes credited by this checkout.
  */
 export function HappierVoiceMinutesSheet(props: HappierVoiceMinutesSheetProps) {
   const { account } = props;
   const split = useWindowWidthAtLeast(SPLIT_MIN_WINDOW_PX);
   const minutes = useHappierVoiceMinutes(account.isCurrent());
   const planName = useHappierVoicePlanName();
-  const [step, setStep] = React.useState<Step>('add');
+  const [checkout, setCheckout] = React.useState<CheckoutProgress | null>(null);
   const [selectedPackMinutes, setSelectedPackMinutes] = React.useState<number | null>(null);
   const offer = minutes?.canPurchaseTopUp
     ? minutes.packOffers.find((candidate) => candidate.minutes === selectedPackMinutes) ?? minutes.packOffers[0] ?? null
     : null;
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const [checked, setChecked] = React.useState(false);
-  /** Minutes left when checkout opened, from the authoritative balance. */
-  const [baseline, setBaseline] = React.useState<number | null>(null);
-  const added =
-    step === 'pending' &&
-    baseline !== null &&
-    minutes !== null &&
-    minutes.leftMinutes > baseline
-      ? minutes.leftMinutes - baseline
-      : null;
-  const screen = added !== null ? 'added' : step;
+  const screen = checkout?.screen ?? 'add';
+  const added = checkout?.screen === 'added' ? checkout.minutes : null;
 
   const chrome = React.useMemo(
     () => ({
@@ -106,53 +98,70 @@ export function HappierVoiceMinutesSheet(props: HappierVoiceMinutesSheetProps) {
   }, []);
 
   const pay = React.useCallback(async () => {
-    if (!account.isCurrent() || !offer || !minutes) return;
+    if (!account.isCurrent() || !offer) return;
     setBusy(true);
     setError(null);
     try {
-      const checkout = await scopedHomeActionExecutor(account.scope).confirmed(
+      const result = await scopedHomeActionExecutor(account.scope).confirmed(
         BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
         { offerId: hostedVoicePackOfferIdV1(offer.minutes), interval: 'once' },
         { surface: 'ui' },
       );
       if (!account.isCurrent()) return;
-      if (checkout.ok) {
-        setBaseline(minutes.leftMinutes);
-        setChecked(false);
-        setStep('pending');
-      } else {
-        setError(checkout.errorCode === 'checkout_unavailable'
-          ? t('planSurface.checkoutUnavailable')
-          : t('planSurface.checkoutOpenFailed'));
+      if (!result.ok) {
+        setError(formatPlanCheckoutActionError(result.errorCode));
+        return;
       }
+      const output = result.result;
+      const id = BillingCheckoutIdV1Schema.safeParse(
+        output && typeof output === 'object' && 'checkoutId' in output ? output.checkoutId : undefined,
+      );
+      if (!id.success) {
+        setError(t('planSurface.checkoutUnavailable'));
+        return;
+      }
+      setCheckout({ screen: 'pending', id: id.data, checked: false });
     } catch {
       if (account.isCurrent()) setError(t('planSurface.checkoutOpenFailed'));
     } finally {
       setBusy(false);
     }
-  }, [account, minutes, offer]);
+  }, [account, offer]);
 
-  // Check again is the person's recovery after the browser: the billing read-your-own-write, then the balance.
   const checkAgain = React.useCallback(async () => {
-    if (!account.isCurrent()) return;
+    if (!account.isCurrent() || checkout?.screen !== 'pending') return;
     setBusy(true);
     setError(null);
     try {
-      const checked = await scopedHomeActionExecutor(account.scope)(
-        BILLING_REFRESH_ACTION_ID_V1, { includeVoiceBalance: true }, { surface: 'ui' },
+      const result = await scopedHomeActionExecutor(account.scope)(
+        BILLING_REFRESH_ACTION_ID_V1, { checkoutId: checkout.id, includeVoiceBalance: true }, { surface: 'ui' },
       );
       if (!account.isCurrent()) return;
-      if (!checked.ok) {
+      if (!result.ok) {
         setError(t('planSurface.checkFailed'));
         return;
       }
-      setChecked(true);
+      const { checkoutReceipt } = BillingRefreshResultV1Schema.parse(result.result);
+      if (checkoutReceipt?.status === 'pending') {
+        setCheckout({ ...checkout, checked: true });
+      } else if (checkoutReceipt?.status === 'settled' && checkoutReceipt.purchasedMinutes !== undefined) {
+        setCheckout({ screen: 'added', minutes: checkoutReceipt.purchasedMinutes });
+      } else if (checkoutReceipt?.status === 'refused') {
+        if (checkoutReceipt.reason === 'checkout_failed') {
+          setCheckout(null);
+          setError(t('settingsVoice.pages.minutes.paymentFailed'));
+        } else {
+          setError(t('planSurface.checkoutUnavailable'));
+        }
+      } else {
+        setError(t('planSurface.checkFailed'));
+      }
     } catch {
       if (account.isCurrent()) setError(t('planSurface.checkFailed'));
     } finally {
       setBusy(false);
     }
-  }, [account]);
+  }, [account, checkout]);
 
   const { onClose, onResume } = props;
   const finish = React.useCallback(() => {
@@ -170,7 +179,7 @@ export function HappierVoiceMinutesSheet(props: HappierVoiceMinutesSheetProps) {
       packMinutes={offer?.minutes ?? null}
       busy={busy}
       error={error}
-      checked={checked}
+      checked={checkout?.screen === 'pending' && checkout.checked}
       resume={onResume !== undefined}
       onPickPack={pickPack}
       onPay={pay}

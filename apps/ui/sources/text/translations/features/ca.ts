@@ -20547,6 +20547,7 @@ const ca: VoiceSettingsPagesCopy = {
       stepMinutesAdded: 'Minuts afegits',
       pendingFine: 'No es cobra res fins que es confirma el pagament.',
       notConfirmedYet: 'Encara no s’ha confirmat. Torna-ho a comprovar d’aquí a un moment.',
+      paymentFailed: 'El pagament no s’ha completat.',
       addedTitle: ({ minutes }) => `${minutes} minuts afegits`,
       addedLede: 'S’utilitzen després dels minuts mensuals.',
     },

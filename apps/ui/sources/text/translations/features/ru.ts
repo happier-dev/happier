@@ -20572,6 +20572,7 @@ const ru: VoiceSettingsPagesCopy = {
       stepMinutesAdded: 'Минуты добавлены',
       pendingFine: 'Ничего не списывается, пока платёж не подтверждён.',
       notConfirmedYet: 'Ещё не подтверждено. Проверьте снова чуть позже.',
+      paymentFailed: 'Платёж не завершён.',
       addedTitle: ({ minutes }) => `Добавлено минут: ${minutes}`,
       addedLede: 'Они расходуются после ежемесячных минут.',
     },

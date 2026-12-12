@@ -20035,6 +20035,7 @@ const de: VoiceSettingsPagesCopy = {
       stepMinutesAdded: 'Minuten hinzugefügt',
       pendingFine: 'Es wird nichts berechnet, bevor die Zahlung bestätigt ist.',
       notConfirmedYet: 'Noch nicht bestätigt. Prüfe es gleich noch einmal.',
+      paymentFailed: 'Die Zahlung wurde nicht abgeschlossen.',
       addedTitle: ({ minutes }) => `${minutes} Minuten hinzugefügt`,
       addedLede: 'Sie werden nach deinen Monatsminuten genutzt.',
     },

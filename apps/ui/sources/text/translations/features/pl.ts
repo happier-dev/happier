@@ -20561,6 +20561,7 @@ const pl: VoiceSettingsPagesCopy = {
       stepMinutesAdded: 'Minuty dodane',
       pendingFine: 'Nic nie jest pobierane, dopóki płatność nie zostanie potwierdzona.',
       notConfirmedYet: 'Jeszcze nie potwierdzono. Sprawdź ponownie za chwilę.',
+      paymentFailed: 'Płatność nie została zakończona.',
       addedTitle: ({ minutes }) => `Dodano ${minutes} minut`,
       addedLede: 'Są używane po minutach miesięcznych.',
     },

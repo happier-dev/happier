@@ -42,6 +42,18 @@ const { resetAccountPlanResourceForTests } =
 const { t } = await import('@/text');
 const { HappierVoiceMinutesSheet } = await import('./HappierVoiceMinutesSheet');
 const { formatHappierVoiceResetDate } = await import('./happierVoiceMinutes');
+const checkoutId = '9e6d11a5-a9e1-4f2c-8d55-300a20f21746';
+const checkoutUrl = 'https://polar.example.test/checkout/abc';
+
+async function press(screen: Awaited<ReturnType<typeof renderScreen>>, testID: string) {
+  const node = screen.root.findAll(
+    (candidate) => candidate.props.testID === testID && typeof candidate.props.onPress === 'function',
+  )[0];
+  if (!node) throw new Error(`missing ${testID}`);
+  await act(async () => {
+    await node.props.onPress();
+  });
+}
 
 function balance(remainingMinutes: number): HostedVoiceBalance {
   return {
@@ -126,6 +138,7 @@ describe('HappierVoiceMinutesSheet', () => {
     }
     const account = await seedCloudHome();
     let left = 0;
+    let settled = false;
     const checkouts: unknown[] = [];
     homes.answer(serverId, '/v1/voice/balance', {
       select: () => ({ body: {
@@ -137,10 +150,15 @@ describe('HappierVoiceMinutesSheet', () => {
     homes.answer(serverId, 'POST /v1/billing/checkout', {
       select: (input) => {
         checkouts.push(input);
-        return { body: { url: 'https://polar.example.test/checkout/abc' } };
+        return { body: { url: checkoutUrl, checkoutId } };
       },
     });
-    homes.answer(serverId, 'POST /v1/billing/refresh', { body: {} });
+    homes.answer(serverId, 'POST /v1/billing/refresh', {
+      select: () => ({ body: {
+        ok: true,
+        checkoutReceipt: settled ? { status: 'settled', purchasedMinutes: 240 } : { status: 'pending' },
+      } }),
+    });
 
     const onClose = vi.fn();
     const screen = await renderScreen(
@@ -149,54 +167,63 @@ describe('HappierVoiceMinutesSheet', () => {
     await act(async () => {
       await Promise.resolve();
     });
-    const press = async (testID: string) => {
-      const node = screen.root.findAll(
-        (candidate) =>
-          candidate.props.testID === testID &&
-          typeof candidate.props.onPress === 'function',
-      )[0];
-      if (!node) throw new Error(`missing ${testID}`);
-      await act(async () => {
-        await node.props.onPress();
-      });
-    };
-
     expect(screen.findAllByTestId('voice-minutes-pack-size:60')).toHaveLength(0);
     expect(screen.findAllByTestId('voice-minutes-addon')).toHaveLength(0);
     expect(screen.getTextContent()).toContain('€8.75');
-    await press('voice-minutes-pack-size:240');
+    await press(screen, 'voice-minutes-pack-size:240');
     expect(screen.getTextContent()).toContain('€21.95');
     // The one action names what it charges, and follows the chosen pack.
     expect(screen.root.findAll((node) => node.props.testID === 'voice-minutes-pay' && node.props.title !== undefined)
       .map((node) => node.props.title)).toContain(t('settingsVoice.pages.minutes.pay', { amount: '€21.95' }));
-    await press('voice-minutes-pay');
+    await press(screen, 'voice-minutes-pay');
     expect(checkouts, screen.getTextContent()).toEqual([
       expect.objectContaining({
         product: 'voice_pack:240',
         ...(host === 'desktop' ? { returnUrl: `${HAPPIER_APP_LINK_ORIGIN}/settings/plan` } : {}),
       }),
     ]);
-    expect(opened).toEqual(['https://polar.example.test/checkout/abc']);
+    expect(opened).toEqual([checkoutUrl]);
     expect(screen.findAllByTestId('voice-minutes-pending')).not.toHaveLength(0);
 
     const refreshRequests = () => homes.requests.filter(({ path }) => path === '/v1/billing/refresh');
 
-    // Not confirmed yet: Check again says so and stays on the pending step.
-    await press('voice-minutes-check-again');
-    expect(refreshRequests()).toHaveLength(1);
+    // A separate credit changes the Account balance while this checkout is still pending.
+    left = 20;
+    await press(screen, 'voice-minutes-check-again');
+    expect(refreshRequests()).toMatchObject([{ input: { checkoutId } }]);
+    expect(screen.findAllByTestId('voice-minutes-added')).toHaveLength(0);
     expect(screen.findAllByTestId('voice-minutes-not-yet')).not.toHaveLength(0);
 
-    // The server now reports the pack: the result is the difference between the two reads.
-    left = 240;
-    await press('voice-minutes-check-again');
+    // The receipt still credits the original pack after some of its minutes have been used.
+    left = 230;
+    settled = true;
+    await press(screen, 'voice-minutes-check-again');
     expect(screen.findAllByTestId('voice-minutes-added')).not.toHaveLength(0);
     expect(screen.getTextContent()).toContain(
       t('settingsVoice.pages.minutes.addedTitle', { minutes: 240 }),
     );
     expect(screen.getTextContent()).toContain(formatHappierVoiceResetDate(Date.parse('2027-03-19T12:00:00Z')));
 
-    await press('voice-minutes-finish');
+    await press(screen, 'voice-minutes-finish');
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('surfaces a refused checkout and offers a fresh checkout', async () => {
+    const account = await seedCloudHome();
+    homes.answer(serverId, '/v1/voice/balance', { body: balance(0) });
+    homes.answer(serverId, '/v1/account/plan', { status: 503, body: {} });
+    homes.answer(serverId, 'POST /v1/billing/checkout', { body: { url: checkoutUrl, checkoutId } });
+    homes.answer(serverId, 'POST /v1/billing/refresh', {
+      body: { ok: true, checkoutReceipt: { status: 'refused', reason: 'checkout_failed' } },
+    });
+    const screen = await renderScreen(<HappierVoiceMinutesSheet onClose={vi.fn()} account={account} />);
+
+    await press(screen, 'voice-minutes-pay');
+    await press(screen, 'voice-minutes-check-again');
+
+    expect(screen.findAllByTestId('voice-minutes-added')).toHaveLength(0);
+    expect(screen.getTextContent()).toContain(t('settingsVoice.pages.minutes.paymentFailed'));
+    expect(screen.findAllByTestId('voice-minutes-pay').some((node) => node.props.disabled === false)).toBe(true);
   });
 
   it('shows when purchased minutes next expire even if checkout is unavailable', async () => {

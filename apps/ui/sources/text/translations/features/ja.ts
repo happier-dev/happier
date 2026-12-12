@@ -20469,6 +20469,7 @@ const ja: VoiceSettingsPagesCopy = {
       stepMinutesAdded: '分数を追加',
       pendingFine: '支払いが確認されるまで請求はありません。',
       notConfirmedYet: 'まだ確認されていません。少し待ってからもう一度確認してください。',
+      paymentFailed: '支払いは完了しませんでした。',
       addedTitle: ({ minutes }) => `${minutes} 分を追加しました`,
       addedLede: '毎月の分数の後に使われます。',
     },
