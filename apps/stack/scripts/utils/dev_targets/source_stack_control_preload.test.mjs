@@ -16,6 +16,34 @@ import { REVISION_DEPENDENCIES_MISMATCH_CODE } from '../../build/source_revision
 
 const execFileAsync = promisify(execFile);
 
+test('live observation reads legacy source selections through the repository source loader', { skip: process.platform === 'win32' }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-legacy-source-observation-' });
+  const { buildRemoteRuntimeSnapshotProbeCommand, resolveRemoteStackStatePaths } = await import('./remote_commands.mjs');
+  const target = { name: 'loopback', platform: 'posix', repoDir: fixture.path('mirror'), cliHomeDir: fixture.path('home') };
+  const options = { stackName: 'disposable', runtimeMode: 'source-snapshot', services: { daemon: true }, observeLive: true };
+  const paths = resolveRemoteStackStatePaths(target, options);
+  const identity = { selected: 'incumbent-daemon', loaded: 'incumbent-daemon' };
+  const write = async (path, contents) => {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, contents);
+  };
+  await write(join(paths.stackBaseDir, 'stack.runtime.json'), '{}');
+  await write(join(target.repoDir, 'packages/cli-common/registerSourceRuntime.mjs'),
+    `import ${JSON.stringify(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href)};`);
+  const infoDir = join(target.repoDir, 'apps/stack/scripts/stack');
+  await write(join(infoDir, 'package.json'), '{"type":"module"}');
+  await write(join(infoDir, 'identity.ts'), `export const identity = ${JSON.stringify(identity)};`);
+  await write(join(infoDir, 'stack_info_snapshot.mjs'), `
+    import { identity } from './identity.js';
+    export function readStackInfoSnapshot() {
+      return { runtime: { sourceRuntimeIdentities: { daemon: identity }, components: { daemon: { running: true } } } };
+    }
+  `);
+  const observed = await execFileAsync('bash', ['-c', buildRemoteRuntimeSnapshotProbeCommand(target, options)],
+    { env: { ...process.env, NODE_OPTIONS: '' } });
+  assert.deepEqual(JSON.parse(observed.stdout), { sourceRuntimeIdentities: { daemon: identity }, serviceStatus: { daemon: 'running' } });
+});
+
 test('a pinned preparation worker loads the committed entry and preload before reading the moving product checkout', { skip: process.platform === 'win32' }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-source-control-' });
   const entry = './apps/stack/scripts/runtime/launch/prepareSourceRuntimeReload.mjs';

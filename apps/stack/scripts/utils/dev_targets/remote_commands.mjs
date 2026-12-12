@@ -1175,7 +1175,8 @@ export async function resolvePackageCommandPolicy(commandArgs, options = {}) {
     try {
       const parsed = parseArgs(['node', facts.entry, ...facts.entryArguments]);
       if (!parsed.help) steps = buildExtendedDbCommandPlan({ db: parsed.db, mode: parsed.mode,
-        contractFile: parsed['contract-file'], databaseUrl: 'classification-only' });
+        contractFile: parsed['contract-file'], e2eFile: parsed['e2e-file'], databaseUrl: 'classification-only',
+        env: options.env ?? process.env });
     } catch {
       // The harness owns invalid arguments and help, neither of which starts work.
     }
@@ -2838,9 +2839,8 @@ export function remoteStackControlImports(target, invocation) {
     `const root = ${remoteStackControlDirectory(target, invocation)};`,
     "const controlUrl = relative => require('node:url').pathToFileURL(require('node:path').join(root, relative)).href;",
     "const importStackControl = relative => import(controlUrl(relative));",
-    ...(invocation.runtimeMode === 'source-snapshot' ? [
-      `if (root !== ${JSON.stringify(target.repoDir)}) await importStackControl('packages/cli-common/registerSourceRuntime.mjs');`,
-    ] : []),
+    ...(invocation.runtimeMode === 'source-snapshot'
+      ? ["await importStackControl('packages/cli-common/registerSourceRuntime.mjs');"] : []),
   ];
 }
 
