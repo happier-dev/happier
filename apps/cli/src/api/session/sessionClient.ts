@@ -3,6 +3,7 @@ import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sess
 import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
 import { bindToHostedSessionScope, readHostedSessionScope, sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import type { ProtectedSessionLiveSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import { createSessionUsageLimitRecoveryRuntime } from '@/session/usageLimitRecoveryControls/createSessionUsageLimitRecoveryRuntime';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { materializeDiscussionInputAttachments, DiscussionAttachmentPreparationError,
@@ -553,6 +554,8 @@ export type ApiSessionClientOptions = Readonly<{
     runtimePrincipalAccountId?: string;
     /** Account already admitted for this Session client’s exact credential and Home. */
     authenticatedAccountId?: string;
+    initialProtectedSessionSettings?: ProtectedSessionLiveSettings;
+    readProtectedSessionSettings?: (minimumVersion: number | null, signal: AbortSignal) => Promise<ProtectedSessionLiveSettings | null>;
     actionsSettingsProvider?: import('@/settings/actionsSettingsProvider').RuntimeActionSettingsProvider;
     transport: SessionClientTransport;
     /** Writes and seals: the fresh witness carrying the Account cursor. */
@@ -693,6 +696,10 @@ export class ApiSessionClient extends EventEmitter {
     private isLocalRpcMethodAvailable: ((method: string) => boolean) | null = null;
     private pendingWakeSeq = 0;
     private accountSettingsSyncBarrier: Promise<boolean> | null = null;
+    private readonly protectedSettingsAccountId: string | undefined;
+    private readonly readProtectedSessionSettings: ApiSessionClientOptions['readProtectedSessionSettings'];
+    private protectedSessionSettings: ProtectedSessionLiveSettings | null;
+    private protectedSettingsRefreshAbort: AbortController | null = null;
     /** One Home read that confirms disk-started Settings for current-authority readers. */
     private cachedAccountSettingsConfirmation: Promise<boolean> | null = null;
     private accountSettingsEventRevision = 0;
@@ -1241,6 +1248,9 @@ export class ApiSessionClient extends EventEmitter {
                 serverUrl: options.transport.serverUrl,
             });
 	        this.sessionId = session.id;
+            this.protectedSettingsAccountId = options.authenticatedAccountId;
+            this.readProtectedSessionSettings = options.readProtectedSessionSettings;
+            this.protectedSessionSettings = options.initialProtectedSessionSettings ?? null;
             this.archivedAt = session.archivedAt;
             this.workDepth = session.workDepth ?? 0;
             this.projectKey = session.projectKey;
@@ -1419,7 +1429,7 @@ export class ApiSessionClient extends EventEmitter {
             env: this.environment,
             token: this.token,
             serverUrl: this.transport.serverUrl,
-            accountChangesEnabled: this.hasOwnerMetadataAuthority(),
+            accountChangesEnabled: this.hasOwnerMetadataAuthority() && !this.readProtectedSessionSettings,
             authenticatedAccountId: options.authenticatedAccountId,
             sessionId: this.sessionId,
             getClosed: () => this.closed,
@@ -2167,10 +2177,14 @@ export class ApiSessionClient extends EventEmitter {
             },
             rpcHandlerManager: this.rpcHandlerManager,
             handleUserScopedUpdate: (data, socket) => this.handleUserScopedUpdate(data, socket),
+            onUserSocketReconnect: this.readProtectedSessionSettings
+                ? () => { void this.refreshProtectedSessionSettings(null); }
+                : undefined,
             // A content-free wake can describe any Session's activity. The
             // existing changes cursor decides whether catalogs actually changed;
             // the wake's routing skips reads this client has no consumer for.
             onAccountCatalogInvalidated: async (wake) => {
+                if (this.readProtectedSessionSettings) return;
                 if (!accountWakeNeedsHostChangesRead({ wake, token: this.token })) return;
                 await this.recoveryRuntime.syncChangesOnConnect({ reason: 'live' });
             },
@@ -2212,6 +2226,9 @@ export class ApiSessionClient extends EventEmitter {
                 // Relation pushes may have been missed while this Session socket was down.
                 this.notificationFactsHold?.invalidate('session');
                 const reason = this.hasConnectedOnce ? 'reconnect' : 'connect';
+                if (reason === 'reconnect' && this.readProtectedSessionSettings) {
+                    void this.refreshProtectedSessionSettings(null);
+                }
                 this.hasConnectedOnce = true;
                 return { reason, epoch: this.sessionConnectionEpoch };
             },
@@ -2279,7 +2296,7 @@ export class ApiSessionClient extends EventEmitter {
                 }
             },
             onSessionFollowInvalidated: options.onSessionFollowInvalidated
-                ? () => options.onSessionFollowInvalidated!(this.sessionId) : undefined,
+                ? () => options.onSessionFollowInvalidated!(this.sessionId, this.readProtectedSessionSettings ? true : undefined) : undefined,
         });
         this.userSocket = userSocket;
         if (userSocket) {
@@ -2407,6 +2424,12 @@ export class ApiSessionClient extends EventEmitter {
             && rawSettingsVersion >= 0
             ? rawSettingsVersion
             : null;
+        if (this.readProtectedSessionSettings) {
+            if (isSettingsEnvelope && bodyRecord?.id !== this.protectedSettingsAccountId) return;
+            void this.refreshProtectedSessionSettings(settingsVersion,
+                () => socket === this.userSocket && socket.connected === true);
+            return;
+        }
         const highestKnownSettingsVersion = Math.max(
             getActiveAccountSettingsSnapshot()?.settingsVersion ?? -1,
             this.accountSettingsHighestObservedVersion,
@@ -2494,6 +2517,48 @@ export class ApiSessionClient extends EventEmitter {
             this.accountSettingsSyncBarrier = null;
             this.wakePendingMaterialization();
         });
+    }
+
+    /** Undefined for ordinary clients, null while protected settings cannot be used. */
+    getProtectedSessionSettings(): ProtectedSessionLiveSettings | null | undefined {
+        if (!this.readProtectedSessionSettings) return undefined;
+        return this.accountSettingsSyncBarrier === null ? this.protectedSessionSettings : null;
+    }
+
+    private async refreshProtectedSessionSettings(minimumVersion: number | null, sourceIsCurrent?: () => boolean): Promise<void> {
+        const read = this.readProtectedSessionSettings;
+        if (!read || this.closed) return;
+        const acceptedVersion = this.protectedSessionSettings?.settingsVersion ?? -1;
+        const version = Math.max(acceptedVersion, this.accountSettingsHighestObservedVersion, minimumVersion ?? -1);
+        if (minimumVersion !== null && (minimumVersion < version
+            || minimumVersion === acceptedVersion && this.accountSettingsSyncBarrier === null)) return;
+        this.accountSettingsHighestObservedVersion = version;
+        const epoch = this.sessionConnectionEpoch;
+        this.protectedSettingsRefreshAbort?.abort();
+        const attempt = new AbortController();
+        this.protectedSettingsRefreshAbort = attempt;
+        const signal = AbortSignal.any([attempt.signal, this.socketAckAbortController.signal]);
+        const isCurrent = () => !signal.aborted && !this.closed && this.sessionConnectionEpoch === epoch
+            && (sourceIsCurrent?.() ?? true);
+        const current = Promise.resolve().then(async () => {
+            const settings = await read(version >= 0 ? version : null, signal);
+            if (!isCurrent()) return false;
+            if (!settings || settings.settingsVersion < version) {
+                logger.warnLocalFile('[accountSettings] Protected Session Settings projection is unavailable or below its observed version');
+                return false;
+            }
+            this.protectedSessionSettings = settings;
+            this.accountSettingsHighestObservedVersion = settings.settingsVersion;
+            return true;
+        }).catch(() => {
+            if (isCurrent()) logger.warnLocalFile('[accountSettings] Protected Session Settings refresh failed');
+            return false;
+        });
+        this.accountSettingsSyncBarrier = current;
+        if (await current && isCurrent() && this.accountSettingsSyncBarrier === current) {
+            this.accountSettingsSyncBarrier = null;
+            this.wakePendingMaterialization();
+        }
     }
 
     bindPromptLibraryAccountOperation(read: () => SavedSecretOperationContextV1 | undefined): () => void {

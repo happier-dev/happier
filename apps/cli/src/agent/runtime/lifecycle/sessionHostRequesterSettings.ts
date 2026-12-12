@@ -11,6 +11,23 @@ import { AccountSettingsStaleError } from '@/settings/accountSettings/accountSet
 const revision = z.number().check(z.int(), z.nonnegative());
 const id = z.string().check(z.minLength(1));
 
+export const ProtectedSessionLiveSettingsSchema = lazyZodSchema(() => z.strictObject({
+  settingsVersion: revision,
+  sessionPendingQueueDeliveryTiming: ACCOUNT_SETTING_ARTIFACTS.shape.sessionPendingQueueDeliveryTiming,
+  readyIncludeMessageText: z.boolean(),
+}));
+
+export type ProtectedSessionLiveSettings = z.infer<typeof ProtectedSessionLiveSettingsSchema>;
+
+export function projectProtectedSessionLiveSettings(snapshot: Pick<ActiveAccountSettingsSnapshot,
+  'settingsVersion' | 'settings'>): ProtectedSessionLiveSettings {
+  return {
+    settingsVersion: snapshot.settingsVersion,
+    sessionPendingQueueDeliveryTiming: snapshot.settings.sessionPendingQueueDeliveryTiming,
+    readyIncludeMessageText: snapshot.settings.notificationsSettingsV1.readyIncludeMessageText,
+  };
+}
+
 export const SessionHostRequesterSettingsSchema = lazyZodSchema(() => {
   const fields = ACCOUNT_SETTING_ARTIFACTS.shape;
   return z.strictObject({
@@ -44,13 +61,14 @@ export function projectSessionHostRequesterSettings(
   const targetKey = readBackendTargetKeyV2(target);
   const backendEnabled = readAccountSettingValueForBackendTarget(snapshot.settings, 'backendEnabledByTargetKey', target);
   const permissionMode = readAccountSettingValueForBackendTarget(snapshot.settings, 'sessionDefaultPermissionModeByTargetKey', target);
+  const { settingsVersion, sessionPendingQueueDeliveryTiming, readyIncludeMessageText } = projectProtectedSessionLiveSettings(snapshot);
   return SessionHostRequesterSettingsSchema.parse({
     ...scope,
-    admitted: { version: snapshot.settingsVersion, loadedAtMs: snapshot.loadedAtMs, values: {
+    admitted: { version: settingsVersion, loadedAtMs: snapshot.loadedAtMs, values: {
       ...(targetKey && backendEnabled !== undefined ? { backendEnabledByTargetKey: { [targetKey]: backendEnabled } } : {}),
       ...(targetKey && permissionMode !== undefined ? { sessionDefaultPermissionModeByTargetKey: { [targetKey]: permissionMode } } : {}),
-      sessionPendingQueueDeliveryTiming: snapshot.settings.sessionPendingQueueDeliveryTiming,
-      notificationsSettingsV1: { readyIncludeMessageText: snapshot.settings.notificationsSettingsV1.readyIncludeMessageText },
+      sessionPendingQueueDeliveryTiming,
+      notificationsSettingsV1: { readyIncludeMessageText },
     } },
   });
 }

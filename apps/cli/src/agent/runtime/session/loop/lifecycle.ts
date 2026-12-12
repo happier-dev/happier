@@ -1480,8 +1480,12 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         logPrefix: params.config.uiLogPrefix,
         accountSettings: params.opts.accountSettingsContext?.settings ?? null,
         settingsSecretsReadKeys: params.opts.accountSettingsContext?.settingsSecretsReadKeys ?? [],
-        includeAssistantPreviewText:
-          params.opts.accountSettingsContext?.settings?.notificationsSettingsV1?.readyIncludeMessageText !== false,
+        readIncludeAssistantPreviewText: () => {
+          const settings = params.session.getProtectedSessionSettings?.();
+          return settings === undefined
+            ? params.opts.accountSettingsContext?.settings?.notificationsSettingsV1?.readyIncludeMessageText !== false
+            : settings?.readyIncludeMessageText === true;
+        },
         sendReadyWithPushNotificationFn,
       });
 

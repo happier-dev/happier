@@ -2029,6 +2029,12 @@ export class ApiClient {
       && readAccountIdFromToken(this.credential.token) === requester.attribution.accountId
       ? requester.attribution.accountId
       : undefined;
+    const { readHostedSessionScope } = await import('@/agent/runtime/lifecycle/hostedSessionScopeStore');
+    const protectedLaunch = readHostedSessionScope()?.protectedRequesterLaunch;
+    const projection = protectedLaunch?.projection;
+    const admittedLaunch = projection?.sessionId === session.id && projection.serverId === serverId
+      && projection.accountId === authenticatedAccountId && projection.homeServerIdentityId === requester?.homeServerIdentityId
+      ? projection : undefined;
     const { ApiSessionClient } = await import('./session/sessionClient');
     const readDiscussionAutonomousCheckIn = createDiscussionAutonomousCheckInReader({
       credentials: this.credential,
@@ -2041,6 +2047,11 @@ export class ApiClient {
     const client: ApiSessionClient = new ApiSessionClient(this.credential.token, session, {
       transport,
       authenticatedAccountId,
+      ...(admittedLaunch ? {
+        readProtectedSessionSettings: async (minimumVersion: number | null, signal: AbortSignal) =>
+          await protectedLaunch?.readLiveSettings?.(minimumVersion, signal) ?? null,
+        initialProtectedSessionSettings: protectedLaunch?.initialLiveSettings,
+      } : {}),
       workingDirectory: sessionOptions.workingDirectory,
       metadataAuthority: restrictedRuntime ? { kind: 'shared_editor' } : sessionOptions.metadataAuthority
         ?? { kind: 'owner', credentials: this.credential, readCurrentCredentials: readStoredCredentials },

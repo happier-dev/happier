@@ -53,6 +53,7 @@ export function initializeSessionClientConnection(
             onSocketConnect: (socket: Socket<ServerToClientEvents, ClientToServerEvents>, options?: Readonly<{ offerRegistrationBatch: true }>) => void;
             onSocketDisconnect: () => void;
         };
+        onUserSocketReconnect?: () => void;
         handleUserScopedUpdate: (
             data: Update,
             socket: AccountUpdatesSocket,
@@ -104,6 +105,7 @@ export function initializeSessionClientConnection(
     });
     userSocket?.on('session', () => {});
     userSocket?.on('reconnect', () => {
+        params.onUserSocketReconnect?.();
         reconnectCliActionAutomationsV1({ token: params.token, serverHttpBaseUrl: params.transport.serverUrl });
         void params.syncChangesOnConnect({ reason: 'reconnect' }).catch((error) => {
             logger.debug('[API] Account changes sync on reconnect failed (non-fatal)', {

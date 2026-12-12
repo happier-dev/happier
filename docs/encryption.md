@@ -1253,6 +1253,13 @@ and Session. The runner consumes it in memory and rejects a missing or below-flo
 admitted revision with `ACCOUNT_SETTINGS_STALE`. The handoff carries no Account
 root, Saved Secret or Settings read authority.
 
+A protected host receives only the Settings revision, Pending delivery timing
+and Ready notification preview choice when a live Settings hint or reconnect
+requires refresh. The daemon checks the exact admitted Account, Home and Session
+and reads the current Settings. The host keeps Pending conservative and hides
+Ready preview text until it has a current projection. Reconnect recovers the
+exact Session transcript and snapshot without an Account changes cursor.
+
 When the daemon resumes a protected Session from retained custody, it verifies
 the Session, Home and Machine installation before reopening Account Settings.
 For the same authenticated Account and predecessor key, it can open Settings

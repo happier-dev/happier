@@ -13666,6 +13666,17 @@ export async function startDaemonSessionControlRuntime(
                 kind: 'session_home' as const, homeServerIdentityId: bootstrap.homeServerIdentityId, serverHttpBaseUrl,
               } } };
             }
+            if (demand.kind === 'session_settings') {
+              if (!requester || !await bootstrap.refreshAccountSettings(demand.minimumVersion ?? undefined, context.signal)
+                || !await isCurrent()) return unavailable;
+              const settings = requester.readAccountSettingsSnapshot();
+              if (settings.source !== 'network' || settings.settingsVersion < (demand.minimumVersion ?? 0)) return unavailable;
+              const { projectProtectedSessionLiveSettings } = await import('@/agent/runtime/lifecycle/sessionHostRequesterSettings');
+              if (!await bootstrap.isCurrent(context.signal) || !await isCurrent()) return unavailable;
+              return { ok: true as const, result: { kind: 'admitted_facts' as const, facts: {
+                kind: 'session_settings' as const, settings: projectProtectedSessionLiveSettings(settings),
+              } } };
+            }
             if (demand.kind === 'session_project_prompt') {
               const { readAdmittedSessionProjectPrompt } = await import('../agentRuntime/readAdmittedSessionProjectPrompt');
               return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedSessionProjectPrompt({

@@ -98,6 +98,37 @@ describe('ApiSessionClient live account settings convergence', () => {
         expect(readCredentialsMock).not.toHaveBeenCalled();
     });
 
+    it('converges a protected Session Settings hint through the admitted daemon projection', async () => {
+        const credentials = { token: 'fake-token', encryption: {
+            type: 'dataKey' as const, publicKey: new Uint8Array(32).fill(1), machineKey: new Uint8Array(32).fill(2),
+        } };
+        let projection = { settingsVersion: 4,
+            sessionPendingQueueDeliveryTiming: 'after_foreground_ready' as 'after_foreground_ready' | 'after_runtime_idle',
+            readyIncludeMessageText: false };
+        const readProtectedSessionSettings = vi.fn(async () => projection);
+        const { client, userSocket } = createClient({ readProtectedSessionSettings, authenticatedAccountId: 'account-1',
+            metadataAuthority: { kind: 'owner', credentials, readCurrentCredentials: async () => credentials } });
+        await vi.waitFor(() => expect((client as never as { currentConnectionState: { phase: string } }).currentConnectionState.phase).toBe('online'));
+        const http = vi.spyOn(axios, 'get').mockRejectedValue(new Error('The protected Session cannot read Account Settings'));
+        const wake = vi.spyOn(client, 'wakePendingMaterialization');
+
+        userSocket.trigger('update', update({ t: 'account-settings-changed', settingsVersion: 4 }, 'protected-settings-hint'));
+
+        await vi.waitFor(() => expect(wake).toHaveBeenCalledOnce());
+        expect(readProtectedSessionSettings).toHaveBeenCalledOnce();
+        expect(readProtectedSessionSettings).toHaveBeenCalledWith(4, expect.any(AbortSignal));
+        expect(client.getProtectedSessionSettings()).toEqual({ settingsVersion: 4,
+            sessionPendingQueueDeliveryTiming: 'after_foreground_ready', readyIncludeMessageText: false });
+        projection = { settingsVersion: 5, sessionPendingQueueDeliveryTiming: 'after_runtime_idle', readyIncludeMessageText: true };
+        userSocket.trigger('reconnect');
+        await vi.waitFor(() => expect(client.getProtectedSessionSettings()).toEqual(projection));
+        expect(http.mock.calls.filter(([url]) => {
+            const path = new URL(String(url)).pathname;
+            return path.includes('/account/settings') || path === '/v2/changes';
+        })).toEqual([]);
+        expect(getActiveAccountSettingsSnapshot()).toBeNull();
+    });
+
     it('classifies a live Account hint through the changes owner before demanding unrelated catalogs', async () => {
         const credentials = { token: 'fake-token', encryption: null } as const;
         readStoredCredentialsMock.mockResolvedValue(credentials);

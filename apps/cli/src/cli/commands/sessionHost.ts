@@ -1,4 +1,4 @@
-import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
+import { readHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { createSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
@@ -77,7 +77,7 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
               const hasRequesterCredential = sessionProcessEnvironment()[REQUESTER_SESSION_CREDENTIAL_FILE_ENV] !== undefined;
               if (!settings && !hasRequesterCredential) return await dispatch(sessionStart);
 
-              const { createSessionLaunchSettingsStaleError, readSessionHostRequesterSettingsContext } =
+              const { createSessionLaunchSettingsStaleError, projectProtectedSessionLiveSettings, readSessionHostRequesterSettingsContext } =
                 await import('@/agent/runtime/lifecycle/sessionHostRequesterSettings');
               if (!settings) return await endWithAdmissionFailure(createSessionLaunchSettingsStaleError());
 
@@ -91,6 +91,13 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
                 return await endWithAdmissionFailure(new SessionHostLaunchAccountChangedError());
               }
               const accountSettingsContext = readSessionHostRequesterSettingsContext(settings);
+              const scope = readHostedSessionScope();
+              if (scope) {
+                scope.protectedRequesterLaunch = {
+                  projection: settings,
+                  ...(accountSettingsContext ? { initialLiveSettings: projectProtectedSessionLiveSettings(accountSettingsContext) } : {}),
+                };
+              }
               return await dispatch({
                 credentials: childCredentials, machineId: requester.attribution.machineId, daemonAdmitted: true,
                 settingsCustody: 'launch', accountSettingsVersionFloor: settings.versionFloor,

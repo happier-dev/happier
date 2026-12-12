@@ -48,6 +48,7 @@ export type DeferredApiSessionTarget = Readonly<{
   keepAlive: (thinking: boolean, mode: 'local' | 'remote') => void;
   getMetadataSnapshot: () => Metadata | null;
   getProjectKey?: () => Session['projectKey'];
+  getProtectedSessionSettings?: ApiSessionClient['getProtectedSessionSettings'];
   getPendingMessageEditHoldIds?: () => readonly string[] | null;
   getAgentStateSnapshot: () => AgentState | null;
   fetchLatestUserPermissionIntentFromTranscript?: (
@@ -505,6 +506,10 @@ export class DeferredApiSessionClient {
 
   getProjectKey(): Session['projectKey'] {
     return this.target?.getProjectKey?.();
+  }
+
+  getProtectedSessionSettings(): ReturnType<ApiSessionClient['getProtectedSessionSettings']> {
+    return this.target?.getProtectedSessionSettings?.();
   }
 
   getPendingMessageEditHoldIds(): readonly string[] | null {

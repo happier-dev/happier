@@ -58,6 +58,7 @@ import {
   AgentRuntimeDaemonServiceTurnWitnessV1Schema,
   NativeRealtimeInputAdmissionV1Schema,
 } from './agentRuntimeDaemonServiceTurnWitness';
+import { ProtectedSessionLiveSettingsSchema } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 
 export {
   RunnerDaemonPluginServicesPreparationCauseV1Schema,
@@ -180,11 +181,13 @@ const AgentRuntimeDaemonServiceRequestContextV1Schema = z.strictObject({
 const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('session_home') }),
   z.strictObject({ kind: z.literal('session_project_prompt') }),
+  z.strictObject({ kind: z.literal('session_settings'), minimumVersion: z.nullable(z.int().check(z.gte(0))) }),
 ]);
 const AdmittedFactsSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('session_home'), homeServerIdentityId: OpaqueIdSchema, serverHttpBaseUrl: CanonicalOriginSchema }),
   z.strictObject({ kind: z.literal('session_project_prompt'), blocks: z.array(z.string()),
     designPrompt: z.nullable(z.string()) }),
+  z.strictObject({ kind: z.literal('session_settings'), settings: ProtectedSessionLiveSettingsSchema }),
 ]);
 export type RunnerAdmittedFactsDemand = z.infer<typeof AdmittedFactsDemandSchema>;
 export type RunnerAdmittedFacts = z.infer<typeof AdmittedFactsSchema>;

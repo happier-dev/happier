@@ -38,6 +38,7 @@ type ReadyNotificationDispatcherParams = Readonly<{
   logPrefix: string;
   turnAssistantTextSnapshotStore?: TurnAssistantTextSnapshotStore | null;
   includeAssistantPreviewText?: boolean;
+  readIncludeAssistantPreviewText?: () => boolean;
   shouldSendPush?: () => boolean;
   accountSettings?: AccountSettings | null;
   settingsSecretsReadKeys?: readonly Uint8Array[];
@@ -64,8 +65,9 @@ export function createReadyNotificationDispatcher(
     const sendReadyWithPushNotificationImpl =
       params.sendReadyWithPushNotificationFn ?? sendReadyWithPushNotification;
 
+    const includeAssistantPreviewText = params.readIncludeAssistantPreviewText?.() ?? params.includeAssistantPreviewText;
     const assistantPreviewText = resolveReadyNotificationAssistantText({
-      includeAssistantPreviewText: params.includeAssistantPreviewText,
+      includeAssistantPreviewText,
       explicitAssistantText: context?.assistantPreviewText,
       snapshotStore: context === undefined
         ? params.turnAssistantTextSnapshotStore
@@ -88,7 +90,7 @@ export function createReadyNotificationDispatcher(
       completedTurn: context?.completedTurn,
       accountSettings: params.accountSettings ?? null,
       settingsSecretsReadKeys: params.settingsSecretsReadKeys,
-      includeAssistantPreviewText: params.includeAssistantPreviewText,
+      includeAssistantPreviewText,
       shouldSendPush: params.shouldSendPush,
     });
   };

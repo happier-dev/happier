@@ -76,8 +76,8 @@ export function createSessionClientRecoveryRuntime(
     };
 
     const getAccountId = async (): Promise<string | null> => {
-        if (params.accountChangesEnabled === false) return null;
         if (params.authenticatedAccountId) return params.authenticatedAccountId;
+        if (params.accountChangesEnabled === false) return null;
         if (accountIdPromise) {
             try {
                 return await accountIdPromise;

@@ -276,7 +276,7 @@ import {
   type ProviderBindingLaunchHandoffV1,
 } from '@/plugins/runtime/providerBindings/handoff';
 import { logger } from '@/ui/logger';
-import { bindHostedSessionId, bindHostedSessionLiveWork, bindHostedSessionProjectFilesSource, bindHostedSessionWorkingDirectory, runInHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { bindHostedSessionId, bindHostedSessionLiveWork, bindHostedSessionProjectFilesSource, bindHostedSessionWorkingDirectory, readHostedSessionScope, runInHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { bindPlacedSessionWorkspaceSource } from '@/workspaces/source/placedSessionWorkspaceSource';
 import { bindHostedSessionStop } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
 import {
@@ -1173,6 +1173,13 @@ async function runHostedSessionRuntime(
   const createPermissionModeQueueStateFn = deps.createPermissionModeQueueStateFn ?? createPermissionModeQueueState;
   const daemonTurnContributionsBridge =
     deps.sessionLoopLifecycleDeps?.daemonTurnContributionsBridge;
+  const protectedRequesterLaunch = readHostedSessionScope()?.protectedRequesterLaunch;
+  if (protectedRequesterLaunch && daemonTurnContributionsBridge?.readAdmittedFacts) {
+    protectedRequesterLaunch.readLiveSettings = async (minimumVersion, signal) => {
+      const facts = await daemonTurnContributionsBridge.readAdmittedFacts?.({ kind: 'session_settings', minimumVersion }, signal);
+      return facts?.kind === 'session_settings' ? facts.settings : null;
+    };
+  }
   const teamModelIntentCandidate = (() => {
     const binding = opts.teamCredentialBindings?.find((candidate) => candidate.slot.kind === 'provider_model');
     const selection = opts.modelSelection;
@@ -2607,13 +2614,13 @@ async function runHostedSessionRuntime(
   );
   const transcriptSession = createCurrentSessionTranscriptPort(() => session);
   const { messageQueue } = permissionModeState;
-  const readPendingQueueDeliveryTiming = () => resolveSessionPendingQueueDeliveryTiming(
-    runtimeAuthority.scope === 'session'
-      ? null
-      : getActiveAccountSettingsSnapshot()?.settings
-        ?? runtimeOpts.accountSettingsContext?.settings
-        ?? null,
-  );
+  const readPendingQueueDeliveryTiming = () => {
+    const protectedSettings = currentLifecycleSession.getProtectedSessionSettings?.();
+    if (protectedSettings !== undefined) return protectedSettings?.sessionPendingQueueDeliveryTiming ?? 'after_runtime_idle';
+    return resolveSessionPendingQueueDeliveryTiming(runtimeAuthority.scope === 'session' ? null
+      : runtimeOpts.accountSettingsContext?.sessionHostLaunchOnly ? runtimeOpts.accountSettingsContext.settings
+        : getActiveAccountSettingsSnapshot()?.settings ?? runtimeOpts.accountSettingsContext?.settings ?? null);
+  };
   const pendingQueueDeliveryTiming = readPendingQueueDeliveryTiming();
   let observedSessionFollowWakeGeneration = sessionFollowWake.readGeneration() - 1;
   const workflowStepWithdrawal = createWorkflowStepWithdrawal({
