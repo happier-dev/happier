@@ -258,7 +258,8 @@ export async function inspectDaemonRunningStateAndCleanupStaleState(): Promise<D
 
   const presence = await inspectPublishedDaemonPresence(state);
   if (presence.status === 'not_running') return { status: 'not-running' };
-  return { status: presence.status === 'running' ? 'running' : 'starting', state };
+  if (presence.status === 'running') return { status: 'running', state };
+  return { status: 'starting', state };
 }
 
 async function daemonPost(path: string, body?: any, options: DaemonPostOptions = {}): Promise<{ error?: string } | any> {
