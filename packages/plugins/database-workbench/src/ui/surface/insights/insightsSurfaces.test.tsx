@@ -624,12 +624,17 @@ describe('Database Insights surfaces', () => {
     } finally { await page.dispose(); }
   });
 
-  it('refreshes the selected Activity and shows its sample time in manual mode', async () => {
+  it.each([
+    { engineId: 'postgresql', unavailableReason: undefined, unavailableText: undefined },
+    { engineId: 'sqlite', unavailableReason: 'unsupported_group', unavailableText: 'Live activity isn’t available for this database.' },
+    { engineId: 'postgresql', unavailableReason: 'visibility_restricted', unavailableText: 'This connection cannot read live activity.' },
+  ] as const)('reports the selected Activity after a manual refresh on $engineId ($unavailableReason)', async ({ engineId, unavailableReason, unavailableText }) => {
     const activityReads = vi.fn((): DatabaseStatsObservationV1 => ({
-      v: 1, engineId: 'postgresql', observedAtMs: Date.parse('2026-11-17T14:05:00Z'),
+      v: 1, engineId, observedAtMs: Date.parse('2026-11-17T14:05:00Z'),
       scope: { database: 'billing_dev' }, intervalBasis: { ...basis, selectionKey: 'activity' },
-      status: 'available', group: 'activity', coverage: { status: 'complete' },
-      completeness: { complete: true }, data: [],
+      group: 'activity',
+      ...(unavailableReason ? { status: 'unavailable', reason: unavailableReason }
+        : { status: 'available', coverage: { status: 'complete' }, completeness: { complete: true }, data: [] }),
     }));
     const nativeRead = daemon(statements);
     const activityRead = daemon(activityReads);
@@ -664,7 +669,7 @@ describe('Database Insights surfaces', () => {
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
       surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
         presentationHost={presentationHost}>{renderPage(context)}</PluginUiHostPresentationScope>,
-      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: { ...descriptor, engine: engineId } }),
       subPath: 'insights',
       surfaceContext: pageContext(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       handlers: {
@@ -681,7 +686,12 @@ describe('Database Insights surfaces', () => {
       await page.press(await page.getByRole('button', { name: 'Refresh' }));
       await settle();
       expect(activityReads).toHaveBeenCalledTimes(1);
-      expect(await page.getByText(`as of ${formatMoment(activityReads.mock.results[0].value.observedAtMs)}`)).toBeTruthy();
+      if (unavailableText) {
+        expect(await page.getByText(unavailableText)).toBeTruthy();
+        expect(await page.queryByText('No statement statistics')).toBeUndefined();
+      } else {
+        expect(await page.getByText(`as of ${formatMoment(activityReads.mock.results[0].value.observedAtMs)}`)).toBeTruthy();
+      }
     } finally { await page.dispose(); }
   });
 

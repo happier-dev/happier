@@ -27,7 +27,6 @@ import { useDatabaseAccess, type useDatabaseActivity, useWorkbenchInstance } fro
 import { databaseActionSettlement } from '../../actionSettlement.js';
 import { WORKBENCH_DISPLAY_PAGE_ROWS } from '../mount.js';
 import { formatElapsed } from './format.js';
-import { InsightsSetup } from './InsightsSetup.js';
 
 type ActivityObservation = Extract<
   DatabaseStatsObservationV1,
@@ -384,12 +383,21 @@ export function ActivityView(props: Readonly<{
     };
   }, [translate]);
   if (observation?.status === 'unavailable') {
+    if (observation.reason === 'unsupported_group') {
+      return <ErrorState kind="unavailable" layout="line"
+        title={translate('plugins.database.activity.unsupportedDatabase', 'Live activity isn’t available for this database.')} />;
+    }
+    if (observation.reason === 'visibility_restricted') {
+      return <ErrorState kind="unavailable" layout="line"
+        title={translate('plugins.database.activity.visibilityRestricted', 'This connection cannot read live activity.')} />;
+    }
     if (observation.engineId === 'mysql' && observation.reason === 'instrumentation_disabled') {
       return <ErrorState kind="unavailable"
         title={translate('plugins.database.activity.instrumentationDisabled', 'Activity is unavailable')}
         details={translate('plugins.database.activity.performanceSchemaDisabled', 'MySQL Performance Schema is turned off.')} />;
     }
-    return <InsightsSetup observation={observation} />;
+    return <ErrorState kind="unavailable" layout="line"
+      title={translate('plugins.database.activity.unavailable', 'Live activity is unavailable right now.')} />;
   }
   const metadataCoverage = available?.engineId === 'mysql' && available.coverage.status === 'partial'
     ? available.coverage.reasons : [];
