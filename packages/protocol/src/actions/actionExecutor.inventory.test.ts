@@ -2955,7 +2955,6 @@ describe('createActionExecutor (inventory/discovery)', () => {
       backendTargetKey: 'backend:claude',
       machineId: 'm1',
       serverId: 'local',
-      limit: 10,
       includeProviderProjection: true,
       probe: { cwd: '/repo' },
     }, { authority: 'present_user', surface: 'ui' });
