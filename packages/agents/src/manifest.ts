@@ -392,6 +392,7 @@ export const AGENTS_CORE = {
         connectedServices: {
             supportedServiceIds: [],
             usageServiceIds: ['devin'],
+            sessionAuthSwitch: undefined,
         },
         resume: { vendorResume: 'supported', vendorResumeIdField: 'devinSessionId' },
         sessionStorage: { direct: true, persisted: true },
