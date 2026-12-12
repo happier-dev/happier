@@ -5752,6 +5752,11 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       expect(acceptExistingRunner).toHaveBeenCalledOnce();
       expect(beforeLaunch).not.toHaveBeenCalled();
       expect(trackedSessionCapture.current.get(12345)?.spawnOptions?.directory).toBe(reportedDirectory);
+      acceptExistingRunner.mockImplementationOnce(async () => {
+        sessionRunnerActivityBoundaryMocks.readProcessRunState.mockResolvedValue('dead');
+      });
+      await expect(resumeIn(tmpdir())).resolves.toMatchObject({ type: 'error' });
+      expect(acceptExistingRunner).toHaveBeenCalledTimes(2);
       expect(spawnHappyCLI).not.toHaveBeenCalled();
 
       harness.requestShutdown('happier-cli');

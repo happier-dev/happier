@@ -2153,6 +2153,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         const resolveAcceptedExistingSessionStartup = async (
           sessionId: string,
           options: SpawnSessionOptions,
+          acceptanceHooks: SpawnSessionRunnerAcceptanceHooks | undefined,
         ): Promise<SpawnSessionResult | null> => {
           const isPendingDaemonChild = (tracked: TrackedSession): boolean =>
             tracked.startedBy === 'daemon'
@@ -2171,6 +2172,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               const refusal = await validateExistingRunnerWorkspace(options, tracked);
               if (!isPendingDaemonChild(tracked) || !matchesSession(tracked) || tracked.stopRequestedAtMs !== undefined) continue;
               if (refusal) return refusal;
+              if (acceptanceHooks?.onBeforeExistingRunnerAccepted) {
+                const failure = await acceptExistingRunner(sessionId, tracked, acceptanceHooks.onBeforeExistingRunnerAccepted);
+                if (failure) return failure;
+              }
               return {
                 type: 'success',
                 sessionId,
@@ -2448,6 +2453,31 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           });
         };
         const stopSessionInFlightBySessionId = new Map<string, Promise<StopSessionResult>>();
+        const acceptExistingRunner = async (
+          sessionId: string,
+          tracked: TrackedSession | undefined,
+          accept: NonNullable<SpawnSessionRunnerAcceptanceHooks['onBeforeExistingRunnerAccepted']>,
+        ): Promise<Extract<SpawnSessionResult, { type: 'error' }> | null> => {
+          const failure = await runRunnerAcceptanceHook(accept);
+          if (failure) return failure;
+
+          // The acceptance effect can outlast the runner. Confirm the same owner
+          // so an explicit Stop during takeover cannot be reported as a successful resume.
+          const present = tracked
+            ? await classifyTrackedSessionRunnerPresence({ tracked }) === 'present'
+            : await isSessionRunnerActive(sessionId);
+          const trackedRunnerStopped = tracked && (
+            pidToTrackedSession.get(tracked.pid) !== tracked
+            || tracked.stopRequestedAtMs !== undefined
+            || tracked.reportMarkerCustody?.retiring === true
+          );
+          if (present && !trackedRunnerStopped && !stopSessionInFlightBySessionId.has(sessionId)) return null;
+          return {
+            type: 'error',
+            errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+            errorMessage: 'The existing session runner stopped during takeover. Retry takeover to continue.',
+          };
+        };
         const completedStopSessionIds = new Set<string>();
         const physicallyRetiredTerminalAttachmentIdBySessionId = new Map<string, string>();
         let terminalHostAdaptersPromise: ReturnType<typeof createDefaultTerminalHostRegistry> | null = null;
@@ -3245,11 +3275,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               const acceptedExistingSessionStartup = await resolveAcceptedExistingSessionStartup(
                 normalizedExistingSessionId,
                 normalizedOptions,
+                acceptanceHooks,
               );
               if (acceptedExistingSessionStartup) {
                 if (acceptedExistingSessionStartup.type === 'success') {
-                  const acceptanceFailure = await runRunnerAcceptanceHook(acceptanceHooks?.onBeforeExistingRunnerAccepted);
-                  if (acceptanceFailure) return acceptanceFailure;
                   logger.debug('[DAEMON RUN] Rejoining accepted existing-session launch while its exact child awaits the session webhook', {
                     sessionId: normalizedExistingSessionId,
                   });
@@ -3317,8 +3346,12 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   const tracked = trackedSessions.length === 1 ? trackedSessions[0] : undefined;
                   const refusal = await validateExistingRunnerWorkspace(normalizedOptions, tracked);
                   if (refusal) return refusal;
-                  const acceptanceFailure = await runRunnerAcceptanceHook(acceptanceHooks?.onBeforeExistingRunnerAccepted);
-                  if (acceptanceFailure) return acceptanceFailure;
+                  if (acceptanceHooks?.onBeforeExistingRunnerAccepted) {
+                    const failure = await acceptExistingRunner(
+                      normalizedExistingSessionId, tracked, acceptanceHooks.onBeforeExistingRunnerAccepted,
+                    );
+                    if (failure) return failure;
+                  }
                   const runnerAcceptance = resolveExistingRunnerAcceptance({
                     requestedSpawnNonce: normalizedOptions.spawnNonce,
                     trackedSpawnNonces: trackedSessions.map((tracked) => tracked.spawnOptions?.spawnNonce),
