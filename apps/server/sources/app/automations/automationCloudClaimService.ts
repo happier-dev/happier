@@ -231,6 +231,8 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                 ? { triggerId: run.triggerId, causeTriggerRevision: run.causeTriggerRevision,
                     causeScheduledFor: run.causeScheduledFor.getTime(), occurrenceKey: run.occurrenceKey } : null;
             const manualSeo = run?.cloudJobKind === 'seo_crawl' && run.causeKind === 'manual' && run.triggerId === null;
+            const deployedSeo = run?.cloudJobKind === 'seo_crawl' && run.causeKind === 'trigger'
+                && run.causeTriggerKind === 'pluginEvent' ? readCloudSeoDeployment(run.triggerEvidenceEnvelope) : null;
             const manualSocial = run?.cloudJobKind === 'social_publish' && run.causeKind === 'manual'
                 && run.triggerId === null && run.occurrenceKey !== null;
             const manualSocialRow = manualSocial && run.cloudScheduledPostId
@@ -311,8 +313,6 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                     automationId: run.automationId }, select: { revision: true, enabled: true, deletedAt: true } })
                 : null;
             const handoffs = StoredCloudMediaHandoffsSchema.safeParse(run.cloudMediaHandoffs ?? []);
-            const deployedSeo = run?.cloudJobKind === 'seo_crawl' && run.causeKind === 'trigger'
-                && run.causeTriggerKind === 'pluginEvent' ? readCloudSeoDeployment(run.triggerEvidenceEnvelope) : null;
             const gscTarget = run.cloudJobKind === 'gsc_sync'
                 ? AutomationCloudGscTargetSchema.safeParse(run.cloudGrowthTarget) : null;
             const seoTarget = run.cloudJobKind === 'seo_crawl' ? readCloudSeoCrawlTarget(run.cloudGrowthTarget) : null;
