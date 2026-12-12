@@ -108,6 +108,7 @@ describe('native device model operations through the real installer', () => {
     afterEach(async () => { vi.unstubAllGlobals(); await modelAccount?.dispose(); modelAccount = null; });
 
     it('picks a device model in Local models, prepares it in Voice and removes it', async () => {
+        await ensureModelAccount();
         const { useDeviceLocalModelCatalogState } = await import('@/components/settings/localModels/useDeviceLocalModelCatalogState');
         const { buildLocalModelRows } = await import('@/components/settings/localModels/buildLocalModelRows');
         const shelf = await renderHook(useDeviceLocalModelCatalogState, { initialProps: { enabled: true } });
