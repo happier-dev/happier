@@ -16,6 +16,7 @@ import { useHomeConsoleFeatures } from '@/components/settings/home/governance/Ho
 import { HomePagedReadFailure } from '@/components/settings/home/governance/HomePagedReadFailure';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { PageHeaderActionButton, type PageHeaderPrimaryAction } from '@/components/ui/layout/PageHeader';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { CollectionRows } from '@/components/ui/lists/collection/CollectionList';
 import { Item } from '@/components/ui/lists/Item';
@@ -39,6 +40,7 @@ import {
 } from '@/sync/ops/home/homeBillingOperations';
 import { t, usePreferredLanguage, type SupportedLanguage } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 import {
   buildHomeBillingQueueSections,
@@ -60,30 +62,82 @@ import { useHomePlans } from './useHomeBillingReads';
  * sections by what is wrong, most urgent first. Each row has its one action: Resync where a fresh read from the
  * provider can clear it, otherwise the row opens the person. Owners only, and only on a Home that sells plans;
  * nobody else's page asks the Home anything about billing.
+ *
+ * Resync all acts on the whole queue, so the page's header carries it (a phone folds it into the bar's "⋯" and also
+ * offers it in the empty card, where it is the one thing left to do).
  */
 export const HomeAdministrationBillingScreen = React.memo(
   function HomeAdministrationBillingScreen(
     props: Readonly<{ serverId: string }>,
   ) {
     const plans = useHomeConsoleFeatures(props.serverId).paidPlans;
+    const [resyncingAll, setResyncingAll] = React.useState(false);
+    const reloadQueue = React.useRef<(() => void) | null>(null);
+    const resyncAll = useEventCallback(async (context: HomeAdministrationContext) => {
+      setResyncingAll(true);
+      try {
+        const outcome = await resyncHomeBillingQueue({ scope: context.scope });
+        if (outcome.kind === 'approval_pending')
+          return context.requestApproval?.(outcome.artifactId);
+        if (outcome.kind === 'failed') {
+          const notice = homeGovernanceFailureNotice(outcome.failure);
+          await Modal.alertAsync(notice.title, notice.body);
+          return;
+        }
+        reloadQueue.current?.();
+        if (outcome.value.failed > 0) {
+          await Modal.alertAsync(
+            t('homeGovernance.billing.queue.resyncIncomplete'),
+            t('homeGovernance.billing.queue.staleBody'),
+          );
+        }
+      } finally {
+        setResyncingAll(false);
+      }
+    });
+    const resyncAllAction = (context: HomeAdministrationContext): PageHeaderPrimaryAction => ({
+      testID: 'home-billing-resync-all',
+      presentation: 'secondary',
+      icon: 'arrows-clockwise',
+      title: t('homeGovernance.billing.queue.resyncAll'),
+      loading: resyncingAll,
+      disabled: !context.mutationsAvailable || resyncingAll,
+      onPress: () => resyncAll(context),
+    });
     return (
       <HomeAdministrationSection
         serverId={props.serverId}
         title={t('homeGovernance.billing.title')}
         description={t('homeGovernance.billing.queue.description')}
+        pageActions={(context) =>
+          plans && context.projection.capabilities.manageHomeSettings
+            ? { actions: <PageHeaderActionButton action={resyncAllAction(context)} /> }
+            : {}
+        }
       >
-        {(context) => <BillingQueueBody context={context} plans={plans} />}
+        {(context) => (
+          <BillingQueueBody
+            context={context}
+            plans={plans}
+            resyncingAll={resyncingAll}
+            resyncAllAction={resyncAllAction(context)}
+            reloadQueue={reloadQueue}
+          />
+        )}
       </HomeAdministrationSection>
     );
   },
 );
 
-const BillingQueueBody = React.memo(function BillingQueueBody(
-  props: Readonly<{
-    context: HomeAdministrationContext;
-    plans: boolean;
-  }>,
-) {
+type BillingQueueProps = Readonly<{
+  context: HomeAdministrationContext;
+  resyncingAll: boolean;
+  resyncAllAction: PageHeaderPrimaryAction;
+  /** The queue's own read, so Resync all shows what it changed. */
+  reloadQueue: React.RefObject<(() => void) | null>;
+}>;
+
+function BillingQueueBody(props: BillingQueueProps & Readonly<{ plans: boolean }>) {
   const { context } = props;
   const isOwner = context.projection.capabilities.manageHomeSettings;
   if (!isOwner) {
@@ -112,11 +166,18 @@ const BillingQueueBody = React.memo(function BillingQueueBody(
       </ItemGroup>
     );
   }
-  return <BillingQueue context={context} />;
-});
+  return (
+    <BillingQueue
+      context={context}
+      resyncingAll={props.resyncingAll}
+      resyncAllAction={props.resyncAllAction}
+      reloadQueue={props.reloadQueue}
+    />
+  );
+}
 
-function BillingQueue(props: Readonly<{ context: HomeAdministrationContext }>) {
-  const { context } = props;
+function BillingQueue(props: BillingQueueProps) {
+  const { context, resyncingAll, resyncAllAction } = props;
   const { scope } = context;
   const router = useRouter();
   const locale = usePreferredLanguage();
@@ -140,7 +201,7 @@ function BillingQueue(props: Readonly<{ context: HomeAdministrationContext }>) {
   const [resyncing, setResyncing] = React.useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const [resyncingAll, setResyncingAll] = React.useState(false);
+  const phone = useDeviceType() === 'phone';
   const sections = React.useMemo(
     () => buildHomeBillingQueueSections(queue.rows, issue),
     [queue.rows, issue],
@@ -162,7 +223,11 @@ function BillingQueue(props: Readonly<{ context: HomeAdministrationContext }>) {
       })),
     ];
   }, [queue.pageData, locale]);
-  const reloadQueue = useEventCallback(() => queue.reload());
+  const { reload } = queue;
+  React.useEffect(() => {
+    props.reloadQueue.current = reload;
+    return () => { props.reloadQueue.current = null; };
+  }, [props.reloadQueue, reload]);
 
   const openPerson = React.useCallback(
     (accountId: string) => {
@@ -179,36 +244,15 @@ function BillingQueue(props: Readonly<{ context: HomeAdministrationContext }>) {
         next.delete(accountId);
         return next;
       });
-      if (outcome.kind === 'succeeded') return reloadQueue();
+      if (outcome.kind === 'succeeded') return queue.reload();
       if (outcome.kind === 'approval_pending')
         return context.requestApproval?.(outcome.artifactId);
       const notice = homeGovernanceFailureNotice(outcome.failure);
       await Modal.alertAsync(notice.title, notice.body);
     },
   );
-  const resyncAll = useEventCallback(async () => {
-    setResyncingAll(true);
-    try {
-      const outcome = await resyncHomeBillingQueue({ scope });
-      if (outcome.kind === 'approval_pending')
-        return context.requestApproval?.(outcome.artifactId);
-      if (outcome.kind === 'failed') {
-        const notice = homeGovernanceFailureNotice(outcome.failure);
-        await Modal.alertAsync(notice.title, notice.body);
-        return;
-      }
-      reloadQueue();
-      if (outcome.value.failed > 0) {
-        await Modal.alertAsync(
-          t('homeGovernance.billing.queue.resyncIncomplete'),
-          t('homeGovernance.billing.queue.staleBody'),
-        );
-      }
-    } finally {
-      setResyncingAll(false);
-    }
-  });
-
+  // Nobody needs a look: there is nothing to filter, so the card stands alone under the header.
+  const nothingNeedsALook = !issue && queue.rows.length === 0 && queue.status === 'ready' && !queue.failure;
   const content = queue.rows.length > 0 ? null
     : queue.failure ? (
         <ItemGroup>
@@ -230,14 +274,33 @@ function BillingQueue(props: Readonly<{ context: HomeAdministrationContext }>) {
           />
         </ItemGroup>
       ) : (
-      <SurfaceStateCard
-        testID="home-billing-empty"
-        size="page"
-        kind="empty"
-        title={t(issue ? 'homeGovernance.billing.queue.filterEmpty' : 'homeGovernance.billing.queue.emptyTitle')}
-        reason={issue ? null : t('homeGovernance.billing.queue.emptyBody')}
-      />
-    );
+        <ItemGroup>
+          {nothingNeedsALook ? (
+            <SurfaceStateCard
+              testID="home-billing-empty"
+              size="details"
+              kind="empty"
+              iconName="credit-card"
+              title={t('homeGovernance.billing.queue.emptyTitle')}
+              reason={t('homeGovernance.billing.queue.emptyBody')}
+              secondaryAction={phone ? {
+                label: resyncAllAction.title,
+                onPress: () => { void resyncAllAction.onPress(); },
+                loading: resyncAllAction.loading,
+                disabled: resyncAllAction.disabled,
+                testID: 'home-billing-empty-resync-all',
+              } : undefined}
+            />
+          ) : (
+            <SurfaceStateCard
+              testID="home-billing-empty"
+              size="line"
+              kind="empty"
+              title={t('homeGovernance.billing.queue.filterEmpty')}
+            />
+          )}
+        </ItemGroup>
+      );
 
   return (
     <View
@@ -245,31 +308,22 @@ function BillingQueue(props: Readonly<{ context: HomeAdministrationContext }>) {
         setNarrow(isHappierPageRowNarrow(event.nativeEvent.layout.width))
       }
     >
-      <ItemGroup surface="none">
-        <SectionButtonRow>
-          <RoundButton
-            testID="home-billing-resync-all"
-            size="small"
-            display="secondary"
-            title={t('homeGovernance.billing.queue.resyncAll')}
-            loading={resyncingAll}
-            disabled={!actionsAvailable || resyncingAll || resyncing.size > 0 || queue.status === 'loading'}
-            onPress={resyncAll}
+      {nothingNeedsALook ? null : (
+        <ItemGroup surface="none">
+          {/* Every issue keeps its name and count in sight: the pills wrap instead of folding behind a menu. */}
+          <SegmentedTabBar
+            compact
+            role="radiogroup"
+            presentation="pills"
+            segmentSizing="content"
+            accessibilityLabel={t('homeGovernance.billing.queue.filterIssues')}
+            testIDPrefix="home-billing-filter"
+            tabs={filterTabs}
+            activeTabId={filter}
+            onSelectTab={setFilter}
           />
-        </SectionButtonRow>
-        <SegmentedTabBar
-          compact
-          role="radiogroup"
-          presentation="pills"
-          segmentSizing="content"
-          overflow={{ label: t('common.more'), preserveCounts: true }}
-          accessibilityLabel={t('homeGovernance.billing.queue.filterIssues')}
-          testIDPrefix="home-billing-filter"
-          tabs={filterTabs}
-          activeTabId={filter}
-          onSelectTab={setFilter}
-        />
-      </ItemGroup>
+        </ItemGroup>
+      )}
       {content}
       {offline && queue.failure ? (
         <AttentionBanner

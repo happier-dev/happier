@@ -181,6 +181,9 @@ describe('HomeAdministrationBillingScreen', () => {
         await act(async () => { screen.pressByTestId('home-billing-resync:pia'); });
 
         await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-empty'));
+        // Nobody is left to filter; asking the provider about everyone is still one press away.
+        expect(ids(screen).filter((id) => id.startsWith('home-billing-filter'))).toEqual([]);
+        expect(ids(screen)).toContain('home-billing-resync-all');
         expect(harness.requestsFor(RESYNC_PATH).map((request) => request.input)).toEqual([{ accountId: 'pia' }]);
         expect(harness.requestsFor(QUEUE_PATH)).toHaveLength(2);
     });
