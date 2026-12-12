@@ -16,7 +16,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
-import { WorkflowSentenceWhereStatusLine } from '@/components/workflows/sentence/workflowSentenceWhereStatus';
+import { WorkflowSentenceWhereStatusPlace } from '@/components/workflows/sentence/workflowSentenceWhereStatus';
 import { Typography } from '@/constants/Typography';
 import { WorkflowProjectTargetControl } from '@/components/workflows/editor/WorkflowProjectTargetControl';
 import { WorkflowFieldPair } from '@/components/workflows/editor/WorkflowStepDataEditor';
@@ -27,6 +27,7 @@ import { useHappierFieldValueDraft } from '@happier-dev/plugin-ui/presentation';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { formatWorkflowInputValue, parseWorkflowInputText } from '@/sync/domains/workflows/workflowInputText';
@@ -52,7 +53,7 @@ import { presentSpentOnceSchedule } from './triggerSchedule';
 import { FieldSelect } from './TriggerPopover';
 import type { TriggerPluginEventRows } from './TriggerPluginEventRows';
 import { WorkflowRequesterDisclosure } from '../presentation/WorkflowRequesterDisclosure';
-import { TriggerCustodyAction, useTriggerPresetCustody } from './TriggerArmCustodyRow';
+import { TriggerCustodyAction, TriggerCustodyItem, useTriggerPresetCustody } from './TriggerArmCustodyRow';
 import { TriggerRow } from './TriggerRow';
 import { useWorkflowDefinitionLibrary } from '../library/workflowLibraryReads';
 import { WorkflowTriggerRunHistory } from './WorkflowTriggerRunHistory';
@@ -503,6 +504,13 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 addWorkflowTriggerWhen({ draft, when, onChangeDraft: change, updateIncomplete, sessionId: lifetimeSessionId });
             }} />
     </React.Suspense> : null;
+    const custodyProps: WorkflowTriggerCustodyProps = {
+        testIDPrefix: props.testIDPrefix,
+        accountLifetime: props.accountLifetime,
+        // A save arms only a set that is on.
+        target: props.set?.enabled !== false && rows.some(row => row.enabled) ? runsOn : null,
+        arming: props.draft.context?.project === undefined ? props.set?.arming : undefined,
+    };
     if (props.presentation === 'sentence') {
         // The same rows, handlers and pickers as the card: each line's detail chip opens that trigger's own block.
         const lines: WorkflowTriggerSentenceLine[] = [
@@ -546,11 +554,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             <View ref={scheduleAnchor} collapsable={false}>
                 <WorkflowTriggerSentenceLines testIDPrefix={props.testIDPrefix} lines={lines} startOptions={startOptions}
                     onAdd={addStart} onStartsOpenChange={demandCatalog} addFooter={addFooter}
-                    status={props.status === 'failed' ? readState : !pendingReason ? null : (
-                        // About the Machine that watches: inside a sentence it reads under "on ⟨Machine⟩" (R15).
-                        <WorkflowSentenceWhereStatusLine testID={`${props.testIDPrefix}-triggers-pending-reason`}
-                            style={styles.pendingReason}>{pendingReason}</WorkflowSentenceWhereStatusLine>
-                    )} editable />
+                    status={props.status === 'failed' ? readState : <WorkflowTriggerSentenceStatus {...custodyProps}
+                        pendingReason={pendingReason} />} editable />
                 {scheduleEditor}
             </View>
         );
@@ -571,9 +576,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     runsOn={runsOn} whereTarget={props.whereTarget}
                     onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} />
             ) : null}
-            {/* A save arms only a set that is on. */}
-            {props.set?.enabled !== false && rows.some(row => row.enabled) ? <WorkflowTriggerCustodyField testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
-                target={runsOn} arming={props.draft.context?.project === undefined ? props.set?.arming : undefined} /> : null}
+            <WorkflowTriggerCustodyField {...custodyProps} />
             {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} /> : null}
             {after ? (
                 <ItemGroup header="none" surface="none">
@@ -778,17 +781,37 @@ function WorkflowTriggerInputRow(props: Readonly<{
     );
 }
 
-/**
- * Who keeps what the set needs while the person is away, on the card's label track. It states the saved
- * arm while the set still runs where it was saved, otherwise what saving would request; nothing when the
- * set's placement has no arm.
- */
-function WorkflowTriggerCustodyField(props: Readonly<{
+/** The saved arm while the set still runs where it was saved, otherwise what saving would request. */
+type WorkflowTriggerCustodyProps = Readonly<{
     testIDPrefix: string;
     accountLifetime?: ServerAccountScopeLifetime | null;
     target: WorkflowProjectTargetV1 | null;
     arming?: AutomationArmingReadbackV1;
-}>) {
+}>;
+
+/**
+ * Under the sentence's "on ⟨Machine⟩" line: why that Machine can't watch yet (R15), and the custody row only while it
+ * holds a choice for the person. The card states the custody in every case.
+ */
+function WorkflowTriggerSentenceStatus(props: WorkflowTriggerCustodyProps & Readonly<{ pendingReason: string }>) {
+    const custody = useTriggerPresetCustody(props);
+    if (!props.pendingReason && !custody?.action) return null;
+    return (
+        <WorkflowSentenceWhereStatusPlace>
+            {props.pendingReason ? <Text testID={`${props.testIDPrefix}-triggers-pending-reason`} style={styles.pendingReason}>{props.pendingReason}</Text> : null}
+            {/* The row stands on the sentence's own edge. */}
+            {custody?.action ? <ListPresentationProvider value="page" pageInsets="contained"><ItemGroup header="none" surface="none">
+                <TriggerCustodyItem testID={`${props.testIDPrefix}-trigger-custody`} custody={custody} />
+            </ItemGroup></ListPresentationProvider> : null}
+        </WorkflowSentenceWhereStatusPlace>
+    );
+}
+
+/**
+ * Who keeps what the set needs while the person is away, on the card's label track; nothing when the set's
+ * placement has no arm.
+ */
+function WorkflowTriggerCustodyField(props: WorkflowTriggerCustodyProps) {
     const custody = useTriggerPresetCustody(props);
     if (!custody) return null;
     const testID = `${props.testIDPrefix}-trigger-custody`;

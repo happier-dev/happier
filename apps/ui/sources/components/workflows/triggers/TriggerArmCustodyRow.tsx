@@ -138,7 +138,8 @@ function readPlacementKind(placement: AutomationArmingPlacementV1 | PendingDevic
   return placement.kind === 'device' ? 'device' : readAutomationArmingKindV1(placement);
 }
 
-function TriggerCustodyItem(props: Readonly<{ testID: string; custody: TriggerCustody }>): React.ReactElement {
+/** The custody line as a row. */
+export function TriggerCustodyItem(props: Readonly<{ testID: string; custody: TriggerCustody }>): React.ReactElement {
   const { value, description, action } = props.custody;
   return (
     <Item

@@ -64,6 +64,8 @@ const { saveAccountSettings } = await import('@/sync/domains/state/accountSettin
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { WorkflowTriggerSection } = await import('@/components/workflows/triggers/WorkflowTriggerSection');
+const { WorkflowSentenceView } = await import('@/components/workflows/sentence/WorkflowSentenceView');
+const { useControlledWorkflowEditorDraftStore } = await import('@/components/workflows/editor/workflowEditorDraftStore');
 const { t } = await import('@/text');
 const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
 const { resolveWorkflowProblemPresentation } = await import('@/components/workflows/presentation/workflowProblemPresentation');
@@ -262,6 +264,19 @@ function readHostedArm(input: Record<string, unknown>) {
     return { grant, material: ArmedWorkflowRunMaterialV1Schema.parse(grant.hostedMaterial) };
 }
 
+/** The Sentence view with its real When clause. */
+function SentenceWithTriggers(props: Readonly<{
+    project: React.ComponentProps<typeof WorkflowSentenceView>['place']['target'];
+    draft: React.ComponentProps<typeof WorkflowTriggerSection>['draft'];
+}>) {
+    const draftStore = useControlledWorkflowEditorDraftStore(React.useMemo(() => ({
+        draftId: 'nightly', name: 'Nightly check', version: 1 as const, defaults: {}, inputs: [], blocks: [] }), []));
+    return <WorkflowSentenceView draftStore={draftStore} onChange={vi.fn()} documentEditable selectedBlockId={null} onSelectBlock={vi.fn()}
+        renderStepCard={() => null} place={{ target: props.project, machineName: null }} testIDPrefix="workflow"
+        whenClause={<WorkflowTriggerSection testIDPrefix="workflow" presentation="sentence" set={null} draft={props.draft} status="ready"
+            onChangeDraft={vi.fn()} onRetry={vi.fn()} whereTarget={props.project} whereSummary={null} inputs={[]} />} />;
+}
+
 describe('letting this Home read and keep encrypted Workflows', () => {
     const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
     const optIn = (key: string) => t(`workflows.triggers.custody.optIn.${key}` as 'workflows.triggers.custody.optIn.off');
@@ -294,6 +309,38 @@ describe('letting this Home read and keep encrypted Workflows', () => {
                 defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
             }) }, project, trigger: schedule });
             readHostedArm(home.writes[0]!.input);
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it('asks in the Sentence view only while there is something to choose, under the line that names the computer', async () => {
+        const home = await createArmingHome();
+        const stored = storeHostedEscrow(home.serverId, false);
+        home.settings.writeElsewhere({});
+        vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+        type Draft = React.ComponentProps<typeof WorkflowTriggerSection>['draft'];
+        const added = (enabled: boolean): Draft => ({ adds: [{ clientId: 'daily', trigger: { ...schedule, enabled } }], updates: {}, removes: [] });
+        const open = (draft: Draft) => renderScreen(<SentenceWithTriggers project={project} draft={draft} />);
+        try {
+            const off = await open(added(false));
+            const sentence = await open(added(true));
+            await vi.waitFor(() => expect(sentence.getTextContent()).toContain(optIn('offDescriptionHome')));
+            expect(sentence.getTextContent().indexOf(t('workflows.triggers.custody.rowTitle')))
+                .toBeGreaterThan(sentence.getTextContent().indexOf('/repo'));
+            // A trigger that is off arms nothing, so it asks nothing.
+            expect(off.getTextContent()).not.toContain(t('workflows.triggers.custody.rowTitle'));
+
+            // Only the Home's half is saved: the choice is still open.
+            home.settings.refuseWrites();
+            await sentence.pressByTestIdAsync('workflow-trigger-custody-allow');
+            await vi.waitFor(() => expect(sentence.getTextContent()).toContain(optIn('unfinished')));
+            expect(stored.enabled).toBe(true);
+
+            home.settings.answerWrites();
+            await sentence.pressByTestIdAsync('workflow-trigger-custody-allow');
+            await vi.waitFor(() => expect(home.settings.readAllow()).toBe(true));
+            await vi.waitFor(() => expect(sentence.getTextContent()).not.toContain(t('workflows.triggers.custody.rowTitle')));
         } finally {
             home.encryption.retireAccountMaterial();
         }

@@ -1,12 +1,10 @@
 import * as React from 'react';
-import type { StyleProp, TextStyle } from 'react-native';
-
-import { Text } from '@/components/ui/text/Text';
 
 /**
- * The sentence's "on ⟨Machine⟩ in ⟨folder⟩" line holds the When clause's reason about the Machine that watches for its
- * event ("That Machine isn't answering…"), so the reason reads after the Machine it names. The When clause still
- * decides the reason; the sentence only decides where it stands. Outside a sentence it stays under its clause.
+ * The sentence's "on ⟨Machine⟩ in ⟨folder⟩" line holds what the When clause says about that Machine: why it can't watch
+ * for the event yet ("That Machine isn't answering…"), or that running there unattended needs the person's choice. The
+ * When clause still decides what to say; the sentence only decides where it stands. Outside a sentence it stays under
+ * its clause.
  */
 type WhereStatusSlot = Readonly<{
   read: () => React.ReactNode;
@@ -48,7 +46,7 @@ export function useWorkflowSentenceWhereStatusSlot(): WhereStatusSlot {
 
 export const WorkflowSentenceWhereStatusProvider = WhereStatusContext.Provider;
 
-/** Under the "on ⟨Machine⟩" line: the reason the When clause published, if any. */
+/** Under the "on ⟨Machine⟩" line: what the When clause published, if anything. */
 export function WorkflowSentenceWhereStatus(
   props: Readonly<{ slot: WhereStatusSlot }>,
 ): React.ReactElement | null {
@@ -60,30 +58,17 @@ export function WorkflowSentenceWhereStatus(
   return node === null ? null : <>{node}</>;
 }
 
-/** The When clause's Machine reason: under the "on" line inside a sentence, under the clause elsewhere. */
-export function WorkflowSentenceWhereStatusLine(
-  props: Readonly<{
-    testID: string;
-    style: StyleProp<TextStyle>;
-    children: string;
-  }>,
+/** What the When clause says about the Machine: under the "on" line inside a sentence, under the clause elsewhere. */
+export function WorkflowSentenceWhereStatusPlace(
+  props: Readonly<{ children: React.ReactNode }>,
 ): React.ReactElement | null {
   const slot = React.useContext(WhereStatusContext);
-  const { testID, style, children } = props;
+  const { children } = props;
   React.useLayoutEffect(() => {
     if (slot === null) return undefined;
     const owner = {};
-    slot.publish(
-      owner,
-      <Text testID={testID} style={style}>
-        {children}
-      </Text>,
-    );
+    slot.publish(owner, children);
     return () => slot.retract(owner);
-  }, [slot, testID, style, children]);
-  return slot === null ? (
-    <Text testID={testID} style={style}>
-      {children}
-    </Text>
-  ) : null;
+  }, [slot, children]);
+  return slot === null ? <>{children}</> : null;
 }
