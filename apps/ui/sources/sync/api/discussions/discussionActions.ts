@@ -684,6 +684,7 @@ export async function openDiscussionContentInAccountContext(account: LazyActionA
     if (!key) return null;
     const context = resourceStoredContentContext(key);
     return {
+        openReaction: (fact: Parameters<typeof openMessageReaction>[0]) => openMessageReaction(fact, key),
         open: async (content: DiscussionMessageV1['content']) => {
             const opened = await openSessionStoredContent(context, content);
             return opened.status === 'ready' ? opened.value : null;

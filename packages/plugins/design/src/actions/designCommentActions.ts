@@ -11,7 +11,7 @@ import type { CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 import { DesignLayerEditV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
-import type { DesignCommentThread, DesignProposalReviewItem } from '../ui/editor/designCollaboration.js';
+import type { DesignCommentReaction, DesignCommentThread, DesignProposalReviewItem } from '../ui/editor/designCollaboration.js';
 import { formatDesignTime } from '../ui/designIntlCache.js';
 import { designLayerName } from '../ui/editor/designWorkProjection.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
@@ -41,6 +41,7 @@ export function projectDesignDiscussionMessage(row: DiscussionOpenedMessageV1) {
     const name = authorName(row);
     return { row, comment: {
         id: row.id, text: body, parts,
+        ...(row.reactions?.length ? { reactions: row.reactions } : {}),
         author: { name, initials: name.split(/\s+/u).slice(0, 2).map(word => word[0]).join('').toUpperCase(),
             color: 'var(--dce-accent)', agent: row.producerV1?.kind === 'agent' },
         at: formatDesignTime(row.createdAt),
@@ -103,6 +104,7 @@ export type DesignLinkReviewComment = Readonly<{
     hidden: boolean;
     author: 'guest' | 'owner';
     email?: string;
+    reactions?: readonly DesignCommentReaction[];
     content: Readonly<{
         parts: readonly Readonly<{ t: string; text?: string; attachment?: unknown; reference?: unknown }>[];
         publicReview?: Readonly<{ name: string; pin?: Readonly<{ frameId: string; nodeId: string }> }>;
@@ -175,6 +177,7 @@ export function projectDesignLinkReview(
                     || (owner ? 'Unreadable reply' : 'Unreadable guest comment');
                 return {
                     id: message.id, text, ...(parts.length ? { parts } : {}), hidden: message.hidden, ...(message.email ? { email: message.email } : {}),
+                    ...(message.reactions?.length ? { reactions: message.reactions } : {}),
                     author: { name, initials: name.split(/\s+/u).slice(0, 2).map(word => word[0]).join('').toUpperCase(),
                         color: 'var(--dce-accent)', agent: false, relation: owner ? 'Owner' : GUEST_RELATION },
                     at: formatDesignTime(message.createdAt),

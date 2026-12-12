@@ -16,6 +16,8 @@ import {
 import { openEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { openPublicShareDataKeyV1 } from '../../crypto/publicShareEncryptedDataKeyEnvelopeV0.js';
 import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '../../crypto/sessionDataKeyBundleWebCrypto.js';
+import { deriveMessageReactionEqualityTokenV1 } from '../../expressions/reactionEqualityV1.js';
+import { MessageReactionV1Schema, type ReactionFactV1 } from '../../expressions/reactionsV1.js';
 import { StoredContentPublicShareV1Schema } from '../../sharing/storedContentPublicShareV1.js';
 import { artifactHtmlBundleFromBodyV1, ARTIFACT_HTML_BUNDLE_MIME_V1 } from '../../artifacts/artifactHtmlV1.js';
 import { getActionSpec } from '../actionSpecs.js';
@@ -165,17 +167,27 @@ describe('keyholding Artifact public-link Actions', () => {
     expect(getActionSpec(actionId).inputSchema.safeParse(input).success).toBe(true);
   });
 
-  it('lists guest review comments opened for the owner, keeping unreadable rows and owner-only email', async () => {
+  it('lists guest review comments and reactions opened for the owner, keeping unreadable rows and owner-only email', async () => {
     const discussionKey = new Uint8Array(32).fill(7);
     const sealed = async (value: unknown) => ({ t: 'encrypted' as const, c: encodeBase64(await sealSessionDataKeyBundleV0(value, discussionKey)) });
     const guest = { v: 1, parts: [{ t: 'text', text: 'Could the Team card show yearly?' }],
       publicReview: { name: 'Jules Roche', pin: { frameId: 'pricing', nodeId: 'team-card', x: 0.5, y: 0.25 } } };
     const reply = { v: 1, parts: [{ t: 'text', text: 'Yes, next revision.' }], publicReview: { name: 'Owner' } };
+    const reaction = { kind: 'unicode', emoji: '👍' } as const;
+    const guestFact = { targetKind: 'discussion_message', targetId: 'c1', actorId: 'guest-grant' } as const;
+    const ownerFact = { ...guestFact, actorId: 'owner-account' };
+    const guestToken = deriveMessageReactionEqualityTokenV1(guestFact, reaction, discussionKey);
+    const ownerToken = deriveMessageReactionEqualityTokenV1(ownerFact, reaction, discussionKey);
+    const encryptedPayload = await sealed(reaction);
     const page = { discussionId: 'discussion-1', nextBeforeSeq: null, comments: [
       { id: 'c3', content: await sealed(reply), replyTo: 'c1', mine: false, createdAt: 30, hidden: false, author: 'owner' },
       { id: 'c2', content: { t: 'encrypted', c: encodeBase64(new Uint8Array(40).fill(1)) }, mine: false, createdAt: 20, hidden: true, author: 'guest' },
       { id: 'c1', content: await sealed(guest), mine: false, createdAt: 10, hidden: false, author: 'guest',
-        email: { t: 'encrypted', c: 'Ym94' } },
+        email: { t: 'encrypted', c: 'Ym94' }, reactions: [
+          { ...guestFact, equalityToken: guestToken, encryptedPayload, mine: false },
+          { ...ownerFact, equalityToken: ownerToken, encryptedPayload, mine: true },
+          { ...guestFact, targetId: 'another-comment', equalityToken: guestToken, encryptedPayload, mine: false },
+        ] },
     ] };
     const requests: Array<{ method: string; path: string }> = [];
     const opened: string[] = [];
@@ -191,6 +203,13 @@ describe('keyholding Artifact public-link Actions', () => {
             const result = await openSessionDataKeyBundleV0(decodeBase64(content.c, 'base64'), discussionKey);
             return result.status === 'authenticated' ? result.value : null;
           },
+          openReaction: async (fact: ReactionFactV1) => {
+            if (fact.encryptedPayload.t !== 'encrypted') return null;
+            const opened = await openSessionDataKeyBundleV0(decodeBase64(fact.encryptedPayload.c, 'base64'), discussionKey);
+            const parsed = MessageReactionV1Schema.safeParse(opened.status === 'authenticated' ? opened.value : null);
+            return parsed.success && deriveMessageReactionEqualityTokenV1(fact, parsed.data, discussionKey) === fact.equalityToken
+              ? parsed.data : null;
+          },
           seal: async value => await sealed(value),
         };
       },
@@ -202,7 +221,10 @@ describe('keyholding Artifact public-link Actions', () => {
       discussionId: 'discussion-1', nextBeforeSeq: null, comments: [
         { id: 'c3', replyTo: 'c1', createdAt: 30, hidden: false, author: 'owner', content: reply },
         { id: 'c2', createdAt: 20, hidden: true, author: 'guest', content: null },
-        { id: 'c1', createdAt: 10, hidden: false, author: 'guest', content: guest, email: 'jules@example.test' },
+        { id: 'c1', createdAt: 10, hidden: false, author: 'guest', content: guest, email: 'jules@example.test', reactions: [
+          { actorId: guestFact.actorId, equalityToken: guestToken, reaction, mine: false },
+          { actorId: ownerFact.actorId, equalityToken: ownerToken, reaction, mine: true },
+        ] },
       ],
     });
     expect(requests).toEqual([expect.objectContaining({ method: 'GET',

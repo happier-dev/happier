@@ -9,7 +9,7 @@ import { SessionTranscriptSurfaceItemReferenceInputV1Schema, SessionTranscriptSu
 import { DiscussionLocalIdSchema, DiscussionMessageIdSchema, DiscussionTextMessageContentV1Schema } from '../discussions/content.js';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '../sessions/messages/sessionStoredMessageContent.js';
 import { SessionMessageRoleSchema } from '../sessions/messages/sessionMessageRole.js';
-import { ReactionFactV1Schema } from '../expressions/reactionsV1.js';
+import { OpenedMessageReactionV1Schema, ReactionFactV1Schema } from '../expressions/reactionsV1.js';
 
 /** Closed authority-bearing HTTP objects; no fragment secret is a transport field. */
 export const StoredContentPublicShareSubjectV1Schema = lazyZodSchema(() => z.strictObject({
@@ -134,6 +134,7 @@ export const PublicShareReviewOwnerOpenedCommentsV1Schema = lazyZodSchema(() => 
     author: PublicShareReviewAuthorV1Schema,
     content: z.nullable(z.lazy(() => DiscussionTextMessageContentV1Schema)),
     email: z.optional(z.string().check(z.minLength(1))),
+    reactions: z.optional(z.array(z.extend(OpenedMessageReactionV1Schema, { mine: z.boolean() }))),
   })),
 }));
 export type PublicShareReviewOwnerOpenedCommentsV1 = z.infer<typeof PublicShareReviewOwnerOpenedCommentsV1Schema>;

@@ -9,7 +9,10 @@ import {
   makeRegistryPublishedAssetPackIdV1,
   type RegistryAssetPackPayloadV1,
 } from '@happier-dev/protocol/registries';
+import { packAssetKey } from '@happier-dev/plugin-ui/presentation';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+
+export { packAssetKey };
 
 export type InstalledAssetPack = Readonly<{
   packId: string;
@@ -74,15 +77,6 @@ export function readInstalledAssetPacksFromArtifacts(
     if (entry) packs.push(entry);
   }
   return packs;
-}
-
-/** A pack expression's identity: pack, asset and version. Its label may change without making it another expression. */
-export function packAssetKey({
-  packId,
-  assetId,
-  version,
-}: Pick<PackAssetExpressionRefV1, 'packId' | 'assetId' | 'version'>): string {
-  return JSON.stringify([packId, assetId, version]);
 }
 
 /**

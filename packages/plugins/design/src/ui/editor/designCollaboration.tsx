@@ -10,7 +10,8 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import type { readDiscussionMessageExpressionV1 } from '@happier-dev/plugin-sdk/protocol';
+import { formatExpressionFallbackV1, type readDiscussionMessageExpressionV1 } from '@happier-dev/plugin-sdk/protocol';
+import { summarizeMessageReactions } from '@happier-dev/plugin-ui/presentation';
 
 import { editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { DesignFramePreview } from '../designPanelCard.js';
@@ -136,8 +137,10 @@ export function buildDesignCommentParts(draft: DesignCommentInput): readonly Rec
 export function designCommentInputText(draft: DesignCommentInput): string {
     return typeof draft === 'string' ? draft : draft.text;
 }
+export type DesignCommentReaction = NonNullable<DiscussionOpenedMessageV1['reactions']>[number] & Readonly<{ mine?: boolean }>;
 export type DesignCommentMessage = Readonly<{
     id: string; author: DesignCommentAuthor; text: string; parts?: readonly DesignCommentPart[]; at: string;
+    reactions?: readonly DesignCommentReaction[];
     /** A preview-link comment the owner moderates: whether guests no longer see it. */
     hidden?: boolean;
     /** The owner-only email a guest left with a preview-link comment. */
@@ -162,6 +165,7 @@ export type DesignCommentModeration = 'hide' | 'show' | 'delete';
 
 export const DesignDiscussionDemand = createContext<Readonly<{
     openThread(threadId: string): (() => void) | undefined;
+    viewerAccountId?: string | null;
     loadMore?: () => void;
     /** Read the guest comments on the Work's preview link; called when the comment list is shown. */
     openLinkReview?: () => void;
@@ -284,6 +288,26 @@ function DesignCommentPartView({
     return <span>{part.text}</span>;
 }
 
+function DesignCommentReactions({ reactions, viewerAccountId }: {
+    reactions: readonly DesignCommentReaction[];
+    viewerAccountId: string | null;
+}) {
+    const pills = summarizeMessageReactions(reactions, viewerAccountId, null);
+    return (
+        <div className="reactions" role="list" aria-label="Reactions">
+            {pills.map(({ key, reaction, count, mine }) => {
+                const label = reaction.kind === 'unicode' ? reaction.emoji : formatExpressionFallbackV1(reaction);
+                return (
+                    <span key={key} role="listitem" className={mine ? 'mine' : undefined}
+                        aria-label={`${label}, ${count} ${count === 1 ? 'reaction' : 'reactions'}${mine ? ', including yours' : ''}`}>
+                        {label} {count}
+                    </span>
+                );
+            })}
+        </div>
+    );
+}
+
 /** A thread anchored to its pin (or, on a phone, the bottom sheet's body), or the composer of a new one on a layer. */
 export function DesignCommentPopover(props: {
     thread: DesignCommentThread | null;
@@ -300,7 +324,8 @@ export function DesignCommentPopover(props: {
     onModerate?: (messageId: string, change: DesignCommentModeration) => void;
     onClose: () => void;
 }) {
-    const openThread = useContext(DesignDiscussionDemand)?.openThread;
+    const discussionDemand = useContext(DesignDiscussionDemand);
+    const openThread = discussionDemand?.openThread;
     const threadId = props.thread?.id;
     useEffect(() => {
         return threadId ? openThread?.(threadId) : undefined;
@@ -372,6 +397,10 @@ export function DesignCommentPopover(props: {
                             <p>{message.parts ? message.parts.map((part, index) => (
                                 <DesignCommentPartView key={index} part={part} expressionHost={props.expressionHost} />
                             )) : message.text}</p>
+                            {message.reactions?.length ? <DesignCommentReactions reactions={message.reactions}
+                                viewerAccountId={props.thread?.source === 'link'
+                                    ? message.reactions.find(reaction => reaction.mine)?.actorId ?? null
+                                    : discussionDemand?.viewerAccountId ?? null} /> : null}
                         </div>
                     </div>
                 ))}
@@ -590,6 +619,9 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-thread .who .tm{margin-left:auto;font-size:var(--dce-meta-size);color:var(--dce-text3);font-variant-numeric:tabular-nums}
 .dce-thread .body{flex:1;min-width:0}
 .dce-thread p{margin:2px 0 0;font-size:var(--dce-label-size);line-height:var(--dce-label-line)}
+.dce-thread .reactions{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;font-size:var(--dce-meta-size)}
+.dce-thread .reactions span{padding:1px 6px;border-radius:12px;background:var(--dce-field)}
+.dce-thread .reactions .mine{box-shadow:inset 0 0 0 1px var(--dce-accent)}
 .dce-thread .compose{display:flex;align-items:center;gap:6px;margin:0 10px 10px;padding:4px 4px 4px 0;border-radius:12px;box-shadow:inset 0 0 0 1px var(--dce-border)}
 .dce-thread .compose .dce-prompt{border:0;background:none}
 .dce-thread .send{width:28px;height:28px;border-radius:14px;display:grid;place-items:center;background:var(--dce-text);color:var(--dce-base);flex:none}

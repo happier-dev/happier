@@ -323,6 +323,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         : undefined;
     return {
       openThread,
+      viewerAccountId: input.selfAccountId ?? null,
       ...(cursor && !loadingPage ? { loadMore: loadMoreDiscussions } : {}),
       ...linkReviewDemand,
       ...(previousLinkReviews ? { previousLinkReviews } : {}),

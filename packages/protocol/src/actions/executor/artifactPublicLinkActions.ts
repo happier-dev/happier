@@ -22,6 +22,8 @@ import { DiscussionTextMessageContentV1Schema } from '../../discussions/content.
 import type { StrictSessionStoredMessageContentEnvelope } from '../../sessions/messages/sessionStoredMessageContent.js';
 import { ArtifactAccessErrorCodeV1Schema, type ArtifactAccessErrorCodeV1 } from '../../artifacts/artifactAccessV1.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema, type AccountRecipientEnvelopeUnavailableReason } from '../../account/encryptionMode.js';
+import { deriveMessageReactionEqualityTokenV1 } from '../../expressions/reactionEqualityV1.js';
+import type { MessageReactionV1, ReactionFactV1 } from '../../expressions/reactionsV1.js';
 
 export type ArtifactPublicLinkActionIdV1 = 'artifact.public_link.create' | ArtifactPublicLinkReviewActionIdV1 | 'artifact.public_link.list' | 'artifact.public_link.revoke' | 'artifact.public_link.audit';
 /** Complete link issued by the keyholding host after approved creation; never an HTTP payload. */
@@ -38,6 +40,7 @@ export type ArtifactPublicLinkRequestV1 = Readonly<{ method: 'GET' | 'POST' | 'P
  */
 export type ArtifactPublicLinkReviewDiscussionV1 = Readonly<{
   open(content: StrictSessionStoredMessageContentEnvelope): Promise<unknown | null>;
+  openReaction?(fact: ReactionFactV1): Promise<MessageReactionV1 | null>;
   seal(value: unknown): Promise<StrictSessionStoredMessageContentEnvelope | null>;
 }>;
 
@@ -249,12 +252,19 @@ export function createArtifactPublicLinkActionsV1(params: Readonly<{
       const page = await readOwnerReview(ArtifactActionInputSchemasV1[args.actionId].parse(input), args.signal);
       const discussion = page.discussionId && page.comments.some(row => row.content.t === 'encrypted')
         ? await params.openReviewDiscussion?.(page.discussionId, args.signal) ?? null : null;
-      const comments = await Promise.all(page.comments.map(async ({ id, replyTo, createdAt, hidden, author, content, email }) => {
+      const comments = await Promise.all(page.comments.map(async ({ id, replyTo, createdAt, hidden, author, content, email, reactions }) => {
         const opened = content.t === 'plain' ? content.v : await discussion?.open(content) ?? null;
         const text = DiscussionTextMessageContentV1Schema.safeParse(opened);
         const address = email?.t === 'plain' ? email.v : email ? await params.openOwnerBox?.(email.c, args.signal) ?? null : null;
+        const openedReactions = reactions && (await Promise.all(reactions.map(async fact => {
+          if (fact.targetKind !== 'discussion_message' || fact.targetId !== id || fact.encryptedPayload.t !== content.t) return null;
+          const reaction = fact.encryptedPayload.t === 'plain' ? fact.encryptedPayload.v : await discussion?.openReaction?.(fact);
+          if (!reaction || fact.encryptedPayload.t === 'plain' && deriveMessageReactionEqualityTokenV1(fact, reaction, null) !== fact.equalityToken) return null;
+          return { actorId: fact.actorId, equalityToken: fact.equalityToken, reaction, mine: fact.mine };
+        }))).filter(reaction => reaction !== null);
         return { id, ...(replyTo === undefined ? {} : { replyTo }), createdAt, hidden, author,
-          content: text.success && text.data.publicReview ? text.data : null, ...(address ? { email: address } : {}) };
+          content: text.success && text.data.publicReview ? text.data : null, ...(address ? { email: address } : {}),
+          ...(openedReactions?.length ? { reactions: openedReactions } : {}) };
       }));
       args.signal?.throwIfAborted();
       return ArtifactActionOutputSchemasV1[args.actionId].parse({ discussionId: page.discussionId, nextBeforeSeq: page.nextBeforeSeq, comments });
