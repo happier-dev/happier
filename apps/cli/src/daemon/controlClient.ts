@@ -218,7 +218,7 @@ export async function inspectDaemonLockStartupProgress(lockFile = configuration.
   if (ownerProcess.kind !== 'daemon') {
     if (ownerProcess.kind === 'not_daemon') {
       admittedDaemonStartupLocks.delete(lockPid);
-      return null;
+      return { status: 'unverified', pid: lockPid };
     }
 
     const lockMtimeMs = resolveDaemonLockMtimeMs(lockFile);
@@ -1072,8 +1072,9 @@ export async function stopDaemon(params: { stopSessions?: boolean } = {}): Promi
 
 export async function inspectPublishedDaemonPresence(
   state: Readonly<{ pid: number; httpPort: number; controlToken?: string }>,
+  options: Readonly<{ verifyVisiblePid?: boolean }> = {},
 ): Promise<DaemonPublicationPresenceInspection> {
-  return await inspectDaemonPublicationPresence({ ...state, timeoutMs: resolveDaemonPingTimeoutMs() });
+  return await inspectDaemonPublicationPresence({ ...state, ...options, timeoutMs: resolveDaemonPingTimeoutMs() });
 }
 
 export type PublishedDaemonOwnerObservation = Readonly<{

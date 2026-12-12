@@ -621,9 +621,12 @@ identity cannot be read also remain incomplete, while startup/health diagnostics
 stale-ignore policy. Graceful stop waits for process exit, and forced stop requires daemon process classification and confirmed death after the
 existing TERM/KILL waits. The shared process signal probe treats access denial and unknown
 probe failures as inconclusive, preserving live ownership. Startup bypasses Stop when the
-incumbent is absent and proceeds to acquire the lifecycle lock. Lock acquisition checks matching
-published control before reclaiming a stale PID and verifies that the observed lock still owns
-its path. An unreachable control request leaves ownership unresolved. Forced Stop requires
+incumbent is absent and proceeds to acquire the lifecycle lock. A mismatched publication still
+uses the confirmed Stop path, including when its presence is unverified. A live local PID on a
+legacy lock may refer to a different process than its owner. Acquisition preserves the lock even
+if the PID belongs to an unrelated process or its endpoint refuses connections. If the PID is
+absent, acquisition checks matching published control before reclaiming and verifies the observed
+lock still owns its path. An unreachable control request leaves ownership unresolved. Forced Stop requires
 local daemon identity before sending a signal. For a PID hidden by a namespace,
 the existing authenticated control probe establishes publication presence. Its transport failures
 remain unverified. After observing a hidden owner through authenticated ping or an accepted
@@ -633,8 +636,9 @@ reclaims their unchanged state and matching lifecycle lock through persistence's
 primitive. Cleanup requires proven process absence and the captured lock bytes; a replacement
 state or lock cancels reclamation. Live, inaccessible, unverified, and hidden owners are not
 reclaimed by the stop observer. Status
-projections and service-update readers share the same presence owner; full daemon health inspection
-also validates process identity. An unverified publication remains explicit in status output and
+projections and service-update readers share the same presence owner. Relay inventory uses
+visible PID liveness without an authenticated control request. Full daemon health inspection also
+validates process identity. An unverified publication remains explicit in status output and
 blocks service-update planning until authenticated presence can be observed. Initial startup-only
 locks outside an observable PID namespace,
 with no authenticated publication, cannot establish that namespace relationship.

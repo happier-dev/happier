@@ -666,22 +666,19 @@ describe.skipIf(!daemonIntegrationSuiteEnabled)('Daemon Integration Tests', { ti
     expect(captured.output().toLowerCase()).toMatch(/already running|lock|another daemon/i);
   });
 
-  it.each(['state and lock', 'lock only'] as const)('starts over a recycled PID in %s', async (publication) => {
+  it('starts over a recycled PID in a stale publication with no lifecycle lock', async () => {
     await ensureDaemonFullyStoppedBeforeRestart(daemonPid);
     daemonPid = null;
     const unrelated = spawnSleepyDetachedProcess();
     let replacement: ReturnType<typeof spawn> | undefined;
     try {
-      writeFileSync(configuration.daemonLockFile, String(unrelated.pid));
-      if (publication === 'state and lock') {
-        writeDaemonState({
-          pid: unrelated.pid,
-          httpPort: await reserveEphemeralPort(),
-          controlToken: randomUUID(),
-          startedAt: Date.now() - 60_000,
-          startedWithCliVersion: configuration.currentCliVersion,
-        });
-      }
+      writeDaemonState({
+        pid: unrelated.pid,
+        httpPort: await reserveEphemeralPort(),
+        controlToken: randomUUID(),
+        startedAt: Date.now() - 60_000,
+        startedWithCliVersion: configuration.currentCliVersion,
+      });
 
       replacement = startDaemonProcessForStartSync();
       const captured = captureChildOutput(replacement);

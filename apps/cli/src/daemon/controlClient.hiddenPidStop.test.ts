@@ -41,6 +41,28 @@ describe('confirmed stop across a hidden daemon PID namespace', () => {
     });
   });
 
+  it.each(['refused control', 'no publication'])('preserves a legacy lock for a colliding PID with %s', async (scenario) => {
+    await withConfiguredDaemonTestHome({ prefix: 'daemon-ambiguous-legacy-lock-' }, async ({ homeDir }) => {
+      const unrelated = spawnSleepyDetachedProcess();
+      const { acquireDaemonLock, releaseDaemonLock } = await import('@/persistence');
+      try {
+        mkdirSync(dirname(configuration.daemonLockFile), { recursive: true });
+        writeFileSync(configuration.daemonLockFile, String(unrelated.pid));
+        if (scenario === 'refused control') {
+          await writeDaemonStateFixture(homeDir, configuration.activeServerId, {
+            pid: unrelated.pid, httpPort: await reserveEphemeralPort(), controlToken: 'owned-token',
+          });
+        }
+        const acquired = await acquireDaemonLock(2, 1);
+        if (acquired) await releaseDaemonLock(acquired);
+        expect(acquired).toBeNull();
+        expect(readFileSync(configuration.daemonLockFile, 'utf8')).toBe(String(unrelated.pid));
+      } finally {
+        await unrelated.kill();
+      }
+    });
+  });
+
   it.each([200, 503])('preserves a published daemon lock for a colliding PID when /ping returns %i', async (pingStatus) => {
     await withConfiguredDaemonTestHome({ prefix: 'daemon-colliding-lock-' }, async ({ homeDir }) => {
       const port = await reserveEphemeralPort();

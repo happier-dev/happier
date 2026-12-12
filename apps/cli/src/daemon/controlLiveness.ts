@@ -76,10 +76,12 @@ export async function inspectDaemonPublicationPresence(input: Readonly<{
   httpPort: number;
   controlToken?: string;
   timeoutMs: number;
+  verifyVisiblePid?: boolean;
 }>): Promise<DaemonPublicationPresenceInspection> {
   let pidUnverified = false;
   const pidAlive = isPidAliveBySignal(input.pid, () => { pidUnverified = true; });
   if (pidUnverified) return { status: 'unverified' };
+  if (pidAlive && input.verifyVisiblePid === false) return { status: 'running', hiddenPid: false };
 
   if (input.controlToken) {
     const liveness = await probeDaemonAuthenticatedControl({ ...input, controlToken: input.controlToken });

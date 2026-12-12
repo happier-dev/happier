@@ -1203,7 +1203,6 @@ export async function acquireDaemonLock(
   maxAttempts: number = 5,
   delayIncrementMs: number = 200
 ): Promise<FileHandle | null> {
-  const { classifyDaemonLifecycleProcessByPid } = await import('@/daemon/doctor');
   await mkdir(dirname(configuration.daemonLockFile), { recursive: true });
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -1241,16 +1240,13 @@ export async function acquireDaemonLock(
             // Legacy locks identify only a PID. Keep a live or unverified claimant, including
             // our own PID, until the same observed lock can be safely reclaimed.
             if (pid === process.pid) return null;
+            // A visible PID can name an unrelated process in this namespace while
+            // the actual owner still holds the same legacy lock in another namespace.
             let pidUnverified = false;
             if (isPidAliveBySignal(pid, () => { pidUnverified = true; })) {
               if (pidUnverified) return null;
-              const ownerProcess = await classifyDaemonLifecycleProcessByPid(pid)
-                .catch(() => ({ kind: 'unknown' as const }));
-              if (ownerProcess.kind === 'daemon') {
-                if (attempt < maxAttempts) await new Promise(resolve => setTimeout(resolve, attempt * delayIncrementMs));
-                continue;
-              }
-              if (ownerProcess.kind === 'unknown') return null;
+              if (attempt < maxAttempts) await new Promise(resolve => setTimeout(resolve, attempt * delayIncrementMs));
+              continue;
             }
 
             const state = await readDaemonState();

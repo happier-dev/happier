@@ -97,7 +97,7 @@ async function resolveDaemonPublicationForServerId(serverId: string): Promise<Re
     if (!existsSync(candidatePath)) continue;
     const state = await readDaemonStateFromPath(candidatePath);
     if (!state) continue;
-    const presence = await inspectPublishedDaemonPresence(state);
+    const presence = await inspectPublishedDaemonPresence(state, { verifyVisiblePid: false });
     const publication = { daemonStatePath: candidatePath, state, presence };
     if (presence.status === 'running') return publication;
     if (!firstReadable || (firstReadable.presence.status === 'not_running' && presence.status === 'unverified')) firstReadable = publication;
