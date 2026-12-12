@@ -347,6 +347,7 @@ describe('claudeRemoteDispatch', () => {
                 `${JSON.stringify({
                     type: 'assistant',
                     uuid: 'asst_1',
+                    sessionId: 'sess_1',
                     isSidechain: false,
                     message: {
                         role: 'assistant',
