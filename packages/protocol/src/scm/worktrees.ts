@@ -7,6 +7,13 @@ import {
 import { ScmRequestBaseSchema } from './requestBase.js';
 import { ScmOperationOutcomeSchema } from './operationOutcome.js';
 
+export const ScmWorktreeMergeStatusSchema = lazyZodSchema(() => z.enum([
+  'merged_ancestry',
+  'merged_patch_id',
+  'unmerged',
+]));
+export type ScmWorktreeMergeStatus = z.infer<typeof ScmWorktreeMergeStatusSchema>;
+
 export const SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN = 'remove-worktree' as const;
 
 export const ScmWorktreeCommandResponseSchema = lazyZodSchema(() => z.object({

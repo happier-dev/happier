@@ -6,12 +6,7 @@ import { inspectGitCheckoutIdentity } from './checkoutIdentity.js';
 import { parseGitStatusPorcelainShortZ } from './statusParser.js';
 import { resolveGitDefaultRef } from './statusSnapshot.js';
 import { buildScmNonInteractiveEnv } from './providers/shared/nonInteractiveEnv.js';
-import { detectPatchIdMergedInBase, type GitWorktreeMergeStatus } from './operations/worktreePatchIdMerged.js';
-
-export type GitWorktreeEnrichmentEntry = ScmWorktreeEnrichmentEntry & {
-    mergedByPatchId?: boolean;
-    mergeStatus?: GitWorktreeMergeStatus;
-};
+import { detectPatchIdMergedInBase } from './operations/worktreePatchIdMerged.js';
 
 export const DEFAULT_WORKTREE_STATUS_CONCURRENCY = 8;
 export const DEFAULT_WORKTREE_STATUS_PER_CALL_TIMEOUT_MS = 1500;
@@ -49,8 +44,8 @@ function parseAheadFromUpstreamTrack(track: string): number | null {
     return null;
 }
 
-export async function readWorktreeStatusEnrichmentForPaths(input: ReadWorktreeStatusEnrichmentForPathsInput): Promise<GitWorktreeEnrichmentEntry[]> {
-    const result: GitWorktreeEnrichmentEntry[] = new Array(input.worktreePaths.length);
+export async function readWorktreeStatusEnrichmentForPaths(input: ReadWorktreeStatusEnrichmentForPathsInput): Promise<ScmWorktreeEnrichmentEntry[]> {
+    const result: ScmWorktreeEnrichmentEntry[] = new Array(input.worktreePaths.length);
     let next = 0;
     const timeoutMs = Math.max(1, Math.floor(input.perCallTimeoutMs ?? DEFAULT_WORKTREE_STATUS_PER_CALL_TIMEOUT_MS));
     const count = Math.min(input.worktreePaths.length, Math.max(1, Math.floor(input.concurrency ?? DEFAULT_WORKTREE_STATUS_CONCURRENCY)));
@@ -78,8 +73,8 @@ async function readFacts(
     path: string,
     timeoutMs: number,
     getRepoCache: (commonDirPath: string) => SharedRepoEnrichmentCache,
-): Promise<GitWorktreeEnrichmentEntry> {
-    const facts: GitWorktreeEnrichmentEntry = { path };
+): Promise<ScmWorktreeEnrichmentEntry> {
+    const facts: ScmWorktreeEnrichmentEntry = { path };
     const command = (args: string[]) => runScmCommand({ bin: 'git', cwd: path, args, timeoutMs, env: buildScmNonInteractiveEnv() });
     const [status, identity, submodules] = await Promise.all([
         command(['status', '--porcelain', '-z']), inspectGitCheckoutIdentity({ cwd: path }), command(['ls-files', '--stage', '-z']),

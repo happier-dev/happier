@@ -8,7 +8,7 @@ import { SCM_OPERATION_ERROR_CODES as canonicalScmOperationErrorCodes } from './
 import type { ScmRepositoryCloneOutput } from '@happier-dev/protocol/scm/repositoryClone';
 export type { ScmCredentialFreeRepositorySelectorV1, ScmRepositoryCloneInput, ScmRepositoryCloneOutput } from '@happier-dev/protocol/scm/repositoryClone';
 import { ScmRepositoryProvisioningFailureResponseSchema as canonicalProvisioningFailure } from '@happier-dev/protocol/scm';
-import { SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN as canonicalScmWorktreeRemoveAuthorizationToken, type ScmWorktreeIncludeSummary } from '@happier-dev/protocol/scm/worktrees';
+import { SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN as canonicalScmWorktreeRemoveAuthorizationToken, type ScmWorktreeIncludeSummary, type ScmWorktreeMergeStatus } from '@happier-dev/protocol/scm/worktrees';
 import { ProviderRefreshPolicySchema as canonicalScmRefreshPolicySchema } from '@happier-dev/protocol/scm/freshness';
 import { ScmCapabilitiesSchema as canonicalScmCapabilitiesSchema, ScmWorkingSnapshotSchema as canonicalScmWorkingSnapshotSchema } from '@happier-dev/protocol/scm/workingSnapshot';
 import type { ScmHostingRepositoryAuthSummary, ScmHostingRepositoryPublishResponse, ScmHostingRepositorySummary, ScmWorkingSnapshot } from '@happier-dev/protocol/scm';
@@ -512,7 +512,7 @@ export type ScmStatusSnapshotRequest = {
 export type ScmWorktreesEnrichmentRequest = Pick<ScmStatusSnapshotRequest, 'cwd' | 'backendPreference' | 'outcomeVersion'> & { worktreePaths: string[] };
 export type ScmWorktreeEnrichmentEntry = { path: string; changeCount?: number; lastActivityAt?: number;
     ahead?: number; upstream?: string | null; upstreamGone?: boolean; mergedIntoDefault?: boolean;
-    mergedByPatchId?: boolean; mergeStatus?: 'merged_ancestry' | 'merged_patch_id' | 'unmerged';
+    mergedByPatchId?: boolean; mergeStatus?: ScmWorktreeMergeStatus;
     isLocked?: boolean; lockReason?: string; headOid?: string; hasSubmodules?: boolean;
     retention?: { kind: 'main' | 'orphan'; commonDirPath: string; fingerprint: string;
         losses?: { unpushedBranches: { name: string; ahead: number; mergedByPatchId?: boolean }[]; stashes: { name: string; oid: string }[];

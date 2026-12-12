@@ -1,11 +1,11 @@
+import type { ScmWorktreeEnrichmentEntry } from '@happier-dev/plugin-sdk/scm';
+
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import { runScmCommand } from '../runtime.js';
 
-export type GitWorktreeMergeStatus = 'merged_ancestry' | 'merged_patch_id' | 'unmerged';
-
 export type PatchIdMergedDetectionResult = Readonly<{
     mergedByPatchId: boolean;
-    mergeStatus: 'merged_patch_id' | 'unmerged';
+    mergeStatus: Exclude<ScmWorktreeEnrichmentEntry['mergeStatus'], 'merged_ancestry' | undefined>;
 }>;
 
 const UNMERGED: PatchIdMergedDetectionResult = Object.freeze({

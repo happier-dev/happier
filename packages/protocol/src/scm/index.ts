@@ -44,6 +44,7 @@ export * from './diffSummaryCommitPlan.js';
 export * from './repositoryProvisioning.js';
 export * from './repositoryDiscovery.js';
 export * from './repositoryClone.js';
+import { ScmWorktreeMergeStatusSchema } from './worktrees.js';
 export * from './worktrees.js';
 export * from './fileChangesScope.js';
 export * from './workspaceWatch.js';
@@ -220,13 +221,6 @@ export const ScmWorktreesEnrichmentRequestSchema = lazyZodSchema(() => z.extend(
     .array(z.string().check(z.minLength(1))).check(z.minLength(0), z.maxLength(SCM_WORKTREES_ENRICHMENT_MAX_PATHS)),
 }));
 export type ScmWorktreesEnrichmentRequest = z.infer<typeof ScmWorktreesEnrichmentRequestSchema>;
-
-export const ScmWorktreeMergeStatusSchema = lazyZodSchema(() => z.enum([
-  'merged_ancestry',
-  'merged_patch_id',
-  'unmerged',
-]));
-export type ScmWorktreeMergeStatus = z.infer<typeof ScmWorktreeMergeStatusSchema>;
 
 export const ScmWorktreeEnrichmentEntrySchema = lazyZodSchema(() => z.object({
   path: z.string(),

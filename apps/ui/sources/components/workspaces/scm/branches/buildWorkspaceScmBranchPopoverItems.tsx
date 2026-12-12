@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import type { ScmBranchListEntry} from '@happier-dev/protocol/scm/branches';
-import type { ScmStashEntry } from '@happier-dev/protocol/scm';
+import type { ScmStashEntry, ScmWorktreeMergeStatus } from '@happier-dev/protocol/scm';
 
 import type { SelectableMenuItem } from '@/components/ui/forms/dropdown/selectableMenuTypes';
 import { t } from '@/text';
@@ -19,7 +19,7 @@ export type RepoWorktreeRow = Readonly<{
     isMain?: boolean;
     isPrunable?: boolean;
     mergedByPatchId?: boolean;
-    mergeStatus?: 'merged_ancestry' | 'merged_patch_id' | 'unmerged';
+    mergeStatus?: ScmWorktreeMergeStatus;
 }>;
 
 /** Item ids the branch popover's owner handles besides `branch:*`, `worktree:*` and the remotes toggle. */

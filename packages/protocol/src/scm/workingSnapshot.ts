@@ -5,6 +5,7 @@ import { ScmBackendIdSchema } from './backendIdentity.js';
 import { ScmDefaultBranchPushPolicySchema } from './defaultBranchPushPolicy.js';
 import { ScmDiffAreaSchema } from './diffArea.js';
 import { ScmOperationStateSchema } from './operationState.js';
+import { ScmWorktreeMergeStatusSchema } from './worktrees.js';
 export * from './operationState.js';
 import {
   ProviderRefreshPolicySchema,
@@ -155,7 +156,7 @@ export const ScmWorktreeSchema = lazyZodSchema(() => z.object({
   changeCount: z.optional(z.number().check(z.int(), z.nonnegative())),
   lastActivityAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   mergedByPatchId: z.optional(z.boolean()),
-  mergeStatus: z.optional(z.enum(['merged_ancestry', 'merged_patch_id', 'unmerged'])),
+  mergeStatus: z.optional(ScmWorktreeMergeStatusSchema),
 }));
 export type ScmWorktree = z.infer<typeof ScmWorktreeSchema>;
 
