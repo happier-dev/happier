@@ -13,7 +13,11 @@ function createGrokConversationRollbackControl(session: AgentAcpHistorySession) 
   if (!rewind) throw new Error('Expected the Grok rewind contribution');
   return createAcpRewindControl(rewind, {
     getProviderSessionId: session.getProviderSessionId,
-    requestExtension: (methods, params, { onMethodResolved, ...options } = {}) => requestAcpHistoryExtension({
+    requestExtension: (
+      methods,
+      params,
+      { onMethodResolved, ...options }: Parameters<RequestExtension>[2] = {},
+    ) => requestAcpHistoryExtension({
       methods,
       params,
       options,

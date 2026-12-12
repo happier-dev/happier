@@ -21,6 +21,7 @@ import {
 import { AgentInputImageUnavailableError, createExecutionRunHostBackendFromConversationRuntime, type AgentAcpTerminalEvidence } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   AgentAcpCompletionEvidenceOutcome,
+  AgentAcpHistorySession,
   AgentAcpModel,
   AgentAcpModelState,
   AgentAcpRuntimeDefinition,
@@ -2315,9 +2316,13 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     // and propagates incomplete cleanup.
     void Promise.resolve(session.dispose()).catch(() => undefined);
   };
-  const extensionSession: Parameters<typeof createAcpRewindControl>[1] = {
+  const extensionSession: AgentAcpHistorySession = {
     getProviderSessionId: () => providerSessionId,
-    requestExtension: async (methods, params, { onMethodResolved, ...requestOptions } = {}) => AgentRuntimeJsonValueV1Schema.parse(
+    requestExtension: async (
+      methods,
+      params,
+      { onMethodResolved, ...requestOptions }: Parameters<AgentAcpHistorySession['requestExtension']>[2] = {},
+    ) => AgentRuntimeJsonValueV1Schema.parse(
       await requestAcpHistoryExtension({
         methods,
         params,
