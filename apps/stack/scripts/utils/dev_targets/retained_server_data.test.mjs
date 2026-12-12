@@ -255,6 +255,22 @@ test('readiness consumes worker JSON from a streaming supervisor transport', asy
   assert.deepEqual(await ensureRemoteServerDataReady(options, { runCommand }), { retainedRemoteData: false });
 });
 
+test('a placed source readiness check keeps SSH diagnostics outside the worker JSON', async t => {
+  const { options, dependencies, sourceDir, paths } = await setup(t);
+  await rm(sourceDir, { recursive: true });
+  const runSourceControl = async ({ args }) => {
+    const result = await dependencies.runCommand({ commandArgs: [
+      'node', './apps/stack/scripts/utils/dev_targets/retained_server_data.mjs',
+      '--check-placement', `--data-dir=${paths.serverLightDataDir}`, '--require-existing=false',
+      `--controller-stack=${options.stackName}`, `--target=${options.target.name}`,
+    ] });
+    const diagnostic = '[tooling-pin] no committed package manifest on this host yet\n';
+    return args.includes('-T') ? { ...result, err: diagnostic + result.err }
+      : { ...result, out: diagnostic + result.out };
+  };
+  assert.deepEqual(await ensureRemoteServerDataReady(options, { runSourceControl }), { retainedRemoteData: false });
+});
+
 // Fresh source preparation migrates before the server creates signing material.
 test('fresh migrated remote data admits first startup, while application rows without signing material refuse', async t => {
   const { options, dependencies, sourceDir, paths } = await setup(t);

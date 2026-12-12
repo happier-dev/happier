@@ -161,7 +161,7 @@ export async function ensureRemoteServerDataReady({ target, stackName, stackBase
     `--controller-stack=${stackName}`, `--target=${target.name}`,
   ];
   const result = runSourceControl ? await runSourceControl({ label: `remote:${target.name}`, command: 'ssh', env,
-    args: buildSshWorkerArgs(target, { sshArgs, remoteCommand: buildRemoteStackOperationCommand(target,
+    args: buildSshWorkerArgs(target, { sshArgs, tty: false, remoteCommand: buildRemoteStackOperationCommand(target,
       { stackName, runtimeMode: 'source-snapshot', operation: 'server-data-check', passthrough: commandArgs }) }) })
     : await remoteDataCommand({ target, stackBaseDir: syncStackBaseDir, env, commandArgs }, runCommand);
   if (result?.code !== 0) throw new Error(`[dev-targets] retained server data operation failed on ${target.name} (exit ${result?.code ?? 'unknown'})`);
