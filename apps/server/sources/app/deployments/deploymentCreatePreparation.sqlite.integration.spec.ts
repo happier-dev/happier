@@ -1,4 +1,4 @@
-import { selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
+import { DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1, selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
@@ -61,6 +61,10 @@ import { createExternalActionAuthorizedRequestHeaders } from '../../../../cli/sr
 import { createAccountArtifactStore } from '../../../../cli/src/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '../../../../cli/src/api/client/serverHttpBaseUrl';
 import { createDeploymentPreparationContentArtifactIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
+import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1,
+    DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { MACHINE_SERVICE_ADOPT_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { createDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { listDeploymentTargetLinksInTx } from './deploymentTargetLinkReadService';
 import { isDeploymentPreparationAuthorizedInTx, isDeploymentPreparationHttpPurposeInTx,
@@ -1112,6 +1116,126 @@ describe('reviewed create preparation authority', () => {
         });
         expect(postVerified).toBeNull();
         expect(postRefusals).toEqual(['verification_purpose']);
+    });
+
+    it.each([
+        [DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, { mode: 'apply',
+            definition: { contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` }, path: 'compose.yaml',
+            workspace: { kind: 'workspace-ref', serverId, id: 'selected-workspace' },
+            repository: { kind: 'github', deployment: 'https://github.com', repository: 'child/app' },
+            baseBranch: 'main', baseCommit: 'a'.repeat(40) }],
+        [DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, { role: 'runtime', targetId: 'own-server', targetKind: 'ownServer', machines: [] }],
+        [DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, { intent: 'rekeyAndSave',
+            replacement: { ref: formatSharedSavedSecretRefV1('new-password'), resourceRevision: 1 } }],
+        [DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, { rotate: true }],
+        [MACHINE_SERVICE_ADOPT_ACTION_ID, { mode: 'apply', serviceId: 'watched-compose', expectedGeneration: 'generation',
+            reviewedDigest: `sha256:${'a'.repeat(64)}`, profiles: [], bindingsConfirmed: true, bindings: [] }],
+    ] as const)('scopes the signed seal recipient read for Artifact publication under %s', async (actionId, options) => {
+        const f = await fixture();
+        const foreign = await fixture();
+        const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: f.destination.source.id,
+            createdByAccountId: f.actor.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+            controllerMachineId: f.machine.id, ...await f.artifact(f.actor.id) } });
+        const target = f.binding.target;
+        const mint = (root: string, value: unknown) => {
+            const requestId = crypto.randomUUID();
+            const envelope = { v: 1 as const, requestId, target, input: value };
+            const preparation = projectDeploymentPreparationAdmissionV1(root, value);
+            return auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
+                accountId: f.actor.id, authentication: { kind: 'account', tokenEpoch: f.actor.tokenEpoch },
+                actionId: root, requestId, target, machineId: f.machine.id,
+                ...(preparation ? { deploymentPreparationAdmission: preparation } : {}),
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) }, { input: value });
+        };
+        const input = actionId === MACHINE_SERVICE_ADOPT_ACTION_ID ? { serverId, ...options,
+            machineId: f.machine.id, requestKey: crypto.randomUUID(), destination: {
+                projectSourceId: f.destination.source.id, controllerMachineId: f.machine.id,
+                name: 'Adopted service', protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+            } } : { serverId, environmentId: environment.id, ...options,
+            ...(actionId === DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1 ? {} : { expectedRevision: environment.revision }),
+            ...(actionId === DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 ? { requestKey: crypto.randomUUID(),
+                machines: [{ machineId: f.machine.id, installationId: f.machine.installationId! }] } : {}) };
+        const authorization = await mint(actionId, getActionSpec(actionId).inputSchema.parse(input));
+        const unrelated = await mint('machines.services.list', {});
+        const seal = ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1;
+        const sign = (credential = authorization, path = seal, signer = f, method = 'GET', body?: unknown) =>
+            createExternalActionAuthorizedRequestHeaders({ authorization: credential, effectActionId: credential.binding.actionId,
+                target, installationId: signer.machine.installationId!, method, path, body, privateKey: signer.key.secretKey });
+        await withAuthenticatedTestApp(registerAccountEncryptionRoutes, async app => {
+            for (const path of [ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, seal]) {
+                const response = await app.inject({ method: 'GET', url: path, headers: sign(authorization, path) });
+                expect(response.statusCode, response.body).toBe(200);
+            }
+            const otherQuery = `${seal}&extra=1`;
+            for (const [url, headers] of [
+                [otherQuery, sign(authorization, otherQuery)],
+                [seal, sign(authorization, seal, foreign)],
+                [seal, sign(unrelated)],
+            ] as const) expect((await app.inject({ method: 'GET', url, headers })).statusCode).toBe(401);
+        }, { authentication: 'real' });
+        for (const [method, body] of [['POST', undefined], ['GET', {}]] as const) {
+            expect(await verifyExternalActionDomainExecutionRequest({ authorizationToken: authorization.token,
+                effectActionId: actionId, encodedTarget: encodeExternalActionResolvedTargetV1(target),
+                method, path: seal, routeInput: { recipient: 'seal' }, body,
+                machineSignature: sign(authorization, seal, f, method, body)[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] })).toBeNull();
+        }
+    });
+
+    it.each(['preview', 'adoption'] as const)('scopes seal currentness to the reviewed %s bindings child', async kind => {
+        const preview = kind === 'preview' ? await previewFixture() : undefined;
+        const f = preview?.f ?? await fixture();
+        const bindings = [{ purpose: 'variable', name: 'FIXTURE_VALUE', phase: 'runtime',
+            source: { kind: 'value', value: 'public' } }] as const;
+        const requestKey = preview?.input.requestKey ?? crypto.randomUUID();
+        const authorization = preview?.authorization ?? await (async () => {
+            const actionId = MACHINE_SERVICE_ADOPT_ACTION_ID;
+            const input = getActionSpec(actionId).inputSchema.parse({ serverId, mode: 'apply', machineId: f.machine.id,
+                serviceId: 'watched-compose', expectedGeneration: 'generation', reviewedDigest: `sha256:${'a'.repeat(64)}`,
+                profiles: [], bindingsConfirmed: true, bindings, requestKey,
+                destination: { projectSourceId: f.destination.source.id, controllerMachineId: f.machine.id,
+                    name: 'Adopted service', protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers' } });
+            const envelope = { v: 1 as const, requestId: f.binding.requestId, target: f.binding.target, input };
+            return auth.mintExternalActionExecutionAuthorization({ ...f.binding, actionId,
+                deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1(actionId, input),
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) }, { input });
+        })();
+        const content = await f.artifact(f.actor.id);
+        const effectActionId = DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1;
+        const child = authorization.binding.deploymentReviewedChildPlan?.find(entry => entry.action === effectActionId
+            && entry.role !== DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1);
+        if (!child) throw new Error('Expected the signed binding review');
+        await withAuthenticatedTestApp(registerAccountEncryptionRoutes, async app => {
+            const read = (path: string, reviewedChild?: Parameters<typeof encodeReviewedActionChildHttpProofV1>[0]) => {
+                const method = 'GET';
+                return app.inject({ method, url: path, headers: createExternalActionAuthorizedRequestHeaders({
+                    authorization, effectActionId, target: authorization.binding.target, installationId: f.machine.installationId!,
+                    method, path, reviewedChild, privateKey: f.key.secretKey,
+                }) });
+            };
+            const created = preview ? await db.deploymentEnvironment.create({ data: {
+                projectSourceId: f.destination.source.id, createdByAccountId: f.actor.id,
+                protection: 'nonProduction', purpose: 'preview', deployerMode: 'managers', controllerMachineId: f.machine.id,
+                previewTemplateEnvironmentId: preview.template.id, previewRepositoryId: f.destination.source.id,
+                previewPullRequestId: preview.input.preview.pullRequestId, previewTargetLinkId: preview.runtime.id, ...content,
+            } }).then(row => ({ environmentId: row.id, revision: row.revision })) : await inTx(async tx => {
+                const result = await createDeploymentEnvironmentInTx(tx, f.actor.id, { serverId, requestKey,
+                    projectSourceId: f.destination.source.id, controllerMachineId: f.machine.id, protection: 'nonProduction',
+                    purpose: 'standard', deployerMode: 'managers', ...content });
+                if (!result.ok) throw new Error(result.error);
+                return result;
+            });
+            const reviewedChild = { actionId: effectActionId, role: child.role,
+                inputDigest: computeActionInputApprovalDigestV1(effectActionId, { serverId, environmentId: created.environmentId,
+                    expectedRevision: created.revision, set: bindings, remove: [] }) };
+            const mode = await read(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, reviewedChild);
+            expect(mode.statusCode, mode.body).toBe(200);
+            const seal = await read(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, reviewedChild);
+            expect(seal.statusCode, seal.body).toBe(200);
+            const wrongQuery = await read(`${ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1}&extra=1`, reviewedChild);
+            expect(wrongQuery.statusCode, wrongQuery.body).toBe(401);
+            const wrongRole = await read(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, { ...reviewedChild, role: 'unreviewed' });
+            expect(wrongRole.statusCode, wrongRole.body).toBe(401);
+        }, { authentication: 'real' });
     });
 
     it.each(['deployments.environments.create', 'deployments.targets.link'] as const)(

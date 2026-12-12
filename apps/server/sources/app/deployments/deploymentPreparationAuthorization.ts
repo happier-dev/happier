@@ -682,7 +682,7 @@ export async function readDeploymentMoveToRepositoryHttpPurpose(tx: Tx, binding:
             && computeActionInputApprovalDigestV1(effectActionId, input.data) === proof.reviewedChild?.inputDigest;
     }
     if (method === 'GET' && proof.body === undefined) {
-        if (proof.path === '/v1/account/encryption/currentness') return matches({});
+        if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
         for (const id of [environment.contentArtifactId, candidateId]) {
             if (proof.path === `/v1/artifacts/${encodeURIComponent(id)}`) return matches({ id });
         }
@@ -1216,9 +1216,8 @@ export async function readDeploymentLinkPreparationHttpPurpose(tx: Tx, binding: 
     }
     const method = proof.method.toUpperCase();
     const matches = (expected: unknown) => proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, expected);
-    if (proof.path === '/v1/account/encryption/currentness') {
-        return admission !== undefined && effectActionId === binding.actionId && proof.reviewedChild === undefined
-            && method === 'GET' && proof.body === undefined && matches({});
+    if (isAccountEncryptionCurrentnessHttpRead(proof)) {
+        return admission !== undefined && effectActionId === binding.actionId && proof.reviewedChild === undefined;
     }
     if (proof.path === '/v1/artifacts') {
         const body = readBodyRecord(proof.body);
@@ -1359,6 +1358,7 @@ export async function readDeploymentDatabaseReadAccessBindingHttpPurpose(tx: Tx,
 ): Promise<boolean> {
     const setup = readDeploymentDatabaseReadAccessBindingChildV1(binding, proof.reviewedChild);
     if (!setup) return false;
+    if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
     const { environmentId, targetLinkId } = setup;
     const id = createDeploymentEnvironmentContentArtifactIdV1({ ...binding, environmentId, actionId: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 });
     const publication = await readDeploymentPrivateCandidatePublicationHttpPurpose(tx, environmentId, proof, id,
@@ -1452,7 +1452,8 @@ export async function readDeploymentEnvironmentSetupHttpPurpose(tx: Tx, binding:
             { ...binding, deploymentNativeAdmission: admission }, proof, false, undefined, true)) return true;
         if (effectActionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1) return false;
         if (bindings || effectActionId === admission.actionId) {
-            if (proof.path === '/v1/account/encryption' || proof.path === '/v1/account/encryption/currentness') return matches({});
+            if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
+            if (proof.path === '/v1/account/encryption') return matches({});
             if (proof.path === `/v1/artifacts/${encodeURIComponent(environment.contentArtifactId)}`) return matches({ id: environment.contentArtifactId });
             // Telemetry setup and its bindings writer open the current runtime Link (equal-Off check or rewrite).
             const runtimeLinkArtifactId = telemetry ? environment.runtimeTargetLink?.contentArtifactId : undefined;
@@ -1891,12 +1892,11 @@ export async function readDeploymentCreateHttpPurposeInTx(tx: Tx, binding: Exter
     if (effectActionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1)
         return admit(await isDeploymentEnvironmentHttpReadInAdmittedScopeInTx(tx, binding, proof));
     if (method === 'GET' && proof.body === undefined) {
-        if (binding.actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 && effectActionId === binding.actionId
-            && isAccountEncryptionCurrentnessHttpRead(proof)) return admit(true);
+        if (isAccountEncryptionCurrentnessHttpRead(proof)) return admit(true);
         // The root prepares its captured preview template before allocation;
         // a reviewed storage child reads only the Environment this root creates.
         if (await isDeploymentEnvironmentHttpReadInAdmittedScopeInTx(tx, binding, proof, false, undefined, childEffect)) return admit(true);
-        if ((proof.path === '/v1/account/encryption' || proof.path === '/v1/account/encryption/currentness') && matches({})) return admit(true);
+        if (proof.path === '/v1/account/encryption' && matches({})) return admit(true);
         if (!childEffect && admission.source && (proof.path === `/v1/projects/sources/${encodeURIComponent(admission.source.id)}?serverId=${encodeURIComponent(binding.serverIdentityId)}`
             || proof.path === `/v1/projects/${encodeURIComponent(admission.source.id)}/deployment-defaults?serverId=${encodeURIComponent(binding.serverIdentityId)}`)
             && matches({ serverId: binding.serverIdentityId, id: admission.source.id })) return admit(true);
