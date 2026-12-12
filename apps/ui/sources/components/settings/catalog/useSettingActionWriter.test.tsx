@@ -13,7 +13,7 @@ import { settingsParse, type Settings } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { PROMPTS_CONTEXT_SETTINGS } from '@/components/settings/prompts/context/promptsContextSettings';
 import { useSettingActionWriter } from './useSettingActionWriter';
-import { useCollectionColumns } from '@/components/ui/lists/collection/useCollectionColumns';
+import { buildCollectionColumnReorderBinding, useCollectionColumns } from '@/components/ui/lists/collection/useCollectionColumns';
 import { useMachineSummarySetting } from '@/components/machines/summary/useMachineSummarySetting';
 import { useMachinesIndexView } from '@/components/settings/machines/machinesIndexSettings';
 import { useMachineStorageViewSetting } from '@/components/machines/storage/useMachineStorageViewSetting';
@@ -267,15 +267,20 @@ describe('declared setting Action writer', () => {
             ...(ask ? { actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } } } : {}),
         }) });
         const columns = [{ id: 'name', title: 'Name', primary: true }, { id: 'runsOn', title: 'Runs on' }, { id: 'state', title: 'State' }];
-        const hook = await renderHook(() => useCollectionColumns('happier.services.apps', columns));
+        const collectionId = 'happier.services.apps';
+        const hook = await renderHook(() => useCollectionColumns(collectionId, columns));
         vi.mocked(Modal.confirm).mockClear();
         try {
+            const reorder = buildCollectionColumnReorderBinding({ collectionId, scope: null, controller: hook.getCurrent() });
+            const move = reorder.resolve('state', { anchorId: 'runsOn', placement: 'before' });
+            if (move.status !== 'allowed') throw new Error('Expected the visible reorder to be admitted');
+            await act(async () => { expect(await reorder.execute(move.effect)).toMatchObject({ status: 'applied' }); });
+            expect(hook.getCurrent().visibleIds).toEqual(['name', 'state', 'runsOn']);
             let result: boolean | undefined;
             await act(async () => { void hook.getCurrent().setVisible('runsOn', false).then(value => { result = value; }); });
-            await vi.waitFor(() => expect(account.settingsWrites).toHaveLength(1));
+            await vi.waitFor(() => expect(account.settingsWrites).toHaveLength(2));
             await vi.waitFor(() => expect(result).toBe(true));
             expect(hook.getCurrent().visibleIds).toEqual(['name', 'state']);
-            await act(async () => { expect(await hook.getCurrent().reorder('state', 'runsOn')).toBe(true); });
             expect(hook.getCurrent().preferences.orderedIds).toEqual(['state', 'runsOn']);
             await act(async () => { expect(await hook.getCurrent().reset()).toBe(true); });
             expect(account.settingsWrites).toHaveLength(3);

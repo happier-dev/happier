@@ -13,6 +13,7 @@ import {
   collectionColumnsMenuColumns,
 } from './CollectionColumnsMenu';
 import { resolveCollectionColumns } from './collectionColumns';
+import { buildCollectionColumnReorderBinding } from './useCollectionColumns';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -134,6 +135,35 @@ const row = (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) =>
   )[0];
 
 describe('CollectionColumnsMenuView', () => {
+  it('refuses an unchanged drop across a hidden column without writing a preference', async () => {
+    const preferences = EMPTY_NAVIGATION_PLACEMENT_PREFERENCES;
+    const save = vi.fn(async () => true);
+    const binding = buildCollectionColumnReorderBinding({
+      collectionId: 'services',
+      scope: null,
+      controller: {
+        ...resolveCollectionColumns(COLUMNS, preferences),
+        preferences,
+        hasOverride: false,
+        setVisible: async () => false,
+        reset: async () => false,
+        save,
+      },
+    });
+
+    const drop = binding.resolve('state', { anchorId: 'runsOn', placement: 'after' });
+    if (drop.status === 'allowed') await binding.execute(drop.effect);
+    expect(save).not.toHaveBeenCalled();
+
+    const move = binding.resolve('state', { anchorId: 'lastDeploy', placement: 'before' });
+    if (move.status !== 'allowed') throw new Error('Expected the visible reorder to be admitted');
+    await binding.execute(move.effect);
+    expect(save).toHaveBeenCalledExactlyOnceWith({
+      orderedIds: ['state', 'lastDeploy', 'runsOn', 'requests'],
+      placements: {},
+    });
+  });
+
   it('lists the primary column first and fixed, then the shown columns in table order, then hidden ones by source; Reset is quiet at the default', async () => {
     const writes: NavigationPlacementPreferences[] = [];
     const screen = await renderScreen(<Harness writes={writes} />);
