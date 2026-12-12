@@ -4542,18 +4542,25 @@ export function isDeploymentNativeHttpPurpose(verified: Pick<VerifiedExternalAct
     return readDeploymentNativeTransition(verified.binding, verified.effectActionId, proof, verified.rolloutRecoveryScope) !== null;
 }
 
-/** Authorize the private Own Server review under its original signed root. */
-async function readDeploymentNativeReviewHttpPurpose(verified: Pick<VerifiedExternalActionExecutionRequest, 'binding' | 'effectActionId' | 'rolloutRecoveryScope'>,
+/** Authorize the private Own Server review for the signed controller or its admitted builder. */
+async function readDeploymentNativeReviewHttpPurpose(verified: Pick<VerifiedExternalActionExecutionRequest,
+    'binding' | 'effectActionId' | 'rolloutRecoveryScope' | 'deploymentChildRouting'>,
     proof: ExternalActionExecutionRequestProof): Promise<boolean | null> {
-    if (proof.deploymentChildExecution || proof.method.toUpperCase() !== 'POST'
+    if (proof.method.toUpperCase() !== 'POST'
         || !/^\/v1\/deployments\/environments\/[^/?#]+\/secret-launch-admission$/u.test(proof.path)) return null;
-    const { binding, effectActionId, rolloutRecoveryScope } = verified;
+    const { binding, effectActionId, rolloutRecoveryScope, deploymentChildRouting } = verified;
     const operation = deploymentOperationForRootActionV1(binding.actionId, binding.deploymentPreparationAdmission);
     if (!operation) return null;
+    const builder = deploymentChildRouting?.kind === 'prepare' && operation === 'deploy'
+        && deploymentChildRouting.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && !proof.deploymentChildExecution?.archiveOrigin
+        ? deploymentChildRouting : undefined;
+    if (proof.deploymentChildExecution && !builder) return null;
     const review = EnvironmentSecretLaunchAdmissionInputV1Schema.safeParse(proof.body);
     if (!review.success || review.data.materialization.kind !== 'review') return null;
-    if (effectActionId !== binding.actionId && !rolloutRecoveryScope || review.data.serverId !== binding.serverIdentityId
-        || review.data.machineId !== binding.machineId || review.data.installationId !== binding.installationId
+    const recipient = builder ?? binding;
+    if (effectActionId !== recipient.actionId && !rolloutRecoveryScope || review.data.serverId !== binding.serverIdentityId
+        || review.data.machineId !== recipient.machineId || review.data.installationId !== recipient.installationId
+        || builder && review.data.targetLinkId !== builder.input.targetLinkId
         || proof.path !== `/v1/deployments/environments/${encodeURIComponent(review.data.environmentId)}/secret-launch-admission`
         || proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, review.data)) return false;
     // Native roots carry their minted candidate. Create and Template can only

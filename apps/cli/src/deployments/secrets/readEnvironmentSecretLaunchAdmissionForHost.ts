@@ -146,13 +146,16 @@ function createInstalledSecretTransportForHost(input: InstalledSecretHostInput,
         }
         const requester = context.externalActionExecutionAuthorization;
         const projection = requester?.requesterHttpProjection;
+        const requesterContext = readRequesterAccountActionContext(requester);
+        const preparedChild = requesterContext?.deploymentChild;
         const reviewedChildContext: Pick<ActionExecutorContext, 'signal' | 'externalActionExecutionAuthorization'> = context;
         const child = readHostAdmittedReviewedChildHttpProofV1(reviewedChildContext)
-            ?? readRequesterAccountActionContext(requester)?.deploymentChildExecution?.externalActionExecution.reviewedChild;
+            ?? requesterContext?.deploymentChildExecution?.externalActionExecution.reviewedChild;
         const recoveryEffect = requester && child && readDeploymentRolloutRecoveryChildV1(requester.binding, child)
             ? child.actionId : undefined;
+        const reviewEffect = preparedChild?.kind === 'prepare' ? preparedChild.actionId : requester?.binding.actionId;
         const requesterEffect = 'materialization' in body && (body.materialization.kind === 'review' || body.materialization.kind === 'deployment')
-            ? recoveryEffect ?? (body.materialization.kind === 'review' ? requester?.binding.actionId : projection ? effectActionId : undefined)
+            ? recoveryEffect ?? (body.materialization.kind === 'review' ? reviewEffect : projection ? effectActionId : undefined)
             : projection ? effectActionId : undefined;
         const data = 'kind' in body ? body : { ...body, proof: signMachineInstallationProof({ payload: { version: 1, machineId: input.machineId,
             installationId: identity.installationId, accountId: (requesterEffect ? requester?.binding.accountId : undefined) ?? accountId,

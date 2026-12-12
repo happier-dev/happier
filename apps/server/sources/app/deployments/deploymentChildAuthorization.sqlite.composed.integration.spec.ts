@@ -105,6 +105,8 @@ import { ArtifactBodyEnvelopeV1Schema } from '@happier-dev/protocol/artifacts/ar
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1, signExternalActionMachineRpcRequestV1,
     signExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1, encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -292,16 +294,20 @@ describe('deployment children retain their controller Action authority', () => {
 
     async function fixture(ownerKind: 'account' | 'team' = 'account', credential: 'account' | 'api' = 'account',
         options: Readonly<{ readableEnvironment?: boolean; separateMemberCustodian?: boolean; separateControllerCustodian?: boolean; separateContentOwner?: boolean;
+            separateBuilderCustodian?: boolean;
+            currentArtifactAccount?: Awaited<ReturnType<typeof createRotatedE2eeAccount>>;
             workflowOrigin?: boolean; templateRoot?: boolean; contentMode?: 'plain' | 'e2ee'; platformTarget?: 'vercel' | 'workers';
             persistedR76Placement?: boolean; sourceWithoutRepository?: boolean; confirmedCompactDeploy?: boolean;
             checkFreshDeployCandidate?: boolean }> = {}) {
         const contentMode = options.contentMode ?? 'plain';
-        const accountKeys = nacl.box.keyPair(), memberContentKeys = nacl.box.keyPair();
-        const account = await db.account.create({ data: { encryptionMode: contentMode,
-            ...(contentMode === 'e2ee' ? createSignedAccountContentBinding(accountKeys.publicKey) : {}) } });
+        const accountKeys = options.currentArtifactAccount?.retiredContent ?? nacl.box.keyPair(), memberContentKeys = nacl.box.keyPair();
+        const account = options.currentArtifactAccount
+            ? await db.account.findUniqueOrThrow({ where: { id: options.currentArtifactAccount.accountId } })
+            : await db.account.create({ data: { encryptionMode: contentMode,
+                ...(contentMode === 'e2ee' ? createSignedAccountContentBinding(accountKeys.publicKey) : {}) } });
         const team = ownerKind === 'team' ? await db.team.create({ data: { name: 'Child authority' } }) : null;
         if (team) await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: 'owner' } });
-        const memberCustodian = options.separateMemberCustodian ? await db.account.create({ data: { encryptionMode: contentMode,
+        const memberCustodian = options.separateMemberCustodian || options.separateBuilderCustodian ? await db.account.create({ data: { encryptionMode: contentMode,
             ...(contentMode === 'e2ee' ? createSignedAccountContentBinding(memberContentKeys.publicKey) : {}) } }) : account;
         const controllerCustodian = options.separateControllerCustodian ? await db.account.create({ data: { encryptionMode: contentMode,
             ...(contentMode === 'e2ee' ? createSignedAccountContentBinding(memberContentKeys.publicKey) : {}) } }) : account;
@@ -335,7 +341,8 @@ describe('deployment children retain their controller Action authority', () => {
         }
         const controller = await installed(controllerCustodian.id,
             options.persistedR76Placement ? '6b2f67f1-dc3d-40c7-9080-0ec6d4515822' : undefined),
-            member = await installed(memberCustodian.id), builder = await installed(), outsider = await installed(account.id,
+            member = await installed(options.separateMemberCustodian ? memberCustodian.id : account.id),
+            builder = await installed(options.separateBuilderCustodian ? memberCustodian.id : account.id), outsider = await installed(account.id,
                 options.persistedR76Placement ? 'eadc2422-b42b-478d-97b1-af9b530d5f08' : undefined);
         if (team) await db.machineGrant.createMany({ data: [controller, member, builder].map(machine => ({ ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: machine.accountId }), machineId: machine.id })) });
         const source = await inTx(tx => createProjectSourceInTx(tx, account.id, { serverId, requestKey: crypto.randomUUID(),
@@ -345,6 +352,10 @@ describe('deployment children retain their controller Action authority', () => {
         if (!source.ok) throw new Error(source.error);
         const artifactKeys = new Map<string, Uint8Array>();
         async function content(kind: string, storedBody?: unknown, artifactId = crypto.randomUUID()) {
+            const actorUserId = options.separateContentOwner ? memberCustodian.id : account.id;
+            const currentArtifactAccount = options.currentArtifactAccount;
+            const recipient = currentArtifactAccount
+                ? (await readCurrentAccountResourceRecipientsInTx(db, [actorUserId])).get(actorUserId) : undefined;
             const contentKey = nacl.randomBytes(32);
             const header = { kind, title: 'Child' };
             const body = storedBody !== undefined ? { body: JSON.stringify(storedBody) }
@@ -352,10 +363,13 @@ describe('deployment children retain their controller Action authority', () => {
                 ? { body: JSON.stringify(createDeploymentEnvironmentDetailV1().content) } : {};
             const seal = async (value: unknown) => contentMode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(value))
                 : new Uint8Array(await sealSessionDataKeyBundleV0(value, contentKey));
-            const result = await createArtifact({ actorUserId: options.separateContentOwner ? memberCustodian.id : account.id, artifactId,
+            const result = await createArtifact({ actorUserId, artifactId,
                 kind: `v1:other:${kind}`,
+                ...(recipient ? { expectedOwnerContentPublicKeyFingerprint: recipient.recipient.bindingFingerprint } : {}),
                 header: await seal(header), body: await seal(body),
                 dataEncryptionKey: contentMode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
+                    : currentArtifactAccount ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'self', dataKey: contentKey,
+                        contentRoot: currentArtifactAccount.rotatedRoot, randomBytes: nacl.randomBytes })
                     : sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: contentKey, recipientPublicKey: options.separateContentOwner
                         ? memberContentKeys.publicKey : accountKeys.publicKey, randomBytes: nacl.randomBytes }) });
             if (!result.ok) throw new Error(result.error);
@@ -13085,7 +13099,9 @@ describe('deployment children retain their controller Action authority', () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('opens only admitted runtime history and candidate during %s builder preparation', async contentMode => {
-        const f = await fixture('team', 'account', { separateControllerCustodian: true, contentMode });
+        const currentArtifactAccount = contentMode === 'e2ee' ? await createRotatedE2eeAccount() : undefined;
+        const f = await fixture('team', 'account', { separateControllerCustodian: true, separateBuilderCustodian: true,
+            contentMode, currentArtifactAccount });
         const input = { serverId, environmentId: f.environment.id, targetLinkId: f.link.id };
         const envelope = { ...f.originalActionEnvelope, requestId: crypto.randomUUID(), input };
         const authorization = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
@@ -13138,8 +13154,10 @@ describe('deployment children retain their controller Action authority', () => {
                 actorAccountId: f.account.id, artifactId: f.receipt.contentArtifactId }));
             if (!source.ok) throw new Error(source.error);
             const stored = source.artifact;
+            const recipient = contentMode === 'e2ee' ? (await readCurrentAccountResourceRecipientsInTx(db, [f.account.id])).get(f.account.id) : undefined;
             const created = await createArtifact({ actorUserId: f.account.id, artifactId: candidate.contentArtifactId,
                 kind: stored.kind ?? undefined, header: stored.header, body: stored.body,
+                ...(recipient ? { expectedOwnerContentPublicKeyFingerprint: recipient.recipient.bindingFingerprint } : {}),
                 dataEncryptionKey: stored.dataEncryptionKey });
             if (!created.ok) throw new Error(created.error);
             const opened = await read(candidate.contentArtifactId);
@@ -13161,6 +13179,46 @@ describe('deployment children retain their controller Action authority', () => {
         expect(await verifyRead(receiptPath, receiptInput)).not.toBeNull();
         expect(await verifyRead(`/v1/artifacts/${f.receipt.contentArtifactId}`)).not.toBeNull();
         expect(await verifyRead(`/v1/artifacts/${crypto.randomUUID()}`)).toBeNull();
+
+        const secretRequest = EnvironmentSecretLaunchAdmissionBodyV1Schema.parse({ ...input,
+            machineId: f.builder.id, installationId: f.builder.installationId,
+            materialization: { kind: 'review', contentArtifactId: candidate.contentArtifactId },
+        });
+        const receiptCount = await db.deployment.count({ where: { environmentId: input.environmentId } });
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const read = (body: typeof secretRequest, signer = f.builder, actorAccountId = f.account.id) => {
+                const path = `/v1/deployments/environments/${body.environmentId}/secret-launch-admission`;
+                const payload = { ...body, proof: signMachineInstallationProof({ payload: { version: 1,
+                    accountId: actorAccountId, machineId: body.machineId, installationId: body.installationId,
+                    deploymentSecretLaunch: { requestBodyDigest: computeEnvironmentSecretLaunchAdmissionDigestV1(body) },
+                }, privateKey: signer.keys.secretKey }) };
+                return app.inject({ method: 'POST', url: path, payload, headers: {
+                    ...currentAccountStoredContentCompatibilityHeaders,
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'deployments.deploy',
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(envelope.target),
+                    [EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER]: encodeDeploymentChildExecutionV1(packet),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                        authorizationToken: authorization.token, effectActionId: 'deployments.deploy', target: envelope.target,
+                        installationId: signer.installationId, requestId: authorization.binding.requestId,
+                        method: 'POST', path, body: payload, deploymentChildExecution: packet, privateKey: signer.keys.secretKey,
+                    }),
+                } });
+            };
+            const admitted = await read(secretRequest);
+            expect(admitted.statusCode, admitted.body).toBe(200);
+            expect(admitted.json()).toEqual({ ok: true, grants: [] });
+            for (const body of [
+                { ...secretRequest, environmentId: crypto.randomUUID() },
+                { ...secretRequest, targetLinkId: crypto.randomUUID() },
+                { ...secretRequest, materialization: { kind: 'review' as const, contentArtifactId: f.receipt.contentArtifactId } },
+                { ...secretRequest, machineId: f.member.id, installationId: f.member.installationId },
+            ]) expect((await read(body)).statusCode).toBe(401);
+            expect((await read(secretRequest, f.controller)).statusCode).toBe(401);
+            const wrongRequester = await read(secretRequest, f.builder, f.builder.accountId);
+            expect(wrongRequester.json()).toMatchObject({ ok: false, error: 'deployment_access_denied' });
+        }, { authentication: 'real' });
+        expect(await db.deployment.count({ where: { environmentId: input.environmentId } })).toBe(receiptCount);
     });
 
     it('admits semantic preparation only on the current selected builder without borrowing a receipt', async () => {

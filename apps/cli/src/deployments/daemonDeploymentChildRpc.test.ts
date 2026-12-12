@@ -1,5 +1,5 @@
 import axios, { AxiosHeaders } from 'axios';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { DeploymentChildRpcV1Schema, getActionSpec } from '@happier-dev/protocol';
 import { EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
@@ -35,6 +35,10 @@ import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/re
 import type { HostRequesterExecutionIdentityInput, HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import * as persistence from '@/persistence';
+import type { ServerProfile } from '@/server/serverProfiles';
+import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
+import { removeTempDir } from '@/testkit/fs/tempDir';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -55,14 +59,21 @@ describe('installed deployment child ingress', () => {
         { kind: 'review', mismatch: 'none', physicalOwner: false },
         { kind: 'review', mismatch: 'sha' }, { kind: 'build', mismatch: 'sha' }, { kind: 'member', mismatch: 'sha' },
         { kind: 'review', mismatch: 'pr selector' }, { kind: 'review', mismatch: 'implicit link' },
-    ] as const)('binds the admitted source before native $kind work ($mismatch, owner=$physicalOwner, rollback=$rollback, refusal=$refusal, role=$role, source=$sourceOverride, controller=$controllerRoot, preview=$preview)', async scenario => {
+    ] as const)('binds the admitted source before native $kind work ($mismatch, owner=$physicalOwner, create=$create, rollback=$rollback, refusal=$refusal, role=$role, source=$sourceOverride, controller=$controllerRoot, preview=$preview)', async scenario => {
         const { kind, mismatch } = scenario;
         const create = 'create' in scenario && scenario.create;
-        const installedPlugins = create ? await createAdmittedPluginRuntimeFixture({
-            controller: pluginReloadController, runtimeOptions: { pluginIds: [] },
-        }) : undefined;
         const refusal = 'refusal' in scenario ? scenario.refusal : undefined;
         const physicalOwner = 'physicalOwner' in scenario && scenario.physicalOwner;
+        const checkout = physicalOwner && (create || kind === 'review' || 'rollback' in scenario)
+            ? createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'deployment-child-checkout-' })
+            : undefined;
+        if (checkout) {
+            onTestFinished(() => removeTempDir(checkout.rootPath));
+            const installedPlugins = await createAdmittedPluginRuntimeFixture({
+                controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.scm.backend.git'] },
+            });
+            onTestFinished(() => installedPlugins.dispose());
+        }
         const environment = createDeploymentEnvironmentDetailV1();
         const receipt = createDeploymentReceiptDetailV1();
         const link = environment.targetLinks[0].targetLink;
@@ -84,10 +95,10 @@ describe('installed deployment child ingress', () => {
                 builder: { machineId: 'receiver', installationId: 'receiver-installation' }} } : {}) }),
             contentArtifactId: 'candidate' };
         if (receipt.content.sourceIntent.kind !== 'repository') throw new Error('Repository fixture required');
-        const selected = { ...receipt.content.sourceIntent, sha: 'a'.repeat(40),
+        const selected = { ...receipt.content.sourceIntent, sha: checkout?.headCommit ?? 'a'.repeat(40),
             ...(mismatch === 'pr selector' ? { pullRequestHead: { number: 42 } } : {}) };
         environment.environment.projectSourceId = selected.projectSourceId;
-        environment.content.definition = { kind: 'repository', ref: 'main', compose: selected.compose };
+        environment.content.definition = { kind: 'repository', ref: checkout?.branchName ?? 'main', compose: selected.compose };
         receipt.content.sourceIntent = mismatch === 'sha' ? { ...selected, sha: 'b'.repeat(40) }
             : mismatch === 'pr selector' ? { ...selected, pullRequestHead: { number: 43 } } : selected;
         receipt.content.machines = ['receiver']; receipt.content.buildMachineId = 'receiver';
@@ -142,8 +153,6 @@ describe('installed deployment child ingress', () => {
                     contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1 }),
                 requestKey: kind === 'prepare' ? 'private-deployment-request' : 'event-A' } });
         const channel = await createRequesterCurrentnessSocketHarness();
-        // This source-binding fixture uses the exact Home identity; no saved
-        // alias/profile enrollment exists at its installed-file boundary.
         const rootInput = kind === 'prepare' ? {
             serverId: environment.environment.serverId, projectSourceId: selected.projectSourceId, requestKey: 'catalog-allocation',
             name: 'Catalog app', protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
@@ -153,15 +162,27 @@ describe('installed deployment child ingress', () => {
             deploymentId: 'retained', requestKey: 'event-A' } : deployRootInput;
         const fixture = await createDeploymentChildRequesterHarness({ encryptionMode: 'plain', job, rootInput,
             ...(kind === 'prepare' ? { rootActionId: 'deployments.environments.create' as const } : {}),
-            source: { id: selected.projectSourceId, revision: selected.sourceRevision },
-            profileId: environment.environment.serverId });
+            source: { id: selected.projectSourceId, revision: selected.sourceRevision } });
+        // The receiving daemon opens its native deployment root through the
+        // installed Home profile. The reviewed operands still name the Home identity.
+        const settings = await persistence.readSettings();
+        const profile: ServerProfile = {
+            id: fixture.profileId, name: 'Installed Home', serverUrl: fixture.serverHttpBaseUrl,
+            webappUrl: fixture.serverHttpBaseUrl, createdAt: 1, updatedAt: 1, lastUsedAt: 1,
+            homeConnectionDescriptorAuthority: 'exact',
+            homeConnectionDescriptor: { v: 1, homeServerIdentityId: fixture.homeIdentityId,
+                canonicalServerUrl: fixture.serverHttpBaseUrl, revision: 1,
+                endpoints: [{ kind: 'https', url: fixture.serverHttpBaseUrl }] },
+        };
+        vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({ ...settings,
+            servers: { [profile.id]: profile } });
         let prepared: Awaited<ReturnType<typeof fixture.prepare>> | undefined;
         let nativeAcquisitions = 0;
         const effects: unknown[] = [];
         const stagedArtifacts: string[] = [];
         try {
             const projectRows = [createPlainProjectAccountRefRow({ id: 'checkout',
-                serverId: environment.environment.serverId, machineId: 'receiver', rootPath: '/source/checkout',
+                serverId: environment.environment.serverId, machineId: 'receiver', rootPath: checkout?.rootPath ?? '/source/checkout',
                 source: { sourceId: selected.projectSourceId, revision: selected.sourceRevision }, createdAtMs: 1 })];
             const artifact = (id: string, header: unknown, content: unknown) => ({ id, ownerAccountId: 'bob', access: 'owner',
                 publicAudience: 'none', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -313,6 +334,19 @@ describe('installed deployment child ingress', () => {
                     : fork ? 'deployment_access_denied' : 'sentinel_native_reached' });
                 expect(nativeAcquisitions).toBe(refused || fork ? 0 : 1);
                 expect(stagedArtifacts).toHaveLength(create ? 1 : 0);
+                if (create) {
+                    const calls = vi.mocked(axios.request).mock.calls.filter(([request]) =>
+                        new URL(request.url!).pathname.endsWith('/secret-launch-admission'));
+                    expect(calls).toHaveLength(1);
+                    const [request] = calls[0]!;
+                    const headers = AxiosHeaders.from(request.headers);
+                    expect(headers.get(EXTERNAL_ACTION_EFFECT_ACTION_HEADER)).toBe(job.actionId);
+                    const execution = headers.get(EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER);
+                    const token = headers.get(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER);
+                    const proof = typeof execution === 'string' && typeof token === 'string' ? decodeDeploymentChildExecutionV1(execution, token) : null;
+                    expect(proof?.externalActionExecution.deploymentChildRouting)
+                        .toMatchObject({ kind: 'prepare', actionId: job.actionId, machineId: job.machineId, installationId: job.installationId });
+                }
                 expect(effects).toEqual([]);
                 return;
             }
@@ -330,7 +364,7 @@ describe('installed deployment child ingress', () => {
             }
             expect(identityReads).toBe(mismatch === 'none' ? 1 : 0);
             expect(nativeAcquisitions).toBe(mismatch === 'none' && physicalOwner ? 1 : 0);
-        } finally { await prepared?.dispose(); await channel.close(); await installedPlugins?.dispose(); }
+        } finally { await prepared?.dispose(); await channel.close(); }
     });
     it.each([
         { encryptionMode: 'plain', kind: 'prepare' },
