@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineAdministrationTargetSelectionFixture } from '@/dev/testkit/fixtures/machineAdministrationTargetSelectionFixtures';
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import type { PluginSettingsScreenState } from '../model/usePluginSettingsScreenState';
@@ -20,7 +21,8 @@ describe('plugin detail unavailable presentation', () => {
             readOnlySnapshotNotice: { reason: 'projectionUnavailable' },
             pluginTruthSettled: true,
             refreshPluginTruth: retry,
-        } satisfies Pick<PluginSettingsScreenState, 'installedPluginById' | 'installedPlugins' | 'pluginProjectionById' | 'readOnlySnapshotNotice' | 'pluginTruthSettled' | 'refreshPluginTruth'>;
+            administrationTargetSelection: createMachineAdministrationTargetSelectionFixture({ machines: [{ machineId: 'studio' }], selectedMachineId: 'studio' }),
+        } satisfies Pick<PluginSettingsScreenState, 'installedPluginById' | 'installedPlugins' | 'pluginProjectionById' | 'readOnlySnapshotNotice' | 'pluginTruthSettled' | 'refreshPluginTruth' | 'administrationTargetSelection'>;
         // Boundary fixture: this cold unavailable arm reads only the typed fields above.
         const state = missing as unknown as PluginSettingsScreenState;
         const view = (pageNoticeActive: boolean) => (

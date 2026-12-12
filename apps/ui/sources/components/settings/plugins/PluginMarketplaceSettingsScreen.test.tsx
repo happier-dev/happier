@@ -2499,6 +2499,9 @@ describe('PluginSettingsHomeScreen', () => {
         expect(screen.findRow('settings.plugins.detail.com.acme.installed-plugin.header')).toBeTruthy();
         expect(screen.findRow('settings.plugins.detail.com.acme.installed-plugin.id')).toBeTruthy();
         expect(screen.getTextContent()).toContain('trusted');
+        // Actions and resources rest behind one disclosure and open in place.
+        expect(screen.findRow('settings.plugins.detail.com.acme.installed-plugin.contribution.action.com.acme.installed-plugin.refresh')).toBeFalsy();
+        await act(async () => { screen.pressRow('settings.plugins.detail.com.acme.installed-plugin.contributions.toggle'); });
         expect(screen.findRow('settings.plugins.detail.com.acme.installed-plugin.contribution.action.com.acme.installed-plugin.refresh')).toBeTruthy();
         expect(screen.findRow('settings.plugins.detail.com.acme.installed-plugin.contribution.resource.com.acme.installed-plugin.prompt')).toBeTruthy();
         expect(screen.findRow('settings.plugins.detail.com.acme.installed-plugin.action.reload')).toBeFalsy();

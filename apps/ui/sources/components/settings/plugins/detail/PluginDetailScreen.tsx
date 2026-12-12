@@ -191,19 +191,7 @@ function PluginDetailCurrentContent(props: Readonly<{
                     onAddToPreset={(choice, item) => setPresetHandoff({ choice, item })}
                 />
             ) : null}
-            {installed && !scopedEnablement ? (
-                <ItemGroup>
-                    <PluginProjectScopeItem pluginId={installed.pluginId} disabled={actionsDisabled} />
-                </ItemGroup>
-            ) : null}
-            {installed && scopedEnablement ? (
-                <PluginEnablementSection
-                    installed={installed}
-                    machineLabel={state.administrationTargetLabel?.machine ?? null}
-                    disabled={actionsDisabled}
-                    onChange={(action, scope) => state.runInstalledPluginAction(action, installed.pluginId, scope)}
-                />
-            ) : null}
+            {/* Its settings come first, right after what it needs set up (lab cplugins G2). */}
             <PluginDetailGenericSettingsSection
                 pluginId={props.pluginId}
                 projection={props.projection}
@@ -218,6 +206,19 @@ function PluginDetailCurrentContent(props: Readonly<{
                 onSetupObservation={installed ? setupSettings.publish : undefined}
                 settingReveal={settingReveal ?? props.requestedSetting}
             />
+            {installed && !scopedEnablement ? (
+                <ItemGroup>
+                    <PluginProjectScopeItem pluginId={installed.pluginId} disabled={actionsDisabled} />
+                </ItemGroup>
+            ) : null}
+            {installed && scopedEnablement ? (
+                <PluginEnablementSection
+                    installed={installed}
+                    machineLabel={state.administrationTargetLabel?.machine ?? null}
+                    disabled={actionsDisabled}
+                    onChange={(action, scope) => state.runInstalledPluginAction(action, installed.pluginId, scope)}
+                />
+            ) : null}
             <PluginMachineExecutionOriginSelectorView
                 selection={selection}
                 machineCandidates={state.administrationTargetSelection.candidates}
@@ -358,6 +359,16 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
     if (!installed && !projection && !accountRecoveryPluginId) {
         if (state.readOnlySnapshotNotice && state.readOnlySnapshotNotice.reason !== 'refreshing') return (
             <ItemList style={{ paddingTop: 0 }}>
+                {/* The page still names its plugin, and the chip that answers "which Machine" stays on it. */}
+                {props.presentation === 'page' ? <>
+                    <MachineAdministrationContextBar
+                        label={t('settingsPlugins.administrationMachineTitle')}
+                        selection={state.administrationTargetSelection}
+                        testIDPrefix="settings.plugins.detail.administration.target"
+                    />
+                    <PluginDetailRecoveryHeader pluginId={props.pluginId} title={headerTitle}
+                        unavailable={state.readOnlySnapshotNotice.reason !== 'noTarget'} />
+                </> : null}
                 {pageNoticeActive ? <Item
                     testID="settings.plugins.detail.noSnapshot"
                     title={t('settingsPlugins.surfaces.noSavedDetails')}

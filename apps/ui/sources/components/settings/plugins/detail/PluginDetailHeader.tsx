@@ -1,8 +1,16 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
+import {
+    isCompactAppDestinationInvokable,
+    useActivateAppDestination,
+    useCompactAppDestinations,
+    type CompactAppDestination,
+    type CompactAppPluginDestination,
+} from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { PageHeader, type PageHeaderMetaFact } from '@/components/ui/layout/PageHeader';
 import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { PageHeaderMenu, PageHeaderStateSwitch, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
@@ -92,6 +100,34 @@ export function resolvePluginDetailFacts(
     ];
 }
 
+/**
+ * The page a person opens the plugin at: its first app page in the destination catalog's own order. Null while it
+ * has none or none can open here; the catalog decides both.
+ */
+export function selectPluginOpenDestination(
+    catalog: readonly CompactAppDestination[],
+    pluginId: string,
+): CompactAppPluginDestination | null {
+    return catalog.find((destination): destination is CompactAppPluginDestination => destination.kind === 'plugin'
+        && destination.container === 'appPage'
+        && destination.destination.pluginId === pluginId
+        && isCompactAppDestinationInvokable(destination)) ?? null;
+}
+
+/** "Open": the plugin's own page, beside its settings (lab cplugins G2). */
+const PluginOpenButton = React.memo(function PluginOpenButton(props: Readonly<{ pluginId: string }>) {
+    const catalog = useCompactAppDestinations();
+    const activate = useActivateAppDestination();
+    const destination = React.useMemo(() => selectPluginOpenDestination(catalog, props.pluginId), [catalog, props.pluginId]);
+    if (!destination) return null;
+    return <RoundButton
+        testID={`settings.plugins.detail.${props.pluginId}.open`}
+        display="secondary"
+        title={t('common.open')}
+        onPress={() => activate(destination)}
+    />;
+});
+
 /** Whether the plugin is offered at all, when this installation's lifecycle lets the user change it. */
 export type PluginDetailEnabledControl = Readonly<{
     value: boolean;
@@ -132,8 +168,9 @@ export const PluginDetailHeader = React.memo(function PluginDetailHeader(props: 
             markSpan="title"
             leading={<PluginMark title={title} pluginId={props.pluginId} iconAgentId={props.projection?.iconAgentId ?? null} size="page"
                 installedPackage={props.projection?.installedPackage} machineId={props.machineId} serverId={props.serverId} />}
-            actions={enabled || hasMenu ? (
+            actions={(
                 <View style={styles.actions}>
+                    <PluginOpenButton pluginId={props.pluginId} />
                     {enabled ? (
                         <PageHeaderStateSwitch
                             testID={enabled.testID}
@@ -150,7 +187,7 @@ export const PluginDetailHeader = React.memo(function PluginDetailHeader(props: 
                         />
                     ) : null}
                 </View>
-            ) : undefined}
+            )}
         />
     );
 });
@@ -162,18 +199,25 @@ export const PluginDetailHeader = React.memo(function PluginDetailHeader(props: 
 export function PluginDetailRecoveryHeader(props: Readonly<{
     pluginId: string;
     title: string;
+    /**
+     * `false` while no Machine is chosen yet: nothing is known to be wrong, so the plugin keeps its own mark and
+     * the page's notice asks for the Machine.
+     */
+    unavailable?: boolean;
 }>) {
-    const { theme } = useUnistyles();
+    const title = props.title || props.pluginId;
+    const unavailable = props.unavailable !== false;
     return (
         <PageHeader
             testID={`settings.plugins.detail.${props.pluginId}.recoveryHeader`}
             alwaysShowTitle
-            title={props.title || props.pluginId}
-            description={t('common.unavailable')}
-            meta={[{ key: 'id', text: props.pluginId }]}
-            leading={(
-                <PageHeaderMarkIcon name="cloud-slash" />
-            )}
+            title={title}
+            description={unavailable ? t('common.unavailable') : undefined}
+            meta={title === props.pluginId ? undefined : [{ key: 'id', text: props.pluginId }]}
+            markSpan={unavailable ? undefined : 'title'}
+            leading={unavailable
+                ? <PageHeaderMarkIcon name="cloud-slash" />
+                : <PluginMark title={title} pluginId={props.pluginId} iconAgentId={null} size="page" />}
         />
     );
 }
