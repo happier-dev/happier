@@ -20214,6 +20214,7 @@ const voicePresenceTranslations = { ru: {
         startAgain: 'Начать снова',
         newConversation: 'Новый разговор',
         continueConversation: 'Продолжить',
+        resumeConversation: 'Продолжить разговор',
         newConversationShort: "Новый",
         needsYouHint: { spoken: "Прочитано вслух · скажите «да» или «нет» или нажмите", tap: "Прочитано вслух · нажмите, чтобы решить" },
         endedCaption: ({ elapsed }) => `${elapsed} · разговор сохранён`,

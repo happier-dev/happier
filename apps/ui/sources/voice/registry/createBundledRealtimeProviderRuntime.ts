@@ -519,6 +519,7 @@ export function createBundledRealtimeProviderRuntime(
         ensureInterruptionWordSegmentationAvailable();
       }
       const targetSessionAddress = readRequestedTargetSessionAddress(request);
+      const conversationSelection = readConversationSelection(request.conversationSelection);
       if (config.execution.kind === 'direct_media') {
         // Provider preparation needs the carrier's persistence authority, but
         // must still precede microphone/audio acquisition. Keep carrier custody
@@ -529,6 +530,7 @@ export function createBundledRealtimeProviderRuntime(
           const acquired = await host.acquireDirectMediaConversation({
             adapterId: providerId, controlSessionId: input.controlSessionId,
             requestedTargetSessionAddress: targetSessionAddress,
+            ...(conversationSelection?.kind === 'continue' ? { continuationSessionAddress: conversationSelection.conversationSessionAddress } : {}),
           });
           attempt.directMediaConversation = Object.freeze({
             controlSessionId: input.controlSessionId, conversationSessionId: acquired.conversationSessionId,
@@ -548,7 +550,7 @@ export function createBundledRealtimeProviderRuntime(
         controlSessionId: input.controlSessionId,
         requestedTargetSessionAddress: targetSessionAddress,
         signal: input.signal,
-        conversationSelection: readConversationSelection(request.conversationSelection),
+        conversationSelection,
         onConversationSelection: activeStartAttempt?.onConversationSelection,
       });
       abortIfRequested(input.signal);

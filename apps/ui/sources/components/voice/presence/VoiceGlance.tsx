@@ -471,6 +471,7 @@ function VoiceGlanceQuotaActions(props: Readonly<{
   stopped?: boolean;
   testID: string;
   onSwitched?: () => void;
+  onResume?: VoiceSurfaceViewModel['attemptControl']['onResumeAfterTopUp'];
 }>) {
   const [settings, setSettings] = useVoiceSettingsMutable();
   const ownStack = React.useMemo(
@@ -496,7 +497,7 @@ function VoiceGlanceQuotaActions(props: Readonly<{
           display={props.stopped ? 'default' : 'secondary'}
           size={size}
           title={happierVoiceAddMinutesLabel(props.minutes)}
-          onPress={() => showHappierVoiceMinutesSheet()}
+          onPress={() => showHappierVoiceMinutesSheet(props.onResume ? { onResume: props.onResume } : undefined)}
         />
       ) : null}
       {ownStack ? (
@@ -562,6 +563,7 @@ const VoiceGlanceQuotaStop = React.memo(function VoiceGlanceQuotaStop(
         sheet={sheet}
         testID={props.testID}
         onSwitched={voice.onDismissFailedAttempt}
+        onResume={voice.onResumeAfterTopUp}
       />
     </View>
   );

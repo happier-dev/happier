@@ -28,11 +28,12 @@ import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogPr
 import { resolveVoiceServiceTitle } from '@/voice/registry/voiceProviderPresentation';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { t, tLoose } from '@/text';
-import { executeVoiceAttemptRecovery, resolveVoiceAttemptRecoveryAvailable, resolveVoiceAttemptRecoveryRuntimeTarget,
+import { executeVoiceAttemptRecovery, readRetainedVoiceQuotaAttempt, resolveVoiceAttemptRecoveryAvailable, resolveVoiceAttemptRecoveryRuntimeTarget,
     type VoiceAttemptRecoveryContext } from '@/components/voice/attempt/voiceAttemptRecovery';
 import type { VoiceAdapterSurfaceCapabilities } from '@/voice/session/types';
 import type { VoiceMachineRecoveryAction } from '@/voice/runtime/machine/voiceConversationRuntimeTypes';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { resolveVoiceConversationNavigationAddress } from '@/voice/binding/resolveVoiceConversationNavigationAddress';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { resolveSessionRoutePathForSurface } from '@/components/workspaceCockpit/session/sessionCockpitState';
@@ -299,11 +300,21 @@ export async function executeVoiceConversationAction(
                 else if (value.kind === 'failed' && current.voice.canDismissFailedAttempt) await voiceSessionManager.dismissFailedAttempt(sessionId);
                 else return unavailable('voice_dismiss_unavailable');
                 break;
-            case 'ui.voice_global.recover':
-                if (!await executeVoiceAttemptRecovery({ ...current, expectedAttempt: value.expectedAttempt,
-                    ...('choice' in value ? { choice: value.choice } : {}),
-                    isCurrent: deps.isCurrent, navigate: deps.navigate })) return unavailable('voice_recovery_unavailable');
+            case 'ui.voice_global.recover': {
+                const retained = readRetainedVoiceQuotaAttempt(getActiveServerAccountScope());
+                const quotaBinding = retained?.attemptId === value.expectedAttempt ? retained.binding : undefined;
+                try {
+                    if (!await executeVoiceAttemptRecovery({ ...current, expectedAttempt: value.expectedAttempt,
+                        ...(quotaBinding ? { quotaBinding } : {}),
+                        ...('choice' in value ? { choice: value.choice } : {}),
+                        isCurrent: deps.isCurrent, navigate: deps.navigate })) return unavailable('voice_recovery_unavailable');
+                } catch (error) {
+                    if (!quotaBinding || isPluginError(error)) throw error;
+                    startFailureCode = readSafeVoiceRuntimeFailureCode(error);
+                    if (!startFailureCode) throw error;
+                }
                 break;
+            }
             case 'ui.voice_global.turn_control':
                 if (!sessionId || !('control' in value)) return unavailable('voice_turn_control_unavailable');
                 if (value.control === 'commit_input') {

@@ -20251,6 +20251,7 @@ const voicePresenceTranslations = { fr: {
         startAgain: 'Recommencer',
         newConversation: 'Nouvelle conversation',
         continueConversation: 'Reprendre',
+        resumeConversation: 'Reprendre la conversation',
         newConversationShort: "Nouvelle",
         needsYouHint: { spoken: "Lu à voix haute · dis oui ou non, ou touche", tap: "Lu à voix haute · touche pour décider" },
         endedCaption: ({ elapsed }) => `${elapsed} · la conversation est enregistrée`,

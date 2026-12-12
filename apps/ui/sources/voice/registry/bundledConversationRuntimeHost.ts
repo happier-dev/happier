@@ -861,6 +861,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
       adapterId: string;
       controlSessionId: string;
       requestedTargetSessionAddress: SessionAddress | null;
+      continuationSessionAddress?: SessionAddress;
       retiringTranscriptDrain?: BundledRetiringDirectMediaTranscriptDrain;
     }>) {
       if (
@@ -875,6 +876,21 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
             input.requestedTargetSessionAddress.sessionId,
           )
         : null;
+      const { continuationSessionAddress } = input;
+      const exactCarrierAddress = continuationSessionAddress ?? requestedTargetSessionAddress;
+      if (continuationSessionAddress && (continuationSessionAddress.serverId !== getActiveServerAccountScope()?.serverId
+        || (requestedTargetSessionAddress && !areSessionAddressesEqual(continuationSessionAddress, requestedTargetSessionAddress)))) {
+        throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
+      }
+      const ownsCarrier = (address: SessionAddress): boolean => {
+        if (exactCarrierAddress && !areSessionAddressesEqual(address, exactCarrierAddress)) return false;
+        if (requestedTargetSessionAddress) return true;
+        const session = storage.getState().sessions[address.sessionId];
+        return isVoiceTranscriptHistorySession(session ? {
+          active: session.active,
+          metadata: readVoiceSessionOwnerMetadataFromState(storage.getState(), address),
+        } : null);
+      };
       const acquire = async () => {
         const existing = voiceSessionBindingStore.getState().getByControlSessionId(
           input.controlSessionId,
@@ -882,23 +898,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         const existingConversation = existing
           ? storage.getState().sessions[existing.conversationSessionId] ?? null
           : null;
-        const existingOwnsRequestedCarrier = requestedTargetSessionAddress
-          ? areSessionAddressesEqual(
-              existing?.conversationSessionAddress,
-              requestedTargetSessionAddress,
-            )
-          : isVoiceTranscriptHistorySession(existingConversation
-            ? {
-                active: existingConversation.active,
-                metadata: existing
-                  ? readVoiceSessionOwnerMetadataFromState(
-                      storage.getState(),
-                      existing.conversationSessionAddress,
-                    )
-                  : null,
-              }
-            : null);
-        const existingCarrierNeedsHydration = requestedTargetSessionAddress !== null
+        const existingCarrierNeedsHydration = exactCarrierAddress !== null
           || (
             existingConversation?.encryptionMode !== 'plain'
             && existing !== null
@@ -911,7 +911,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
             (existing.targetSessionAddress === null && requestedTargetSessionAddress === null)
             || areSessionAddressesEqual(existing.targetSessionAddress, requestedTargetSessionAddress)
           )
-          && existingOwnsRequestedCarrier
+          && ownsCarrier(existing.conversationSessionAddress)
         ) {
           if (!existingCarrierNeedsHydration) {
             return bindCurrentDirectMediaConversation({
@@ -932,48 +932,31 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
           if (
             hydrated.kind === 'available'
             && hydrated.sessionId === existingConversationSessionId
+            && ownsCarrier(existing.conversationSessionAddress)
           ) {
-            const hydratedConversation =
-              storage.getState().sessions[existingConversationSessionId] ?? null;
-            const hydratedOwnsRequestedCarrier = requestedTargetSessionAddress
-              ? areSessionAddressesEqual(
-                  existing.conversationSessionAddress,
-                  requestedTargetSessionAddress,
-                )
-              : isVoiceTranscriptHistorySession(hydratedConversation
-                ? {
-                    active: hydratedConversation.active,
-                    metadata: readVoiceSessionOwnerMetadataFromState(
-                      storage.getState(),
-                      existingConversationSessionId,
-                    ),
-                  }
-                : null);
-            if (hydratedOwnsRequestedCarrier) {
-              return bindCurrentDirectMediaConversation({
-                adapterId: input.adapterId,
-                controlSessionId: input.controlSessionId,
-                conversationSessionAddress: existing.conversationSessionAddress,
-                targetSessionAddress: requestedTargetSessionAddress,
-              });
-            }
+            return bindCurrentDirectMediaConversation({
+              adapterId: input.adapterId,
+              controlSessionId: input.controlSessionId,
+              conversationSessionAddress: existing.conversationSessionAddress,
+              targetSessionAddress: requestedTargetSessionAddress,
+            });
           }
+          if (continuationSessionAddress) throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
           if (requestedTargetSessionAddress) {
-            throw new Error(
-              `Voice transcript target session ${requestedTargetSessionAddress.sessionId} could not be hydrated`,
-            );
+            throw new Error(`Voice transcript target session ${requestedTargetSessionAddress.sessionId} could not be hydrated`);
           }
         }
         const conversationSessionId = await resolveDirectMediaTranscriptSession({
           ensureTargetSession: async (sessionId) => {
-            if (!requestedTargetSessionAddress || requestedTargetSessionAddress.sessionId !== sessionId) {
+            if (!exactCarrierAddress || exactCarrierAddress.sessionId !== sessionId) {
               throw new Error(`Voice transcript target session ${sessionId} has no exact address`);
             }
             const hydrated = await sync.ensureSessionVisibleForMessageRoute(sessionId, {
               forceRefresh: true,
-              serverId: requestedTargetSessionAddress.serverId,
+              serverId: exactCarrierAddress.serverId,
             });
-            if (hydrated.kind !== 'available' || hydrated.sessionId !== sessionId) {
+            if (hydrated.kind !== 'available' || hydrated.sessionId !== sessionId || !ownsCarrier(exactCarrierAddress)) {
+              if (continuationSessionAddress) throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
               throw new Error(`Voice transcript target session ${sessionId} could not be hydrated`);
             }
           },
@@ -994,8 +977,8 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
             }
             return resolved.sessionId;
           },
-        }, { requestedTargetSessionId: requestedTargetSessionAddress?.sessionId ?? null });
-        const conversationSessionAddress = requestedTargetSessionAddress
+        }, { requestedTargetSessionId: exactCarrierAddress?.sessionId ?? null });
+        const conversationSessionAddress = exactCarrierAddress
           ?? resolveSessionAddressFromLocalState(storage.getState(), conversationSessionId);
         if (!conversationSessionAddress) {
           throw new Error('voice_transcript_conversation_address_unavailable');

@@ -19845,6 +19845,7 @@ const voicePresenceTranslations = { de: {
         startAgain: 'Neu starten',
         newConversation: 'Neues Gespräch',
         continueConversation: 'Fortsetzen',
+        resumeConversation: 'Unterhaltung fortsetzen',
         newConversationShort: "Neu",
         needsYouHint: { spoken: "Vorgelesen · sag Ja oder Nein oder tippe", tap: "Vorgelesen · tippe, um zu entscheiden" },
         endedCaption: ({ elapsed }) => `${elapsed} · das Gespräch ist gespeichert`,

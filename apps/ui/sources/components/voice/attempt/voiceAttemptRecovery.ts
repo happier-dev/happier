@@ -5,8 +5,11 @@ import { buildSettingHref } from '@/components/settings/catalog/settingDeclarati
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 import { VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE } from '@/voice/agent/projectVoiceConfiguredAgentTarget';
 import type { VoiceConnectRecoveryTarget } from '@/components/voice/surface/resolveVoiceConnectRecoveryTarget';
-import type { VoiceSurfaceRecovery } from '@/components/voice/surface/resolveVoiceSurfaceRecovery';
+import { resolveVoiceQuotaStop, type VoiceSurfaceRecovery } from '@/components/voice/surface/resolveVoiceSurfaceRecovery';
 import { voiceSessionManager } from '@/voice/session/voiceSession';
+import { getVoiceSessionFailedAttempt, getVoiceSessionPresentedAttemptId, getVoiceSessionPresentedBinding } from '@/voice/session/voiceSessionStore';
+import type { VoiceSessionBinding } from '@/voice/binding/voiceConversationBindingTypes';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 import type { VoiceMachineRecoveryAction } from '@/voice/runtime/machine/voiceConversationRuntimeTypes';
 import {
@@ -30,6 +33,18 @@ export type VoiceAttemptRecoveryContext = Readonly<{
     globalStartAuthorized: boolean;
     providerError?: ProviderErrorV1;
 }>;
+
+/** Checkout can resume the conversation bound to the stopped attempt in this Account. */
+export function readRetainedVoiceQuotaAttempt(scope: ServerAccountScope | null): Readonly<{
+    attemptId: string;
+    binding: VoiceSessionBinding;
+}> | null {
+    const attemptId = getVoiceSessionPresentedAttemptId();
+    const binding = getVoiceSessionPresentedBinding();
+    if (!scope || !attemptId || !binding) return null;
+    const failure = getVoiceSessionFailedAttempt(binding.adapterId, scope);
+    return failure && resolveVoiceQuotaStop(failure) ? { attemptId, binding } : null;
+}
 
 /**
  * Whether the offered recovery can actually reach somewhere that fixes the
@@ -93,6 +108,7 @@ export async function executeVoiceAttemptRecovery(params: Readonly<{
     isCurrent?: () => boolean;
     recoveryAction: VoiceMachineRecoveryAction | null;
     errorReason?: string | null;
+    quotaBinding?: VoiceSessionBinding;
     /** The cause's second remedy (its `alternate`), not its leading one. */
     choice?: 'primary' | 'alternate';
     /**
@@ -104,18 +120,22 @@ export async function executeVoiceAttemptRecovery(params: Readonly<{
     context: VoiceAttemptRecoveryContext;
     navigate: (href: unknown) => void | Promise<void>;
 }>): Promise<boolean> {
-    const { context, navigate, recoveryAction, setupIncomplete } = params;
+    const { context, navigate, quotaBinding, setupIncomplete } = params;
+    const recoveryAction = quotaBinding ? 'retry' : params.recoveryAction;
     if (params.isCurrent?.() === false) return false;
     if ('expectedAttempt' in params && !voiceSessionManager.matchesAttempt(params.expectedAttempt ?? null)) return false;
-    const retrySessionId = resolveVoiceAttemptRetrySessionId(context);
-    const retry = retrySessionId === null ? undefined : async () => { await voiceSessionManager.retry(retrySessionId); };
+    const retrySessionId = quotaBinding?.controlSessionId ?? resolveVoiceAttemptRetrySessionId(context);
+    const retry = retrySessionId === null ? undefined : async () => {
+        if (quotaBinding) await voiceSessionManager.retry(retrySessionId, quotaBinding);
+        else await voiceSessionManager.retry(retrySessionId);
+    };
     if (params.choice === 'alternate') {
         if (recoveryAction !== 'select_execution_machine') return false;
         await navigate(VOICE_SETTINGS_EXECUTION_MACHINE_FOCUS_TARGET);
         return true;
     }
     const providerError = context.providerError;
-    if (providerError && recoveryAction !== 'connect_agent') return await dispatchProviderRecoveryAction({
+    if (providerError && !quotaBinding && recoveryAction !== 'connect_agent') return await dispatchProviderRecoveryAction({
         error: providerError,
         router: { push: href => { fireAndForget(Promise.resolve(navigate(href))); } },
         ...(retry ? { retry } : {}),

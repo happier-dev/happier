@@ -20051,6 +20051,7 @@ const voicePresenceTranslations = { 'zh-Hans': {
         startAgain: '重新开始',
         newConversation: '新对话',
         continueConversation: '继续',
+        resumeConversation: '继续对话',
         newConversationShort: "新建",
         needsYouHint: { spoken: "已朗读 · 说“是”或“否”，或点按", tap: "已朗读 · 点按来决定" },
         endedCaption: ({ elapsed }) => `${elapsed} · 对话已保存`,

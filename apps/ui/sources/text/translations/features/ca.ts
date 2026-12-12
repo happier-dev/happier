@@ -20189,6 +20189,7 @@ const voicePresenceTranslations = { ca: {
         startAgain: 'Torna a començar',
         newConversation: 'Conversa nova',
         continueConversation: 'Continua',
+        resumeConversation: 'Reprèn la conversa',
         newConversationShort: "Nova",
         needsYouHint: { spoken: "Llegit en veu alta · digues sí o no, o toca", tap: "Llegit en veu alta · toca per decidir" },
         endedCaption: ({ elapsed }) => `${elapsed} · la conversa s'ha desat`,

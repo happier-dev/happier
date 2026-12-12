@@ -32,6 +32,7 @@ export type VoicePresenceTranslation = Readonly<{
     startAgain: string;
     newConversation: string;
     continueConversation: string;
+    resumeConversation: string;
     /** The ended glance's visible word beside its plus; `newConversation` stays the accessible name. */
     newConversationShort: string;
     /** Under a waiting request in the Voice section: how it can be answered (spoken approval on or off). */
@@ -82,6 +83,7 @@ export const voicePresenceTranslationsEnglish = { en: {
         startAgain: 'Start again',
         newConversation: 'New conversation',
         continueConversation: 'Continue',
+        resumeConversation: 'Resume conversation',
         newConversationShort: "New",
         needsYouHint: { spoken: "Read aloud · say yes or no, or tap", tap: "Read aloud · tap to decide" },
         endedCaption: ({ elapsed }) => `${elapsed} · the conversation is saved`,

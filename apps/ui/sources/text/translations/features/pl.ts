@@ -20203,6 +20203,7 @@ const voicePresenceTranslations = { pl: {
         startAgain: 'Zacznij ponownie',
         newConversation: 'Nowa rozmowa',
         continueConversation: 'Kontynuuj',
+        resumeConversation: 'Wznów rozmowę',
         newConversationShort: "Nowa",
         needsYouHint: { spoken: "Przeczytano na głos · powiedz tak lub nie albo dotknij", tap: "Przeczytano na głos · dotknij, aby zdecydować" },
         endedCaption: ({ elapsed }) => `${elapsed} · rozmowa została zapisana`,

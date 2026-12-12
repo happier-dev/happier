@@ -636,7 +636,7 @@ function AddedPane(
           size="normal"
           title={
             props.resume
-              ? t('voicePresence.continueConversation')
+              ? t('voicePresence.resumeConversation')
               : t('planSurface.done')
           }
           onPress={props.onFinish}

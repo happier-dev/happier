@@ -20111,6 +20111,7 @@ const voicePresenceTranslations = { ja: {
         startAgain: 'もう一度始める',
         newConversation: '新しい会話',
         continueConversation: '続ける',
+        resumeConversation: '会話を再開',
         newConversationShort: "新規",
         needsYouHint: { spoken: "読み上げ済み · はい／いいえと言うか、タップ", tap: "読み上げ済み · タップして決定" },
         endedCaption: ({ elapsed }) => `${elapsed} · 会話は保存されています`,

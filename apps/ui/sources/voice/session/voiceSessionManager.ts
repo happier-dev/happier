@@ -2,12 +2,12 @@ import type { VoiceSessionSnapshot } from './types';
 import { getVoiceSessionSnapshot, getVoiceSessionPresentedAttemptId } from './voiceSessionStore';
 import type { VoiceSessionLifecycleController } from './voiceSessionLifecycleController';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
-import type { VoiceConversationSelection } from '@/voice/binding/voiceConversationBindingTypes';
+import type { VoiceConversationSelection, VoiceSessionBinding } from '@/voice/binding/voiceConversationBindingTypes';
 import type { VoiceHeldInput } from '@/voice/runtime/controller/VoiceConversationController';
 
 export type VoiceSessionManager = Readonly<{
   bargeIn: (sessionId: string) => Promise<void>;
-  retry: (sessionId: string) => Promise<void>;
+  retry: (sessionId: string, continuation?: VoiceSessionBinding) => Promise<void>;
   dismissFailedAttempt: (sessionId: string | null) => Promise<void>;
   toggle: (targetSessionAddress: SessionAddress | null, conversationSelection?: VoiceConversationSelection) => Promise<void>;
   stop: (sessionId: string) => Promise<void>;
@@ -72,7 +72,14 @@ export function createVoiceSessionManager(deps: Readonly<{
     await lifecycleController.bargeIn(sessionId);
   };
 
-  const retry = async (sessionId: string) => {
+  const retry = async (sessionId: string, continuation?: VoiceSessionBinding) => {
+    if (continuation) {
+      // The stopped lease is spent. The normal admission mints a fresh lease for this conversation.
+      await toggle(continuation.targetSessionAddress, {
+        kind: 'continue', conversationSessionAddress: continuation.conversationSessionAddress,
+      });
+      return;
+    }
     const lifecycleController = resolveLifecycleController();
     if (!lifecycleController) {
       const snapshot = getVoiceSessionSnapshot();

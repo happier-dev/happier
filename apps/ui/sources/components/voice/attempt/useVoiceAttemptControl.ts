@@ -21,7 +21,7 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { areSessionAddressesEqual, normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { storage, useStorage, useActiveServerAccountScope, useSession, useSetting } from '@/sync/domains/state/storage';
 import { readLocalConversationVoiceSettings, readVoiceProviderSettingsConfig, voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { useSessionStatus } from '@/utils/sessions/sessionUtils';
@@ -87,6 +87,7 @@ import {
 import { projectVoiceAttemptControlSnapshot } from './projectVoiceAttemptControlSnapshot';
 import {
     createVoiceAttemptRecoveryDispatch,
+    readRetainedVoiceQuotaAttempt,
     resolveVoiceAttemptRecoveryAvailable,
     resolveVoiceAttemptRecoveryRuntimeTarget,
     type VoiceAttemptRecoveryRuntimeTarget,
@@ -203,6 +204,8 @@ export type VoiceAttemptControlProjection = VoiceAttemptControl & Readonly<{
     onCommitInput?: () => void;
     /** The canonical recovery dispatch shared by every container and glance. */
     onRecover: () => void | Promise<boolean>;
+    /** The paid receipt can recover the stopped attempt even after its dock closes. */
+    onResumeAfterTopUp?: (scope: ServerAccountScope) => void;
     /**
      * The exact session destination read from the canonical binding. A targetless runtime
      * attempt opens Voice History instead, so its address/id are null but canOpenConversation is true.
@@ -772,6 +775,13 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     const onRecover = React.useCallback(() => expectedAttempt
         ? executeControl('ui.voice_global.recover', { expectedAttempt }, 'VoiceAttemptControl.recover')
         : recoverBeforeAttempt(), [executeControl, expectedAttempt, recoverBeforeAttempt]);
+    const quotaAttempt = readRetainedVoiceQuotaAttempt(currentAccountScope)?.attemptId;
+    const resumeAfterTopUp = React.useCallback((scope: ServerAccountScope) => {
+        if (!quotaAttempt || !areServerAccountScopesEqual(scope, currentAccountScope)) return;
+        const execute = createFrontDoorUiActionExecutor(undefined, { serverId: scope.serverId, expectedAccountId: scope.accountId });
+        fireAndForget(execute('ui.voice_global.recover', { expectedAttempt: quotaAttempt }), { tag: 'VoiceAttemptControl.recoverAfterTopUp' });
+    }, [currentAccountScope, quotaAttempt]);
+    const onResumeAfterTopUp = quotaAttempt ? resumeAfterTopUp : undefined;
     const onDismissEnded = React.useCallback(() => {
         if (expectedAttempt) return executeControl('ui.voice_global.dismiss', { expectedAttempt, kind: 'ended' }, 'VoiceAttemptControl.dismissEnded');
     }, [executeControl, expectedAttempt]);
@@ -908,6 +918,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
             onCommitInput,
             commitInputLabel,
             onRecover,
+            ...(onResumeAfterTopUp ? { onResumeAfterTopUp } : {}),
             primaryActionLabel,
             primaryActionHint,
             recoveryLabel,
@@ -959,6 +970,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
             newConversationOffered,
             onNewConversation,
             onRecover,
+            onResumeAfterTopUp,
             onToggle,
             onToggleMute,
             openConversationSessionId,

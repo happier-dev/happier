@@ -20111,6 +20111,7 @@ const voicePresenceTranslations = { es: {
         startAgain: 'Empezar de nuevo',
         newConversation: 'Nueva conversación',
         continueConversation: 'Continuar',
+        resumeConversation: 'Reanudar conversación',
         newConversationShort: "Nueva",
         needsYouHint: { spoken: "Leído en voz alta · di sí o no, o toca", tap: "Leído en voz alta · toca para decidir" },
         endedCaption: ({ elapsed }) => `${elapsed} · la conversación se ha guardado`,

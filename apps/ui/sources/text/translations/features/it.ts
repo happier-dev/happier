@@ -20175,6 +20175,7 @@ const voicePresenceTranslations = { it: {
         startAgain: 'Ricomincia',
         newConversation: 'Nuova conversazione',
         continueConversation: 'Continua',
+        resumeConversation: 'Riprendi la conversazione',
         newConversationShort: "Nuova",
         needsYouHint: { spoken: "Letto ad alta voce · di' sì o no, o tocca", tap: "Letto ad alta voce · tocca per decidere" },
         endedCaption: ({ elapsed }) => `${elapsed} · la conversazione è salvata`,

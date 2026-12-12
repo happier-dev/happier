@@ -687,6 +687,138 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
+  it('resumes the same depleted Hosted Voice conversation after its Pack receipt settles', async () => {
+    const { TestVoiceAudioContext } = await import('@/dev/testkit/harness/voiceWebRtcHarness');
+    const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+    const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+    const { Modal } = await import('@/modal');
+    const { HappierVoiceMinutesSheet } = await import('@/voice/minutes/HappierVoiceMinutesSheet');
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    const { refreshHostedVoiceBalance } = await import('@/sync/domains/voice/hostedVoiceBalanceResource');
+    const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const { getVoiceSessionPresentedAttemptId, getVoiceSessionPresentedBinding } = await import('@/voice/session/voiceSessionStore');
+    const { t } = await import('@/text');
+    const externalBrowser = await import('@/utils/url/openExternalUrl');
+    const checkoutId = '9e6d11a5-a9e1-4f2c-8d55-300a20f21746';
+    const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext });
+    const openCheckout = vi.spyOn(externalBrowser, 'openExternalUrl').mockResolvedValue(true);
+    const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
+    const person = createModalModuleMock({ confirmResult: true });
+    const show = vi.spyOn(Modal, 'show').mockImplementation(person.spies.show);
+    const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(person.spies.confirm);
+    vi.stubGlobal('WebSocket', XaiVoiceWebSocket);
+    let remainingSeconds = 55;
+    let lease = 0;
+    const limits = { sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null,
+      pinnedSessions: null, artifactStorageBytes: null };
+    voiceRequest.mockImplementation(path => {
+      switch (path) {
+        case '/v1/features':
+        case '/v1/features/authenticated':
+          return Response.json({ features: { voice: { enabled: true, happierVoice: { enabled: true } },
+            plans: { enabled: true, paid: { enabled: true } } }, capabilities: {} });
+        case '/v1/voice/token':
+          if (remainingSeconds === 0) return Response.json({ allowed: false, reason: 'voice_balance_depleted' }, { status: 403 });
+          lease += 1;
+          return Response.json({ allowed: true, token: `hosted-token-${lease}`, leaseId: `hosted-lease-${lease}`,
+            bindingNonce: `hosted-binding-${lease}`, expiresAtMs: Date.now() + 55_000,
+            endpointUrl: 'wss://hosted.example.test/v1/realtime', reservedSeconds: 55, purpose: 'conversation' });
+        case '/v1/voice/session/complete':
+          remainingSeconds = Math.max(0, remainingSeconds - 55);
+          return Response.json({ ok: true });
+        case '/v1/voice/session/release':
+          return Response.json({ ok: true });
+        case '/v1/voice/balance':
+          return Response.json({ remainingSeconds, monthlyIncludedSeconds: 60, packRemainingSeconds: remainingSeconds > 55 ? remainingSeconds : 0,
+            resetsAt: '2027-01-01T00:00:00.000Z', planId: null, status: remainingSeconds === 0 ? 'depleted' : 'ready',
+            canPurchaseTopUp: true, packOffers: [{ minutes: 60, amountMinor: 300, currency: 'USD' }] });
+        case '/v1/billing/checkout':
+          return Response.json({ url: 'https://polar.example.test/checkout/voice', checkoutId });
+        case '/v1/account/plan':
+          return Response.json({ plan: null, limits, usage: { pinnedSessions: 0, artifactStorageBytes: null },
+            supporter: { active: false, since: null, number: null, recurringSince: null }, supporterRing: false,
+            offers: { baseLimits: limits, graceDays: 0, plans: [], teams: null, supporter: null, portalUrl: null, billingReference: 'account' } });
+        case '/v1/billing/refresh':
+          remainingSeconds = 3600;
+          return Response.json({ ok: true, checkoutReceipt: { status: 'settled', purchasedMinutes: 60 } });
+      }
+    });
+    resetServerFeaturesClientForTests();
+    const providerId = openAiEntry().providerId;
+    const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+    const provider = voice.providers[providerId]!;
+    await environment.configureVoice({ ...voice, providers: { ...voice.providers, [providerId]: {
+      ...provider, config: { ...provider.config as Readonly<Record<string, unknown>>, billingMode: 'happier' },
+    } } });
+    function Dock() {
+      const model = useVoiceSurfaceModel({ variant: 'sidebar', sessionId: null });
+      return model ? React.createElement(VoiceGlance, { model, presentation: 'companion' }) : null;
+    }
+    const runtime = await renderScreen(React.createElement(VoiceSessionRuntime));
+    let dock: Awaited<ReturnType<typeof renderScreen>> | null = null;
+    let sheet: Awaited<ReturnType<typeof renderScreen>> | null = null;
+    const button = (screen: Awaited<ReturnType<typeof renderScreen>>, testID: string) =>
+      screen.findAllByTestId(testID).find(node => typeof node.props.onPress === 'function');
+    async function press(testID: string) {
+      if (!sheet) throw new Error('The minutes sheet is not mounted');
+      const target = button(sheet, testID);
+      if (!target) throw new Error(`The minutes sheet did not show ${testID}`);
+      await act(async () => { await target.props.onPress(); });
+    }
+    try {
+      await act(async () => { await getVoiceSessionLifecycleController()?.toggle(null); });
+      expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected', adapterId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
+      const originalAttempt = getVoiceSessionPresentedAttemptId();
+      const originalBinding = getVoiceSessionPresentedBinding();
+      expect(originalBinding?.conversationSessionAddress).toEqual({ serverId: getActiveServerSnapshot().serverId,
+        sessionId: environment.historySessionId });
+      await act(async () => {
+        const socket = XaiVoiceWebSocket.instances.at(-1)!;
+        socket.emit('message', { data: JSON.stringify({ type: 'session.created', event_id: 'accepted', session: { id: 'sess_hosted' } }) });
+        socket.emit('close', { code: 4001, reason: 'voice_balance_depleted' });
+        await vi.waitFor(() => expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'error', errorCode: 'voice_balance_depleted' }));
+      });
+      expect(getVoiceSessionPresentedAttemptId()).toBe(originalAttempt);
+      dock = await renderScreen(React.createElement(Dock));
+      await act(async () => { await refreshHostedVoiceBalance(); });
+      const addMinutes = button(dock, 'voice-glance-add-minutes');
+      if (!addMinutes) throw new Error(`The stopped dock did not offer minutes: ${dock.getTextContent()}`);
+      await act(async () => { addMinutes.props.onPress(); });
+      const sheetConfig = show.mock.calls.map(([config]) => config).find(config => config.component === HappierVoiceMinutesSheet);
+      expect(sheetConfig?.props).toMatchObject({ onResume: expect.any(Function) });
+      if (!sheetConfig) throw new Error('The stopped dock did not open the minutes sheet');
+      await dock.unmount();
+      dock = null;
+      const onClose = vi.fn();
+      sheet = await renderScreen(React.createElement(sheetConfig.component, { ...sheetConfig.props, onClose }));
+      await vi.waitFor(() => expect(button(sheet!, 'voice-minutes-pay')).toBeDefined());
+      await press('voice-minutes-pay');
+      expect(openCheckout).toHaveBeenCalledWith('https://polar.example.test/checkout/voice');
+      await vi.waitFor(() => expect(button(sheet!, 'voice-minutes-check-again')).toBeDefined());
+      await press('voice-minutes-check-again');
+      expect(sheet.getTextContent()).toContain(t('voicePresence.resumeConversation'));
+      voiceRequest.mockClear();
+      await press('voice-minutes-finish');
+      expect(onClose).toHaveBeenCalled();
+      await vi.waitFor(() => expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected' }));
+      expect(getVoiceSessionPresentedAttemptId()).not.toBe(originalAttempt);
+      expect(getVoiceSessionPresentedBinding()).toMatchObject({
+        conversationSessionAddress: originalBinding!.conversationSessionAddress, targetSessionAddress: originalBinding!.targetSessionAddress,
+      });
+      expect(lease).toBe(2);
+      expect(voiceRequest).not.toHaveBeenCalledWith('/v2/sessions/lookup-by-tags');
+    } finally {
+      await sheet?.unmount();
+      await dock?.unmount();
+      await runtime.unmount();
+      show.mockRestore();
+      confirm.mockRestore();
+      openCheckout.mockRestore();
+      capture.mockRestore();
+      browser.restore();
+    }
+  });
+
   it.each([200, 503])('settles a hosted synthesis refusal in the mounted Voice dock after completion HTTP %s', async (completionStatus) => {
     const { TestVoiceAudioContext } = await import('@/dev/testkit/harness/voiceWebRtcHarness');
     const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');

@@ -1,5 +1,6 @@
 import { Modal } from '@/modal';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 import { HappierVoiceMinutesSheet } from './HappierVoiceMinutesSheet';
 
@@ -8,15 +9,16 @@ import { HappierVoiceMinutesSheet } from './HappierVoiceMinutesSheet';
  * the live dock at 0 minutes) calls this one opener, so the Account and the checkout are decided in one place.
  */
 export function showHappierVoiceMinutesSheet(
-  params: Readonly<{ onResume?: () => void }> = {},
+  params: Readonly<{ onResume?: (scope: ServerAccountScope) => void }> = {},
 ): void {
   const account = captureActiveServerAccountScopeLifetime();
   if (!account) return;
+  const { onResume } = params;
   Modal.show({
     component: HappierVoiceMinutesSheet,
     props: {
       account,
-      ...(params.onResume ? { onResume: params.onResume } : {}),
+      ...(onResume ? { onResume: () => { if (account.isCurrent()) onResume(account.scope); } } : {}),
     },
   });
 }

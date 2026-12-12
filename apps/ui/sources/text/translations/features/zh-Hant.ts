@@ -20071,6 +20071,7 @@ const voicePresenceTranslations = { 'zh-Hant': {
         startAgain: '重新開始',
         newConversation: '新對話',
         continueConversation: '繼續',
+        resumeConversation: '繼續對話',
         newConversationShort: "新增",
         needsYouHint: { spoken: "已朗讀 · 說「是」或「否」，或點按", tap: "已朗讀 · 點按來決定" },
         endedCaption: ({ elapsed }) => `${elapsed} · 對話已儲存`,
