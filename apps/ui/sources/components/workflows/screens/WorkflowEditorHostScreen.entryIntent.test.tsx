@@ -189,7 +189,7 @@ it('expands a sentence with no verb into the editable empty draft', async () => 
     expectNoWorkflowWrites();
 });
 
-it('saves an observed Folder draft once and links its disabled trigger to exact History', async () => {
+it('saves an observed Folder draft with its exact disabled trigger after cancelling activation', async () => {
     const { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryMutationRequestV1Schema, buildWorkflowProjectMemoryKeyV1 } =
         await import('@happier-dev/protocol/account/authoringMemory');
     const { AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema } =
@@ -200,6 +200,7 @@ it('saves an observed Folder draft once and links its disabled trigger to exact 
     const { prepareWorkflowSentenceEditorEntry } = await import('../authoring/workflowSentenceAuthoring');
     const { listWorkflowDefinitions, getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
     const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
+    const { Modal } = await import('@/modal');
     const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
     const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'summarize-arrived-file');
     const lifetime = captureActiveServerAccountScopeLifetime();
@@ -239,6 +240,26 @@ it('saves an observed Folder draft once and links its disabled trigger to exact 
     expectNoWorkflowWrites();
     expect(screen.findAll(node => typeof node.props.testID === 'string'
         && node.props.testID.endsWith('-open-history'))).toHaveLength(0);
+    const sourceDetails = screen.findAll(node => typeof node.props.testID === 'string'
+        && node.props.testID.startsWith('workflow-editor-sentence-trigger:new:') && node.props.testID.endsWith('-detail'))[0]?.props.testID;
+    expect(sourceDetails).toBeTypeOf('string');
+    await screen.pressByTestIdAsync(sourceDetails);
+    const triggerToggle = sourceDetails.replace('-sentence-trigger:', '-trigger:').replace(/-detail$/, '-toggle');
+    const toggle = () => {
+        const control = screen.findAll(node => node.props.testID === triggerToggle && typeof node.props.onValueChange === 'function')[0];
+        if (!control) throw new Error('Expected the observed trigger toggle');
+        return control;
+    };
+    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false);
+    try {
+        expect(toggle().props.value).toBe(false);
+        await act(async () => { toggle().props.onValueChange(true); });
+        expect(confirm).toHaveBeenCalledOnce();
+        expect(toggle().props.value).toBe(false);
+        expectNoWorkflowWrites();
+    } finally {
+        confirm.mockRestore();
+    }
     // The new artifact id addresses its own placement memory. Accept only that row at the Home boundary.
     const readyMemoryRow = home.subscribe(() => {
         const artifact = home.requests.at(-1);
