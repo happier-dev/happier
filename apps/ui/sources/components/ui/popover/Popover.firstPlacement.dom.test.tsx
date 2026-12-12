@@ -6,6 +6,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installPopoverCommonModuleMocks } from './popoverTestHelpers';
 
 const viewport = vi.hoisted(() => ({ width: 1440, height: 900 }));
+vi.mock('react-native-reanimated', async () => {
+  const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
+  const { View: Host, ScrollView, Text } = await vi.importActual<typeof import('react-native-web')>('react-native-web');
+  return createReanimatedModuleMock({ hostComponents: { View: Host, ScrollView, Text } });
+});
 installPopoverCommonModuleMocks({
   reactNative: async () => ({
     ...(await vi.importActual<typeof import('react-native-web')>(
@@ -28,6 +33,8 @@ const { View } = await import('react-native');
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  viewport.width = 1440;
+  viewport.height = 900;
 });
 
 /** A field low on the page: below it there is less room than the picker's initial cap. */
@@ -92,4 +99,59 @@ describe('Popover first placement of a field picker', () => {
       container.remove();
     }
   });
+});
+
+it('opens a phone sheet field above its anchor when the choices cannot fit below', async () => {
+  const { DropdownMenu } = await import('../forms/dropdown/DropdownMenu');
+  const { PhoneSheetPushContext, createPhoneSheetPushStack } = await import('./phoneSheetPush');
+  const { ListPresentationProvider } = await import('../lists/listPresentation');
+  viewport.width = 390;
+  viewport.height = 844;
+  vi.useFakeTimers();
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const fieldTop = 745;
+  const fieldHeight = 32;
+  const choicePanelHeight = 144;
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+    function (this: HTMLElement) {
+      if (this.dataset.testid === 'schedule-field') return new DOMRect(164, fieldTop, 190, fieldHeight);
+      if (this.querySelector('[data-testid="dropdown-option-alert"]')) return new DOMRect(0, 0, 190, choicePanelHeight);
+      return new DOMRect(0, 0, 190, 40);
+    },
+  );
+  const selected = vi.fn<(id: string) => void>();
+  const stack = createPhoneSheetPushStack();
+  function ScheduleField() {
+    const anchor = React.useRef<React.ComponentRef<typeof View>>(null);
+    return (
+      <PhoneSheetPushContext.Provider value={stack}>
+        <ListPresentationProvider value="page" pageInsets="contained">
+          <View ref={anchor} testID="schedule-field" />
+          <DropdownMenu open onOpenChange={() => {}} onSelect={selected} fieldAnchorRef={anchor}
+            itemTrigger={{ title: 'When it runs' }} selectedId="read"
+            items={[{ id: 'read', title: 'Read the View' }, { id: 'alert', title: 'Send an alert' }, { id: 'digest', title: 'Send a digest' }]}
+          />
+        </ListPresentationProvider>
+      </PhoneSheetPushContext.Provider>
+    );
+  }
+  try {
+    await act(async () => { root.render(<ScheduleField />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(320); });
+    const option = document.querySelector<HTMLElement>('[data-testid="dropdown-option-alert"]');
+    const panel = option?.closest<HTMLElement>('[id^="popover-"]');
+    expect(panel?.style.opacity).toBe('1');
+    const panelStyle = panel!.style;
+    const panelBottom = panelStyle.bottom
+      ? viewport.height - Number.parseFloat(panelStyle.bottom)
+      : Number.parseFloat(panelStyle.top) + choicePanelHeight;
+    expect(panelBottom).toBeLessThanOrEqual(fieldTop);
+    await act(async () => { option!.click(); await vi.advanceTimersByTimeAsync(200); });
+    expect(selected).toHaveBeenCalledWith('alert', expect.anything());
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
 });

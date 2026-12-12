@@ -5,6 +5,7 @@ import { usePresentationWindowDimensions } from '@/utils/platform/responsive';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { Popover, type PopoverAnchor, type PopoverPlacement, type PopoverRenderProps } from '@/components/ui/popover';
+import { PhoneSheetPushContext } from '@/components/ui/popover/phoneSheetPush';
 import { POPOVER_PREFERRED_ROOM_PX } from '@/components/ui/popover/popoverPreferredRoom';
 import { FloatingOverlay, type FloatingOverlayArrow } from '@/components/ui/overlays/FloatingOverlay';
 import { t } from '@/text';
@@ -633,11 +634,11 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
     // Keycaps name a key: with no hardware keyboard they only take width from the row.
     const hasHardwareKeyboard = useHardwareKeyboard();
     const reducedMotion = useReducedMotionPreference();
-    // A page field's choices hang below their drawn field box at its width on every screen; on a phone too, where the
-    // screen-wide panel opening upward covered the field's own label (lab dt12-cf-accountp; R3 D2). A caller that names
-    // a phone presentation keeps it.
+    // Keep a phone page field's label clear. In a sheet, let Popover use the space above a field near the footer.
     const phone = useDeviceType() === 'phone';
+    const insidePhoneSheet = React.useContext(PhoneSheetPushContext) !== null;
     const phoneField = fieldAnchored && phone && props.popoverPhonePresentation === undefined;
+    const pinBelowField = phoneField && !insidePhoneSheet;
     // Rows that end in a state, or a closing note, need room to read on one line (STATED_FIELD_MENU_MIN_WIDTH_PX).
     const statedFieldMenu = fieldAnchored && (props.footerNote !== undefined || menuItems.some((item) => item.rightElement !== undefined));
     const selection = React.useMemo<DropdownMenuSelection>(() => ({ anchor: props.popoverAnchor ?? { kind: 'view', ref: resolvedAnchorRef } }),
@@ -671,7 +672,7 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
     const resultsPaddingBottom = typeof props.resultsPaddingBottom === 'number'
         ? props.resultsPaddingBottom
         : (props.search ? contentPadding : 0);
-    const requestedPlacement = props.placement ?? (phoneField ? 'bottom' : 'auto-vertical');
+    const requestedPlacement = props.placement ?? (pinBelowField ? 'bottom' : 'auto-vertical');
     const edgePadding = React.useMemo(() => {
         // Popover `edgePadding` is implemented as container padding (transparent background).
         // For left/right menus this creates visible empty space above/below the overlay, which looks
@@ -1012,8 +1013,7 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
             anchor={props.popoverAnchor}
             autoFocusOnOpen
             placement={requestedPlacement}
-            // A phone field's choices stay below it and take the room there, never flipping over its label (R3 D2).
-            {...(phoneField ? { flip: false } : {})}
+            {...(pinBelowField ? { flip: false } : {})}
             gap={props.gap ?? (matchTriggerWidth ? 0 : DROPDOWN_MENU_TRIGGER_GAP_PX)}
             maxHeightCap={maxHeightCap}
             placementMinSpace={placementMinSpace}
