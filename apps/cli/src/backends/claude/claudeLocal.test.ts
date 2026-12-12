@@ -178,6 +178,21 @@ describe('claudeLocal --continue handling', () => {
         expect(onSessionFound).toHaveBeenCalledWith('123e4567-e89b-12d3-a456-426614174000');
     });
 
+    it.each(['--add-dir', '--betas', '--file'])('preserves a legacy positional prompt after %s', async option => {
+        await claudeLocal({
+            abort: new AbortController().signal,
+            sessionId: null,
+            path: '/tmp',
+            onSessionFound,
+            claudeArgs: [option, 'first-value', 'first message'],
+            happierMcpConfigJson: '{"mcpServers":{}}',
+        });
+
+        const spawnArgs = mockSpawn.mock.calls[0][1] as string[];
+        expect(spawnArgs[spawnArgs.indexOf(option) + 1]).toBe('first-value');
+        expect(spawnArgs.slice(-2)).toEqual(['--', 'first message']);
+    });
+
     it('passes one initial prompt when print mode also has a positional message', async () => {
         await claudeLocal({
             abort: new AbortController().signal,
