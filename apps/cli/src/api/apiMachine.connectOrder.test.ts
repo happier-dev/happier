@@ -16,7 +16,7 @@ import {
   presentMachineAuthorityV1,
 } from '@happier-dev/protocol';
 import { MachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { SOCKET_RPC_EVENTS, SocketRpcRegistrationBatchOfferV1Schema } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
@@ -86,14 +86,21 @@ function registerRequiredMachineControlHandlers(rpcHandlerManager: RpcHandlerMan
   }
 }
 
+function readOfferedRegistrationMethods(event: string, registration: unknown): readonly string[] {
+  if (event !== SOCKET_RPC_EVENTS.REGISTER || !registration || typeof registration !== 'object'
+    || !('method' in registration) || typeof registration.method !== 'string') return [];
+  const batch = SocketRpcRegistrationBatchOfferV1Schema.safeParse('batch' in registration ? registration.batch : undefined);
+  return batch.success ? [registration.method, ...batch.data.remainingMethods] : [registration.method];
+}
+
 function acknowledgeSocketRegistrations(socket: ReturnType<typeof createApiSessionSocketStub>, includeSetup = true): void {
-  const methods = socket.emit.mock.calls.flatMap(([event, registration]) => {
-    if (event !== SOCKET_RPC_EVENTS.REGISTER || !registration || typeof registration !== 'object'
-      || !('method' in registration) || typeof registration.method !== 'string') return [];
-    return [registration.method];
-  });
-  for (const method of new Set(methods)) {
-    if (!includeSetup && method === `machine-1:${RPC_METHODS.MACHINE_ADMIN_ACCESS_SET}`) continue;
+  const acknowledged = new Set<string>();
+  // A legacy Home acknowledges the leading method, which can synchronously
+  // add the remainder to this same list as individual registration requests.
+  for (const [event, registration] of socket.emit.mock.calls) {
+    const [method] = readOfferedRegistrationMethods(event, registration);
+    if (!method || acknowledged.has(method) || !includeSetup && method === `machine-1:${RPC_METHODS.MACHINE_ADMIN_ACCESS_SET}`) continue;
+    acknowledged.add(method);
     socket.trigger(SOCKET_RPC_EVENTS.REGISTERED, { method });
   }
 }
@@ -548,13 +555,10 @@ describe('ApiMachineClient connect ordering', () => {
         RPC_METHODS.STOP_SESSION, {}, { verifiedPeerAccountId: 'startup-account' },
       );
       void peer.then(() => { peerSettled = true; });
-      const registrations = () => socket.emit.mock.calls.flatMap(([event, registration]) =>
-        event === SOCKET_RPC_EVENTS.REGISTER && registration && typeof registration === 'object'
-          && 'method' in registration && typeof registration.method === 'string'
-          ? [registration.method] : []);
+      const registrations = () => socket.emit.mock.calls.flatMap(([event, registration]) => readOfferedRegistrationMethods(event, registration));
       await vi.waitFor(() => expect(registrations()).toContain(`machine-1:${RPC_METHODS.STOP_SESSION}`));
       expect(peerSettled).toBe(false);
-      for (const method of registrations()) socket.trigger(SOCKET_RPC_EVENTS.REGISTERED, { method });
+      acknowledgeSocketRegistrations(socket);
       await vi.waitFor(() => expect(socket.emitWithAck.mock.calls).toContainEqual([
         'machine-update-state', expect.objectContaining({ daemonState: expect.any(String) }),
       ]));
@@ -768,9 +772,8 @@ describe('ApiMachineClient connect ordering', () => {
       await vi.waitFor(() => expect(ioMock).toHaveBeenCalledTimes(1));
       await vi.waitFor(() => expect(firstSocket.connect,
         JSON.stringify({ warnings: loggerWarnMock.mock.calls, debug: loggerDebugMock.mock.calls })).toHaveBeenCalledTimes(1));
-      await vi.waitFor(() => expect(firstSocket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTER, {
-        method: `machine-1:${RPC_METHODS.MACHINE_ADMIN_ACCESS_SET}`,
-      }));
+      await vi.waitFor(() => expect(firstSocket.emit.mock.calls.flatMap(([event, registration]) =>
+        readOfferedRegistrationMethods(event, registration))).toContain(`machine-1:${RPC_METHODS.MACHINE_ADMIN_ACCESS_SET}`));
       expect(callOrder).not.toContain('state:machine-socket-1');
       acknowledgeSocketRegistrations(firstSocket, false);
       // The native CLI boundary is read after registration, before any heartbeat.
@@ -833,8 +836,8 @@ describe('ApiMachineClient connect ordering', () => {
       const laterClock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 60_000);
       firstSocket.disconnect();
       expect(localReadiness).toEqual([true, false]);
-      await vi.waitFor(() => expect(secondSocket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTER,
-        { method: 'machine-1:neutral.reconnect' }));
+      await vi.waitFor(() => expect(secondSocket.emit.mock.calls.flatMap(([event, registration]) =>
+        readOfferedRegistrationMethods(event, registration))).toContain('machine-1:neutral.reconnect'));
       expect(callOrder).not.toContain('state:machine-socket-2');
       acknowledgeSocketRegistrations(secondSocket);
       // A reconnect of the same daemon process is not a daemon restart: its running state is already
@@ -1093,19 +1096,10 @@ describe('ApiMachineClient connect ordering', () => {
     const socket = createApiSessionSocketStub({
       id: 'machine-socket-1',
       emit: (event, args, activeSocket) => {
-        if (event !== SOCKET_RPC_EVENTS.REGISTER) return;
-        const method = (args[0] as { method?: unknown } | undefined)?.method;
-        if (typeof method !== 'string') return;
-        const unprefixedMethod = method.replace(/^machine-1:/, '');
-        const requiredMethod = requiredMachineControlMethods.find(
-          (candidate) => candidate === unprefixedMethod,
-        );
-        if (requiredMethod === undefined) return;
-
-        registrationAttempts.set(
-          requiredMethod,
-          (registrationAttempts.get(requiredMethod) ?? 0) + 1,
-        );
+        for (const method of readOfferedRegistrationMethods(event, args[0])) {
+          const requiredMethod = requiredMachineControlMethods.find((candidate) => `machine-1:${candidate}` === method);
+          if (requiredMethod !== undefined) registrationAttempts.set(requiredMethod, (registrationAttempts.get(requiredMethod) ?? 0) + 1);
+        }
         if (
           acknowledgeReplay.current
           || !requiredMachineControlMethods.every((requiredMethod) => (
