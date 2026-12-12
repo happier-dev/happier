@@ -68,6 +68,13 @@ describe('extractClaudeTerminalInitialPrompt', () => {
     });
   });
 
+  it.each(['--debug', '--worktree'])('keeps the legacy first message after %s', option => {
+    expect(extractClaudeTerminalInitialPrompt([option, 'first message'])).toEqual({
+      prompt: 'first message',
+      claudeArgs: [option],
+    });
+  });
+
   it('preserves legacy terminal prompts after a single MCP configuration', () => {
     expect(extractClaudeTerminalInitialPrompt(['--mcp-config', '/tmp/user-mcp.json', 'fix tests'])).toEqual({
       prompt: 'fix tests',

@@ -7,6 +7,7 @@ import { PassThrough } from 'node:stream';
 import { ChildProcess } from 'node:child_process';
 import { logger } from '@/ui/logger';
 import { claudeLocal } from './claudeLocal';
+import { partitionClaudeSessionArgs } from './cli/partitionClaudeSessionArgs';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 
 async function withPlatform<T>(platform: NodeJS.Platform, run: () => Promise<T>): Promise<T> {
@@ -176,6 +177,23 @@ describe('claudeLocal --continue handling', () => {
         expect(debugMessages).not.toContain('fix the tests');
         expect(debugMessages).not.toContain('--continue');
         expect(onSessionFound).toHaveBeenCalledWith('123e4567-e89b-12d3-a456-426614174000');
+    });
+
+    it.each([
+        { option: '--disallowedTools', first: 'Read', second: 'Bash' },
+        { option: '--add-dir', first: 'src', second: 'tests' },
+    ])('keeps offline Claude operands for $option', async ({ option, first, second }) => {
+        const { providerArgs } = partitionClaudeSessionArgs(['claude', option, first, second]);
+        await claudeLocal({
+            abort: new AbortController().signal,
+            sessionId: null,
+            path: '/tmp',
+            onSessionFound,
+            claudeArgs: providerArgs,
+        });
+
+        const spawnArgs = mockSpawn.mock.calls[0][1] as string[];
+        expect(spawnArgs.slice(-3)).toEqual([option, first, second]);
     });
 
     it.each(['--add-dir', '--betas', '--file'])('preserves a legacy positional prompt after %s', async option => {

@@ -29,15 +29,16 @@ const flagsWithRequiredValue = new Set<string>([
     '--system-prompt-snapshot',
 ]);
 
+const legacyFlagsWithOptionalValue = new Set<string>(['--resume', '-r']);
+
 const flagsWithOptionalValue = new Set<string>([
+    ...legacyFlagsWithOptionalValue,
     '--cloud',
     '--debug',
     '-d',
     '--from-pr',
     '--prompt-suggestions',
     '--remote-control',
-    '--resume',
-    '-r',
     '--teleport',
     '--worktree',
     '-w',
@@ -100,8 +101,10 @@ export function countClaudeCliOptionValues(argv: readonly string[], optionIndex:
     return (claudeCliFlagHasOptionalValue(option) || isClaudePrintFlag(option)) && !next.startsWith('-') ? 1 : 0;
 }
 
-/** Legacy positional prompts follow a single value even when Claude accepts a variadic option. */
+/** Legacy terminal launches take one operand and treat most optional flags as switches. */
 export function countClaudeTerminalOptionValues(argv: readonly string[], optionIndex: number): number {
+    const option = argv[optionIndex];
+    if (claudeCliFlagHasOptionalValue(option) && !legacyFlagsWithOptionalValue.has(option)) return 0;
     return Math.min(1, countClaudeCliOptionValues(argv, optionIndex));
 }
 

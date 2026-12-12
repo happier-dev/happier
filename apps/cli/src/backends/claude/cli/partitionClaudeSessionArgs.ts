@@ -22,7 +22,7 @@ export function partitionClaudeSessionArgs(
     providerSubcommand,
     providerOptionValueCount: options?.explicitPrompt ? countClaudeSessionOptionValues : countClaudeTerminalSessionOptionValues,
     omittedArgIndices: options?.omittedArgIndices,
-    separateProviderPositionals: true,
+    separateProviderPositionals: options?.explicitPrompt === true,
     forwardModelFlag: false,
     forwardResumeFlag: true,
     yoloProviderArgs: ['--dangerously-skip-permissions'],
