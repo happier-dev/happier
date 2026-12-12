@@ -21,6 +21,7 @@ import { AppearanceLivePreview } from '@/components/settings/appearance/Appearan
 import { CustomThemeCssSection } from '@/components/settings/appearance/themeProfiles/CustomThemeCssSection';
 import { PageAsideColumns } from '@/components/ui/layout/PageAsideColumns';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
 import { requestHomeCustomize } from '@/components/hub/header/homeCustomizeRequest';
 import { useMachineSummarySettingValue } from '@/components/machines/summary/useMachineSummarySetting';
 import { machineSummaryStyleTitle } from '@/components/machines/summary/MachineSummaryStyleTiles';
@@ -366,6 +367,13 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
                     detail={narrowWindow ? undefined : themesSummary.count}
                     onPress={() => router.push('/settings/appearance/themes')}
                 />
+                {settingRendersOnHost(APPEARANCE_SETTINGS.settings.appIcon) && (
+                    <SettingRow
+                        setting={APPEARANCE_SETTINGS.settings.appIcon}
+                        testID="settings-appearance-app-icon"
+                        onPress={() => router.push(SETTINGS_ROUTES.appearanceAppIcon)}
+                    />
+                )}
                 {/* The window toolbar exists where the app shell does (web and tablets). */}
                 {panelsSupported ? (
                     <SettingRow

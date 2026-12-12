@@ -7719,6 +7719,48 @@ export const ru: TranslationStructure = {
   },
 
   settingsAppearance: {
+
+    appIcon: {
+
+      title: "Значок приложения",
+
+      rowSubtitle: "Выберите значок Happier на этом устройстве",
+
+      chooseTitle: "Выберите значок",
+
+      supporterTag: "Для поддержавших",
+
+      noteIos: "iPhone и iPad просят подтвердить каждое изменение.",
+
+      noteAndroid: "Значок сменится, когда обновится лаунчер. Некоторые лаунчеры при этом убирают Happier с главного экрана — добавьте его снова из списка приложений.",
+
+      noteDesktop: "Меняет значок в Dock и на панели задач, пока Happier открыт.",
+
+      failed: "Не удалось сменить значок. Попробуйте ещё раз.",
+
+      unsupported: "Эта версия Happier не умеет менять значок. Обновите приложение, чтобы выбрать его.",
+
+      names: {
+
+        default: "Happier",
+
+        night: "Ночь",
+
+        paper: "Бумага",
+
+        gold: "Золото",
+
+        aurora: "Аврора",
+
+        sunrise: "Рассвет",
+
+        blueprint: "Чертёж",
+
+        pixel: "Пиксель",
+
+      },
+
+    },
     ...paneArrangementTranslations['ru'],
     chatLinks: chatLinksTranslations['ru'],
     needsYouHighlight: needsYouHighlightTranslations['ru'],

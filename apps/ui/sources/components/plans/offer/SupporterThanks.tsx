@@ -32,6 +32,10 @@ import { useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t } from '@/text';
 import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { resolveAppIconHost } from '@/components/settings/appearance/appIcon/appIconHost';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { hasSupporterPerks } from '@/sync/domains/plans/supporterPerks';
 import { SupporterPerkRows } from '@/components/settings/plans/SupporterPerkRows';
 
 import { formatSupporterNumber } from '../planSurfaceCopy';
@@ -199,6 +203,7 @@ export function SupporterThanks(props: Readonly<{
     credits?: boolean;
     error: string | null;
     onDone: () => void;
+    onOpenAppIcon?: () => void;
     /** The hosting sheet's chrome: the thank-you names its question head and its Done footer. */
     setChrome?: CustomModalInjectedProps['setChrome'];
 }>) {
@@ -234,7 +239,7 @@ export function SupporterThanks(props: Readonly<{
     );
 
     // A result step: the head says thank you by name and the number; Done ends the flow.
-    const { setChrome, onDone } = props;
+    const { setChrome, onDone, onOpenAppIcon } = props;
     React.useEffect(() => {
         setChrome?.({
             kind: 'card',
@@ -247,11 +252,15 @@ export function SupporterThanks(props: Readonly<{
             phonePresentation: 'sheet',
             footer: (
                 <ModalCardFooterActions>
+                    {onOpenAppIcon && (
+                        <RoundButton title={t('settingsAppearance.appIcon.title')} size="small"
+                            onPress={onOpenAppIcon} testID="supporter-thanks-app-icon" />
+                    )}
                     <RoundButton title={t('planSurface.done')} size="small" onPress={onDone} testID="supporter-thanks-done" />
                 </ModalCardFooterActions>
             ),
         });
-    }, [name, number, onDone, setChrome]);
+    }, [name, number, onDone, onOpenAppIcon, setChrome]);
 
     const assemble = useSharedValue(animate ? 0 : 1);
     const stage = useSharedValue(0);
@@ -416,6 +425,7 @@ export function SupporterThanks(props: Readonly<{
 
 const selectSupporter = (entry: AccountPlanEntry) => entry.data?.supporter ?? null;
 const selectRing = (entry: AccountPlanEntry) => entry.data?.supporterRing ?? false;
+const selectIconPerks = (entry: AccountPlanEntry) => hasSupporterPerks(entry.data);
 
 /**
  * The thank-you for this account's own purchase, whichever it was: the Supporter pack from its
@@ -431,6 +441,13 @@ export function SupporterThanksForAccount(props: Readonly<{
 }>) {
     const supporter = useAccountPlanValue(selectSupporter);
     const ring = useAccountPlanValue(selectRing);
+    const iconPerks = useAccountPlanValue(selectIconPerks);
+    const router = useRouter();
+    const { onClose } = props;
+    const onOpenAppIcon = React.useCallback(() => {
+        onClose();
+        router.push(SETTINGS_ROUTES.appearanceAppIcon);
+    }, [onClose, router]);
     const [error, setError] = React.useState<string | null>(null);
     const [hasPublishedPublicProfile, setHasPublishedPublicProfile] = React.useState(false);
     const ringWritten = React.useRef(false);
@@ -464,6 +481,7 @@ export function SupporterThanksForAccount(props: Readonly<{
             credits
             error={error}
             onDone={props.onClose}
+            onOpenAppIcon={iconPerks && resolveAppIconHost() ? onOpenAppIcon : undefined}
             setChrome={props.setChrome}
         />
     );

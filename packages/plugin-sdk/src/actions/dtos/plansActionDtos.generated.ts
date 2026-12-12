@@ -412,9 +412,12 @@ export type PlansActionResultById = {
         status: 'starred' | 'unknown' | 'web';
     };
     readonly "app.icon.list": {
+        supported: boolean;
+        currentIconId: null | string;
         icons: {
             id: string;
             name: string;
+            locked: boolean;
         }[];
     };
     readonly "app.icon.set": void;

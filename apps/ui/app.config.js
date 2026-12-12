@@ -506,6 +506,7 @@ const baseExpoConfig = {
             ["./plugins/withNativeModuleAutolinking.js", { excludedModules: excludedOptionalNativeModules }],
             ["./plugins/withIosRustFrameworks.js", { excludedModules: excludedOptionalNativeModules }],
             require("./plugins/withEinkCompatibility.js"),
+            "./plugins/withAppIcons.js",
             require("./plugins/withAndroidReactNativeArchitectures.js"),
             ["./plugins/withReactNativeAndroidArtifact.js", reactNativeAndroidArtifact],
             require("./plugins/withAndroidRootBackToBackground.js"),

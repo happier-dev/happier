@@ -7712,6 +7712,48 @@ export const zhHans: TranslationStructure = {
   },
 
   settingsAppearance: {
+
+    appIcon: {
+
+      title: "应用图标",
+
+      rowSubtitle: "选择 Happier 在此设备上显示的图标",
+
+      chooseTitle: "选择图标",
+
+      supporterTag: "支持者",
+
+      noteIos: "iPhone 和 iPad 会请你确认每次更改。",
+
+      noteAndroid: "启动器刷新后图标才会更改。部分启动器会因此将 Happier 从主屏幕移除，请从应用列表中重新添加。",
+
+      noteDesktop: "在 Happier 打开时更改程序坞和任务栏中的图标。",
+
+      failed: "无法更改图标，请重试。",
+
+      unsupported: "此版本的 Happier 无法更改图标。请更新应用后再选择。",
+
+      names: {
+
+        default: "Happier",
+
+        night: "夜色",
+
+        paper: "纸张",
+
+        gold: "金色",
+
+        aurora: "极光",
+
+        sunrise: "日出",
+
+        blueprint: "蓝图",
+
+        pixel: "像素",
+
+      },
+
+    },
     ...paneArrangementTranslations['zh-Hans'],
     chatLinks: chatLinksTranslations['zh-Hans'],
     needsYouHighlight: needsYouHighlightTranslations['zh-Hans'],

@@ -18,6 +18,8 @@ macro_rules! with_desktop_commands {
             desktop_lifecycle::desktop_finish_shutdown,
             desktop_lifecycle::desktop_read_shutdown_state,
             tray::desktop_set_tray_state,
+            app_icon::desktop_get_app_icon,
+            app_icon::desktop_set_app_icon,
             pet_overlay::sync_desktop_pet_overlay_state,
             pet_overlay::desktop_pet_overlay_read_window_state,
             pet_overlay::desktop_pet_overlay_pointer_enter,

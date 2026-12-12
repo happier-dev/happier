@@ -62,6 +62,7 @@ export * from './executor/artifactPublicLinkActions.js';
 export { executeCanvasEditDecisionV1, isCanvasEditDecisionPerson } from './executor/canvasEditDecision.js';
 export * from './decisionAuthority.js';
 export { createWorkflowDefinitionActions, type WorkflowDefinitionArtifactOperations, type WorkflowDefinitionArtifactHeaderRow } from './executor/workflowDefinitions.js';
+export { AppIconListOutputSchema } from './specs/plans.js';
 export {
   ActionCompletionContractV1Schema, ActionCompletionStateV1Schema,
   freezeActionCompletionContractV1, prepareActionCompletionV1, resumeActionCompletionV1,

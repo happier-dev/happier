@@ -8286,6 +8286,48 @@ localTailscale: {
   },
 
   settingsAppearance: {
+
+    appIcon: {
+
+      title: "アプリアイコン",
+
+      rowSubtitle: "このデバイスで Happier に表示するアイコンを選びます",
+
+      chooseTitle: "アイコンを選ぶ",
+
+      supporterTag: "サポーター",
+
+      noteIos: "iPhone と iPad では変更のたびに確認が表示されます。",
+
+      noteAndroid: "ランチャーが更新されるとアイコンが変わります。一部のランチャーでは Happier がホーム画面から外れるので、アプリ一覧から追加し直してください。",
+
+      noteDesktop: "Happier を開いている間、Dock とタスクバーのアイコンを変更します。",
+
+      failed: "アイコンを変更できませんでした。もう一度お試しください。",
+
+      unsupported: "このバージョンの Happier はアイコンを変更できません。アプリを更新してから選んでください。",
+
+      names: {
+
+        default: "Happier",
+
+        night: "ナイト",
+
+        paper: "ペーパー",
+
+        gold: "ゴールド",
+
+        aurora: "オーロラ",
+
+        sunrise: "サンライズ",
+
+        blueprint: "ブループリント",
+
+        pixel: "ピクセル",
+
+      },
+
+    },
     ...paneArrangementTranslations['ja'],
     chatLinks: chatLinksTranslations['ja'],
     needsYouHighlight: needsYouHighlightTranslations['ja'],

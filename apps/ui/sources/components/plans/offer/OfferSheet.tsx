@@ -9,6 +9,7 @@ import { SUPPORTER_GITHUB_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/action
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text, TextInput } from '@/components/ui/text/Text';
+import { AppIconTile } from '@/components/settings/appearance/appIcon/AppIconTile';
 import { Typography } from '@/constants/Typography';
 import type { CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
@@ -51,6 +52,7 @@ export type OfferSheetProps = CustomModalInjectedProps & Readonly<{
     initialInterval?: 'monthly' | 'once';
     /** The amount to open on, in that tab (the Company Supporter Pass opens on its one-time price). */
     initialAmountMinor?: number;
+    previewIconId?: string;
 }>;
 
 const selectSupporterIdentity = (entry: AccountPlanEntry) => entry.data?.supporter ?? null;
@@ -303,6 +305,7 @@ export function OfferSheet(props: OfferSheetProps) {
         <View style={[styles.body, wide ? styles.bodyWide : null]} testID="supporter-choose">
             {pass}
             <View style={styles.choose} testID="supporter-offer-hero">
+                {props.previewIconId && <AppIconTile iconId={props.previewIconId} />}
                 <HappierMetadata
                     presentation="leaders"
                     theme={pluginTheme}

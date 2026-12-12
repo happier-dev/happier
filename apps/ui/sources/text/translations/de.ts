@@ -7991,6 +7991,48 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
     },
 
     settingsAppearance: {
+
+      appIcon: {
+
+        title: "App-Symbol",
+
+        rowSubtitle: "Wähle das Symbol, das Happier auf diesem Gerät zeigt",
+
+        chooseTitle: "Symbol wählen",
+
+        supporterTag: "Supporter",
+
+        noteIos: "iPhone und iPad fragen bei jeder Änderung nach einer Bestätigung.",
+
+        noteAndroid: "Das Symbol ändert sich, sobald dein Launcher aktualisiert. Manche Launcher entfernen Happier dabei vom Startbildschirm; füge es aus deinen Apps wieder hinzu.",
+
+        noteDesktop: "Ändert das Symbol im Dock und in der Taskleiste, solange Happier geöffnet ist.",
+
+        failed: "Das Symbol konnte nicht geändert werden. Versuche es erneut.",
+
+        unsupported: "Diese Version von Happier kann ihr Symbol nicht ändern. Aktualisiere die App, um eines zu wählen.",
+
+        names: {
+
+          default: "Happier",
+
+          night: "Nacht",
+
+          paper: "Papier",
+
+          gold: "Gold",
+
+          aurora: "Aurora",
+
+          sunrise: "Sonnenaufgang",
+
+          blueprint: "Blaupause",
+
+          pixel: "Pixel",
+
+        },
+
+      },
         ...paneArrangementTranslations['de'],
         chatLinks: chatLinksTranslations['de'],
         needsYouHighlight: needsYouHighlightTranslations['de'],

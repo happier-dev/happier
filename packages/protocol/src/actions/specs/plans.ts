@@ -1,4 +1,4 @@
-import { SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1 } from '../actionIds.js';
+import { APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1 } from '../actionIds.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -65,6 +65,11 @@ const SupporterProfileUpdateInputSchema = z.strictObject({
 const SupporterRingSetInputSchema = z.strictObject({ visible: z.boolean() });
 const SupporterAskCloseInputSchema = z.strictObject({ ask: z.enum(['star', 'supporter_prompt']) });
 const AppIconSetInputSchema = z.strictObject({ iconId: trimmed });
+export const AppIconListOutputSchema = z.object({
+  supported: z.boolean(),
+  currentIconId: z.nullable(nonEmpty),
+  icons: z.array(z.object({ id: nonEmpty, name: nonEmpty, locked: z.boolean() })),
+});
 const SessionRetentionLeavingDismissInputSchema = z.union([
   z.strictObject({ through: natural }),
   z.strictObject({ policyStartsAt: natural }),
@@ -633,7 +638,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     inputHints: { title: 'Star Happier on GitHub', fields: [] },
   },
   {
-    id: 'app.icon.list',
+    id: APP_ICON_LIST_ACTION_ID_V1,
     title: 'List app icons',
     description: 'List the app icons on this device, with locked icons marked.',
     safety: 'safe',
@@ -642,12 +647,12 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     placements: [],
     executionPlacement: 'client',
     surfaces: UI_SURFACES,
-    outputSchema: z.object({ icons: z.array(z.object({ id: nonEmpty, name: nonEmpty })) }),
+    outputSchema: AppIconListOutputSchema,
     inputSchema: EmptyObjectSchema,
     inputHints: { title: 'List app icons', fields: [] },
   },
   {
-    id: 'app.icon.set',
+    id: APP_ICON_SET_ACTION_ID_V1,
     title: 'Set app icon',
     description: 'Set the app icon on this device.',
     safety: 'safe',

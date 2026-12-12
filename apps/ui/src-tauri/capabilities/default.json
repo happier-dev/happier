@@ -37,6 +37,8 @@
     "allow-desktop-finish-shutdown",
     "allow-desktop-read-shutdown-state",
     "allow-desktop-set-tray-state",
+    "allow-desktop-get-app-icon",
+    "allow-desktop-set-app-icon",
     "allow-sync-desktop-pet-overlay-state",
     "allow-desktop-pet-overlay-read-window-state",
     "allow-desktop-pet-overlay-set-input-locked",

@@ -20,6 +20,7 @@ export function showSupporterOfferSheet(params: Readonly<{
     prefilledCode?: string | null;
     initialInterval?: 'monthly' | 'once';
     initialAmountMinor?: number;
+    previewIconId?: string;
 }>): void {
     const { profile } = storage.getState();
     const storePackages = supportsHostedCheckout() ? null : loadSupporterStorePackages(params.offer, profile.id).catch(() => []);
@@ -35,6 +36,7 @@ export function showSupporterOfferSheet(params: Readonly<{
             profileName: profile.firstName,
             ...(params.initialInterval ? { initialInterval: params.initialInterval } : {}),
             ...(params.initialAmountMinor !== undefined ? { initialAmountMinor: params.initialAmountMinor } : {}),
+            ...(params.previewIconId ? { previewIconId: params.previewIconId } : {}),
         },
     });
 }

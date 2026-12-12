@@ -28,6 +28,8 @@ export const SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1 = 'sessions.spaw
 export const SECRET_REQUEST_ACTION_ID_V1 = 'secrets.request' as const;
 export const GITHUB_STAR_STATUS_ACTION_ID_V1 = 'github.star.status' as const;
 export const GITHUB_STAR_ACTION_ID_V1 = 'github.star' as const;
+export const APP_ICON_LIST_ACTION_ID_V1 = 'app.icon.list' as const;
+export const APP_ICON_SET_ACTION_ID_V1 = 'app.icon.set' as const;
 export const SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1 = 'session.retention.leaving.dismiss' as const;
 import {
   ACCOUNT_MACHINE_DRIVE_REACH_GET_ACTION_ID_V1,
@@ -616,8 +618,8 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'supporter.ask.close',
     GITHUB_STAR_STATUS_ACTION_ID_V1,
     GITHUB_STAR_ACTION_ID_V1,
-    'app.icon.list',
-    'app.icon.set',
+    APP_ICON_LIST_ACTION_ID_V1,
+    APP_ICON_SET_ACTION_ID_V1,
     'session.retention.leaving.list',
     SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1,
     'session.retention.summary.get',

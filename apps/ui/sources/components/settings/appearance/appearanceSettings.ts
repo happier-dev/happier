@@ -8,6 +8,7 @@ import { invokeNavigationPlacementCustomizer, navigationPlacementStorageBinding 
 import { surfaceFinishOverrideStorageBinding } from './surfaceFinishSettingBindings';
 import { machineSummaryMetricsStorageBinding } from '@/components/machines/summary/machineSummarySettingBindings';
 import { atmosphereFieldStorageBinding, invokeAtmospherePictureOperation } from '@/components/atmosphere/atmosphereSettings';
+import { resolveAppIconHost } from './appIcon/appIconHost';
 
 /**
  * A page reached from Appearance that holds rows which used to sit on Appearance itself. They keep
@@ -38,6 +39,7 @@ export const APPEARANCE_PAGE_SETTINGS = defineSettingsPage({
             settings: {
                 themeMode: { storage: themeModeStorageBinding },
                 themes: {},
+                appIcon: { host: () => resolveAppIconHost() !== null },
                 themeToggle: {},
             },
         },

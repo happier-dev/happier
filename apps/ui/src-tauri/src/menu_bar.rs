@@ -166,7 +166,7 @@ pub fn leave(app: &AppHandle) {
         if let Err(error) = app.set_activation_policy(tauri::ActivationPolicy::Regular) {
             log::warn!("failed to restore the Dock icon: {error}");
         }
-        crate::dock_icon::apply();
+        crate::app_icon::reapply(app);
     }
 }
 

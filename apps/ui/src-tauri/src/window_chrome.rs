@@ -1517,6 +1517,7 @@ fn create_main_window_for_startup(
             }
         })
         .build()?;
+    crate::app_icon::apply_to_window(app, &window);
     configure_main_window(app, &window);
     let first_launch_frame = crate::window_sizing::configure_main_window(app, &window, crate::window_sizing::InitialWindowVisibility::Hidden)?;
     if let (Some(first_open), Some(frame)) = (first_open, first_launch_frame) {

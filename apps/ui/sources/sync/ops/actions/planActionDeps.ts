@@ -1,5 +1,6 @@
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
-import { SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_REFRESH_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1, SUPPORTER_GITHUB_LINK_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/teams';
@@ -10,6 +11,8 @@ import { fetchSessionRetentionSummary } from '@/sync/api/session/apiRetentionSum
 import { listLeavingSessions } from '@/sync/api/session/apiSessionLeaving';
 import { fetchSupportersWall } from '@/sync/api/supporters/fetchSupportersWall';
 import { getAccountPlanEntry, refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
+import { hasSupporterPerks } from '@/sync/domains/plans/supporterPerks';
+import { getCachedReadyServerFeatures } from '@/sync/api/capabilities/getReadyServerFeatures';
 import {
     applySupporterCode,
     claimGithubSponsorship,
@@ -42,17 +45,53 @@ const opened = { opened: true } as const;
 
 type PlanActions = NonNullable<ActionExecutorDeps['planActions']>;
 
-const publicAndDeviceActions = {
+function deviceIconActions(readEntitlement: (refresh: boolean) => Promise<Readonly<{
+    supporterPerks: boolean;
+    supporterIconsOffered: boolean;
+}>>): Pick<PlanActions, typeof APP_ICON_LIST_ACTION_ID_V1 | typeof APP_ICON_SET_ACTION_ID_V1> {
+    return {
+        [APP_ICON_LIST_ACTION_ID_V1]: async () => {
+            const { resolveAppIconHost } = await import('@/components/settings/appearance/appIcon/appIconHost');
+            const host = resolveAppIconHost();
+            if (!host) return { supported: false, currentIconId: null, icons: [] };
+            const { appIconDisplayName, resolveAppIconAvailability } = await import('@/components/settings/appearance/appIcon/appIcons');
+            const entitlement = await readEntitlement(true);
+            const currentIconId = await host.readCurrentIconId();
+            const icons = resolveAppIconAvailability(entitlement).map(({ icon, locked }) => ({ id: icon.id, name: appIconDisplayName(icon.id), locked }));
+            return { supported: true, currentIconId, icons };
+        },
+        [APP_ICON_SET_ACTION_ID_V1]: async ({ input, context }) => {
+            const { resolveAppIconHost } = await import('@/components/settings/appearance/appIcon/appIconHost');
+            const host = resolveAppIconHost();
+            if (!host) return refusal('app_icon_unavailable');
+            const { findAppIcon, resolveAppIconAvailability } = await import('@/components/settings/appearance/appIcon/appIcons');
+            const icon = findAppIcon(input.iconId);
+            if (!icon) return refusal('invalid_parameters');
+            const entitlement = await readEntitlement(false);
+            const choice = resolveAppIconAvailability(entitlement).find(option => option.icon.id === icon.id);
+            if (!choice || choice.locked) return refusal('supporter_required');
+            context.signal?.throwIfAborted();
+            try {
+                await host.apply(icon);
+            } catch {
+                return refusal('app_icon_change_failed');
+            }
+        },
+    };
+}
+
+const publicActions = {
     // The public names only: a supporter who chose none is on the wall by number, not in a list of names.
     'supporter.credits.list': async ({ context }) => ({
         supporters: (await fetchSupportersWall(context.signal)).entries.flatMap(({ number, name }) => (name ? [{ number, name }] : [])),
     }),
-    'app.icon.list': async () => ({ icons: [] }),
-    'app.icon.set': async () => refusal('app_icon_unavailable'),
 } satisfies PlanActions;
 
 export function createPlanActionDeps(account: LazyActionAccountContext | undefined): PlanActions {
-    if (!account) return publicAndDeviceActions;
+    if (!account) return {
+        ...publicActions,
+        ...deviceIconActions(async () => ({ supporterPerks: false, supporterIconsOffered: false })),
+    };
 
     const captureFocusedAccount = () => {
         account.assertCurrent();
@@ -86,7 +125,14 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
         });
 
     return {
-        ...publicAndDeviceActions,
+        ...publicActions,
+        ...deviceIconActions(async refresh => {
+            const active = captureFocusedAccount();
+            const features = active && getCachedReadyServerFeatures({ serverId: active.scope.serverId });
+            const offered = Boolean(features && (readServerEnabledBit(features, 'plans') === true || readServerEnabledBit(features, 'supporter') === true));
+            const plan = offered ? (refresh ? await readFocusedPlan(active) : getAccountPlanEntry().data) : null;
+            return { supporterPerks: hasSupporterPerks(plan), supporterIconsOffered: offered };
+        }),
         [TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1]: openTeamBillingLink(postTeamBillingCheckout, 'checkout_unavailable', 'checkout_open_failed'),
         [TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1]: openTeamBillingLink(postTeamBillingPortal, 'portal_unavailable', 'portal_open_failed'),
         [BILLING_CHECKOUT_OPEN_ACTION_ID_V1]: ({ input: { offerId, interval, amountMinor, storeProductId }, context }) =>

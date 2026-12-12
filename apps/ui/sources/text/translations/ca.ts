@@ -7513,6 +7513,48 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
     },
 
     settingsAppearance: {
+
+      appIcon: {
+
+        title: "Icona de l’app",
+
+        rowSubtitle: "Tria la icona que mostra Happier en aquest dispositiu",
+
+        chooseTitle: "Tria una icona",
+
+        supporterTag: "Supporter",
+
+        noteIos: "L’iPhone i l’iPad et demanen confirmar cada canvi.",
+
+        noteAndroid: "La icona canvia quan s’actualitza el launcher. Alguns launchers treuen Happier de la pantalla d’inici; torna’l a afegir des de les teves apps.",
+
+        noteDesktop: "Canvia la icona del Dock i de la barra de tasques mentre Happier està obert.",
+
+        failed: "No s’ha pogut canviar la icona. Torna-ho a provar.",
+
+        unsupported: "Aquesta versió de Happier no pot canviar la icona. Actualitza l’app per triar-ne una.",
+
+        names: {
+
+          default: "Happier",
+
+          night: "Nit",
+
+          paper: "Paper",
+
+          gold: "Or",
+
+          aurora: "Aurora",
+
+          sunrise: "Alba",
+
+          blueprint: "Plànol",
+
+          pixel: "Píxel",
+
+        },
+
+      },
         ...paneArrangementTranslations['ca'],
         chatLinks: chatLinksTranslations['ca'],
         needsYouHighlight: needsYouHighlightTranslations['ca'],

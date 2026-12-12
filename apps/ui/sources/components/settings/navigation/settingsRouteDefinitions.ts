@@ -33,6 +33,7 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     { name: 'actions/profiles/[profileId]/[actionId]', titleKey: 'common.actions' },
     { name: 'add-phone', titleKey: 'settings.addYourPhone' },
     { name: 'appearance', titleKey: 'settings.appearance' },
+    { name: 'appearance/app-icon', titleKey: 'settingsAppearance.appIcon.title' },
     { name: 'appearance/glass', titleKey: 'settingsAppearance.glassControls.sectionTitle' },
     { name: 'appearance/moments', titleKey: 'settingsAppearance.glassControls.moments' },
     { name: 'appearance/widgets', titleKey: 'settingsAppearance.widgetsAndSurfaces' },

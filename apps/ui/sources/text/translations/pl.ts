@@ -7813,6 +7813,48 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
   },
 
   settingsAppearance: {
+
+    appIcon: {
+
+      title: "Ikona aplikacji",
+
+      rowSubtitle: "Wybierz ikonę Happier na tym urządzeniu",
+
+      chooseTitle: "Wybierz ikonę",
+
+      supporterTag: "Dla wspierających",
+
+      noteIos: "iPhone i iPad proszą o potwierdzenie każdej zmiany.",
+
+      noteAndroid: "Ikona zmieni się, gdy launcher się odświeży. Niektóre launchery usuwają wtedy Happier z ekranu głównego; dodaj go ponownie z listy aplikacji.",
+
+      noteDesktop: "Zmienia ikonę w Docku i na pasku zadań, gdy Happier jest otwarty.",
+
+      failed: "Nie udało się zmienić ikony. Spróbuj ponownie.",
+
+      unsupported: "Ta wersja Happier nie może zmienić ikony. Zaktualizuj aplikację, aby ją wybrać.",
+
+      names: {
+
+        default: "Happier",
+
+        night: "Noc",
+
+        paper: "Papier",
+
+        gold: "Złoto",
+
+        aurora: "Zorza",
+
+        sunrise: "Świt",
+
+        blueprint: "Plan",
+
+        pixel: "Piksel",
+
+      },
+
+    },
     ...paneArrangementTranslations['pl'],
     chatLinks: chatLinksTranslations['pl'],
     needsYouHighlight: needsYouHighlightTranslations['pl'],

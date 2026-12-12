@@ -8505,6 +8505,27 @@ const enInstrument = {
 };
 
 const enSettingsAppearance = {
+  appIcon: {
+    title: "App icon",
+    rowSubtitle: "Choose the icon Happier shows on this device",
+    chooseTitle: "Choose an icon",
+    supporterTag: "Supporter",
+    noteIos: "iPhone and iPad ask you to confirm each change.",
+    noteAndroid: "The icon changes once your launcher refreshes. Some launchers remove Happier from the home screen when it does; add it again from your apps.",
+    noteDesktop: "Changes the Dock and taskbar icon while Happier is open.",
+    failed: "Couldn’t change the icon. Try again.",
+    unsupported: "This version of Happier can’t change its icon. Update the app to choose one.",
+    names: {
+      default: "Happier",
+      night: "Night",
+      paper: "Paper",
+      gold: "Gold",
+      aurora: "Aurora",
+      sunrise: "Sunrise",
+      blueprint: "Blueprint",
+      pixel: "Pixel",
+    },
+  },
   ...paneArrangementTranslations['en'],
   chatLinks: chatLinksTranslations['en'],
   needsYouHighlight: needsYouHighlightTranslations['en'],

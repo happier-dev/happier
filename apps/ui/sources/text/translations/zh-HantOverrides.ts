@@ -6831,6 +6831,48 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
     settingsAppearance: {
+
+      appIcon: {
+
+        title: "App 圖示",
+
+        rowSubtitle: "選擇 Happier 在此裝置上顯示的圖示",
+
+        chooseTitle: "選擇圖示",
+
+        supporterTag: "支持者",
+
+        noteIos: "iPhone 和 iPad 會請你確認每次變更。",
+
+        noteAndroid: "啟動器重新整理後圖示才會變更。部分啟動器會因此將 Happier 從主畫面移除，請從 App 列表重新加入。",
+
+        noteDesktop: "在 Happier 開啟時變更 Dock 和工作列中的圖示。",
+
+        failed: "無法變更圖示，請再試一次。",
+
+        unsupported: "此版本的 Happier 無法變更圖示。請更新 App 後再選擇。",
+
+        names: {
+
+          default: "Happier",
+
+          night: "夜色",
+
+          paper: "紙張",
+
+          gold: "金色",
+
+          aurora: "極光",
+
+          sunrise: "日出",
+
+          blueprint: "藍圖",
+
+          pixel: "像素",
+
+        },
+
+      },
         ...paneArrangementTranslations['zh-Hant'],
         chatLinks: chatLinksTranslations['zh-Hant'],
         needsYouHighlight: needsYouHighlightTranslations['zh-Hant'],

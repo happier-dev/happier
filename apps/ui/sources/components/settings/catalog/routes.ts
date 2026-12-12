@@ -19,6 +19,7 @@ export const SETTINGS_ROUTES = {
     remoteHosts: '/settings/remote-hosts',
     remoteHostsAccess: '/settings/remote-hosts/access',
     appearance: '/settings/appearance',
+    appearanceAppIcon: '/settings/appearance/app-icon',
     appearanceThemes: '/settings/appearance/themes',
     appearanceGlass: '/settings/appearance/glass',
     appearanceMoments: '/settings/appearance/moments',

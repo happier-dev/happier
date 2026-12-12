@@ -15,7 +15,7 @@ mod autostart;
 mod background_command;
 
 #[cfg(desktop)]
-mod dock_icon;
+mod app_icon;
 
 #[cfg(desktop)]
 mod desktop_exit_policy;
@@ -239,6 +239,7 @@ pub fn run() {
             {
                 use tauri::Manager;
                 system_tasks::set_desktop_context(app.handle())?;
+                app_icon::register(app);
                 menu_bar::prepare_launch(app.handle());
                 let platform = tray::model::MenuPlatform::current();
                 let menu_bar_launch = menu_bar::launched_in_menu_bar_mode(app.handle());
@@ -253,9 +254,6 @@ pub fn run() {
                             menu_bar::register(app.handle());
                             window_chrome::register(app)?;
                             capture::triggers::install_deep_links(app.handle());
-                            if !menu_bar::is_active(app.handle()) {
-                                dock_icon::apply();
-                            }
                             Ok(())
                         }
                         other => run_handle_startup_step(app.handle(), other),

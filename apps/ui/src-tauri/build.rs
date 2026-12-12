@@ -43,6 +43,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=TARGET");
     println!("cargo:rerun-if-env-changed=HAPPIER_HSETUP_SIDECAR_SOURCE");
     println!("cargo:rerun-if-env-changed=HAPPIER_SKIP_HSETUP_SIDECAR_BUILD");
+    write_app_icon_artwork();
 
     if is_truthy_env("HAPPIER_SKIP_HSETUP_SIDECAR_BUILD") {
         // `tauri-build` validates that sidecar/resource paths exist even when running `cargo test`.
@@ -71,6 +72,28 @@ fn main() {
         Attributes::new().app_manifest(AppManifest::new().commands(APP_TAURI_COMMANDS)),
     )
     .expect("failed to build tauri app ACLs")
+}
+
+fn write_app_icon_artwork() {
+    let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Tauri manifest directory"));
+    let catalog = root.join("../sources/components/settings/appearance/appIcon/appIcons.json");
+    println!("cargo:rerun-if-changed={}", catalog.display());
+    let data: serde_json::Value = serde_json::from_slice(&fs::read(catalog).expect("app icon catalog"))
+        .expect("valid app icon catalog");
+    let mut entries = String::from("&[\n");
+    for icon in data["icons"].as_array().expect("app icon catalog entries") {
+        let id = icon["id"].as_str().expect("app icon id");
+        let asset = if icon["nativeName"].is_null() {
+            root.join("icons/dock/dock-icon.png")
+        } else {
+            root.join("../sources/assets/images/app-icons").join(id).join("desktop.png")
+        };
+        println!("cargo:rerun-if-changed={}", asset.display());
+        entries.push_str(&format!("({id:?}, include_bytes!({asset:?})),\n"));
+    }
+    entries.push_str("]\n");
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Tauri output directory"));
+    fs::write(out.join("app_icon_artwork.rs"), entries).expect("generate desktop app icon artwork");
 }
 
 fn ensure_hsetup_sidecar_stub() -> Result<(), String> {
