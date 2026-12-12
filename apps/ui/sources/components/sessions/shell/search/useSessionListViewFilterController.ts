@@ -105,6 +105,8 @@ export type SessionListViewFilterController = Readonly<{
     viewContextKey: string;
     /** Stable across focused-Home changes; changes only with this context's credential-bound corpus. */
     retentionScopeKey: string;
+    /** The bound viewer Account for each Home in this view's scope. */
+    viewerAccountIdByServerId?: ReadonlyMap<string, string>;
     fixedHomeServerIds?: ReadonlySet<string>;
     fixedAudienceKeys?: ReadonlySet<string>;
     fixedShow?: SessionListViewFilters['show'];
@@ -355,6 +357,7 @@ export function useSessionListViewFilterController(
         viewContext,
         viewContextKey: context.contextKey,
         retentionScopeKey,
+        viewerAccountIdByServerId,
         fixedHomeServerIds,
         fixedAudienceKeys,
         fixedShow,
@@ -386,6 +389,7 @@ export function useSessionListViewFilterController(
         displayFilters,
         spaceMembership,
         retentionScopeKey,
+        viewerAccountIdByServerId,
         setIncludeInactive,
         setSource,
         sourceAvailable,
