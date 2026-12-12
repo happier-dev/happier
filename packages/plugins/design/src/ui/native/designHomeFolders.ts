@@ -18,13 +18,14 @@ export type DesignFolderPlacement = readonly [
 ];
 export type DesignFolderRead = Readonly<{
   folders: readonly DesignFolder[];
+  revision: number | 'absent';
   placements: readonly DesignFolderPlacement[];
 }>;
 
 /** One authoritative folder-list result already admitted by the Action host. */
 export function readDesignFolderList(result: PluginUiActionResultFor<'artifact.folders.list'>): DesignFolderRead {
   if (result.status === 'unavailable') throw new Error(result.reason);
-  return { folders: result.items, placements: (result.placements ?? []).map(({ artifactId, folderId }) => [artifactId, folderId]) };
+  return { folders: result.items, revision: result.revision, placements: (result.placements ?? []).map(({ artifactId, folderId }) => [artifactId, folderId]) };
 }
 
 /**

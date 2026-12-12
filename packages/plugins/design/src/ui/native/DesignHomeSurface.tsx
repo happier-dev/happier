@@ -40,6 +40,7 @@ import {
   type MenuGroup,
   type TreeItem,
 } from '@happier-dev/plugin-ui';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import {
   DESIGN_SYSTEM_ARTIFACT_KIND_V1,
   DESIGN_WORK_ARTIFACT_KIND_V1,
@@ -89,6 +90,7 @@ import {
   type DesignCover,
 } from './DesignSpecimenCards.js';
 import { DesignCreateWorkSheet } from './DesignCreateWorkSheet.js';
+import { DesignCreateFolderSheet } from './DesignCreateFolderSheet.js';
 import {
   createAndOpenDesignWork,
   designExecute,
@@ -226,6 +228,7 @@ const FOLDER_SPLIT = { minListWidth: 220, minDetailWidth: 480, preferredListRati
 
 type FolderIndex = Readonly<{
   folders?: readonly DesignFolder[];
+  revision?: number | 'absent';
   /** Every design asked about so far: its folder, or null when it is unfiled. */
   placements: ReadonlyMap<string, string | null>;
   error?: string;
@@ -256,7 +259,7 @@ function useDesignFolders(
           // A design the answer leaves out is one this person can no longer file: it stays under All designs.
           for (const id of ids) placements.set(id, null);
           for (const [artifactId, folderId] of answer.placements) placements.set(artifactId, folderId);
-          return { folders: answer.folders, placements };
+          return { folders: answer.folders, revision: answer.revision, placements };
         });
       } catch (error) {
         // Asked again on Try again, or with the next page's designs.
@@ -275,8 +278,24 @@ function useDesignFolders(
     const ids = unasked();
     if (ids.length > 0) void read(ids);
   }, [read, settled, unasked]);
+  const create = async (name: string, parentId: string | null) => {
+    if (index.revision === undefined) throw new Error(FOLDERS_FAILURE);
+    const result = await hostApi.executeAction('artifact.folders.create', {
+      id: globalThis.crypto.randomUUID(), name, parentId, expectedRevision: index.revision,
+    });
+    if (isPluginActionApprovalRequestCreated(result))
+      throw new Error('Approve the request to finish creating the folder.');
+    if (result.status === 'unavailable') throw new Error(result.reason);
+    if (result.status === 'conflict') {
+      await read([]);
+      throw new Error('Your folders changed. Review the current folder and try again.');
+    }
+    // The effect returns only the new revision. Reload the folder names and parentage from the owner.
+    await read([]);
+  };
   return {
     index,
+    create: index.revision === undefined ? undefined : create,
     retry: () => {
       const ids = unasked();
       if (ids.length > 0 || index.folders === undefined) void read(ids);
@@ -671,6 +690,7 @@ export function DesignHomePage({
   const [busy, setBusy] = useState(false);
   const [redesignOpen, setRedesignOpen] = useState(false);
   const [createWorkOpen, setCreateWorkOpen] = useState(false);
+  const [createFolderOpen, setCreateFolderOpen] = useState(false);
   const [notice, setNotice] = useState<Notice>();
   const rows = useMemo(
     () => [...works.catalog.page.rows, ...systems.catalog.page.rows],
@@ -1110,6 +1130,9 @@ export function DesignHomePage({
             }}
           />
           {folderPath}
+          {scope === 'all' && folders.create ? (
+            <Button title="New folder" size="small" variant="plain" onPress={() => setCreateFolderOpen(true)} />
+          ) : null}
           <HomeFolderCards folders={folderCards} tree={tree} onOpen={setChosenFolder} />
         </>
       )}
@@ -1133,6 +1156,12 @@ export function DesignHomePage({
         detail={catalog}
       />
       {createWorkSheet}
+      {createFolderOpen && folders.create ? (
+        <DesignCreateFolderSheet
+          onClose={() => setCreateFolderOpen(false)}
+          onCreate={(name) => folders.create!(name, openFolder)}
+        />
+      ) : null}
       <RedesignFlowSheet
         open={redesignOpen}
         onOpenChange={setRedesignOpen}

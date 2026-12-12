@@ -531,6 +531,33 @@ describe('Design Home (native)', () => {
     const shown = (view: Awaited<ReturnType<typeof mount>>, title: string) =>
       view.page.getAllByRole('button').then((buttons) => buttons.some((button) => button.name?.startsWith(title)));
 
+    it('creates a personal folder through Artifact organization and shows it in the current folder', async () => {
+      let created: { id: string; name: string; parentId: string | null; expectedRevision: unknown } | undefined;
+      const view = await mount(renderHome, (id, input) => {
+        if (id === 'artifact.folders.create') {
+          created = {
+            id: String(input.id),
+            name: String(input.name),
+            parentId: typeof input.parentId === 'string' ? input.parentId : null,
+            expectedRevision: input.expectedRevision,
+          };
+          return { status: 'updated', revision: 2 };
+        }
+        if (id === 'artifact.folders.list' && created)
+          return folderList([...FOLDERS, [created.id, created.name, created.parentId]], []);
+        return filed(id, input);
+      });
+
+      await view.pressStarting('Open folder Marketing');
+      await view.press('New folder');
+      await view.type('design.home.folder.new.name', 'Brand');
+      await view.press('Create folder');
+
+      expect(created).toMatchObject({ name: 'Brand', parentId: 'marketing', expectedRevision: 4 });
+      await view.pressStarting('Open folder Brand');
+      expect(textOf('design.home.folders.path')).toContain('Brand');
+    });
+
     it('lays the folder cards out as a wrapping grid of card-sized cells, not one full-width bar per folder', async () => {
       await mount(renderHome, filed);
       const grid = document.querySelector('[data-testid="design.home.folders.grid"]') as unknown as
