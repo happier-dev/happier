@@ -1087,6 +1087,12 @@ export async function fetchAndApplyMachines(params: {
                 hydrationPublication.flush();
                 complete();
             }).catch((error) => {
+                // A cancelled opening says this read's Encryption scope ended, not that a Machine failed, so it says nothing
+                // about the Home's availability. The key phase above hands it to the caller's retry; so does this one.
+                if (isDataKeyOpeningCancelled(error)) {
+                    if (throwOnError && shouldContinue()) throw error;
+                    return;
+                }
                 console.error('[machinesSnapshot] Background hydration failed', error);
                 if (reportsListStatus() && shouldContinue()) params.onListUnavailable?.(error);
             });

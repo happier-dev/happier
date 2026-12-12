@@ -419,6 +419,39 @@ describe('Machine-list settlement through sync and the real store', () => {
         } finally { release.resolve(); await pending; }
     });
 
+    it('does not report a data-key opening cancelled by its Encryption as a failed list', async () => {
+        // Startup moves the Encryption to its Account scope while the first Machine read is still opening keys.
+        // That stops the opening; it is not a refusal, so the list is neither logged as failed nor marked
+        // unavailable, and the read that replaces it settles the list.
+        const inventory = createInventory();
+        const secret = new Uint8Array(32).fill(17);
+        const encryption = await Encryption.create(secret);
+        encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
+        const scope = { accountId: 'account-1', serverId: inventory.serverId };
+        encryption.configureNativeCryptoWorker({ scope: { ...scope, generation: 0 } });
+        const dataKey = new Uint8Array(32).fill(23);
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
+        const plain = createPlainMachineRowFixture({ id: 'cold', accountId: 'account-1' });
+        const row = { ...plain, dataEncryptionKey: envelope, access: { ...plain.access!, resourceMode: 'e2ee' as const } };
+        // Order the scope change after the opening starts; the opening itself stays the real owner's.
+        const open = encryption.decryptEncryptionKeys.bind(encryption);
+        vi.spyOn(encryption, 'decryptEncryptionKeys').mockImplementation((...args) => {
+            const opening = open(...args);
+            encryption.configureNativeCryptoWorker({ scope: { ...scope, generation: 1 } });
+            return opening;
+        });
+        const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const onListComplete = vi.fn();
+        // The caller that retries (the Machines InvalidateSync) receives the cancellation, as it does from the key phase.
+        await expect(fetchAndApplyMachines({ ...inventory.callbacks, onListComplete, throwOnError: true,
+            credentials: { ...credentials, secret: encodeBase64(secret, 'base64url') }, expectedAccountMode: 'e2ee',
+            encryption, machineDataKeys: new Map(), request: async () => Response.json([row]), displayFirst: true }))
+            .rejects.toMatchObject({ name: 'DataKeyOpeningCancelledError' });
+        expect(errors.mock.calls.some(args => args.some(arg => typeof arg === 'string' && arg.includes('[machinesSnapshot]')))).toBe(false);
+        expect(inventory.read().status).not.toBe('error');
+        expect(onListComplete).not.toHaveBeenCalled();
+    });
+
     it.each(['same-key', 'newer-content-hint', 'different-owner-key'] as const)('hydrates a presence shell while socket hints advance during the list read: %s', async (hint) => {
         const inventory = createInventory();
         const secret = new Uint8Array(32).fill(17);
