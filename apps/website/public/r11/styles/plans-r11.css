@@ -28,7 +28,7 @@
 .cc__price small { flex-basis: 100%; font-size: 14px; line-height: 1.5; letter-spacing: -.01em; color: var(--fg-3); }
 .cc__blurb { margin: 10px 0 0; font-size: 14.5px; line-height: 1.48; color: var(--fg-2); text-wrap: pretty; }
 .cc__cta { align-self: end; padding-top: 22px; padding-bottom: 26px; }
-.cc__cta .btn { width: 100%; }
+.cc__cta .btn { width: 100%; white-space: normal; }
 /* The 0.2 line (alpha-shim ZERO_TWO) asks above the Free column's button. */
 .cc__ask { margin: 0 0 10px; font-size: 13.5px; text-align: center; color: var(--fg-3); }
 /* A full plan's state stands where its button stood, at the button's height, so the row doesn't move. */
