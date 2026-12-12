@@ -5,6 +5,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters/capabilities';
 
+// Measuring a group's picture is an OS image boundary absent from the host renderer.
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock, createMeasuredImageMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock({ Image: createMeasuredImageMock({ width: 1280, height: 800 }) });
+});
 const navigation = vi.hoisted(() => ({ navigateToSession: vi.fn(async () => undefined) }));
 vi.mock('@/hooks/session/useNavigateToSession', () => ({ useNavigateToSession: () => navigation.navigateToSession }));
 // The daemon's live stream is the network boundary: the page only reads its picture and its events.
