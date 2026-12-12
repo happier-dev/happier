@@ -27,17 +27,18 @@ import { createAccountSettingsHttpBoundary } from '@/dev/testkit/harness/actionH
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionOutputV1Schema,
     PluginAvailabilityMaterializationsReadActionOutputV1Schema, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { storage } from '@/sync/domains/state/storageStore';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { publishMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { resolvePluginUiClientExecutablePlatform, usePluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { clearPluginAccountAvailabilityProjection, readPluginAccountAvailability, replacePluginAccountAvailabilityProjection, useActivePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import * as availabilityProjection from '@/sync/domains/plugins/availability/projection';
 import * as executionOriginSelection from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type { PluginAccountAvailabilitySnapshot } from '@/sync/domains/plugins/availability/reader';
 import { dispatchPluginSurfaceAction } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
 import { createPluginUiProjectedActionResolver, normalizePluginInstalledUiDeclarations } from '@/sync/domains/plugins/ui/projection';
@@ -52,6 +53,7 @@ import { useBoundPluginSurfaceController } from '@/components/plugins/surfaces/b
 import { useManagedProvisionerPresentation } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 import { unloadAppShellProjectedClientExecutables } from './appShellClientExecutableActivation';
 import { type AppShellPluginUiProjectionValue, AppShellPluginUiProjectionProvider, useAppShellPluginUiProjection } from './AppShellPluginUiProjection';
+import { subscribeCommittedAppShellPluginUiExecutionOriginCandidates } from './committedPluginUiProjection';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { getVoiceAdapterRegistry } from '@/voice/session/voiceAdapterRegistry';
 import { getVoiceSessionLifecycleController } from '@/voice/session/voiceSessionLifecycleControllerStore';
@@ -75,6 +77,7 @@ const daemon = vi.hoisted(() => ({ projection: null as PluginProjectionV2 | null
     peerMountedReads: 0, bytes: new Uint8Array(), entryPath: '', artifactDigest: '',
     successorBytes: new Uint8Array(), successorDigest: '', projectionReads: 0, artifactReads: 0 }));
 const route = vi.hoisted(() => ({ pathname: '/' }));
+const artifactHome = vi.hoisted(() => ({ homeId: 'srv_executable_continuity', accountId: 'account-continuity' }));
 // Only the real network transport is replaced. Account, storage, projection,
 // Artifact leases, CommonJS evaluation, registration and reconciliation stay real.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
@@ -90,8 +93,9 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
             artifact: { artifactKind: 'reactNativeBundle', digest, format: 'plainJs', byteSize: bytes.byteLength },
             files: [{ relativePath: successor ? 'react-native/next/entry.cjs.bundle' : daemon.entryPath, digest: computePluginUiArtifactSha256DigestV1(bytes),
                 byteSize: bytes.byteLength, bytesBase64: Buffer.from(bytes).toString('base64') }] });
-    });
-    return createServerScopedMachineRpcBoundaryMock(async ({ method, payload, machineId }) => {
+    }, artifactHome);
+    return createServerScopedMachineRpcBoundaryMock(async (input) => {
+        const { method, payload, machineId } = input;
         if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
             if (payload && typeof payload === 'object' && 'selection' in payload && payload.selection === 'mountedActions') {
                 if (machineId === 'machine-peer') {
@@ -104,7 +108,8 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
             return { protocolVersion: 1, projection: machineId === 'machine-peer' ? daemon.peerProjection : daemon.projection };
         }
         if (artifacts.handles(method)) {
-            return artifacts.request({ method, payload, machineId });
+            expect(input.serverId).toBe(connection?.serverId);
+            return artifacts.request(input);
         }
         if (method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ) return { ok: true, inputSchema: {} };
         throw new Error(`Unexpected executable fixture RPC: ${method}`);
@@ -122,7 +127,7 @@ const pluginId = 'acme.executable-continuity';
 const peerPluginId = 'acme.cleanup-peer';
 const actionId = 'hold';
 const artifactId = 'continuity';
-const serverIdentityId = 'srv_executable_continuity';
+const { homeId: serverIdentityId, accountId } = artifactHome;
 const platform = resolvePluginUiClientExecutablePlatform();
 const defaultOccurrenceId = 'continuity-install';
 const origin = { serverIdentityId, sourceRef: { machineId: 'machine-live', pluginId,
@@ -141,6 +146,11 @@ const fixtureGlobal = globalThis as typeof globalThis & { executableContinuityFi
 /** AppShell observes catalogs passively; these fixture consumers own actual demand. */
 function CatalogDemand(props: Readonly<{ machineId: string; serverId: string }>) {
     usePluginUiProjectionCurrentness(props);
+    return null;
+}
+
+function PresentedPluginOrigin({ pluginId }: Readonly<{ pluginId: string }>) {
+    React.useEffect(() => subscribeCommittedAppShellPluginUiExecutionOriginCandidates(pluginId, () => {}), [pluginId]);
     return null;
 }
 
@@ -188,10 +198,12 @@ async function mountClientExecutableFixture(options: { waitForAdmission?: boolea
     // Bootstrap and the explicit projection fixture publish the same daemon
     // inventory; its HTTP response waits until the fixture has built that set.
     const availabilityReady = createDeferred<PluginAccountAvailabilitySnapshot>();
-    connection = await restoreServerAccountForTest({ serverUrl: 'https://executable-continuity.test', serverIdentityId, accountId: 'account-continuity',
+    const machineActivity = { activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState, presenceProtocolVersion: 1 as const };
+    connection = await restoreServerAccountForTest({ serverUrl: 'https://executable-continuity.test', serverIdentityId, accountId,
         request: async (url, init) => {
             const path = new URL(String(url)).pathname;
             if (path === '/health') return Response.json({ status: 'ok' });
+            if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: accountId }));
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ version: 1, updatedAt: 1 }));
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({
@@ -214,23 +226,22 @@ async function mountClientExecutableFixture(options: { waitForAdmission?: boolea
             // Real Sync owns census admission after restoration. An unserved
             // list would turn these hydrated fixture rows into stale supplies.
             if (path === '/v1/machines') return Response.json(['machine-live', 'machine-peer'].map(id =>
-                createPlainMachineRowFixture({ id, accountId: 'account-continuity', machine: createMachineFixture({ id, activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState }) })));
+                createPlainMachineRowFixture({ id, accountId, machine: createMachineFixture({ id, ...machineActivity }) })));
             return createEmptyAccountBootstrapHttpResponse(path, init) ?? Response.json({ error: 'not_found' }, { status: 404 });
         } });
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Missing real Account lifetime');
     const serverId = lifetime.scope.serverId;
-    const machine = createMachineFixture({ id: 'machine-live', active: true, activeAt: Date.now(), daemonStateVersion: 1, daemonState: pluginArtifactTransferDaemonState });
-    const peerMachine = createMachineFixture({ id: 'machine-peer', active: true, activeAt: Date.now(), daemonStateVersion: 1, daemonState: pluginArtifactTransferDaemonState });
+    const machine = createHydratedPlainMachineFixture({ id: 'machine-live', accountId, machine: machineActivity });
+    const peerMachine = createHydratedPlainMachineFixture({ id: 'machine-peer', accountId, machine: machineActivity });
     const peerExecutionOrigin = { serverIdentityId, sourceRef: { machineId: peerMachine.id, pluginId: peerPluginId,
         sourceCustody: { kind: 'development' as const, registeredRootId: '/fixture/plugins/cleanup-peer' } } };
     storage.setState({ profileScope: lifetime.scope, settingsScope: lifetime.scope, endpointStatus: 'online', isDataReady: true,
-        machines: { [machine.id]: machine, [peerMachine.id]: peerMachine }, machineListByServerId: { [serverId]: [machine, peerMachine] },
-        machineListStatusByServerId: { [serverId]: 'idle' }, settings: { ...storage.getState().settings,
+        settings: { ...storage.getState().settings,
             machineAdministrationTargetsLocalV1: { [`plugin.runOn:${pluginId}`]: { serverIdentityId, machineId: machine.id } } } });
     // Restoring display rows after the prior Account transport retires does not
     // re-observe those Machines. This fixture supplies a fresh census ingress.
-    observeMachinePresenceForTest(lifetime.scope, [machine.id, peerMachine.id]);
+    await publishMachineInventoryForTest(lifetime.scope, [machine, peerMachine]);
 
     fixtureGlobal.executableContinuityFixture = pluginBoundary;
     daemon.bytes = new TextEncoder().encode(`// ${options.artifactLabel ?? 'continuity'}
@@ -444,6 +455,10 @@ async function mountClientExecutableFixture(options: { waitForAdmission?: boolea
     const render = () => <AppShellPluginUiProjectionProvider>
         {options.managedRepair ? <ManagedRepairDemand /> : <CatalogDemand machineId={machine.id} serverId={serverId} />}
         <CatalogDemand machineId={peerMachine.id} serverId={serverId} />
+        {!options.mountedOnly && !options.managedRepair && <>
+            <PresentedPluginOrigin pluginId={pluginId} />
+            <PresentedPluginOrigin pluginId={peerPluginId} />
+        </>}
         {mountDemand ? options.retainedDemand
             ? <RetainedPanelSurface isActive={demandPresented} suspendWhenHidden><MountedDemand /></RetainedPanelSurface>
             : <MountedDemand /> : null}
@@ -455,32 +470,33 @@ async function mountClientExecutableFixture(options: { waitForAdmission?: boolea
     const composition = getInstalledPluginUiClientExecutableComposition();
     const address = { family: 'actions' as const, pluginId, localId: actionId, target: { artifactId, exportName: 'activate', platform }, executionOrigin,
         occurrenceId: occurrenceId };
-    const dispatch = () => dispatchPluginSurfaceAction({ action: { pluginId, localId: actionId }, input: null, clientAction: { sessionId: 'session-continuity' },
+    const dispatch = (action = { pluginId, localId: actionId }) => dispatchPluginSurfaceAction({ action, input: null, clientAction: { sessionId: 'session-continuity' },
         resolveContributedAction: identity => createPluginUiProjectedActionResolver(readObserved()?.pluginUiProjection?.actionsById)(identity) });
-    const fixture = { lifetime, machine, peerMachine, materialization, snapshot, address, composition, screen, dispatch,
+    const reportMachineOffline = (id: string) => {
+        storage.getState().applyMachineActivityUpdates(
+            [{ id, active: false, activeAt: Date.now() }], { sourceServerId: serverId, sourceAccountId: accountId });
+        const reported = storage.getState().machines[id];
+        if (!reported) throw new Error(`Missing fixture Machine: ${id}`);
+        expect(resolveMachineReachability(lifetime.scope, reported)).toBe('unreachable');
+    };
+    const fixture = { lifetime, machine, peerMachine, materialization, snapshot, address, composition, screen, dispatch, reportMachineOffline,
         repairAction: { action: { pluginId, localId: actionId }, input: { runtime: 'docker' } },
         readObserved, readMounted, readMountedController, readMountedLifetime, unmountDemand, presentDemand, readObservedAt: () => observedAt,
         readManagedPresentation: () => managedPresentation };
     if (options.waitForAdmission === false) return { ...fixture, registration: null };
     await vi.waitFor(async () => {
         await flushHookEffects();
-        expect(readObserved()?.unavailableReasonCode).toBeUndefined();
-        expect(observed).toMatchObject({ phase: 'current', clientExecutableActivation: { status: 'ready' } });
-    });
-    expect(lifetime.isCurrent()).toBe(true);
-    const current = readObserved();
-    expect(current?.accountLifetime).toBe(lifetime);
-    expect(readPluginAccountAvailability(lifetime.scope).readCurrentArtifact({ pluginId, contributionId: actionId, tier: 'reactNative', platform })).toMatchObject({ kind: 'unavailable' });
-    const normalizedTargets = resolveProjectedPluginUiClientExecutables({ actionProjection: current?.pluginUiProjection ? { projection: current.pluginUiProjection } : null, platform });
-    expect(normalizedTargets).toHaveLength(options.admitPeer ? 2 : 1);
-    expect(normalizedTargets.find(target => target.pluginId === pluginId)?.authority).toEqual({ machineId: machine.id, serverId });
-    await vi.waitFor(async () => {
-        await flushHookEffects();
+        expect(observed?.unavailableReasonCode).toBeUndefined();
         expect(observed).toMatchObject({ phase: 'current', clientExecutableActivation: { status: 'ready' } });
         expect(observed?.pluginUiProjection?.actionsById[`${pluginId}/${actionId}`]).toMatchObject({ available: true, occurrenceId: occurrenceId });
-        expect(resolveProjectedPluginUiClientExecutables({ actionProjection: observed?.pluginUiProjection ? { projection: observed.pluginUiProjection } : null, platform })).toHaveLength(options.admitPeer ? 2 : 1);
+        const targets = resolveProjectedPluginUiClientExecutables({ actionProjection: observed?.pluginUiProjection ? { projection: observed.pluginUiProjection } : null, platform });
+        expect(targets).toHaveLength(options.admitPeer ? 2 : 1);
+        expect(targets.find(target => target.pluginId === pluginId)?.authority).toEqual({ machineId: machine.id, serverId });
         expect(composition.read(address)).not.toBeNull();
     });
+    expect(lifetime.isCurrent()).toBe(true);
+    expect(readObserved()?.accountLifetime).toBe(lifetime);
+    expect(readPluginAccountAvailability(lifetime.scope).readCurrentArtifact({ pluginId, contributionId: actionId, tier: 'reactNative', platform })).toMatchObject({ kind: 'unavailable' });
     const registration = composition.read(address);
     if (!registration || registration.registration.family !== 'actions') throw new Error('Missing actual client Action registration');
     return { ...fixture, registration };
@@ -554,19 +570,20 @@ it.each(['selected', 'presented-local-picker', 'settings-artifact'] as const)('d
         ...normalizeVoiceSettingsLocalDelta({ voice: voiceSettingsParse({ providerId: selection !== 'presented-local-picker' ? providerId : 'local_conversation',
             executionMachine: { mode: 'fixed', machineId: 'machine-live' } }) }, initialStorage.settings),
     };
-    const machine = createMachineFixture({ id: 'machine-live', active: true, activeAt: Date.now(),
-        daemonStateVersion: 1, daemonState: pluginArtifactTransferDaemonState });
+    const machine = createHydratedPlainMachineFixture({ id: 'machine-live', accountId,
+        machine: { activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState, presenceProtocolVersion: 1 },
+    });
     resetVoiceSessionStoreForTests();
     const settingsHttp = createAccountSettingsHttpBoundary({ serverUrl: 'https://fresh-voice-descriptor.test',
-        initialAccounts: [{ accountId: 'account-continuity', snapshot: { version: 1, content: { t: 'plain', v: settings } } }],
+        initialAccounts: [{ accountId, snapshot: { version: 1, content: { t: 'plain', v: settings } } }],
     });
     connection = await restoreServerAccountForTest({ serverUrl: 'https://fresh-voice-descriptor.test', serverIdentityId,
-        accountId: 'account-continuity', activation: 'switch', request: async (url, init) => {
+        accountId, activation: 'switch', request: async (url, init) => {
             const path = new URL(String(url)).pathname;
             const settingsResponse = settingsHttp.handle(url, init);
             if (settingsResponse) return settingsResponse;
             if (path === '/health') return Response.json({ status: 'ok' });
-            if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: 'account-continuity' }));
+            if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: accountId }));
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ version: 1, updatedAt: 1 }));
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({ features: {
@@ -574,7 +591,7 @@ it.each(['selected', 'presented-local-picker', 'settings-artifact'] as const)('d
                     transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } },
                 plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } },
             } }));
-            if (path === '/v1/machines') return Response.json([createPlainMachineRowFixture({ id: machine.id, accountId: 'account-continuity', machine })]);
+            if (path === '/v1/machines') return Response.json([createPlainMachineRowFixture({ id: machine.id, accountId, machine })]);
             if (hasArtifact && path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) return Response.json(
                 PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse({ availabilityCursor: 1, snapshots: availabilitySnapshot.snapshots }));
             if (hasArtifact && path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) return Response.json(
@@ -584,11 +601,9 @@ it.each(['selected', 'presented-local-picker', 'settings-artifact'] as const)('d
         } });
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Missing fresh Voice Account lifetime');
-    const serverId = lifetime.scope.serverId;
     if (hasArtifact) replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: availabilitySnapshot });
-    storage.setState({ profileScope: lifetime.scope, settingsScope: lifetime.scope, endpointStatus: 'online', isDataReady: true, settings,
-        machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] }, machineListStatusByServerId: { [serverId]: 'idle' } });
-    observeMachinePresenceForTest(lifetime.scope, [machine.id]);
+    storage.setState({ profileScope: lifetime.scope, settingsScope: lifetime.scope, endpointStatus: 'online', isDataReady: true, settings });
+    await publishMachineInventoryForTest(lifetime.scope, [machine]);
     const registry = createDefaultVoiceProviderRegistry();
     expect(registry.get(providerId)).toBeNull();
     let demand: ReadonlySet<string> = new Set();
@@ -664,7 +679,9 @@ it.each(['selected', 'presented-local-picker', 'settings-artifact'] as const)('d
         }
         expect([...demand]).toEqual([providerId]);
         expect(getVoiceSessionPresentedAttemptId()).toBeNull();
-        expect(getVoiceSessionLifecycleController()?.getSnapshot()).toMatchObject({ canStop: false });
+        await vi.waitFor(() => {
+            expect(getVoiceSessionLifecycleController()?.getSnapshot()).toMatchObject({ canStop: false });
+        });
         await act(async () => { operation!.release(); });
         expect([...demand]).toEqual([]);
     } finally {
@@ -716,16 +733,15 @@ it('activates an exact mounted-only client Action through AppShell and releases 
         expect(fixture.readMounted()?.pluginUiProjection?.actionsById[`${pluginId}/${actionId}`]).toMatchObject({ available: true });
         expect(fixture.readObserved()?.mountedActionProjections).toHaveLength(1);
         expect(resolveProjectedPluginUiClientExecutables({ mountedActionProjections: fixture.readObserved()?.mountedActionProjections, platform })).toHaveLength(1);
-        expect(pluginBoundary.enteredActivation, JSON.stringify(fixture.readObserved()?.clientExecutableActivation)).toBe(true);
+        expect(fixture.composition.read(fixture.address)).not.toBeNull();
     });
     expect(fixture.readObserved()?.pluginUiProjection?.actionsById[`${pluginId}/${actionId}`]).toBeUndefined();
     expect(fixture.readObserved()?.pluginUiProjection?.actionsById[`${peerPluginId}/next`]).toBeUndefined();
     expect(daemon.peerMountedProjection?.actionsById[`${peerPluginId}/next`]).toMatchObject({ available: true,
         occurrenceId: 'peer-install', authorization: { generation: { targetGeneration: 'peer-install',
             desiredGeneration: 'peer-install', appliedGeneration: 'peer-install' } } });
-    expect(fixture.composition.read(fixture.address)).toBeNull();
     expect(pluginBoundary.signal).toBeNull();
-    expect(pluginBoundary.evaluations).toBe(1);
+    expect(pluginBoundary.evaluations).toBe(0);
     expect(pluginBoundary.peerActivations).toBe(0);
     expect(daemon.peerMountedReads).toBe(0);
     expect(fixture.readMountedLifetime()).not.toBe(fixture.lifetime);
@@ -736,27 +752,24 @@ it('activates an exact mounted-only client Action through AppShell and releases 
     if (!controller) throw new Error('Missing actual mounted surface controller');
     expect(controller.isRequesterAdmitted()).toBe(true);
     expect(controller.canInteractWithDaemon()).toBe(true);
-    let settled = false;
+    let settlement: { value: unknown } | { error: string } | null = null;
     const pendingAction = Promise.resolve(controller.hostApi.handleRequest({ version: 1, requestId: 'mounted-only-invocation',
         surface: controller.surfaceContext, method: 'executeAction',
         payload: { action: { pluginId, localId: actionId }, input: null },
     }));
-    void pendingAction.then(() => { settled = true; }, () => { settled = true; });
-    await act(async () => {});
-    expect(settled, 'the real mounted admission waiter must retain an invocation until exact registration commits').toBe(false);
+    void pendingAction.then(value => { settlement = { value }; }, error => { settlement = { error: String(error) }; });
+    await vi.waitFor(() => expect(pluginBoundary.enteredActivation, JSON.stringify(settlement)).toBe(true));
+    expect(settlement, 'the mounted invocation waits for executable preparation').toBeNull();
     expect(pluginBoundary.signal).toBeNull();
+    expect(pluginBoundary.evaluations).toBe(1);
 
     pluginBoundary.activationGate.resolve();
-    await vi.waitFor(async () => {
-        await flushHookEffects();
-        expect(fixture.composition.read(fixture.address)).not.toBeNull();
-    });
+    await vi.waitFor(() => expect(pluginBoundary.signal).not.toBeNull());
     const registration = fixture.composition.read(fixture.address);
     if (!registration) throw new Error('Missing mounted-only Action registration');
     const cache = getInstalledPluginReactNativeBundleCache();
     const artifactIdentity = { artifactDigest: daemon.artifactDigest as PluginUiArtifactDigestV1 };
     expect(cache.readInstalledArtifact(artifactIdentity, fixture.lifetime.scope)).not.toBeNull();
-    await vi.waitFor(() => expect(pluginBoundary.signal).not.toBeNull());
     pluginBoundary.pending.resolve('mounted-finished');
     await expect(pendingAction).resolves.toBe('mounted-finished');
 
@@ -841,9 +854,16 @@ it('prevents a gated mounted-only client Action from attaching after its mounted
         expect(fixture.readMounted()?.phase).toBe('ready');
         expect(fixture.readObserved()?.mountedActionProjections).toHaveLength(1);
         expect(resolveProjectedPluginUiClientExecutables({ mountedActionProjections: fixture.readObserved()?.mountedActionProjections, platform })).toHaveLength(1);
-        expect(pluginBoundary.enteredActivation, JSON.stringify(fixture.readObserved()?.clientExecutableActivation)).toBe(true);
+        expect(fixture.composition.read(fixture.address)).not.toBeNull();
     });
-    expect(fixture.composition.read(fixture.address)).toBeNull();
+    const controller = fixture.readMountedController();
+    if (!controller) throw new Error('Missing actual mounted surface controller');
+    const pendingAction = Promise.resolve(controller.hostApi.handleRequest({ version: 1, requestId: 'unmounted-invocation',
+        surface: controller.surfaceContext, method: 'executeAction',
+        payload: { action: { pluginId, localId: actionId }, input: null },
+    }));
+    void pendingAction.catch(() => {});
+    await vi.waitFor(() => expect(pluginBoundary.enteredActivation).toBe(true));
     await fixture.unmountDemand();
     await flushHookEffects();
     pluginBoundary.activationGate.resolve();
@@ -852,30 +872,31 @@ it('prevents a gated mounted-only client Action from attaching after its mounted
         expect(pluginBoundary.cleanups).toBe(1);
     });
     expect(fixture.composition.read(fixture.address)).toBeNull();
+    await expect(pendingAction).resolves.toMatchObject({ code: 'stale_surface', diagnostics: ['plugin_surface_retired'], retryable: false });
     expect(pluginBoundary.signal).toBeNull();
     expect(fixture.lifetime.isCurrent()).toBe(true);
     expect(pluginBoundary.peerActivations).toBe(0);
     expect(daemon.peerMountedReads).toBe(0);
 });
 
-it('waits for the exact client search registration and applies it independently of cold daemon activation', async () => {
+it('waits for the exact client search executable on first query independently of cold daemon activation', async () => {
     pluginBoundary.activationGate = createDeferred<void>();
-    const fixture = await mountClientExecutableFixture({ searchProvider: true, waitForAdmission: false, coldDaemon: true });
-    await vi.waitFor(() => expect(pluginBoundary.enteredActivation).toBe(true));
-    const sections = () => buildPluginSearchProviderSections({
+    const fixture = await mountClientExecutableFixture({ searchProvider: true, coldDaemon: true });
+    const sections = buildPluginSearchProviderSections({
         projection: fixture.readObserved()?.pluginUiProjection, accountLifetime: fixture.lifetime,
         scopedLaunchFacts: { machineId: null, serverId: fixture.lifetime.scope.serverId, interactionEnabled: true },
         onCommitActivation: () => { throw new Error('Search must not activate a result'); },
     });
     expect(Object.keys(fixture.readObserved()?.pluginUiProjection?.searchProvidersById ?? {})).toHaveLength(1);
-    expect(sections()).toHaveLength(0);
+    expect(sections).toHaveLength(1);
+    expect(pluginBoundary.evaluations).toBe(0);
+    let settled = false;
+    const query = sections[0]!.resolve('needle', new AbortController().signal);
+    void query.then(() => { settled = true; }, () => { settled = true; });
+    await vi.waitFor(() => expect(pluginBoundary.enteredActivation).toBe(true));
+    expect(settled).toBe(false);
     pluginBoundary.activationGate.resolve();
-    await vi.waitFor(async () => {
-        await flushHookEffects();
-        expect(fixture.readObserved()?.clientExecutableActivation.status).toBe('ready');
-        expect(sections()).toHaveLength(1);
-    });
-    expect(await sections()[0]!.resolve('needle', new AbortController().signal))
+    expect(await query)
         .toMatchObject({ options: [{ label: 'needle' }] });
 });
 
@@ -1011,13 +1032,20 @@ it('keeps the mounted shell and execution-origin reporters at zero renders durin
         expect.soft(reporterRenders.mock.calls.filter(([input]) => input.includeMachineCandidates === false)).toHaveLength(0);
         expect(registration.lifecycle.isCurrent()).toBe(true);
 
-        // Prove that both counters observe genuine source withdrawal and that the
-        // quiet interval did not disconnect a consumer or freeze admission.
-        await act(async () => { availabilityProjection.retirePluginAccountAvailabilityProjection([pluginId]); });
-        await flushHookEffects({ cycles: 12 });
+        // The daemon supplies this Machine-owned Action. Withdraw the actual
+        // contribution as well as its Account inventory row.
+        if (!daemon.projection) throw new Error('Missing fixture daemon projection');
+        daemon.projection = PluginProjectionV2Schema.parse({ ...daemon.projection, actionsById: {} });
+        await act(async () => {
+            availabilityProjection.retirePluginAccountAvailabilityProjection([pluginId]);
+            publishMachineContributionRegistryProjectionInvalidation({ machineId: machine.id, serverId: lifetime.scope.serverId }, 'authority');
+        });
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(registration.lifecycle.isCurrent()).toBe(false);
+        });
         expect(shellRenders).toHaveBeenCalled();
         expect(reporterRenders.mock.calls.some(([input]) => input.includeMachineCandidates === false)).toBe(true);
-        expect(registration.lifecycle.isCurrent()).toBe(false);
         expect(lifetime.isCurrent()).toBe(true);
     } finally { vi.useRealTimers(); }
 });
@@ -1048,9 +1076,10 @@ it('keeps one preparing client artifact evaluation across equivalent Availabilit
     pluginBoundary.activationGate = createDeferred<void>();
     // Own a cold byte graph: earlier cases legitimately retain the evaluated
     // namespace for their identical Artifact and Machine activation scope.
-    const { lifetime, materialization, snapshot, composition, address } = await mountClientExecutableFixture({
-        waitForAdmission: false, artifactLabel: 'preparing-equivalent-availability',
+    const { lifetime, materialization, snapshot, composition, address, dispatch, registration } = await mountClientExecutableFixture({
+        artifactLabel: 'preparing-equivalent-availability',
     });
+    const pendingAction = dispatch();
     await vi.waitFor(async () => {
         await flushHookEffects();
         expect(pluginBoundary.enteredActivation).toBe(true);
@@ -1062,18 +1091,18 @@ it('keeps one preparing client artifact evaluation across equivalent Availabilit
     await act(async () => { replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: refreshed }); });
     await flushHookEffects({ cycles: 12 });
     pluginBoundary.activationGate.resolve();
-    await vi.waitFor(async () => {
-        await flushHookEffects();
-        expect(composition.read(address)).not.toBeNull();
-    });
+    pluginBoundary.pending.resolve('finished');
+    await expect(pendingAction).resolves.toEqual({ ok: true, result: 'finished' });
+    expect(composition.read(address)).toBe(registration);
     expect(pluginBoundary.evaluations).toBe(1);
 });
 
 it('admits a newly demanded peer through mounted AppShell while the preceding activation is parked', async () => {
     pluginBoundary.activationGate = createDeferred<void>();
-    const { lifetime, peerMachine, composition, readObserved } = await mountClientExecutableFixture({
-        waitForAdmission: false, artifactLabel: 'independent-shell-admission',
+    const { lifetime, peerMachine, composition, readObserved, dispatch } = await mountClientExecutableFixture({
+        artifactLabel: 'independent-shell-admission',
     });
+    const pendingAction = dispatch();
     await vi.waitFor(() => expect(pluginBoundary.enteredActivation).toBe(true));
     if (!daemon.peerProjection) throw new Error('Missing peer producer fixture');
     daemon.peerProjection = PluginProjectionV2Schema.parse({ ...daemon.peerProjection,
@@ -1092,55 +1121,59 @@ it('admits a newly demanded peer through mounted AppShell while the preceding ac
         const registration = composition.read({ family: 'actions', pluginId: target.pluginId, localId: 'next',
             target: target.target, occurrenceId: target.occurrenceId, executionOrigin: target.executionOrigin });
         expect(registration).not.toBeNull();
-        const handler = registration?.registration.value;
-        if (typeof handler !== 'function') throw new Error('Missing peer Action');
-        expect(await Reflect.apply(handler, undefined, [{}])).toBe('next');
     });
-    expect(pluginBoundary.activationGate).not.toBeNull();
+    await expect(dispatch({ pluginId: peerPluginId, localId: 'next' })).resolves.toEqual({ ok: true, result: 'next' });
+    expect(pluginBoundary.signal).toBeNull();
+    pluginBoundary.activationGate.resolve();
+    pluginBoundary.pending.resolve('finished');
+    await expect(pendingAction).resolves.toEqual({ ok: true, result: 'finished' });
 });
 
 it.each(['Machine', 'Account'] as const)('cancels an unfinished real executable activation before it can publish after exact %s withdrawal', async (withdrawal) => {
     pluginBoundary.activationGate = createDeferred<void>();
-    const { lifetime, machine, composition, address } = await mountClientExecutableFixture({ waitForAdmission: false });
+    const { lifetime, machine, composition, address, dispatch, reportMachineOffline } = await mountClientExecutableFixture();
+    const pendingAction = dispatch();
     await vi.waitFor(() => expect(pluginBoundary.enteredActivation).toBe(true));
-    expect(composition.read(address)).toBeNull();
-    await act(async () => storage.setState(withdrawal === 'Machine'
-        ? { machines: { [machine.id]: { ...machine, active: false, activeAt: 0 } },
-            machineListByServerId: { [lifetime.scope.serverId]: [{ ...machine, active: false, activeAt: 0 }] } }
-        : { profileScope: null }));
+    expect(pluginBoundary.signal).toBeNull();
+    await act(async () => {
+        if (withdrawal === 'Machine') reportMachineOffline(machine.id);
+        else storage.setState({ profileScope: null });
+    });
     await flushHookEffects();
     pluginBoundary.activationGate.resolve();
     await flushHookEffects({ cycles: 12 });
     expect(lifetime.isCurrent()).toBe(withdrawal === 'Machine');
     expect(composition.read(address)).toBeNull();
+    await expect(pendingAction).resolves.toMatchObject({ ok: false });
+    expect(pluginBoundary.signal).toBeNull();
 });
 
-it('withdraws an accepted pending Action before a blocked mounted AppShell update can resume', async () => {
-    const { lifetime, machine, peerMachine, composition, address, registration, dispatch, readObserved } = await mountClientExecutableFixture({ admitPeer: true });
+it('retires new Action admissions during peer cleanup and preserves the started Action result', async () => {
+    const { lifetime, machine, peerMachine, composition, address, registration, dispatch, readObserved, reportMachineOffline } =
+        await mountClientExecutableFixture({ admitPeer: true });
     if (!registration) throw new Error('Missing committed Action');
+    await expect(dispatch({ pluginId: peerPluginId, localId: 'next' })).resolves.toEqual({ ok: true, result: 'next' });
     const pendingAction = dispatch();
     await vi.waitFor(() => expect(pluginBoundary.signal).not.toBeNull());
     // Withdraw a different Machine's exact contribution currentness.
     // Its foreign cleanup holds the mounted AppShell serial update pending,
     // without changing this Action's exact Account/occurrence/Artifact authority.
     pluginBoundary.peerCleanupGate = createDeferred<void>();
-    const offlinePeer = { ...peerMachine, active: false, activeAt: 0 };
-    await act(async () => storage.setState({ machines: { [machine.id]: machine, [peerMachine.id]: offlinePeer },
-        machineListByServerId: { [lifetime.scope.serverId]: [machine, offlinePeer] } }));
+    await act(async () => { reportMachineOffline(peerMachine.id); });
     await vi.waitFor(() => expect(pluginBoundary.peerCleanupEntered).toBe(true));
     expect(readObserved()?.clientExecutableActivation.status).toBe('establishing');
     expect(composition.read(address)).toBe(registration);
     expect(pluginBoundary.signal?.aborted).toBe(false);
-    await act(async () => storage.setState({ machines: { [machine.id]: { ...machine, active: false, activeAt: 0 } },
-        machineListByServerId: { [lifetime.scope.serverId]: [{ ...machine, active: false, activeAt: 0 }] } }));
+    await act(async () => { reportMachineOffline(machine.id); });
     await flushHookEffects();
     expect(registration.lifecycle.signal.aborted).toBe(true);
     expect(pluginBoundary.signal?.aborted).toBe(true);
     expect(composition.read(address)).toBeNull();
     expect(lifetime.isCurrent()).toBe(true);
     expect(pluginBoundary.peerCleanupFinished).toBe(false);
-    pluginBoundary.pending.resolve('late');
-    await expect(pendingAction).resolves.toMatchObject({ ok: false });
+    await expect(dispatch()).resolves.toMatchObject({ ok: false });
+    pluginBoundary.pending.resolve('completed-effect');
+    await expect(pendingAction).resolves.toEqual({ ok: true, result: 'completed-effect' });
     pluginBoundary.peerCleanupGate.resolve();
     await flushHookEffects({ cycles: 12 });
     expect(composition.read(address)).toBeNull();
