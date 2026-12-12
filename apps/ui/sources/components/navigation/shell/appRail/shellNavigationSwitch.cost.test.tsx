@@ -141,7 +141,11 @@ describe('shell navigation & session-switch render cost', () => {
         const screen = await renderScreen(renderTree('s1', '/'));
         const rendersAfterMount = renders;
         const initialLocation = observed.location;
-        expect(initialLocation?.railEntryId).toBe('sessions');
+        expect(initialLocation).toMatchObject({
+            railEntryId: 'sessions',
+            selectedRailEntryId: null,
+            column: { kind: 'builtin', id: 'sessions' },
+        });
 
         for (const sessionId of ['s2', 's3', 's4', 's5', 's6']) {
             await screen.update(renderTree(sessionId, '/'));
@@ -178,7 +182,11 @@ describe('shell navigation & session-switch render cost', () => {
         const screen = await renderScreen(renderTree('s1'));
         const rendersAfterMount = renders;
         const initialLocation = observed.location;
-        expect(initialLocation?.railEntryId).toBe('sessions');
+        expect(initialLocation).toMatchObject({
+            railEntryId: 'sessions',
+            selectedRailEntryId: null,
+            column: { kind: 'builtin', id: 'sessions' },
+        });
 
         for (const sessionId of ['s2', 's3', 's4', 's5']) {
             await screen.update(renderTree(sessionId));

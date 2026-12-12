@@ -334,7 +334,6 @@ export const AppRailBotPin = React.memo(function AppRailBotPin(
           accessibilityLabel={label}
           tooltip={name}
           tooltipPlacement={side}
-          selected={active}
           onLongPress={openMenu}
           onContextMenu={event => {
             if (event && typeof event === 'object') {

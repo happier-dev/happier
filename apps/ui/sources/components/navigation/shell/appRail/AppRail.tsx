@@ -131,7 +131,7 @@ export function useAppRailModel() {
         const entry = pressed.current;
         if (entry?.id === id) activate(entry);
     }, [activate]);
-    const [shownId, selectDestination] = useHappierTabSelection(location.railEntryId ?? '', navigateTo);
+    const [shownId, selectDestination] = useHappierTabSelection(location.selectedRailEntryId ?? '', navigateTo);
     const activeId = shownId || null;
     const open = React.useCallback((entry: AppRailEntry) => {
         if (entry.activation !== 'navigate') {

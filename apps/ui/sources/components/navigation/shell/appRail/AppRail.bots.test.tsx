@@ -229,7 +229,7 @@ describe('AppRail Bots', () => {
     expect(readMoreTop(screen)).toBe(firstTop);
   });
 
-  it('selects the pinned Bot from the workspace before Expo mirrors navigation and clears it on Search return', async () => {
+  it('leaves selection to the open Session row even when the Session is pinned as a Bot', async () => {
     const entries = railWithPinnedBot();
     const bot = entries.bots[0]!;
     const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
@@ -253,10 +253,9 @@ describe('AppRail Bots', () => {
     );
     const screen = await renderScreen(render(workspace));
     await act(async () => screen.findByTestId('app-rail')?.props.onLayout?.(layout(810)));
-    expect(screen.findHostByTestId(`app-rail:${bot.id}`)?.props['aria-pressed']).toBe(true);
-    await screen.update(render({ ...workspace, state: createWorkspaceState({ id: 'search-tab',
-      target: { kind: 'search', params: {} }, pinned: false, preview: false }) }));
-    expect(screen.findHostByTestId(`app-rail:${bot.id}`)?.props['aria-pressed']).toBe(false);
+    const pin = screen.findHostByTestId(`app-rail:${bot.id}`);
+    expect(pin).toBeTruthy();
+    expect(pin?.props['aria-pressed']).not.toBe(true);
   });
 
   it('keeps Bot attention contextual without another global numeric badge', async () => {

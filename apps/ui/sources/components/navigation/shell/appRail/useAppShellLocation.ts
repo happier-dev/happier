@@ -15,6 +15,7 @@ import { resolveAppShellLocation, type AppShellLocation } from './appRailModel';
 function isSameAppShellLocation(left: AppShellLocation, right: AppShellLocation): boolean {
     return left.current === right.current
         && left.railEntryId === right.railEntryId
+        && left.selectedRailEntryId === right.selectedRailEntryId
         && left.column === right.column;
 }
 
@@ -26,22 +27,18 @@ export function useAppShellLocation(): Readonly<{
     const catalog = useCompactAppDestinations();
     const sectionPathname = useWorkspaceSectionPathname();
     const expoPathname = usePathname();
-    // Subscribe to the focused workspace pathname via a narrow store selector so switching sessions
-    // inside the same section (or when sectionPathname already owns the section) causes 0 re-renders.
-    const selectWorkspaceLocation = React.useCallback((focusedPathname: string | null): AppShellLocation | null => {
-        if (sectionPathname !== null || focusedPathname === null) return null;
-        return resolveAppShellLocation(catalog, focusedPathname);
-    }, [catalog, sectionPathname]);
-    const workspaceLocation = useWorkspaceFocusedPathnameSelector(selectWorkspaceLocation);
+    // A Session switch within this section keeps the same projection and skips a shell render.
+    const selectLocation = React.useCallback((focusedPathname: string | null): AppShellLocation => {
+        const pathname = focusedPathname || expoPathname;
+        return resolveAppShellLocation(catalog, sectionPathname ?? pathname, pathname);
+    }, [catalog, expoPathname, sectionPathname]);
+    const projectedLocation = useWorkspaceFocusedPathnameSelector(selectLocation);
     const previousLocationRef = React.useRef<AppShellLocation | null>(null);
     const location = React.useMemo(() => {
-        const next = sectionPathname !== null
-            ? resolveAppShellLocation(catalog, sectionPathname)
-            : workspaceLocation ?? resolveAppShellLocation(catalog, expoPathname);
         const previous = previousLocationRef.current;
-        if (previous && isSameAppShellLocation(previous, next)) return previous;
-        previousLocationRef.current = next;
-        return next;
-    }, [catalog, expoPathname, sectionPathname, workspaceLocation]);
+        if (previous && isSameAppShellLocation(previous, projectedLocation)) return previous;
+        previousLocationRef.current = projectedLocation;
+        return projectedLocation;
+    }, [projectedLocation]);
     return React.useMemo(() => ({ catalog, location }), [catalog, location]);
 }

@@ -10,6 +10,7 @@ import {
     type BuiltinAppShellColumnId,
     type CompactAppDestination,
 } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { matchWorkspaceDestinationRoute } from '@/components/appShell/workspace/workspaceRoutes';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { t } from '@/text';
 import type { NavigationDefaultPlacement, NavigationPlacement } from '@/sync/domains/settings/navigationPlacement';
@@ -201,8 +202,10 @@ export function resolveAppRailEntryColumn(entry: AppRailEntry): AppShellShownCol
 export type AppShellLocation = Readonly<{
     /** The open destination. */
     current: CompactAppDestination | null;
-    /** The rail entry that is open: the current destination, or the owner of the column it is placed in. */
+    /** The enclosing section, including while a Session is focused in it. */
     railEntryId: string | null;
+    /** The destination to paint as selected. Session occurrences have their own row selection. */
+    selectedRailEntryId: string | null;
     /** The column beside the page. */
     column: AppShellColumn;
 }>;
@@ -211,15 +214,19 @@ export type AppShellLocation = Readonly<{
 export function resolveAppShellLocation(
     catalog: readonly CompactAppDestination[],
     pathname: string,
+    focusedPathname: string = pathname,
 ): AppShellLocation {
     const current = resolveCurrentAppDestination(catalog, pathname);
-    if (current === null) return { current: null, railEntryId: null, column: NO_COLUMN };
+    if (current === null) return { current: null, railEntryId: null, selectedRailEntryId: null, column: NO_COLUMN };
+    const focusedRoute = matchWorkspaceDestinationRoute(focusedPathname)?.routeKey;
+    const sessionFocused = focusedRoute === 'session/[id]' || focusedRoute?.startsWith('session/[id]/') === true;
     if (current.placement.kind === 'column') {
         const columnId = current.placement.column;
         const owner = catalog.find((destination) => destination.kind === 'builtin' && destination.column === columnId);
-        return { current, railEntryId: owner?.id ?? null, column: builtinAppShellColumn(columnId) };
+        const railEntryId = owner?.id ?? null;
+        return { current, railEntryId, selectedRailEntryId: sessionFocused ? null : railEntryId, column: builtinAppShellColumn(columnId) };
     }
-    return { current, railEntryId: current.id, column: resolveAppRailEntryColumn(current) ?? NO_COLUMN };
+    return { current, railEntryId: current.id, selectedRailEntryId: sessionFocused ? null : current.id, column: resolveAppRailEntryColumn(current) ?? NO_COLUMN };
 }
 
 /** Rail pins reorder the shared pin order, including pins that only appear in the Sessions list. */
