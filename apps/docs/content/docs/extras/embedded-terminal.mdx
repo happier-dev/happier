@@ -88,7 +88,9 @@ services run in a new terminal tab.
 In 0.3 development builds with Local services enabled, open the running-programs pill in the
 session header to see discovered programs from the session's terminals, including workers that
 do not listen on a port. Use **Open preview** on a supported HTTP service to open its private
-preview, or **Stop** on a program row to stop that process.
+preview, or **Stop** on a program row to stop that process. **Stop all** tries each
+running program in this Session. The panel shows which individual program needs
+attention if any stop fails.
 
 **Restart** is available when the terminal has a recorded launch command. It runs that command
 again in the same session terminal with the original working directory and environment. To restart
