@@ -53,7 +53,8 @@ async function createForegroundConnectedAccountFixture(accountIds: readonly stri
   const content = sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain',
     payload: { v: 1, values: agentId === 'anthropic' ? { token: 'synthetic-selected-anthropic-key' } : agentId === 'muse'
       ? museCredentialValues ?? { credentialMode: 'manual', inferenceKey: 'synthetic-selected-muse-key' }
-      : { accessToken: 'work-access', refreshToken: 'work-refresh', idToken: 'work-id', providerAccountId: 'work-account' } },
+      : { accessToken: 'work-access', refreshToken: 'work-refresh', idToken: 'work-id', providerAccountId: 'work-account',
+          ...(agentId === 'claude' ? { organizationUuid: 'work-org' } : {}) } },
     randomBytes: length => new Uint8Array(length),
   });
   const otherMuseContent = agentId === 'muse' ? sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain',

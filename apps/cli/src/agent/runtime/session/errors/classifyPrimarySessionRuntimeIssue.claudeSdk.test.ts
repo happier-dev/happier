@@ -4,6 +4,9 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
+import { createAgentNativeHomeReadService } from '@/agent/runtime/nativeHomeFileService';
+import { withRealForegroundAdmissionFixture } from '@/daemon/agentRuntime/foregroundAdmission.testkit';
+import { createClaudeForegroundConnectedAccountFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.codexConnectedServices.testkit';
 import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
 import { buildRecoveryIntentFromUsageLimitIssue } from '@/session/usageLimitRecoveryControls/buildUsageLimitRecoveryIntent';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -22,6 +25,80 @@ import { createNativeAgentSessionOperations, resolveNativeAgentSessionNativeHome
 import { createSessionTurnLifecycle } from '../turn/lifecycle';
 
 describe('Claude SDK quota failure through the primary runtime issue owner', () => {
+  it('attributes measured exhaustion and recovery to the materialized single-profile credential', async () => {
+    const account = await createClaudeForegroundConnectedAccountFixture();
+    const sessionId = 'single-profile-quota';
+    const turnId = 'single-profile-turn';
+    const resetAtMs = Math.floor(Date.now() / 1000) * 1000 + 60_000;
+    try {
+      await withRealForegroundAdmissionFixture({ runtimeOptions: account.runtimeOptions }, async fixture => {
+        const admission = await fixture.prepare({
+          agentId: 'claude', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+          connectedServices: account.connectedServices,
+        }, await account.dependenciesFor(fixture.runtime.registry, fixture.directory));
+        if (!admission.ok) throw new Error(admission.error.code);
+        const claimed = await admission.prepared.claim({
+          canonicalSessionId: sessionId, httpPort: 40123, foregroundSatisfiedProfileSecretRequirementNames: [],
+        });
+        if (!claimed.ok) throw new Error(claimed.error.code);
+        const root = claimed.environment.CLAUDE_CONFIG_DIR;
+        if (!root) throw new Error('Claude native home was not prepared');
+        const nativeHome = createAgentNativeHomeReadService({
+          root, declaredFileIds: AGENT_STATE_SHARING_DESCRIPTOR.authIsolation.secretEntries,
+        });
+        if (!nativeHome) throw new Error('Claude native home is unreadable');
+
+        const exec = createSdkExecFixture();
+        const base = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+        const ctx = { ...base, agentRuntime: { ...base.agentRuntime, nativeHome } };
+        const directory = fixture.directory;
+        const launchEnv = claimed.environment;
+        const operations = createClaudeAgentSdkTurnOperations({
+          ctx, directory, launchEnv, happierSessionId: sessionId, permissionMode: 'default',
+        });
+        const native = createClaudeNativeSessionRuntimeFromOperations(operations, { kind: 'create', sessionId,
+          cwd: directory, launchEnvironment: { values: launchEnv, unset: [] } }, {
+          services: { exec: exec.service }, session: { services: {
+            activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+          } },
+        } as unknown as AgentSessionRuntimeContext);
+        const failures: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>[] = [];
+        native.watch(event => { if (event.kind === 'turn-failed') failures.push(event); });
+        try {
+          await expect(native.send({ inputIds: ['single-profile-input'], input: { text: 'prompt' },
+            delivery: { kind: 'newTurn', turnId } })).resolves.toEqual({ status: 'admitted' });
+          await exec.emit({ type: 'rate_limit_event', rate_limit_info: {
+            status: 'rejected', rateLimitType: 'five_hour',
+            unifiedWindows: { five_hour: { utilization: 1, resetsAt: resetAtMs / 1000 } },
+          } });
+          await exec.emit({ type: 'result', subtype: 'error_during_execution', is_error: true,
+            session_id: 'native-single-profile', apiErrorStatus: 429, error: 'rate_limit_error', errors: ['Usage limit reached'],
+            quotaLimits: { providerLimitId: 'five_hour', utilization: 100, resetAtMs },
+          });
+          await vi.waitFor(() => expect(failures).toHaveLength(1));
+          const failure = failures[0]!;
+          const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'claude',
+            occurredAt: Date.now(), error: failure.diagnostic });
+          const intent = buildRecoveryIntentFromUsageLimitIssue({ issue, connectedServices: account.connectedServices });
+          const serviceId = 'happier.agent.claude/claude-subscription';
+          expect({ diagnostic: failure.diagnostic, issue, intent }).toMatchObject({
+            diagnostic: { details: { runtimeAuthClassification: { profileId: 'work', groupId: null,
+              expectedCredentialRevision: account.revision, sourceProviderAccountId: 'work-account',
+              sourceProviderOrganizationId: 'work-org' } } },
+            issue: { code: 'usage_limit', usageLimit: {
+              connectedService: { serviceId, profileId: 'work', groupId: null }, resetAtMs, effectiveMeterId: 'five_hour',
+              allWindows: [{ meterId: 'five_hour', remainingPct: 0, resetAtMs }],
+            } },
+            intent: { status: 'waiting', resetAtMs, selectedAuth: { kind: 'profile', serviceId, profileId: 'work' } },
+          });
+        } finally { await native.dispose('session_closed'); }
+      });
+    } finally {
+      await account.cleanup();
+      vi.restoreAllMocks();
+    }
+  });
+
   it.each(['selected home', 'selected home and config source'] as const)(
     'carries the issued profile and measured SDK window into the durable failed turn with %s',
     async homeLayout => withTempDir('happier-claude-measured-quota-', async cwd => {
