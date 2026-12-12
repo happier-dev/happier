@@ -45,6 +45,8 @@ export const ValueFieldSelect = React.memo(function ValueFieldSelect(props: Read
      * edge, so long choices ("Caddy on vps-2 · public") read whole instead of truncating in a capped menu.
      */
     fill?: boolean;
+    /** Explicit field box span (`column` matches configuration-row fields: 240px inline, full width stacked). */
+    fieldSpan?: 'content' | 'column' | 'row' | 'intrinsic';
     /** The field's words while nothing is chosen; without it the first choice stands in. */
     placeholder?: string;
     /** A search field atop the menu, for a list long enough to look through (a person's Projects). */
@@ -127,7 +129,7 @@ export const ValueFieldSelect = React.memo(function ValueFieldSelect(props: Read
                         chevronColor: theme.colors.text.secondary,
                         field: resolveFieldBoxColors(theme, props.invalid ? 'invalid' : 'idle'),
                         leading: selected?.icon,
-                        fieldSpan: props.fill ? 'row' : props.compact ? 'intrinsic' : 'content',
+                        fieldSpan: props.fieldSpan ?? (props.fill ? 'row' : props.compact ? 'intrinsic' : 'content'),
                     })}
                 </HappierPressable>
             )}

@@ -633,6 +633,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       }))}
       selectedId={owner.selectedTargetKey}
       onSelect={forge.chooseTarget}
+      fieldSpan="column"
     />
   ) : null;
   const forgeFailure = forge.catalogFailure
@@ -1217,16 +1218,20 @@ export const NewAppScreen = React.memo(function NewAppScreen(
             subtitleLines={0}
             {...(forgeChoice ? { accessoryLayout: 'adaptive' as const } : {})}
             rightElement={forgeChoice ?? forgeRepair}
+            bottomElement={forgeOwnerChoice ? (
+              <View style={styles.repositoryOwnerRow}>
+                <Item
+                  testID="newApp.repositoryOwner"
+                  title={t('files.sourceControlOperations.update.publishRepository.ownerLabel')}
+                  accessoryLayout="adaptive"
+                  fieldAccessory
+                  showChevron={false}
+                  showDivider={false}
+                  rightElement={forgeOwnerChoice}
+                />
+              </View>
+            ) : undefined}
           />
-          {forgeOwnerChoice ? (
-            <Item
-              testID="newApp.repositoryOwner"
-              title={t('files.sourceControlOperations.update.publishRepository.ownerLabel')}
-              accessoryLayout="adaptive"
-              showChevron={false}
-              rightElement={forgeOwnerChoice}
-            />
-          ) : null}
           {forgeFailure ? (
             <AttentionBanner testID={forge.catalogFailure ? 'newApp.forge.catalogUnavailable' : 'newApp.forge.describeUnavailable'}
               tone="warning" announce="status" title={t('common.unavailable')} details={[forgeFailure]}
@@ -1634,6 +1639,7 @@ const styles = StyleSheet.create((theme) => ({
   ways: { gap: theme.space.s8, paddingTop: theme.space.s20, paddingHorizontal: theme.space.s16 },
   waysEntries: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
   forgeRepair: { alignItems: 'flex-end', paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s12 },
+  repositoryOwnerRow: { marginHorizontal: -PAGE_LIST_METRICS.rowPaddingHorizontalPx },
   startNewStack: { gap: theme.space.s8 },
 
   phoneFooter: { gap: theme.space.s8 },
