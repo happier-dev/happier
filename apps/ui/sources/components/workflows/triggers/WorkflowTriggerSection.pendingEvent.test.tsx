@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { act } from 'react-test-renderer';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { Modal } from '@/modal';
 import { t } from '@/text';
 
 import { WorkflowTriggerSection } from './WorkflowTriggerSection';
@@ -88,6 +90,40 @@ it('keeps an unresolved event starter distinct from a scheduled workflow', async
   const clientId = incomplete.pending[0]!.clientId;
   expect(screen.findAllByTestId(`example-trigger:new:${clientId}-starts.trigger`).map(node => node.props.accessibilityLabel))
     .toContain(`${t('workflows.triggers.card.when')}: Pull request checks failed`);
+});
+
+it('keeps a configured Event draft off until the person confirms turning it on', async () => {
+  const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const onChangeDraft = vi.fn();
+  const screen = await renderScreen(
+    <WorkflowTriggerSection
+      testIDPrefix="observed" set={null}
+      draft={{ adds: [{ clientId: 'folder', trigger: {
+        kind: 'pluginEvent', enabled: false, eventRef: { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' },
+        sourceInstanceId: 'folder', sourceContractVersion: 1, sourceConfig: { directoryPath: '/files/inbox' },
+        displayLabel: '/files/inbox', filter: null, maximumObservationAgeMs: null,
+        observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+          machineId: 'event-machine', pluginId: 'happier.machine.services', materializationId: 'folder-watcher',
+        } },
+      } }], updates: {}, removes: [] }}
+      onChangeDraft={onChangeDraft} status="ready" onRetry={vi.fn()} stepsUnsaved
+      whereTarget={null} whereSummary={null} inputs={[]}
+    />,
+  );
+  try {
+    const change = screen.findByTestId('observed-trigger:new:folder-toggle')?.props.onValueChange;
+    expect(typeof change).toBe('function');
+    await act(async () => { change(true); });
+    expect(onChangeDraft).not.toHaveBeenCalled();
+    await act(async () => { change(true); });
+    expect(onChangeDraft).toHaveBeenCalledOnce();
+    expect(onChangeDraft).toHaveBeenCalledWith(expect.objectContaining({ adds: [expect.objectContaining({
+      clientId: 'folder', trigger: expect.objectContaining({ enabled: true, sourceInstanceId: 'folder' }),
+    })] }));
+  } finally {
+    confirm.mockRestore();
+    await screen.unmount();
+  }
 });
 
 

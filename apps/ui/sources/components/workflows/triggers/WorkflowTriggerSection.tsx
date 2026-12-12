@@ -38,6 +38,7 @@ import { useMachineDisplayNamesById, useServerScopedMachineLabel } from '@/sync/
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
@@ -262,6 +263,17 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const { theme } = useUnistyles();
 
     const change = props.onChangeDraft;
+    const toggleEnabled = useEventCallback((row: WorkflowTriggerRowModel) => {
+        if (props.accountLifetime?.isCurrent() === false || !rows.includes(row) || edits[row.key] !== undefined) return;
+        if (row.kind === 'saved') {
+            change(editWorkflowTriggerDraft(props.draft, { kind: 'update', triggerId: row.triggerId, enabled: !row.enabled }));
+            return;
+        }
+        const add = props.draft.adds.find(candidate => candidate.clientId === row.clientId);
+        if (add) change(editWorkflowTriggerDraft(props.draft, {
+            kind: 'add', clientId: row.clientId, trigger: { ...add.trigger, enabled: !row.enabled },
+        }));
+    });
     const sessionContext = props.startContext?.session;
     const lifetimeSessionId = sessionContext?.subject.sessionId ?? props.set?.scopeSessionId ?? undefined;
     // One Runs on per trigger set: a pending change, the set's, or the editor's Where for a new set.
@@ -451,14 +463,16 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                         change(removeWorkflowTriggerRow(props.draft, rowRef(row)));
                     }}
                     {...(edited !== undefined ? {} : { onToggleEnabled: () => {
-                        if (row.kind === 'saved') {
-                            change(editWorkflowTriggerDraft(props.draft, { kind: 'update', triggerId: row.triggerId, enabled: !row.enabled }));
+                        if (row.enabled || row.trigger.kind !== 'pluginEvent') {
+                            toggleEnabled(row);
                             return;
                         }
-                        const add = props.draft.adds.find(candidate => candidate.clientId === row.clientId);
-                        if (add) change(editWorkflowTriggerDraft(props.draft, {
-                            kind: 'add', clientId: row.clientId, trigger: { ...add.trigger, enabled: !row.enabled },
-                        }));
+                        const confirmText = t('workflows.events.turnOn');
+                        void Modal.confirm(confirmText, t('workflows.events.turnOnDescription', {
+                            event: formatTriggerSummary(row.trigger),
+                        }), { confirmText }).then(confirmed => {
+                            if (confirmed) toggleEnabled(row);
+                        });
                     } })}
                     {...(props.presentation !== 'sentence' && row.kind === 'saved' && props.set ? {
                         onToggleHistory: () => toggleHistory(row.key),

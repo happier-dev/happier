@@ -489,6 +489,8 @@ export const en = {
         automate: 'Automate this…',
         automatePluginEvent: 'Automate this event',
         eventDraftUnavailable: 'This event’s retained source could not be opened. Open a newer event or set up a source in a new workflow.',
+        turnOn: 'Turn on',
+        turnOnDescription: ({ event }: { event: string }) => `${event}. Once you save, matching events will start this workflow.`,
         openSession: 'Open session',
         openRun: 'Open run',
         someMachine: 'A Machine',
