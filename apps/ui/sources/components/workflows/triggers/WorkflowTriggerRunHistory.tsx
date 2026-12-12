@@ -488,7 +488,6 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
         automation?.triggers.find(trigger => trigger.id === props.triggerId), automation?.enabled,
     );
     const isCurrentRoute = useEventCallback(() => read.accountLifetime?.isCurrent() === true);
-    useReportTriggerHistoryRuns(props.automationId, read.runIds);
     const serverId = read.serverId;
     const nextRunAt = props.nextRunAt ?? null;
     const readNextRefresh = React.useCallback((nowMs: number) => readNextScheduledRunRefreshAtMs(nextRunAt, nowMs), [nextRunAt]);
@@ -504,6 +503,10 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
     })?.summary ?? (latest?.origin.kind === 'automation' && latest.origin.cause === undefined ? latest : undefined);
     const spent = spentTrigger ? presentSpentOnceSchedule(spentTrigger, occurrence?.state) : null;
     const matchingDispositions = read.triggerDispositions?.length ? read.triggerDispositions : null;
+    const linkedRunIds = React.useMemo(() => new Set(matchingDispositions?.flatMap(entry => entry.runId ? [entry.runId] : [])),
+        [matchingDispositions]);
+    const listedRunIds = React.useMemo(() => [...new Set([...read.runIds, ...linkedRunIds])], [read.runIds, linkedRunIds]);
+    useReportTriggerHistoryRuns(props.automationId, listedRunIds);
     const filteredDispositions = React.useMemo(() => {
         if (!matchingDispositions) return null;
         return matchingDispositions.filter(entry => matchesDispositionFilter(entry, dispositionFilter));
@@ -550,7 +553,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
         {/* History's Runs are rows of its page section wherever the section is hosted (the editor's When card,
             a Session's or the Account's triggers): flat on the section's edge, and on a narrow row their name and
             progress wrap rather than clip (QA-LAYOUT H1). */}
-        {serverId !== null ? <ListPresentationProvider value="page">{read.rows.map(row => <WorkflowRunWindowRow
+        {serverId !== null ? <ListPresentationProvider value="page">{read.rows.filter(row => !linkedRunIds.has(row.id)).map(row => <WorkflowRunWindowRow
             key={row.id} row={row} serverId={serverId} accountLifetime={read.accountLifetime}
             fallbackName={props.triggerName} inTriggerHistory
             outcomeStated={spent !== null && spent.state !== 'unknown' && row.id === occurrence?.id} testID={`session-work-trigger-history-row:${row.id}`} />)}</ListPresentationProvider> : null}
@@ -618,9 +621,10 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                                     : dispositionStyles.outcomeMuted;
 
                         const rowTestId = `session-work-trigger-history:${props.automationId}-disposition:${entry.id}`;
+                        const linkedRunId = entry.runId;
                         const open = openOverrides.get(entry.id) ?? entry.disposition === 'failed';
-                        const failedRun = open && entry.disposition === 'failed' && entry.runId
-                            ? read.rows.find((row) => row.id === entry.runId)?.summary ?? null
+                        const failedRun = open && entry.disposition === 'failed' && linkedRunId
+                            ? read.rows.find((row) => row.id === linkedRunId)?.summary ?? null
                             : null;
 
                         return (
@@ -696,6 +700,10 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                                 {open ? (
                                     <View style={[dispositionStyles.why, isWide ? dispositionStyles.whyWide : null]}>
                                         <DispositionChain entry={entry} quietOutcome={quietOutcome} testID={`${rowTestId}-chain`} />
+                                        {linkedRunId && serverId !== null ? <ToolbarButton
+                                            testID={`${rowTestId}-open-run`} label={t('workflows.events.openRun')}
+                                            onPress={() => router.push(createWorkflowRunRoute({ kind: 'occurrence',
+                                                automationId: entry.automationId, runId: linkedRunId }, serverId) as never)} /> : null}
                                         {failedRun !== null && read.accountLifetime !== null ? (
                                             <DispositionFailedRecovery
                                                 run={failedRun}
