@@ -271,17 +271,20 @@ describe('MachineStorageTab', () => {
         expect(historyWatches()).toHaveLength(1);
     });
 
-    it('sets Never for writable native history through the Machine Action and keeps Agent logs browsable', async () => {
+    it.each([
+        { inventory: 'available', unavailable: false },
+        { inventory: 'unavailable', unavailable: true },
+    ])('sets Never for writable native history when inventory is $inventory', async ({ unavailable }) => {
         const claude = { agentId: 'claude', sourceKey: 'native' };
         const opencode = { agentId: 'opencode', sourceKey: 'native' };
         const status: LocalHistoryStatusResultV1 = {
             sources: [
                 { source: { agentId: 'codex', sourceKey: 'default' }, label: 'Codex', storage: 'files',
-                    canKeep: true, retention: null, olderThanDays: 90, count: 0, sizeBytes: 0 },
-                { source: claude, label: 'Claude Code', storage: 'files', canKeep: true, olderThanDays: null, count: 0, sizeBytes: 0,
+                    canKeep: true, retention: null, olderThanDays: 90, count: unavailable ? null : 0, sizeBytes: unavailable ? null : 0 },
+                { source: claude, label: 'Claude Code', storage: 'files', canKeep: true, olderThanDays: null, count: unavailable ? null : 0, sizeBytes: unavailable ? null : 0,
                     retention: { currentDays: 30, never: false, defaultDays: 30, minDays: 1, presets: [30], neverDays: 36500, writable: true } },
                 { source: opencode, label: 'OpenCode', storage: 'database', canKeep: false,
-                    retention: null, olderThanDays: null, count: 1, sizeBytes: null },
+                    retention: null, olderThanDays: null, count: unavailable ? null : 1, sizeBytes: null },
             ],
             keptDueAtMs: null,
         };
@@ -293,12 +296,16 @@ describe('MachineStorageTab', () => {
         const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {}, rpc => {
             if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
             if (rpc.method === LOCAL_HISTORY_ACTION.status) return status;
-            if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows: [row], nextCursor: null, totalCount: 1 };
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) {
+                if (unavailable) throw new RpcError('Inventory unavailable', 'agent_unavailable');
+                return { rows: [row], nextCursor: null, totalCount: 1 };
+            }
             if (rpc.method === LOCAL_HISTORY_ACTION.setRetention && rpc.payload?.days === 'never') {
                 return { currentDays: 36500, never: true };
             }
         });
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Native OpenCode log'));
+        const inventoryLabel = unavailable ? t('machineStorage.localHistory.failed') : 'Native OpenCode log';
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(inventoryLabel));
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Claude Code'));
         expect(screen.findByTestId('local-history-retention-codex-default-switch')).toBeNull();
         await screen.pressByTestIdAsync('local-history-retention-claude-native-period.trigger');
@@ -310,7 +317,7 @@ describe('MachineStorageTab', () => {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.neverDescription', {
             label: 'Claude Code', period: t('machineStorage.localHistory.years', { years: 100 }),
         })));
-        expect(screen.getTextContent()).toContain('Native OpenCode log');
+        expect(screen.getTextContent()).toContain(inventoryLabel);
         expect(screen.getTextContent()).not.toContain(t('machineStorage.localHistory.databaseDelete'));
     });
 
