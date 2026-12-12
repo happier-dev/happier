@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { useMachinesRailSeen, writeMachinesRailSeen } from '@/sync/domains/state/machineAdministrationUiState';
+import { writeMachinesRailSeen } from '@/sync/domains/state/machineAdministrationUiState';
 import { t } from '@/text';
 import type { KeyboardCommandId } from '@/keyboard/types';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
@@ -34,7 +34,7 @@ export const AppRailMachines = React.memo(function AppRailMachines(props: Readon
 }>) {
     const rail = useMachinesRailSignal();
     const side = useAppRailPopoverSide();
-    const seen = useMachinesRailSeen(rail.fleet.accountScope);
+    const seen = rail.seen;
     const scopeKey = rail.fleet.accountScope ? serverAccountScopeKeySuffix(rail.fleet.accountScope) : null;
     const title = t('settings.machines');
     const label = rail.detail ? `${title} · ${rail.detail}` : title;

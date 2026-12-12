@@ -1,8 +1,6 @@
 import type { WidgetSizeV1 } from '@happier-dev/protocol/widgets';
 import * as React from 'react';
-import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { projectMachineResourceSummaryV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
 import { MachineSummaryStrip } from '@/components/machines/summary/MachineSummaryStrip';
@@ -15,9 +13,8 @@ import { NetworkTile } from '@/components/machines/vitals/NetworkTile';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { MachineVitalsRange } from '@/sync/domains/machines/resources/machineRpc';
 import { useMachineResourceLiveDemand } from '@/sync/domains/machines/resources/useMachineResourceLiveDemand';
-import { useMachineResourceSummary } from '@/sync/domains/machines/resources/useMachineResourceSummary';
-import { EMPTY_MACHINE_RESOURCE_STATE, machineResourceStore } from '@/sync/domains/machines/resources/machineResourceStore';
-import { useMachineDaemonReadTarget } from '@/sync/domains/machines/useMachineDaemonReadTarget';
+import { narrowToVolume, useMachineResourceSummary } from '@/sync/domains/machines/resources/useMachineResourceSummary';
+import { retryMachineResourceSummaries } from '@/sync/domains/machines/resources/retryMachineResourceSummaries';
 import { resolveMetricWarningTone } from '@/components/machines/vitals/machineVitalsPresentation';
 import { useWidgetFrameBodyIdentity, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { t } from '@/text';
@@ -202,40 +199,25 @@ function MetricSmall(
     detail: 'summary',
     enabled: props.facts.online === true,
   });
-  const machineAvailability = useMachineResourceSummary(props.target);
-  // The summary transport already retains the full sample. Selection is a passive projection of
-  // those same bytes, not a second live demand or an overview/history read for a Small widget.
-  const readTarget = useMachineDaemonReadTarget(props.target);
-  const key = React.useMemo(() => ({ ...readTarget.key, view: 'summary' as const }), [readTarget.key]);
-  const subscribe = React.useCallback((listener: () => void) => machineResourceStore.observe(key, listener), [key]);
-  const getSnapshot = React.useCallback(() => readTarget.accountMatches ? machineResourceStore.getState(key) : EMPTY_MACHINE_RESOURCE_STATE, [key, readTarget.accountMatches]);
-  const state = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const machineAvailability = useMachineResourceSummary(
+    props.target,
+    props.config.metric === 'disk_free' ? props.config.volume : null,
+  );
   const availability = React.useMemo(() => {
-    if (machineAvailability?.kind !== 'reporting' || !machineAvailability.summary) return machineAvailability;
-    let summary = machineAvailability.summary;
-    if (props.config.metric === 'disk_free' && props.config.volume && state.snapshot?.sample) {
-      const volumeId = props.config.volume;
-      const attention = machineAvailability.attention ?? state.snapshot.attention;
-      summary = projectMachineResourceSummaryV1({ ...state.snapshot,
-        sample: narrowToVolume(state.snapshot.sample, volumeId),
-        ...(attention ? { attention: { ...attention, reasons: attention.reasons.filter(reason =>
-          (reason.kind !== 'disk_full' && reason.kind !== 'disk_nearly_full') || reason.volumeId === volumeId) } } : {}),
-      }) ?? summary;
-    }
     const warnAbove = props.config.warnAbove;
-    if (warnAbove !== null) {
-      if (props.config.metric === 'cpu') summary = { ...summary, cpu: { ...summary.cpu,
-        tone: resolveMetricWarningTone(summary.cpu.tone, summary.cpu.busyPct, warnAbove) } };
-      if (props.config.metric === 'memory' || props.config.metric === 'disk_free') {
-        const metric = props.config.metric === 'memory' ? 'memory' : 'disk';
-        const value = summary[metric];
-        const usedPct = value.totalBytes !== null && value.totalBytes > 0 && value.availableBytes !== null
-          ? (value.totalBytes - value.availableBytes) / value.totalBytes * 100 : null;
-        summary = { ...summary, [metric]: { ...value, tone: resolveMetricWarningTone(value.tone, usedPct, warnAbove) } };
-      }
+    if (machineAvailability?.kind !== 'reporting' || !machineAvailability.summary || warnAbove === null) return machineAvailability;
+    let summary = machineAvailability.summary;
+    if (props.config.metric === 'cpu') summary = { ...summary, cpu: { ...summary.cpu,
+      tone: resolveMetricWarningTone(summary.cpu.tone, summary.cpu.busyPct, warnAbove) } };
+    if (props.config.metric === 'memory' || props.config.metric === 'disk_free') {
+      const metric = props.config.metric === 'memory' ? 'memory' : 'disk';
+      const value = summary[metric];
+      const usedPct = value.totalBytes !== null && value.totalBytes > 0 && value.availableBytes !== null
+        ? (value.totalBytes - value.availableBytes) / value.totalBytes * 100 : null;
+      summary = { ...summary, [metric]: { ...value, tone: resolveMetricWarningTone(value.tone, usedPct, warnAbove) } };
     }
     return { ...machineAvailability, summary };
-  }, [machineAvailability, props.config.metric, props.config.volume, props.config.warnAbove, state.snapshot]);
+  }, [machineAvailability, props.config.metric, props.config.warnAbove]);
   const freshness: MachineWidgetFreshness = props.facts.online === false
     ? { kind: 'offline' }
     : availability?.kind === 'reporting' &&
@@ -265,7 +247,7 @@ function MetricSmall(
       />
     );
   }
-  if (availability?.kind === 'unavailable') return <MachineWidgetState kind="error" diagnosticCode={availability.errorCode} onRetry={() => machineResourceStore.retry(key)} testID={props.testID} />;
+  if (availability?.kind === 'unavailable') return <MachineWidgetState kind="error" diagnosticCode={availability.errorCode} onRetry={() => retryMachineResourceSummaries([props.target])} testID={props.testID} />;
   return (
     <MachineWidgetColumn testID={props.testID}>
       <HappierPressable
@@ -437,15 +419,3 @@ const METRIC_TILE_ROOM: Readonly<Record<WidgetSizeV1, VitalsTileRoom>> = Object.
   tall: { layout: 'stack', instruments: 'all', chartMaximum: true, inset: false, chart: 'plot', fill: true, title: false },
   large: { layout: 'stack', instruments: 'all', chartMaximum: true, inset: false, chart: 'plot', fill: true, title: false },
 });
-
-/** Disk free on one chosen volume; a missing selection stays unmeasured, never another disk. */
-export function narrowToVolume(
-  sample: MachineVitalsSampleV1,
-  volumeId: string | null,
-): MachineVitalsSampleV1 {
-  if (!volumeId || !sample.disk.reported) return sample;
-  const volumes = sample.disk.volumes.filter(
-    (volume) => volume.id === volumeId,
-  );
-  return { ...sample, disk: { ...sample.disk, homeVolumeId: volumeId, volumes } };
-}

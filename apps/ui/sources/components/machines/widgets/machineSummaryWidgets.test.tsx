@@ -97,7 +97,8 @@ const { MachineFleetWidget, orderFleetMachines, resolveFleetPresentation, useMac
   await import('./MachineFleetWidget');
 const { getActiveServerSnapshot } =
   await import('@/sync/domains/server/serverRuntime');
-const { MachineMetricWidget, narrowToVolume, readMachineMetricWidgetConfig } =
+const { narrowToVolume } = await import('@/sync/domains/machines/resources/useMachineResourceSummary');
+const { MachineMetricWidget, readMachineMetricWidgetConfig } =
   await import('./MachineMetricWidget');
 const { MachineSummaryStrip } =
   await import('@/components/machines/summary/MachineSummaryStrip');
@@ -2800,7 +2801,20 @@ describe('Metric widget configuration', () => {
         </WidgetPresentationProvider>
       </MetaHost>
     );
-    const screen = await renderScreen(draw('small', 75));
+    const observe = machineResourceStore.observe;
+    let activeSummaryObservers = 0;
+    let peakSummaryObservers = 0;
+    const observers = vi.spyOn(machineResourceStore, 'observe').mockImplementation((key, listener) => {
+      const release = observe(key, listener);
+      if (key.machineId !== 'm1' || key.view !== 'summary') return release;
+      activeSummaryObservers++;
+      peakSummaryObservers = Math.max(peakSummaryObservers, activeSummaryObservers);
+      return () => {
+        activeSummaryObservers--;
+        release();
+      };
+    });
+    const screen = await renderScreen(draw('small', 75)).finally(() => observers.mockRestore());
     const diskSummary = () =>
       screen.root.findAll(
         (node) => node.type === Reflect.get(MachineSummaryStrip, 'type'),
@@ -2814,7 +2828,7 @@ describe('Metric widget configuration', () => {
         }),
       );
     });
-    expect(screen.getTextContent()).toContain('20 GB');
+    expect(screen.getTextContent()).toMatch(/20\sGB/);
     await screen.update(draw('medium', 75));
     await act(async () => {
       await vi.waitFor(() =>
@@ -2853,8 +2867,9 @@ describe('Metric widget configuration', () => {
         }),
       );
     });
-    expect(screen.getTextContent()).not.toContain('80 GB');
+    expect(screen.getTextContent()).not.toMatch(/80\sGB/);
     await screen.unmount();
+    expect(peakSummaryObservers).toBe(1);
   });
   it('reads the descriptor defaults (CPU, last hour) and the widget’s own choices', () => {
     expect(

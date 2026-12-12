@@ -76,6 +76,7 @@ export function useMachinesRailSignal(): Readonly<{
     /** The text after "Machines" in the tooltip and accessible name. */
     detail: string | null;
     fleet: MachineResourceFleetAttention;
+    seen: ReturnType<typeof useMachinesRailSeen>;
 }> {
     const fleet = useMachineResourceFleetAttention();
     const seen = useMachinesRailSeen(fleet.accountScope);
@@ -96,5 +97,5 @@ export function useMachinesRailSignal(): Readonly<{
             presence: describeMachinePresenceCounts(counts) || null,
         });
     }, [counts, fleet.needsYou.length, guard, language, name, reason]);
-    return { signal, level, detail, fleet };
+    return { signal, level, detail, fleet, seen };
 }

@@ -141,7 +141,10 @@ describe('AppRailMachines', () => {
             await setHomeMachines([acted]);
             const { AppRailMachines } = await import('./AppRailMachines');
             const { SidebarFooterPopoverButton } = await import('../sidebarFooter/SidebarFooterPopoverButton');
-            const screen = await renderScreen(<AppRailMachines destination={destination} />);
+            const subscriptions = vi.spyOn(machinesRailSeenState, 'subscribeKey');
+            const { screen, observedScopeCount } = await renderScreen(<AppRailMachines destination={destination} />)
+                .then(screen => ({ screen, observedScopeCount: subscriptions.mock.calls.filter(([key]) => key === railScopeKey()).length }))
+                .finally(() => subscriptions.mockRestore());
             expect(screen.findByTestId('app-rail-machines-badge')).not.toBeNull();
             const before = storage.getState().localSettings;
             await act(async () => screen.root.findByType(SidebarFooterPopoverButton).props.onOpenIntent?.());
@@ -151,6 +154,7 @@ describe('AppRailMachines', () => {
             expect(storage.getState().localSettings).toBe(before);
             await act(async () => setHomeMachines([acted]));
             expect(screen.findByTestId('app-rail-machines-badge')).toBeNull();
+            expect(observedScopeCount).toBe(1);
         } finally { storage.setState(previous); }
     });
     it('forgets a seen look reason on closed recovery so the same reason badges on recurrence', async () => {

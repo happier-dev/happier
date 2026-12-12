@@ -1,5 +1,6 @@
 import * as React from 'react';
-import type { MachineResourceAttentionV1, MachineResourceSummaryV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
+import { projectMachineResourceSummaryV1, type MachineResourceAttentionV1, type MachineResourceSummaryV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
+import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 import { readMachineVitalsResourcesProjectionV1 } from '@happier-dev/protocol/machines/vitals/listMachineVitalsSummariesV1';
 import { storage } from '@/sync/domains/state/storageStore';
 import { resolveServerScopedMachine, subscribeServerScopedMachineTargets } from '@/sync/domains/machines/resolveServerScopedMachine';
@@ -40,8 +41,15 @@ type MachineResourceStoreFacts = Readonly<{
     attention: NonNullable<ReturnType<typeof readMachineVitalsResourcesProjectionV1>>['attention'] | undefined;
 }>;
 
+/** Disk free on one chosen volume; a missing selection stays unmeasured. */
+export function narrowToVolume(sample: MachineVitalsSampleV1, volumeId: string | null): MachineVitalsSampleV1 {
+    if (!volumeId || !sample.disk.reported) return sample;
+    const volumes = sample.disk.volumes.filter(volume => volume.id === volumeId);
+    return { ...sample, disk: { ...sample.disk, homeVolumeId: volumeId, volumes } };
+}
+
 /** Row-local read of already demanded state; this hook is deliberately passive. */
-export function useMachineResourceSummary(input: MachineResourceKey): MachineResourceAvailability | null {
+export function useMachineResourceSummary(input: MachineResourceKey, diskVolumeId: string | null = null): MachineResourceAvailability | null {
     const target = useMachineDaemonReadIdentities([input])[0]!;
     const presence = useMachinePresenceSummary(target.key.serverId, input.machineId);
     const serverId = target.key.serverId;
@@ -141,10 +149,17 @@ export function useMachineResourceSummary(input: MachineResourceKey): MachineRes
         if (!state.snapshot && !available) return null;
         const { readStatus } = observation;
         const freshness = observation.freshness === 'live' && (!viewed || !online) ? 'held' : observation.freshness;
-        return { kind: 'reporting', summary: state.summary, freshness,
-            ...(readStatus ? { readStatus } : {}),
-            attention: publishedAttention ?? state.snapshot?.attention ?? null };
-    }, [available, monitoring, observation, online, publishedAttention, publishedRecovery, state, target.accountMatches, viewed]);
+        const attention = publishedAttention ?? state.snapshot?.attention ?? null;
+        let summary = state.summary;
+        if (summary && diskVolumeId && state.snapshot?.sample) {
+            summary = projectMachineResourceSummaryV1({ ...state.snapshot,
+                sample: narrowToVolume(state.snapshot.sample, diskVolumeId),
+                ...(attention ? { attention: { ...attention, reasons: attention.reasons.filter(reason =>
+                    (reason.kind !== 'disk_full' && reason.kind !== 'disk_nearly_full') || reason.volumeId === diskVolumeId) } } : {}),
+            }) ?? summary;
+        }
+        return { kind: 'reporting', summary, freshness, ...(readStatus ? { readStatus } : {}), attention };
+    }, [available, diskVolumeId, monitoring, observation, online, publishedAttention, publishedRecovery, state, target.accountMatches, viewed]);
 }
 
 /** A surface's retained summaries are being revalidated by the same demand owner. */
