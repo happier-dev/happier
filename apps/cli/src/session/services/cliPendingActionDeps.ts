@@ -6,9 +6,12 @@ import { PENDING_INPUT_PROTOCOL_VERSION_V4 } from '@happier-dev/protocol/clientC
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { CliProjectAdmission } from '@/session/actions/cliActionDeps/projectAdmission';
+import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterTokenAccountKvCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionTerminalComposerClear' | 'sessionPendingInputInterruptAndRun' | 'sessionPendingRequeue' | 'sessionPendingActionSet' | 'sessionPendingWithdraw' | 'sessionPendingMarkHandled' | 'sessionPendingDismiss' | 'sessionPendingSendAsNew' | 'sessionPendingResetStartSet' | 'sessionPendingResetStartCancel'>;
 
@@ -111,8 +114,12 @@ export function createCliPendingActionDeps(
     sessionPendingResetStartSet: async ({ sessionId, localId, serverId, reset, initialInput, context }) => {
       const denied = await projectHomeAdmission(serverId, context);
       if (denied) return denied;
-      const credentials = params.credentials;
-      if (!credentials) return executionRunActionFailure('not_authenticated');
+      const authorization = context.externalActionExecutionAuthorization;
+      const credentials = authorization
+        ? readRequesterAccountActionTransportContext(authorization)?.credentials ?? readRequesterTokenAccountKvCredentials(authorization)
+        : params.credentials;
+      if (!credentials && authorization && 'credentialId' in authorization.binding
+        && authorization.binding.accountEncryptionMode === 'e2ee') return apiTokenEncryptionAccessRequired();
       const assertCurrent = async () => {
         context.signal?.throwIfAborted();
         if (await projectHomeAdmission(serverId, context)) throw Object.assign(new Error('server_scope_mismatch'), { code: 'server_scope_mismatch' });
@@ -126,6 +133,7 @@ export function createCliPendingActionDeps(
       try {
         return await withProjectHome(async () => {
           await assertCurrent();
+          if (!credentials) return executionRunActionFailure(authorization ? 'requester_account_context_unavailable' : 'not_authenticated');
           const snapshot = await readServerFeaturesSnapshot();
           await assertCurrent();
           if (snapshot?.status === 'ready' && (snapshot.features.capabilities.session.pendingInput?.protocolVersion ?? 0) < PENDING_INPUT_PROTOCOL_VERSION_V4) {
@@ -148,7 +156,7 @@ export function createCliPendingActionDeps(
           if (admission.status === 'unavailable') throw Object.assign(new Error('reset_start_unavailable'), {
             code: 'reset_start_unavailable', reason: admission.reason,
           });
-          return updatePendingQueueV2RequestedAction({ token: params.token, sessionId, localId,
+          return updatePendingQueueV2RequestedAction({ token: credentials.token, sessionId, localId,
             requestedAction: { v: 1, kind: 'reset_start', reset }, ...(initialInput ? { initialInput } : {}),
             ...(context.signal ? { signal: context.signal } : {}), resolveAuthorizationHeaders: authorizeRequest,
           });

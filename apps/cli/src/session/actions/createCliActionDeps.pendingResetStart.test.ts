@@ -1,3 +1,20 @@
+import { randomBytes } from 'node:crypto';
+import fastify from 'fastify';
+import nacl from 'tweetnacl';
+import { PendingResetStartSetInputV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, projectExternalActionPendingResetStartAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1,
+  verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
+import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
+import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
+import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
@@ -23,7 +40,7 @@ function fixture(protocolVersion = 4) {
     contentKeys: { enabled: true }, pendingQueueV2: { enabled: true } } }, capabilities: { session: { pendingInput: { protocolVersion } } } });
   const deps = createCliActionDeps({ token: 'account-token', credentials: { token: 'account-token', encryption: null },
     sessionId: 'session', mode: 'plain', ctx: null, resolveServerFeaturesSnapshot: () => ({ status: 'ready', features }) });
-  return { source, snapshot, reset, requestedAction, record, deps };
+  return { source, snapshot, reset, requestedAction, record, features, deps };
 }
 
 describe('CLI reset start admission', () => {
@@ -90,6 +107,129 @@ describe('CLI reset start admission', () => {
       expect(inputs[0]?.[1]).toEqual({ localId: 'one-input', content, messageRole: 'user', targetMachineId: 'machine', requestedAction });
       expect(patch).not.toHaveBeenCalled();
     } else expect(patch).toHaveBeenCalledOnce();
+  });
+
+  it('opens the agent Session requester’s quota on a different installed Account and refuses foreign custody', async () => {
+    const { source, snapshot, reset, requestedAction, record, features } = fixture();
+    vi.spyOn(Date, 'now').mockReturnValue(500);
+    const home = 'home';
+    const origin = 'http://pending-reset.home.test';
+    const machine = { machineId: 'machine', installationId: 'installation' };
+    const keys = nacl.sign.keyPair();
+    const accountId = 'agent-session-account';
+    const custodianAccountId = 'installed-account';
+    const token = (sub: string) => `fixture.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.fixture`;
+    const encryption = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
+    const credentials = { token: token(accountId), encryption };
+    const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'e2ee',
+      contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(
+        nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(encryption.secret)).publicKey),
+    });
+    const quota = { ...record(), content: { t: 'encrypted' as const, c: sealProviderAccountUsageSnapshot({
+      material: encryption, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      randomBytes, snapshot,
+    }).ciphertext } };
+    const input = PendingResetStartSetInputV1Schema.parse({ sessionId: 'session', localId: 'held-input', reset });
+    const target = { kind: 'session' as const, sessionId: input.sessionId };
+    const actionId = 'session.pending.resetStart.set';
+    const requestId = 'pending-reset-request';
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-set', binding: {
+      accountId, custodianAccountId, authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'e2ee',
+      serverIdentityId: home, ...machine, actionId, requestId, requestEnvelopeDigest: 'a'.repeat(43), target,
+      pendingResetStartAdmission: projectExternalActionPendingResetStartAdmissionV1(input),
+      sessionActionOrigin: { v: 1, requestId, caller: { kind: 'session', sessionId: input.sessionId, starterDepth: 0, turnDepth: 1 },
+        sourceTurnId: 'agent-turn', callerPermissionMode: 'yolo',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' } },
+      sessionActionSource: machine,
+    } });
+    const app = fastify();
+    const effects: unknown[] = [];
+    app.route({ method: ['GET', 'POST', 'PATCH'], url: '/*', handler: async (request, reply) => {
+      const path = request.url.split('?')[0];
+      if (request.headers.authorization === `Bearer ${credentials.token}` && path === '/v1/account/encryption/currentness') {
+        return currentness;
+      }
+      const frame = decodeExternalActionHttpBodyV1(request.body);
+      const method = request.headers[EXTERNAL_ACTION_HTTP_BODY_HEADER_V1] === EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1
+        ? 'GET' : request.method;
+      if (request.headers.authorization || !frame || frame.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] !== root.token
+        || !verifyExternalActionMachineRequestV1({ authorizationToken: root.token, effectActionId: actionId, target,
+          installationId: machine.installationId, requestId, method, path: request.url, body: frame.body,
+          signature: String(frame.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]), publicKey: keys.publicKey })) {
+        return reply.code(403).send({ error: 'action_forbidden' });
+      }
+      if (path === '/v1/account/encryption/currentness' && method === 'GET') return currentness;
+      if (path.endsWith('/sources/resolve') && method === 'GET') {
+        return { source, recordId: snapshot.recordId, providerAccountId: 'subject', fetchedAt: 250, staleAfterMs: 1000 };
+      }
+      if (path.endsWith('/record') && method === 'GET') return quota;
+      if (path.endsWith('/history') && method === 'GET') {
+        return { entries: [{ id: reset.witness.id, observedAtMs: reset.witness.observedAtMs, record: quota }], nextCursor: null };
+      }
+      if (path === '/v2/sessions/session/pending/held-input/action' && method === 'PATCH') {
+        effects.push(frame.body);
+        return { ok: true, didUpdate: true, requestedAction };
+      }
+      return reply.code(404).send({ error: 'unexpected_request' });
+    } });
+    const restore = installAxiosFastifyAdapter({ app, origin });
+    try {
+      const signed = await projectExternalActionRequesterHttpAuthorization({ authorization: root,
+        serverId: home, serverIdentityId: home, serverHttpBaseUrl: origin, target, installationId: machine.installationId,
+        privateKey: keys.secretKey, rootAdmitted: true, resolvedTargetAdmitted: true });
+      expect(signed).not.toBeNull();
+      const bootstrap = { credentials, attribution: { serverId: home, accountId, ...machine },
+        serverHttpBaseUrl: origin, isCurrent: async () => true, getBoundSessionId: () => input.sessionId };
+      const projection = await projectRequesterAccountActionAuthorization({ authorization: signed!, serverIdentityId: home, bootstrap });
+      expect(projection).not.toBeNull();
+      expect(await projectRequesterAccountActionAuthorization({ authorization: signed!, serverIdentityId: home,
+        bootstrap: { ...bootstrap, attribution: { ...bootstrap.attribution, accountId: custodianAccountId } } })).toBeNull();
+
+      const installed = { token: token(custodianAccountId), encryption: { ...encryption, secret: new Uint8Array(32).fill(8) } };
+      const deps = createCliActionDeps({ token: installed.token, credentials: installed, sessionId: input.sessionId,
+        mode: 'e2ee', ctx: null, serverId: home, serverIdentityId: home, serverHttpBaseUrl: origin,
+        externalActionMachineInstallationId: machine.installationId, externalActionMachineRequestPrivateKey: keys.secretKey,
+        resolveServerFeaturesSnapshot: () => ({ status: 'ready', features }) });
+      const executor = createActionExecutor(deps);
+      const context = { surface: 'agent' as const, authority: 'account_automation' as const, bypassApprovals: true,
+        externalActionTarget: target, runtimeAccountId: accountId };
+      expect(await executor.execute(actionId, input, { ...context, externalActionExecutionAuthorization: signed! }))
+        .toMatchObject({ ok: false, errorCode: 'project_requester_authority_unavailable' });
+      expect(effects).toEqual([]);
+
+      expect(await executor.execute(actionId, input, { ...context, externalActionExecutionAuthorization: projection! }))
+        .toMatchObject({ ok: true, result: { didUpdate: true, requestedAction } });
+      expect(effects).toEqual([{ requestedAction }]);
+    } finally {
+      restore();
+      await app.close();
+    }
+  });
+
+  it('names the missing encryption access when an API token sets a hold on an encrypted Account', async () => {
+    const { reset, features } = fixture();
+    const home = 'home';
+    const actionId = 'session.pending.resetStart.set';
+    const input = PendingResetStartSetInputV1Schema.parse({ sessionId: 'session', localId: 'held-input', reset });
+    const target = { kind: 'session' as const, sessionId: input.sessionId };
+    const identity = { accountId: 'requester', principalId: 'principal', credentialId: 'credential', grant: API_TOKEN_FULL_GRANT_V1 };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'api-token-set', binding: {
+      ...identity, serverIdentityId: home, machineId: 'machine', custodianAccountId: 'custodian', installationId: 'installation',
+      actionId, requestId: 'api-token-set-request', target, requestEnvelopeDigest: 'a'.repeat(43), accountEncryptionMode: 'e2ee',
+      pendingResetStartAdmission: projectExternalActionPendingResetStartAdmissionV1(input),
+    } });
+    const get = vi.spyOn(axios, 'get');
+    const patch = vi.spyOn(axios, 'patch');
+    const deps = createCliActionDeps({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
+      sessionId: input.sessionId, mode: 'plain', ctx: null, serverId: home, serverIdentityId: home,
+      serverHttpBaseUrl: 'http://pending-reset.home.test', externalActionMachineInstallationId: 'installation',
+      externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+      resolveServerFeaturesSnapshot: () => ({ status: 'ready', features }) });
+    expect(await deps.sessionPendingResetStartSet!({ ...input, context: { surface: 'api', authority: 'account_automation',
+      externalActionTarget: target, externalActionCredential: identity, externalActionExecutionAuthorization: authorization } }))
+      .toEqual(apiTokenEncryptionAccessRequired());
+    expect(get).not.toHaveBeenCalled();
+    expect(patch).not.toHaveBeenCalled();
   });
 
   it('refuses a known unsupported Home before creating initial custody', async () => {

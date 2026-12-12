@@ -987,8 +987,8 @@ protected request ciphertext privately for the original receiver to reopen.
 The SDK includes that content access only for valid operations that consume
 requester Account content. One protocol predicate classifies the Action, input
 and target for the sender, receiver and approval replay. This preserves Deploy,
-template Copy/Update, reviewed setup Apply and content-consuming Artifact, deployment and Workflow
-operations; native setup Plan, membership-only reads and Session input carry none.
+template Copy/Update, reviewed setup Apply, Pending reset-start Set and content-consuming Artifact, deployment and Workflow
+operations; native setup Plan, membership-only reads, Pending reset-start Cancel and Session input carry none.
 The compound form is accepted by the in-process
 SDK and deliberately rejected before CLI tmux/child continuation rather than
 being downgraded to its bearer.

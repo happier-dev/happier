@@ -5013,7 +5013,9 @@ SDK sealing, receiver ingress and approval replay use the same predicate.
 Plain selected transport carries no token content access and skips the Account
 encryption-access round trip. Deploy, template Copy/Update and reviewed setup Apply consume content, as
 do the Artifact-backed template, deployment and Workflow operations that read or
-write it. Roots whose content use depends on stored configuration retain their
+write it. Pending reset-start Set also consumes content: it reads the encrypted quota
+record and its history witness before writing the hold. Pending reset-start Cancel
+carries none. Roots whose content use depends on stored configuration retain their
 content capability; the sender does not read Home state to make this classification.
 Native setup Plan, membership-only Workflow reads, plugin-only template previews,
 Session input, runtime deployment logs and spawn without software carry no Account

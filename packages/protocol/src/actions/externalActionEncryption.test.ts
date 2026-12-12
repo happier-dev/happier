@@ -1,4 +1,4 @@
-import { projectExternalActionMachineRuntimeDemandV1, readExternalActionMachineRuntimeDemandV1 } from './actionSpecs.js';
+import { doesExternalActionConsumeRequesterAccountContentV1, projectExternalActionMachineRuntimeDemandV1, readExternalActionMachineRuntimeDemandV1 } from './actionSpecs.js';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { describe, expect, it } from 'vitest';
@@ -1171,6 +1171,10 @@ describe('whole external Action encryption', () => {
     const resetBinding = { ...binding, actionId: 'session.pending.resetStart.set', target: { kind: 'session' as const, sessionId: 'session' } };
     const input = { sessionId: 'session', localId: 'prepared', reset,
       initialInput: { content: { t: 'encrypted' as const, c: 'private-session-ciphertext' } } };
+    expect(doesExternalActionConsumeRequesterAccountContentV1({ ...resetBinding, input })).toBe(true);
+    const cancelInput = { sessionId: input.sessionId, localId: input.localId };
+    expect(doesExternalActionConsumeRequesterAccountContentV1({ ...resetBinding, actionId: 'session.pending.resetStart.cancel', input: cancelInput })).toBe(false);
+    expect(doesExternalActionConsumeRequesterAccountContentV1({ ...resetBinding, input: cancelInput })).toBe(false);
     const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: resetBinding, input, material, randomBytes });
     expect(request).toMatchObject({ pendingResetStartAdmission: projectExternalActionPendingResetStartAdmissionV1(input) });
     expect(JSON.stringify(request)).not.toContain('weekly');

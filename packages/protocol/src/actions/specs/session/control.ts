@@ -541,6 +541,7 @@ function createSessionPendingActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.pending.resetStart.set', originalExecution: { accountRoot: 'allowed', nativePurpose: 'pending_reset_start' }, approval: {result: 'required'}, title: 'Start queued work after quota reset',
+    requesterAccountContentDemandForInput: () => true,
     description: 'Hold an existing Pending message against an exact accepted quota witness. Only its admitted machine may release it after the same qualified reset.',
     safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'account',
     placements: ['pending_messages'],
