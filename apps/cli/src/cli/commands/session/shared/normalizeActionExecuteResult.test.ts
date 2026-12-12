@@ -2,6 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecuteResult, normalizeCliActionThrownError, projectCliActionFailure } from './normalizeActionExecuteResult';
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+
+it('guides only unfinished recipient enrollment to the existing recovery sign-in', () => {
+  const project = (reason: 'encryption_setup_required' | 'encryption_inconsistent') =>
+    projectCliActionFailure(normalizeCliActionThrownError(new AccountRecipientKeyUnavailableError(reason)).failure);
+  expect(project('encryption_setup_required')).toMatchObject({ code: 'recipient_key_unavailable',
+    details: { reason: 'encryption_setup_required' }, message: expect.stringContaining('happier auth recovery-key login') });
+  expect(project('encryption_setup_required').message).toContain('signed-in device');
+  expect(project('encryption_inconsistent')).toMatchObject({ code: 'recipient_key_unavailable', details: { reason: 'encryption_inconsistent' } });
+  expect(project('encryption_inconsistent').message).not.toContain('happier auth recovery-key login');
+});
 
 describe('CLI Action failure presentation', () => {
   it('explains the Home Team creation refusal and keeps its typed detail in JSON', () => {

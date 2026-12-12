@@ -224,6 +224,11 @@ async function fetchAccountEncryptionCurrentnessFromServerUncoalesced(
       }
     }
   }
+  return parseAccountEncryptionCurrentnessResponse(response);
+}
+
+/** Decode the Home response for readers that already carry write admission and their own transport. */
+export function parseAccountEncryptionCurrentnessResponse(response: Readonly<{ status: number; data: unknown }>): AccountEncryptionCurrentnessResponse {
   if (response.status !== 200) {
     const parsedError = response.status === 400
       ? AccountEncryptionCurrentnessErrorResponseSchema.safeParse(response.data)

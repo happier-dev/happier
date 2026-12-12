@@ -12,12 +12,13 @@ import {
 import {
     PrivateLabelRecipientCensusRequestV1Schema,
     PrivateLabelRecipientCensusResponseV1Schema,
-    PRIVATE_LABEL_RECIPIENT_CENSUS_PATH,
+    PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
     type PrivateLabelRecipientCensusOwnerV1,
 } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { sealSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { SavedSecretResourceEnvelopeCensusRecipientV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStorageReadFailure';
@@ -118,7 +119,7 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
         if (!request.success || !context.accountId.trim()) return null;
         // Preserve a captured transport's typed refusal. A caller needs its original
         // status/code to distinguish a rejected census from an unavailable label.
-        const response = await context.request(PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, {
+        const response = await context.request(PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request.data), signal,
         }, signal);
         assertContextCurrent(context, signal);
@@ -180,6 +181,7 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
             assertContextCurrent(context, input.signal);
             return labels;
         } catch (error) {
+            if (error instanceof AccountRecipientKeyUnavailableError) throw error;
             rethrowLifecycleFailure(error, input.signal);
             return null;
         }

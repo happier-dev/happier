@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import { ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1 } from '@happier-dev/protocol/account/encryptionMode';
 
 import {
     PrivateLabelRecipientCensusRequestV1Schema,
@@ -51,6 +52,7 @@ function registerRecipientCensusRoute(app: Fastify, input: Readonly<{
         preHandler: input.accountDirectoryOnly ? [app.authenticate] : app.authenticate,
         schema: {
             body: PrivateLabelRecipientCensusRequestV1Schema,
+            querystring: z.object({ recipient: z.optional(z.string()) }),
             response: {
                 200: PrivateLabelRecipientCensusResponseV1Schema,
                 400: PrivateLabelRecipientCensusErrorV1Schema,
@@ -93,7 +95,7 @@ function registerRecipientCensusRoute(app: Fastify, input: Readonly<{
             const recipients = await readPrivateLabelRecipientEnvelopeCensusInTx(tx, {
                 ownerAccountId: request.userId,
                 teamIds: parsed.data.owner.kind === 'team' ? [parsed.data.owner.teamId] : [],
-            });
+            }, request.query?.recipient === ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1);
             return {
                 kind: 'ready' as const,
                 contentEncryptionMode: mode.mode,

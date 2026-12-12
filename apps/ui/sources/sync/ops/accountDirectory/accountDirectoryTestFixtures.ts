@@ -128,7 +128,7 @@ export function createDirectoryHttpFixture(options: Readonly<{
             actions: [{ kind: 'authenticate', methodId: 'key_challenge', action: 'login', mode: 'keyed',
                 origin: 'home', presentation: { displayName: 'Account key' } }],
         } satisfies AuthEntryProjectionV1);
-        if (path === '/v1/account-directory/private-labels/recipient-census') return json({
+        if (path.split('?')[0] === '/v1/account-directory/private-labels/recipient-census') return json({
             contentEncryptionMode: directoryMode(), recipients: directoryContentPublicKey ? [{
                 account: { kind: 'account', accountId: state.me.accountId, name: state.me.displayName,
                     firstName: null, lastName: null, username: null, avatarUrl: state.me.avatar },

@@ -7,6 +7,7 @@ import tweetnacl from 'tweetnacl';
 import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
@@ -100,7 +101,9 @@ it('seals an ordinary Home Action label for its signed current Account', async (
         expect(readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(envelope))).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
         await expect(client.open({ binding: input.binding, label, readPolicy: { kind: 'team-resource' } })).resolves.toBe(input.value);
         const wrongHome = createPrivateLabelClientForActionAccountContext({ ...context, serverIdentityId: 'srv_00000000000000000000000000000000' });
-        await expect(wrongHome.seal(input)).resolves.toBeNull();
+        await expect(wrongHome.seal(input)).rejects.toMatchObject({
+            code: 'recipient_key_unavailable', reason: 'encryption_inconsistent',
+        });
     } finally {
         encryption.retireAccountMaterial();
     }
@@ -396,7 +399,7 @@ describe('private label client', () => {
             isCurrent: () => true,
             resolveContentEncryptionMode: async () => 'e2ee',
             request: async (path: string, init: RequestInit) => {
-                expect(path).toBe('/v1/account/private-labels/recipient-census');
+                expect(path).toBe(PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH);
                 expect(init.method).toBe('POST');
                 return {
                     ok: true,
@@ -425,6 +428,25 @@ describe('private label client', () => {
         expect(opened).toBe('Personal Home');
     });
 
+    it('preserves the Home seal census refusal for a captured E2EE Account', async () => {
+        const client = createPrivateLabelClientForAccountContext({
+            accountId: 'owner', isCurrent: () => true,
+            resolveContentEncryptionMode: async () => 'e2ee',
+            request: async () => ({
+                ok: true,
+                body: { contentEncryptionMode: 'e2ee', recipients: [{
+                    ...recipient('owner', new Uint8Array(32)),
+                    readiness: { status: 'unavailable', reason: 'encryption_inconsistent' },
+                }] },
+            }),
+        });
+        await expect(client.seal({
+            owner: { kind: 'account', accountId: 'owner' },
+            binding: { entity: 'account_home', field: 'label', id: 'home-1' },
+            value: 'Personal Home',
+        })).rejects.toMatchObject({ code: 'recipient_key_unavailable', reason: 'encryption_inconsistent' });
+    });
+
     it('seals a plain Team label only after the server selected its current audience', async () => {
         const requests: Array<{ path: string; init: RequestInit }> = [];
         const client = createPrivateLabelClientForAccountContext({
@@ -440,7 +462,7 @@ describe('private label client', () => {
         const label = await client.seal({ owner: { kind: 'team', teamId: 'team-1' }, binding, value: 'Production deploy' });
 
         expect(requests).toHaveLength(1);
-        expect(requests[0]?.path).toBe('/v1/account/private-labels/recipient-census');
+        expect(requests[0]?.path).toBe(PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH);
         expect(JSON.parse(String(requests[0]?.init.body))).toEqual({ owner: { kind: 'team', teamId: 'team-1' } });
         expect(label).toEqual({ content: { t: 'plain', v: 'Production deploy' }, recipients: [] });
         await expect(client.open({ binding, label, readPolicy: { kind: 'team-resource' } })).resolves.toBe('Production deploy');

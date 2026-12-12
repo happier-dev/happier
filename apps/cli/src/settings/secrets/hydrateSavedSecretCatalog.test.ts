@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -399,7 +400,7 @@ describe('Saved Secret catalog hydration', () => {
         return Response.json({ ...serverFeatures(true), capabilities: { serverIdentity: { serverIdentityId: homeId } } });
       }));
       vi.mocked(axios.post).mockImplementation(async (url, body) => {
-        expect(url).toBe(`${serverHttpBaseUrl}/v1/account/private-labels/recipient-census`);
+        expect(url).toBe(`${serverHttpBaseUrl}${PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH}`);
         expect(body).toEqual({ owner: { kind: 'account', accountId: base.accountId } });
         return { status: 200, data: { contentEncryptionMode: 'e2ee', recipients: [{
           account: { kind: 'account', accountId: base.accountId, firstName: null, lastName: null, username: null, avatarUrl: null },

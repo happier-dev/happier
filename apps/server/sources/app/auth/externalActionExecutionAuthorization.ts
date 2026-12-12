@@ -44,7 +44,9 @@ import { MACHINE_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/action
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, isAccountApiTokenLabelActionIdV1, isReviewInitialRunActionIdV1, isReviewRecordWriteActionIdV1, isReviewScmPreparationEffectV1, isWorkflowProjectTrustReadActionIdV1, isWorkflowRunActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { APPROVAL_ARTIFACT_KINDS_V1, isApprovalArtifactSubjectIndexedKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusRequestV1Schema }
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1,
+    ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusRequestV1Schema }
     from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { readAdmittedManagedCreationChildInTx, hasAdmittedManagedCreationRootInTx, readSelectedManagedCreationChildAdmission, readExternalActionManagedAcquireAdmission, type ManagedCreationChildAdmission } from './externalActionManagedAdmission';
 import { readTeamCredentialActionHttpPurposeV1 } from '@happier-dev/protocol/teams/credentials/actionHttpPurposeV1';
@@ -2994,9 +2996,11 @@ function isMachineDeploymentReferenceHttpPurpose(verified: VerifiedSignedChildRe
         && binding.target.kind === 'machine' && selection.data.machineId === binding.target.machineId;
 }
 
-function isAccountEncryptionCurrentnessHttpRead(proof: Readonly<{ method: string; path: string; body?: unknown }>): boolean {
-    return proof.method.toUpperCase() === 'GET' && proof.body === undefined
-        && proof.path === '/v1/account/encryption/currentness';
+function isAccountEncryptionCurrentnessHttpRead(proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown }>): boolean {
+    if (proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
+    const seal = proof.path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1;
+    if (!seal && proof.path !== ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) return false;
+    return proof.routeInput === undefined || sameManagedInput(proof.routeInput, seal ? { recipient: ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1 } : {});
 }
 
 /** The transcript reader prepares only its source detail and committed messages. */
@@ -3043,7 +3047,7 @@ function readReviewedMachineSetupHttpPurpose(verified: Pick<VerifiedExternalActi
 
 /** Canonical Artifact detail/header reads retain the Artifact owner's per-record access checks. */
 function isReadOnlyArtifactHttpPurpose(proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown }>): boolean {
-    if (isAccountEncryptionCurrentnessHttpRead(proof)) return proof.routeInput === undefined || sameManagedInput(proof.routeInput, {});
+    if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
     if (proof.method.toUpperCase() === 'POST' && proof.path === '/v1/artifacts/read') {
         const read = ArtifactReadBatchHttpInputV1Schema.safeParse(proof.body);
         return read.success && sameManagedInput(proof.body, read.data)
@@ -3081,7 +3085,7 @@ function isArtifactRecipientKeyPreparationHttpPurpose(proof: ExternalActionExecu
 
 /** The grant executor opens the stored Artifact and prepares its recipient keys under the same signed effect. */
 function isArtifactGrantPreparationHttpPurpose(proof: ExternalActionExecutionRequestProof): boolean {
-    return (isAccountEncryptionCurrentnessHttpRead(proof) && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, {})))
+    return isAccountEncryptionCurrentnessHttpRead(proof)
         || readArtifactGetHttpPurpose(proof) !== null || isArtifactRecipientKeyPreparationHttpPurpose(proof);
 }
 
@@ -3227,9 +3231,7 @@ async function readBotTemplateHttpPurpose(verified: VerifiedSignedChildRequest,
     }
     const recipientRoot = root === 'template.instantiate' || root === 'template.updates.apply';
     if (recipientRoot) {
-        if (isAccountEncryptionCurrentnessHttpRead(proof)) {
-            return proof.routeInput === undefined || sameManagedInput(proof.routeInput, {});
-        }
+        if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
         if (method === 'GET' && proof.body === undefined) {
             if (proof.path === '/v2/account/settings' || proof.path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1
                 || proof.path === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
@@ -3980,9 +3982,7 @@ function isDiscussionActionHttpPreparation(verified: VerifiedSignedChildRequest,
     if (!isDiscussionActionIdV1(actionId) || verified.binding.actionId !== actionId && !docChild
         && !verified.signedChildPurpose.sibling.secondOpinion
         && !verified.signedChildPurpose.sibling.workflowDiscussion) return false;
-    if (actionId === 'discussion.create' && isAccountEncryptionCurrentnessHttpRead(proof)) {
-        return proof.routeInput === undefined || sameManagedInput(proof.routeInput, {});
-    }
+    if (actionId === 'discussion.create' && isAccountEncryptionCurrentnessHttpRead(proof)) return true;
     const url = new URL(proof.path, 'http://home.invalid');
     if (url.hash !== '') return false;
     const method = proof.method.toUpperCase();
@@ -4610,8 +4610,7 @@ async function isProjectSessionDefaultsHttpPurpose(verified: VerifiedExternalAct
 
 /** The keyholding client signs native codec phases; resource routes retain access and CAS. */
 function isCollectionSharingHttpPurpose(actionId: string, proof: ExternalActionExecutionRequestProof): boolean {
-    if (isAccountEncryptionCurrentnessHttpRead(proof))
-        return proof.routeInput === undefined || sameManagedInput(proof.routeInput, {});
+    if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
     if (proof.method.toUpperCase() !== 'POST'
         || proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, proof.body)) return false;
     const readsRow = actionId === collectionSharingIds.get || actionId === collectionSharingIds.put
@@ -4652,9 +4651,7 @@ function isInvokedPluginDataHttpPurpose(verified: VerifiedSignedChildRequest, pr
         ? parseQualifiedPluginActionId(binding.contributedActionId) : null;
     if (!invoked) return null;
     const method = proof.method.toUpperCase();
-    if (method === 'GET' && isAccountEncryptionCurrentnessHttpRead(proof)) {
-        return proof.routeInput === undefined || sameManagedInput(proof.routeInput, {}) ? true : null;
-    }
+    if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
     const admitted = isInvokedPluginAccountDataRequest(invoked.pluginId, method, proof);
     if (!admitted) return null;
     return isTargetRestrictedTokenBinding(binding) ? refuseScopedTokenGrant(proof, 'target_not_granted') : true;
@@ -4688,7 +4685,7 @@ function isInvokedPluginArtifactHttpPurpose(verified: VerifiedSignedChildRequest
     if (verified.reviewedChildAdmission?.role !== 'actions.execute') return false;
     if (effectActionId === 'artifact.update') return proof.method.toUpperCase() === 'GET' && isArtifactRecipientKeyPreparationHttpPurpose(proof)
         || isArtifactJsonUpdateHttpPurpose(proof, true);
-    if (isAccountEncryptionCurrentnessHttpRead(proof)) return proof.routeInput === undefined || sameManagedInput(proof.routeInput, {});
+    if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
     if (proof.method.toUpperCase() !== 'POST' || proof.path !== '/v1/artifacts') return false;
     const create = ArtifactJsonCreateHttpInputV1Schema.safeParse(proof.body);
     return create.success && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, create.data))
@@ -4907,7 +4904,9 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     const machinePoolLabelRead = root === MACHINE_POOL_GET_ACTION_ID_V1 || root === MACHINE_POOL_LIST_ACTION_ID_V1;
     const teamLabel = root === TEAM_GROUP_CREATE_ACTION_ID_V1 || isTeamGroupUpdateActionIdV1(root)
         || root === TEAM_CREDENTIAL_CREATE_ACTION_ID_V1 || retainedCredentialLabel;
-    const labelCensus = proof.method.toUpperCase() === 'POST' && proof.path === PRIVATE_LABEL_RECIPIENT_CENSUS_PATH;
+    const sealLabelCensus = proof.path === PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH;
+    const labelCensus = proof.method.toUpperCase() === 'POST'
+        && (sealLabelCensus || proof.path === PRIVATE_LABEL_RECIPIENT_CENSUS_PATH);
     const labelCurrentness = isAccountEncryptionCurrentnessHttpRead(proof);
     if (teamLabel || machinePoolLabelWrite || machinePoolLabelRead && labelCurrentness
         || accountTokenLabel && (labelCensus || labelCurrentness)) {
@@ -4923,7 +4922,8 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             return census.success && (census.data.owner.kind === 'account'
                 ? (accountTokenLabel || machinePoolLabelWrite) && census.data.owner.accountId === verified.binding.accountId
                 : teamLabel || machinePoolLabelWrite)
-                && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, census.data));
+                && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, sealLabelCensus
+                    ? { ...census.data, recipient: ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1 } : census.data));
         }
         return isAccountActionHttpOperation(root, proof);
     }

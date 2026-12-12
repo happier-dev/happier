@@ -567,6 +567,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     readWorkflowActionStartContext: context => readWorkflowActionStartContext(context) }, () => readEffectiveDeps?.() ?? actionDeps);
   const approvalsStore = params.decisionApprovalStore ?? (params.credentials ? createCliApprovalsArtifactStore({ credentials: params.credentials,
     serverId: params.serverId ?? configuration.activeServerId, serverHttpBaseUrl: params.serverHttpBaseUrl,
+    serverIdentityId: params.serverIdentityId,
     operationContext: params.savedSecretOperationContext,
     resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
     ...(params.admittedAccountEncryptionMode !== undefined

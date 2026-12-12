@@ -73,6 +73,7 @@ function readExecutionRunHostActionApprovalArtifact(header: Record<string, unkno
 export function createCliApprovalsArtifactStore(params: Readonly<{
   credentials: StoredCredentials;
   serverId?: string;
+  serverIdentityId?: string;
   serverHttpBaseUrl?: string;
   operationContext?: SavedSecretOperationContextV1;
   resolveServerFeaturesSnapshot?: ArtifactQueryHintFeatures;
@@ -126,6 +127,7 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
   });
   const rawAccountArtifactStore = createAccountArtifactStore({
     credentials: params.credentials,
+    serverIdentityId: params.serverIdentityId,
     readOnlyAccountEncryptionMode,
     resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot
       ?? (() => fetchServerFeaturesSnapshot({ serverUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl() })),

@@ -4,7 +4,7 @@ import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol
 import type { StoredCredentials } from '@/persistence';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 
-import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
 class ApiTokenCommandError extends Error {
   constructor(
@@ -430,7 +430,7 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
             return readOwnAccountXWingPublicKey(credentials);
           },
           accountMode: currentness.mode,
-          recipientCensusPath: PRIVATE_LABEL_RECIPIENT_CENSUS_PATH,
+          recipientCensusPath: currentness.mode === 'e2ee' ? PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH : PRIVATE_LABEL_RECIPIENT_CENSUS_PATH,
           binding: { entity: 'account_api_token', field: 'label', id: tokenId },
           value: requestedLabel.data,
           ...(signal ? { signal } : {}),

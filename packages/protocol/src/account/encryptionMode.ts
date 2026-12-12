@@ -44,6 +44,10 @@ export const AccountRecipientEnvelopeReadinessSchema = lazyZodSchema(() => z.dis
 export type AccountRecipientEnvelopeReadiness = z.infer<typeof AccountRecipientEnvelopeReadinessSchema>;
 
 export const ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 = '/v1/account/encryption/currentness';
+export const ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1 = 'seal';
+export const ACCOUNT_ENCRYPTION_SEAL_QUERY_V1 = `?recipient=${ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1}`;
+export const ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 =
+  `${ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1}${ACCOUNT_ENCRYPTION_SEAL_QUERY_V1}`;
 
 export const AccountEncryptionCurrentnessResponseSchema = lazyZodSchema(() => z.strictObject({
   mode: AccountEncryptionModeSchema,

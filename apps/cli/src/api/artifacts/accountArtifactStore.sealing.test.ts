@@ -6,6 +6,7 @@ import {
   readEncryptedDataKeyEnvelopeV1Base64Tag,
 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
+import { ApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { expect, it, onTestFinished } from 'vitest';
 import { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
@@ -14,6 +15,7 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createResourceDataKey, openResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createArtifactOwnerRecipientFixture } from './accountArtifactStore.testkit';
 import { createCredentialedAccountArtifactStore } from './accountArtifactStore';
 
@@ -31,6 +33,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'plain') {
   let identityReads = 0;
   let writes = 0;
   let storedWrites = 0;
+  let migrationRequired = false;
   let created: { id: string; dataEncryptionKey: string; provenanceDataEncryptionKey?: string } | undefined;
   app.addHook('onRequest', async request => { if (request.method === 'POST') writes++; });
   // The genuine HTTP boundary mirrors the server's terminal transaction refusal;
@@ -52,8 +55,10 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'plain') {
     header: encode(header), body: encode({ body: 'original' }),
     dataEncryptionKey: resource.mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : resource.dataEncryptionKey, headerVersion: 1, bodyVersion: 1,
     seq: 1, createdAt: 1, updatedAt: 1 };
-  app.get('/v1/account/encryption/currentness', async () => {
+  app.get('/v1/account/encryption/currentness', async (_request, reply) => {
     identityReads++;
+    if (migrationRequired) return reply.code(400).send({ error: 'migration-required',
+      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' } });
     return { ...createAccountEncryptionCurrentnessFixture({ mode, ...({ pqEnrollmentAvailable: true, accountScopedWriteV2At: mode === 'e2ee' ? 1 : null }) }),
       ...(mode === 'e2ee' ? currentRecipient : undefined) };
   });
@@ -82,10 +87,11 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'plain') {
   await holder.read();
   const store = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: homeId });
   return {
-    store, stored, header, serverBaseUrl, channel, credentials,
+    store, stored, header, serverBaseUrl, channel, credentials, homeId,
     run: <T>(action: () => T) => runWithServerHttpBaseUrl(serverBaseUrl, action),
     change(change: 'mode' | 'epoch') { if (change === 'mode') mode = initialMode === 'plain' ? 'e2ee' : 'plain'; else revoked = true; },
     afterHistory(action: () => void) { afterHistory = action; },
+    requireMigration() { migrationRequired = true; },
     counts: () => ({ modeReads, identityReads, writes }),
     storedWrites: () => storedWrites,
     created: () => created,
@@ -165,6 +171,29 @@ it('seals Artifact content and private provenance to the admitted Account profil
     readEncryptedDataKeyEnvelopeV1Base64Tag(created?.dataEncryptionKey ?? ''),
     readEncryptedDataKeyEnvelopeV1Base64Tag(created?.provenanceDataEncryptionKey ?? ''),
   ]).toEqual([expectedTag, expectedTag]);
+});
+
+it('preserves the Home recipient setup refusal when sealing an Artifact', async () => {
+  const f = await fixture('e2ee');
+  f.requireMigration();
+  await expect(f.run(() => f.store.create({ header: f.header, body: 'private document' })))
+    .rejects.toMatchObject({ code: 'recipient_key_unavailable', reason: 'encryption_setup_required' });
+  expect(f.counts()).toMatchObject({ identityReads: 2, writes: 0 });
+});
+
+it('seals an Action approval with the admitted Home when no local Home profile is registered', async () => {
+  const f = await fixture('e2ee');
+  const deps = createCliActionDeps({ credentials: f.credentials, token: f.credentials.token,
+    sessionId: 'cli-global', mode: 'e2ee', ctx: null,
+    serverIdentityId: f.homeId, serverId: 'invocation-local-profile', serverHttpBaseUrl: f.serverBaseUrl,
+    resolveServerFeaturesSnapshot: async () => ({ status: 'unsupported', reason: 'endpoint_missing' }),
+    admittedAccountEncryptionMode: 'e2ee' });
+  const request = ApprovalRequestV1Schema.parse({ v: 1, actionId: 'session.message.send', status: 'open',
+    summary: 'Review message', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'cli', sessionId: 'session' },
+    actionArgs: { sessionId: 'session', message: 'Hello' } });
+  await expect(f.run(() => deps.approvalsCreate!({ request, serverId: f.homeId })))
+    .resolves.toMatchObject({ artifactId: expect.any(String) });
+  expect(readEncryptedDataKeyEnvelopeV1Base64Tag(f.created()?.dataEncryptionKey ?? '')).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
 });
 
 it('uses the Account Notice purpose on CLI create and ordinary read', async () => {

@@ -1,5 +1,6 @@
-import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
-import { AccountRecipientKeyUnavailableError, requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessErrorResponseSchema, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1, requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { HappyError } from '@/utils/errors/errors';
 import {
     buildHttpConditionalCacheKey,
     deleteConditionalHttpCacheEntry,
@@ -30,11 +31,11 @@ export async function readAccountResourceSealRecipient(input: Readonly<{
         accountId,
         request,
     });
-    const cacheKey = buildHttpConditionalCacheKey(scope, ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1);
+    const cacheKey = buildHttpConditionalCacheKey(scope, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1);
     const currentness = await runCoalescedConditionalHttpRequest(cacheKey, async (sharedSignal) => {
         sharedSignal.throwIfAborted();
         const cached = readConditionalHttpCache<ReturnType<typeof AccountEncryptionCurrentnessResponseSchema.parse>>(cacheKey);
-        const response = await request(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, {
+        const response = await request(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, {
             method: 'GET',
             ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
             signal: sharedSignal,
@@ -46,11 +47,21 @@ export async function readAccountResourceSealRecipient(input: Readonly<{
             if (response.status === 401 || response.status === 403 || response.status === 404) {
                 deleteConditionalHttpCacheEntry(cacheKey);
             }
-            throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+            if (response.status === 400) {
+                const refusal = AccountEncryptionCurrentnessErrorResponseSchema.safeParse(await response.json().catch(() => null));
+                if (refusal.success && refusal.data.recipientEnvelopeReadiness.status === 'unavailable') {
+                    throw new AccountRecipientKeyUnavailableError(refusal.data.recipientEnvelopeReadiness.reason);
+                }
+            }
+            throw new HappyError('Account encryption currentness is unavailable', response.status >= 500, {
+                code: 'account_encryption_currentness_unavailable', status: response.status,
+            });
         }
-        const parsed = AccountEncryptionCurrentnessResponseSchema.safeParse(await response.json());
+        const parsed = AccountEncryptionCurrentnessResponseSchema.safeParse(await response.json().catch(() => null));
         if (!parsed.success) {
-            throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+            throw new HappyError('Account encryption currentness response is invalid', false, {
+                code: 'account_encryption_currentness_unavailable', status: response.status,
+            });
         }
         const etag = response.headers?.get?.('etag')?.trim();
         writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed.data } : null);
@@ -58,10 +69,7 @@ export async function readAccountResourceSealRecipient(input: Readonly<{
     }, signal);
     assertCurrent?.();
     signal?.throwIfAborted();
-    if (currentness.mode !== 'e2ee' || !currentness.signedXWingRecipient) {
-        throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
-    }
-    const { signedXWingRecipient } = currentness;
+    const signedXWingRecipient = requireAccountSealCurrentnessProofV1(currentness);
     const xWingPublicKey = await input.readLocalXWingPublicKey();
     const recipient = await requireOwnAccountSealRecipientV1({ signedXWingRecipient, homeId,
         own: xWingPublicKey ? { accountId, xWingPublicKey } : null });

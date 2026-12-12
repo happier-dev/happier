@@ -14,6 +14,8 @@ import { homeDomainActionPathForMethod } from '../actions/homeDomainActionRoute'
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 
 function createTestApp() {
     const app = Fastify({ logger: false });
@@ -375,6 +377,38 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
                         xWingDraft11Pk: Buffer.from(recipient.currentRecipient.publicKey).toString("base64url") } },
                 });
             }
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("distinguishes an unenrolled Account from broken PQ material for an authorized seal read", async () => {
+        await getOrCreateServerIdentityId();
+        const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" });
+        const app = createTestApp();
+        await app.ready();
+        const read = (seal: boolean) => app.inject({ method: "GET",
+            url: seal ? "/v1/account/encryption/currentness?recipient=seal" : "/v1/account/encryption/currentness",
+            headers: { authorization: `Bearer ${token}` } });
+        try {
+            const unenrolled = await read(true);
+            expect(unenrolled.statusCode).toBe(200);
+            expect(unenrolled.json()).toMatchObject({ recipientEnvelopeReadiness: { status: "unavailable", reason: "encryption_setup_required" } });
+            expect(unenrolled.json()).not.toHaveProperty("signedXWingRecipient");
+            const legacy = await read(false);
+            expect(legacy.json()).toMatchObject({ recipientEnvelopeReadiness: { status: "available" } });
+            await db.account.update({ where: { id: account.id }, data: { pqSigningPublicKey: Buffer.alloc(1952, 1) } });
+            const broken = await read(true);
+            expect(broken.statusCode).toBe(200);
+            expect(broken.json()).toMatchObject({ recipientEnvelopeReadiness: { status: "unavailable", reason: "encryption_inconsistent" } });
+            expect(broken.json()).not.toHaveProperty("signedXWingRecipient");
+            await db.account.update({ where: { id: account.id }, data: { pqSigningPublicKey: null } });
+            await createRotatedE2eeAccount({ existingAccountId: account.id });
+            const enrolled = await read(true);
+            expect(enrolled.statusCode).toBe(200);
+            expect(enrolled.json()).toMatchObject({ recipientEnvelopeReadiness: { status: "available" },
+                signedXWingRecipient: { binding: { accountId: account.id } } });
         } finally {
             await app.close();
         }

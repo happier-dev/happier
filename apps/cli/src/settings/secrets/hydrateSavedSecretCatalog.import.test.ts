@@ -5,7 +5,7 @@ import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, d
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import {
   ManagedMachinePresetContentV1Schema,
@@ -564,7 +564,7 @@ describe('SavedSecret material-demand legacy import', () => {
     });
     let observed: ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse> | undefined;
     vi.mocked(axios.post).mockImplementation(async (url, body, options) => {
-      if (String(url) === `https://batch-home.example${PRIVATE_LABEL_RECIPIENT_CENSUS_PATH}` && ownerRecipient) {
+      if (String(url) === `https://batch-home.example${PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH}` && ownerRecipient) {
         expect(options?.headers).toMatchObject({ Authorization: `Bearer ${token}` });
         return ownerRecipient.census(body);
       }

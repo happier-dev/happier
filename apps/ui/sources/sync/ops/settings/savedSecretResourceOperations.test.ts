@@ -3,7 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
-import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import tweetnacl from 'tweetnacl';
@@ -224,7 +224,7 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { ask?: bo
     let historyContent = options.historySnapshot ? AccountSettingsV2HistoryDetailResponseSchema.parse({ version: 4,
         createdAt: '2026-01-01T00:00:00.000Z', content: { t: 'plain', v: options.historySnapshot } }).content : null;
     const mutationPaths = new Set<string>([...Object.values(SHARED_SAVED_SECRET_ACTION_PATHS_V1),
-        '/v1/account/saved-secrets/resources/envelopes/repair', PRIVATE_LABEL_RECIPIENT_CENSUS_PATH]);
+        '/v1/account/saved-secrets/resources/envelopes/repair', PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH]);
     const features = createRootLayoutFeaturesResponse();
     expect(tryWriteServerEnabledBitInPlace(features, 'teams', options.teams ?? true)).toBe(true);
     expect(tryWriteServerEnabledBitInPlace(features, 'teams.credentialResources', true)).toBe(true);
@@ -539,7 +539,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         const teamXWing = protectedWrite ? await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(teamRecovery))) : null;
         const kem = protectedWrite ? await loadXWingDraft11() : null;
         account.setEffect(async (path, body) => {
-            if (path === PRIVATE_LABEL_RECIPIENT_CENSUS_PATH) return Response.json({ contentEncryptionMode: mode,
+            if (path === PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH) return Response.json({ contentEncryptionMode: mode,
                 recipients: [{ ...recipient.recipient, account: { ...recipient.recipient.account, accountId: account.scope.accountId },
                     ...ownerProof }] });
             if (path.endsWith('/envelope-census')) return Response.json({ resourceId: [...account.resources.keys()].at(-1), revision: 1,

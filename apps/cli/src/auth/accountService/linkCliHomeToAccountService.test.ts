@@ -1,7 +1,7 @@
 import type { CliAccountServiceRestrictedCredential } from './cliAccountServiceSession';
 import { createServer } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import fastify from 'fastify';
+import fastify, { type FastifyRequest } from 'fastify';
 import tweetnacl from 'tweetnacl';
 
 import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -305,19 +305,23 @@ describe('linkCliHomeToAccountService production adapter', () => {
         },
     });
     readCredentialMock.mockResolvedValueOnce({ token: 'account-service-token', accountContentPrivateKey, accountContentRoot: contentRoot });
-    census.post('/v1/account-directory/private-labels/recipient-census', async () => ({
-      contentEncryptionMode: 'e2ee',
-      recipients: [{
-        account: { kind: 'account', accountId: 'account-1', firstName: null, lastName: null, username: null, avatarUrl: null },
-        readiness: {
-          status: 'available',
-          contentPublicKey: encodeBase64(recipientPublicKey),
-          contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey),
-        },
-        envelopeStatus: 'missing',
-        ...({ signedXWingRecipient: proof.enrollment, recipientEd25519Pk: ed25519Pk }),
-      }],
-    }));
+    census.post('/v1/account-directory/private-labels/recipient-census', async (request: FastifyRequest) => {
+      expect(request.query).toEqual({ recipient: 'seal' });
+      return {
+        contentEncryptionMode: 'e2ee',
+        recipients: [{
+          account: { kind: 'account', accountId: 'account-1', firstName: null, lastName: null, username: null, avatarUrl: null },
+          readiness: {
+            status: 'available',
+            contentPublicKey: encodeBase64(recipientPublicKey),
+            contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey),
+          },
+          envelopeStatus: 'missing',
+          signedXWingRecipient: proof.enrollment,
+          recipientEd25519Pk: ed25519Pk,
+        }],
+      };
+    });
     vi.stubGlobal('fetch', vi.fn(async (urlInput: string | URL | Request, init?: RequestInit) => {
       const url = String(urlInput);
       if (url.endsWith('/v1/account-directory/me')) {

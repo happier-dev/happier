@@ -29,6 +29,9 @@ export function resolveActionFailureMessage(
   if (errorCode === 'present_user_required') {
     return 'Review and approve this Action in the Happier app.';
   }
+  if (errorCode === 'recipient_key_unavailable' && isRecord(details) && details.reason === 'encryption_setup_required') {
+    return 'Finish encryption setup on a signed-in device, or use your recovery key with `happier auth recovery-key login`.';
+  }
   if (failureCause?.errorCode === 'machine_manage_required') {
     return 'This Action needs Manage on this Machine.';
   }

@@ -7,6 +7,8 @@ import { PluginUiPresentActionFailureRequestV1Schema } from '@happier-dev/protoc
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { HappyError } from '@/utils/errors/errors';
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { actionTargetUnavailable } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { t } from '@/text';
@@ -15,6 +17,14 @@ import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolve
 import { resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it('names the existing Account recovery step for unfinished recipient enrollment', () => {
+        const project = (reason: 'encryption_setup_required' | 'encryption_inconsistent') =>
+            resolveActionExecutionFailureMessage({ ok: false,
+                ...normalizeActionExecutorThrownError(new AccountRecipientKeyUnavailableError(reason)) }, 'fallback');
+        expect(project('encryption_setup_required')).toContain(t('navigation.restoreWithSecretKey'));
+        expect(project('encryption_setup_required')).toContain(t('errors.clientRequired'));
+        expect(project('encryption_inconsistent')).not.toContain(t('navigation.restoreWithSecretKey'));
+    });
     it('guides a refused in-session model change to a new session', () => {
         const activeSelection = {
             agentTargetKey: 'agent:happier.agent.ohmypi/ohmypi',

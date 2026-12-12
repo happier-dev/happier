@@ -1562,7 +1562,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             // Account live-only decisions use the same Artifact decision owner;
             // Machine custody still returns to its exact admitting daemon.
             const store = createCliApprovalsArtifactStore({ credentials, serverId: approvalServerId,
-              serverHttpBaseUrl: approvalServerApiUrl, resolveServerFeaturesSnapshot,
+              serverIdentityId: params.serverIdentityId, serverHttpBaseUrl: approvalServerApiUrl, resolveServerFeaturesSnapshot,
               ...(params.admittedAccountEncryptionMode !== undefined
                 ? { getAccountEncryptionMode: async () => params.admittedAccountEncryptionMode! } : {}) });
             let request: TargetActionApprovalRequestV1 | null;

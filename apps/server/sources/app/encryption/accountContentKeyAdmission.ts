@@ -26,6 +26,7 @@ import { verifyAccountPqCurrentBinding, type AccountPqCurrentBindingProof } from
 import { AccountRecoveryRotationBindingV1Schema, computeAccountRecoveryHistoryDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { ResourceCurrentAccountRecipientV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import type { AccountRecipientEnvelopeReadiness } from '@happier-dev/protocol/account/encryptionMode';
 import { projectVerifiedOtherResourceRecipientV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
@@ -326,15 +327,33 @@ export type CurrentAccountResourceRecipient = Readonly<ResourceCurrentAccountRec
     recipient: VerifiedOtherResourceRecipientV1;
 }>;
 
-/**
- * Account IDs come from a qualified resource audience or the authenticated self/custodian.
- * The installation scope, when needed, comes from the caller's exact Machine admission.
- */
+export type AccountResourceRecipientRefusal = Extract<AccountRecipientEnvelopeReadiness, { status: "unavailable" }>;
+
+type AccountResourceRecipientAdmission =
+    | Readonly<{ status: "available"; value: CurrentAccountResourceRecipient }>
+    | AccountResourceRecipientRefusal;
+
 export async function readCurrentAccountResourceRecipientsInTx(
     tx: Tx, accountIds: readonly string[],
     installationScope?: Pick<MachineInstallationRecipientV1, "accountId" | "machineId" | "installationId">,
 ): Promise<ReadonlyMap<string, CurrentAccountResourceRecipient>> {
+    const admissions = await readAccountResourceRecipientAdmissionsInTx(tx, accountIds, installationScope);
     const recipients = new Map<string, CurrentAccountResourceRecipient>();
+    for (const [id, admission] of admissions) {
+        if (admission.status === "available") recipients.set(id, admission.value);
+    }
+    return recipients;
+}
+
+/**
+ * Account IDs come from a qualified resource audience or the authenticated self/custodian.
+ * The installation scope, when needed, comes from the caller's exact Machine admission.
+ */
+export async function readAccountResourceRecipientAdmissionsInTx(
+    tx: Tx, accountIds: readonly string[],
+    installationScope?: Pick<MachineInstallationRecipientV1, "accountId" | "machineId" | "installationId">,
+): Promise<ReadonlyMap<string, AccountResourceRecipientAdmission>> {
+    const recipients = new Map<string, AccountResourceRecipientAdmission>();
     if (!accountIds.length) return recipients;
     const homeId = await readCurrentServerIdentityId(process.env, tx);
     if (!homeId) return recipients;
@@ -346,7 +365,11 @@ export async function readCurrentAccountResourceRecipientsInTx(
         for (const account of accounts) {
             const state = await readAccountPqEnrollmentState({ account, homeId, accountId: account.id });
             const proof = await readAccountPqBindingProof(state);
-            if (!state || !proof) continue;
+            if (!state || !proof) {
+                recipients.set(account.id, { status: "unavailable",
+                    reason: state?.status === "unenrolled" ? "encryption_setup_required" : "encryption_inconsistent" });
+                continue;
+            }
             let installation: ResourceCurrentAccountRecipientV1["installation"] | null = null;
             if (installationScope?.accountId === account.id) {
                 const current = await readBoundMachineInstallationRecipientInTx(tx, installationScope.machineId);
@@ -358,8 +381,9 @@ export async function readCurrentAccountResourceRecipientsInTx(
                         accountMlDsa65Pk: proof.binding.mlDsa65Pk });
                 }
             }
-            recipients.set(account.id, { signedXWingRecipient: proof, recipientEd25519Pk: state.expected.ed25519Pk,
-                recipient: projectVerifiedOtherResourceRecipientV1(proof.binding), ...(installation ? { installation } : {}) });
+            recipients.set(account.id, { status: "available", value: { signedXWingRecipient: proof,
+                recipientEd25519Pk: state.expected.ed25519Pk, recipient: projectVerifiedOtherResourceRecipientV1(proof.binding),
+                ...(installation ? { installation } : {}) } });
         }
     }
     return recipients;

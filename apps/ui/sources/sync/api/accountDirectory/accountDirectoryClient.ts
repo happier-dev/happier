@@ -43,7 +43,11 @@ import {
     type AccountDirectoryErrorCodeV1,
 } from '@happier-dev/protocol/auth/accountDirectory';
 import type { OpenedAccountDirectoryHomeEntryV1 } from '@happier-dev/protocol/auth/openedAccountDirectoryHome';
-import { PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import {
+    ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH,
+    ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
+    PrivateLabelRecipientCensusResponseV1Schema,
+} from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { createPrivateLabelClientForAccountContext } from '@/sync/ops/privateLabels/privateLabelClient';
 import { parseToken } from '@/utils/auth/parseToken';
 
@@ -173,7 +177,8 @@ export function createAccountDirectoryClient(
                 resolveContentEncryptionMode: async () => contentEncryptionMode,
                 request: async (_path, init) => ({
                     ok: true,
-                    body: await request('/v1/account-directory/private-labels/recipient-census', init,
+                    body: await request(contentEncryptionMode === 'e2ee'
+                        ? ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH : ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, init,
                         PrivateLabelRecipientCensusResponseV1Schema),
                 }),
                 readXWingPublicKey: custody.readXWingPublicKey,

@@ -1,4 +1,4 @@
-import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { sealSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { requestCliPrivateLabelRecipientCensus } from '@/api/privateLabels';
@@ -615,7 +615,7 @@ export async function prepareSavedSecretResourceCreateForOperation(input: Readon
       const [census, features] = await Promise.all([
         requestCliPrivateLabelRecipientCensus({
           endpoint, token: input.credentials.token, owner: { kind: 'account', accountId: input.accountId },
-          recipientCensusPath: PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, signal: input.signal,
+          recipientCensusPath: PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, signal: input.signal,
         }),
         fetchServerFeaturesSnapshot({ serverUrl: endpoint, token: input.credentials.token, signal: input.signal }),
       ]);

@@ -137,7 +137,8 @@ export async function sealSavedSecretResourceRecipientEnvelopesV1(params: Readon
     if (!params.freshKey && row.envelopeStatus === 'prepared') continue;
     if (!row.signedXWingRecipient && row.readiness.status !== 'available' && !params.freshKey) continue;
     if (!params.homeId || !row.signedXWingRecipient) {
-      throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
+      throw new AccountRecipientKeyUnavailableError(!row.signedXWingRecipient && row.readiness.status === 'unavailable'
+        ? row.readiness.reason : 'encryption_setup_required');
     }
     const accountId = row.account.accountId;
     const isOwnAccount = params.actor?.accountId === accountId;

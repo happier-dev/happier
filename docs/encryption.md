@@ -1075,7 +1075,14 @@ With PQC writers enabled, the same read can also return the signed current
 X-Wing public recipient and its independently admitted Ed25519 public key for
 the authenticated Account or terminal sign-in. Home resolves both from the
 actor's Account. A client verifies the pair against its pinned Home and Account
-before sealing a new resource data key.
+before sealing a new resource data key. A writer requests `?recipient=seal` on
+currentness or the private-label recipient census when preparing a new E2EE
+envelope. The Home uses the existing authorization and response fields. For an
+authorized seal read, missing enrollment reports `encryption_setup_required`
+and an invalid or partial proof reports `encryption_inconsistent`. A failed read
+remains an observation failure. Ordinary currentness reads continue to report
+the underlying Account content-key readiness for callers that do not seal new
+envelopes.
 
 That verification does not decide the key for the caller's own Account. After a
 recovery rotation the proof is `v: 2`, and the only signature it carries is the

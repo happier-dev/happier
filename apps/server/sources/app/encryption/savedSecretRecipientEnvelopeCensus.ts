@@ -2,7 +2,7 @@ import { TEAM_PRINCIPAL_ROLES_V1 } from "@happier-dev/protocol/teams";
 import { ENCRYPTED_DATA_KEY_OTHER_TAG,
     readEncryptedDataKeyEnvelopeV1Tag } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1";
 import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
-import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from "./accountContentKeyAdmission";
+import { readAccountResourceRecipientAdmissionsInTx, type AccountResourceRecipientRefusal, type CurrentAccountResourceRecipient } from "./accountContentKeyAdmission";
 import { readResourceRecipientEnvelopeBindingRejectionV1 } from "./resourceRecipientEnvelopeBinding";
 import type { SavedSecretResourceEnvelopeCensusRecipientV1 } from "@happier-dev/protocol/account/settings/savedSecretCatalogV1";
 import * as privacyKit from "privacy-kit";
@@ -31,17 +31,20 @@ export const RESOURCE_RECIPIENT_ACCOUNT_SELECT = {
 
 export type ResourceRecipientAccountRow = AccountDisplayProfileRow & AccountRecipientEnvelopeReadinessRow & Readonly<{
     currentRecipient?: CurrentAccountResourceRecipient;
+    sealRecipientRefusal?: AccountResourceRecipientRefusal;
 }>;
 
 /** Attach signed keys only after the caller has resolved its authorized audience. */
 export async function attachResourceRecipientPqBindingsInTx<Row extends ResourceRecipientAccountRow>(
     tx: Tx, accounts: readonly Row[],
-): Promise<readonly Row[]> {
+): Promise<readonly (Row & ResourceRecipientAccountRow)[]> {
     if (!accounts.length) return accounts;
-    const recipients = await readCurrentAccountResourceRecipientsInTx(tx, accounts.map(account => account.id));
+    const recipients = await readAccountResourceRecipientAdmissionsInTx(tx, accounts.map(account => account.id));
     return accounts.map(account => {
-        const currentRecipient = recipients.get(account.id);
-        return currentRecipient ? { ...account, currentRecipient } : account;
+        const admission = recipients.get(account.id);
+        if (!admission) return account;
+        return admission.status === "available" ? { ...account, currentRecipient: admission.value }
+            : { ...account, sealRecipientRefusal: admission };
     });
 }
 
@@ -292,9 +295,14 @@ export function isPrivateLabelEnvelopeRecipient(account: ResourceRecipientAccoun
     return account?.encryptionMode !== "plain";
 }
 
-export async function readPrivateLabelRecipientEnvelopeCensusInTx(tx: Tx, input: SavedSecretAudience) {
+export async function readPrivateLabelRecipientEnvelopeCensusInTx(tx: Tx, input: SavedSecretAudience, forSeal = false) {
     const { accountsById, recipients } = await readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, input);
-    return recipients.filter(recipient => isPrivateLabelEnvelopeRecipient(accountsById.get(recipient.account.accountId)));
+    return recipients.flatMap(recipient => {
+        const account = accountsById.get(recipient.account.accountId);
+        if (!isPrivateLabelEnvelopeRecipient(account)) return [];
+        const readiness = forSeal ? account?.sealRecipientRefusal : undefined;
+        return [readiness ? { ...recipient, readiness } : recipient];
+    });
 }
 
 export function readResourceRecipientEnvelopeBinding(account: ResourceRecipientAccountRow) {

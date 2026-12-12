@@ -212,6 +212,9 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         return resolveSessionSpawnNewResultFailureMessage(childSession);
     }
     const code = record.errorCode ?? record.code ?? record.rpcErrorCode;
+    if (code === 'recipient_key_unavailable' && asRecord(record.details)?.reason === 'encryption_setup_required') {
+        return `${t('errors.clientRequired')} ${t('navigation.restoreWithSecretKey')}.`;
+    }
     if (code === VENDOR_HANDOFF_UNSUPPORTED) return t('session.actionMenu.handoffUnavailable.agentUnsupported');
     if (code === 'unsupported') {
         const transition = SessionModelTransitionResultV1Schema.safeParse(record.details);

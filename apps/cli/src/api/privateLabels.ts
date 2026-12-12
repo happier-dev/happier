@@ -17,6 +17,7 @@ import {
 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import {
   PRIVATE_LABEL_RECIPIENT_CENSUS_PATH,
+  PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
   PrivateLabelRecipientCensusRequestV1Schema,
   PrivateLabelRecipientCensusResponseV1Schema,
   type PrivateLabelRecipientCensusOwnerV1,
@@ -29,6 +30,7 @@ import {
   type MachinePoolViewV1,
 } from '@happier-dev/protocol/machines/pools/v1';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 import axios from '@/api/client/credentialAxios';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
@@ -141,7 +143,7 @@ export async function prepareCliPrivateLabels(input: Omit<PrepareCliPrivateLabel
   try {
     if (census.contentEncryptionMode !== input.accountMode) throw new CliPrivateLabelError();
     const homeId = input.accountMode === 'e2ee'
-      ? input.homeId ?? (input.recipientCensusPath === PRIVATE_LABEL_RECIPIENT_CENSUS_PATH
+      ? input.homeId ?? (input.recipientCensusPath === PRIVATE_LABEL_RECIPIENT_CENSUS_PATH || input.recipientCensusPath === PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH
         ? readAuthenticatedServerIdentityIdFromFeaturesSnapshot(await fetchServerFeaturesSnapshot({
           serverUrl: input.endpoint, token: input.token, signal: input.signal,
         }))
@@ -185,7 +187,7 @@ export async function prepareCliPrivateLabels(input: Omit<PrepareCliPrivateLabel
     }
     return labels;
   } catch (error) {
-    if (error instanceof CliPrivateLabelError) throw error;
+    if (error instanceof CliPrivateLabelError || error instanceof AccountRecipientKeyUnavailableError) throw error;
     throw new CliPrivateLabelError();
   }
 }

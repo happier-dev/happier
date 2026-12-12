@@ -5,6 +5,8 @@ import { inTx } from '@/storage/inTx';
 import { admitTeamMemberInTx } from '@/app/teams/memberships/membershipService';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 
 import {
     registerAccountDirectoryPrivateLabelRecipientCensusRoute,
@@ -56,6 +58,26 @@ describe('private-label recipient census route authentication', () => {
             const foreignTeam = await census({ kind: 'team', teamId: otherTeam.id });
             expect(foreignAccount.statusCode).toBe(403);
             expect(foreignTeam.statusCode).toBe(403);
+        });
+    });
+
+    it('reads PQ availability for a fresh label without changing the classical census', async () => {
+        await getOrCreateServerIdentityId();
+        const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
+        await withAuthenticatedTestApp(registerPrivateLabelRecipientCensusRoute, async app => {
+            const read = (suffix = '') => app.inject({ method: 'POST',
+                url: `/v1/account/private-labels/recipient-census${suffix}`,
+                headers: { 'x-test-user-id': account.id }, payload: { owner: { kind: 'account', accountId: account.id } } });
+            const legacy = await read();
+            expect(legacy.statusCode).toBe(200);
+            expect(legacy.json().recipients).toMatchObject([{ readiness: { status: 'available' } }]);
+            const unenrolled = await read('?recipient=seal');
+            expect(unenrolled.statusCode).toBe(200);
+            expect(unenrolled.json().recipients).toMatchObject([{ readiness: { status: 'unavailable', reason: 'encryption_setup_required' } }]);
+            await db.account.update({ where: { id: account.id }, data: { pqSigningPublicKey: Buffer.alloc(1952, 1) } });
+            const broken = await read('?recipient=seal');
+            expect(broken.statusCode).toBe(200);
+            expect(broken.json().recipients).toMatchObject([{ readiness: { status: 'unavailable', reason: 'encryption_inconsistent' } }]);
         });
     });
 

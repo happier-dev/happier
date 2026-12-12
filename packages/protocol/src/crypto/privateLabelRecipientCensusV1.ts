@@ -2,9 +2,12 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from '../account/settings/savedSecretCatalogV1.js';
 import { AccountEncryptionModeSchema } from '../features/payload/capabilities/encryptionCapabilities.js';
+import { ACCOUNT_ENCRYPTION_SEAL_QUERY_V1 } from '../account/encryptionMode.js';
 
 export const PRIVATE_LABEL_RECIPIENT_CENSUS_PATH = '/v1/account/private-labels/recipient-census';
+export const PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH = `${PRIVATE_LABEL_RECIPIENT_CENSUS_PATH}${ACCOUNT_ENCRYPTION_SEAL_QUERY_V1}`;
 export const ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH = '/v1/account-directory/private-labels/recipient-census';
+export const ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH = `${ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH}${ACCOUNT_ENCRYPTION_SEAL_QUERY_V1}`;
 
 /** The audience whose current Account keys may receive one private label. */
 export const PrivateLabelRecipientCensusOwnerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [

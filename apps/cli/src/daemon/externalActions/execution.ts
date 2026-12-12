@@ -821,6 +821,7 @@ resolveServerFeaturesSnapshot?: () =>
       const decisionApprovalStore = actionId === 'approval.request.decide'
         && (requesterAccountContext || externalActionContributedApprovalReplay)
         ? createCliApprovalsArtifactStore({ credentials, serverId: params.serverId,
+            serverIdentityId: requesterAccountContext?.authorization.binding.serverIdentityId ?? observedServerIdentityId ?? undefined,
             serverHttpBaseUrl: requesterAccountContext?.serverHttpBaseUrl ?? params.serverBaseUrl,
             operationContext: requesterAccountContext?.savedSecretOperationContext,
             resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,

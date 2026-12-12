@@ -13,10 +13,11 @@ import { createUsageSessionWorkFactsV1 } from '@happier-dev/protocol/usage/usage
 import { registerSessionSystemRecordRoutes } from '@/app/api/routes/session/registerSessionSystemRecordRoutes';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { initializeSessionSystemRecordsProtocolV1Activation, resetSessionSystemRecordsProtocolV1ActivationForTests } from '@/app/session/systemRecords/sessionSystemRecordProtocolContract';
-import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
-import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_REVIEWED_CHILD_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
@@ -74,6 +75,9 @@ import { PluginManifestV2Schema } from '@happier-dev/protocol';
 import { pluginDataRoutes } from '@/app/api/routes/plugins/data/pluginDataRoutes';
 import { PLUGIN_ACCOUNT_STORAGE_HTTP_PATH, registerPluginAccountStorageRoutes } from '@/app/api/routes/account/registerPluginAccountStorageRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
+import { registerPrivateLabelRecipientCensusRoute } from '@/app/api/routes/account/registerPrivateLabelRecipientCensusRoute';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { registerHostedDataViewRemovalRoute } from '@/app/dataViews/hostedDataViewRemovalRoute';
 import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
@@ -1016,7 +1020,7 @@ describe('signed Account Action transport purpose', () => {
             machineSignature: signedHeaders(root, method, path, body, effectActionId)[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] });
           return verified !== null || (refusal ?? false);
         };
-      return { account, machine, homeId, mint, signedHeaders, verifier };
+      return { account, machine, homeId, mint, signedHeaders, verifier, apiToken: token.token };
     };
     const invokeInput = (invokedPluginId: string) => ({ action: { pluginId: invokedPluginId, localId: 'run' }, input: {} });
     const ref = { pluginId, collectionId, schemaVersion: 1, contractDigest: 'a'.repeat(43) };
@@ -1180,6 +1184,79 @@ describe('signed Account Action transport purpose', () => {
         expect(erase.statusCode, erase.body).toBe(401);
         expect(erase.json()).toMatchObject(refused);
         expect(await db.pluginCollectionRow.count({ where: { accountId: requester.account.id, pluginId } })).toBe(1);
+      } finally { await app.close(); }
+    });
+
+    it('serves seal currentness and the label audience through their signed Action purposes', async () => {
+      const requester = await createRequesterMachine({ fullGrant: true });
+      const scoped = await createRequesterMachine();
+      // These PATs predate the Account's E2EE mode. Fresh encrypted token labels need enrollment.
+      await db.account.update({ where: { id: requester.account.id },
+        data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
+      const pool = await requester.mint('machines.pools.create', {
+        poolId: crypto.randomUUID(), name: 'Selected Pool',
+        members: [{ machineId: requester.machine.id, priorityTier: 0, enabled: true }],
+      }, true);
+      const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+      app.setValidatorCompiler(validatorCompiler);
+      app.setSerializerCompiler(serializerCompiler);
+      app.decorate('resolveCurrentSessionMachine', async () => requester.machine.id);
+      enableAuthentication(app);
+      registerAccountEncryptionRoutes(app);
+      registerPrivateLabelRecipientCensusRoute(app);
+      try {
+        const readSignedCurrentness = () => app.inject({ method: 'GET', url: ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1,
+          headers: requester.signedHeaders(pool, 'GET', ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, undefined) });
+        const signedCurrentness = await readSignedCurrentness();
+        expect(signedCurrentness.statusCode, signedCurrentness.body).toBe(200);
+        expect(signedCurrentness.json()).toMatchObject({
+          mode: 'e2ee', recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+        });
+        const sendCensus = async (accountId: string, url = PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH) => {
+          const payload = { owner: { kind: 'account', accountId } };
+          return await app.inject({ method: 'POST', url, payload, headers: requester.signedHeaders(pool, 'POST', url, payload) });
+        };
+        const census = await sendCensus(requester.account.id);
+        expect(census.statusCode, census.body).toBe(200);
+        expect(census.json()).toMatchObject({ contentEncryptionMode: 'e2ee', recipients: [{
+          account: { accountId: requester.account.id }, readiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+        }] });
+        expect((await sendCensus(scoped.account.id)).statusCode).toBe(401);
+        expect((await sendCensus(requester.account.id, `${PRIVATE_LABEL_RECIPIENT_CENSUS_PATH}?recipient=unknown`)).statusCode).toBe(401);
+        const unknown = '/v1/account/encryption/currentness?recipient=unknown';
+        expect((await app.inject({ method: 'GET', url: unknown,
+          headers: requester.signedHeaders(pool, 'GET', unknown, undefined) })).statusCode).toBe(401);
+        await createRotatedE2eeAccount({ existingAccountId: requester.account.id });
+        const enrolled = await readSignedCurrentness();
+        expect(enrolled.statusCode, enrolled.body).toBe(200);
+        expect(enrolled.json()).toMatchObject({
+          signedXWingRecipient: { binding: { homeId: requester.homeId, accountId: requester.account.id } },
+        });
+        const enrolledCensus = await sendCensus(requester.account.id);
+        expect(enrolledCensus.statusCode, enrolledCensus.body).toBe(200);
+        expect(enrolledCensus.json()).toMatchObject({ recipients: [{
+          signedXWingRecipient: { binding: { homeId: requester.homeId, accountId: requester.account.id } },
+        }] });
+        const pat = await app.inject({ method: 'GET', url: ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1,
+          headers: { authorization: `Bearer ${requester.apiToken}` } });
+        expect(pat.statusCode, pat.body).toBe(200);
+        expect(pat.json()).not.toHaveProperty('signedXWingRecipient');
+        expect(pat.json()).not.toHaveProperty('recipientEd25519Pk');
+        expect((await app.inject({ method: 'GET', url: ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1,
+          headers: { authorization: `Bearer ${scoped.apiToken}` } })).statusCode).toBe(403);
+
+        await createRotatedE2eeAccount({ existingAccountId: scoped.account.id, seed: 39 });
+        const approvalRoot = await scoped.mint(SESSION_SPAWN_NEW_ACTION_ID_V1, {
+          executionTarget: { serverId: scoped.homeId, machineId: scoped.machine.id }, directory: { kind: 'path', path: '/repo' },
+        });
+        const readApprovalRecipient = (url: string) => app.inject({ method: 'GET', url,
+          headers: scoped.signedHeaders(approvalRoot, 'GET', url, undefined) });
+        const approvalRecipient = await readApprovalRecipient(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1);
+        expect(approvalRecipient.statusCode, approvalRecipient.body).toBe(200);
+        expect(approvalRecipient.json()).toMatchObject({
+          signedXWingRecipient: { binding: { homeId: scoped.homeId, accountId: scoped.account.id } },
+        });
+        expect((await readApprovalRecipient(unknown)).statusCode).toBe(401);
       } finally { await app.close(); }
     });
 

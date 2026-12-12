@@ -45,6 +45,18 @@ function sealRawPayload(payload: unknown, resourceDataKey: Uint8Array): string {
 }
 
 describe('savedSecretResourceContentV1', () => {
+  it('preserves the Home census refusal for a fresh Saved Secret key', async () => {
+    const row = SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
+      account: { kind: 'account', accountId: 'secret-owner', firstName: 'Owner', lastName: null, username: null, avatarUrl: null },
+      readiness: { status: 'unavailable', reason: 'encryption_inconsistent' }, envelopeStatus: 'stale',
+    });
+    await expect(sealSavedSecretResourceRecipientEnvelopesV1({
+      homeId: 'srv_12345678901234567890123456789012', freshKey: true, recipients: [row],
+      resourceDataKey: new Uint8Array(32).fill(18), randomBytes: deterministicRandomBytes,
+      purpose: 'saved-secret', actor: { accountId: 'secret-owner' },
+    })).rejects.toMatchObject({ code: 'recipient_key_unavailable', reason: 'encryption_inconsistent' });
+  });
+
   it('rewraps an owed key only to the independently bound current Account', async () => {
     const recoverySecret = new Uint8Array(32).fill(17);
     const homeId = 'srv_12345678901234567890123456789012';

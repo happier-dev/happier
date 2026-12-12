@@ -11,7 +11,7 @@ import { computeContentPublicKeyFingerprint } from '../machines/identity/content
 import type { ResourceAccessRecipientCensusV1, ResourceCurrentAccountRecipientV1, ResourceRecipientCensusRowV1,
   ResourceRecipientKeyEnvelopeInputV1, ResourceRecipientKeyEnvelopeCommitInputV1,
   ResourceRecipientKeyEnvelopeCommitResponseV1 } from './resourceGrantAccessV1.js';
-import type { AccountRecipientEnvelopeUnavailableReason } from '../account/encryptionMode.js';
+import type { AccountEncryptionCurrentnessResponse, AccountRecipientEnvelopeUnavailableReason } from '../account/encryptionMode.js';
 
 export type VerifiedOtherResourceRecipientV1 = Readonly<{
   recipientAccountId: string;
@@ -48,6 +48,17 @@ export async function resolveVerifiedResourceRecipientV1(input: Readonly<Partial
 
 /** The X-Wing public key this device derives from its own Account content root. */
 export type OwnAccountRecipientCustodyV1 = Readonly<{ accountId: string; xWingPublicKey: Uint8Array }>;
+
+/** Read the Home's result before verifying the returned proof against local custody. */
+export function requireAccountSealCurrentnessProofV1(currentness: AccountEncryptionCurrentnessResponse) {
+  if (currentness.recipientEnvelopeReadiness?.status === 'unavailable') {
+    throw new AccountRecipientKeyUnavailableError(currentness.recipientEnvelopeReadiness.reason);
+  }
+  if (currentness.mode !== 'e2ee' || !currentness.signedXWingRecipient) {
+    throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+  }
+  return currentness.signedXWingRecipient;
+}
 
 /**
  * The one admission path for sealing to the caller's own Account. Any Home can mint a well-formed

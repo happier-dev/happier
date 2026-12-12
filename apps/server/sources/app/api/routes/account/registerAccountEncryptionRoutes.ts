@@ -1,5 +1,6 @@
 import {
     ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
+    ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1,
     AccountScopedResealCompletionRequestSchema,
     AccountScopedResealCompletionResponseSchema,
 } from '@happier-dev/protocol/account/encryptionMode';
@@ -30,7 +31,7 @@ import {
     admitAccountPqEnrollmentInTx,
     deriveAccountEncryptionCurrentnessFromRow,
     isAccountContentKeyBindingRecoveryRequired,
-    readCurrentAccountResourceRecipientsInTx,
+    readAccountResourceRecipientAdmissionsInTx,
 } from "@/app/encryption/accountContentKeyAdmission";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { accountEncryptionCurrentnessSelect, projectAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountEncryptionCurrentness';
@@ -106,6 +107,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
             // An unrestricted API token admits its own seal rule from key-free currentness.
             config: { allowApiToken: true },
             schema: {
+                querystring: z.object({ recipient: z.optional(z.string()) }),
                 response: {
                     200: AccountEncryptionCurrentnessResponseSchema,
                     304: z.undefined(),
@@ -123,10 +125,10 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                         where: { id: actorAccountId },
                         select: accountEncryptionCurrentnessSelect,
                     });
-                    const recipient = readRecipient && user?.encryptionMode === 'e2ee'
-                        ? (await readCurrentAccountResourceRecipientsInTx(tx, [actorAccountId])).get(actorAccountId)
+                    const admission = readRecipient && user?.encryptionMode === 'e2ee'
+                        ? (await readAccountResourceRecipientAdmissionsInTx(tx, [actorAccountId])).get(actorAccountId)
                         : undefined;
-                    return { user, recipient };
+                    return { user, recipient: admission };
                 }, { readOnly: true, singleStatementRead: !readRecipient });
                 if (!user) {
                     return reply.code(500).send({ error: "internal" });
@@ -142,10 +144,15 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                         recipientEnvelopeReadiness,
                     }));
                 }
-                return sendJsonWithHttpEntityTag(request, reply, recipient ? {
+                const sealRead = readRecipient && request.query.recipient === ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1;
+                if (sealRead && currentness.mode === 'e2ee' && recipient?.status !== 'available') {
+                    return sendJsonWithHttpEntityTag(request, reply, { ...currentness,
+                        recipientEnvelopeReadiness: recipient ?? { status: 'unavailable', reason: 'encryption_inconsistent' } });
+                }
+                return sendJsonWithHttpEntityTag(request, reply, recipient?.status === 'available' ? {
                     ...currentness,
-                    signedXWingRecipient: recipient.signedXWingRecipient,
-                    recipientEd25519Pk: recipient.recipientEd25519Pk,
+                    signedXWingRecipient: recipient.value.signedXWingRecipient,
+                    recipientEd25519Pk: recipient.value.recipientEd25519Pk,
                 } : currentness);
             } catch (error) {
                 if (error instanceof InactiveAccountError || readDatabaseErrorCode(error)) throw error;

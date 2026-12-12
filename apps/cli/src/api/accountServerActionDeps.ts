@@ -4,7 +4,7 @@ import { CliPrivateLabelError, createCliPrivateLabelActionOpener, openCliMachine
 import { USAGE_HISTORY_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { readRequesterAccountActionTransportContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { TEAM_CREDENTIAL_GET_ACTION_ID_V1, isTeamCredentialRetainedLabelActionIdV1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
-import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { openManagedMachineRead } from '@/machines/managed/readManagedMachine';
 import { externalActionHeaderRefusalFailure, refuseExternalActionHeaders, requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
@@ -705,7 +705,7 @@ export function createAccountServerActionDeps(input: Readonly<{
       const { endpoint } = custody;
       const storage = await resolveCliAccountContentStorageContext({ credentials: custody.credentials, serverBaseUrl: endpoint,
         authorizationHeaders: currentnessHeaders, ...(request.signal ? { signal: request.signal } : {}) });
-      const path = PRIVATE_LABEL_RECIPIENT_CENSUS_PATH;
+      const path = storage.mode === 'e2ee' ? PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH : PRIVATE_LABEL_RECIPIENT_CENSUS_PATH;
       const body = { owner: request.owner };
       const authorizationHeaders = requireExternalActionHeaders(resolveRequestHeaders({ context, effectActionId,
         method: 'POST', path, body }));

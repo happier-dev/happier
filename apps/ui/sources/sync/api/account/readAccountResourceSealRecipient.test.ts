@@ -13,6 +13,18 @@ const encode = (value: Uint8Array) => encodeBase64(value, 'base64url');
 const homeId = 'srv_test-home';
 const accountId = 'test-account';
 
+it('distinguishes unfinished enrollment from a failed Home observation', async () => {
+    const read = (response: Response) => readAccountResourceSealRecipient({
+        request: async () => response, homeId, accountId, readLocalXWingPublicKey: async () => null,
+    });
+    await expect(read(Response.json({
+        mode: 'e2ee', updatedAt: 1, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
+        recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+    }))).rejects.toMatchObject({ code: 'recipient_key_unavailable', reason: 'encryption_setup_required' });
+    await expect(read(Response.json({ error: 'internal' }, { status: 500 })))
+        .rejects.toMatchObject({ code: 'account_encryption_currentness_unavailable', status: 500 });
+});
+
 /** A well-formed rotated proof any Home can mint: the ML-DSA key it verifies against travels inside it. */
 async function homeMintedRotatedProof(xWingPublicKey: Uint8Array) {
     const signingSeed = getRandomBytes(32);
