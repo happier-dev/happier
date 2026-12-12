@@ -61,7 +61,11 @@ export const plugin = definePlugin({
     activation: { events: [] },
     hostAccess: { required: [designAccountStorageAccess, designCheckoutAccess], optional: [designSessionImageAccess] },
     contributionPoints: { 'evidence-extract': evidenceExtractionProtocol.point() },
-    registrySources: DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1,
+    registrySources: {
+        ...DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1,
+        illustrations: { title: 'Design illustrations', format: 'happier-catalog', kinds: ['asset'],
+            packageContent: { path: 'src/registry/illustrations.json' } },
+    },
     accountCollections: { [designPreviewSources.id]: designPreviewSources },
     actions: {
         ...designActions,
