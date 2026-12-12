@@ -15,14 +15,14 @@ function formatMinutes(minutes) {
 }
 
 function describeStep({ kind, target }) {
-  if (kind === 'click') return target ? `clicking “${target}”` : 'clicking';
-  if (kind === 'open') return target ? `opening ${target}` : 'opening a page';
-  return kind === 'type' ? 'typing' : 'scrolling';
+  if (kind === 'click') return target ? `clicked “${target}”` : 'clicked';
+  if (kind === 'open') return target ? `opened ${target}` : 'opened a page';
+  return kind === 'type' ? 'typed' : 'scrolled';
 }
 
 /**
  * One row per tab group, from the facts the extension worker publishes. What needs the person leads, then a
- * skipped tab, then the agent's current step; a step older than this minute is only how long ago it was.
+ * skipped tab, then the last observed step or its age.
  */
 export function presentTabGroups(groups, now = Date.now()) {
   return (Array.isArray(groups) ? groups : []).map((group) => {
@@ -37,7 +37,7 @@ export function presentTabGroups(groups, now = Date.now()) {
       status = 'skipped';
       activity = skipped.length === 1 ? `skipped ${skipped[0].title}` : `skipped ${skipped.length} tabs`;
     } else if (minutes === 0) {
-      status = 'working';
+      status = 'recent';
       activity = describeStep(group.lastStep);
     }
     return {
@@ -207,15 +207,11 @@ function buildGroupRow(group) {
   } else if (group.status === 'paused') {
     badge.classList.add('amb');
     badge.textContent = 'Paused';
-  } else if (group.status === 'working') {
-    const dot = document.createElement('i');
-    dot.className = 'bx-live-dot pulse';
-    dot.setAttribute('aria-hidden', 'true');
-    badge.appendChild(dot);
-    badge.appendChild(document.createTextNode('Working'));
+  } else if (group.status === 'recent') {
+    badge.textContent = 'Recent activity';
   } else {
     badge.classList.add('idle');
-    badge.textContent = 'Idle';
+    badge.textContent = 'No recent activity';
   }
 
   row.appendChild(swatch);

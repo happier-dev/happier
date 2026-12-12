@@ -109,7 +109,7 @@ describe('browser extension tab groups', () => {
     } finally { ext.dispose(); }
   });
 
-  it('names the agent’s current step and turns quiet once it stops acting', async () => {
+  it('shows the last step as recent activity, then shows its age', async () => {
     const ext = await connectExtension();
     try {
       const handle = await ext.open();
@@ -119,7 +119,7 @@ describe('browser extension tab groups', () => {
       await ext.bridge.dispatchPageCommand({ ...handle, ...press, requester: ext.requester });
       const step = (await ext.daemonGroups())![0]!.lastStep!;
       expect(step).toMatchObject({ kind: 'click', target: 'Sign in' });
-      expect((await ext.popup(step.at)).groups[0]).toMatchObject({ status: 'working', activity: 'clicking “Sign in”' });
+      expect((await ext.popup(step.at)).groups[0]).toMatchObject({ status: 'recent', activity: 'clicked “Sign in”' });
       expect((await ext.popup(step.at + 8 * 60_000)).groups[0]).toMatchObject({ status: 'idle', activity: 'last step 8 min ago' });
 
       await ext.bridge.dispatchPageCommand({ ...handle, method: 'Input.insertText', params: { text: 'hunter2' }, requester: ext.requester });
