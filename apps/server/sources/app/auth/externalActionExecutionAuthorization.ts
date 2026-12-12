@@ -44,6 +44,7 @@ import { MACHINE_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/action
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, isAccountApiTokenLabelActionIdV1, isReviewInitialRunActionIdV1, isReviewRecordWriteActionIdV1, isReviewScmPreparationEffectV1, isWorkflowProjectTrustReadActionIdV1, isWorkflowRunActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { APPROVAL_ARTIFACT_KINDS_V1, isApprovalArtifactSubjectIndexedKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { isAccountEncryptionCurrentnessHttpRead } from './accountEncryptionCurrentnessHttpRead';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusRequestV1Schema }
     from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';

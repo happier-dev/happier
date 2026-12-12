@@ -181,6 +181,7 @@ import { registerPeerMediationGrantRoutes } from '@/app/api/routes/machines/peer
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { sessionRoutes } from '@/app/api/routes/session/sessionRoutes';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { createExternalActionDaemonDispatcher, resolveCurrentSessionMachineFromServer, type ExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
@@ -13163,6 +13164,49 @@ describe('deployment children retain their controller Action authority', () => {
             ...packet, onRefusal: (phase, failure) => { refusals.push(failure ? `${phase}: ${failure.errorCode}` : phase); },
         });
         expect(verified, refusals.join(', ')).not.toBeNull();
+        if (contentMode === 'e2ee') {
+            const sign = (method: string, path: string, signer = f.builder) => signExternalActionMachineRequestV1({
+                authorizationToken: authorization.token, effectActionId: job.actionId, target: envelope.target,
+                installationId: signer.installationId, requestId: authorization.binding.requestId,
+                method, path, deploymentChildExecution: packet, privateKey: signer.keys.secretKey,
+            });
+            await withAuthenticatedTestApp(registerAccountEncryptionRoutes, async app => {
+                const read = (path: string, signer = f.builder) => app.inject({ method: 'GET', url: path, headers: {
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: job.actionId,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(envelope.target),
+                    [EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER]: encodeDeploymentChildExecutionV1(packet),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: sign('GET', path, signer),
+                } });
+                for (const path of [ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1]) {
+                    const response = await read(path);
+                    expect.soft(response.statusCode, response.body).toBe(200);
+                    expect.soft(response.json()).toMatchObject({ mode: 'e2ee',
+                        signedXWingRecipient: { binding: { homeId: serverId, accountId: f.account.id } } });
+                }
+                expect((await read(`${ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1}?recipient=other`)).statusCode).toBe(401);
+                expect((await read(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, f.controller)).statusCode).toBe(401);
+            }, { authentication: 'real' });
+            const post = { method: 'POST', path: ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 };
+            expect(await verifyExternalActionDomainExecutionRequest({ ...post, authorizationToken: authorization.token,
+                effectActionId: job.actionId, encodedTarget: encodeExternalActionResolvedTargetV1(envelope.target), body: undefined,
+                deploymentChildExecution: createDeploymentChildExecutionProofV1(packet),
+                machineSignature: sign(post.method, post.path),
+            })).toBeNull();
+            // An admitted activation child opens the existing receipt and updates it with its existing key.
+            const activation = f.rpc();
+            const readMemberCurrentness = (path: string) => verifyExternalActionDomainExecutionRequest({
+                authorizationToken: f.authorization.token, effectActionId: f.job.actionId,
+                encodedTarget: encodeExternalActionResolvedTargetV1(f.authorization.binding.target), method: 'GET', path,
+                body: undefined, deploymentChildExecution: createDeploymentChildExecutionProofV1(activation),
+                machineSignature: signExternalActionMachineRequestV1({ authorizationToken: f.authorization.token,
+                    effectActionId: f.job.actionId, target: f.authorization.binding.target, installationId: f.member.installationId,
+                    requestId: f.authorization.binding.requestId, method: 'GET', path, deploymentChildExecution: activation,
+                    privateKey: f.member.keys.secretKey }),
+            });
+            expect(await readMemberCurrentness(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1)).not.toBeNull();
+            expect(await readMemberCurrentness(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1)).toBeNull();
+        }
         const publication = await readAdmittedDeploymentCandidatePublicationInTx(db, authorization.binding);
         if (!publication) throw new Error('Preparation requires its admitted candidate identity');
         const candidate = publication.scope;

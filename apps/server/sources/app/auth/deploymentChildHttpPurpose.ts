@@ -18,6 +18,8 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isDeploymentCandidatePublicationHttpPurposeInTx, isDeploymentWorkspaceListHttpPurpose } from '@/app/deployments/deploymentPreparationAuthorization';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { isAccountEncryptionCurrentnessHttpRead } from './accountEncryptionCurrentnessHttpRead';
 
 function readArtifactId(path: string): string | null {
     const match = /^\/v1\/artifacts\/([^/?#]+)$/u.exec(path);
@@ -195,7 +197,12 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
             if (content) return { artifactContentReference: content };
         }
     }
-    if (!native && (proof.path === '/v1/account/encryption/currentness' || proof.path === '/v1/features/authenticated')) return true;
+    if (!native) {
+        // Only Deploy preparation creates a candidate Artifact with a fresh owner envelope.
+        const preparesCandidate = routing.kind === 'prepare' && routing.actionId === deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1;
+        if (proof.path === '/v1/features/authenticated'
+            || (preparesCandidate ? isAccountEncryptionCurrentnessHttpRead(proof) : proof.path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1)) return true;
+    }
     const environmentRead = DeploymentEnvironmentGetInputV1Schema.safeParse(proof.routeInput);
     if (!native && environmentRead.success && environmentRead.data.serverId === input.serverId && environmentRead.data.environmentId === input.environmentId) {
         const spec = getActionSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1);
