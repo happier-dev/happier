@@ -143,6 +143,23 @@ describe('LocalModelsSettingsView', () => {
         await settle();
     });
 
+    it('shows a completed download from the Machine response without rereading the catalog', async () => {
+        const { serverId } = await restore();
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const packId = BIREFNET_GENERAL_MODEL_PACK_ID;
+        reply([status(packId)], Promise.resolve(DaemonVoiceInferenceModelsInstallResponseSchema.parse({
+            ok: true, model: status(packId, { installState: 'installed' }),
+        })));
+        const tree = await mount();
+
+        await act(async () => { byTestId(tree, `local-model-${packId}-download`)[0]!.props.onPress(); });
+        await settle();
+
+        expect(catalogReads().map(request => request.method)).toEqual(['machine-b:daemon.inference.models.status']);
+        expect(byTestId(tree, `local-model-${packId}-more`).length).toBeGreaterThan(0);
+        expect(byTestId(tree, `local-model-${packId}-download`)).toEqual([]);
+    });
+
     it('says once when the Machine’s models cannot be read and retries the same batched read', async () => {
         const { serverId } = await restore();
         await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);

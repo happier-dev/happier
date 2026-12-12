@@ -29,6 +29,7 @@ export async function invokeDaemonModelPackOperation(input: Readonly<{
             { confirmText: t(row.state === 'error' ? 'common.discard' : 'common.remove'), destructive: true });
         if (!confirmed || !await current()) return { status: 'cancelled' };
         await client.removeModel(row.packId, scope, input.signal);
+        observation.invalidate();
     } else {
         if (!row.canInstall) return { status: 'unavailable', reason: row.state === 'downloading' ? 'model_install_in_progress' : 'model_install_unavailable' };
         const review = row.licenseReview;
@@ -43,13 +44,10 @@ export async function invokeDaemonModelPackOperation(input: Readonly<{
         }
         if (!await current()) return { status: 'cancelled' };
         const install = { packId: row.packId, signal: input.signal };
-        await observation.trackInstall(row.packId, () => scope
+        const model = await observation.trackInstall(row.packId, () => scope
             ? client.installModel(install, scope)
             : client.installModel(install));
+        if (!observation.observeModels([model])) observation.invalidate();
     }
-    // The mutation may come from a settings Action with no mounted controller.
-    // Withdraw only its captured Account/Machine observation; demanded readers
-    // recheck while passive Home readers remain unknown without issuing RPCs.
-    observation.invalidate();
     return await current() ? { status: 'completed', value: { packId: row.packId } } : { status: 'cancelled' };
 }

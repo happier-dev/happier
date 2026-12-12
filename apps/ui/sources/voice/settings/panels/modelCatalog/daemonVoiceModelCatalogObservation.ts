@@ -219,16 +219,17 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
                 scheduleInstallProgress();
             }
         },
-        /** A successful warm response is a fresh observation, not a reason to probe again. */
+        /** A model returned by the Machine can update this observation directly. */
         observeModels: (models: readonly DaemonVoiceInferenceModelStatus[]) => {
-            if (!targetIsCurrent() || models.length === 0) return;
-            // An older catalog read cannot replace a model warmed after it began.
+            if (!targetIsCurrent() || models.length === 0) return false;
+            // Withdraw reads that began before the Machine returned these rows.
             requestSequence += 1;
             pending?.controller.abort();
             pending = null;
             const statuses = [...new Map([...snapshot.statuses, ...models]
                 .map(status => [resolveCanonicalModelPackId(status.packId), status])).values()];
             publish({ statuses, errorCode: null, loading: false, stale: snapshot.stale });
+            return true;
         },
         subscribe: (listener: () => void) => {
             listeners.add(listener);

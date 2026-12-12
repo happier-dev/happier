@@ -1355,7 +1355,8 @@ describe('useDaemonVoiceModelCatalogState', () => {
         expect(observedSignals[0].aborted).toBe(false);
         await act(async () => { pending.resolve(installed()); await action; });
         await settle();
-        expect(listingRequests()).toHaveLength(2);
+        expect(state(tree).installState).toBe('installed');
+        expect(listingRequests()).toHaveLength(1);
         expect(listingRequests().every(request => request.method.startsWith('machine-a:'))).toBe(true);
     });
 
@@ -1378,6 +1379,7 @@ describe('useDaemonVoiceModelCatalogState', () => {
         expect(observedSignals[0].aborted).toBe(false);
         await act(async () => { pending.resolve(installed()); await action; });
         await settle();
-        expect(listingRequests()).toHaveLength(2);
+        expect(state(tree).installState).toBe('installed');
+        expect(listingRequests()).toHaveLength(1);
     });
 });

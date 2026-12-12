@@ -241,7 +241,7 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
     const runAction = React.useCallback(async (
         packId: string,
         operation: 'install' | 'remove',
-        action: (id: string, isCurrent: () => boolean, signal: AbortSignal) => Promise<unknown>,
+        action: (id: string, isCurrent: () => boolean, signal: AbortSignal) => Promise<void>,
     ) => {
         if (!enabledRef.current) {
             return;
@@ -271,12 +271,13 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
             actionPackId: packId,
             actionError: null,
         }));
-        let refreshAfterAction = true;
+        let reconcileFailure = false;
         try {
-            refreshAfterAction = await action(packId, () => actionStillOwnsState() && account.isCurrent(), actionAbortController.signal) !== false;
+            await action(packId, () => actionStillOwnsState() && account.isCurrent(), actionAbortController.signal);
         } catch (error) {
             if (!actionStillOwnsState()) return;
             if (actionAbortController.signal.aborted) return;
+            reconcileFailure = true;
             const failure = readDaemonVoiceModelCatalogFailure(error);
             setActionState((current) => ({
                 ...current,
@@ -291,33 +292,29 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
             if (activeActionAbortControllerRef.current === actionAbortController) {
                 activeActionAbortControllerRef.current = null;
             }
-            // Mutation completion and status reconciliation are different
-            // lifecycle phases. Do not keep the row visually/action-locked
-            // while route discovery or a remote status request is slow; the
-            // refresh owns its own error handling and stale-response guard.
-            if (refreshAfterAction && account.isCurrent()) void refreshCatalog();
+            // A thrown mutation may still have changed the Machine's inventory.
+            if (reconcileFailure && account.isCurrent()) void refreshCatalog();
         }
     }, [enabled, machineScope, refreshCatalog, observation]);
 
     const mutate = React.useCallback((packId: string, operation: 'install' | 'remove') =>
         runAction(packId, operation, async (id, isCurrent, signal) => {
-            if (!isCurrent()) return false;
+            if (!isCurrent()) return;
             if (mutationOwner === 'target') {
                 const row = findTargetModelCatalogRow(observation.getSnapshot(), id);
-                if (!row || !machineScope || !targetClient) return false;
-                const result = await invokeDaemonModelPackOperation({ operation, row, client: targetClient,
+                if (!row || !machineScope || !targetClient) return;
+                await invokeDaemonModelPackOperation({ operation, row, client: targetClient,
                     scope: machineScope, signal, isCurrent });
-                return result.status === 'completed';
+                return;
             }
             const failure: { error?: unknown } = {};
-            const result = await actions.execute('settings.invoke', {
+            await actions.execute('settings.invoke', {
                 anchor: VOICE_ADVANCED_SETTINGS.settings[operation === 'install' ? 'installSpeechModel' : 'removeSpeechModel'].anchor,
                 input: { kind: 'model_pack', packId: id, ...(machineScope ? { machineId: machineScope.machineId } : {}) },
             }, { signal, executorOptions: { voiceModelPackPresentation: {
                 isCurrent, onError: error => { failure.error = error; },
             } } });
             if ('error' in failure) throw failure.error;
-            return result.ok;
         }), [actions.execute, machineScope, mutationOwner, observation, runAction, targetClient]);
     const install = React.useCallback((packId: string) => mutate(packId, 'install'), [mutate]);
     const remove = React.useCallback((packId: string) => mutate(packId, 'remove'), [mutate]);
