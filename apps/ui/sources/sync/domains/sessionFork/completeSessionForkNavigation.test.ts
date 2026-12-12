@@ -9,6 +9,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createReducer } from '@happier-dev/session-core/reducer';
 import { MessageMetaSchema, type UserTextMessage } from '@happier-dev/session-core/messages';
 import { FIRST_PROMPT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
+import type { ForkInitialPromptV1 } from './forkInitialPromptV1';
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -115,7 +116,7 @@ describe('completeSessionForkNavigation', () => {
             reducerState: createReducer(), latestThinkingMessageId: null, latestThinkingMessageActivityAtMs: null, isLoaded: true,
         } } }));
         const firstPrompt = strategy === FIRST_PROMPT_FORK_STRATEGY;
-        const ownerPrompt = { v: 1, text: message.text, createdAtMs: 1, sourceMessageId: message.id };
+        const ownerPrompt: ForkInitialPromptV1 = { v: 1, text: message.text, createdAtMs: 1, sourceMessageId: message.id };
         if (firstPrompt) row = createPlainSessionCurrentProjectionRecordFixture({ id: 'child', metadata: {
             path: '/repo', host: 'test', forkInitialPromptV1: ownerPrompt,
             forkV1: { v: 1, parentSessionId: 'parent', parentCutoffSeqInclusive: 0, createdAtMs: 1, strategy },
