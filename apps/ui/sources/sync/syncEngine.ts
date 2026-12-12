@@ -408,6 +408,7 @@ import {
     catchUpTranscriptSourceWindow,
     readInitialTranscriptSourceWindow,
 } from '@happier-dev/agents';
+import { readBuiltInExternalSessionTranscriptInitialDirection } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { SessionViewerProjectionV1Schema } from '@happier-dev/protocol/sessions/personal/viewer';
 import { isSessionPersonallyTrackedForViewer } from './domains/session/readState/sessionViewer';
 import { updateSessionMetadataWithRetry as updateSessionMetadataWithRetryRpc, type SessionMetadataUpdateRequest, type SessionMetadataTeamCredentialBinding, type UpdateMetadataAck } from './domains/session/metadata/updateSessionMetadataWithRetry';
@@ -13081,13 +13082,14 @@ class Sync {
           };
           const initialWindow = await readInitialTranscriptSourceWindow({
               shouldContinue,
-              pageOlder: async () => {
+              direction: readBuiltInExternalSessionTranscriptInitialDirection(externalSessionLink.source),
+              pageInitial: async ({ direction }) => {
                   const page = await this.withSessionRequestLifetime(transcriptSignal, signal => machineExternalSessionTranscriptPage({
                       machineId: externalSessionLink.machineId,
                       agentId: externalSessionLink.agentId,
                       remoteSessionId: externalSessionLink.remoteSessionId,
                       source: externalSessionLink.source,
-                      direction: 'older',
+                      direction,
                       ...(retainedSessionId ? { retainedSessionId } : {}),
                   }, { serverId: this.getExternalSessionServerScope(sessionId), linkedSessionId: sessionId, signal }));
                   if (!page.ok) {
@@ -13183,7 +13185,8 @@ class Sync {
               storage.getState().applyMessagesLoaded(sessionId);
           }
           storage.getState().setSessionTranscriptLoadIssue(sessionId, null);
-          this.deferredForwardLoadingSessions.delete(sessionId);
+          if (initialWindow.hasMoreNewer) this.deferredForwardLoadingSessions.add(sessionId);
+          else this.deferredForwardLoadingSessions.delete(sessionId);
           return true;
       }
 
@@ -13299,6 +13302,7 @@ class Sync {
                       ) === expectedAuthorityKey;
               };
               const cursor = acceptedCursor ?? 'tail';
+              const forwardOnly = readBuiltInExternalSessionTranscriptInitialDirection(externalSessionLink.source) === 'newer';
               let hasMore = false;
               let recoveryRequired = false;
               const stagedPages: Array<Readonly<{
@@ -13336,7 +13340,7 @@ class Sync {
                               externalSessionTranscriptReadAfterRequiresResyncV1(
                                   response,
                                   nextCursor,
-                                  { allowAdjacentPage: options?.allowAdjacentPage === true && !this.isExternalSessionLiveTail(sessionId) },
+                                  { allowAdjacentPage: forwardOnly || (options?.allowAdjacentPage === true && !this.isExternalSessionLiveTail(sessionId)) },
                               ),
                       };
                   },

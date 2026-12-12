@@ -448,6 +448,11 @@ message to a prompt Happier already recorded. Status, pull request links and
 cumulative ACUs keep the Devin organization and Session as provenance.
 While Devin waits for approval or input, the refresh tells the person to respond
 in Devin and keeps the Happier turn open.
+
+External Sessions Browse pages the hosted inventory in the organization
+admitted for the selected Devin Cloud Connected Account. Link verifies the
+organization and exact Devin Session ID. The linked Viewer uses forward
+message cursors from that same source, where Devin remains the history owner.
 [Devin REST v3 OpenAPI](https://docs.devin.ai/v3-openapi.json)
 
 ### Vercel AI Gateway (0.3 development)

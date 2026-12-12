@@ -93,7 +93,7 @@ export type AgentLocalHistoryManagedEndpointDeleteHost = (
     input: Parameters<AgentExternalSessionsManagedEndpointReadHost>[0],
 ) => Promise<AgentLocalHistoryManagedEndpointDelete>;
 
-export function createUnavailableAgentExternalSessionsManagedEndpointRead(): AgentExternalSessionsManagedEndpointRead {
+export function createUnavailableAgentExternalSessionsManagedEndpointRead(): () => Promise<never> {
     return Object.freeze(async () => {
         throw new Error('Agent External Sessions managed endpoint read is unavailable');
     });
@@ -236,6 +236,7 @@ export async function bindAgentExternalSessionsManagedEndpointRead(input: Readon
     isCurrent(): boolean;
     retirementSignal: AbortSignal;
     host?: AgentExternalSessionsManagedEndpointReadHost;
+    connectedAccount?: boolean;
     maxResponseBytes?: number;
 }>): Promise<AgentExternalSessionsManagedEndpointRead> {
     const unavailable = createUnavailableAgentExternalSessionsManagedEndpointRead();
@@ -260,7 +261,11 @@ export async function bindAgentExternalSessionsManagedEndpointRead(input: Readon
             return unavailable;
         }
     };
-    return Object.freeze(async (request) => {
+    type Read = AgentExternalSessionsManagedEndpointRead;
+    const perform = async <Request extends Readonly<{ headers?: Readonly<Record<string, string>> }>>(
+        request: Request,
+        send: (read: Read, request: Request) => ReturnType<Read>,
+    ) => {
         if (input.signal.aborted) throw input.signal.reason;
         const requestHeaders = serializeManagedServiceEndpointReadRequestHeaders(
             request.headers,
@@ -275,13 +280,20 @@ export async function bindAgentExternalSessionsManagedEndpointRead(input: Readon
         exactRead ??= acquire();
         const read = await exactRead;
         if (input.signal.aborted) throw input.signal.reason;
-        const response = await read(admittedRequest);
+        const response = await send(read, admittedRequest);
         if (input.signal.aborted) {
             await response.body?.cancel().catch(() => undefined);
             throw input.signal.reason;
         }
         return boundManagedEndpointResponseBody(response, maxResponseBytes);
+    };
+    const read: Read = request => perform(request, (endpoint, admitted) => endpoint(admitted));
+    if (!input.connectedAccount) return Object.freeze(read);
+    const fromConnectedAccount: NonNullable<Read['fromConnectedAccount']> = request => perform(request, (endpoint, admitted) => {
+        if (!endpoint.fromConnectedAccount) return unavailable();
+        return endpoint.fromConnectedAccount(admitted);
     });
+    return Object.freeze(Object.assign(read, { fromConnectedAccount }));
 }
 
 type CursorScope = Readonly<{
@@ -1273,6 +1285,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
     isCurrent(): boolean;
     retirementSignal: AbortSignal;
     managedEndpointRead?: AgentExternalSessionsManagedEndpointReadHost;
+    managedEndpointReadUsesConnectedAccount?: boolean;
     managedEndpointDelete?: AgentLocalHistoryManagedEndpointDeleteHost;
     /**
      * The caller owns construction of the generic Agent invocation service.
@@ -1298,6 +1311,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
             isCurrent: params.isCurrent,
             retirementSignal: params.retirementSignal,
             host: params.managedEndpointRead,
+            connectedAccount: params.managedEndpointReadUsesConnectedAccount,
         });
     const bindInvocationContext = async (
         source: AgentExternalSessionSource,

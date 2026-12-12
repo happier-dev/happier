@@ -1,4 +1,5 @@
 import type { PluginRequestInterceptorContributionV1 } from '@happier-dev/protocol';
+import type { RequestAuthFactsV1 } from '@happier-dev/protocol/connect/connected-account-request-auth';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type {
     HttpMethod,
@@ -125,6 +126,10 @@ type PluginHttpPurposeRequestContext<Seed extends PluginHttpInvocationSeed = Plu
     signal: AbortSignal | undefined;
 }>;
 
+/** Host-only operand for converting an admitted Connected Account fact into a GET path. */
+export const connectedAccountStreamPath = Symbol('connectedAccountStreamPath');
+type ConnectedAccountStreamPath = (facts: Readonly<RequestAuthFactsV1>) => string;
+
 /** The admitted invocation's credential owner, shared by finite and streamed reads. */
 export type StablePluginHttpPurposeHost<Seed extends PluginHttpInvocationSeed = PluginHttpInvocationSeed, Binding extends PluginHttpServiceBinding = PluginHttpServiceBinding> = Readonly<{
     request(input: PluginHttpPurposeRequestContext<Seed, Binding> & Readonly<{
@@ -133,7 +138,8 @@ export type StablePluginHttpPurposeHost<Seed extends PluginHttpInvocationSeed = 
     }>): Promise<PluginHttpResponse>;
     requestStream(input: PluginHttpPurposeRequestContext<Seed, Binding> & Readonly<{
         request: HttpStreamRequest;
-        execute(injection?: PluginHttpPurposeInjection): Promise<HttpStreamResponse>;
+        resolvePath?: ConnectedAccountStreamPath;
+        execute(injection?: PluginHttpPurposeInjection, resolvedUrl?: string): Promise<HttpStreamResponse>;
     }>): Promise<HttpStreamResponse>;
 }>;
 
@@ -969,14 +975,19 @@ export function createStablePluginHttpHost<Seed extends PluginHttpInvocationSeed
                     });
                 },
                 request: (input: PluginHttpRequest, options: Parameters<HttpService['request']>[1] = {}) => requestBuffered(input, options),
-                async requestStream(raw: HttpStreamRequest, options: Parameters<HttpService['requestStream']>[1] = {}) {
+                async requestStream(
+                    raw: HttpStreamRequest & Readonly<{ [connectedAccountStreamPath]?: ConnectedAccountStreamPath }>,
+                    options: Parameters<HttpService['requestStream']>[1] = {},
+                ) {
                     const input = snapshotPluginHttpStreamRequest(raw);
-                    if (input.credentialBinding !== undefined && !purposeHost) {
+                    const resolvePath = raw[connectedAccountStreamPath];
+                    if ((input.credentialBinding !== undefined || resolvePath) && !purposeHost) {
                         throw new PluginError({ code: 'plugin_fetch_credential_binding_unavailable', message: 'Connected-account fetch credentials are unavailable in this invocation host' });
                     }
-                    const execute = async (purpose?: PluginHttpPurposeInjection): Promise<HttpStreamResponse> => {
+                    const execute = async (purpose?: PluginHttpPurposeInjection, resolvedUrl?: string): Promise<HttpStreamResponse> => {
                         if (!purpose) return await runtimeFetch.requestStream(input, options);
-                        const request = snapshotPluginHttpStreamRequest(inject(input, purpose));
+                        const scoped = resolvedUrl === undefined ? input : { ...input, url: resolvedUrl };
+                        const request = snapshotPluginHttpStreamRequest(inject(scoped, purpose));
                         const owner = mergeAbortSignals([options.signal]);
                         let response: HttpStreamResponse | undefined;
                         try {
@@ -992,7 +1003,9 @@ export function createStablePluginHttpHost<Seed extends PluginHttpInvocationSeed
                     };
                     try {
                         return purposeHost
-                            ? await purposeHost.requestStream({ seed, serviceBinding: binding, request: input, signal: options.signal, execute })
+                            ? await purposeHost.requestStream({
+                                seed, serviceBinding: binding, request: input, signal: options.signal, resolvePath, execute,
+                            })
                             : await execute();
                     } catch (error) { throw toPluginHttpRedirectFailure(error); }
                 },

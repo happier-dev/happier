@@ -239,6 +239,7 @@ import {
 import {
     type ExternalSessionTranscriptRawMessageV1,
 } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import { EXTERNAL_SESSION_HOST_CURSOR_PREFIX_V1 } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { createVoiceHistoryConsumer } from '@/voice/history/voiceHistoryConsumer';
 import type { ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { socketTranscriptStreamSegmentAssembler } from './engine/socket/socketTranscriptStreamSegmentAssembler';
@@ -7722,6 +7723,66 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             observedAtMs: 2,
         });
         expect(notifyActivityReadyMock).not.toHaveBeenCalled();
+    });
+
+    it('opens a linked Devin Cloud history and pages forward without replacing already visible messages', async () => {
+        const sessionId = 'forward_only_cloud_history';
+        const session = createExternalSession(sessionId);
+        storage.getState().applySessions([{
+            ...session,
+            metadata: {
+                path: '', host: '', machineId: 'machine-1',
+                externalSessionV1: {
+                    v: 1, agentId: 'devin', machineId: 'machine-1', remoteSessionId: 'vendor-session-1',
+                    source: { kind: 'devinCloud', accountId: 'selected-cloud-account' },
+                    linkedAtMs: 1,
+                    qualifiedIdentity: {
+                        v: 1, agent: { pluginId: 'happier.agent.devin', localId: 'devin' },
+                        source: { kind: 'devinCloud', contractVersion: 1 },
+                    },
+                },
+            },
+        }]);
+        const message = (index: number) => ({
+            id: `vendor-message-${index}`, createdAtMs: index,
+            raw: { role: 'user', content: { type: 'text', text: `history ${index}` } },
+        });
+        const cursor = (index: number) => EXTERNAL_SESSION_HOST_CURSOR_PREFIX_V1
+            + encodeBase64(new TextEncoder().encode(`after:vendor:${index}`), 'base64url');
+        machineExternalSessionTranscriptPageMock.mockImplementation(async ({ direction }) => direction === 'newer'
+            ? { ok: true, items: [message(1)], nextCursor: cursor(0), tailCursor: cursor(1), hasMore: true }
+            : { ok: false, errorCode: 'agent_unavailable', error: 'reverse history is unsupported' });
+        machineExternalSessionTranscriptReadAfterMock
+            .mockResolvedValueOnce({ ok: true, items: [message(2)], nextCursor: cursor(2), hasMore: true })
+            .mockResolvedValueOnce({ ok: true, items: [message(3)], nextCursor: cursor(3), hasMore: false });
+
+        const { sync } = await import('./sync');
+        const engine = sync as unknown as {
+            encryption: typeof testEncryption;
+            activeServerSessionIds: Set<string>;
+            hasFetchedSessionsSnapshotForActiveServer: boolean;
+            fetchMessages(sessionId: string): Promise<void>;
+        };
+        engine.encryption = testEncryption;
+        engine.activeServerSessionIds = new Set([sessionId]);
+        engine.hasFetchedSessionsSnapshotForActiveServer = true;
+        const visibleTexts = () => Object.values(storage.getState().sessionMessages[sessionId]?.messagesById ?? {})
+            .flatMap(message => message?.kind === 'user-text' ? [message.text] : []);
+
+        await engine.fetchMessages(sessionId);
+        expect(machineExternalSessionTranscriptPageMock).toHaveBeenCalledWith(
+            expect.objectContaining({ direction: 'newer', source: { kind: 'devinCloud', accountId: 'selected-cloud-account' } }),
+            expect.objectContaining({ linkedSessionId: sessionId }),
+        );
+        expect(visibleTexts()).toEqual(['history 1']);
+        expect(sync.hasDeferredNewerMessages(sessionId)).toBe(true);
+        expect(machineExternalSessionTranscriptReadAfterMock).not.toHaveBeenCalled();
+        await expect(sync.loadNewerMessages(sessionId)).resolves.toMatchObject({ loaded: 1, hasMore: true });
+        await expect(sync.loadNewerMessages(sessionId)).resolves.toMatchObject({ loaded: 1, hasMore: false });
+        expect(visibleTexts()).toEqual(['history 1', 'history 2', 'history 3']);
+        expect(machineExternalSessionTranscriptPageMock).toHaveBeenCalledTimes(1);
+        expect(machineExternalSessionTranscriptReadAfterMock.mock.calls.map(([request]) => request.cursor))
+            .toEqual([cursor(1), cursor(2)]);
     });
 
     it('shares mounted gap recovery with the deferred viewport drain', async () => {

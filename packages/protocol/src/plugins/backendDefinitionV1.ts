@@ -231,6 +231,8 @@ export const PluginBackendExternalSessionSourceDeclarationV1Schema = lazyZodSche
   sourceKind: z.string().check(z.trim(), z.minLength(1)),
   /** Only positive source evidence admits conversation-content search. */
   contentSearch: z.optional(z.boolean()),
+  /** History starts at the oldest record and only supports advancing a cursor. */
+  transcriptPaging: z.optional(z.literal('forward')),
   schema: PluginBackendExternalSessionSourceSchemaV1Schema,
   key: PluginBackendExternalSessionSourceKeyV1Schema,
   instances: z.optional(PluginBackendExternalSessionSourceInstancesV1Schema),

@@ -570,6 +570,57 @@ export const GENERATED_EXTERNAL_SESSIONS_SOURCE_DECLARATIONS = [
     "agentId": "devin",
     "instances": [
       {
+        "authenticationModeId": "token",
+        "constants": {},
+        "field": "accountId",
+        "kind": "qualifiedConnectedAccounts",
+        "materialization": {
+          "headerNames": [
+            "authorization"
+          ],
+          "kind": "httpHeaders",
+          "origin": "https://api.devin.ai"
+        },
+        "purpose": "devin-rest",
+        "service": {
+          "localId": "devin-cloud-account",
+          "pluginId": "happier.agent.devin"
+        }
+      }
+    ],
+    "key": {
+      "segments": [
+        {
+          "kind": "literal",
+          "value": "devinCloud"
+        },
+        {
+          "field": "accountId",
+          "kind": "field"
+        }
+      ]
+    },
+    "schema": {
+      "fields": [
+        {
+          "kind": "literal",
+          "name": "kind",
+          "value": "devinCloud"
+        },
+        {
+          "kind": "string",
+          "min": 1,
+          "name": "accountId"
+        }
+      ]
+    },
+    "sourceKind": "devinCloud",
+    "transcriptPaging": "forward"
+  },
+  {
+    "agentId": "devin",
+    "instances": [
+      {
         "constants": {},
         "kind": "default"
       }

@@ -67,7 +67,7 @@ export function resolveProjectedExternalSessionsAgent(params: Readonly<{
     return { agent, externalSessions };
 }
 
-/** Import and background observation both need to page the exact source and read its append frontier. */
+/** Import and background observation start at the tail and continue from its append frontier. */
 export function supportsProjectedExternalSessionTranscript(
     externalSessions: PluginProjectedAgentV2['externalSessions'] | undefined,
     source: ExternalSessionsSource,
@@ -75,7 +75,7 @@ export function supportsProjectedExternalSessionTranscript(
     if (externalSessions?.operations.pageTranscript !== true
         || externalSessions.operations.readAfterTranscript !== true) return false;
     const declaration = externalSessions.sources.find(candidate => candidate.sourceKind === source.kind);
-    return declaration !== undefined && declaration.resumeOnly !== true
+    return declaration !== undefined && declaration.resumeOnly !== true && declaration.transcriptPaging !== 'forward'
         && parseExternalSessionsSourceForDeclaration(declaration, source) !== null;
 }
 

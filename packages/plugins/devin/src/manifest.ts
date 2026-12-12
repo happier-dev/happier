@@ -16,6 +16,7 @@ import { AGENT_DEFINITION } from './agent/definition.js';
 import { DEVIN_TERMINAL_SURFACE } from './agent/terminal/contribution.js';
 import { DEVIN_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
 
+import { DEVIN_CLOUD_SOURCE_KIND } from './agent/externalSessions/cloud.js';
 import { devinExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 
 const {
@@ -200,6 +201,21 @@ export const DEVIN_PLUGIN = definePlugin({
               ] },
               key: { segments: [{ kind: 'literal', value: 'devinHome' }, { kind: 'field', field: 'devinHome' }] },
               instances: [{ kind: 'default', constants: {} }],
+            }, {
+              sourceKind: DEVIN_CLOUD_SOURCE_KIND,
+              transcriptPaging: 'forward',
+              schema: { fields: [
+                { kind: 'literal', name: 'kind', value: DEVIN_CLOUD_SOURCE_KIND },
+                { kind: 'string', name: 'accountId', min: 1 },
+              ] },
+              key: { segments: [{ kind: 'literal', value: DEVIN_CLOUD_SOURCE_KIND }, { kind: 'field', field: 'accountId' }] },
+              instances: [{
+                kind: 'qualifiedConnectedAccounts',
+                service: { pluginId: DEVIN_CLOUD_PLUGIN, localId: DEVIN_CLOUD_ACCOUNT }, field: 'accountId',
+                authenticationModeId: 'token', purpose: DEVIN_REST_PURPOSE,
+                materialization: { kind: 'httpHeaders', origin: DEVIN_REST_ORIGIN, headerNames: ['authorization'] },
+                constants: {},
+              }],
             }],
           },
         },

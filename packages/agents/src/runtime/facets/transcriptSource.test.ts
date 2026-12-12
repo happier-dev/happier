@@ -28,7 +28,7 @@ describe('transcriptSource helpers', () => {
   });
 
   it('reads the initial transcript window and falls back to tail read when the page omits a tail cursor', async () => {
-    const pageOlder = vi.fn(async () => ({
+    const pageInitial = vi.fn(async () => ({
       items: ['older-1'],
       nextCursor: 'older-cursor-1',
       tailCursor: null,
@@ -43,7 +43,7 @@ describe('transcriptSource helpers', () => {
     const delivered: string[][] = [];
 
     const result = await readInitialTranscriptSourceWindow({
-      pageOlder,
+      pageInitial,
       readAfter,
       onPageItems: async (page) => {
         delivered.push([...page.items]);
@@ -56,17 +56,18 @@ describe('transcriptSource helpers', () => {
     expect(result).toEqual({
       olderCursor: 'older-cursor-1',
       hasMoreOlder: true,
+      hasMoreNewer: false,
       tailCursor: 'tail-cursor-1',
       truncated: false,
     });
-    expect(pageOlder).toHaveBeenCalledTimes(1);
+    expect(pageInitial).toHaveBeenCalledExactlyOnceWith({ direction: 'older' });
     expect(readAfter).toHaveBeenCalledWith({ cursor: 'tail' });
     expect(delivered).toEqual([['older-1'], ['tail-1']]);
   });
 
   it('preserves an initial-window discontinuity instead of presenting it as authoritative', async () => {
     const result = await readInitialTranscriptSourceWindow({
-      pageOlder: async () => ({
+      pageInitial: async () => ({
         items: [],
         nextCursor: null,
         tailCursor: null,
@@ -88,7 +89,7 @@ describe('transcriptSource helpers', () => {
     const onTailItems = vi.fn();
 
     await expect(readInitialTranscriptSourceWindow({
-      pageOlder: async () => ({
+      pageInitial: async () => ({
         items: ['page-row'],
         nextCursor: 'older-1',
         tailCursor: null,
@@ -111,7 +112,7 @@ describe('transcriptSource helpers', () => {
     const onTailItems = vi.fn();
 
     const result = await readInitialTranscriptSourceWindow({
-      pageOlder: async () => ({
+      pageInitial: async () => ({
         items: ['truncated-row'],
         nextCursor: 'older-1',
         tailCursor: 'tail-1',
@@ -130,6 +131,38 @@ describe('transcriptSource helpers', () => {
     expect(result.truncated).toBe(true);
     expect(onPageItems).not.toHaveBeenCalled();
     expect(onTailItems).not.toHaveBeenCalled();
+  });
+
+  it('keeps the first page of forward-only history and continues from its ReadAfter cursor', async () => {
+    const pageInitial = vi.fn(async () => ({
+      items: ['oldest-message'],
+      nextCursor: 'page:first-page',
+      tailCursor: 'read-after:first-page',
+      hasMore: true,
+      truncated: false,
+    }));
+    const readAfter = vi.fn(async () => {
+      throw new Error('an initial tail probe skips the rest of the forward history');
+    });
+    const onPageItems = vi.fn();
+
+    const result = await readInitialTranscriptSourceWindow({
+      direction: 'newer',
+      pageInitial,
+      readAfter,
+      onPageItems,
+    });
+
+    expect(pageInitial).toHaveBeenCalledWith({ direction: 'newer' });
+    expect(readAfter).not.toHaveBeenCalled();
+    expect(onPageItems).toHaveBeenCalledWith({ items: ['oldest-message'], nextCursor: 'read-after:first-page' });
+    expect(result).toEqual({
+      olderCursor: null,
+      hasMoreOlder: false,
+      hasMoreNewer: true,
+      tailCursor: 'read-after:first-page',
+      truncated: false,
+    });
   });
 
   it('does not publish a truncated catch-up page', async () => {

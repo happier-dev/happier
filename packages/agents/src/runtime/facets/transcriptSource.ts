@@ -30,6 +30,7 @@ export type TranscriptSourceFollowLease<TItem> = Readonly<{
 export type TranscriptSourceWindowState = Readonly<{
   olderCursor: string | null;
   hasMoreOlder: boolean;
+  hasMoreNewer: boolean;
   tailCursor: string | null;
   truncated: boolean;
 }>;
@@ -104,41 +105,51 @@ export async function followTranscriptSourceWithFiniteActions<TItem>(params: Rea
 }
 
 export async function readInitialTranscriptSourceWindow<TItem>(params: Readonly<{
-  pageOlder: (params: Readonly<{ cursor?: string }>) => Promise<TranscriptSourcePage<TItem>>;
+  direction?: 'older' | 'newer';
+  pageInitial: (params: Readonly<{ direction: 'older' | 'newer' }>) => Promise<TranscriptSourcePage<TItem>>;
   readAfter: (params: Readonly<{ cursor: string }>) => Promise<TranscriptSourceReadAfter<TItem>>;
   onPageItems?: (page: Readonly<{ items: TItem[]; nextCursor: string | null }>) => Promise<void> | void;
   onTailItems?: (page: Readonly<{ items: TItem[]; nextCursor: string | null }>) => Promise<void> | void;
   shouldContinue?: () => boolean;
 }>): Promise<TranscriptSourceWindowState> {
-  const stagedPages: Array<Readonly<{ items: TItem[]; nextCursor: string | null }>> = [];
-  const page = await params.pageOlder({});
+  const direction = params.direction ?? 'older';
+  const page = await params.pageInitial({ direction });
   if (params.shouldContinue && !params.shouldContinue()) {
     return {
       olderCursor: null,
       hasMoreOlder: false,
+      hasMoreNewer: false,
       tailCursor: null,
       truncated: false,
     };
   }
-  stagedPages.push({
-    items: page.items,
-    nextCursor: page.tailCursor,
-  });
+
+  if (direction === 'newer') {
+    // Page continuations are qualified to Page. The forward drain uses ReadAfter.
+    const tailCursor = page.tailCursor;
+    const truncated = page.truncated || (page.hasMore && tailCursor === null);
+    if (!truncated) await params.onPageItems?.({ items: page.items, nextCursor: tailCursor });
+    return { olderCursor: null, hasMoreOlder: false, hasMoreNewer: page.hasMore, tailCursor, truncated };
+  }
+
+  const initialPage = { items: page.items, nextCursor: page.tailCursor };
 
   if (page.truncated === true) {
     return {
       olderCursor: page.nextCursor,
       hasMoreOlder: page.hasMore === true,
+      hasMoreNewer: false,
       tailCursor: page.tailCursor,
       truncated: true,
     };
   }
 
   if (typeof page.tailCursor === 'string' && page.tailCursor.trim().length > 0) {
-    await params.onPageItems?.(stagedPages[0]);
+    await params.onPageItems?.(initialPage);
     return {
       olderCursor: page.nextCursor,
       hasMoreOlder: page.hasMore === true,
+      hasMoreNewer: false,
       tailCursor: page.tailCursor,
       truncated: false,
     };
@@ -149,24 +160,21 @@ export async function readInitialTranscriptSourceWindow<TItem>(params: Readonly<
     return {
       olderCursor: page.nextCursor,
       hasMoreOlder: page.hasMore === true,
+      hasMoreNewer: false,
       tailCursor: null,
       truncated: false,
     };
   }
-  stagedPages.push({
-    items: tail.items,
-    nextCursor: tail.nextCursor,
-  });
-
   const truncated = tail.truncated === true;
   if (!truncated) {
-    await params.onPageItems?.(stagedPages[0]);
-    await params.onTailItems?.(stagedPages[1]);
+    await params.onPageItems?.(initialPage);
+    await params.onTailItems?.({ items: tail.items, nextCursor: tail.nextCursor });
   }
 
   return {
     olderCursor: page.nextCursor,
     hasMoreOlder: page.hasMore === true,
+    hasMoreNewer: false,
     tailCursor: tail.nextCursor,
     truncated,
   };

@@ -8,7 +8,7 @@ import {
   GENERATED_EXTERNAL_SESSIONS_SOURCE_DECLARATIONS,
 } from '../../agents/generated/externalSession/sources.js';
 import { assertBackendExternalSessionSourceReferences } from '../../plugins/backendExternalSessionSourceReferences.js';
-import type { PluginBackendExternalSessionSourceInstanceV1 } from '../../plugins/backendDefinitionV1.js';
+import type { PluginBackendExternalSessionSourceDeclarationV1, PluginBackendExternalSessionSourceInstanceV1 } from '../../plugins/backendDefinitionV1.js';
 import {
   PluginAgentExternalSessionLinkDataSchema,
   type PluginAgentExternalSessionLinkData,
@@ -51,6 +51,7 @@ type ExternalSessionKeySegmentDeclaration =
 type ExternalSessionInstanceDeclaration = Readonly<PluginBackendExternalSessionSourceInstanceV1>;
 type ExternalSessionSourceDeclaration = Readonly<{
   sourceKind: string;
+  transcriptPaging?: PluginBackendExternalSessionSourceDeclarationV1['transcriptPaging'];
   schema: Readonly<{
     fields: readonly ExternalSessionSchemaFieldDeclaration[];
     refinements?: readonly ExternalSessionSchemaRefinementDeclaration[];
@@ -73,6 +74,7 @@ type ExternalSessionSourceSchemaOption = ZodTypeAny;
 type ExternalSessionsAgentDefinition = Readonly<{
   agentId: GeneratedExternalSessionsAgentId;
   sourceKind: GeneratedExternalSessionsSourceKind;
+  transcriptPaging?: ExternalSessionSourceDeclaration['transcriptPaging'];
   sourceSchema: ExternalSessionSourceSchemaOption;
   resolveSourceKey: (source: Record<string, unknown>) => string;
   resolveLegacySourceKey: (source: Record<string, unknown>) => string;
@@ -196,9 +198,11 @@ function resolveLegacyExternalSessionDeclarationSourceKey(
 
 const EXTERNAL_SESSIONS_AGENT_DEFINITIONS = EXTERNAL_SESSIONS_SOURCE_DECLARATIONS.map((declaration) => {
   assertBackendExternalSessionSourceReferences(declaration);
+  const { transcriptPaging }: ExternalSessionSourceDeclaration = declaration;
   return {
     agentId: declaration.agentId,
     sourceKind: declaration.sourceKind,
+    transcriptPaging,
     sourceSchema: buildExternalSessionSourceSchema(declaration),
     resolveSourceKey: (source: Record<string, unknown>) => resolveExternalSessionDeclarationSourceKey(declaration, source),
     resolveLegacySourceKey: (source: Record<string, unknown>) =>
@@ -211,6 +215,12 @@ const EXTERNAL_SESSIONS_AGENT_DEFINITION_BY_SOURCE_KIND = Object.freeze(
     EXTERNAL_SESSIONS_AGENT_DEFINITIONS.map((definition) => [definition.sourceKind, definition] as const),
   ) as Record<ExternalSessionsAgentDefinition['sourceKind'], ExternalSessionsAgentDefinition>,
 );
+
+/** Forward-only bundled sources start at their oldest record, using the existing Page request. */
+export function readBuiltInExternalSessionTranscriptInitialDirection(source: ExternalSessionsSource): 'older' | 'newer' {
+  const definition = EXTERNAL_SESSIONS_AGENT_DEFINITION_BY_SOURCE_KIND[source.kind as GeneratedExternalSessionsSourceKind];
+  return definition?.transcriptPaging === 'forward' ? 'newer' : 'older';
+}
 
 export const EXTERNAL_SESSIONS_AGENT_IDS_BY_SOURCE_KIND_V1 = Object.freeze(
   Object.fromEntries(

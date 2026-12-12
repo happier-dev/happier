@@ -246,6 +246,8 @@ type ProtocolBackendSurfaceWorkspaceModule = typeof import('@happier-dev/protoco
 type ProtocolConnectedServiceWorkspaceModule = typeof import('@happier-dev/protocol/connect/connected-service-bindings');
 type ProtocolContributionIdentityWorkspaceModule = typeof import('@happier-dev/protocol/plugins/contribution-identity');
 type ProtocolManifestWorkspaceModule = typeof import('@happier-dev/protocol/plugins/manifest');
+type ExternalSessionProjectionSchemas = Pick<ProtocolManifestWorkspaceModule,
+  'PluginBackendExternalSessionSourceDeclarationV1Schema' | 'PluginBackendExternalSessionSourceInstanceV1Schema'>;
 type ProtocolContributionsV2WorkspaceModule = typeof import('@happier-dev/protocol/plugins/contributions/v2');
 type PluginDaemonRuntimeStagingModule = typeof import(
   '../../src/plugins/authoring/bundleDaemonRuntime.ts'
@@ -280,7 +282,7 @@ type GeneratorWorkspaceDependencies = Readonly<{
     | 'derivePluginDaemonContributionRegistrationRights'
     | 'ingestPluginManifestV2'
     | 'isDynamicPluginResourceContributionV2'
-  > & Pick<ProtocolManifestWorkspaceModule, 'PluginBackendExternalSessionSourceInstanceV1Schema'>>;
+  > & ExternalSessionProjectionSchemas>;
 }>;
 type BundledAgentCatalogDependencies = Readonly<{
   agents: Readonly<Pick<AgentIdsWorkspaceModule, 'AGENT_IDS'>>;
@@ -385,6 +387,7 @@ async function loadGeneratorWorkspaceDependencies(): Promise<GeneratorWorkspaceD
     protocol: Object.freeze({
       BackendSurfaceOperationCatalogV1: protocolBackendSurface.BackendSurfaceOperationCatalogV1,
       ConnectedServiceIdSchema: protocolConnectedService.ConnectedServiceIdSchema,
+      PluginBackendExternalSessionSourceDeclarationV1Schema: protocolManifest.PluginBackendExternalSessionSourceDeclarationV1Schema,
       PluginBackendExternalSessionSourceInstanceV1Schema: protocolManifest.PluginBackendExternalSessionSourceInstanceV1Schema,
       buildQualifiedPluginContributionKey:
         protocolContributionIdentity.buildQualifiedPluginContributionKey,
@@ -4111,7 +4114,7 @@ export function readExternalSessionSourceDeclaration(
   value: JsonValue,
   path: string,
   agentId: string,
-  instanceSchema: ProtocolManifestWorkspaceModule['PluginBackendExternalSessionSourceInstanceV1Schema'],
+  protocol: ExternalSessionProjectionSchemas,
 ): ExternalSessionSourceDeclaration {
   const record = readRequiredRecord(value, path);
   if (Object.prototype.hasOwnProperty.call(record, 'agentId') || Object.prototype.hasOwnProperty.call(record, 'providerId')) {
@@ -4139,9 +4142,14 @@ export function readExternalSessionSourceDeclaration(
   if (instances !== undefined && (!Array.isArray(instances) || instances.length === 0)) {
     throw new Error(`Invalid external-session source declaration at ${path}.instances: expected non-empty array`);
   }
+  const transcriptPaging = protocol.PluginBackendExternalSessionSourceDeclarationV1Schema.shape.transcriptPaging.safeParse(record.transcriptPaging);
+  if (!transcriptPaging.success) {
+    throw new Error(`Invalid external-session source declaration at ${path}.transcriptPaging`, { cause: transcriptPaging.error });
+  }
   return {
     agentId,
     sourceKind: readRequiredString(record, 'sourceKind', path),
+    ...(transcriptPaging.data === undefined ? {} : { transcriptPaging: transcriptPaging.data }),
     schema: {
       fields: fields.map((field, index) => readExternalSessionSchemaFieldDescriptor(field, `${path}.schema.fields[${String(index)}]`)),
       ...(refinements === undefined
@@ -4164,7 +4172,7 @@ export function readExternalSessionSourceDeclaration(
       ? {}
       : {
         instances: instances.map((instance, index) => {
-          const parsed = instanceSchema.safeParse(instance);
+          const parsed = protocol.PluginBackendExternalSessionSourceInstanceV1Schema.safeParse(instance);
           if (!parsed.success) {
             throw new Error(`Invalid external-session source instance at ${path}.instances[${String(index)}]`, { cause: parsed.error });
           }
@@ -4176,7 +4184,7 @@ export function readExternalSessionSourceDeclaration(
 
 async function collectProtocolExternalSessionSourceContributions(
   pluginPackages: readonly BundledPluginPackage[],
-  instanceSchema: ProtocolManifestWorkspaceModule['PluginBackendExternalSessionSourceInstanceV1Schema'],
+  protocol: ExternalSessionProjectionSchemas,
 ): Promise<readonly ProtocolExternalSessionSourceProjectionDescriptor[]> {
   const out: ProtocolExternalSessionSourceProjectionDescriptor[] = [];
   for (const entry of pluginPackages) {
@@ -4206,7 +4214,7 @@ async function collectProtocolExternalSessionSourceContributions(
           rawDeclaration,
           `${entry.pluginPackageId}.${providerId}.surfaces.externalSession.sources[${String(index)}]`,
           canonicalAgentId,
-          instanceSchema,
+          protocol,
         );
         out.push({
           agentId: canonicalAgentId,
@@ -4747,7 +4755,7 @@ async function generateBundledPluginEntries(
   );
   const protocolExternalSessionSourceContributions = await collectProtocolExternalSessionSourceContributions(
     pluginPackages,
-    dependencies.protocol.PluginBackendExternalSessionSourceInstanceV1Schema,
+    dependencies.protocol,
   );
 
   const agentUiBehaviorDescriptorSources = collectAgentUiBehaviorDescriptorSources(pluginPackages);

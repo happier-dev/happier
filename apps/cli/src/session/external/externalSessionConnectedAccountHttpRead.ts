@@ -1,6 +1,6 @@
 import { ReadableStream } from 'node:stream/web';
 
-import { hasExactPluginHttpCredentialScope, wrapPluginHttpStream, type HttpService } from '@happier-dev/cli-common/plugins/http';
+import { connectedAccountStreamPath, hasExactPluginHttpCredentialScope, wrapPluginHttpStream, type HttpService } from '@happier-dev/cli-common/plugins/http';
 import type { ConnectedAccountMaterializationRequest } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -13,18 +13,26 @@ export function createExternalSessionConnectedAccountHttpRead(input: Readonly<{
     signal: AbortSignal;
 }>): AgentExternalSessionsManagedEndpointRead {
     const { origin, headerNames } = input.materialization;
-    return async ({ pathAndQuery, headers }) => {
+    type Read = AgentExternalSessionsManagedEndpointRead;
+    type ResolvePath = Parameters<NonNullable<Read['fromConnectedAccount']>>[0]['pathAndQuery'];
+    const request = async (pathAndQuery: string | ResolvePath, headers?: Readonly<Record<string, string>>) => {
         input.signal.throwIfAborted();
-        const target = new URL(pathAndQuery, origin);
-        if (!pathAndQuery.startsWith('/') || target.hash || target.username || target.password
-            || !hasExactPluginHttpCredentialScope({ url: target.href, method: 'GET', issued: { origin, method: 'GET' } })) {
-            throw new PluginError({ code: 'invalid_request', message: 'External-session endpoint is outside its Connected Account purpose' });
+        let url = origin;
+        if (typeof pathAndQuery === 'string') {
+            const target = new URL(pathAndQuery, origin);
+            if (!pathAndQuery.startsWith('/') || target.hash || target.username || target.password
+                || !hasExactPluginHttpCredentialScope({ url: target.href, method: 'GET', issued: { origin, method: 'GET' } })) {
+                throw new PluginError({ code: 'invalid_request', message: 'External-session endpoint is outside its Connected Account purpose' });
+            }
+            url = target.href;
         }
-        const response = await input.http.requestStream({
-            url: target.href, method: 'GET', redirect: 'error',
+        const requestInput = {
+            url, method: 'GET', redirect: 'error',
             ...(headers === undefined ? {} : { headers }),
             credentialBinding: { kind: 'connectedAccountPurpose', purpose: input.purpose, origin, method: 'GET', headerNames },
-        }, { signal: input.signal }).catch((error: unknown) => {
+            ...(typeof pathAndQuery === 'function' && { [connectedAccountStreamPath]: pathAndQuery }),
+        } as const;
+        const response = await input.http.requestStream(requestInput, { signal: input.signal }).catch((error: unknown) => {
             if (!isPluginError(error)) throw error;
             const failureCause = projectActionFailureCauseV1(error, 'external_sessions.connected_account_http');
             throw createActionExecuteFailureError({
@@ -40,4 +48,8 @@ export function createExternalSessionConnectedAccountHttpRead(input: Readonly<{
             body: ReadableStream.from(wrapPluginHttpStream(response).chunks),
         };
     };
+    const read: Read = ({ pathAndQuery, headers }) => request(pathAndQuery, headers);
+    const fromConnectedAccount: NonNullable<Read['fromConnectedAccount']> = ({ pathAndQuery, headers }) =>
+        request(pathAndQuery, headers);
+    return Object.freeze(Object.assign(read, { fromConnectedAccount }));
 }

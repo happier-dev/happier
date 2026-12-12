@@ -1426,6 +1426,7 @@ function createLease(params: Readonly<{
                     }),
                 }),
                 ...(selectedHttpPurpose ? {
+                    managedEndpointReadUsesConnectedAccount: true,
                     managedEndpointRead: async ({ signal }) => createExternalSessionConnectedAccountHttpRead({
                         http: (await createInvocationServices(signal, process.cwd(), undefined, undefined, selectedHttpPurpose.owner)).http,
                         purpose: selectedHttpPurpose.purpose,

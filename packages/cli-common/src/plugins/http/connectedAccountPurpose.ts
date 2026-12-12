@@ -113,7 +113,8 @@ export function createConnectedAccountHttpPurposeHost<
     // The incumbent refresh owner requires a current revisioned snapshot and a
     // write-back lease; it cannot refresh this capture after unlink. Expiry is
     // therefore visible and retryable at the next invocation, never a reselection.
-    const captures = new WeakMap<Seed, Map<string, Promise<Readonly<Record<string, string>>>>>();
+    type HttpMaterial = Required<Pick<Extract<ConnectedAccountMaterialization, { kind: 'httpHeaders' }>, 'headers' | 'facts'>>;
+    const captures = new WeakMap<Seed, Map<string, Promise<HttpMaterial>>>();
     const prepare = async (input: Omit<RequestContext, 'request' | 'execute'> & Readonly<{
         request: Pick<RequestContext['request'], 'url' | 'method' | 'headers' | 'credentialBinding'>;
     }>) => {
@@ -138,7 +139,10 @@ export function createConnectedAccountHttpPurposeHost<
             capture = (async () => {
                 const material = await service.materialize(binding.purpose, materialization.data, { signal: input.seed.signal });
                 if (material.kind !== 'httpHeaders') return refused();
-                return Object.freeze({ ...material.headers });
+                return {
+                    headers: Object.freeze({ ...material.headers }),
+                    facts: Object.freeze({ ...material.facts }),
+                };
             })();
             // Cancellation can refuse a fragment before it awaits this capture.
             // Observe failures now; later fragments still await the original promise.
@@ -146,20 +150,20 @@ export function createConnectedAccountHttpPurposeHost<
             invocation.set(key, capture);
         }
         const admitted = capture;
-        return { async materialize() {
+        return { origin: materialization.data.origin, async materialize() {
                 input.seed.signal.throwIfAborted();
                 input.signal?.throwIfAborted();
                 const cancellation = mergeAbortSignals([input.seed.signal, input.signal]);
-                let headers: Readonly<Record<string, string>>;
-                try { headers = await raceWithAbort(admitted, cancellation.signal); }
+                let material: HttpMaterial;
+                try { material = await raceWithAbort(admitted, cancellation.signal); }
                 finally { cancellation.dispose(); }
                 input.signal?.throwIfAborted();
-                const lease = createProviderRedactionLease({ values: Object.values(headers)
+                const lease = createProviderRedactionLease({ values: Object.values(material.headers)
                     .flatMap(authorizationValue => readCredentialRedactionValues({ authorizationValue })) });
-                const injection: PluginHttpPurposeInjection = { headers,
-                    secretHeaderNames: Object.keys(headers),
+                const injection: PluginHttpPurposeInjection = { headers: material.headers,
+                    secretHeaderNames: Object.keys(material.headers),
                     redact: lease.redact, createStreamingSanitizer: lease.createStreamingSanitizer };
-                return { lease, injection };
+                return { lease, injection, facts: material.facts };
             },
         };
     };
@@ -179,7 +183,7 @@ export function createConnectedAccountHttpPurposeHost<
         },
         async requestStream(input) {
             const admission = await prepare(input);
-            if (!admission) return await input.execute();
+            if (!admission) return input.resolvePath ? refused() : await input.execute();
             let prepared: Awaited<ReturnType<typeof admission.materialize>> | undefined;
             let response: Awaited<ReturnType<typeof input.execute>> | undefined;
             let entered = false;
@@ -192,8 +196,19 @@ export function createConnectedAccountHttpPurposeHost<
             try {
                 const material = await admission.materialize();
                 prepared = material;
+                let resolvedUrl: string | undefined;
+                if (input.resolvePath) {
+                    const path = input.resolvePath(material.facts);
+                    if (typeof path !== 'string' || !/^\/(?![/\\])/u.test(path)) return refused();
+                    const target = new URL(path, admission.origin);
+                    if (target.hash || target.username || target.password || !hasExactPluginHttpCredentialScope({
+                        url: target.href, method: input.request.method ?? 'GET',
+                        issued: { origin: admission.origin, method: 'GET' },
+                    })) return refused();
+                    resolvedUrl = target.href;
+                }
                 entered = true;
-                response = await input.execute(material.injection);
+                response = await input.execute(material.injection, resolvedUrl);
                 if (response.status === 401) throw new PluginError({ code: 'credential_unavailable' });
                 const retained = response;
                 return { ...response, finalUrl: material.lease.redact(response.finalUrl),

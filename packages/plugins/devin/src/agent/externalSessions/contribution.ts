@@ -6,6 +6,7 @@ import type {
 import { getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield, searchExternalSessionContent } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { isRecord } from '@happier-dev/plugin-sdk';
+import { DEVIN_CLOUD_SOURCE_KIND, listDevinCloudCandidates, pageDevinCloudTranscript, readAfterDevinCloudTranscript, resolveDevinCloudLinkIdentity } from './cloud.js';
 import { DevinSourceError, digest, resolveDevinSource } from './source.js';
 import { withDevinDatabase } from './nativeDatabase.js';
 import { devinPrefixIdentity, listDevinSessions, readDevinTranscript, type DevinTranscript } from './transcript.js';
@@ -55,13 +56,14 @@ export function createDevinExternalSessionsContribution(options: Readonly<{ env?
   });
   return {
     resolveSource: request => guarded(request, async () => {
+      if (request.source.kind === DEVIN_CLOUD_SOURCE_KIND) return ok({ source: request.source });
       const source = await resolve(request.source);
       return ok({ source: source.source, ...(request.includeAccountingSource === false ? {} : { accountingSource: {
         rootPath: source.root, resourceKey: 'devin:native:' + digest(source.path), changeObservation: 'watch_file_changes' as const,
         watchFileChanges: { files: [source.path, source.path + '-wal'], topologyDirectories: [source.root] },
       } }) });
     }),
-    listCandidates: request => guarded(request, async () => {
+    listCandidates: request => request.source.kind === DEVIN_CLOUD_SOURCE_KIND ? listDevinCloudCandidates(request) : guarded(request, async () => {
       if (!validCount(request.maxItems)) return fail('invalid_request', 'Devin candidate count must be positive.');
       const source = await resolve(request.source);
       const binding = digest(JSON.stringify([source.path, request.searchTarget ?? 'metadata', request.searchTerm ?? '', request.includeThreads === true]));
@@ -125,9 +127,13 @@ export function createDevinExternalSessionsContribution(options: Readonly<{ env?
           ...(partial ? { searchIncomplete: true } : {}) });
       });
     }),
-    resolveLinkIdentity: identity,
-    resolveLinkedIdentity: identity,
-    pageTranscript: request => guarded(request, async () => {
+    resolveLinkIdentity: request => request.source.kind === DEVIN_CLOUD_SOURCE_KIND
+      ? resolveDevinCloudLinkIdentity(request) : identity(request),
+    resolveLinkedIdentity: request => request.source.kind === DEVIN_CLOUD_SOURCE_KIND
+      ? Promise.resolve(ok({ source: request.source, remoteSessionId: request.remoteSessionId, linkData: request.linkData }))
+      : identity(request),
+
+    pageTranscript: request => request.source.kind === DEVIN_CLOUD_SOURCE_KIND ? pageDevinCloudTranscript(request) : guarded(request, async () => {
       if (!validCount(request.maxItems)) return fail('invalid_request', 'Devin transcript count must be positive.');
       const source = await resolve(request.source);
       return withDevinDatabase(source.path, request.signal, (db, walPresent) => {
@@ -155,7 +161,8 @@ export function createDevinExternalSessionsContribution(options: Readonly<{ env?
         return ok(build());
       });
     }),
-    readAfterTranscript: request => guarded<ReadAfterValue>(request, async () => {
+    readAfterTranscript: request => request.source.kind === DEVIN_CLOUD_SOURCE_KIND
+      ? readAfterDevinCloudTranscript(request) : guarded<ReadAfterValue>(request, async () => {
       if (!validCount(request.maxItems)) return fail('invalid_request', 'Devin transcript count must be positive.');
       const source = await resolve(request.source);
       return withDevinDatabase(source.path, request.signal, (db, walPresent) => {

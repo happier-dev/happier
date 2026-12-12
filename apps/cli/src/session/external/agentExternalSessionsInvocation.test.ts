@@ -2450,6 +2450,49 @@ describe('bounded Agent External Sessions invocation', () => {
         expect(observed.mock.calls.at(-1)?.[1]).toMatchObject({ cursor: 'native-tail' });
     });
 
+    it('continues a Devin Cloud Page through ReadAfter without admitting the Page cursor on that method', async () => {
+        const { devinExternalSessionsContribution } = await import('../../../../../packages/plugins/devin/src/agent/externalSessions/contribution');
+        const cloudSource = { kind: 'devinCloud', accountId: 'selected-account' };
+        const afterToken = 'vendor:+/?';
+        const paths: string[] = [];
+        const managedEndpointRead: AgentExternalSessionsManagedEndpointRead = Object.assign(async () => unavailableManagedEndpointRead(), {
+            async fromConnectedAccount({ pathAndQuery }: Parameters<NonNullable<AgentExternalSessionsManagedEndpointRead['fromConnectedAccount']>>[0]) {
+                const path = pathAndQuery({ organizationId: 'org-selected' });
+                paths.push(path);
+                const firstPage = paths.length === 1;
+                const body = Response.json({
+                    items: [{ event_id: firstPage ? 'first' : 'second', source: 'user',
+                        message: firstPage ? 'first native row' : 'second native row', created_at: 1700000000 }],
+                    has_next_page: firstPage,
+                    end_cursor: firstPage ? afterToken : 'finished',
+                }).body;
+                return { ok: true, status: 200, statusText: 'OK', headers: {}, body };
+            },
+        });
+        const wrapped = createBoundedAgentExternalSessionsContribution({
+            contribution: devinExternalSessionsContribution,
+            identity: { ...identity, pluginId: 'happier.agent.devin', agentId: 'devin', contributionQualifiedId: 'happier.agent.devin/agents/devin' },
+            isCurrent: () => true,
+            retirementSignal: new AbortController().signal,
+            managedEndpointRead: async () => managedEndpointRead,
+            managedEndpointReadUsesConnectedAccount: true,
+            createInvocationExec: async () => unavailableInvocationExec,
+        });
+        const page = await wrapped.pageTranscript({ ...requestFor('pageTranscript'), source: cloudSource, direction: 'newer', maxItems: 1 });
+        expect(page).toMatchObject({ ok: true, value: { items: [{ id: 'first' }], hasMore: true } });
+        if (!page.ok || !page.value.nextCursor || !page.value.tailCursor) throw new Error('Expected both qualified cursors');
+
+        const request = { ...requestFor('readAfterTranscript'), source: cloudSource, maxItems: 1 };
+        await expect(wrapped.readAfterTranscript({ ...request, cursor: page.value.nextCursor }))
+            .resolves.toMatchObject({ ok: false, code: 'invalid_request' });
+        await expect(wrapped.readAfterTranscript({ ...request, cursor: page.value.tailCursor }))
+            .resolves.toMatchObject({ ok: true, value: { outcome: 'advanced', items: [{ id: 'second' }], hasMore: false } });
+        expect(paths).toEqual([
+            '/v3/organizations/org-selected/sessions/remote-1/messages?first=1',
+            '/v3/organizations/org-selected/sessions/remote-1/messages?first=1&after=vendor%3A%2B%2F%3F',
+        ]);
+    });
+
     it('admits a provenance-pinned released native cursor and writes the continuation forward as host-qualified', async () => {
         const observed = vi.fn();
         const wrapped = createWrapper({

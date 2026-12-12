@@ -233,6 +233,16 @@ cancellation requests across Team archival and deletion.
 The migration seeds immediate cancellation for Teams already archived with a
 retained paid seat count.
 
+## Forward external Session history (unreleased 0.3)
+
+Bundled sources can declare `transcriptPaging: forward` for a linked Viewer
+that starts at the oldest record. The Viewer uses the existing transcript Page
+and ReadAfter requests and preserves the source's continuation. Load matching
+0.3 development clients and daemons for this declaration because earlier 0.3
+builds parse source declarations strictly. Released 0.2 has no corresponding
+plugin source projection. Linked Session metadata and the request schemas
+retain their existing formats.
+
 ## Review start and replay (unreleased 0.3)
 
 Person-only Review creation and new rounds write `completed` start metadata with

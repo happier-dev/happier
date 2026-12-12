@@ -16,6 +16,7 @@ export const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1: string =
     canonicalHappierBaseSystemPromptSessionTitleInitialV1;
 
 import type { ManagedServiceResponse, ManagedServiceSpec } from './managed-services/contract.js';
+import type { RequestAuthFactsV1 } from './connectedAccounts.js';
 import type { ExecService } from './exec.js';
 import type { LoggerService } from './services/core.js';
 import type { JsonValue } from './identity.js';
@@ -110,9 +111,17 @@ export type AgentExternalSessionsManagedEndpointReadResponse = Readonly<{
     body: ManagedServiceResponse['body'];
 }>;
 
-export type AgentExternalSessionsManagedEndpointRead = (
-    request: AgentExternalSessionsManagedEndpointReadRequest,
-) => Promise<AgentExternalSessionsManagedEndpointReadResponse>;
+export type AgentExternalSessionsManagedEndpointRead = {
+    (request: AgentExternalSessionsManagedEndpointReadRequest): Promise<AgentExternalSessionsManagedEndpointReadResponse>;
+    /**
+     * Available for a selected Connected Account HTTP purpose. Resolve a relative GET path
+     * from the same materialization that supplies the host-held credential headers.
+     */
+    readonly fromConnectedAccount?: (request: Readonly<{
+        pathAndQuery(facts: Readonly<RequestAuthFactsV1>): string;
+        headers?: AgentExternalSessionsManagedEndpointReadRequest['headers'];
+    }>) => Promise<AgentExternalSessionsManagedEndpointReadResponse>;
+};
 
 /** Host-owned DELETE against the source endpoint, stamped only on an admitted database history removal. */
 export type AgentLocalHistoryManagedEndpointDelete = (

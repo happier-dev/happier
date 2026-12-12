@@ -11280,6 +11280,11 @@ native record, method and contribution occurrence bindings. Linked `readAfter`
 continues to read the persisted project. Existing contributions can omit the
 field, and the host still accepts cursors carrying a single source digest.
 
+A bundled External Session source that starts from the oldest page declares
+`transcriptPaging: 'forward'`. A continuing initial page supplies a `tailCursor`
+for `readAfterTranscript`. The host qualifies `nextCursor` for the Page method
+and `tailCursor` for ReadAfter, so each continuation has its own cursor.
+
 In 0.3 development, bounded transcript refresh, import and takeover capture
 their Account partition and exact source at admission. Selecting another Account
 or withdrawing permission does not re-admit or cancel that work between phases.
@@ -11431,6 +11436,13 @@ inventory page per Browse request and resolves the selected ID before the shared
 Link writes it. The list preserves Factory's continuation even when a page has
 no matching rows. Transcript reads return the shared typed unavailable result.
 [Factory Sessions API](https://docs.factory.com/api-reference/sessions)
+
+For a selected Connected Account HTTP purpose, the development SDK's
+`managedEndpointRead.fromConnectedAccount` lets the plugin build a relative GET
+path from the admitted account's read-only materialization facts. The same
+materialization supplies the credentials for host-owned header injection. The
+host checks the resolved origin before sending the request. The method is
+optional and literal-path managed reads remain callable.
 
 This required-to-optional invocation-bound change is an unreleased 0.3 SDK
 source-contract cut. External Session authors must update and rebuild callbacks

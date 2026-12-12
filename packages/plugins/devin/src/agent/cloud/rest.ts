@@ -4,6 +4,20 @@ import type { HttpService } from '@happier-dev/plugin-sdk/http';
 
 export const DEVIN_REST_ORIGIN = 'https://api.devin.ai';
 
+export const devinRestSessionsPath = (orgId: string): string =>
+    `/v3/organizations/${encodeURIComponent(orgId)}/sessions`;
+
+export const devinRestSessionPath = (orgId: string, sessionId: string): string =>
+    `${devinRestSessionsPath(orgId)}/${encodeURIComponent(sessionId)}`;
+
+export function readDevinRestSessionIdentity(value: unknown, orgId: string, sessionId?: string) {
+    if (!isRecord(value) || typeof value.session_id !== 'string' || !value.session_id || value.org_id !== orgId
+        || (sessionId !== undefined && value.session_id !== sessionId)) {
+        return null;
+    }
+    return { row: value, sessionId: value.session_id };
+}
+
 function invalidResponse(): never {
     throw new PluginError({ code: 'devin_rest_invalid_response', message: 'Devin returned an invalid session response.' });
 }
@@ -16,20 +30,21 @@ function readHttpsUrl(value: unknown): string {
 }
 
 function readSession(value: unknown, orgId: string, sessionId?: string) {
-    if (!isRecord(value) || typeof value.session_id !== 'string' || !value.session_id
-        || value.org_id !== orgId || (sessionId !== undefined && value.session_id !== sessionId)
-        || typeof value.status !== 'string'
-        || typeof value.acus_consumed !== 'number' || !Number.isFinite(value.acus_consumed)
-        || !Array.isArray(value.pull_requests)) return invalidResponse();
+    const identity = readDevinRestSessionIdentity(value, orgId, sessionId);
+    if (!identity) return invalidResponse();
+    const { row } = identity;
+    if (typeof row.status !== 'string'
+        || typeof row.acus_consumed !== 'number' || !Number.isFinite(row.acus_consumed)
+        || !Array.isArray(row.pull_requests)) return invalidResponse();
 
     return {
-        sessionId: value.session_id,
-        url: readHttpsUrl(value.url),
-        updatedAt: typeof value.updated_at === 'number' && Number.isFinite(value.updated_at) ? value.updated_at : null,
-        status: value.status,
-        statusDetail: typeof value.status_detail === 'string' ? value.status_detail : null,
-        acusConsumed: value.acus_consumed,
-        pullRequests: value.pull_requests.map((pullRequest: unknown) => {
+        sessionId: identity.sessionId,
+        url: readHttpsUrl(row.url),
+        updatedAt: typeof row.updated_at === 'number' && Number.isFinite(row.updated_at) ? row.updated_at : null,
+        status: row.status,
+        statusDetail: typeof row.status_detail === 'string' ? row.status_detail : null,
+        acusConsumed: row.acus_consumed,
+        pullRequests: row.pull_requests.map((pullRequest: unknown) => {
             if (!isRecord(pullRequest)) return invalidResponse();
             return {
                 url: readHttpsUrl(pullRequest.pr_url),
@@ -39,8 +54,9 @@ function readSession(value: unknown, orgId: string, sessionId?: string) {
     };
 }
 
-function readMessagePage(value: unknown) {
-    if (!isRecord(value) || !Array.isArray(value.items)) return invalidResponse();
+export function readDevinRestMessagePage(value: unknown) {
+    if (!isRecord(value) || !Array.isArray(value.items)
+        || (value.has_next_page !== undefined && typeof value.has_next_page !== 'boolean')) return invalidResponse();
     const nextCursor = typeof value.end_cursor === 'string' && value.end_cursor ? value.end_cursor : null;
     if (value.has_next_page === true && !nextCursor) return invalidResponse();
 
@@ -63,8 +79,8 @@ export function createDevinRestSessionClient({ orgId, http, headers }: Readonly<
     http: Pick<HttpService, 'request'>;
     headers: Readonly<Record<string, string>>;
 }>) {
-    const sessions = `/v3/organizations/${encodeURIComponent(orgId)}/sessions`;
-    const retainedPath = (sessionId: string) => `${sessions}/${encodeURIComponent(sessionId)}`;
+    const sessions = devinRestSessionsPath(orgId);
+    const retainedPath = (sessionId: string) => devinRestSessionPath(orgId, sessionId);
 
     async function request(path: string, operation: Readonly<
         { method: 'GET' } | { method: 'POST'; body: Readonly<Record<string, string | readonly string[]>> }
@@ -110,7 +126,7 @@ export function createDevinRestSessionClient({ orgId, http, headers }: Readonly<
         },
         async readMessages(sessionId: string, after?: string, signal?: AbortSignal) {
             const query = after ? '?' + new URLSearchParams({ after }) : '';
-            return readMessagePage(await request(`${retainedPath(sessionId)}/messages${query}`, { method: 'GET' }, signal));
+            return readDevinRestMessagePage(await request(`${retainedPath(sessionId)}/messages${query}`, { method: 'GET' }, signal));
         },
     };
 }

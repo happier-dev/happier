@@ -1,4 +1,4 @@
-import type { PluginBackendExternalSessionSourceInstanceV1 } from '@happier-dev/protocol';
+import type { PluginBackendExternalSessionSourceDeclarationV1, PluginBackendExternalSessionSourceInstanceV1 } from '@happier-dev/protocol';
 
 /** Input facts shared by the single bundled-plugin publisher and its pure renderers. */
 export type PluginManifestSerializerModule = typeof import(
@@ -200,6 +200,7 @@ export type ExternalSessionKeySegmentDescriptor =
 export type ExternalSessionSourceDeclaration = Readonly<{
   agentId: string;
   sourceKind: string;
+  transcriptPaging?: PluginBackendExternalSessionSourceDeclarationV1['transcriptPaging'];
   schema: Readonly<{
     fields: readonly ExternalSessionSchemaFieldDescriptor[];
     refinements?: readonly ExternalSessionSchemaRefinementDescriptor[];
