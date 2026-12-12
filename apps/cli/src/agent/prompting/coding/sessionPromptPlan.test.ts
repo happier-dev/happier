@@ -759,22 +759,28 @@ describe('session prompt-plan producer', () => {
     let available = true;
     let listFailed = false;
     const metadata = createTestMetadata({ profileId: 'focused' });
-    // HTTP is the Artifact boundary; mode checking, profile opening and prompt composition stay real.
+    const profileRow = () => ({
+      id: 'published-profile', ownerAccountId: 'account', access: source === 'owned' ? 'owner' : 'view', encryptionMode: 'plain',
+      header: encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', profileId: 'focused', name: 'Focused' }),
+      body: encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'launch-profile.v1', profile: {
+        v: 2, id: 'focused', name: 'Focused', createdAt: 1, updatedAt: 1,
+        codingPromptBehaviorOverrides: { sessionTitleUpdates },
+      } }) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    });
+    // Home lists Profile headers and opens the selected Artifact through batch read.
     vi.spyOn(axios, 'get').mockImplementation(async (url) => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-      const row = { id: 'published-profile', ownerAccountId: 'account', access: source === 'owned' ? 'owner' : 'view', encryptionMode: 'plain',
-        header: encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', profileId: 'focused', name: 'Focused' }),
-        body: encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'launch-profile.v1', profile: {
-          v: 2, id: 'focused', name: 'Focused', createdAt: 1, updatedAt: 1,
-          codingPromptBehaviorOverrides: { sessionTitleUpdates },
-        } }) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
       if (path === '/v1/artifacts') return listFailed ? { status: 503, data: { error: 'unavailable' } }
-        : { status: 200, data: artifactListResponse(String(url), available ? [row] : []) };
-      if (path === '/v1/artifacts/published-profile') return available
-        ? { status: 200, data: row } : { status: 404, data: { error: 'not_found' } };
+        : { status: 200, data: artifactListResponse(String(url), available ? [{ ...profileRow(), body: undefined }] : []) };
       throw new Error(`Unexpected HTTP path: ${path}`);
+    });
+    const projectRowsPost = vi.mocked(axios.post).getMockImplementation();
+    if (!projectRowsPost) throw new Error('Missing Project Account rows HTTP boundary');
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
+      if (new URL(String(url)).pathname !== '/v1/artifacts/read') return projectRowsPost(url, body, options);
+      return artifactReadResponse(body, id => available && id === 'published-profile' ? profileRow() : null);
     });
     const rawSettings = { profiles: source === 'owned' ? [{ artifactId: 'published-profile' }] : [] };
     const settings = accountSettingsParse(rawSettings);
@@ -811,10 +817,10 @@ describe('session prompt-plan producer', () => {
     const handlers = [createProviderEnforcedPermissionHandler({ session, logPrefix: '[Test]', ...policy })];
     // The client owns a stable controls object; the producer can attach after the handler.
     for (const handler of handlers) expect(handler.getImmediateDecision('title', 'change_title', { title: 'Title' }))
-      .toEqual({ decision: 'denied' });
+      .toMatchObject({ decision: 'denied', reasonCode: 'session_title_updates_disabled' });
     applySessionRuntimeControls(controls, publishedControls);
     for (const handler of handlers) expect(handler.getImmediateDecision('title', 'change_title', { title: 'Title' }))
-      .toEqual({ decision: 'denied' });
+      .toMatchObject({ decision: 'denied', reasonCode: 'session_title_updates_disabled' });
     settings.codingPromptBehaviorV1 = { ...settings.codingPromptBehaviorV1, sessionTitleUpdates: 'disabled' };
     sessionTitleUpdates = 'ongoing';
     expect(await resolve()).toContain('change_title');
@@ -830,7 +836,7 @@ describe('session prompt-plan producer', () => {
     await expect(resolve()).rejects.toMatchObject({ code: 'list_failed' });
     expect(resolve.readCodingPromptBehavior?.()).toBeNull();
     for (const handler of handlers) expect(handler.getImmediateDecision('title', 'change_title', { title: 'Title' }))
-      .toEqual({ decision: 'denied' });
+      .toMatchObject({ decision: 'denied', reasonCode: 'session_title_updates_disabled' });
     listFailed = false;
     expect(await resolve()).toContain('change_title');
     const controller = new AbortController();
@@ -838,11 +844,11 @@ describe('session prompt-plan producer', () => {
     controller.abort(cancelled);
     await expect(resolve({ signal: controller.signal })).rejects.toBe(cancelled);
     for (const handler of handlers) expect(handler.getImmediateDecision('title', 'change_title', { title: 'Title' }))
-      .toEqual({ decision: 'denied' });
+      .toMatchObject({ decision: 'denied', reasonCode: 'session_title_updates_disabled' });
     expect(await resolve()).toContain('change_title');
     applySessionRuntimeControls(controls, null);
     for (const handler of handlers) expect(handler.getImmediateDecision('title', 'change_title', { title: 'Title' }))
-      .toEqual({ decision: 'denied' });
+      .toMatchObject({ decision: 'denied', reasonCode: 'session_title_updates_disabled' });
     applySessionRuntimeControls(controls, publishedControls);
     for (const handler of handlers) expect(handler.getImmediateDecision('title', 'change_title', { title: 'Title' })?.decision)
       .not.toBe('denied');
