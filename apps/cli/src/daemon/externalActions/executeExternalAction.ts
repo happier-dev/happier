@@ -1551,7 +1551,9 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     refuseExternalActionPhase('action_execution', input.currentMachineId, undefined, {
       ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}),
       refusalBranch: typeof details?.reason === 'string' ? details.reason
-        : typeof internalExecution.failureCause?.nativeErrorReason === 'string' ? internalExecution.failureCause.nativeErrorReason
+        : internalExecution.failureCause && 'nativeErrorReason' in internalExecution.failureCause
+          && typeof internalExecution.failureCause.nativeErrorReason === 'string'
+          ? internalExecution.failureCause.nativeErrorReason
         : 'action_result_target_unavailable',
     });
   }
