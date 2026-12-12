@@ -15,7 +15,7 @@ import {
 
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { useProjectSourceAddress } from '@/components/projects/sources/useProjectSourceAddress';
-import { presentProjectSourceAddressRefusal, presentProjectSourceAddressRefusalCause } from '@/components/projects/sources/resolveProjectSourceAddress';
+import { ProjectSourceAddressRefusalRow } from '@/components/projects/sources/ProjectSourceAddressRefusalRow';
 import { useProjectSources } from '@/components/projects/sources/useProjectSources';
 import { presentProjectSourceIssue } from '@/components/projects/sources/projectSourceIssue';
 import { isRepositoryAddressCandidate } from '@/components/projects/sources/projectSourceAddress';
@@ -144,7 +144,7 @@ export function NewAppCodeSources(
   const refusal = address.refusal && address.refusal !== 'projects.sources.loading'
     && address.refusal !== 'projects.sources.addressInvalid'
     && !(props.machineMissingSaid && address.refusal === 'projects.sources.addressNoMachine')
-    ? presentProjectSourceAddressRefusal(address.resolution, address.refusal, () => askedMachine ?? '')
+    ? address.refusal
     : null;
   const reading = address.resolution.kind === 'resolving'
     ? t('projects.sources.addressResolving', { machine: askedMachine ?? '' }) : null;
@@ -290,26 +290,13 @@ export function NewAppCodeSources(
         />
         {reading ? <EmptyState testID="newApp.code.address.reading" layout="line" lineLoading title={reading} /> : null}
         {refusal ? (
-          <View style={styles.stateRowContainer}>
-            <HappierInlineStateRow
-              testID="newApp.code.address.refusal"
-              theme={pluginTheme}
-              placement="list"
-              leading={<Icon name="github-logo" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
-              title={refusal}
-              subtitle={presentProjectSourceAddressRefusalCause(address.resolution) ?? t('newApp.codeSearchPlaceholderShort')}
-              action={
-                query.trim()
-                  ? {
-                      label: t('newApp.retry'),
-                      onPress: () => {
-                        void address.resolve(query.trim());
-                      },
-                    }
-                  : undefined
-              }
-            />
-          </View>
+          <ProjectSourceAddressRefusalRow
+            testID="newApp.code.address.refusal"
+            resolution={address.resolution}
+            reason={refusal}
+            machineName={() => askedMachine ?? ''}
+            onRetry={query.trim() ? () => { void address.resolve(query.trim()); } : undefined}
+          />
         ) : null}
         {saveBanner ? (
           <SurfaceStateCard testID="newApp.code.saveIssue" size="line" kind="error" title={saveBanner.title} />

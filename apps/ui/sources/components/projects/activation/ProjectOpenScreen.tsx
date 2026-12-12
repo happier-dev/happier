@@ -67,7 +67,8 @@ import { WorkspaceActivationSyncFields } from '@/components/workspaces/activatio
 
 import { ProjectRefSelect } from '../ProjectRefSelect';
 import { formatProjectSourceAddress } from '../sources/projectSourceAddress';
-import { presentProjectSourceAddressRefusalText } from '../sources/resolveProjectSourceAddress';
+import { ProjectSourceAddressRefusalRow } from '../sources/ProjectSourceAddressRefusalRow';
+import type { ProjectSourceAddressResolution, ProjectSourceSaveDisabledReason } from '../sources/resolveProjectSourceAddress';
 import { groupProjectSources } from '../sources/ProjectSourcesRail';
 import { useProjectSources } from '../sources/useProjectSources';
 import {
@@ -536,8 +537,8 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
             onChangeRef={setRef}
             repositoryAddress={!subject && effectiveUse === 'clone' ? {
               value: repositoryAddress.resolution.kind === 'idle' ? linkedAddress ?? '' : repositoryAddress.resolution.address,
-              error: repositoryAddress.refusal && repositoryAddress.refusal !== 'projects.sources.loading'
-                ? presentProjectSourceAddressRefusalText(repositoryAddress.resolution, repositoryAddress.refusal, sentenceMachineName) : null,
+              refusal: repositoryAddress.refusal && repositoryAddress.refusal !== 'projects.sources.loading'
+                ? { resolution: repositoryAddress.resolution, reason: repositoryAddress.refusal, machineName: sentenceMachineName } : null,
               onCommit: (text) => { void repositoryAddress.resolve(text, machineId); },
               onDraftChange: (draft) => {
                 if (repositoryAddress.resolution.kind === 'idle' || draft !== repositoryAddress.resolution.address) repositoryAddress.withdrawRefusal();
@@ -703,7 +704,12 @@ function ProjectOpenSubjectSection(
     onChooseSource: () => void;
     onChangeRef: (ref: string | null) => void;
     /** A clone with no repository yet: the address to read. */
-    repositoryAddress: Readonly<{ value: string; error: string | null; onCommit: (text: string) => void; onDraftChange: (draft: string) => void }> | null;
+    repositoryAddress: Readonly<{
+      value: string;
+      refusal: Readonly<{ resolution: ProjectSourceAddressResolution; reason: ProjectSourceSaveDisabledReason; machineName: (machineId: string) => string }> | null;
+      onCommit: (text: string) => void;
+      onDraftChange: (draft: string) => void;
+    }> | null;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -723,10 +729,18 @@ function ProjectOpenSubjectSection(
           accessoryLayout="stacked"
           autoCapitalize="none"
           autoFocus
-          error={address.error}
           onCommit={(text) => { address.onCommit(text); return text; }}
           onDraftChange={address.onDraftChange}
         />
+        {address.refusal ? (
+          // Try again asks the same address again: the field commits changed text only, so typing it again is no request.
+          <ProjectSourceAddressRefusalRow
+            testID="projects.open.subject.address.refusal"
+            {...address.refusal}
+            onRetry={address.value.trim() ? () => address.onCommit(address.value.trim()) : undefined}
+            inGroup
+          />
+        ) : null}
       </ItemGroup>
     );
   }

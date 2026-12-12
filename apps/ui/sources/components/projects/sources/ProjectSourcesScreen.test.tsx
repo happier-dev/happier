@@ -34,6 +34,8 @@ const shared = vi.hoisted(() => ({
   routes: { params: {} as Record<string, string> },
   navigation: [] as unknown[],
   createOutcomes: [] as Array<'unknown'>,
+  /** The Machine cannot answer address checks while set. */
+  addressUnavailable: false,
   artifacts: {} as Record<string, unknown>,
   confirm: vi.fn(async () => false),
   /** Holds `projects.sources.read` so a test can look at the loading Source detail. */
@@ -65,7 +67,8 @@ async function installSourceHostPorts() {
           ? { ok: true, source, canManage: true }
           : { ok: false, error: 'source_unavailable' };
     }
-    if (actionId === 'scm.hostingRepository.resolveAddress')
+    if (actionId === 'scm.hostingRepository.resolveAddress') {
+      if (shared.addressUnavailable) throw new Error('machine_offline');
       return {
           success: true,
           kind: 'resolved',
@@ -80,6 +83,7 @@ async function installSourceHostPorts() {
             protocol: 'https',
           },
       };
+    }
     if (actionId === 'projects.sources.create') {
       // The real create answers the canonical Source row, never the request's idempotency key.
       const { serverId: _serverId, requestKey: _requestKey, ...fields } = input;
@@ -194,6 +198,7 @@ afterEach(() => {
   shared.navigation = [];
   shared.routes.params = {};
   shared.createOutcomes = [];
+  shared.addressUnavailable = false;
   shared.readGate = null;
   shared.confirm.mockClear();
   viewport.compact = false;
@@ -615,6 +620,28 @@ describe('Projects › Sources', () => {
     expect(shared.navigation).toContainEqual(
       '/projects/sources?source=created',
     );
+  });
+
+  // A refused check says what happened and offers to ask again: the field commits changed text only, so typing the
+  // same address again is not a request (RS-1).
+  it('offers Try again beside a refused address check, asking the same address again', async () => {
+    signIn();
+    await publishAddressMachine();
+    shared.addressUnavailable = true;
+    shared.routes.params = { source: 'new' };
+    const screen = await renderScreen(<ProjectSourcesScreen />);
+    await vi.waitFor(() => expect(screen.findByTestId('projects.sources.detail.address.field')).toBeTruthy());
+    const field = screen.findByTestId('projects.sources.detail.address.field')!;
+    await act(async () => { field.props.onChangeText?.('github.com/acme/billing'); });
+    await act(async () => { field.props.onBlur?.(); field.props.onSubmitEditing?.(); });
+    const asked = () => shared.calls.filter((call) => call.actionId === 'scm.hostingRepository.resolveAddress');
+    await vi.waitFor(() => expect(screen.findByTestId('projects.sources.detail.address.refusal:action')).toBeTruthy());
+    expect(asked()).toHaveLength(1);
+    shared.addressUnavailable = false;
+    await act(async () => { screen.pressByTestId('projects.sources.detail.address.refusal:action'); });
+    await vi.waitFor(() => expect(asked()).toHaveLength(2));
+    expect(asked()[1]!.input).toEqual(asked()[0]!.input);
+    await vi.waitFor(() => expect(screen.findByTestId('projects.sources.detail.address.refusal')).toBeNull());
   });
 
   it('links the exact managed checkout through the Source creation Action', async () => {

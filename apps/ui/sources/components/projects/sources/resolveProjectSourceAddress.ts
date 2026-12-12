@@ -170,20 +170,11 @@ export function presentProjectSourceAddressRefusal(
 
 /**
  * Why a failed check failed, in the shared Action failure copy; null when the code has no words of its own, so a
- * machine code is never shown in its place. The check is a read that changes nothing, so a lost answer is safe to retry.
+ * machine code is never shown in its place. The check is a read that changes nothing, so a lost answer is safe to
+ * retry; the refusal's own Try again says so, so the bare retry sentence is no cause worth a second line.
  */
 export function presentProjectSourceAddressRefusalCause(resolution: ProjectSourceAddressResolution): string | null {
   if (resolution.kind !== 'unavailable' || !resolution.errorCode) return null;
-  return resolveActionExecutionErrorMessage({ code: resolution.errorCode }, '', { closedCodesOnly: true, safeToRetry: true }) || null;
-}
-
-/** The refusal and its cause as one sentence, for a surface with a single message slot. */
-export function presentProjectSourceAddressRefusalText(
-  resolution: ProjectSourceAddressResolution,
-  refusal: ProjectSourceSaveDisabledReason,
-  machineName: (machineId: string) => string,
-): string {
-  const cause = presentProjectSourceAddressRefusalCause(resolution);
-  const title = presentProjectSourceAddressRefusal(resolution, refusal, machineName);
-  return cause ? `${title} ${cause}` : title;
+  const cause = resolveActionExecutionErrorMessage({ code: resolution.errorCode }, '', { closedCodesOnly: true, safeToRetry: true });
+  return cause && cause !== t('errors.tryAgain') ? cause : null;
 }

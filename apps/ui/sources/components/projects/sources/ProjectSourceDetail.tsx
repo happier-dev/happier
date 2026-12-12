@@ -62,7 +62,8 @@ import type {
 import { getProjectSourceSharingAudience } from './projectSourcesController';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
 import { formatProjectSourceAddress, formatProjectSourceLocation } from './projectSourceAddress';
-import { presentProjectSourceAddressRefusalText } from './resolveProjectSourceAddress';
+import type { ProjectSourceAddressResolution, ProjectSourceSaveDisabledReason } from './resolveProjectSourceAddress';
+import { ProjectSourceAddressRefusalRow } from './ProjectSourceAddressRefusalRow';
 import {
   readSourceTeamId,
 } from './ProjectSourcesRail';
@@ -295,7 +296,9 @@ function describeAddressResolution(
   state: ProjectSourcesState,
   address: string,
   machineName: (machineId: string) => string,
-): Readonly<{ tone: 'info' | 'error'; text: string }> | null {
+): Readonly<{ tone: 'info'; text: string }>
+  | Readonly<{ tone: 'error'; resolution: ProjectSourceAddressResolution; reason: ProjectSourceSaveDisabledReason }>
+  | null {
   const resolution = state.addressResolution;
   if (!address || resolution.kind === 'idle') return null;
   if (resolution.kind === 'resolving')
@@ -311,7 +314,7 @@ function describeAddressResolution(
       text: formatProjectSourceAddress(resolution.selector),
     };
   return state.addressSaveDisabledReason
-    ? { tone: 'error', text: presentProjectSourceAddressRefusalText(resolution, state.addressSaveDisabledReason, machineName) }
+    ? { tone: 'error', resolution, reason: state.addressSaveDisabledReason }
     : null;
 }
 
@@ -520,18 +523,26 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
   const dirty = props.creating
     ? parsedNew !== null || (retryingCreate && retryReady)
     : draft !== null;
+  const addressMachineName = (machineId: string) =>
+    getMachineDisplayName(
+      machines.find((machine) => machine.id === machineId) ?? { id: machineId, absence: 'unlisted' },
+      machines,
+    );
   const addressStatus =
     props.creating || resolution.kind !== 'idle'
-      ? describeAddressResolution(
-          state,
-          addressText.trim(),
-          (machineId) =>
-            getMachineDisplayName(
-              machines.find((machine) => machine.id === machineId) ?? { id: machineId, absence: 'unlisted' },
-              machines,
-            ),
-        )
+      ? describeAddressResolution(state, addressText.trim(), addressMachineName)
       : null;
+  // The refusal's Try again asks the same address again: a field commits changed text only, so typing it again is no request.
+  const addressRefusal = addressStatus?.tone === 'error' ? (
+    <ProjectSourceAddressRefusalRow
+      testID="projects.sources.detail.address.refusal"
+      resolution={addressStatus.resolution}
+      reason={addressStatus.reason}
+      machineName={addressMachineName}
+      onRetry={addressText.trim() ? () => { void controller.resolveAddress(addressText.trim()); } : undefined}
+      inGroup
+    />
+  ) : null;
 
   return (
     <View style={styles.page}>
@@ -683,7 +694,7 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
           <Item
             testID="projects.sources.detail.address"
             title={t('projects.sources.address')}
-            subtitle={addressStatus?.text ?? addressError ?? addressText}
+            subtitle={addressStatus?.tone === 'info' ? addressStatus.text : addressError ?? addressText}
             disabled={!canEdit}
             onPress={() => {
               void (async () => {
@@ -710,10 +721,7 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
             autoCapitalize="none"
             autoComplete="off"
             autoFocus={props.creating}
-            error={
-              addressError ??
-              (addressStatus?.tone === 'error' ? addressStatus.text : null)
-            }
+            error={addressError}
             {...(addressStatus?.tone === 'info'
               ? { subtitle: addressStatus.text }
               : {})}
@@ -723,6 +731,7 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
             disabled={!canEdit}
           />
         )}
+        {addressRefusal}
         <ProjectRefSelect
           testID="projects.sources.detail.defaultRef"
           title={t('projects.sources.defaultRef')}

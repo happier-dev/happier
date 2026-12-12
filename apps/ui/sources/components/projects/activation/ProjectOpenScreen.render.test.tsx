@@ -782,18 +782,21 @@ describe('Project Open rendered choices', () => {
         // The typed address waits for Machine inventory rather than reporting false absence.
         await act(async () => { address()!.props.onCommit('github.com/octocat/Hello-World'); });
         await vi.waitFor(() => expect(address()!.props.value).toBe('github.com/octocat/Hello-World'));
-        expect(address()!.props.error).toBeNull();
+        expect(screen.findByTestId('projects.open.subject.address.refusal')).toBeNull();
         await act(async () => { storage.setState({ machineListStatusByServerId: { home: 'idle' } }); });
         // Settled offline inventory now supplies the real answer without retyping the address.
-        await vi.waitFor(() => expect(address()!.props.error).toBe(t('projects.sources.addressNoMachine')));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('projects.sources.addressNoMachine')));
         // Choosing where to clone asks that Machine to read the address again; its failed check is now the answer, naming that Machine.
         await act(async () => { setMachine(true); });
         const where = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'projects.open.where');
         await act(async () => { where!.props.onSelect(machine.id); });
-        await vi.waitFor(() => expect(address()!.props.error).toBe(t('projects.sources.addressCheckFailed', { machine: machine.id })));
+        // The refusal reads in its own row, which asks the same address again (RS-1), not under the field.
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('projects.sources.addressCheckFailed', { machine: machine.id })));
+        expect(screen.findByTestId('projects.open.subject.address.refusal:action')).not.toBeNull();
+        expect(address()!.props.error).toBeUndefined();
         // Correcting the address withdraws the refusal for the old one while the person is still typing (QA D3).
         await act(async () => { address()!.props.onDraftChange('github.com/github/gitignore'); });
-        expect(address()!.props.error).toBeNull();
+        expect(screen.findByTestId('projects.open.subject.address.refusal')).toBeNull();
     });
 
     it('carries the exact linked clone address into Open without cloning', async () => {

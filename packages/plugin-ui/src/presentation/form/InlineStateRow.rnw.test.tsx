@@ -55,3 +55,11 @@ it('stands a first-level list row on one axis: a 20 px mark, the text 8 px after
   const action = view.container.querySelector<HTMLElement>('[data-testid="state:action"]')!;
   expect(getComputedStyle(action.parentElement!).marginTop).toBe('0px');
 });
+
+it('draws no second line when its title says it all', () => {
+  const view = mountThroughReactNativeWeb(<HappierInlineStateRow theme={theme} testID="state" placement="list"
+    title="Couldn’t check this address" subtitle="" action={{ label: 'Try again', onPress: () => {} }} />);
+  onTestFinished(() => view.unmount());
+  expect(view.container.querySelector('[data-testid="state:subtitle"]')).toBeNull();
+  expect(view.container.querySelector('[data-testid="state:action"]')).not.toBeNull();
+});

@@ -21,6 +21,7 @@ export type HappierInlineStateRowAction = Readonly<{
 
 export type HappierInlineStateRowProps = Readonly<{
   title: string;
+  /** Empty when the title says it all: the row then has no second line. */
   subtitle: string;
   theme: HappierUiTheme;
   /** Omit when the containing choice already identifies the service. */
@@ -87,14 +88,16 @@ export function HappierInlineStateRow(props: HappierInlineStateRowProps) {
       ) : props.leading}
       <View style={{ flex: 1, minWidth: 0 }}>
         <HappierText testID={id('title')} style={{ ...titleStyle, color: props.theme.colors.text }}>{props.title}</HappierText>
-        <View testID={id('subtitle')} style={{ marginTop: HAPPIER_DECISION_BLOCK_METRICS.leadGapPx }}>
-          {props.linkAction ? (
-            <HappierTextLinkButton {...props.linkAction} testID={id('link')} Text={HappierText}
-              note={{ text: props.subtitle, style: { ...subtitleStyle, color: props.theme.colors.secondaryText } }}
-              labelStyle={{ ...subtitleStyle, lineHeight: subtitleHeight, color: props.theme.colors.text }}
-              hoverColor={props.theme.colors.text} focusColor={props.theme.colors.focus} />
-          ) : <HappierText style={{ ...subtitleStyle, color: props.theme.colors.secondaryText }}>{props.subtitle}</HappierText>}
-        </View>
+        {props.subtitle === '' && !props.linkAction ? null : (
+          <View testID={id('subtitle')} style={{ marginTop: HAPPIER_DECISION_BLOCK_METRICS.leadGapPx }}>
+            {props.linkAction ? (
+              <HappierTextLinkButton {...props.linkAction} testID={id('link')} Text={HappierText}
+                note={{ text: props.subtitle, style: { ...subtitleStyle, color: props.theme.colors.secondaryText } }}
+                labelStyle={{ ...subtitleStyle, lineHeight: subtitleHeight, color: props.theme.colors.text }}
+                hoverColor={props.theme.colors.text} focusColor={props.theme.colors.focus} />
+            ) : <HappierText style={{ ...subtitleStyle, color: props.theme.colors.secondaryText }}>{props.subtitle}</HappierText>}
+          </View>
+        )}
       </View>
       {props.action ? (
         <View style={{ flexShrink: 0, ...(list ? { marginLeft: HAPPIER_SPACE_STEPS.s12 } : { marginTop: (titleHeight - HAPPIER_SMALL_BUTTON_HEIGHT) / 2 }) }}>
