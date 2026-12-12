@@ -1,3 +1,4 @@
+import type { InjectOptions } from 'fastify';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -1148,7 +1149,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
             const path = '/v2/sessions/read-batch';
             const demand = { sessionIds: [source.id, foreign.id], includeSnapshot: true, includeTurns: false,
                 includeMessages: false, accessProjectionVersion: 1 };
-            const read = (root: ExternalActionExecutionAuthorizationV1, body: unknown = demand,
+            const read = (root: ExternalActionExecutionAuthorizationV1, body: InjectOptions["payload"] = demand,
                 effectActionId: string = root.binding.actionId, signedBody: unknown = body) => app.inject({ method: 'POST', url: path,
                 payload: body, headers: { 'x-happier-account-stored-content-protocol': '4',
                     [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,

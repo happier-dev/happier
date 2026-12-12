@@ -1,3 +1,4 @@
+import type { InjectOptions } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -50,7 +51,7 @@ describe('Machine receiver current admission on SQLite', () => {
         const app = createAuthenticatedTestApp();
         machinesRoutes(app);
         try {
-            const verify = (body: unknown, accountId = custodian.id) => app.inject({ method: 'POST',
+            const verify = (body: InjectOptions["payload"], accountId = custodian.id) => app.inject({ method: 'POST',
                 url: `/v1/machines/${machine.id}/admission/verify`,
                 headers: { authorization: 'Bearer authenticated-test', 'x-test-user-id': accountId }, payload: body,
             });
@@ -167,7 +168,7 @@ describe('Machine receiver current admission on SQLite', () => {
         const app = createAuthenticatedTestApp();
         machinesRoutes(app);
         try {
-            const verify = (machineId: string, accountId: string, payload: unknown) => app.inject({ method: 'POST',
+            const verify = (machineId: string, accountId: string, payload: InjectOptions["payload"]) => app.inject({ method: 'POST',
                 url: `/v1/machines/${machineId}/admission/verify`,
                 headers: { authorization: 'Bearer authenticated-test', 'x-test-user-id': accountId }, payload });
             const method = `${child.id}:${kind === 'source' ? RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE
@@ -210,7 +211,7 @@ describe('Machine receiver current admission on SQLite', () => {
         const app = createAuthenticatedTestApp();
         machinesRoutes(app);
         try {
-            const verify = (payload: unknown) => app.inject({ method: 'POST',
+            const verify = (payload: InjectOptions["payload"]) => app.inject({ method: 'POST',
                 url: `/v1/machines/${parent.id}/admission/verify`,
                 headers: { authorization: 'Bearer authenticated-test', 'x-test-user-id': custodian.id }, payload });
             const refused = await verify(body('prepare'));

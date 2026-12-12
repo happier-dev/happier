@@ -1,3 +1,4 @@
+import type { InjectOptions } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { buildConnectedServicesAccountChangeV1 } from '@happier-dev/protocol/changes';
 import { QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
@@ -999,7 +1000,7 @@ describe("qualified Connected Account credential repository", () => {
             const patch = { ref, expectedCredentialRevision: created.credentialRevision,
                 expectedConfigurationRevision: created.configurationRevision,
                 health: { v: 1, status: "connected", reconnectRequired: false }, exportProjection };
-            const submit = (payload: unknown) => app.inject({ method: "PATCH",
+            const submit = (payload: InjectOptions["payload"]) => app.inject({ method: "PATCH",
                 url: "/v4/connect/qualified/credential/health", headers: { "x-test-user-id": owner.id }, payload });
             expect((await submit(patch)).statusCode).toBe(200);
             expect(await offers()).toMatchObject([{ directExportSupport: "supported", credentialIncarnation: before.id }]);
@@ -1089,7 +1090,7 @@ describe("qualified Connected Account credential repository", () => {
                 expectedConfigurationRevision: created.configurationRevision,
                 health: { v: 1, status: "connected", reconnectRequired: false },
             };
-            const submit = (payload: unknown) => app.inject({
+            const submit = (payload: InjectOptions["payload"]) => app.inject({
                 method: "PATCH",
                 url: "/v4/connect/qualified/credential/health",
                 headers: { "x-test-user-id": account.id },

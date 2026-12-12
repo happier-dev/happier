@@ -1,3 +1,4 @@
+import type { InjectOptions } from 'fastify';
 import { createHash, randomUUID } from "node:crypto";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -315,7 +316,7 @@ describe("plugin Availability report transaction contract", () => {
                 registerPluginAvailabilityRoutes(app);
                 pluginDataRoutes(app);
             }, async app => {
-                const post = (url: string, payload: unknown) => app.inject({
+                const post = (url: string, payload: InjectOptions["payload"]) => app.inject({
                     method: "POST", url, payload,
                     headers: {
                         "x-test-user-id": account.id,

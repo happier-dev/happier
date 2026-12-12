@@ -1,3 +1,4 @@
+import type { InjectOptions } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { db } from '@/storage/db';
@@ -77,7 +78,7 @@ describe('Project Account rows (SQLite integration)', () => {
             controller: { machineId: 'controller', installationId: 'accepted-installation' }, rootPath: '/work/repo', createdAtMs: 1 };
         const replacement = { ...original, controller: { ...original.controller, installationId: 'different-installation' } };
         await withAuthenticatedTestApp(registerProjectAccountRowRoutes, async app => {
-            const send = async (operation: string, payload: unknown) => (await app.inject({
+            const send = async (operation: string, payload: InjectOptions["payload"]) => (await app.inject({
                 method: 'POST', url: `/v1/account/project-rows/${operation}`, headers: { 'x-test-user-id': account.id }, payload,
             })).json();
             expect(await send('mutate', { expectedRefs: [], topologyChange: true, mutations: [
@@ -97,7 +98,7 @@ describe('Project Account rows (SQLite integration)', () => {
         const key = refKey('authored');
         const session = { serverId: 'other-home', sessionId: 'authored-session' };
         await withAuthenticatedTestApp(registerProjectAccountRowRoutes, async app => {
-            const send = async (operation: string, payload: unknown, accountId = account.id) => app.inject({
+            const send = async (operation: string, payload: InjectOptions["payload"], accountId = account.id) => app.inject({
                 method: 'POST', url: `/v1/account/project-rows/${operation}`, headers: { 'x-test-user-id': accountId }, payload,
             });
             expect((await send('mutate', { mutations: [mutation(key, 'absent', refValue(key.id)), mutation(graphKey, 'absent', { relationships: [] })], expectedRefs: [], topologyChange: true })).json().status).toBe('updated');
@@ -128,7 +129,7 @@ describe('Project Account rows (SQLite integration)', () => {
     it('serializes stale relationship creation against Forget and rolls back every losing row', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         await withAuthenticatedTestApp(registerProjectAccountRowRoutes, async app => {
-            const send = async (payload: unknown) => (await app.inject({ method: 'POST', url: '/v1/account/project-rows/mutate', headers: { 'x-test-user-id': account.id }, payload })).json();
+            const send = async (payload: InjectOptions["payload"]) => (await app.inject({ method: 'POST', url: '/v1/account/project-rows/mutate', headers: { 'x-test-user-id': account.id }, payload })).json();
             expect(await send({ mutations: [mutation(refKey('a'), 'absent', refValue('a')), mutation(refKey('b'), 'absent', refValue('b')), mutation(graphKey, 'absent', { relationships: [] })], expectedRefs: [], topologyChange: true })).toMatchObject({ status: 'updated' });
             // Both authenticated clients have admitted their intent from graph=0/ref=0 before either commits.
             const responses = await Promise.all([
@@ -161,7 +162,7 @@ describe('Project Account rows (SQLite integration)', () => {
     it('admits only one of two overlapping daemon graph writes and leaves the loser ref unchanged', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         await withAuthenticatedTestApp(registerProjectAccountRowRoutes, async app => {
-            const send = async (payload: unknown) => (await app.inject({ method: 'POST', url: '/v1/account/project-rows/mutate', headers: { 'x-test-user-id': account.id }, payload })).json();
+            const send = async (payload: InjectOptions["payload"]) => (await app.inject({ method: 'POST', url: '/v1/account/project-rows/mutate', headers: { 'x-test-user-id': account.id }, payload })).json();
             expect(await send({ mutations: ['a', 'b', 'c'].map(id => mutation(refKey(id), 'absent', refValue(id))).concat([mutation(graphKey, 'absent', { relationships: [] })]), expectedRefs: [], topologyChange: true })).toMatchObject({ status: 'updated' });
             const create = (endpoint: string) => send({ mutations: [mutation(refKey(endpoint), 0, refValue(endpoint, 'winner')), mutation(graphKey, 0, { relationships: [relationship(`a${endpoint}`, 'a', endpoint)] })], expectedRefs: [{ key: refKey('a'), expectedRevision: 0 }, { key: refKey(endpoint), expectedRevision: 0 }], topologyChange: false });
             const results = await Promise.all([create('b'), create('c')]);
@@ -189,7 +190,7 @@ describe('Project Account rows (SQLite integration)', () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const organizationKey = { kind: 'project-organization', serverId: 'home-a', projectKey: 'batch' } as const;
         await withAuthenticatedTestApp(registerProjectAccountRowRoutes, async app => {
-            const send = async (payload: unknown) => (await app.inject({ method: 'POST', url: '/v1/account/project-rows/mutate', headers: { 'x-test-user-id': account.id }, payload })).json();
+            const send = async (payload: InjectOptions["payload"]) => (await app.inject({ method: 'POST', url: '/v1/account/project-rows/mutate', headers: { 'x-test-user-id': account.id }, payload })).json();
             expect(await send({ mutations: [mutation(refKey('a'), 'absent', refValue('a')), mutation(refKey('b'), 'absent', refValue('b')), mutation(graphKey, 'absent', { relationships: [] })], expectedRefs: [], topologyChange: true })).toMatchObject({ status: 'updated' });
             expect(await send({ mutations: [mutation(refKey('b'), 0, refValue('b', 'newer'))], expectedRefs: [], topologyChange: false })).toMatchObject({ status: 'updated' });
             const before = await db.account.findUniqueOrThrow({ where: { id: account.id } });
@@ -314,7 +315,7 @@ describe('Project Account rows (SQLite integration)', () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const services = { kind: 'services-organization', serverId: 'home-a' } as const;
         await withAuthenticatedTestApp(registerProjectAccountRowRoutes, async app => {
-            const post = async (operation: string, payload: unknown) => (await app.inject({ method: 'POST', url: `/v1/account/project-rows/${operation}`,
+            const post = async (operation: string, payload: InjectOptions["payload"]) => (await app.inject({ method: 'POST', url: `/v1/account/project-rows/${operation}`,
                 headers: { 'x-test-user-id': account.id }, payload })).json();
             expect(await post('mutate', { mutations: [mutation(services, 'absent', { pinnedEnvironmentIds: ['env-a'] }),
                 mutation(refKey('a'), 'absent', refValue('a')), mutation(graphKey, 'absent', { relationships: [] })],

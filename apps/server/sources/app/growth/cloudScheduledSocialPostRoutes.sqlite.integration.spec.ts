@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import fastify from 'fastify';
+import fastify, { type InjectOptions } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
@@ -85,8 +85,8 @@ it('keeps active Cloud Social receipts worker-owned while allowing terminal manu
         const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
         const headers = { authorization: `Bearer ${token}` };
         const base = '/v1/growth/social/scheduled-posts';
-        const post = (body: unknown) => app.inject({ method: 'POST', url: base, headers, payload: body });
-        const put = (body: unknown) => app.inject({ method: 'PUT', url: `${base}/${postId}`, headers, payload: body });
+        const post = (body: InjectOptions["payload"]) => app.inject({ method: 'POST', url: base, headers, payload: body });
+        const put = (body: InjectOptions["payload"]) => app.inject({ method: 'PUT', url: `${base}/${postId}`, headers, payload: body });
         const forgedCreate = await post({ value: { ...value, outcome: { status: 'published', posts: [] } }, serverReadableApproved: true });
         expect(forgedCreate.statusCode).toBe(409);
         expect((await post({ value, serverReadableApproved: true })).statusCode).toBe(201);
@@ -141,7 +141,7 @@ it('keeps active Cloud Social receipts worker-owned while allowing terminal manu
         } });
         const cancelLinked = { ...cancellable, automationId: cancelAutomation.id };
         const cancelUrl = `${base}/${cancelId}`;
-        const cancelPut = (body: unknown) => app.inject({ method: 'PUT', url: cancelUrl, headers, payload: body });
+        const cancelPut = (body: InjectOptions["payload"]) => app.inject({ method: 'PUT', url: cancelUrl, headers, payload: body });
         expect((await cancelPut({ value: cancelLinked, expectedRevision: 1 })).statusCode).toBe(200);
         const cancelled = { ...cancelLinked, outcome: { status: 'cancelled' } };
         const premature = await cancelPut({ value: cancelled, expectedRevision: 2 });

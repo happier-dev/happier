@@ -1,3 +1,4 @@
+import type { InjectOptions } from 'fastify';
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -93,7 +94,7 @@ describe('Collection sharing Team guests through authenticated routes', () => {
         pluginDataRoutes(app);
         await app.ready();
         try {
-            const post = (actor: typeof owner, url: string, payload: unknown) =>
+            const post = (actor: typeof owner, url: string, payload: InjectOptions["payload"]) =>
                 app.inject({ method: 'POST', url, headers: actor.headers, payload });
             const seed = async (writer: typeof owner, rowId: string, title: string, share: boolean) => {
                 const created = await post(writer, '/v1/plugins/data/mutate', {
@@ -172,7 +173,7 @@ describe('Collection sharing Team guests through authenticated routes', () => {
             const homeId = await getOrCreateServerIdentityId();
             const makeRequest = async (accountId: string) => {
                 const token = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user' });
-                return (url: string, payload: unknown) => app.inject({ method: 'POST', url, payload,
+                return (url: string, payload: InjectOptions["payload"]) => app.inject({ method: 'POST', url, payload,
                     headers: { authorization: `Bearer ${token}`,
                         'x-happier-account-stored-content-protocol': String(ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION) } });
             };
@@ -252,7 +253,7 @@ describe('Collection sharing Team guests through authenticated routes', () => {
             pluginDataRoutes(app);
             await app.ready();
             try {
-                const post = (account: typeof owner, url: string, payload: unknown) => app.inject({
+                const post = (account: typeof owner, url: string, payload: InjectOptions["payload"]) => app.inject({
                     method: 'POST', url, headers: account.headers, payload,
                 });
                 const created = await post(owner, '/v1/plugins/data/mutate', { pluginId: ref.pluginId, collectionId: ref.collectionId,
