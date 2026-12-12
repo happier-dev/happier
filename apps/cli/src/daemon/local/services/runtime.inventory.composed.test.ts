@@ -218,7 +218,7 @@ describe('Services inventory admission', () => {
                 force: false,
                 target: { kind: 'inventory_entry', inventoryEntryId: program.id, machineId: 'machine-retained', sessionId: program.sessionId },
             })).resolves.toMatchObject({ status: 'succeeded' });
-            await runtime.refreshInventoryNow();
+            await vi.waitFor(() => expect(summaries.at(-1)).toMatchObject({ runningCount: 0 }));
             expect(runtime.inventoryRegistry.getSnapshot().backgroundPrograms ?? []).toEqual([]);
         } finally {
             unsubscribe();

@@ -10,7 +10,7 @@ import { isLocalServiceActionConfirmationNonceV1 } from '@happier-dev/protocol/l
 import type { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import type { createProcessOwnershipRuntime } from '@/daemon/processes/ownership/processOwnershipRuntime';
 import { hasProcessOwnershipProof } from '@/daemon/processes/ownership/levelRules';
-import { subscribeProcessLaunchDiscovery } from '@/processes/launchNotification';
+import { invalidateProcessLaunchDiscovery, subscribeProcessLaunchDiscovery } from '@/processes/launchNotification';
 import type { HappierProcessRootSource } from '@/daemon/processes/roots/listHappierProcessRoots';
 import { localServiceFactsSnapshot } from '@/daemon/processes/ownership/resolveLocalServiceOwnership';
 import { waitForChangeOrDeadline } from '@/daemon/lifecycle/waitForChangeOrDeadline';
@@ -834,6 +834,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
             if (!stopped.ok) {
                 return { status: stopped.reasonCode === 'unsafe_pid' ? 'denied' : 'failed', reasonCode: stopped.reasonCode };
             }
+            invalidateProcessLaunchDiscovery(terminalRegistry);
             return { status: 'succeeded' };
         },
     });
