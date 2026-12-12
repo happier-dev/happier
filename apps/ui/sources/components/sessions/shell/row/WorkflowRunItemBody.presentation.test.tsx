@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { StyleSheet } from 'react-native';
+import { act } from 'react-test-renderer';
 import { useUnistyles } from 'react-native-unistyles';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -21,9 +22,14 @@ import { useSessionListGroupMachineFacts } from '../useSessionListGroupMachineFa
 import { computeVisibleSessionListIndex } from '@/sync/domains/session/listing/computeVisibleSessionListIndex';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 
 afterEach(() => { standardCleanup(); storage.setState(storage.getInitialState(), true); });
+
+// Render the platform drawing boundary with its web implementation; Bot identity stays real.
+vi.mock('@/components/sessions/bots/face/BotFaceRasterView', async () => import('@/components/sessions/bots/face/BotFaceRasterView.web'));
 
 const RUN_SCOPE = { serverId: 'home', accountId: 'account' };
 
@@ -167,17 +173,51 @@ it('reads an unseen Run as a Session reads unread: semibold title, regular once 
     expect(await titleWeight(false)).not.toMatchObject(Typography.default('semiBold'));
 });
 
-it('leads with the Run glyph only among Sessions; a Runs-only list starts the name on its edge (LIST-ICONS-1108)', async () => {
+it.each(['default', 'minimal', 'compact'] as const)('leads every %s Run row with the workflow glyph (owner 2026-12-12 item 5)', async (density) => {
     const run = createWorkflowRunSummaryFixture({ id: 'kind-mark-run', state: 'succeeded' });
     storage.setState({ profileScope: RUN_SCOPE });
     storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(run,
         { kind: 'available', value: { title: 'Release review' } })], RUN_SCOPE);
     const glyphs = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findAll(node => node.props.testID === `workflow-run-sheet:${run.id}`)[0]!
         .findAll(node => node.props.name === WORKER_KIND_GLYPHS.workflow_run);
-    const alone = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId={run.id} serverId="home" />);
+    const alone = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId={run.id} serverId="home" density={density} />);
     expect(alone.getTextContent()).toContain('Release review');
-    expect(glyphs(alone)).toHaveLength(0);
-    standardCleanup();
-    const amongSessions = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId={run.id} serverId="home" kindMark />);
-    expect(glyphs(amongSessions).length).toBeGreaterThan(0);
+    expect(glyphs(alone).length).toBeGreaterThan(0);
+});
+
+it.each(['list', 'work'] as const)('uses the originating Bot face for a %s Run row and keeps an ordinary Session as a workflow glyph', async (presentation) => {
+    const bot = createSessionFixture({ id: 'release-bot', serverId: 'home', metadata: {
+        path: '/repo', bot: { kind: 'bot' }, botFace: { seed: 'release-bot-face', style: 'planet', body: 'crab', palette: 'moss' },
+    } });
+    const session = createSessionFixture({ id: 'ordinary-session', serverId: 'home' });
+    storage.setState({ profileScope: RUN_SCOPE, sessions: { [bot.id]: bot, [session.id]: session } });
+    const botRun = createWorkflowRunSummaryFixture({ id: 'bot-run', startedBy: 'agent', origin: { kind: 'direct', originSessionId: bot.id } });
+    const sessionRun = createWorkflowRunSummaryFixture({ id: 'session-run', origin: { kind: 'direct', originSessionId: session.id } });
+    storage.getState().upsertWorkflowRuns([botRun, sessionRun].map(run => workflowRunRowFromSummary(run,
+        { kind: 'available', value: { title: run.id } })), RUN_SCOPE);
+    let commits = 0;
+    const rows = (dataActive = true) => <React.Profiler id="run-marks" onRender={() => { commits += 1; }}>
+        <WorkflowRunItemBody kind="workflow_run" runId={botRun.id} serverId="home" presentation={presentation} dataActive={dataActive} />
+        <WorkflowRunItemBody kind="workflow_run" runId={sessionRun.id} serverId="home" presentation={presentation} dataActive={dataActive} />
+    </React.Profiler>;
+    const screen = await renderScreen(rows());
+    const faces = screen.findAllByType(SessionBotFace);
+    expect(faces).toHaveLength(1);
+    expect(faces[0]?.props.facts.face?.seed).toBe('release-bot-face');
+    expect(screen.findAll(node => node.props?.name === WORKER_KIND_GLYPHS.workflow_run).length).toBeGreaterThan(0);
+    commits = 0;
+    await act(async () => { storage.setState({ sessions: { ...storage.getState().sessions,
+        [session.id]: { ...session, updatedAt: session.updatedAt + 1 },
+    } }); });
+    expect(commits).toBe(0);
+
+    await screen.update(rows(false));
+    commits = 0;
+    await act(async () => { storage.setState({ sessions: { ...storage.getState().sessions,
+        [bot.id]: { ...bot, metadata: { ...bot.metadata!, botFace: { ...bot.metadata!.botFace, seed: 'updated-bot-face' } } },
+    } }); });
+    expect(commits).toBe(0);
+    expect(screen.findAllByType(SessionBotFace)[0]?.props.facts.face?.seed).toBe('release-bot-face');
+    await screen.update(rows());
+    expect(screen.findAllByType(SessionBotFace)[0]?.props.facts.face?.seed).toBe('updated-bot-face');
 });

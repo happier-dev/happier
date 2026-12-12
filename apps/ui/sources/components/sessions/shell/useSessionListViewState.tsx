@@ -2298,8 +2298,6 @@ export function useSessionListViewStateFromPaneState(
         unscopedSelectionIsUnique,
     ]);
 
-    // A Run's glyph tells it from the Sessions beside it; showing Runs alone, every row would repeat it.
-    const runsAmongSessions = filterController.displayFilters.show !== 'runs';
     const selectedWorkflowRunPathname = effectivePathname.startsWith('/workflows/runs/') ? effectivePathname : null;
     const renderWorkflowRunItem = React.useCallback((item: Extract<SessionListIndexItem, { type: 'workflow_run' }>) => (
         <SessionListViewportWorkflowRunItem rowViewport={rowViewport} nodeId={buildSessionListIndexNodeId(item)}
@@ -2307,9 +2305,8 @@ export function useSessionListViewStateFromPaneState(
             density="minimal"
             selected={selectedWorkflowRunPathname !== null && selectedWorkflowRunPathname === `/workflows/runs/${encodeURIComponent(item.runId)}`}
             reportsDepth={item.reportsDepth} treeLevel={resolveSessionListTreeLevel(item)} statusWords={sessionListStatusWords === true}
-            activeColorMode={normalizeSessionListActiveColorMode(sessionListActiveColorMode)}
-            kindMark={runsAmongSessions} />
-    ), [rowViewport, runsAmongSessions, selectedWorkflowRunPathname, sessionListActiveColorMode, sessionListStatusWords]);
+            activeColorMode={normalizeSessionListActiveColorMode(sessionListActiveColorMode)} />
+    ), [rowViewport, selectedWorkflowRunPathname, sessionListActiveColorMode, sessionListStatusWords]);
 
     const virtualizedProjection = useSessionListVirtualizedProjection({
         renderedListItems, olderRows, expandedOlderGroups, isSidebar,
