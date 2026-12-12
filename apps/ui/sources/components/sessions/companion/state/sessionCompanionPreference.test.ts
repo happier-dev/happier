@@ -69,9 +69,11 @@ describe('session companion preference schema', () => {
             'realm:bad': { v: 1, visible: 'yes' },
             'realm:alsoBad': 42,
             'realm:unknownItemKind': { ...visible, items: [{ kind: 'pet', id: 'x' }] },
+            ['__proto__']: visible,
         });
 
         expect(Object.keys(parsed).sort()).toEqual(['realm:good']);
+        expect(Object.getPrototypeOf(parsed)).toBe(Object.prototype);
     });
 
     it('resolves a malformed root to an empty map instead of failing the whole local-settings parse', () => {
@@ -98,7 +100,9 @@ describe('session companion preference schema', () => {
     it('keeps the agent Plan as a built-in reference of its own', () => {
         const withPlan = { ...visible, items: [SESSION_SUMMARY_COMPANION_ITEM, AGENT_PLAN_COMPANION_ITEM] };
 
-        expect(SessionCompanionPreferencesV1Schema.parse({ 'realm:x': withPlan })).toEqual({ 'realm:x': withPlan });
+        expect(SessionCompanionPreferencesV1Schema.parse({ 'realm:x': withPlan })).toEqual({
+            'realm:x': { v: withPlan.v, edge: withPlan.edge, density: withPlan.density, items: withPlan.items },
+        });
         expect(normalizeSessionCompanionPreference(withPlan).items).toEqual([
             { kind: 'builtin', id: 'session_summary' },
             { kind: 'builtin', id: 'agent_plan' },

@@ -7,38 +7,15 @@ function collectDescendantRowIds(params: Readonly<{
     sourceRowId: string;
 }>): Set<string> {
     const descendants = new Set<string>([params.sourceRowId]);
-    const rowMetadataById = params.tree.rowMetadataById;
-    const sourceMetadata = rowMetadataById.get(params.sourceRowId);
-    if (sourceMetadata && sourceMetadata.kind === 'session') {
-        return descendants;
-    }
-    const notDescendant = new Set<string>();
-    const path: string[] = [];
-    const maxSteps = rowMetadataById.size;
-    for (const metadata of rowMetadataById.values()) {
-        const rowId = metadata.rowId;
-        if (!metadata.parentRowId || descendants.has(rowId) || notDescendant.has(rowId)) continue;
-        path.length = 0;
-        path.push(rowId);
-        let cursor: string | null = metadata.parentRowId;
-        let isDesc = false;
-        while (cursor !== null) {
-            if (descendants.has(cursor)) {
-                isDesc = true;
-                break;
+    let changed = true;
+    while (changed) {
+        changed = false;
+        for (const metadata of params.tree.rowMetadataById.values()) {
+            if (!metadata.parentRowId || descendants.has(metadata.rowId)) continue;
+            if (descendants.has(metadata.parentRowId)) {
+                descendants.add(metadata.rowId);
+                changed = true;
             }
-            if (notDescendant.has(cursor)) {
-                break;
-            }
-            const parentMeta = rowMetadataById.get(cursor);
-            if (!parentMeta) break;
-            path.push(cursor);
-            cursor = parentMeta.parentRowId;
-            if (path.length > maxSteps) break;
-        }
-        const targetSet = isDesc ? descendants : notDescendant;
-        for (let i = 0; i < path.length; i += 1) {
-            targetSet.add(path[i]!);
         }
     }
     return descendants;

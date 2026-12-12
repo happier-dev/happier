@@ -7,10 +7,11 @@ import { projectExpectedMarketplaceListing } from '@happier-dev/protocol/marketp
 import type { ExpectedMarketplaceListingV1 } from '@happier-dev/protocol/marketplace/internal';
 
 import type { PluginRegistryProfileRequirement } from '@/plugins/daemon/changeContract';
+import { createNpmRegistryProfileService } from '@/plugins/distribution/npm/profiles/service';
 
-import type {
+import {
   createMarketplaceIndexService,
-  MarketplaceIndexSourceConfig,
+  type MarketplaceIndexSourceConfig,
 } from './service';
 
 // The commitment projector lives with its result type so the daemon's exact
@@ -103,7 +104,7 @@ export async function resolveExactMarketplaceListingForInstall(
     return { ok: false, code: 'install_unavailable', message: 'A persisted marketplace source identity and plugin ID are required.' };
   }
 
-  const service = serviceOverride ?? (await import('./service')).createMarketplaceIndexService({ happyHomeDir: params.happyHomeDir });
+  const service = serviceOverride ?? createMarketplaceIndexService({ happyHomeDir: params.happyHomeDir });
   const exact = await service.queryExactListing({
     sourceId,
     pluginId,
@@ -138,7 +139,7 @@ export async function resolveExactMarketplaceListingForInstall(
     // selection make the listing installable; the Protocol rule owns that.
     const requirement = readMarketplaceListingRegistryProfileRequirementV1(
       listing,
-      (await (await import('@/plugins/distribution/npm/profiles/service')).createNpmRegistryProfileService({ happyHomeDir: params.happyHomeDir }).snapshot()).profiles,
+      (await createNpmRegistryProfileService({ happyHomeDir: params.happyHomeDir }).snapshot()).profiles,
     );
     return requirement
       ? { ok: false, code: 'registry_profile_required', message: availability.message, requirement }

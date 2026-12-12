@@ -59,56 +59,6 @@ function findRowById(
  * originating `dropZoneRole` so a container-id visual can target the implicit
  * zone band instead of a registered container/header row with the same id.
  */
-type DropZonesLookupIndex = Readonly<{
-    byRoleAndId: ReadonlyMap<string, TreeContentDropZone>;
-    byId: ReadonlyMap<string, TreeContentDropZone>;
-}>;
-
-const dropZonesLookupCache = new WeakMap<ReadonlyArray<TreeContentDropZone>, DropZonesLookupIndex>();
-
-function getOrBuildDropZonesLookup(dropZones: ReadonlyArray<TreeContentDropZone>): DropZonesLookupIndex {
-    let cached = dropZonesLookupCache.get(dropZones);
-    if (cached) return cached;
-    const byRoleAndId = new Map<string, TreeContentDropZone>();
-    const byId = new Map<string, TreeContentDropZone>();
-    for (let i = 0; i < dropZones.length; i += 1) {
-        const candidate = dropZones[i]!;
-        const containerRoleKey = `${candidate.role}\u0000${candidate.containerId}`;
-        if (!byRoleAndId.has(containerRoleKey)) byRoleAndId.set(containerRoleKey, candidate);
-        if (!byId.has(candidate.containerId)) byId.set(candidate.containerId, candidate);
-        if (candidate.targetId !== undefined) {
-            const targetRoleKey = `${candidate.role}\u0000${candidate.targetId}`;
-            if (!byRoleAndId.has(targetRoleKey)) byRoleAndId.set(targetRoleKey, candidate);
-            if (!byId.has(candidate.targetId)) byId.set(candidate.targetId, candidate);
-        }
-    }
-    cached = { byRoleAndId, byId };
-    dropZonesLookupCache.set(dropZones, cached);
-    return cached;
-}
-
-function findDropZoneById(
-    dropZones: ReadonlyArray<TreeContentDropZone>,
-    targetId: string,
-    role?: TreeContentDropZone['role'],
-): TreeContentDropZone | undefined {
-    if (dropZones.length >= 16 && Object.isFrozen(dropZones)) {
-        const lookup = getOrBuildDropZonesLookup(dropZones);
-        return role !== undefined
-            ? lookup.byRoleAndId.get(`${role}\u0000${targetId}`)
-            : lookup.byId.get(targetId);
-    }
-    if (role !== undefined) {
-        return dropZones.find((candidate) => (
-            candidate.role === role
-            && (candidate.containerId === targetId || candidate.targetId === targetId)
-        ));
-    }
-    return dropZones.find((candidate) => (
-        candidate.containerId === targetId || candidate.targetId === targetId
-    ));
-}
-
 function findTargetContentBounds(
     visual: Exclude<TreeInstructionVisual, { kind: 'none' }>,
     rows: ReadonlyArray<TreeContentRow>,
@@ -116,13 +66,18 @@ function findTargetContentBounds(
 ): TreeContentBounds | null {
     const targetId = visual.targetId;
     if (visual.kind === 'line' && visual.dropZoneRole) {
-        const dropZone = findDropZoneById(dropZones, targetId, visual.dropZoneRole);
+        const dropZone = dropZones.find((candidate) => (
+            candidate.role === visual.dropZoneRole
+            && (candidate.containerId === targetId || candidate.targetId === targetId)
+        ));
         if (dropZone) return dropZone.bounds;
     }
 
     const row = findRowById(rows, targetId);
     if (row) return row.bounds;
-    const dropZone = findDropZoneById(dropZones, targetId);
+    const dropZone = dropZones.find((candidate) => (
+        candidate.containerId === targetId || candidate.targetId === targetId
+    ));
     return dropZone ? dropZone.bounds : null;
 }
 

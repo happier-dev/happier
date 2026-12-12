@@ -43,6 +43,17 @@ describe('table columns', () => {
     expect(narrower.map((column) => column.key)).toEqual(['title', 'where', 'reason', 'age']);
   });
 
+  it('drops a text-scaled field when the retained widths exceed the measured space', () => {
+    const textScale = 1.1;
+    const scaled = [
+      { key: 'title', minWidth: 180 * textScale, priority: Infinity, flex: true },
+      { key: 'first', minWidth: 100 * textScale, priority: 4 },
+      { key: 'last', minWidth: 172 * textScale, priority: 2 },
+    ];
+    const visible = resolveHappierCollectionTableColumns({ columns: scaled, availableWidth: 320, gap: 12 });
+    expect(visible.map((column) => column.key)).toEqual(['title']);
+  });
+
   it('lets a growable column take half of the room beyond the minimum layout, up to its cap, and leaves the title the rest', () => {
     const growable = columns.map((column) => (column.key === 'where' ? { ...column, maxWidth: 280 } : column));
     const width = (available: number, key: string) => resolveHappierCollectionTableColumns({ columns: growable, availableWidth: available, gap: 12 })

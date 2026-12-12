@@ -170,34 +170,24 @@ export function useSessionListScrollRetention(params: Readonly<{
 
     const handleViewableItemsChanged = React.useCallback((info: SessionListViewabilityInfo) => {
         if (!surfaceActiveRef.current) return;
-        let firstVisibleSessionId: string | null = null;
-        let firstVisibleIndex = Number.MAX_SAFE_INTEGER;
-        const viewableItems = info.viewableItems;
-        for (let i = 0; i < viewableItems.length; i += 1) {
-            const token = viewableItems[i];
-            if (!token || token.isViewable === false) continue;
-            const tokenIndex = token.index ?? Number.MAX_SAFE_INTEGER;
-            if (firstVisibleSessionId !== null && tokenIndex >= firstVisibleIndex) continue;
-            const item = token.item;
-            if (
-                typeof item !== 'object'
-                || item === null
-                || typeof (item as { id?: unknown }).id !== 'string'
-                || !(item as { id: string }).id.startsWith('session:')
-            ) {
-                continue;
-            }
-            firstVisibleSessionId = (item as { id: string }).id;
-            firstVisibleIndex = tokenIndex;
-        }
-        if (firstVisibleSessionId === null) {
+        const firstVisibleSession = [...info.viewableItems]
+            .filter((token) => token.isViewable !== false)
+            .sort((left, right) => (left.index ?? Number.MAX_SAFE_INTEGER) - (right.index ?? Number.MAX_SAFE_INTEGER))
+            .map((token) => token.item)
+            .find((item): item is Readonly<{ id: string }> => (
+                typeof item === 'object'
+                && item !== null
+                && typeof (item as { id?: unknown }).id === 'string'
+                && (item as { id: string }).id.startsWith('session:')
+            ));
+        if (!firstVisibleSession) {
             retentionEntry.anchor = null;
             return;
         }
 
         const previousGeneration = retentionEntry.anchor?.measurementGeneration ?? 0;
         const anchor = {
-            nodeId: firstVisibleSessionId,
+            nodeId: firstVisibleSession.id,
             viewportOffset: 0,
             measurementGeneration: previousGeneration + 1,
             measured: measureNodeViewportOffsetRef.current === undefined,
@@ -255,16 +245,8 @@ export function useSessionListScrollRetention(params: Readonly<{
         }
         // Reordering below the visible anchor does not change its content position.
         // Reissuing scrollToIndex here would move an already-correct viewport.
-        if (previous.nodeIds.indexOf(anchor.nodeId) === targetIndex) {
-            let prefixUnchanged = true;
-            for (let i = 0; i < targetIndex; i += 1) {
-                if (previous.nodeIds[i] !== nextNodeIds[i]) {
-                    prefixUnchanged = false;
-                    break;
-                }
-            }
-            if (prefixUnchanged) return;
-        }
+        if (previous.nodeIds.indexOf(anchor.nodeId) === targetIndex
+            && previous.nodeIds.slice(0, targetIndex).every((nodeId, index) => nodeId === nextNodeIds[index])) return;
         // A reader at the top stays at the top: groups landing above the first session (Scheduled, Drafts) and a
         // layout switch show from the list's start, never pulled down to that session (owner 1250 #01).
         if (retentionEntry.lastVisibleOffsetY <= SCROLL_OFFSET_TOLERANCE_PX) {

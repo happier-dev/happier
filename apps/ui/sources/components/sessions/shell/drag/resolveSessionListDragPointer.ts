@@ -113,11 +113,9 @@ function readDerivedGeometry(
         rows: geometry.rows,
         rowMetadataById: snapshot.topology.rowMetadataById,
     });
-    const dropZones: ReadonlyArray<TreeContentDropZone> = Object.freeze(
-        geometry.dropZones.length > 0
-            ? [...geometry.dropZones, ...implicitDropZones]
-            : implicitDropZones,
-    );
+    const dropZones: ReadonlyArray<TreeContentDropZone> = geometry.dropZones.length > 0
+        ? [...geometry.dropZones, ...implicitDropZones]
+        : implicitDropZones;
 
     // `TreeContentRow`/`TreeContentDropZone` are structurally identical to `TreeRow`/`TreeContainerDropZone`,
     // so passing the frozen arrays directly avoids allocating 2 new arrays per frame and preserves WeakMap hit-test indices.
