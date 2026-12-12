@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import * as React from 'react';
+import Color from 'color';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -812,7 +813,7 @@ describe('SegmentedTabBar', () => {
     const activeFlat = flattenStyle(
       requireTabSurface(screen, 'seg:beta').props.style,
     );
-    expect(activeFlat.backgroundColor).toBe(theme.colors.surface.base);
+    expect(Color(activeFlat.backgroundColor as string).hex()).toBe(Color(theme.colors.segmentedControl.activeBackground).hex());
     expect(
       flattenStyle(screen.findByTestId('seg:beta')?.props.style)
         .backgroundColor,

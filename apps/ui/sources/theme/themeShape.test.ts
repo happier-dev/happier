@@ -32,14 +32,14 @@ describe('canonical theme color shape', () => {
 
     it('uses the public canvas, surface, border, effect, and chrome token shape', () => {
         expect(lightTheme.colors.background.canvas).toBe('#F8F8F7');
-        expect(darkTheme.colors.background.canvas).toBe('#20201F');
+        expect(darkTheme.colors.background.canvas).toBe('#171716');
 
         expect(lightTheme.colors.surface.base).toBe('#ffffff');
         expect(lightTheme.colors.surface.inset).toBe('#F5F5F4');
         expect(lightTheme.colors.surface.elevated).toBe('#EEEEED');
-        expect(darkTheme.colors.surface.base).toBe('#1A1A19');
-        expect(darkTheme.colors.surface.inset).toBe('#151514');
-        expect(darkTheme.colors.surface.elevated).toBe('#232322');
+        expect(darkTheme.colors.surface.base).toBe('#212120');
+        expect(darkTheme.colors.surface.inset).toBe('#1A1A19');
+        expect(darkTheme.colors.surface.elevated).toBe('#2A2A29');
 
         expect(lightTheme.colors.surface.pressed).toBe('#F5F5F4');
         expect(lightTheme.colors.surface.selected).toBe('rgba(0, 0, 0, 0.055)');
@@ -55,7 +55,7 @@ describe('canonical theme color shape', () => {
 
         expect(lightTheme.colors.chrome.header.background).toBe('#ffffff');
         expect(lightTheme.colors.chrome.header.foreground).toBe('#18171C');
-        expect(darkTheme.colors.chrome.header.background).toBe('#20201F');
+        expect(darkTheme.colors.chrome.header.background).toBe('#171716');
         expect(darkTheme.colors.chrome.header.foreground).toBe('#ECECEC');
 
         expect(lightTheme.colors.composer.chipTint).toBe('#767676');
@@ -88,7 +88,7 @@ describe('canonical theme color shape', () => {
     it('uses canonical semantic, text, message, syntax, version-control, and diff color groups', () => {
         expect(darkTheme.colors).toHaveProperty('text.primary', '#ECECEC');
         expect(darkTheme.colors).toHaveProperty('text.secondary', '#A6A6A6');
-        expect(darkTheme.colors).toHaveProperty('text.tertiary', '#9A9A9A');
+        expect(darkTheme.colors).toHaveProperty('text.tertiary', '#9E9E9E');
         expect(darkTheme.colors).toHaveProperty('text.link', '#9EB9FF');
         expect(darkTheme.colors).toHaveProperty('text.destructive', '#F37977');
         expect(darkTheme.colors).toHaveProperty('composer.chipTint', '#A1A1A1');

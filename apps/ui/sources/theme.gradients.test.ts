@@ -1,3 +1,4 @@
+import Color from 'color';
 import { describe, expect, it } from 'vitest';
 
 import { darkTheme, lightTheme } from './theme';
@@ -24,29 +25,29 @@ describe('control gradient theme tokens', () => {
     }
 
     it('defines subtle fallback-compatible gradients for FAB controls', () => {
-        expect(darkTheme.colors.fab.gradient?.colors).toEqual(['#222120', '#252321']);
+        expect(darkTheme.colors.fab.gradient?.colors).toEqual(['#30302F', '#313130']);
         expect(lightTheme.colors.fab.gradient?.colors).toEqual(['#000000', '#171717']);
         expect(darkTheme.colors.fab.gradient?.start).toEqual({ x: 0.5, y: 1 });
         expect(darkTheme.colors.fab.gradient?.end).toEqual({ x: 0.5, y: 0 });
     });
 
     it('defines segmented control gradients without replacing solid color fallbacks', () => {
-        expect(lightTheme.colors.segmentedControl.trackBackground).toBe(lightTheme.colors.surface.elevated);
-        expect(lightTheme.colors.segmentedControl.activeBackground).toBe(lightTheme.colors.surface.base);
-        expect(lightTheme.colors.segmentedControl.trackGradient).toBeUndefined();
-        expect(lightTheme.colors.segmentedControl.activeGradient?.colors).toEqual(['#FFFFFF', '#FFFFFF']);
-
-        expect(darkTheme.colors.segmentedControl.trackBackground).toBe('#2A2928');
-        expect(darkTheme.colors.segmentedControl.activeBackground).toBe('#383533');
-        expect(darkTheme.colors.segmentedControl.trackGradient).toBeUndefined();
-        expect(darkTheme.colors.segmentedControl.activeGradient?.colors).toEqual(['#343230', '#383533']);
+        // The thumb is the raised-control role (the fill of the sidebar's round New button), solid on both themes.
+        for (const theme of [lightTheme, darkTheme]) {
+            const raised = Color(theme.colors.edge.fill).hex();
+            expect(theme.colors.segmentedControl.activeBackground).toBe(raised);
+            expect(theme.colors.segmentedControl.trackGradient).toBeUndefined();
+            expect(theme.colors.segmentedControl.activeGradient?.colors).toEqual([raised, raised]);
+        }
+        expect(lightTheme.colors.segmentedControl.trackBackground).toBe('#F0F0EF');
+        expect(darkTheme.colors.segmentedControl.trackBackground).toBe('#1A1A19');
     });
 
     it('defines primary button gradients separately from color tokens used by non-fill consumers', () => {
         expect(lightTheme.colors.button.primary.background).toBe('#000000');
         expect(lightTheme.colors.button.primary.gradient?.colors).toEqual(['#000000', '#020202']);
-        expect(darkTheme.colors.button.primary.background).toBe('#EFEFEF');
-        expect(darkTheme.colors.button.primary.gradient?.colors).toEqual(['#EFEFEF', '#F2F2F2']);
+        expect(darkTheme.colors.button.primary.background).toBe('#ECECEC');
+        expect(darkTheme.colors.button.primary.gradient?.colors).toEqual(['#ECECEC', '#F2F2F2']);
     });
 
     it('keeps raised control gradients lighter at the top than the bottom', () => {
@@ -69,8 +70,8 @@ describe('control gradient theme tokens', () => {
 
     it('keeps wizard scrim aligned for modal and route overlays across light and dark themes', () => {
         expect(lightTheme.colors.overlay.scrimWizard).toBe('rgba(255, 255, 255, 0.52)');
-        expect(darkTheme.colors.overlay.scrimWizard).toBe('rgba(19,18,17,0.78)');
+        expect(darkTheme.colors.overlay.scrimWizard).toBe('rgba(14,14,13,0.78)');
         expect(lightTheme.colors.overlay.scrimStrong).toBe('rgba(255, 255, 255, 0.68)');
-        expect(darkTheme.colors.overlay.scrimStrong).toBe('rgba(19,18,17,0.86)');
+        expect(darkTheme.colors.overlay.scrimStrong).toBe('rgba(14,14,13,0.86)');
     });
 });

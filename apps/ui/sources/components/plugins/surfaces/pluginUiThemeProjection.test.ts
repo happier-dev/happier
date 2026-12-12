@@ -271,7 +271,9 @@ describe('plugin UI semantic theme projection (§3.3, UI-D12)', () => {
             });
             const finish = projectPluginUiTheme(theme).surfaceFinish;
             expect(finish?.card?.colors).toEqual([...theme.colors.edge.cardFinishGradient!.colors]);
-            expect(finish?.floating?.colors).toEqual([...theme.colors.edge.finishGradient!.colors]);
+            // On light the floating rim replaces the floating band, so plugins receive no floating band there.
+            if (mode === 'dark') expect(finish?.floating?.colors).toEqual([...theme.colors.edge.finishGradient!.colors]);
+            else expect(finish?.floating ?? null).toBeNull();
         }
     });
 });

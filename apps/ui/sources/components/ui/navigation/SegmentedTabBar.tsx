@@ -33,6 +33,7 @@ import {
 
 import { HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import { shadowLevelStyle } from '@/shadowElevation';
+import { resolveThemeControlRimStyle } from '@/components/ui/surfaces/themeRaisedEdge';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { StatusPill } from '@/components/ui/status/StatusPill';
@@ -502,7 +503,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     tabSurfaceIconContent: {
         paddingHorizontal: Math.round(HAPPIER_SEGMENTED_METRICS.segmentPaddingHorizontalPx * 2 / 3),
     },
-    // The chosen segment has no ring: its fill and shadow carry the selection.
+    // The chosen segment has no ring (owner 2026-12-11): its fill and lowest, softest shadow carry the selection,
+    // with the control rim on dark.
     tabActive: {
         backgroundColor: theme.colors.segmentedControl.activeBackground,
         ...shadowLevelStyle(theme.colors.shadowLevels[1]),
@@ -638,7 +640,10 @@ const SlidingThumb = React.memo(function SlidingThumb(props: Readonly<{
         <Animated.View
             testID={props.testID}
             pointerEvents="none"
-            style={[styles.thumb, props.compact ? styles.thumbCompact : null, props.plain ? styles.plainThumb : null, props.outlined ? styles.thumbOutlined : props.glass ? { backgroundColor: theme.colors.surface.selectedFocused } : { backgroundColor: paintColor(props.plain ? theme.colors.surface.selected : theme.colors.segmentedControl.activeBackground, undefined, props.plain ? undefined : 'solidControl') }, animatedStyle,
+            style={[styles.thumb, props.compact ? styles.thumbCompact : null, props.plain ? styles.plainThumb : null, props.outlined ? styles.thumbOutlined : props.glass ? { backgroundColor: theme.colors.surface.selectedFocused } : { backgroundColor: paintColor(props.plain ? theme.colors.surface.selected : theme.colors.segmentedControl.activeBackground, undefined, props.plain ? undefined : 'solidControl') },
+                // The raised thumb is a raised control: on dark it catches the control rim (owner 2026-12-11).
+                props.outlined || props.glass || props.plain ? null : resolveThemeControlRimStyle(theme),
+                animatedStyle,
                 Platform.OS === 'web' ? combinedWebGradientStyle(gradient, null, true) : null,
                 overrideBackgroundColor === undefined ? null : { backgroundColor: 'transparent' }]}
         >
@@ -1035,6 +1040,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                                     labelSized || (!contentSized && !iconOnly) ? styles.tabSurfaceTight : null,
                                     summarized ? styles.tabSurfaceSummary : null,
                                     showOwnActiveSurface && !pills && !plain ? (inherited ? styles.thumbOutlined : styles.tabActive) : null,
+                                    showOwnActiveSurface && !pills && !plain && !inherited && !glassThumb ? resolveThemeControlRimStyle(theme) : null,
                                     plain ? styles.plainSurface : null,
                                     plain && showOwnActiveSurface ? styles.plainActive : null,
                                     pills ? styles.pillSurface : null,

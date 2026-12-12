@@ -14,6 +14,7 @@ import { ITEM_TITLE_MAX_LINES_WITHOUT_SUBTITLE } from './itemTextClamp';
 import { HappierOptionRow, happierHoverPaintTransitionStyle, useHappierMaterialColorResolver, type HappierFocusable, type HappierOptionRowControlProps, type HappierStyleProp } from '@happier-dev/plugin-ui/presentation';
 import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { resolveSelectableRowPaint } from './selectableRowPaint';
+import { resolveThemeSelectedRowRimStyle } from '@/components/ui/surfaces/themeRaisedEdge';
 
 
 /**
@@ -298,6 +299,8 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
         { backgroundColor: paint.background.source.kind === 'fixed' ? paint.background.color : paintColor(paint.background.color), borderColor: paint.border.color },
         disabled ? styles.rowDisabled : null,
         isMenu ? styles.rowMenu : null,
+        // A menu's selected row: the selected fill's top light on dark (owner 2026-12-11).
+        isMenu && selected ? resolveThemeSelectedRowRimStyle(theme) : null,
         props.containerStyle,
         ] as HappierStyleProp;
     };

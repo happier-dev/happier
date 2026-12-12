@@ -294,11 +294,13 @@ describe('glass material Account owner', () => {
                 overRow.forEach((value, channel) => expect(Math.abs((value - overPage[channel]!) - (row[channel]! - page[channel]!))).toBeLessThanOrEqual(1.5));
             }
         });
-        it('carries Subtle dark glass in a thin warm coat with no neutral lift, instead of a neutral ink hair', () => {
+        it('carries Subtle dark glass in a thin, untinted coat with no neutral lift', () => {
             for (const group of ['card', 'floating'] as const) {
                 const { map, opacity } = render(darkTheme, group, 'auto', 'band', sky, 0);
-                const [r, g] = rgb(map.coat!);
-                expect(r).toBeGreaterThan(g!);
+                // The palette is near-neutral, so the solved coat is too: at this opacity any cast it carries stays
+                // below one sRGB level. The fixed-point cases above hold the surface's own warm paint.
+                const coat = rgb(map.coat!);
+                expect((Math.max(...coat) - Math.min(...coat)) * opacity).toBeLessThan(1);
                 // A neutral lift (invert/brightness) would grey the dark parts of the picture.
                 expect(map.tone).not.toMatch(/invert/);
                 // As thin as the fixed point allows.

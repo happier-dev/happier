@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { darkTheme, lightTheme } from './index';
 import { resolveThemeProfile } from './profiles/resolveThemeProfile';
 import type { ThemeProfileV1 } from './profiles/themeProfileTypes';
-import { compositeRaisedEdgeColor } from './raisedEdge';
+import { compositeRaisedEdgeColor, resolveNavigationSelectedFill } from './raisedEdge';
 
 const alpha = (color: string) => Color(color).alpha();
 const luminance = (color: string, over: string) => Color(compositeRaisedEdgeColor(over, color)).luminosity();
@@ -79,8 +79,9 @@ describe('raised edge colours', () => {
             expect(ink.lightness()).toBeCloseTo(80, 0);
             expect(ink.alpha()).toBe(0.025);
             const [r, g, b] = Color(compositeRaisedEdgeColor(theme.colors.edge.cardFill, theme.colors.edge.finishGradient!.colors[0])).rgb().array();
-            expect(r).toBeGreaterThan(g!);
-            expect(g).toBeGreaterThanOrEqual(b!);
+            // The finish keeps the surface's own channel lean (warm stays warm, cool stays cool).
+            const lean = surface.rgb().array();
+            expect(Math.sign(r! - b!)).toBeOneOf([0, Math.sign(lean[0]! - lean[2]!)]);
             const baseChannels = surface.rgb().array();
             for (const [index, channel] of [r!, g!, b!].entries()) {
                 expect(channel - baseChannels[index]!).toBeLessThanOrEqual(4);
@@ -126,38 +127,67 @@ describe('raised edge colours', () => {
         }
         // A light sheet's ink border carries a visible lip.
         expect(alpha(lightTheme.colors.edge.surface)).toBeGreaterThan(alpha(lightTheme.colors.border.surface));
-        // The rim's corner is the theme's own ink: lighter on dark, a breath darker on light, never white.
-        expect(luminance(darkTheme.colors.edge.rimHi, darkGround)).toBeGreaterThan(Color(darkGround).luminosity());
-        expect(luminance(lightTheme.colors.edge.rimHi, lightGround)).toBeLessThan(Color(lightGround).luminosity());
-        // Dark controls stand on a lifted fill; light ones on the page.
+        // Dark controls stand on the raised surface (the card step); light ones on paper, the page lifted toward white.
         expect(darkTheme.colors.edge.fill).not.toBe(darkTheme.colors.surface.base);
-        expect(lightTheme.colors.edge.fill).toBe(lightTheme.colors.surface.base);
+        expect(Color(lightTheme.colors.edge.fill).hex()).toBe('#FFFFFF');
+    });
+
+    // Owner 2026-12-11: the rim is light caught inside the edge. Dark lights the top more than the bottom; light draws a
+    // white top rim on floating surfaces and the composer only, so light controls and rows stay as they were.
+    it('lights a rim\'s top line above its bottom on dark, and gives light a white top rim only where something floats', () => {
+        const insetLines = (rim: string | null) => [...(rim ?? '').matchAll(/inset 0 (-?\d+)px 0 (rgba\([^)]*\))/g)]
+            .map(([, y, color]) => ({ y: Number(y), alpha: Color(color).alpha(), white: Color(color).rgb().array().slice(0, 3).every(channel => channel === 255) }));
+        for (const rim of [darkTheme.colors.edge.floatingRim, darkTheme.colors.edge.controlRim]) {
+            const [top, bottom] = insetLines(rim);
+            expect(top!.y).toBeGreaterThan(0);
+            expect(bottom!.y).toBeLessThan(0);
+            expect(top!.alpha).toBeGreaterThan(bottom!.alpha);
+        }
+        // A floating surface's rim is stronger than a control's; a selected row carries one quiet top line.
+        expect(insetLines(darkTheme.colors.edge.floatingRim)[0]!.alpha).toBeGreaterThan(insetLines(darkTheme.colors.edge.controlRim)[0]!.alpha);
+        expect(insetLines(darkTheme.colors.edge.selectedRowRim)).toHaveLength(1);
+        expect(darkTheme.colors.edge.composerRim).toBeNull();
+        for (const rim of [lightTheme.colors.edge.floatingRim, lightTheme.colors.edge.composerRim]) {
+            expect(insetLines(rim)[0]).toMatchObject({ white: true });
+        }
+        expect(lightTheme.colors.edge.controlRim).toBeNull();
+        expect(lightTheme.colors.edge.selectedRowRim).toBeNull();
     });
 
     it('steps dark cards and floating surfaces up in the page\'s neutral hue, cards at the authored raised surface', () => {
         const card = Color(darkTheme.colors.edge.cardFill);
         const floating = Color(darkTheme.colors.edge.floatingFill);
-        // Page #1B1A19 → raised #222120: a step of light in a low-chroma neutral with only a breath of warmth
-        // (owner 2026-12-01; the red-leaning #191717 → #221C1C ramp read muddy).
+        // Page #212120 → card #2A2A29: a step of light in a faint-warm neutral (blue one step under red and green)
+        // (owner 2026-12-10; the red-leaning #191717 → #221C1C ramp read muddy).
         expect(card.rgb().string()).toBe(Color(darkTheme.colors.surface.elevated).rgb().string());
         for (const fill of [card, floating]) {
             const [r, g, b] = fill.rgb().array();
             expect(r).toBeGreaterThanOrEqual(g!);
             expect(g).toBeGreaterThanOrEqual(b!);
-            expect(r! - b!).toBeLessThanOrEqual(4);
+            expect(r! - b!).toBeLessThanOrEqual(2); // never red-leaning
         }
         // A near-neutral fill has no stable hue at 8-bit precision; the channel order above keeps it in the card's family.
         if (card.saturationl() >= 5) expect(floating.hue()).toBeCloseTo(card.hue(), 0);
         expect(floating.lightness() - card.lightness()).toBeGreaterThan(1.5);
         expect(floating.lightness() - card.lightness()).toBeLessThan(4);
     });
-    it('layers dark surfaces by small steps of light — navigation < page < card < floating — and keeps floating surfaces on the page paper on light', () => {
-        const step = (color: string) => luminance(color, darkTheme.colors.background.canvas);
+    it('layers dark surfaces by small steps of light — navigation < page < card < composer < floating, the page standing above the navigation plane as it does on light — and keeps floating surfaces on the page paper on light', () => {
+        const step = (color: string) => luminance(color, darkTheme.colors.surface.base);
         expect(step(darkTheme.colors.surface.base)).toBeGreaterThan(step(darkTheme.colors.background.canvas));
+        expect(luminance(lightTheme.colors.surface.base, lightTheme.colors.surface.base)).toBeGreaterThan(luminance(lightTheme.colors.background.canvas, lightTheme.colors.surface.base));
         expect(step(darkTheme.colors.edge.cardFill)).toBeGreaterThan(step(darkTheme.colors.surface.base));
-        expect(step(darkTheme.colors.edge.floatingFill)).toBeGreaterThan(step(darkTheme.colors.edge.cardFill));
-        // Light cards take W3's breath of ink (see "W3 light card material"); floating surfaces keep the paper.
-        expect(lightTheme.colors.edge.floatingFill).toBe(lightTheme.colors.surface.base);
+        expect(step(darkTheme.colors.glass.composerSurface)).toBeGreaterThan(step(darkTheme.colors.edge.cardFill));
+        expect(step(darkTheme.colors.edge.floatingFill)).toBeGreaterThan(step(darkTheme.colors.glass.composerSurface));
+        // A raised control (segmented thumb, chip, field) stands on the floating step, never at the card it sits on
+        // (owner 2026-12-11).
+        expect(darkTheme.colors.edge.fill).toBe(darkTheme.colors.edge.floatingFill);
+        expect(darkTheme.colors.segmentedControl.activeBackground.toLowerCase()).toBe(Color(darkTheme.colors.edge.floatingFill).hex().toLowerCase());
+        // A selected row on the navigation plane takes that raised step too, above the cards; light keeps its elevated surface.
+        expect(step(resolveNavigationSelectedFill(darkTheme.colors, true))).toBeGreaterThan(step(darkTheme.colors.edge.cardFill));
+        expect(resolveNavigationSelectedFill(lightTheme.colors, false)).toBe(lightTheme.colors.surface.elevated);
+        // Light cards, controls and floating surfaces are one paper, never darker than the page (a white page stays white).
+        expect(luminance(lightTheme.colors.edge.floatingFill, lightTheme.colors.surface.base)).toBeGreaterThanOrEqual(Color(lightTheme.colors.surface.base).luminosity());
+        expect(lightTheme.colors.edge.floatingFill).toBe(lightTheme.colors.edge.cardFill);
     });
 
     it('re-derives a theme profile\'s edges from its own ink and borders, and keeps an ink the profile set', () => {
@@ -180,11 +210,9 @@ describe('W3 light card material', () => {
     };
     const bottomAlpha = (gradient: { colors: readonly [string, string] } | null | undefined) => (gradient ? alpha(gradient.colors[1]) : null);
 
-    it('grounds a light card on the page with a breath of its own ink, foot band and lip, leaving controls and floating surfaces as they were', () => {
-        const page = lightTheme.colors.surface.base;
-        // Fill: the page under 0.4% of the theme ink (#FEFEFE on the default white page).
-        expect(Color(lightTheme.colors.edge.cardFill).hex()).toBe(Color(compositeRaisedEdgeColor(page, inkAt(lightTheme, 0.004))).hex());
-        expect(Color(lightTheme.colors.edge.cardFill).hex()).toBe('#FEFEFE');
+    it('grounds a light card on the page with paper, a foot band and a lip, leaving controls and floating surfaces on their own treatment', () => {
+        // Fill: paper, the page lifted toward white (a white page stays white).
+        expect(Color(lightTheme.colors.edge.cardFill).hex()).toBe('#FFFFFF');
         // Foot band: the card finish at 0.6%; floating surfaces and the composer keep the theme finish (2.4%).
         expect(bottomAlpha(lightTheme.colors.edge.cardFinishGradient)).toBe(0.006);
         expect(lightTheme.colors.edge.cardFinishGradient?.band).toEqual({ edge: 'bottom', height: 32 });
@@ -192,8 +220,8 @@ describe('W3 light card material', () => {
         // Lip: 1.2% ink over the card's 8% hairline; a control keeps its 4% edge.
         expect(lightTheme.colors.edge.surface).toBe(compositeRaisedEdgeColor(lightTheme.colors.border.surface, inkAt(lightTheme, 0.012)));
         expect(lightTheme.colors.edge.strong).toBe(compositeRaisedEdgeColor(lightTheme.colors.border.strong, inkAt(lightTheme, 0.04)));
-        // Floating surfaces keep one paper.
-        expect(lightTheme.colors.edge.floatingFill).toBe(page);
+        // Floating surfaces keep one paper with the card.
+        expect(lightTheme.colors.edge.floatingFill).toBe(lightTheme.colors.edge.cardFill);
     });
 
     it('keeps every dark card value, and scales a profile\'s own finish and edge ink for its light cards', () => {
@@ -207,6 +235,14 @@ describe('W3 light card material', () => {
         const flat = resolveThemeProfile({ mode: 'light', profile: profile('light', { 'effect.surfaceFinish': 'transparent' }) });
         expect(flat.colors.edge.cardFinishGradient).toBeNull();
         const tinted = resolveThemeProfile({ mode: 'light', profile: profile('light', { 'surface.base': '#F6F1E7', 'text.primary': '#3B2F2F' }) });
-        expect(tinted.colors.edge.cardFill).toBe(compositeRaisedEdgeColor('#F6F1E7', 'rgba(59, 47, 47, 0.004)'));
+        // A tinted page keeps its hue in its paper: lighter than the page, still warm.
+        const paper = Color(tinted.colors.edge.cardFill);
+        expect(paper.luminosity()).toBeGreaterThan(Color('#F6F1E7').luminosity());
+        const [pr, pg, pb] = paper.rgb().array();
+        expect(pr).toBeGreaterThanOrEqual(pg!);
+        expect(pg).toBeGreaterThanOrEqual(pb!);
+        // A white page stays white.
+        const white = resolveThemeProfile({ mode: 'light', profile: profile('light', { 'surface.base': '#FFFFFF' }) });
+        expect(Color(white.colors.edge.cardFill).hex()).toBe('#FFFFFF');
     });
 });

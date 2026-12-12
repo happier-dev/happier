@@ -14,6 +14,7 @@ import { parseThemeColor } from '@/theme/parseThemeColor';
 import type { RaisedEdgeColors } from '@/theme/raisedEdge';
 
 import { resolveThemeSurfaceChromeStyle, type ThemeSurfaceChromeStyle } from './resolveThemeHairlineBorderStyle';
+import { surfaceRimReplacesFinish } from './surfaceEdgeTreatment';
 
 const ANDROID_UNLIFTED = { elevation: 0 } as const;
 
@@ -32,7 +33,7 @@ type RaisedControlTheme = Readonly<{ dark: boolean; colors: Readonly<{ edge: Rai
 type CardTheme = Readonly<{ dark: boolean; colors: Readonly<{ edge: RaisedEdgeColors; shadowCard: ShadowElevationToken; border: Readonly<{ surface: string }> }> }>;
 
 /** A border role that has a raised twin in `theme.colors.edge` (the gloss and the fill are not border roles). */
-export type ThemeRaisedEdgeRole = Exclude<keyof RaisedEdgeColors, 'gloss' | 'fill' | 'cardFill' | 'floatingFill' | 'rimHi' | 'rimMid' | 'sheen' | 'finishGradient' | 'cardFinishGradient' | 'primaryFinishGradient' | 'secondaryFinishGradient'>;
+export type ThemeRaisedEdgeRole = Exclude<keyof RaisedEdgeColors, 'gloss' | 'fill' | 'cardFill' | 'floatingFill' | 'controlRim' | 'floatingRim' | 'selectedRowRim' | 'composerRim' | 'finishGradient' | 'cardFinishGradient' | 'primaryFinishGradient' | 'secondaryFinishGradient'>;
 
 export function resolveThemeSurfaceFinish(theme: RaisedEdgeTheme & Readonly<{
     finish?: 'flat' | 'soft';
@@ -42,8 +43,9 @@ export function resolveThemeSurfaceFinish(theme: RaisedEdgeTheme & Readonly<{
         role, finish: theme.finish, parts: theme.parts, state, nested,
         gradients: {
             card: theme.colors.edge.cardFinishGradient,
-            floating: theme.colors.edge.finishGradient,
-            composer: theme.colors.edge.finishGradient,
+            // Where the role stands on the light top rim, the rim replaces the bottom band (owner 2026-12-11).
+            floating: surfaceRimReplacesFinish('floating', theme.dark) ? null : theme.colors.edge.finishGradient,
+            composer: surfaceRimReplacesFinish('composer', theme.dark) ? null : theme.colors.edge.finishGradient,
             primaryButton: theme.colors.edge.primaryFinishGradient,
             secondaryButton: theme.colors.edge.secondaryFinishGradient,
         },
@@ -78,6 +80,28 @@ export function resolveThemeControlEdge(
         lift: shadowLevelStyle(theme.colors.shadowLevels[1]),
         state,
     });
+}
+
+/**
+ * The control rim of a raised surface that has no border of its own (the segmented thumb), composed above its
+ * level-1 lift on the web; `null` where the scheme draws no control rim (light). A bordered control lights that
+ * border instead (`resolveThemeControlEdge`), never both, or its edge reads as two lines (owner 2026-12-12).
+ */
+export function resolveThemeControlRimStyle(theme: RaisedControlTheme): Readonly<{ boxShadow: string }> | null {
+    const rim = theme.colors.edge.controlRim;
+    if (!rim) return null;
+    const lift = shadowLevelStyle(theme.colors.shadowLevels[1]);
+    return { boxShadow: 'boxShadow' in lift ? `${rim}, ${lift.boxShadow}` : rim };
+}
+
+/**
+ * The top light of a selected or highlighted row's fill (`edge.selectedRowRim`): one inset line on dark, nothing on
+ * light, where rows stay flat. Every selected-row fill owner (`Item`, the collection rows, the work-row content)
+ * spreads it beside that fill.
+ */
+export function resolveThemeSelectedRowRimStyle(theme: RaisedEdgeTheme): Readonly<{ boxShadow: string }> | null {
+    const rim = theme.colors.edge.selectedRowRim;
+    return rim ? { boxShadow: rim } : null;
 }
 
 /**

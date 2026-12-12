@@ -3,11 +3,10 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { renderThemeMaterialSurface } from '@/components/ui/glass/GlassSurface';
+import { renderModalRimMaterialSurface } from '@/components/ui/glass/GlassSurface';
 import { resolveThemeRaisedEdge } from '@/components/ui/surfaces/themeRaisedEdge';
 import { resolveThemeSurfaceBorderStyle } from '@/components/ui/surfaces/resolveThemeHairlineBorderStyle';
 import { surfaceUsesRim } from '@/components/ui/surfaces/surfaceEdgeTreatment';
-import { SurfaceRim } from '@/components/ui/surfaces/SurfaceRim';
 import { readSurfaceStyleProperty } from '@/components/ui/surfaces/surfaceStyle';
 import { shadowLevelStyle } from '@/shadowElevation';
 
@@ -23,11 +22,7 @@ function SelectionBarMaterialSurface(input: Parameters<HappierMaterialSurfaceRen
     const corner = typeof radius === 'number' ? radius : 0;
     return (
         <View style={[materialStyles.lift, { borderRadius: corner }]}>
-            {renderThemeMaterialSurface({
-                ...input,
-                style: [input.style, materialStyles.edge],
-                children: <>{input.children}<SurfaceRim role="floating" radius={corner} border="modal" /></>,
-            })}
+            {renderModalRimMaterialSurface({ ...input, style: [input.style, materialStyles.edge] })}
         </View>
     );
 }

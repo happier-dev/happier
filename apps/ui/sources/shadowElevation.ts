@@ -182,29 +182,25 @@ export function resolveGlassRimStyle(theme: Readonly<{ dark: boolean; colors: Re
         : { borderWidth: 0 };
 }
 
+/** The dark sheet's ring: 0.5 CSS px, one device pixel on the 2x screens the shell is designed at (owner 2026-12-11). */
+const SHEET_RING_PX = 0.5;
+
 /**
- * The seam between the lifted page sheet and the navigation plane beside it (calm-shell `csedge.S1`).
+ * The page sheet's edge against the navigation plane around it, the same on all four sides so it follows the sheet's
+ * rounded corners (owner 2026-12-12, after Happy Desktop; it replaces a hairline on the sides only).
  *
- * Two layers: a crisp 1 px hairline on each casting edge that draws the edge, and a tight centred ground with
- * no sideways offset. The sheet's own lighter paint does the separation; the ground only settles it (owner,
- * 2026-12-01: the 16 px sideways cast read as a dark band down the sheet's edge in dark; Capy draws a 0.5 px ring,
- * Linear nearly flat). Light keeps an ink hairline over a 2 px, 3% ground; dark a faint light rim (a black line read
- * as a hard cut beside a lighter glass column, owner 2026-11-11 desktop #25) over a soft 8 px, 6% ground.
+ * Light: no line. A contact shadow and a wide faint one, both falling down, so the sheet lies on the plane like paper:
+ * the top edge all but vanishes and the sides and foot carry the lift. Dark: a shadow barely shows there, so a
+ * one-device-pixel white 7% ring draws the edge over a deeper pair.
  *
- * `sides`: `leading` casts on the column left of the page; `both` also on a side panel standing on the canvas right
- * of it. The ground is centred, so it is drawn once either way.
+ * Web-only by contract: native separates the two planes by their paint and the sheet's corners.
  *
- * Web-only by contract. Native has no edge-only box-shadow equivalent, and the RN
- * `shadow*`/`elevation` approximation would paint on all four edges; native separates the
- * two planes by their paint (canvas beside the page) and the sheet's corners.
- *
- * One owner on purpose: every page seam reads this recipe through its theme tokens.
+ * One owner on purpose: every page seam reads this recipe through its theme token.
  */
-export function buildSeamCastShadow(dark: boolean, sides: 'leading' | 'both' = 'leading'): string {
-    const ground = dark ? '0 0 8px rgba(0, 0, 0, 0.06)' : '0 0 2px rgba(0, 0, 0, 0.03)';
-    const line = dark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.05)';
-    const edges = sides === 'both' ? [`-1px 0 0 ${line}`, `1px 0 0 ${line}`] : [`-1px 0 0 ${line}`];
-    return [ground, ...edges].join(', ');
+export function buildSeamCastShadow(dark: boolean): string {
+    return dark
+        ? `0 0 0 ${SHEET_RING_PX}px rgba(255, 255, 255, 0.07), 0 1px 2px rgba(0, 0, 0, 0.2), 0 8px 24px rgba(0, 0, 0, 0.2)`
+        : '0 1px 2px rgba(0, 0, 0, 0.06), 0 8px 24px rgba(0, 0, 0, 0.05)';
 }
 
 /**

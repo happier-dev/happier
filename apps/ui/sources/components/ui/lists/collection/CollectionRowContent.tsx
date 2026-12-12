@@ -17,6 +17,7 @@ import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { useIsTablet } from '@/utils/platform/responsive';
 import { usePresentationWindowWidthAtLeast } from '@/utils/platform/useWindowWidth';
 import { VIEWPORT_CLASS_MIN_EDGE_BREAKPOINTS_PX } from '@/utils/platform/viewportClass';
+import { resolveNavigationSelectedFill } from '@/theme/raisedEdge';
 
 export type { HappierCollectionRowDensity as CollectionRowDensity };
 
@@ -30,12 +31,14 @@ export function CollectionRowContent(
 ): React.ReactElement {
   const { theme } = useUnistyles();
   // The column's own row fills: the plane's selected chip and `Item`'s hover, as every navigation row draws them.
+  const selectedFill = resolveNavigationSelectedFill(theme.colors, theme.dark);
   const fills = React.useMemo(
     () => ({
-      selected: theme.colors.surface.elevated,
+      selected: selectedFill,
       hover: theme.colors.surface.hover,
+      selectedRim: theme.colors.edge.selectedRowRim,
     }),
-    [theme.colors.surface.elevated, theme.colors.surface.hover],
+    [selectedFill, theme.colors.surface.hover, theme.colors.edge.selectedRowRim],
   );
   // The one list-row rule's ink; the row draws it only while its list says another row follows.
   const separator = React.useMemo(() => ({ color: theme.colors.border.divider }), [theme.colors.border.divider]);

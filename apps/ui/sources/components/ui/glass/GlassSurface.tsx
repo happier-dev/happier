@@ -7,6 +7,7 @@ import { HappierMaterialPlaneTransfer, HappierMaterialRoleProvider, HappierOpene
 import { resolveAndroidTranslucentUnlift, resolveThemeSurfaceFinish } from '@/components/ui/surfaces/themeRaisedEdge';
 import { resolveThemeHairlineBorderStyle } from '@/components/ui/surfaces/resolveThemeHairlineBorderStyle';
 import { readSurfaceStyleProperty } from '@/components/ui/surfaces/surfaceStyle';
+import { SurfaceRim } from '@/components/ui/surfaces/SurfaceRim';
 import { shadowLevelStyle } from '@/shadowElevation';
 
 import { createBackdropWebStyle } from '@/components/ui/overlays/createBackdropLayerStyle';
@@ -130,6 +131,12 @@ export type GlassSurfaceProps = Pick<ViewProps, 'accessibilityRole' | 'accessibi
     atmosphereCoat?: AtmosphereContentCoat;
     /** Structural surfaces select a finish; chrome planes keep their existing flat material. */
     finishRole?: HappierSurfaceFinishRole | null;
+    /**
+     * Draws the floating rim (`SurfaceRim`) with the floating finish, and the hairline it names. Floating frames that
+     * mount their own rim (overlays, dialogs) leave it unset; the shared material bridge sets it for floating
+     * material surfaces (find bars, release previews, selection bars, plugin floating surfaces).
+     */
+    floatingRim?: Readonly<{ border: 'modal' | null }>;
     /** Small glass controls carry a hairline and the lowest lift in light themes. */
     controlEdge?: boolean;
     /**
@@ -177,7 +184,10 @@ export const GlassSurface = React.memo(function GlassSurface(props: GlassSurface
     const effectiveStyle = surfaceStyle !== undefined ? [props.style, surfaceStyle] : props.style;
     const styleBackground = readSurfaceStyleProperty(props.style, 'backgroundColor');
     const isWeb = Platform.OS === 'web';
-    const needsMaterialShape = !isWeb || props.controlEdge === true;
+    // The rim is the finish's, drawn where the finish is (on light its white top rim replaces the bottom band).
+    const composerFinish = props.finishRole === 'composer' && !props.noCoat;
+    const floatingRim = props.floatingRim !== undefined && props.finishRole === 'floating' && !props.noCoat;
+    const needsMaterialShape = !isWeb || props.controlEdge === true || composerFinish || floatingRim;
     const borderRadius = !isWeb ? readSurfaceStyleProperty(effectiveStyle, 'borderRadius') : undefined;
     let materialShape: ViewStyle | undefined;
     if (needsMaterialShape) {
@@ -208,6 +218,10 @@ export const GlassSurface = React.memo(function GlassSurface(props: GlassSurface
         : !finishRole || inheritsFinish ? null
         : props.gradient === undefined ? resolveThemeSurfaceFinish(theme, finishRole) : props.gradient;
     const finishLift = finishRole ? happierSurfaceFinishLift(gradient, finishRole, theme.dark, Platform.OS === 'web') : null;
+    const finishRim = inheritsFinish ? null
+        : composerFinish ? <SurfaceRim role="composer" shape={materialShape} border={null} theme={theme} />
+        : floatingRim ? <SurfaceRim role="floating" shape={materialShape} border={props.floatingRim?.border ?? null} theme={theme} />
+        : null;
     const controlEdge = props.controlEdge ? resolveThemeHairlineBorderStyle(theme.colors.border.default) : null;
     const controlLift = props.controlEdge && !theme.dark ? shadowLevelStyle(theme.colors.shadowLevels[1]) : null;
     const authoredSolid = props.solidColor ?? (typeof styleBackground === 'string' ? styleBackground : undefined);
@@ -372,6 +386,7 @@ export const GlassSurface = React.memo(function GlassSurface(props: GlassSurface
                     {withBackedInk(props.children)}
                 </HappierMaterialRoleProvider>
             </GlassSurfaceGroupContext.Provider>
+            {finishRim}
         </View>;
     }
 
@@ -433,6 +448,7 @@ export const GlassSurface = React.memo(function GlassSurface(props: GlassSurface
                     {withBackedInk(props.children)}
                 </HappierMaterialRoleProvider>
             </GlassSurfaceGroupContext.Provider>
+            {finishRim}
         </View>
     );
 });
@@ -466,18 +482,22 @@ function resolveBackedInkWebStyle(textColors: Parameters<typeof glassThemeInkWeb
 const WEB_CORNER_RADII = ['borderRadius', 'borderTopLeftRadius', 'borderTopRightRadius', 'borderBottomLeftRadius', 'borderBottomRightRadius'] as const;
 
 /** Core shared frames and sheets bind the same material owner as mounted plugin surfaces. */
-function renderGlassMaterialSurface(input: Parameters<HappierMaterialSurfaceRender>[0], floatingRole?: FloatingSurfaceRole): React.ReactElement {
+function renderGlassMaterialSurface(input: Parameters<HappierMaterialSurfaceRender>[0], floatingRole?: FloatingSurfaceRole, rimBorder: 'modal' | null = null): React.ReactElement {
     return <GlassSurface
         themeSurface={input.themeSurface}
         surfaceGroup={input.role} finishRole={input.finishRole ?? 'card'} nested={input.role === 'floating' ? input.nested : true}
         noCoat={input.noCoat}
         floatingRole={floatingRole ?? input.floatingRole}
+        floatingRim={input.finishRole === 'floating' ? { border: rimBorder } : undefined}
         gradient={input.gradient}
         style={input.style as StyleProp<ViewStyle>} testID={input.testID} onLayout={input.onLayout} accessibilityLabel={input.accessibilityLabel}
     >{input.children}</GlassSurface>;
 }
 
 export const renderThemeMaterialSurface: HappierMaterialSurfaceRender = input => renderGlassMaterialSurface(input);
+
+/** The same material, its floating rim drawing the modal hairline: for a floating bar whose frame has no border of its own. */
+export const renderModalRimMaterialSurface: HappierMaterialSurfaceRender = input => renderGlassMaterialSurface(input, undefined, 'modal');
 
 /**
  * A floating card that rides over arbitrary content (a carried item's release preview) takes the panel

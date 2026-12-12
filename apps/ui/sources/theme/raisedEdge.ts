@@ -1,5 +1,6 @@
 import Color, { type ColorInstance } from 'color';
 import { deriveThemePaint, fixedThemePaint, tokenThemePaint, type ThemePaint } from './profiles/themePaint';
+import { createVerticalGradient } from './verticalGradient';
 
 /**
  * The colours of the raised edge (`@happier-dev/plugin-ui/presentation` → `raisedEdge.ts` owns which
@@ -26,13 +27,19 @@ const RAISED_EDGE_GLOSS_ALPHA = 0.16;
 const SOFT_SURFACE_ALPHA = { light: 0.024, dark: 0.025 } as const;
 
 /**
+ * Light layers that stand in or over the page (cards, controls, menus) are paper: the page lifted this far toward
+ * white, so a tinted page (the default light's off-white) carries white cards and a white-paged profile stays white.
+ * Owner 2026-12-10, measured against Linear and Capy, replacing the card's former 0.4% ink trace on the page.
+ */
+const PAPER_LIFT_LIGHT = 0.8;
+
+/**
  * W3 (calm surfaces R2·1, owner ruling R6-1): an in-flow card on light carries the faintest trace of each
- * cue — a page fill under 0.4% of the theme's ink, a 0.6% foot band and a 1.2% lip over its 8% hairline —
+ * cue — a 0.6% foot band and a 1.2% lip over its 8% hairline —
  * so grouped sheets, widgets and cards read as grounded rather than drawn. The band and the lip are a
  * share of the theme's own finish and edge inks, so a profile that sets either keeps its colour and its
  * relative strength. Dark cards keep their ladder (authored raised surface, full finish, full edge).
  */
-const CARD_FILL_INK_ALPHA_LIGHT = 0.004;
 const CARD_FINISH_SHARE = { light: 0.006 / SOFT_SURFACE_ALPHA.light, dark: 1 } as const;
 const CARD_EDGE_SHARE = { light: 0.012 / RAISED_EDGE_INK_ALPHA.light, dark: 1 } as const;
 
@@ -50,9 +57,6 @@ export type SurfaceFinishGradient = Readonly<{
  */
 const SURFACE_FINISH_BAND_PX = 32;
 
-/** How much of its ink a dark theme's raised control lifts its fill by (berthd's input/32 ≈ white 2.5%). */
-const RAISED_CONTROL_FILL_ALPHA_DARK = 0.025;
-
 /**
  * The dark surface ladder (DESIGN.md → "Dark themes are layered, not inverted"; lab `ui-refine` R1): from
  * the page, an in-flow card and a floating surface each lift by a small step of the theme's own ink, so
@@ -62,16 +66,57 @@ const RAISED_CONTROL_FILL_ALPHA_DARK = 0.025;
 const SURFACE_LAYER_LIFT_ALPHA_DARK = { card: 0.035, floating: 0.075 } as const;
 
 /**
- * The directional rim (`components/ui/surfaces/SurfaceRim.tsx`; DESIGN.md → "The rim is a whisper"): one
- * corner light anchored top-left on a floating surface's hairline, falling off by 22% and gone by 35% of
- * the way, and a breath of sheen inside that corner. Drawn in the theme's own ink: on dark it reads as a
- * lighter corner, on light as a breath darker — never white. Calibrated against the reference in the
- * design lab (`ui-refine` M5, `design-doctrine-proposal.md` → Calibration).
+ * The rim (owner 2026-12-11; DESIGN.md → "The rim is a whisper"): light caught inside a surface's own edge, drawn
+ * as inset lines so it follows the surface's corners on every platform. Dark: a top line brighter than the bottom
+ * one and a faint inner glow, in the theme's own ink — strongest on floating surfaces, quieter on raised controls,
+ * and a single top line on a selected row. Light: a white top rim over a short recess that makes it read on white
+ * paper (Happier 0.2's composer), on floating surfaces and the composer only; there it replaces the bottom finish
+ * band. Starting values are Open Vetta's measured glass (dark) and 0.2's composer (light), tuned by eye against the
+ * warm palette in live side-by-sides (GLASS-RIM-1211).
  */
-const RAISED_RIM_ALPHA = {
-    dark: { hi: 0.18, mid: 0.05, sheen: 0.03 },
-    light: { hi: 0.08, mid: 0.025, sheen: 0.018 },
+const SURFACE_RIM = {
+    dark: {
+        control: { top: 0.1, bottom: 0.04, glow: 0.025, glowPx: 20 },
+        floating: { top: 0.14, bottom: 0.06, glow: 0.035, glowPx: 32 },
+        selectedRow: { top: 0.07 },
+    },
+    light: {
+        floating: { top: 0.92, topPx: 1, recess: 0.03 },
+        // The composer's own glass inner shade paints under its material layer, so the rim carries the recess itself.
+        composer: { top: 0.92, topPx: 2, recess: 0.025 },
+    },
 } as const;
+
+/** The light rim's recess: dark ink falling off within the first ~15px under the white top line (0.2's glass). */
+function lightRecess(ink: string, alpha: number): string {
+    return `inset 0 8px 14px -10px ${withAlpha(ink, alpha)}`;
+}
+
+function buildSurfaceRims(colors: RaisedEdgeThemeColors, dark: boolean): Pick<RaisedEdgeColors, 'controlRim' | 'floatingRim' | 'selectedRowRim' | 'composerRim'> {
+    const ink = colors.text.primary;
+    if (dark) {
+        const { control, floating, selectedRow } = SURFACE_RIM.dark;
+        const lines = (recipe: Readonly<{ top: number; bottom: number; glow: number; glowPx: number }>) => [
+            `inset 0 1px 0 ${withAlpha(ink, recipe.top)}`,
+            `inset 0 -1px 0 ${withAlpha(ink, recipe.bottom)}`,
+            `inset 0 0 ${recipe.glowPx}px ${withAlpha(ink, recipe.glow)}`,
+        ].join(', ');
+        return {
+            controlRim: lines(control),
+            floatingRim: lines(floating),
+            selectedRowRim: `inset 0 1px 0 ${withAlpha(ink, selectedRow.top)}`,
+            composerRim: null,
+        };
+    }
+    const { floating, composer } = SURFACE_RIM.light;
+    const white = (alpha: number, px: number) => `inset 0 ${px}px 0 ${withAlpha('#ffffff', alpha)}`;
+    return {
+        controlRim: null,
+        floatingRim: `${white(floating.top, floating.topPx)}, ${lightRecess(ink, floating.recess)}`,
+        selectedRowRim: null,
+        composerRim: `${white(composer.top, composer.topPx)}, ${lightRecess(ink, composer.recess)}`,
+    };
+}
 
 export type RaisedEdgeColors = Readonly<{
     /** `border.default` raised: cards drawn with the default hairline (widgets, a read-only composer). */
@@ -89,8 +134,8 @@ export type RaisedEdgeColors = Readonly<{
     /** The light top line inside a filled accent control (primary). */
     gloss: string;
     /**
-     * The fill of a bordered control (field box, outline button): on dark the page lifted by a breath
-     * of the theme's ink, so the control reads as standing on it; on light the page itself.
+     * The fill of a raised control (field box, outline button, the round New button, the segmented thumb): on
+     * dark the theme's raised surface (the card step), on light paper (the page lifted toward white).
      */
     fill: string;
     /**
@@ -100,12 +145,14 @@ export type RaisedEdgeColors = Readonly<{
     cardFill: string;
     /** A floating surface's fill (menus, popovers, dialogs, toasts): two steps of light up on dark. */
     floatingFill: string;
-    /** The rim's corner light at the top-left of a floating surface. */
-    rimHi: string;
-    /** The rim a fifth of the way out (22%); it is gone by 35%. */
-    rimMid: string;
-    /** The short soft sheen inside the lit corner. */
-    sheen: string;
+    /** The rim of a borderless raised control on dark (the segmented thumb); `null` on light. A bordered control lights its border. */
+    controlRim: string | null;
+    /** The rim of a floating surface (menus, popovers, dialogs, toasts), drawn by `SurfaceRim`. */
+    floatingRim: string | null;
+    /** The top light of a selected or highlighted row's fill on dark; `null` on light, where rows stay flat. */
+    selectedRowRim: string | null;
+    /** The composer's white top rim on light; `null` on dark, where the composer keeps its glass line. */
+    composerRim: string | null;
     /** The finish of floating surfaces and the composer: the theme's finish ink as it is. */
     finishGradient: SurfaceFinishGradient | null;
     /** An in-flow card's finish: the same band at the card's share of that ink (W3 on light). */
@@ -119,6 +166,7 @@ type RaisedEdgeThemeColors = Readonly<{
     surface: Readonly<{ base: string; elevated?: string }>;
     border: Readonly<{ default: string; surface: string; strong: string; subtle: string; modal: string }>;
     state: Readonly<{ danger: Readonly<{ border: string }> }>;
+    segmentedControl: Readonly<{ activeBackground: string; activeGradient: ReturnType<typeof createVerticalGradient> }>;
 }>;
 
 function withAlpha(color: string, alpha: number): string {
@@ -163,6 +211,11 @@ export function deriveRaisedEdgeInk(textPrimary: string, dark: boolean): string 
     }
 }
 
+function paperSurfacePaint(colors: RaisedEdgeThemeColors): ThemePaint {
+    return deriveThemePaint([tokenThemePaint({ colors }, 'surface.base')],
+        base => Color(base).mix(Color('#ffffff'), PAPER_LIFT_LIGHT).rgb().round().string());
+}
+
 function liftSurfacePaint(colors: RaisedEdgeThemeColors, alpha: number): ThemePaint {
     return deriveThemePaint([tokenThemePaint({ colors }, 'surface.base'), tokenThemePaint({ colors }, 'text.primary')],
         (base, ink) => compositeRaisedEdgeColor(base, withAlpha(ink, alpha)));
@@ -185,6 +238,15 @@ export function resolveDarkCardPaint(colors: RaisedEdgeThemeColors): ThemePaint 
         // An unreadable authored surface falls back to the derived lift.
     }
     return liftSurfacePaint(colors, SURFACE_LAYER_LIFT_ALPHA_DARK.card);
+}
+
+/**
+ * The chip under a selected row on the navigation plane (the sidebar's open session, a column's open entry; the
+ * plugin realm's `navigationSelected`). On dark it is the raised step, one above the cards, so it stays clearly above
+ * the plane and above hover (owner 2026-12-11); light keeps its authored elevated surface.
+ */
+export function resolveNavigationSelectedFill(colors: Readonly<{ edge: Readonly<{ fill: string }>; surface: Readonly<{ elevated: string }> }>, dark: boolean): string {
+    return dark ? colors.edge.fill : colors.surface.elevated;
 }
 
 /** A dark floating surface: the card one quiet step lighter, keeping its hue and saturation. */
@@ -277,18 +339,16 @@ export function buildRaisedEdgeColorsWithPaint(colors: RaisedEdgeThemeColors, in
     let fill: ThemePaint;
     let cardFill: ThemePaint;
     let floatingFill: ThemePaint;
-    let rimHi = 'transparent';
-    let rimMid = 'transparent';
-    let sheen = 'transparent';
+    // A malformed ink costs the rim, never the surface.
+    let rims: ReturnType<typeof buildSurfaceRims> = { controlRim: null, floatingRim: null, selectedRowRim: null, composerRim: null };
     try {
-        const rim = dark ? RAISED_RIM_ALPHA.dark : RAISED_RIM_ALPHA.light;
-        rimHi = withAlpha(colors.text.primary, rim.hi);
-        rimMid = withAlpha(colors.text.primary, rim.mid);
-        sheen = withAlpha(colors.text.primary, rim.sheen);
+        rims = buildSurfaceRims(colors, dark);
         gloss = withAlpha(dark ? colors.text.primary : colors.surface.base, RAISED_EDGE_GLOSS_ALPHA);
-        fill = dark ? liftSurfacePaint(colors, RAISED_CONTROL_FILL_ALPHA_DARK) : tokenThemePaint({ colors }, 'surface.base');
-        cardFill = dark ? resolveDarkCardPaint(colors) : liftSurfacePaint(colors, CARD_FILL_INK_ALPHA_LIGHT);
-        floatingFill = dark ? resolveDarkFloatingPaint(colors) : tokenThemePaint({ colors }, 'surface.base');
+        // A raised control (segmented thumb, chip, secondary button, field) stands one step above the card it sits
+        // on, at the floating step (owner 2026-12-11), so it never falls to the card's fill.
+        fill = dark ? resolveDarkFloatingPaint(colors) : paperSurfacePaint(colors);
+        cardFill = dark ? resolveDarkCardPaint(colors) : paperSurfacePaint(colors);
+        floatingFill = dark ? resolveDarkFloatingPaint(colors) : paperSurfacePaint(colors);
     } catch {
         gloss = 'transparent';
         fill = tokenThemePaint({ colors }, 'surface.base');
@@ -306,9 +366,7 @@ export function buildRaisedEdgeColorsWithPaint(colors: RaisedEdgeThemeColors, in
         fill: fill.color,
         cardFill: cardFill.color,
         floatingFill: floatingFill.color,
-        rimHi,
-        rimMid,
-        sheen,
+        ...rims,
         ...buildSurfaceFinishGradients(colors, finishInk, dark),
     } };
 }
@@ -320,12 +378,20 @@ export function buildRaisedEdgeColorsWithPaint(colors: RaisedEdgeThemeColors, in
 export function withRaisedEdgeColors<TTheme extends Readonly<{ dark: boolean; colors: RaisedEdgeThemeColors }>>(theme: TTheme) {
     const ink = deriveRaisedEdgeInk(theme.colors.text.primary, theme.dark);
     const finishInk = deriveSurfaceFinishInk(theme.colors, theme.dark);
+    const edge = buildRaisedEdgeColors(theme.colors, ink, theme.dark, finishInk);
     return {
         ...theme,
         colors: {
             ...theme.colors,
             effect: { surfaceHighlight: ink, surfaceFinish: finishInk },
-            edge: buildRaisedEdgeColors(theme.colors, ink, theme.dark, finishInk),
+            edge,
+            // The segmented thumb is the raised-control role itself (the fill of the round New button and
+            // every bordered control), so a default theme has one raised-control colour, not a second hex.
+            segmentedControl: {
+                ...theme.colors.segmentedControl,
+                activeBackground: Color(edge.fill).hex(),
+                activeGradient: createVerticalGradient([Color(edge.fill).hex(), Color(edge.fill).hex()]),
+            },
         },
     };
 }

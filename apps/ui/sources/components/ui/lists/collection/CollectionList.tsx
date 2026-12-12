@@ -75,6 +75,7 @@ import { usePublishPageCreateAction, type PageCreateAction } from '@/components/
 // Used at render time only: the main-screen head draws this list's own magnifier and "+" from this module.
 import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { resolveNavigationSelectedFill } from '@/theme/raisedEdge';
 import { useNavigationLeavesLargeTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { useTouchCompactRow } from '@/components/ui/lists/collection/CollectionRowContent';
 
@@ -959,15 +960,18 @@ const WEB_TREE_ROW_PRESS_PROPS = Object.freeze({ webTabIndex: -1 as const });
 
 /**
  * The plane's selected chip: `Item`'s own `surface.selected` is the plane's colour, so an open navigation row lifts to
- * the elevated surface (the plugin realm's `navigationSelected`), resolved through the containing material: over glass
+ * the navigation-selected fill (`resolveNavigationSelectedFill`: dark's raised step, light's elevated surface; the plugin
+ * realm's `navigationSelected`), resolved through the containing material: over glass
  * it is the plane's tint, never an opaque chip (owner 2026-11-11, desktop #13). The one owner for every column row; it
  * is a plain resolved style because `Item` cannot read a Unistyles stylesheet colour to resolve it itself.
  */
-export function useCollectionRowSelectedOnPlaneFill(): Readonly<{ backgroundColor: string }> {
+export function useCollectionRowSelectedOnPlaneFill(): Readonly<{ backgroundColor: string; boxShadow?: string }> {
     const { theme } = useUnistyles();
     const paintColor = useHappierMaterialColorResolver();
-    const elevated = theme.colors.surface.elevated;
-    return React.useMemo(() => ({ backgroundColor: paintColor(elevated) }), [paintColor, elevated]);
+    const fill = resolveNavigationSelectedFill(theme.colors, theme.dark);
+    // The chip's top light on dark (owner 2026-12-11); light rows stay flat.
+    const rim = theme.colors.edge.selectedRowRim;
+    return React.useMemo(() => ({ backgroundColor: paintColor(fill), ...(rim ? { boxShadow: rim } : null) }), [paintColor, fill, rim]);
 }
 
 /** Host styles for rows inside a collection list. */

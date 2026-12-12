@@ -105,7 +105,7 @@ describe('unistyles overlay background bootstrap', () => {
 
         await import('./unistyles.web');
 
-        expect(setRootViewBackgroundColorMock).toHaveBeenLastCalledWith('#F5F5F5');
+        expect(setRootViewBackgroundColorMock).toHaveBeenLastCalledWith('#F8F8F7');
     });
 
     it('uses an explicit initial theme for adaptive preferences instead of native adaptive theme registration', async () => {

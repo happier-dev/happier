@@ -1,96 +1,73 @@
 import * as React from 'react';
-import { Platform, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
-import Svg, { Defs, RadialGradient, Rect, Stop } from 'react-native-svg';
+import { StyleSheet, View, type ViewStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { happierSvgGradientStop } from '@happier-dev/plugin-ui/presentation';
 
 import type { Theme } from '@/theme';
 
 import { surfaceUsesRim, type SurfaceEdgeRole } from './surfaceEdgeTreatment';
 
-/**
- * The corner light falls off across the surface's own box (so a tooltip and a dialog read the same), on
- * an ellipse 1 × 1.6 of the box anchored top-left: `edge.rimHi` at the corner, `edge.rimMid` at 22%, then
- * easing to a share of `edge.rimMid` at the far corners. It never ends part way along an edge: a light that
- * was gone by 35% read as a cut in the seam on every large surface (owner, 2026-11-11 desktop #12).
- */
-const RIM_MID_OFFSET = 0.22;
-const RIM_END_OFFSET = 1;
-/** What remains of `edge.rimMid` at the far end of the edges: a whisper over the hairline, never zero. */
-const RIM_TAIL_SHARE = 0.35;
-const RIM_LIGHT_ELLIPSE = 'scale(1 1.6)';
-/** The sheen stays short: a soft glow in the corner's first third (lab: an ellipse 32% × 46% of the box). */
-const SHEEN_RADIUS = 0.32;
-const SHEEN_ELLIPSE = `scale(1 ${0.46 / 0.32})`;
 const HAIRLINE = StyleSheet.hairlineWidth || 1;
 
+/** The role's rim recipe in this theme (`theme/raisedEdge.ts`). */
+function rimRecipe(theme: Theme, role: SurfaceEdgeRole): string | null {
+    const edge = theme.colors.edge;
+    if (role === 'floating') return edge.floatingRim;
+    if (role === 'composer') return edge.composerRim;
+    return null;
+}
+
+/** The rim lit from below: a surface flush against the top of the screen (the desktop notch) catches its light there. */
+function flipRim(rim: string): string {
+    return rim.replace(/inset 0 (-?)(\d+(?:\.\d+)?)px/g, (_match, sign: string, px: string) => `inset 0 ${sign ? '' : '-'}${px}px`);
+}
+
 /**
- * The directional rim of a floating surface: its hairline drawn with one corner light anchored top-left —
- * strongest at that corner, fading along the top edge and down the left side — plus a short sheen inside
- * the corner. In the theme's own ink: lighter on dark, a breath darker on light, never white.
+ * The rim of a surface (owner 2026-12-11): light caught inside its own edge, drawn as inset lines over its content,
+ * so it follows the surface's corners and stays above a material layer that fills the surface. On dark a top line
+ * brighter than the bottom one and a faint inner glow; on light a white top rim over a short recess. The recipes
+ * are the theme's (`edge.floatingRim`, `edge.composerRim`); `SURFACE_EDGE_TREATMENT` decides
+ * which role carries one in which scheme.
  *
- * It draws the surface's whole hairline, so a surface whose role uses the rim has no border of its own
- * (`resolveThemeSurfaceBorderStyle({ rim })`). Mount it as the surface's last child; it fills the surface,
- * matches its corner radius and never takes a touch. Where the role's treatment is the flat edge
- * (`SURFACE_EDGE_TREATMENT`), it renders nothing.
- * One SVG on every platform React Native renders to: the same rim on web, iOS and Android.
+ * It also draws the surface's hairline when `border` names one (on dark as an inset ring the rim's lines light), so a surface whose role uses the rim has no border of
+ * its own (`resolveThemeSurfaceBorderStyle({ rim })`). Mount it as the surface's last child; it fills the surface,
+ * matches its corner radius and never takes a touch. Where the role's treatment is the flat edge, it renders
+ * nothing. One view on every platform React Native renders to (inset box shadows need the new architecture).
  */
 export const SurfaceRim = React.memo(function SurfaceRim(props: Readonly<{
     role: SurfaceEdgeRole;
-    radius: number;
+    /** The surface's corner radius, or its per-corner radii (`shape`) when they differ. */
+    radius?: number;
+    shape?: Readonly<ViewStyle>;
     /**
      * The border role whose hairline the rim draws under its light (the surface's own `border.<role>`), or `null`
-     * for the light alone: a tooltip is too small to box in a full hairline (owner, 2026-11-11).
+     * for the light alone: a tooltip or a held-key badge is too small to box in a full hairline (owner, 2026-11-11).
      */
     border: 'default' | 'surface' | 'modal' | null;
-    /** The corner the light stands in; a surface flush against a screen edge moves it to a free corner. */
+    /** The edge the light stands on; a surface flush against the top of the screen catches it at the bottom. */
     anchor?: 'top-left' | 'bottom-left';
     /** A static preview's theme; defaults to the active one. */
     theme?: Theme;
 }>) {
     const { theme: activeTheme } = useUnistyles();
     const theme = props.theme ?? activeTheme;
-    const id = React.useId().replace(/[^a-zA-Z0-9_-]/g, '');
-    // Native SVG resolves "100%" against the view's first layout and keeps it when the surface resizes (a phone
-    // popover lays out at 370 then 378 pt), which drew a second, smaller border inside it. The rim draws at the
-    // laid-out size instead.
-    const [size, setSize] = React.useState<Readonly<{ width: number; height: number }> | null>(null);
-    const handleLayout = React.useCallback((event: LayoutChangeEvent) => {
-        const { width, height } = event.nativeEvent.layout;
-        setSize(current => current?.width === width && current.height === height ? current : { width, height });
-    }, []);
     if (!surfaceUsesRim(props.role, theme.dark)) return null;
-    const edge = theme.colors.edge;
-    const stroke = HAIRLINE * 2; // centred on the edge: the outer half falls outside and only the inner hairline shows
-    // The browser resolves "100%" against the live box; only native needs the measured size. A measured size on
-    // the web pinned a pane's rim to the box it had while opening (owner 2026-11-11 desktop #12: the seam and its
-    // sheen stopped part way along an overlay pane).
-    const drawn = Platform.OS === 'web' ? null : size;
-    const rect = { x: 0, y: 0, width: drawn?.width ?? '100%', height: drawn?.height ?? '100%', rx: props.radius, ry: props.radius } as const;
-    const cy = props.anchor === 'bottom-left' ? 1 : 0;
-    const anchored = (ellipse: string) => cy === 0 ? ellipse : `translate(0 ${cy}) ${ellipse} translate(0 ${-cy})`;
+    const rim = rimRecipe(theme, props.role);
+    if (!rim && !props.border) return null;
+    const lit = rim ? (props.anchor === 'bottom-left' ? flipRim(rim) : rim) : null;
+    const borderColor = props.border ? theme.colors.border[props.border] : null;
+    // On dark the rim's top and bottom lines would sit just inside a CSS border and read as a second line (owner
+    // 2026-12-11). There the hairline is an inset ring listed after the rim, so both paint the same pixel rows and
+    // each edge is one line, lit where the rim lights it. Light keeps the border: its white top line reads under it.
+    const ringed = theme.dark && lit !== null && borderColor !== null;
     return (
-        // A plain view measures the surface (react-native-svg's view reports only its first layout on Fabric, and
-        // its width/height props would pin the view's own size); the drawing takes that measured size.
-        <View pointerEvents="none" style={StyleSheet.absoluteFill} onLayout={handleLayout}>
-        {/* On the web the drawing spans the surface: an unsized <svg> is the browser's 300 × 150 default box (the owner's cut
-            seam). Native keeps no size props: they pin react-native-svg's view to its first layout. */}
-        <Svg pointerEvents="none" style={StyleSheet.absoluteFill} {...(Platform.OS === 'web' ? { width: '100%', height: '100%' } : null)}>
-            <Defs>
-                <RadialGradient id={`${id}l`} cx={0} cy={cy} r={1} gradientUnits="objectBoundingBox" gradientTransform={anchored(RIM_LIGHT_ELLIPSE)}>
-                    <Stop offset={0} {...happierSvgGradientStop(edge.rimHi)} />
-                    <Stop offset={RIM_MID_OFFSET} {...happierSvgGradientStop(edge.rimMid)} />
-                    <Stop offset={RIM_END_OFFSET} {...happierSvgGradientStop(edge.rimMid, RIM_TAIL_SHARE)} />
-                </RadialGradient>
-                <RadialGradient id={`${id}s`} cx={0} cy={cy} r={SHEEN_RADIUS} gradientUnits="objectBoundingBox" gradientTransform={anchored(SHEEN_ELLIPSE)}>
-                    <Stop offset={0} {...happierSvgGradientStop(edge.sheen)} />
-                    <Stop offset={1} {...happierSvgGradientStop(edge.sheen, 0)} />
-                </RadialGradient>
-            </Defs>
-            <Rect {...rect} fill={`url(#${id}s)`} />
-            {props.border ? <Rect {...rect} fill="none" stroke={theme.colors.border[props.border]} strokeWidth={stroke} /> : null}
-            <Rect {...rect} fill="none" stroke={`url(#${id}l)`} strokeWidth={stroke} />
-        </Svg>
-        </View>
+        <View
+            pointerEvents="none"
+            style={[
+                StyleSheet.absoluteFill,
+                props.shape ?? { borderRadius: props.radius },
+                borderColor && !ringed ? { borderWidth: HAIRLINE, borderColor } : null,
+                lit ? { boxShadow: ringed ? `${lit}, inset 0 0 0 ${HAIRLINE}px ${borderColor}` : lit } : null,
+            ]}
+        />
     );
 });

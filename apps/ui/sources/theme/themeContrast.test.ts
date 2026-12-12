@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { softenHappierWorkColor } from '../../../../packages/plugin-ui/src/presentation/work/workStatus';
 
 import { BUILT_IN_THEME_PROFILES } from './profiles/builtInThemeProfiles';
+import { resolveNavigationSelectedFill } from './raisedEdge';
 import { resolveThemeProfile } from './profiles/resolveThemeProfile';
 
 import { darkTheme, lightTheme } from '.';
@@ -541,15 +542,16 @@ describe('selected radio contrast', () => {
 /**
  * Hover is a lighter touch than selection (DESIGN.md → Materials: hover and selection are ink). A row
  * under a resting pointer must never read as more selected than the open row beside it, on the page
- * (`surface.selected` on `surface.base`) or on the navigation plane (the elevated chip on the canvas).
+ * (`surface.selected` on `surface.base`) or on the navigation plane (the navigation-selected chip on the canvas: dark's
+ * raised step, light's elevated surface).
  */
 const FLAT_PLANE_CHIP_PROFILES = new Set(['githubLight/light']);
 
-function hoverRankFailures(colors: unknown, label: string): string[] {
+function hoverRankFailures(colors: Parameters<typeof resolveNavigationSelectedFill>[0], dark: boolean, label: string): string[] {
     const hover = readTokenPath(colors, 'surface.hover');
     const pairs = [
         { place: 'page', surface: readTokenPath(colors, 'surface.base'), selected: readTokenPath(colors, 'surface.selected') },
-        { place: 'plane', surface: readTokenPath(colors, 'background.canvas'), selected: readTokenPath(colors, 'surface.elevated') },
+        { place: 'plane', surface: readTokenPath(colors, 'background.canvas'), selected: resolveNavigationSelectedFill(colors, dark) },
     ] as const;
     return pairs.flatMap(({ place, surface, selected }) => {
         const surfaceColor = parseColor(surface);
@@ -573,11 +575,12 @@ function hoverRankFailures(colors: unknown, label: string): string[] {
 describe('hover ranks below selection', () => {
     it('keeps hover visible but quieter than the selected fill on the page and the plane, in both base themes and every built-in profile', () => {
         const failures = [
-            ...hoverRankFailures(lightTheme.colors, 'light'),
-            ...hoverRankFailures(darkTheme.colors, 'dark'),
+            ...hoverRankFailures(lightTheme.colors, false, 'light'),
+            ...hoverRankFailures(darkTheme.colors, true, 'dark'),
             ...BUILT_IN_THEME_PROFILES.flatMap((definition) => (
                 (['light', 'dark'] as const).flatMap((mode) => hoverRankFailures(
                     resolveThemeProfile({ mode, profile: definition.profile }).colors,
+                    mode === 'dark',
                     `${definition.presetId}/${mode}`,
                 ))
             )),

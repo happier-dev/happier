@@ -18,6 +18,7 @@ import { useGlassBackedInk } from '@/components/ui/glass/glassBackedInk';
 import { resolveAttentionStateColors } from '@/components/ui/status/StatusPill';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { deriveChoiceSelectionInk } from '@/theme/selectionInk';
+import { resolveNavigationSelectedFill } from '@/theme/raisedEdge';
 import type { Theme } from '@/theme';
 import type { ThemeColorTokenId } from '@/theme/tokens/themeColorTokenDefinitions';
 import { getThemeStylesheetCss, subscribeThemeStylesheet } from '@/theme/css/themeStylesheet';
@@ -352,7 +353,7 @@ export function projectPluginUiHostPalette(theme: Pick<Theme, 'colors' | 'dark'>
         menuLift: shadowLevelStyle(colors.shadowLevels[2]),
         // A navigation column's rows on the shell plane: the same chip and hover core rows draw
         // (`HAPPIER_COLLECTION_LIST_ROW_STYLE` over `Item`).
-        navigationSelected: colors.surface.elevated,
+        navigationSelected: resolveNavigationSelectedFill(colors, theme.dark),
         navigationHover: colors.surface.hover,
         // The page-tab selection core's plain SegmentedTabBar draws (`surface.selected`).
         pageTabSelected: colors.surface.selected,

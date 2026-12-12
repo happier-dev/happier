@@ -122,9 +122,12 @@ personal present, one hero, one rhythm, inviting empty states. Read it before de
 **Material** (see `DESIGN.md` → Materials; values in the edge and elevation owners)
 
 - Ink borders, ink dividers, ink selection — never a fixed grey.
-- Flat edge for everything in flow; the directional rim only for floating surfaces, by role (lighter
-  corner on dark, a breath darker on light, never white); the message bubble is a fill only. Never on
-  buttons, fields or rows. The rim is a whisper: if you notice it before the content, it is too strong.
+- The surface rim (`DESIGN.md` → Materials, 2026-12-11): on dark, the segmented thumb, floating surfaces
+  and selected rows catch a faint inset light along the top, and a bordered control lights its own border
+  instead, never both; on light, only the composer and floating surfaces take a white top rim. Fields,
+  in-flow cards and the message bubble stay flat. Drawn by the edge, control, row and material owners,
+  never by a screen. The rim is a whisper: if you notice it
+  before the content, it is too strong.
 - One radius base, concentric nesting; one spacing rhythm.
 - Meta in one right-aligned tabular column; mono only for ids, paths, code and shortcuts.
 - Colour means state: amber needs you, rose failed; glyphs stay ink.

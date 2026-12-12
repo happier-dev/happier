@@ -74,6 +74,14 @@ function createFocusedBrowserButton() {
     return button;
 }
 
+/** A rim's lit top line: on light the white rim that stands in for a floating or composer surface's bottom band. */
+function isLitRim(node: ReactTestInstance): boolean {
+    return typeof node.type === 'string' && /^inset 0 \d+px 0 rgba\(255, 255, 255/.test(String(flattenTestStyle(node.props.style)?.boxShadow ?? ''));
+}
+function hasFinishBand(node: ReactTestInstance): boolean {
+    return typeof node.type === 'string' && typeof flattenTestStyle(node.props.style)?.backgroundImage === 'string';
+}
+
 function hasBackdrop(node: ReactTestInstance): boolean {
     if (typeof node.type !== 'string') return false;
     const style = flattenTestStyle(node.props.style) as Record<string, unknown> | null;
@@ -1018,10 +1026,12 @@ describe('web glass material', () => {
         expect(screen.findAll(hasBackdrop)).toHaveLength(0);
         const layer = screen.findHostByTestId('page-sheet')!.findAll(node => typeof node.type === 'string' && node.props.dataSet?.happyGlassBackdrop === 'true')[0]!;
         const paint = flattenTestStyle(layer.props.style).backgroundColor as string;
-        // The sheet stands for its tint over the dark page (#1B1919), and paints exactly that, opaque, over the picture.
+        // The sheet stands for its tint over the dark page, and paints exactly that, opaque, over the picture.
         const painted = Color(paint);
+        const { darkTheme } = await import('@/theme');
+        const standsFor = Color(darkTheme.colors.surface.base).rgb().array().map(value => value + (255 - value) * 0.014);
         expect(painted.alpha()).toBe(1);
-        painted.rgb().array().forEach((value, channel) => expect(Math.abs(value - [30, 28, 28][channel]!)).toBeLessThanOrEqual(1));
+        painted.rgb().array().forEach((value, channel) => expect(Math.abs(value - standsFor[channel]!)).toBeLessThanOrEqual(1));
         expect(paint).not.toContain(sectionTint);
         await act(async () => { screen.changeTextByTestId('draft', 'keep the sheet draft'); });
         await screen.update(scene('none'));
@@ -1133,7 +1143,9 @@ describe('web glass material', () => {
         const { AnchoredTooltipBubble } = await import('@/components/ui/overlays/AnchoredTooltip');
         const screen = await renderScreen(<AnchoredTooltipBubble label="Next file" testID="tooltip" />);
         expect(screen.findHostByTestId('tooltip')?.props.role).toBe('tooltip');
-        expect(screen.findAll(node => typeof node.type === 'string' && typeof flattenTestStyle(node.props.style)?.backgroundImage === 'string')).toHaveLength(1);
+        // On light the white top rim is the floating finish; the bottom band is gone.
+        expect(screen.findAll(hasFinishBand)).toHaveLength(0);
+        expect(screen.findAll(isLitRim)).toHaveLength(1);
     });
     it('flattens toolbar, floating and circular primary finish through their canonical focus state without removing their authored fill', async () => {
         const { ToolbarButton } = await import('@/components/ui/buttons/ToolbarButton');
@@ -1204,9 +1216,10 @@ describe('web glass material', () => {
                 <EntityStagedMoveDock outcome={outcome} hints={[{ keys: ['esc'], label: 'Cancel' }]} testID="dock" />
             </GlassMaterialSettingsProvider>
         </GlassRuntimeEnvironmentProvider>);
-        const paints = screen.findAll(node => typeof node.type === 'string' && typeof flattenTestStyle(node.props.style)?.backgroundImage === 'string');
+        const paints = screen.findAll(node => typeof node.type === 'string' && /--happier-glass-floating-background-color|^color-mix\(/.test(String(flattenTestStyle(node.props.style)?.backgroundColor)));
         expect(paints).toHaveLength(3);
-        for (const paint of paints) expect(String(flattenTestStyle(paint.props.style)?.backgroundColor)).toMatch(/--happier-glass-floating-background-color|^color-mix\(/);
+        expect(screen.findAll(hasFinishBand)).toHaveLength(0);
+        expect(screen.findAll(isLitRim)).toHaveLength(3);
         expect(screen.findHostByTestId('dock')?.findAll(node => node.props.children === 'Cancel')).not.toHaveLength(0);
     });
     // The selection bar floats on glass like the tab bar and menus (owner 2026-11-29, lab D3); only its primary verb is inverted.
@@ -1221,10 +1234,10 @@ describe('web glass material', () => {
                 <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.sessions} visible label="2 selected" actions={[]} dismiss={{ label: 'Clear selection', onPress: () => {} }} />
             </GlassMaterialSettingsProvider>
         </GlassRuntimeEnvironmentProvider>);
-        const paints = screen.findAll(node => typeof node.type === 'string' && typeof flattenTestStyle(node.props.style)?.backgroundImage === 'string');
+        const paints = screen.findAll(node => typeof node.type === 'string' && /--happier-glass-floating-background-color|^color-mix\(/.test(String(flattenTestStyle(node.props.style)?.backgroundColor)));
         expect(paints).toHaveLength(1);
+        expect(screen.findAll(isLitRim)).toHaveLength(1);
         const background = String(flattenTestStyle(paints[0]!.props.style)?.backgroundColor);
-        expect(background).toMatch(/--happier-glass-floating-background-color|^color-mix\(/);
         expect(Color(resolveBrowserMaterialPaint(background)).hexa()).not.toBe(Color(lightTheme.colors.button.primary.background).hexa());
     });
     it('paints a surface opened over a translucent dialog (a field\'s choices) on its own floating paint, even when it asks to be nested', async () => {
@@ -1345,8 +1358,10 @@ describe('web glass material', () => {
             </GlassSurface>
             <GlassSurface surfaceGroup="content" finishRole="composer" nested><React.Fragment /></GlassSurface>
         </GlassSurface>);
-        const paints = screen.findAll(node => typeof node.type === 'string' && typeof flattenTestStyle(node.props.style)?.backgroundImage === 'string');
-        expect(paints).toHaveLength(2);
+        // The card keeps its band; on light the composer's finish is its white top rim.
+        const paints = screen.findAll(hasFinishBand);
+        expect(paints).toHaveLength(1);
+        expect(screen.findAll(isLitRim)).toHaveLength(1);
         for (const paint of paints) {
             const style = flattenTestStyle(paint.props.style);
             expect(style.backgroundColor).toContain('var(--happier-glass-content-nested-');

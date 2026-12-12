@@ -15,6 +15,7 @@ import { ItemRowAccessibleNameProvider, ItemRowOwnsSwitchProvider, readItemRowSw
 import { ItemRowHoverProvider } from '@/components/ui/lists/ItemRowHover';
 import { ItemSubtitleTextStyleProvider } from '@/components/ui/lists/ItemSubtitleText';
 import { getItemGroupRowCornerRadii } from '@/components/ui/lists/itemGroupRowCorners';
+import { resolveThemeSelectedRowRimStyle } from '@/components/ui/surfaces/themeRaisedEdge';
 import {
     resolveItemSubtitleMaxLines,
     resolveItemTitleMaxLines,
@@ -2438,9 +2439,12 @@ function ItemRow(props: ItemProps & Readonly<{
             directoryEdges ? DIRECTORY_ROW_FILL_STYLE : null,
             pressableStyle,
             typeof pressableBackground === 'string' ? { backgroundColor: paintColor(pressableBackground) } : null,
+            // The selected fill's top light on dark (owner 2026-12-11); the keyboard ring, when shown, draws over it.
+            backgroundColor === theme.colors.surface.selected && typeof pressableBackground !== 'string' ? resolveThemeSelectedRowRimStyle(theme) : null,
             focusRing,
         ];
     }, [
+        theme,
         theme.colors.border.focus,
         disabled,
         explainsDisabled,
@@ -2722,6 +2726,7 @@ function ItemRow(props: ItemProps & Readonly<{
             style={showSelectedBackground
                 ? [
                     { backgroundColor: paintColor(theme.colors.surface.selected), opacity: disabled && !explainsDisabled ? DISABLED_OPACITY : 1 },
+                    resolveThemeSelectedRowRimStyle(theme),
                     getItemGroupRowCornerRadii({ hasBackground: true, position: rowPosition, radius: groupCornerRadius }),
                     pressableStyle,
                 ]

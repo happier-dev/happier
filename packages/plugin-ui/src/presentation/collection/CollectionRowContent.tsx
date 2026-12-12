@@ -208,8 +208,11 @@ export type HappierCollectionRowContentProps = Readonly<{
   selected?: boolean;
   /** The pointer rests on the row (fine pointers only; the row's owner tracks it). */
   hovered?: boolean;
-  /** The host's fills for the open row and the pointer's hover, on the plane under the row. */
-  fills: Readonly<{ selected: string; hover: string }>;
+  /**
+   * The host's fills for the open row and the pointer's hover, on the plane under the row, and the open row's top
+   * light (`selectedRim`, a box-shadow the host draws on dark; absent where rows stay flat).
+   */
+  fills: Readonly<{ selected: string; hover: string; selectedRim?: string | null }>;
   /**
    * The ink of the one list-row rule: the row draws it under itself, from its text column, while its list says another
    * row follows (`HappierListRowFollowedContext`) and neither it nor the next row is filled.
@@ -500,6 +503,7 @@ export function HappierCollectionRowContent(
       ? { flexDirection: 'column', alignItems: 'stretch', justifyContent: 'center', paddingVertical: M.padding[props.density] } as const
       : wraps ? { paddingVertical: M.padding[props.density] } : null,
     fill ? { backgroundColor: paintColor(fill) } : null,
+    props.selected === true && props.fills.selectedRim ? { boxShadow: props.fills.selectedRim } : null,
     props.style,
   ];
   const lines = !beneath && !wraps && props.lines ? props.lines : null;

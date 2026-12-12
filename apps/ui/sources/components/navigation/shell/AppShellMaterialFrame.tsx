@@ -149,7 +149,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     /** A joined right panel's first-action tab continues the page's top edge (R11-2): that corner is square. */
     /**
      * The seam shadow. An inert overlay tracing the page sheet's exact footprint (same corners,
-     * transparent fill) whose only job is to cast the sheet's lift onto the navigation plane beside it.
+     * transparent fill) whose only job is to cast the sheet's lift onto the navigation plane around it.
      * It is the sheet's sibling, not its child, so the clip never cuts the cast; it lives in the page's
      * slot, so it follows the page edge wherever the column's drawn width puts it.
      */
@@ -162,10 +162,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderRadius: CONTENT_SHEET_RADIUS_PX,
         zIndex: 2,
         boxShadow: theme.colors.shadowSeamCastBoxShadow,
-    },
-    /** The page casts on both of its edges: the action rail stands on the canvas after it in every placement (R11-1). */
-    contentSheetSeamShadowBoth: {
-        boxShadow: theme.colors.shadowSeamCastBothBoxShadow,
     },
     /**
      * With the column collapsed the peek floats over the page's leading edge, right after the rail. It
@@ -353,7 +349,7 @@ export function AppShellMaterialFrame(props: Readonly<{
                     {props.showChrome ? <AppShellSheetCorners testIDPrefix="app-shell-sheet-corner" inset={SHEET_CORNER_INSET}
                         leading={columnShown ? columnCoat : chromeCoat} trailing={chromeCoat} /> : null}
                     {Platform.OS === 'web' && props.showChrome ? <View pointerEvents="none"
-                        style={[styles.contentSheetSeamShadow, styles.contentSheetSeamShadowBoth]} /> : null}
+                        style={styles.contentSheetSeamShadow} /> : null}
                 </View>
                 {/* The tail paints nothing itself: a canvas panel is its own sheet with its own coats (no canvas
                     behind its translucent page coat), the rail coats the canvas around its tab, and the window inset its strip. */}

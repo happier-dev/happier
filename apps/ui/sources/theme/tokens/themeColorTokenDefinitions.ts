@@ -102,10 +102,10 @@ export const THEME_COLOR_TOKEN_CLASSIFICATIONS = [
     } as const))),
     { path: ['edge', 'finishGradient', 'band', 'edge'], status: 'derived', reason: 'The edge the surface finish band sits on (bottom on light, top on dark), set by theme/raisedEdge.ts.' },
     { path: ['edge', 'cardFinishGradient', 'band', 'edge'], status: 'derived', reason: 'The edge an in-flow card\'s finish band sits on (bottom on light, top on dark), set by theme/raisedEdge.ts.' },
-    ...(['rimHi', 'rimMid', 'sheen'] as const).map((leaf) => ({
+    ...(['controlRim', 'floatingRim', 'selectedRowRim', 'composerRim'] as const).map((leaf) => ({
         path: ['edge', leaf],
-        status: 'derived',
-        reason: 'Directional rim of a floating surface (one corner light anchored top-left), in the theme\'s own text ink (theme/raisedEdge.ts).',
+        status: 'internal',
+        reason: 'Inset rim recipe string (raised controls, floating surfaces, selected rows, the light composer) derived from the theme\'s ink by theme/raisedEdge.ts; a chrome recipe, not a standalone editable color token.',
     } as const)),
     { path: ['edge', 'fill'], status: 'derived', reason: 'Fill of a bordered control: the page, lifted by a breath of ink on dark themes (theme/raisedEdge.ts).' },
     ...(['cardFill', 'floatingFill'] as const).map((leaf) => ({
@@ -127,10 +127,9 @@ export const THEME_COLOR_TOKEN_CLASSIFICATIONS = [
     { path: ['shadowCard', 'boxShadow'], status: 'internal', reason: 'In-flow card grounding recipe string, not a standalone editable color token.' },
     { path: ['shadowCard', 'shadowColor'], status: 'internal', reason: 'Native in-flow card grounding color, not a standalone editable color token.' },
     { path: ['shadowPopoverArrowBoxShadow'], status: 'internal', reason: 'Popover arrow shadow recipe string, not a standalone editable color token.' },
-    { path: ['shadowSeamCastBoxShadow'], status: 'internal', reason: 'Sideways cast from the page sheet onto the navigation plane beside it; internal chrome recipe rather than a standalone editable color token.' },
+    { path: ['shadowSeamCastBoxShadow'], status: 'internal', reason: 'The page sheet\'s lift onto the navigation plane around it; internal chrome recipe rather than a standalone editable color token.' },
     { path: ['shadowPaneHeaderShade'], status: 'internal', reason: 'Start colour of the scroll-linked shade under a pane header; internal chrome recipe rather than a standalone editable color token.' },
     { path: ['shadowJoinedPanelShade'], status: 'internal', reason: 'Start colour of the sideways fade the joined right panel casts onto the page (Shadow divider); internal chrome recipe rather than a standalone editable color token.' },
-    { path: ['shadowSeamCastBothBoxShadow'], status: 'internal', reason: 'The page sheet\'s seam cast on both edges, when the right panel stands on the canvas beside it; internal chrome recipe rather than a standalone editable color token.' },
     { path: ['glass', 'border'], status: 'internal', reason: 'Floating glass surface rim recipe (GlassPanel); V1 exposes shared border tokens rather than feature-specific chrome details.' },
     { path: ['glass', 'innerShadow'], status: 'internal', reason: 'Floating glass surface inner shadow recipe string (GlassPanel), not a standalone editable color token.' },
     { path: ['glass', 'composerInnerShadow'], status: 'internal', reason: 'Reduced-opacity inner shadow recipe for the opt-in glass composer surface only; internal chrome recipe rather than a standalone editable color token.' },

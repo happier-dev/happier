@@ -195,7 +195,7 @@ describe('real shell material planes', () => {
         try {
             const style = (node: ReactTestInstance) => StyleSheet.flatten(node.props.style) ?? {};
             const column = screen.findHostByTestId('navigation-sidebar')!;
-            const seam = screen.findAll(node => typeof node.type === 'string' && style(node).boxShadow === lightTheme.colors.shadowSeamCastBothBoxShadow)[0]!;
+            const seam = screen.findAll(node => typeof node.type === 'string' && style(node).boxShadow === lightTheme.colors.shadowSeamCastBoxShadow)[0]!;
             const hostAncestors = (node: ReactTestInstance) => {
                 const result: ReactTestInstance[] = [];
                 for (let parent = node.parent; parent; parent = parent.parent) if (typeof parent.type === 'string') result.push(parent);
@@ -242,7 +242,7 @@ describe('real shell material planes', () => {
             expect(style(column).width).toBe(320);
             // One inert seam, beside the sheet in the page's own slot (it moves with the page, never offset by the rail),
             // casting on both edges: the action rail stands on the canvas after the page in every placement.
-            const seams = screen.findAll(node => typeof node.type === 'string' && style(node).boxShadow === lightTheme.colors.shadowSeamCastBothBoxShadow);
+            const seams = screen.findAll(node => typeof node.type === 'string' && style(node).boxShadow === lightTheme.colors.shadowSeamCastBoxShadow);
             expect(seams).toHaveLength(1);
             expect(seams[0]!.props.pointerEvents).toBe('none');
             expect(hostAncestors(seams[0]!)[0]).toBe(hostAncestors(sheet!)[0]);

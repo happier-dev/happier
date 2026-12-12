@@ -292,12 +292,12 @@ Happier should be recognizable without relying solely on its logo.
 - **Borders, dividers and selection are ink.** They are the theme's own text colour at low opacity —
   a border, a lighter divider, a selection fill — never a fixed grey. Ink sits correctly on every
   surface, tint and theme profile; a grey that matches one background is wrong on the next.
-- **Dark themes are layered, not inverted.** From the page to the navigation plane (a touch lighter, as in
-  Claude Code, Codex and the macOS dark sidebar; owner 2026-12-10), cards and floating surfaces, each layer lifts
+- **Dark themes are layered, not inverted.** From the navigation plane to the page standing on it (the same
+  order as light; owner 2026-12-12), cards, the composer and floating surfaces, each layer lifts
   by a small step of light and keeps its raised edge, so depth reads without heavier shadows.
 - **Text is a four-step ladder.** Primary, secondary, tertiary and placeholder are four distinct inks, each lighter than the last; tertiary and placeholder still read at 4.5:1 on the fills they sit on, so the steps open upward from that floor.
 - **Dividers are never heavier than borders.** In both themes a row divider is at most the weight of the border beside it.
-- **Neutral surfaces carry a faint Codex-like warmth, in both themes (owner, 2026-12-10, superseding the morning's cool tint).** The blue channel sits one step below red and green (yellow-neutral), never red-leaning, which reads muddy (Happier 0.2's #191717). Text, the three muted steps, borders' ink and disabled stay neutral (R=G=B), so only surfaces are warm. Light: the page is white (#ffffff) with the navigation plane the faint off-white beside it (#f8f8f7), fields and the inset one step under the page (#f5f5f4), the segmented track one step under its plane, and raised controls white with a hairline ring and a soft low shadow; cards, fields and menus separate from the white page by their hairline and shadow rather than by tone. Dark layers #1a1a19 (page), #20201f (navigation plane), #232322 (cards, settings groups, the composer and the tray) and one step above the cards (about #292928) for popovers, menus, the raised-control role (segmented thumb, chips, secondary buttons, fields) and a selected row's chip on the navigation plane, with the inset one step below its plane (owner 2026-12-11). Where the page sheet meets the navigation plane, its seam is a one-device-pixel hairline in both themes, as in Codex: white 5% on dark, ink 6% on light; never a 1px ridge. Muted text takes the secondary, tertiary and placeholder steps at their AA floors.
+- **Neutral surfaces carry a faint Codex-like warmth, in both themes (owner, 2026-12-10, superseding the morning's cool tint).** The blue channel sits one step below red and green (yellow-neutral), never red-leaning, which reads muddy (Happier 0.2's #191717). Text, the three muted steps, borders' ink and disabled stay neutral (R=G=B), so only surfaces are warm. Light: the page is white (#ffffff) with the navigation plane the faint off-white beside it (#f8f8f7), fields and the inset one step under the page (#f5f5f4), the segmented track one step under its plane, and raised controls white with a hairline ring and a soft low shadow (the segmented thumb has no ring: its fill and shadow carry the choice); cards, fields and menus separate from the white page by their hairline and shadow rather than by tone. Dark stacks the same way round, so the page always stands above the navigation plane: #171716 (navigation plane), #212120 (page), #2a2a29 (cards, settings groups and the tray), #2d2d2c (the composer) and one step above the cards (about #30302f) for popovers, menus, the raised-control role (segmented thumb, chips, secondary buttons, fields) and a selected row's chip on the navigation plane, with the inset one step below the page (owner 2026-12-12, after Happy Desktop). The page sheet's edge is the same on all four sides and follows its corners: on light a soft two-layer shadow falling down and no line, like paper on a desk; on dark, where a shadow barely shows, a one-device-pixel white 7% ring over the shadow; never a 1px ridge. Muted text takes the secondary, tertiary and placeholder steps at their AA floors.
 - Treat light and dark themes as designed experiences, not mechanical inversions.
 - Use accent color deliberately to guide attention, show state, or create a signature moment.
 - Do not use color as the only carrier of meaning.
@@ -467,17 +467,18 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
   edge and a very low elevation (a hair of grounding, about 5% on light for controls) sized by how far
   it floats.
 - **Light cards are grounded, not drawn (W3).** Every in-flow card on light — page and grouped sheets,
-  widgets and `SurfaceCard`, core and plugin alike — carries the faintest trace of each cue: the page
-  under 0.4% of the theme's ink, a 0.6% foot band, a 1.2% lip over its 8% hairline and a 2% grounding
-  shadow (`shadowCard`), below a control's 5%. Controls, floating surfaces, the composer and every
+  widgets and `SurfaceCard`, core and plugin alike — stands on paper (the page lifted most of the way to
+  white; the default light page is already white, so a card separates by its hairline, lip and grounding shadow; owner 2026-12-10, `PAPER_LIFT_LIGHT`) and carries the
+  faintest trace of each other cue: a 0.6% foot band, a 1.2% lip over its 8% hairline and a 2% grounding
+  shadow (`shadowCard`), below a control's 5%. Controls and floating surfaces share the card's paper; the composer and every
   dark value keep their own treatment. The card's band and lip are a share of the theme's finish and
   edge inks, so a profile that sets either keeps its colour and relative strength. The edge owner
   (`theme/raisedEdge.ts`, `resolveThemeCardChromeStyle`) decides this once; no screen paints its own.
   The raised edge is one side of the border drawn a breath different — a dark lip along the bottom on
-  light, a light line along the top on dark. The composer has no lip (owner, 2026-10-15). Light glass
-  draws no line at all: the light composer and the floating glass capsules (the tab bar, the sidebar's
-  "+", jump to bottom) carry their edge with their fill, a subtle inner shade and a soft cast shadow, as
-  0.2's composer did; a white rim reads as a ring on anything but white. Dark keeps one even glass line
+  light, a light line along the top on dark. The composer has no lip (owner, 2026-10-15). The floating
+  glass capsules (the tab bar, the sidebar's "+", jump to bottom) carry their edge with their fill, a
+  subtle inner shade and a soft cast shadow; a white rim reads as a ring on anything but white, so only
+  white surfaces take it (the surface rim, below). Dark keeps one even glass line
   (owner, 2026-11-16; owner `resolveGlassRimStyle`).
   The default soft finish is a quiet edge, not a wash: a 32 px ink-alpha band over that role's
   existing fill, shading the bottom edge on light and lighting the top edge on dark, so the middle of
@@ -489,18 +490,20 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
   raised surface (`surface.elevated`), floating surfaces one quiet step above it, and the sidebar's
   list sheets the page colour, one quiet step above the sidebar. Fields, rows, chips and ghost buttons stay flat.
   Dark Soft lifts the card surface's own hue and saturation with a peak alpha of 0.025 at the top
-  edge, fading out over the band; light shades the bottom edge to its ink alpha (0.024) over the band
-  for floating surfaces and the composer, and to a quarter of it (0.006) for in-flow cards. The theme's single editable
+  edge, fading out over the band; light shades the bottom edge of in-flow cards to a quarter of the
+  finish ink alpha (0.006). On light, floating surfaces and the composer take the white top rim instead. The theme's single editable
   `effect.surfaceFinish` ink controls colour and strength, with custom values left as authored.
-- **Flat edge in flow; the rim only for what floats.** Controls, rows, cards, grouped sheets and the
-  composer use the flat edge, in every theme (the light composer's edge is its shadow, above). The message bubble is a fill only: no hairline and no rim.
-  Popovers, menus, dialogs, sheets over content, toasts and tooltips use the directional rim: one corner light anchored top-left,
-  running along the top and down the side and gone by about a third of the way round, with a short
-  sheen inside the fill from the same corner. On dark the corner is lighter (white about 18% at the
-  corner, 5% by a fifth of the way, sheen about 3%); on light it is inverted — a breath darker, never
-  white (ink about 8% at the corner, tint about 2%). Buttons, fields and rows never take the rim: on a
-  dense screen every control would carry a highlight. The choice is one edge role per surface role in
-  the edge owner, never a per-screen style.
+- **The surface rim: light caught inside the edge (owner, 2026-12-11).** On dark, a surface that stands
+  up catches a little light along its top and less along its bottom, with a faint inner glow: a
+  segmented control's thumb at the control strength, and popovers, menus, dialogs, the palette and toasts a step stronger, each over
+  its existing drop shadow. Where the surface has a hairline, the rim lights that hairline rather than drawing a
+  second line inside it, so each edge reads as one line: secondary and toolbar buttons light their own top border
+  and key caps keep theirs, with no rim inside. A selected row on dark keeps one faint top line; light rows stay flat. On
+  light, the composer and floating surfaces carry a white top rim over a short recess, as 0.2's composer
+  did, replacing their bottom band; in-flow cards and small controls stay flat. Fields stay flat and the
+  message bubble is a fill only. The recipes live in the edge owner (`theme/raisedEdge.ts`,
+  `edge.controlRim`, `floatingRim`, `selectedRowRim`, `composerRim`) and are drawn by `SurfaceRim` and
+  the control, row and material owners, never by a screen.
 - **The rim is a whisper.** If you notice it before the content, it is too strong.
 - **Primary actions carry their own light.** The filled primary has a faint light line along its top
   edge; secondary and destructive actions use the flat edge; ghost and icon buttons have no edge at

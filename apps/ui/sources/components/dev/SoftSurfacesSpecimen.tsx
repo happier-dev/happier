@@ -13,6 +13,9 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { AppShellMaterialFrame } from '@/components/navigation/shell/AppShellMaterialFrame';
 import { FilePageHeader } from '@/components/workspaces/files/file/FilePageHeader';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
+import { KeyHint } from '@/components/ui/keyboard/KeyHint';
+import { CollectionRowContent } from '@/components/ui/lists/collection/CollectionRowContent';
 import { Popover } from '@/components/ui/popover/Popover';
 import { GlassMaterialRuntime } from '@/components/ui/glass/GlassMaterialRuntime';
 import { GlassMaterialSettingsProvider } from '@/components/ui/glass/useGlassMaterialSettings';
@@ -45,7 +48,7 @@ export default function SoftSurfacesSpecimen() {
     const role = FINISH_ROLES.find(candidate => candidate === params.role);
     const roleFinish = params.roleFinish === 'flat' ? 'flat' : 'soft';
     const glass = params.glass === 'full' ? 'full' : params.glass === 'content' ? 'content' : 'off';
-    const frame = params.frame === 'quiet-turns' || params.frame === 'home' || params.frame === 'settings' || params.frame === 'glass' || params.frame === 'audit' || params.frame === 'shell' ? params.frame : 'roles';
+    const frame = params.frame === 'quiet-turns' || params.frame === 'home' || params.frame === 'settings' || params.frame === 'glass' || params.frame === 'audit' || params.frame === 'shell' || params.frame === 'rims' ? params.frame : 'roles';
     const [ready, setReady] = React.useState(false);
     React.useLayoutEffect(() => {
         const previous = UnistylesRuntime.getTheme(theme);
@@ -78,7 +81,7 @@ export default function SoftSurfacesSpecimen() {
                     </View>
                     <ScrollView contentContainerStyle={styles.page}>
                         <Basis themeName={theme} finish={finish} glass={glass} />
-                        {frame === 'quiet-turns' ? <React.Suspense fallback={null}><QuietHabitTranscriptDemo /></React.Suspense> : frame === 'home' ? <Home /> : frame === 'settings' ? <Settings /> : frame === 'glass' ? <Glass /> : frame === 'audit' ? <Audit inputAudit={params.inputAudit === '1'} /> : frame === 'shell' ? <Shell /> : <Roles />}
+                        {frame === 'quiet-turns' ? <React.Suspense fallback={null}><QuietHabitTranscriptDemo /></React.Suspense> : frame === 'home' ? <Home /> : frame === 'settings' ? <Settings /> : frame === 'glass' ? <Glass /> : frame === 'audit' ? <Audit inputAudit={params.inputAudit === '1'} /> : frame === 'shell' ? <Shell /> : frame === 'rims' ? <Rims /> : <Roles />}
                     </ScrollView>
                 </View>
             </GlassMaterialRuntime>
@@ -187,6 +190,50 @@ function Shell() {
             <View style={{ padding: 16 }}><Settings /></View>
         </AppShellMaterialFrame>
     </View>;
+}
+
+/** The rims (GLASS-RIM-1211): selected rows, raised controls, keycaps, a menu and the composer, on real owners. */
+function Rims() {
+    const [tab, setTab] = React.useState('list');
+    return <ListPresentationProvider value="grouped">
+        <PageHeader title="Rims" description="Selected rows, raised controls and floating surfaces at fixture data." />
+        <View style={styles.grid}>
+            <View style={styles.column}>
+                <GlassSurface surfaceGroup="sidebar" testID="rims-sidebar" style={styles.glass}>
+                    <Text style={styles.groupTitle}>Sessions</Text>
+                    {ROWS.map((row, index) => <CollectionRowContent key={row} density="compact" sidebar selected={index === 1} title={<Text style={styles.bodyText}>{row}</Text>} />)}
+                    <ItemGroup header="none" surface="none">
+                        <Item title="Inbox" onPress={noop} />
+                        <Item title="Automations" selected onPress={noop} />
+                    </ItemGroup>
+                </GlassSurface>
+            </View>
+            <View style={styles.column}>
+                <View testID="rims-palette"><FloatingOverlay scrollEnabled={false} edgeFades={false}>
+                    <ItemGroup header="none" surface="none">
+                        <Item title="Open session" detail="Retry relay handshake" selected onPress={noop} />
+                        <Item title="New session" onPress={noop} />
+                        <Item title="Settings" onPress={noop} />
+                    </ItemGroup>
+                </FloatingOverlay></View>
+                <View style={styles.buttons} testID="rims-controls">
+                    <SegmentedTabBar tabs={[{ id: 'list', label: 'List' }, { id: 'board', label: 'Board' }, { id: 'table', label: 'Table' }]}
+                        activeTabId={tab} onSelectTab={setTab} testIDPrefix="rims-segment" />
+                    <ToolbarButton label="Filter" onPress={noop} />
+                    <KeyHint label="⌘" /><KeyHint label="K" />
+                </View>
+                <Buttons />
+            </View>
+        </View>
+        <LiveComposer />
+    </ListPresentationProvider>;
+}
+
+/** The live (editable) composer, as a session draws it; sending is inert. */
+function LiveComposer() {
+    const [value, setValue] = React.useState('Review the settings modal and its keyboard behavior.');
+    return <View testID="rims-live-composer"><AgentInput value={value} onChangeText={setValue} onSend={noop} placeholder="Message this session…"
+        autocompleteKinds={[]} autocompleteSuggestions={noSuggestions} engineControls="none" voiceAffordance="none" messageHistory="none" /></View>;
 }
 
 /** Current production paint owners, with fixture data and no Account writes. */

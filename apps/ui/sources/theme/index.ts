@@ -239,7 +239,6 @@ const lightThemeBase = {
         shadowSeamCastBoxShadow: buildSeamCastShadow(false),
         shadowPaneHeaderShade: buildPaneHeaderShade(false),
         shadowJoinedPanelShade: buildJoinedPanelShade(false),
-        shadowSeamCastBothBoxShadow: buildSeamCastShadow(false, 'both'),
         glass: {
             border: buildGlassBorderColor(false),
             innerShadow: buildGlassInnerShadow(false),
@@ -483,11 +482,11 @@ const darkThemeBase = {
             secondary: HAPPIER_DEFAULT_SURFACE_COLORS.dark.secondary,
             // Informational meta is read: at least 4.5:1 on the canvas, the page, its cards, floating surfaces
             // (menus, popovers), the segmented track and a selected row.
-            tertiary: '#9A9A9A',
+            tertiary: '#9E9E9E',
             link: HAPPIER_DEFAULT_SURFACE_COLORS.dark.link,
             destructive: '#F37977',
             // Placeholder ink is read: the lowest text step, still at least 4.5:1 on fields and sheets (WCAG AA).
-            placeholder: '#939393',
+            placeholder: '#979797',
             disabled: '#6A6A6A',
         },
         accent: {
@@ -537,8 +536,8 @@ const darkThemeBase = {
             neutral: {
                 foreground: '#9A9A9A',
                 textForeground: '#A6A6A6',
-                background: '#2F2F2E',
-                border: '#333333',
+                background: '#363635',
+                border: '#3A3A3A',
             },
             active: {
                 foreground: '#9EB9FF',
@@ -547,18 +546,18 @@ const darkThemeBase = {
                 border: 'rgba(158, 185, 255, 0.50)',
             },
         },
-        // Dark is layered, not inverted: the page (base) < the navigation plane (canvas, a touch lighter, as in the agent
-        // apps) < cards < floating surfaces, each a small step of light up (cards and floating fills derive in `raisedEdge.ts`).
+        // Dark is layered, not inverted: the navigation plane (canvas) < the page (base) < cards < the composer < floating
+        // surfaces, so the page stands above the plane as it does on light (owner 2026-12-12), each a small step of light up (cards and floating fills derive in `raisedEdge.ts`).
         background: {
-            canvas: '#20201F',
+            canvas: '#171716',
         },
         surface: {
             base: HAPPIER_DEFAULT_SURFACE_COLORS.dark.background,
-            inset: '#151514',
+            inset: '#1A1A19',
             elevated: HAPPIER_DEFAULT_SURFACE_COLORS.dark.elevated,
             ripple: 'rgba(255, 255, 255, 0.055)',
             skeleton: 'rgba(236, 236, 236, 0.16)',
-            pressed: '#343433',
+            pressed: '#3A3A39',
             selected: 'rgba(255, 255, 255, 0.065)',
             selectedFocused: deriveSelectionFocusInk(HAPPIER_DEFAULT_SURFACE_COLORS.dark.foreground, true).focused,
             selectedUnfocused: deriveSelectionFocusInk(HAPPIER_DEFAULT_SURFACE_COLORS.dark.foreground, true).unfocused,
@@ -583,7 +582,7 @@ const darkThemeBase = {
         },
         chrome: {
             header: {
-                background: '#20201F',
+                background: '#171716',
                 foreground: '#ECECEC',
             },
         },
@@ -626,7 +625,6 @@ const darkThemeBase = {
         shadowSeamCastBoxShadow: buildSeamCastShadow(true),
         shadowPaneHeaderShade: buildPaneHeaderShade(true),
         shadowJoinedPanelShade: buildJoinedPanelShade(true),
-        shadowSeamCastBothBoxShadow: buildSeamCastShadow(true, 'both'),
         glass: {
             border: buildGlassBorderColor(true),
             innerShadow: buildGlassInnerShadow(true),
@@ -634,14 +632,14 @@ const darkThemeBase = {
             composerInnerShadow: buildGlassInnerShadow(true, COMPOSER_GLASS_INNER_SHADOW_OPACITY_SCALE),
             castShadow: buildGlassCastShadow(true),
             // Glass composer fill: a lifted/elevated tone on dark so the dark glass
-            // composer reads as raised glass (vs the flat `surface.base` = #1A1A19).
-            composerSurface: HAPPIER_DEFAULT_SURFACE_COLORS.dark.elevated,
+            // composer reads as raised glass (vs the flat `surface.base` = #212120), one step above the cards.
+            composerSurface: '#2D2D2C',
             // Solid grey-ish fill for opt-in glass panels — the same lifted/elevated
             // tone as the dark glass composer (already glass-ish vs the flat base).
             panelSurface: HAPPIER_DEFAULT_SURFACE_COLORS.dark.elevated,
             // Translucent tint behind the web `backdrop-filter` blur — a frosted dark
-            // (≈ `surface.base` #1A1A19), kept transparent enough to read as glass.
-            webBlurTint: 'rgba(26, 26, 25, 0.5)',
+            // (≈ `surface.base` #212120), kept transparent enough to read as glass.
+            webBlurTint: 'rgba(33, 33, 32, 0.5)',
         },
 
         //
@@ -653,7 +651,7 @@ const darkThemeBase = {
                 active: HAPPIER_DEFAULT_SURFACE_COLORS.dark.foreground,
                 // Off track a step above the cards it sits on, so an off switch keeps its track in dark
                 // as it does in light (DESIGN-9 N39); #252121 vanished into surface.base/elevated.
-                inactive: '#444443',
+                inactive: '#4A4A49',
             },
             thumb: {
                 active: HAPPIER_DEFAULT_SURFACE_COLORS.dark.background,
@@ -662,18 +660,17 @@ const darkThemeBase = {
             },
         },
         fab: {
-            background: '#2B2B2A',
-            backgroundPressed: '#30302F',
-            gradient: createVerticalGradient(['#2B2B2A', '#2C2C2B']),
+            background: '#30302F',
+            backgroundPressed: '#363635',
+            gradient: createVerticalGradient(['#30302F', '#313130']),
             icon: '#ECECEC',
         },
         segmentedControl: {
-            // The track is one step below the page (#1A1A19) and the sidebar (#20201F), so the control reads as a
-            // recess; the chosen segment is the raised-control fill, written by `withRaisedEdgeColors` (this is the placeholder).
-            trackBackground: '#151514',
+            // The track is a recess in the page and its cards, and a quiet step above the darker navigation plane; the chosen segment is the raised-control fill, written by `withRaisedEdgeColors` (this is the placeholder).
+            trackBackground: '#1A1A19',
             trackGradient: undefined,
-            activeBackground: '#2B2B2A',
-            activeGradient: createVerticalGradient(['#2B2B2A', '#2B2B2A']),
+            activeBackground: '#30302F',
+            activeGradient: createVerticalGradient(['#30302F', '#30302F']),
         },
         radio: {
             active: HAPPIER_DEFAULT_SURFACE_COLORS.dark.foreground,
@@ -689,7 +686,7 @@ const darkThemeBase = {
                 tint: '#151515',
                 // A primary that cannot act yet: the ink at 9% over the page (lab `widget-add` `.wa-add.off`),
                 // a neutral muted slab rather than a warm one. Light's #E8E8E8 is the same recipe on white.
-                disabled: '#363635',
+                disabled: '#3C3C3B',
             },
             secondary: {
                 background: 'transparent',
@@ -697,10 +694,10 @@ const darkThemeBase = {
             }
         },
         input: {
-            background: '#151514',
+            background: '#1A1A19',
             text: '#ECECEC',
             // Placeholder ink is read: the lowest text step, still at least 4.5:1 on fields and sheets (WCAG AA).
-            placeholder: '#939393',
+            placeholder: '#979797',
         },
         composer: {
             chipTint: '#A1A1A1',
@@ -749,12 +746,12 @@ const darkThemeBase = {
                 text: '#9EB9FF',
             },
             inactive: {
-                background: '#10100F',
+                background: '#161615',
                 border: 'rgba(255,255,255,0.050)',
                 text: '#9A9A9A',
             },
             selected: {
-                background: '#2F2F2E',
+                background: '#363635',
                 border: 'rgba(255,255,255,0.090)',
                 text: '#ECECEC',
             },
@@ -777,11 +774,11 @@ const darkThemeBase = {
                 foreground: '#F4DEDE',
             },
             context: {
-                background: '#151514',
+                background: '#1A1A19',
                 foreground: '#9A9A9A',
             },
             lineNumber: {
-                background: '#151514',
+                background: '#1A1A19',
                 foreground: '#727272',
             },
             hunk: {
