@@ -887,13 +887,12 @@ async function admitWorkflowExecutionDestinationInTx(tx: Tx, input: Readonly<{
     const access = sourceAccess && sourceAccess.level !== "owner" ? sourceAccess
         : await resolveArtifactAccessInTx(tx, { actorAccountId: input.actorAccountId, artifactId: input.sourceArtifactId });
     if (!access) throw new WorkflowRunAccessError("run_not_found");
+    if (access.level === "view") throw new WorkflowRunAccessError("run_access_denied");
     const revision = input.executionAdmission.kind === "replay" ? input.executionAdmission.targetRevision : undefined;
     if (revision) {
         const current = await tx.artifact.findFirst({ where: { id: input.sourceArtifactId,
             headerVersion: revision.headerVersion, bodyVersion: revision.bodyVersion }, select: { id: true } });
         if (!current) throw new WorkflowRunAccessError("currentness_conflict");
-    } else if (access.level === "view") {
-        throw new WorkflowRunAccessError("run_access_denied");
     }
     return visibleTeamId;
 }

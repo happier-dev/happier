@@ -923,10 +923,18 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         const { headerVersion, bodyVersion } = await db.artifact.update({
             where: { id: f.artifact.id }, data: { accountId: another.owner.id, bodyVersion: { increment: 1 } },
         });
-        await db.artifactGrant.create({ data: { principalKind: "account", artifactId: f.artifact.id, accountId: f.owner.id,
+        const viewGrant = await db.artifactGrant.create({ data: { principalKind: "account", artifactId: f.artifact.id, accountId: f.owner.id,
             accessLevel: "view", createdByAccountId: another.owner.id } });
         await expect(getWorkflowRun({ accountId: f.owner.id, runId: f.runId })).resolves.toMatchObject({ run: { id: f.runId } });
         await expect(admitWorkflowRun(start())).rejects.toMatchObject({ code: "run_access_denied" });
+        const savedReplay = start({ targetRevision: { headerVersion, bodyVersion } });
+        await expect(inTx(tx => readWorkflowRunRecipientCensusInTx(tx, {
+            actorAccountId: savedReplay.accountId, runId: savedReplay.runId, sourceArtifactId: savedReplay.sourceArtifactId,
+            executionAdmission: savedReplay.executionAdmission,
+        }))).rejects.toMatchObject({ code: "run_access_denied" });
+        await expect(admitWorkflowRun(savedReplay)).rejects.toMatchObject({ code: "run_access_denied" });
+
+        await db.artifactGrant.update({ where: { id: viewGrant.id }, data: { accessLevel: "edit" } });
         await expect(admitWorkflowRun(start({ targetRevision: { headerVersion, bodyVersion: bodyVersion - 1 } })))
             .rejects.toMatchObject({ code: "currentness_conflict" });
         await expect(admitWorkflowRun(start({ targetRevision: { headerVersion, bodyVersion } })))
