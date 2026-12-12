@@ -33,6 +33,7 @@ import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlForm
 
 import { homeGovernanceFailureNotice } from '../governance/homeGovernanceLabels';
 import {
+  homeBillingCatalogPlanId,
   homeBillingPlanName,
   homeBillingSourceLabel,
   type HomeBillingPeopleFilter,
@@ -87,7 +88,7 @@ export function HomeBillingDistributeResetsSheet(
   const gutter = useFlowSheetGutterPx();
   const phoneSheet = useIsBottomSheet();
   // The filter's plan reads by the name this Home gives it; the People page behind this sheet already holds the read.
-  const plans = useHomePlans(scope, true);
+  const plans = useHomePlans(scope, homeBillingCatalogPlanId(filter.planId ?? null) !== null);
   const [metric, setMetric] = React.useState<PlanQuotaMetric>(
     PLAN_QUOTA_MONTH_METRICS[0]!,
   );

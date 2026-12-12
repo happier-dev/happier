@@ -60,6 +60,10 @@ export const HOME_BILLING_SOURCES = [
   'team',
 ] as const;
 
+export function homeBillingCatalogPlanId(planId: string | null): string | null {
+  return planId === HAPPIER_CLOUD_PLANS_CATALOG_V1.free.id ? null : planId;
+}
+
 /**
  * A plan's full name as this Home configured it ("Pro · Always-On"), for a heading; the Cloud's free plan when there
  * is none. `plans` is the Home's own answer (`homePlansRead`): a plan it no longer sells (someone still on it, an old
@@ -69,14 +73,15 @@ export function homeBillingPlanTitle(
   planId: string | null,
   plans: HomePlans | null,
 ): string {
-  if (planId === null || planId === HAPPIER_CLOUD_PLANS_CATALOG_V1.free.id)
+  const catalogPlanId = homeBillingCatalogPlanId(planId);
+  if (catalogPlanId === null)
     return HAPPIER_CLOUD_PLANS_CATALOG_V1.free.name;
   const plan =
-    plans?.plans.find((entry) => entry.id === planId) ??
+    plans?.plans.find((entry) => entry.id === catalogPlanId) ??
     HAPPIER_CLOUD_PLANS_CATALOG_V1.config.plans.find(
-      (entry) => entry.id === planId,
+      (entry) => entry.id === catalogPlanId,
     );
-  return plan?.name ?? planId;
+  return plan?.name ?? catalogPlanId;
 }
 
 /** The same name, short ("Pro"), for lists and lines. */

@@ -28,7 +28,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { HomeAccountStatusGlyph } from './HomeAccountStatusPill';
 import { useHomeConsoleFeatures } from './HomeConsoleNavigation';
 import { isHomeConsoleDestinationAvailable } from './homeConsoleDestinations';
-import { homeBillingPlanName, type HomeBillingPerson } from '../billing/homeBillingPresentation';
+import { homeBillingCatalogPlanId, homeBillingPlanName, type HomeBillingPerson } from '../billing/homeBillingPresentation';
 import { useHomeBillingPlanFacts, useHomePlans } from '../billing/useHomeBillingReads';
 import { homeAdministrationAccountPath } from './homeAdministrationRoutes';
 import { homePagedReadFailureLabel, homeRoleLabel } from './homeGovernanceLabels';
@@ -102,8 +102,11 @@ export const HomePeopleCollectionRail = React.memo(function HomePeopleCollection
         && isHomeConsoleDestinationAvailable('billing', binding.state.projection, features);
     const rosterIds = React.useMemo(() => roster.rows.map((row) => row.accountId), [roster.rows]);
     const planFacts = useHomeBillingPlanFacts(scope, rosterIds, billingOn);
-    const plans = useHomePlans(scope, billingOn);
     const searching = query.trim().length > 0;
+    const needsPlanNames = React.useMemo(() => rosterIds.some(
+        (id) => homeBillingCatalogPlanId(planFacts.byAccountId.get(id)?.planId ?? null) !== null,
+    ), [rosterIds, planFacts.byAccountId]);
+    const plans = useHomePlans(scope, billingOn && !searching && needsPlanNames);
 
     const open = React.useCallback((accountId: string) => {
         const result = runGuardedNavigation(() => router.replace(

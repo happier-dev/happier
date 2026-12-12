@@ -99,6 +99,36 @@ afterEach(() => {
 });
 
 describe('HomeAdministrationBillingScreen', () => {
+    it('reads plan names only when the queue has rows that use them', async () => {
+        const home = await addHome({ plans: true });
+        const freeRow = queueRow('gia', 'Gia Moretti', ['near_limit'], { planId: null, source: null });
+        const paidRow = queueRow('pia', 'Pia Lund', ['past_due']);
+        const plans = homePlansFixture();
+        harness.answer(home, PLANS_PATH, {
+            body: { ...plans, plans: plans.plans.map((plan) => plan.id === paidRow.planId
+                ? { ...plan, name: 'Company Plan' } : plan) },
+        });
+        let items: readonly unknown[] = [];
+        harness.answer(home, QUEUE_PATH, { select: () => ({ body: { items, nextCursor: null } }) });
+        harness.answer(home, RESYNC_PATH, { body: { attempted: 0, changed: 0, failed: 0, recoveryNeeded: 0 } });
+
+        const screen = await renderBilling(home);
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-empty'));
+        const emptyReads = harness.requestsFor(PLANS_PATH).length;
+
+        items = [freeRow];
+        await screen.pressByTestIdAsync('home-billing-resync-all');
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-row:gia'));
+        const freeReads = harness.requestsFor(PLANS_PATH).length;
+
+        items = [freeRow, paidRow];
+        await screen.pressByTestIdAsync('home-billing-resync-all');
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-row:pia'));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Company Plan'));
+        expect(harness.requestsFor(PLANS_PATH)).toHaveLength(1);
+        expect([emptyReads, freeReads]).toEqual([0, 0]);
+    });
+
     it('filters the provider-recovery queue and keeps Resync all available after it clears', async () => {
         const home = await addHome({ plans: true });
         const recovery = queueRow('rui', 'Rui Costa', ['provider_recovery']);
@@ -265,6 +295,18 @@ describe('HomeAdministrationBillingScreen', () => {
 });
 
 describe('Distribute resets', () => {
+    it('does not request the plan catalog for a near-limit-only reset', async () => {
+        const home = await addHome({ plans: true });
+        const scope = createServerAccountScope(home, 'account-ada')!;
+        harness.answer(home, PREVIEW_PATH, { body: { matchCount: 312 } });
+        const screen = await renderScreen(
+            <HomeBillingDistributeResetsSheet scope={scope} filter={{ nearLimit: true }} onViewActivity={vi.fn()}
+                onClose={vi.fn()} setChrome={vi.fn()} />,
+        );
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.billing.bulk.matchCount(count=312)'));
+        expect(harness.requestsFor(PLANS_PATH)).toHaveLength(0);
+    });
+
     it('counts who the filter matches, then applies once per reset with one batch id across a retry', async () => {
         const home = await addHome({ plans: true });
         const scope = createServerAccountScope(home, 'account-ada')!;
@@ -283,6 +325,7 @@ describe('Distribute resets', () => {
         );
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.billing.bulk.matchCount(count=312)'));
         expect(harness.requestsFor(PREVIEW_PATH).at(-1)?.input).toMatchObject({ filter: { planId: 'pro', nearLimit: true } });
+        expect(harness.requestsFor(PLANS_PATH)).toHaveLength(1);
 
         // The amount field as a person types into it (the shared field's own text callback).
         const amountField = screen.tree.findAll((node) => node.props?.testID === 'home-billing-bulk-amount'

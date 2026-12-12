@@ -125,13 +125,22 @@ describe('People rail plan read', () => {
     const BILLING_PEOPLE_PATH = '/v1/home/billing/people/list';
     /** The Home's public plans: how each person's plan is named. */
     const PLANS_PATH = '/v1/plans';
-    const addHome = async (paidPlansEnabled: boolean) => {
+    const addHome = async (paidPlansEnabled: boolean, planId: string | null = null) => {
         const serverId = await home.addHome({ name: 'Studio', serverUrl: 'https://rail-plans.example', accountId: 'account-ada',
             plansEnabled: true, paidPlansEnabled });
         home.answer(serverId, '/v1/home/governance/get', { body: homeGovernanceProjectionFixture() });
         home.answer(serverId, '/v1/home/accounts/list', { body: { items: [homeAccountRowFixture('ada')], nextCursor: null } });
-        home.answer(serverId, BILLING_PEOPLE_PATH, { body: { items: [], nextCursor: null } });
-        home.answer(serverId, PLANS_PATH, { body: homePlansFixture() });
+        const account = homeAccountRowFixture('ada');
+        home.answer(serverId, BILLING_PEOPLE_PATH, { body: {
+            items: [{ accountId: account.accountId, profile: account.profile, homeRole: account.homeRole,
+                status: account.status, planId, source: planId === null ? null : 'polar', planEndsAt: null }],
+            nextCursor: null,
+        } });
+        const plans = homePlansFixture();
+        home.answer(serverId, PLANS_PATH, { body: {
+            ...plans,
+            plans: plans.plans.map((plan) => plan.id === planId ? { ...plan, name: 'Company Plan' } : plan),
+        } });
         return serverId;
     };
 
@@ -143,10 +152,19 @@ describe('People rail plan read', () => {
         expect(home.requestsFor(PLANS_PATH)).toHaveLength(0);
     });
 
-    it("reads each person's plan for an owner of a Home that sells one", async () => {
+    it("reads each person's billing facts without a catalog read when none has a paid plan", async () => {
         const serverId = await addHome(true);
         const screen = await renderScreen(<HomePeopleCollectionRail serverId={serverId} selectedAccountId={null} />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('home-people-rail-row:ada')).toBeTruthy());
         await waitForHomeGovernance(() => expect(home.requestsFor(BILLING_PEOPLE_PATH)).toHaveLength(1));
+        expect(home.requestsFor(PLANS_PATH)).toHaveLength(0);
+    });
+
+    it('uses one catalog read to show the Home’s name for a roster member’s paid plan', async () => {
+        const serverId = await addHome(true, 'pro');
+        const screen = await renderScreen(<HomePeopleCollectionRail serverId={serverId} selectedAccountId={null} />);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Company Plan'));
+        expect(home.requestsFor(BILLING_PEOPLE_PATH)).toHaveLength(1);
+        expect(home.requestsFor(PLANS_PATH)).toHaveLength(1);
     });
 });

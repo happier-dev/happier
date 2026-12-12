@@ -45,6 +45,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import {
   buildHomeBillingQueueSections,
   formatHomeBillingTime,
+  homeBillingCatalogPlanId,
   homeBillingIssueResyncs,
   homeBillingIssueState,
   homeBillingIssueTitle,
@@ -181,7 +182,6 @@ function BillingQueue(props: BillingQueueProps) {
   const { scope } = context;
   const router = useRouter();
   const locale = usePreferredLanguage();
-  const plans = useHomePlans(scope, true);
   const [filter, setFilter] = React.useState<HomeBillingQueueIssue | 'all'>('all');
   const issue = filter === 'all' ? undefined : filter;
   const queue = useHomePagedList<HomeBillingQueueRow, HomeBillingQueueCountsV1>({
@@ -197,6 +197,11 @@ function BillingQueue(props: BillingQueueProps) {
       };
     },
   });
+  const needsPlanNames = React.useMemo(
+    () => queue.rows.some((row) => homeBillingCatalogPlanId(row.planId) !== null),
+    [queue.rows],
+  );
+  const plans = useHomePlans(scope, needsPlanNames);
   const [narrow, setNarrow] = React.useState(false);
   const [resyncing, setResyncing] = React.useState<ReadonlySet<string>>(
     () => new Set(),
