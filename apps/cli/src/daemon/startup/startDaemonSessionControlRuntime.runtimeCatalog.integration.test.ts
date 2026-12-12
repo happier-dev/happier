@@ -129,7 +129,6 @@ import type {
     ConnectedAccountRequestAuthServiceDependencies,
     ConnectedAccountRequestAuthSubject,
 } from '../connectedServices/requestAuth/ConnectedAccountRequestAuthService';
-import type { ConnectedAccountPurposeBindingOwner } from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import {
     computePluginUiArtifactFileSetSha256DigestV1,
     type PluginUiArtifactDigestV1,
@@ -7108,13 +7107,16 @@ describe('startDaemonSessionControlRuntime', () => {
                 headerNames: ['authorization'],
             },
         };
-        const resolveCurrentRequestAuthBinding = vi.fn(async () => ({
+        const resolveCurrentBinding = vi.fn(async () => ({
             ...current,
             legacyServiceKeyedCompatibility: true as const,
         }));
-        const materializeRequestAuthBearer = vi.fn<
-            ConnectedAccountPurposeBindingOwner['materializeRequestAuthBearer']
-        >(async ({ resolved }) => ({ accessToken: `qualified-${resolved.account.accountId}` }));
+        const materializeHeaders = vi.fn<
+            NonNullable<ConnectedAccountRequestAuthSubject['bindingAuthority']>['materializeHeaders']
+        >(async ({ resolved }) => ({
+            headers: { authorization: `Bearer qualified-${resolved.account.accountId}` },
+            facts: {},
+        }));
         const refreshConnectedServiceCredentialForQuota = vi.fn();
         const refreshQualifiedConnectedAccountCredentialForRequestAuth = vi.fn(
             async () => false,
@@ -7158,8 +7160,6 @@ describe('startDaemonSessionControlRuntime', () => {
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
             processEnv: {},
-            resolveCurrentRequestAuthBinding,
-            materializeRequestAuthBearer,
         });
 
         try {
@@ -7167,6 +7167,7 @@ describe('startDaemonSessionControlRuntime', () => {
             if (!dependencies) throw new Error('Expected request-auth broker dependencies');
             const externalSubject = {
                 subjectId: 'agent-session:external',
+                bindingAuthority: { resolveCurrentBinding, materializeHeaders },
                 isCurrent: () => true,
                 registerRedaction: () => undefined,
                 resolvePurposeUse: (candidate) => (
@@ -7181,12 +7182,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 binding,
                 signal: new AbortController().signal,
             })).resolves.toEqual(primary);
-            expect(resolveCurrentRequestAuthBinding).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    subjectId: 'agent-session:external',
-                    binding,
-                }),
-            );
+            expect(resolveCurrentBinding).toHaveBeenCalledWith(expect.objectContaining({ binding }));
             const controlInput = vi
                 .mocked(startDaemonControlServer)
                 .mock.calls.at(-1)?.[0];
@@ -7199,7 +7195,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 purpose: binding.purpose,
             });
             expect(publicLease).toMatchObject({
-                accessToken: 'qualified-external-primary',
+                headers: { authorization: 'Bearer qualified-external-primary' },
                 credentialContext: primary,
             });
             expect(publicLease).not.toHaveProperty(
@@ -7208,11 +7204,11 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(publicLease.credentialContext).not.toHaveProperty(
                 'legacyServiceKeyedCompatibility',
             );
-            expect(materializeRequestAuthBearer).toHaveBeenCalledWith(
+            expect(materializeHeaders).toHaveBeenCalledWith(
                 expect.objectContaining({ binding }),
             );
             expect(
-                materializeRequestAuthBearer.mock.calls.at(-1)?.[0]?.resolved,
+                materializeHeaders.mock.calls.at(-1)?.[0]?.resolved,
             ).toEqual(primary);
             await expect(requestAuth.refreshAfterAuthFailure({
                 subject: externalSubject,
@@ -7234,7 +7230,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 purpose: binding.purpose,
             });
             expect(quotaLease).toMatchObject({
-                accessToken: 'qualified-external-backup',
+                headers: { authorization: 'Bearer qualified-external-backup' },
                 credentialContext: firstRecoverySuccessor,
             });
             await expect(requestAuth.reportQuotaFailure({
@@ -7305,12 +7301,12 @@ describe('startDaemonSessionControlRuntime', () => {
         const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
         let current: typeof initial | typeof replaced = initial;
         let resolverOperational = true;
-        const resolveCurrentRequestAuthBinding = vi.fn(async () => {
+        const resolveCurrentBinding = async () => {
             if (!resolverOperational) {
                 throw new Error('temporary request-auth currentness resolver outage');
             }
             return current;
-        });
+        };
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-1',
             credentials: {
@@ -7335,10 +7331,6 @@ describe('startDaemonSessionControlRuntime', () => {
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
             processEnv: {},
-            resolveCurrentRequestAuthBinding,
-            materializeRequestAuthBearer: vi.fn(async () => ({
-                accessToken: 'qualified-primary',
-            })),
         });
 
         try {
@@ -7357,6 +7349,13 @@ describe('startDaemonSessionControlRuntime', () => {
             };
             const subject = {
                 subjectId: 'agent-session:external-resolver-currentness',
+                bindingAuthority: {
+                    resolveCurrentBinding,
+                    materializeHeaders: async () => ({
+                        headers: { authorization: 'Bearer qualified-primary' },
+                        facts: {},
+                    }),
+                },
                 isCurrent: () => true,
                 registerRedaction: () => undefined,
                 resolvePurposeUse: (candidate) => (
@@ -7438,12 +7437,6 @@ describe('startDaemonSessionControlRuntime', () => {
                 return true;
             },
         );
-        const resolveCurrentRequestAuthBinding = vi.fn(async () => current);
-        const materializeRequestAuthBearer = vi.fn<
-            ConnectedAccountPurposeBindingOwner['materializeRequestAuthBearer']
-        >(async ({ resolved }) => ({
-            accessToken: `qualified-${resolved.credentialRevision}`,
-        }));
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-1',
             credentials: {
@@ -7469,8 +7462,6 @@ describe('startDaemonSessionControlRuntime', () => {
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
             processEnv: {},
-            resolveCurrentRequestAuthBinding,
-            materializeRequestAuthBearer,
         });
 
         try {
@@ -7489,6 +7480,13 @@ describe('startDaemonSessionControlRuntime', () => {
             };
             const subject = {
                 subjectId: 'agent-session:external-direct-refresh',
+                bindingAuthority: {
+                    resolveCurrentBinding: async () => current,
+                    materializeHeaders: async ({ resolved }) => ({
+                        headers: { authorization: `Bearer qualified-${resolved.credentialRevision}` },
+                        facts: {},
+                    }),
+                },
                 isCurrent: () => true,
                 registerRedaction: () => undefined,
                 resolvePurposeUse: (candidate) => (
@@ -7527,7 +7525,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 subject,
                 purpose: binding.purpose,
             })).resolves.toMatchObject({
-                accessToken: `qualified-${refreshed.credentialRevision}`,
+                headers: { authorization: `Bearer qualified-${refreshed.credentialRevision}` },
                 credentialContext: refreshed,
             });
         } finally {
@@ -7589,10 +7587,6 @@ describe('startDaemonSessionControlRuntime', () => {
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
             processEnv: {},
-            resolveCurrentRequestAuthBinding: vi.fn(async () => resolved),
-            materializeRequestAuthBearer: vi.fn(async () => ({
-                accessToken: 'qualified-primary',
-            })),
         });
 
         try {
@@ -7611,6 +7605,13 @@ describe('startDaemonSessionControlRuntime', () => {
             };
             const subject = {
                 subjectId: 'agent-session:external-direct-backoff',
+                bindingAuthority: {
+                    resolveCurrentBinding: async () => resolved,
+                    materializeHeaders: async () => ({
+                        headers: { authorization: 'Bearer qualified-primary' },
+                        facts: {},
+                    }),
+                },
                 isCurrent: () => true,
                 registerRedaction: () => undefined,
                 resolvePurposeUse: (candidate) => (
