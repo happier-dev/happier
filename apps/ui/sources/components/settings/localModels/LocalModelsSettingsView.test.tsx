@@ -243,6 +243,9 @@ describe('LocalModelsSettingsView', () => {
         expect(byTestId(tree, 'local-models-offline').length).toBeGreaterThan(0);
         expect(byTestId(tree, 'local-models-choose-another').length).toBeGreaterThan(0);
         expect(byTestId(tree, 'local-models-installed-empty')).toHaveLength(0);
+        // Nothing was read before it went away: the published catalog still lists, with nothing to press.
+        expect(byTestId(tree, `local-model-${BIREFNET_LITE_MODEL_PACK_ID}`).length).toBeGreaterThan(0);
+        expect(byTestId(tree, `local-model-${BIREFNET_LITE_MODEL_PACK_ID}-more`)).toEqual([]);
         expect(catalogReads()).toEqual([]);
     });
 

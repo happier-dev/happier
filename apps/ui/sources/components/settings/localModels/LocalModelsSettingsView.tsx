@@ -111,7 +111,7 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
             statuses: hasTarget ? activeCatalog.state.statuses : [],
             statusUnavailable: !targetOnline || activeCatalog.state.errorCode !== null,
             actionError: activeCatalog.state.actionError,
-            catalogOnly: !hasTarget,
+            catalogOnly: !hasTarget || (!targetOnline && activeCatalog.state.statuses.length === 0),
         });
         if (!speechOnly) return built;
         const installed = built.installed.filter((item) => SPEECH_TASKS.has(item.task));
