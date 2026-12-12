@@ -62,6 +62,7 @@ import {
   sealWorkflowCheckpointStoredEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1,
+  type JsonValue,
   type WorkflowExecutionCorrespondenceV1,
   type WorkflowProgressEnvelopeV1,
   type WorkflowDefinitionV1,
@@ -360,7 +361,7 @@ async function commandOutputAdmissionFixture(mode: 'plain' | 'e2ee', fault?: 're
   const binding = { v: 1 as const, purpose: 'invocation_progress' as const, accountId, runId,
     recordId: row.index.id, sequence: row.index.sequence, parentRecordId: row.index.parentRecordId,
     memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt };
-  const input = actionId === 'machines.command.run' ? { command: 'fixed command' }
+  const input: Record<string, JsonValue> = actionId === 'machines.command.run' ? { command: 'fixed command' }
     : { serverId: 'home', machineId, target: { kind: 'current', serviceId: 'service', expectedGeneration: 'generation' },
       mode: 'exec', argv: ['tool', 'fixed-argument'] };
   const execution = { kind: 'action' as const, actionId, actionRequestId: 'command-request',
@@ -1659,7 +1660,7 @@ describe('production workflow coordinator', () => {
     const fixture = await commandOutputAdmissionFixture('plain', undefined, '0', 'machines.services.exec');
     await fixture.store.commitFact({ key: fixture.key, lifecycle: 'admitting', execution: fixture.execution });
     fixture.boundary.requestControl('cancel_requested');
-    const result = outcome === 'finite' ? { exitCode: -1, stdout: 'before Stop', stderr: '' } : { kind: 'outcome_unknown' };
+    const result: JsonValue = outcome === 'finite' ? { exitCode: -1, stdout: 'before Stop', stderr: '' } : { kind: 'outcome_unknown' };
     const settlement = fixture.store.commitFact({ key: fixture.key, lifecycle: 'cancelled', reason: 'command_cancelled', result });
     if (outcome === 'finite') {
       await expect(settlement).resolves.toMatchObject({ lifecycle: 'cancelled', result });
