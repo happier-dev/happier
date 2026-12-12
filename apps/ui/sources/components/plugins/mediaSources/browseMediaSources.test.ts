@@ -111,7 +111,16 @@ it('browses the approved Iconify sets and keeps starter art available with the H
         const url = new URL(String(input));
         if (url.origin !== 'https://icons.example.test') return fetchBrowser(input, init);
         calls.push(url);
-        if (url.pathname === '/search') return Response.json({ icons: ['lucide:arrow-left', 'unknown:arrow-left'] });
+        if (url.pathname === '/search') {
+            if (url.searchParams.get('query') === 'letter') {
+                const start = Number(url.searchParams.get('start'));
+                const limit = Math.min(128, Number(url.searchParams.get('limit')));
+                if (start >= limit) return new Response('Bad request', { status: 400 });
+                return Response.json({ start, limit, total: limit,
+                    icons: Array.from({ length: limit - start }, (_, index) => `lucide:letter-${index + start}`) });
+            }
+            return Response.json({ icons: ['lucide:arrow-left', 'unknown:arrow-left'] });
+        }
         if (url.pathname === '/lucide.json') return Response.json({ prefix: 'lucide', width: 24, height: 24,
             icons: { 'arrow-left': { body: '<path d="M0 0L24 24"/>' } } });
         if (url.pathname === '/lucide/arrow-left.svg') return new Response(svg);
@@ -144,6 +153,16 @@ it('browses the approved Iconify sets and keeps starter art available with the H
             kind: 'bytes', mediaType: 'image/svg+xml', contentBase64: Buffer.from(svg).toString('base64'), rights: { label: 'ISC' },
         });
 
+        const firstPage = await browse({ op: 'search', ...icons, query: 'letter' });
+        if (firstPage.kind !== 'results') throw new Error('Expected the first search page');
+        expect(firstPage.items).toHaveLength(64);
+        expect(firstPage.nextCursor).toBe('64');
+        const lastPage = await browse({ op: 'search', ...icons, query: 'letter', cursor: firstPage.nextCursor });
+        if (lastPage.kind !== 'results') throw new Error('Expected the last search page');
+        expect(new Set([...firstPage.items, ...lastPage.items].map(item => item.itemRef)).size).toBe(128);
+        expect(lastPage.nextCursor).toBeUndefined();
+        const publicRequests = calls.length;
+
         setHomeEnabled(false);
         expect(await browse({ op: 'sources', kinds: ['icon'] })).toMatchObject({ sources: [{ ...starter, offline: true }] });
         expect(await browse({ op: 'acquire', ...icons, itemRef: 'lucide:arrow-left' })).toEqual({ kind: 'refused', code: 'media_source_unavailable' });
@@ -152,7 +171,7 @@ it('browses the approved Iconify sets and keeps starter art available with the H
         expect(local.collections?.map(collection => [collection.id, collection.itemCount])).toEqual([['lucide', 12], ['ph', 12], ['heroicons', 12]]);
         expect(local.items).toHaveLength(12);
         expect(await browse({ op: 'acquire', ...starter, itemRef: 'lucide:arrow-left' })).toMatchObject({ kind: 'bytes', mediaType: 'image/svg+xml' });
-        expect(calls.map(url => url.pathname)).toEqual(['/search', '/lucide.json', '/lucide/arrow-left.svg']);
+        expect(calls).toHaveLength(publicRequests);
     } finally {
         iconifyBoundary.mockRestore();
         if (serverId) deleteServerFeaturesSnapshot({ serverId });

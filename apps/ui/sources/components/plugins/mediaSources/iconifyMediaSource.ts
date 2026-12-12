@@ -78,7 +78,8 @@ export function createIconifyMediaSource(configuredEndpoint?: string) {
                 url.searchParams.set('query', text);
                 url.searchParams.set('prefixes', collection ?? prefixes);
                 if (offset > 0) url.searchParams.set('start', String(offset));
-                url.searchParams.set('limit', String(Math.min(offset + searchWindow, searchLimit)));
+                // Ask for one extra result: an endpoint can cap its reported limit before the documented maximum.
+                url.searchParams.set('limit', String(Math.min(offset + searchWindow + 1, searchLimit)));
             } else if (collection) {
                 url.searchParams.set('prefix', collection);
             }
@@ -91,7 +92,7 @@ export function createIconifyMediaSource(configuredEndpoint?: string) {
                 ])].map(name => `${collection}:${name}`);
                 // The collection API returns a whole set of names, while search returns the upstream result window.
                 // Use the Iconify search service's default window size for collection pages too.
-                const page = text ? catalog : catalog.slice(offset, offset + searchWindow);
+                const page = text ? catalog.slice(0, searchWindow) : catalog.slice(offset, offset + searchWindow);
                 const items = page.flatMap(iconResult).filter(item => !collection || item.collection === collection);
                 const grouped = new Map<string, Item[]>();
                 for (const item of items) {
@@ -108,7 +109,7 @@ export function createIconifyMediaSource(configuredEndpoint?: string) {
                 }));
                 const previewByPrefix = new Map(previews);
                 const next = offset + page.length;
-                const hasMore = text ? record.total === record.limit && next < searchLimit : next < catalog.length;
+                const hasMore = text ? catalog.length > page.length : next < catalog.length;
                 return { kind: 'results', collections, items: items.map(item => {
                     const parsed = identity(item.itemRef)!;
                     const set = previewByPrefix.get(parsed.collection.id);
