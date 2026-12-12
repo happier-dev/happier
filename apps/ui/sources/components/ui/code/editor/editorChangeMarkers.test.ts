@@ -32,6 +32,15 @@ describe('editor change markers from canonical review units', () => {
             .toMatchObject([{ key: markers[0]!.key, startLine: 2, endLine: 2 }]);
         expect(rederiveEditorChangeMarkers(seed, seed, markers)).toMatchObject(markers);
     });
+    it('reverts the tracked occurrence after edits around adjacent identical lines', () => {
+        const markers = buildEditorChangeMarkers('file.ts', 'staged', '@@ -3 +3 @@\n-b\n+new\n');
+        const seed = 'd\nd\nnew\nnew\nc\na\nold\n';
+        const draft = 'd\nd\nold\nnew\nnew\nc\n';
+
+        const rederived = rederiveEditorChangeMarkers(seed, draft, markers);
+        expect(rederived).toMatchObject([{ key: markers[0]!.key, startLine: 4, endLine: 4 }]);
+        expect(revertEditorChangeInDraft(draft, rederived![0]!)).toEqual({ ok: true, text: 'd\nd\nold\nb\nnew\nc\n' });
+    });
     it('retains the selected review owner layer keys rather than rebuilding combined keys', () => {
         const units = buildReviewUnits('file.ts', 'staged', diff);
         const markers = buildEditorChangeMarkers('file.ts', null, diff, units);

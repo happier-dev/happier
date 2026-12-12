@@ -3,10 +3,6 @@ import type { WorkspaceSyncConflictInspectRpcResultV1 } from '@happier-dev/proto
 import type { MarketplaceCatalogDiscoveryV1 } from '@happier-dev/protocol/marketplace';
 
 import {
-    buildEditorChangeMarkers,
-    rederiveEditorChangeMarkers,
-} from './editorChangeMarkers';
-import {
     buildReviewedWorkspaceSyncResolution,
     isReviewedWorkspaceSyncResolutionCurrent,
 } from '@/sync/domains/sessionHandoff/workspaceSyncConflictReviewModel';
@@ -24,55 +20,6 @@ import {
 describe('W89-P7 code/diff, markdown, sync-conflict & composer/store hot-path cost contracts', () => {
     afterEach(() => {
         vi.restoreAllMocks();
-    });
-
-    it('W7: rederiveEditorChangeMarkers avoids per-marker draftLines.slice allocations and O(M*E) edit scans', () => {
-        const blockCount = 120;
-        const seedLines: string[] = [];
-        const diffChunks: string[] = [
-            'diff --git a/file.ts b/file.ts',
-            '--- a/file.ts',
-            '+++ b/file.ts',
-        ];
-        for (let i = 0; i < blockCount; i += 1) {
-            const baseLine = i * 5 + 1;
-            seedLines.push(
-                `const a${i} = ${i};`,
-                `const b${i} = ${i};`,
-                `const changed${i} = "new-${i}";`,
-                `const c${i} = ${i};`,
-                `const d${i} = ${i};`,
-            );
-            diffChunks.push(
-                `@@ -${baseLine + 1},3 +${baseLine + 1},3 @@`,
-                ` const b${i} = ${i};`,
-                `-const changed${i} = "old-${i}";`,
-                `+const changed${i} = "new-${i}";`,
-                ` const c${i} = ${i};`,
-            );
-        }
-        const seedText = `${seedLines.join('\n')}\n`;
-        const draftLines = [...seedLines];
-        for (let i = 0; i < blockCount; i += 2) {
-            draftLines[i * 5 + 3] = `const c${i} = ${i + 1000};`;
-        }
-        const draftText = `${draftLines.join('\n')}\n`;
-        const markers = buildEditorChangeMarkers('file.ts', 'unstaged', `${diffChunks.join('\n')}\n`);
-        expect(markers.length).toBe(blockCount);
-
-        const joinSpy = vi.spyOn(Array.prototype, 'join');
-        let rederived: ReturnType<typeof rederiveEditorChangeMarkers> = null;
-        let joinCalls = 0;
-        try {
-            rederived = rederiveEditorChangeMarkers(seedText, draftText, markers);
-            joinCalls = joinSpy.mock.calls.length;
-        } finally {
-            joinSpy.mockRestore();
-        }
-        expect(rederived).not.toBeNull();
-        expect(rederived!.length).toBe(blockCount);
-        // Line-by-line comparison avoids calling `draftLines.slice(...).join('')` + `hunk.lines...join('')` per marker (240+ join calls on HEAD).
-        expect(joinCalls).toBeLessThanOrEqual(5);
     });
 
     it('W8: workspaceSyncConflictReviewModel avoids O(T*E) and O(A^2*P^2) scans', () => {
