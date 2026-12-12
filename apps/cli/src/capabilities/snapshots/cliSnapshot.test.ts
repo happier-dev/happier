@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, afterAll } from 'vitest';
 import { mkdirSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { projectMachineAgentsDetectResponse, resolveMachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 
 import { detectCliSnapshotOnDaemonPath, invalidateCliSnapshots, probeAgentCliForInstall } from './cliSnapshot';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -764,6 +765,7 @@ describe('detectCliSnapshotOnDaemonPath', () => {
       const initial = await detectCliSnapshotOnDaemonPath({ includeLoginStatus: true, requestedCliNames: ['codex'] });
       expect(initial.clis.codex.available).toBe(true);
       expect(initial.clis.codex.isLoggedIn).toBe(false);
+      expect(initial.clis.codex.signIn?.status).toBe('signedOut');
       expect(initial.clis.codex.authStatus).toMatchObject({
         state: 'logged_out',
         reason: 'missing_credentials',
@@ -785,6 +787,7 @@ describe('detectCliSnapshotOnDaemonPath', () => {
       const refreshed = await detectCliSnapshotOnDaemonPath({ includeLoginStatus: true, requestedCliNames: ['codex'], bypassCache: true });
       expect(refreshed.clis.codex.available).toBe(true);
       expect(refreshed.clis.codex.isLoggedIn).toBe(true);
+      expect(refreshed.clis.codex.signIn?.status).toBe('signedIn');
       expect(refreshed.clis.codex.authStatus).toMatchObject({
         state: 'logged_in',
         method: 'oauth_cli',
@@ -958,6 +961,7 @@ describe('detectCliSnapshotOnDaemonPath', () => {
       const snapshot = await detectCliSnapshotOnDaemonPath({ includeLoginStatus: true, requestedCliNames: ['opencode'] });
       expect(snapshot.clis.opencode.available).toBe(true);
       expect(snapshot.clis.opencode.isLoggedIn).toBe(true);
+      expect(snapshot.clis.opencode.signIn?.status).toBe('signedIn');
       expect(snapshot.clis.opencode.authStatus).toMatchObject({
         state: 'logged_in',
         method: 'oauth_cli',
@@ -966,6 +970,33 @@ describe('detectCliSnapshotOnDaemonPath', () => {
       });
     },
   );
+
+  it.skipIf(process.platform === 'win32')('does not turn an empty OpenCode credential inventory into a launch refusal', async () => {
+    const binDir = join(workDir, 'bin');
+    mkdirSync(binDir, { recursive: true });
+    makeExecutableShim({ dir: binDir, name: 'opencode', stdout: [
+      'if [ "$1" = "auth" ] && [ "$2" = "list" ]; then',
+      '  echo "0 credentials"',
+      '  exit 0',
+      'fi',
+      'echo "2.5.1"',
+    ].join('\n') });
+    setEnv('PATH', binDir);
+    nativeRuntime ??= await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController });
+
+    const snapshot = await detectCliSnapshotOnDaemonPath({ includeLoginStatus: true, requestedCliNames: ['opencode'] });
+    const data = buildCliCapabilityData({
+      request: { id: 'cli.opencode', params: { includeLoginStatus: true } },
+      entry: snapshot.clis.opencode,
+    });
+    expect(data.authStatus).toMatchObject({ state: 'logged_out', reason: 'missing_credentials' });
+    const inventory = projectMachineAgentsDetectResponse({
+      agents: [{ agentId: 'opencode', title: 'OpenCode' }],
+      response: { protocolVersion: 1, results: { 'cli.opencode': { ok: true, data } } },
+    });
+    expect(inventory.items).toHaveLength(1);
+    expect(resolveMachineAgentExecutionStateV1(inventory.items[0]!)).toBe('unknown');
+  });
 
   it('detects Kilo from the canonical `kilo` binary', async () => {
     const binDir = join(workDir, 'bin');

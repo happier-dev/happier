@@ -503,13 +503,16 @@ async function detectTmuxVersion(params: { resolvedPath: string; env: NodeJS.Pro
 }
 
 /** Sign-in for detection is the same held fact the spawn path reads (P03 S4), never a second probe path. */
-async function detectCliAuthStatus(params: { name: DetectCliName; resolvedPath: string; timeoutMs: number; env: NodeJS.ProcessEnv; cwd: string; fresh: boolean; sessionSource?: 'cloud' }): Promise<CliAuthStatus | null> {
+async function detectCliAuthStatus(params: { name: DetectCliName; resolvedPath: string; timeoutMs: number; env: NodeJS.ProcessEnv; cwd: string; fresh: boolean; sessionSource?: 'cloud' }): Promise<Readonly<{
+    status: CliAuthStatus | null;
+    observesLocalCredentials: boolean;
+}>> {
     const agent = readCurrentContributionRegistry().agentDefinitionsById.get(params.name);
     const declared = await readCurrentCatalogHook(params.name, async (entry) => ({
         nativeHome: (await entry.getConnectedServiceStateSharingDescriptor?.())?.nativeHome,
         authSpec: await entry.getCliAuthSpec?.() ?? null,
     })).catch(() => null);
-    return await readHeldNativeAgentCliAuthStatus({
+    const status = await readHeldNativeAgentCliAuthStatus({
         agentId: params.name,
         resolvedPath: params.resolvedPath,
         timeoutMs: params.timeoutMs,
@@ -521,6 +524,7 @@ async function detectCliAuthStatus(params: { name: DetectCliName; resolvedPath: 
         fresh: params.fresh,
         ...(params.sessionSource ? { sessionSource: params.sessionSource } : {}),
     });
+    return { status, observesLocalCredentials: declared?.authSpec?.observesLocalCredentials === true };
 }
 
 async function resolveCliPathForName(
@@ -700,8 +704,12 @@ export async function detectCliSnapshotOnDaemonPath(data: DetectCliRequest, fact
                         source: 'command',
                     } satisfies CliAuthStatus;
                 }
-                return authStatusResult;
+                return authStatusResult?.status ?? null;
             })();
+            // An empty local credential inventory cannot reject an effective launch route.
+            const observedLocalCredentials = authStatusResult !== CLI_SNAPSHOT_PROBE_TIMEOUT && authStatusResult?.observesLocalCredentials;
+            const signInStatus = authStatus?.state === 'logged_in' ? 'signedIn'
+                : authStatus?.state === 'logged_out' && !observedLocalCredentials ? 'signedOut' : 'unknown';
 
             const isLoggedIn = includeLoginStatus
                 ? (authStatus?.state === 'logged_in'
@@ -719,7 +727,7 @@ export async function detectCliSnapshotOnDaemonPath(data: DetectCliRequest, fact
                 installed: true,
                 ...setupFacts,
                 signIn: {
-                    status: authStatus?.state === 'logged_in' ? 'signedIn' : authStatus?.state === 'logged_out' ? 'signedOut' : 'unknown',
+                    status: signInStatus,
                     loginSupport: setupFacts.signIn.loginSupport,
                     ...(typeof authStatus?.accountLabel === 'string' ? { accountLabel: authStatus.accountLabel } : {}),
                 },
