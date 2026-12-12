@@ -328,6 +328,7 @@ export const BROWSER_RUNTIME_ACTION_TITLES: Readonly<Partial<Record<RuntimeActio
 
 /** How an agent calls these Actions; people read only the descriptions above in Settings and forms. */
 export const BROWSER_RUNTIME_ACTION_AGENT_GUIDANCE: Readonly<Partial<Record<RuntimeActionIdV1, string>>> = Object.freeze({
+  'browser.view.open': 'Follow the person’s browser choice. Otherwise, when the task needs an existing sign-in, choose Your Chrome tab group with engineOverride="userBrowser". For other tasks choose Managed browser with engineOverride="managed". Say which browser you chose in the Session transcript. If the selected browser is unavailable, report the reason.',
   'browser.context.attachToComposer': 'source="activePage" captures and attaches the exact mounted page, qualified by browserSessionId, viewId and navigationGeneration.',
 });
 
