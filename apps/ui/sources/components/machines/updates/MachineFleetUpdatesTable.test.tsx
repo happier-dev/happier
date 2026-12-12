@@ -128,4 +128,9 @@ it('says "Not checked yet" once: a narrow row says it only while other Machines 
   const some = await renderNarrow([row('fresh', {}), row('hetzner', { security: 1, all: 2, checkedAt: CHECKED })]);
   expect(some.getTextContent()).toContain(`Linux · ${notChecked}`);
   await some.unmount();
+  // An offline Machine in a fleet nobody has checked: the row says it's offline, and not "not checked" again.
+  const offline = await renderNarrow([row('away', { online: false })]);
+  expect(offline.getTextContent()).toContain(`Linux · ${t('machineDetailPage.offline')}`);
+  expect(offline.getTextContent()).not.toContain(t('machineFleetUpdates.offline'));
+  await offline.unmount();
 });

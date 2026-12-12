@@ -41,10 +41,11 @@ function known(row: FleetUpdatesRow): boolean {
 
 /**
  * The phone's byline: the Machine's system, then the same facts as the table's columns, in one line. While no Machine
- * of the fleet has answered, the page's count line says "Not checked yet" once and the rows don't repeat it.
+ * of the fleet has answered, the page's count line says "Not checked yet" once and the rows don't repeat it; an offline
+ * row then says only that it's offline.
  */
 function describeFacts(row: FleetUpdatesRow, fleetChecked: boolean): string | null {
-  if (row.online === false) return t(`${s}.offline`);
+  if (row.online === false) return fleetChecked ? t(`${s}.offline`) : t('machineDetailPage.offline');
   if (!known(row)) return fleetChecked ? t(`${s}.notChecked`) : null;
   return [
     row.security === null ? null : t(`${s}.security`, { count: row.security }),
