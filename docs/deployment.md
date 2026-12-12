@@ -6311,6 +6311,18 @@ cannot edit this value.
 - Deployment-supplied `HAPPIER_PLANS__OVERRIDES` can set fields at or above the Cloud catalog. Schedule reductions through the Home Plans editor so affected Accounts get notice.
 - Account and Team subscriber caps can be set in the Home Plans editor. The version 1 override stores `subscriberCaps` in the active and scheduled snapshots so a scheduled cap takes effect with its snapshot. A legacy top-level `subscriberCaps` applies to both snapshots.
 
+An eligible Home can enable yearly Plus on the web by adding
+`{ "planId": "plus", "interval": "year", "productId": "<Polar UUID>" }` to
+`polar.planPrices`. The bound Polar product must recur once per year at USD 69
+and carry the product metadata `happier_kind=plus` and `happier_interval=year`.
+That metadata lets the Home recognize paid terms after the offer binding is
+removed. Leave the entry out to keep the offer and checkout off. Included
+allowances still reset monthly. Store mappings remain monthly.
+
+Polar handles refunds and renewal reminders. Before enabling the binding for
+customers, confirm the Polar organization's renewal reminder setting and verify
+its timing against the applicable renewal obligations.
+
 ### Removing the former Lite offer
 
 On the carrying Cloud deployment, keep `HAPPIER_PLANS__CONFIG=cloud` and remove

@@ -138,6 +138,134 @@ describe("Polar billing end to end on a real database", () => {
         return app;
     }
 
+    it("buys yearly Plus, resets allowances monthly, switches in both directions and keeps the paid term with the offer removed", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const fake = createFakePolar();
+        const checkoutId = randomUUID();
+        const monthlyId = randomUUID();
+        const yearlyId = randomUUID();
+        const monthly = { ...PLUS.prices[0], polarProductId: monthlyId };
+        const yearly = { interval: "year", amountMinor: 6900, currency: "usd", polarProductId: yearlyId };
+        const plan = { ...PLUS, limits: { ...PLUS.limits, hostedAnalyticsEventsPerMonth: 100 }, prices: [monthly] };
+        const config = (mapped: boolean) => JSON.stringify({
+            v: 1, graceDays: 0, plans: [{ ...plan, prices: mapped ? [monthly, yearly] : [monthly] }],
+            teams: null, supporter: null,
+        });
+        const subscriptionStart = "2026-03-01T00:00:00Z";
+        const annualEnd = "2027-03-01T00:00:00Z";
+        const sub = subscription(account.id, "plus", {
+            product_id: yearlyId, recurring_interval: "year", recurring_interval_count: 1, amount: 6900, currency: "usd",
+            discount_id: null, current_period_start: subscriptionStart, current_period_end: annualEnd,
+            product: { metadata: { happier_kind: "plus", happier_interval: "year" } },
+        });
+        let checkoutStatus = "open";
+        const changes: Record<string, unknown>[] = [];
+        const app = await buildApp({ ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: config(false) }, async (input, init) => {
+            const { pathname } = new URL(String(input));
+            if (pathname === "/v1/checkouts/" && init?.method === "POST") {
+                expect(JSON.parse(String(init.body)).products).toEqual([yearlyId]);
+                return Response.json({ id: checkoutId, url: "https://buy.polar.sh/session" });
+            }
+            if (pathname === `/v1/checkouts/${checkoutId}`) {
+                return Response.json({ status: checkoutStatus, product_id: yearlyId, external_customer_id: account.id });
+            }
+            if (pathname === `/v1/subscriptions/${sub.id}` && init?.method === "PATCH") {
+                const change = JSON.parse(String(init.body));
+                changes.push(change);
+                if (change.proration_behavior === "next_period") sub.pending_update = { product_id: change.product_id };
+                else if (change.pending_update === null) sub.pending_update = null;
+                else if (change.product_id === yearlyId) Object.assign(sub, {
+                    product_id: yearlyId, recurring_interval: "year", amount: 6900,
+                    current_period_end: "2028-03-01T00:00:00Z",
+                    product: { metadata: { happier_kind: "plus", happier_interval: "year" } },
+                });
+                return Response.json(sub);
+            }
+            if (pathname === "/v1/events/" || pathname === "/v1/disputes/") {
+                const items = pathname === "/v1/events/" ? fake.state.orders.map(item => ({
+                    name: "order.paid", source: "system", timestamp: item.created_at, metadata: { order_id: item.id },
+                })) : [];
+                return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
+            }
+            return fake.fetchImpl(input, init);
+        });
+        const headers = { "x-test-user-id": account.id };
+        const post = (url: string, payload: object) => app.inject({ method: "POST", url, headers, payload });
+        const read = async () => {
+            const response = await app.inject({ method: "GET", url: "/v1/account/plan?includeQuota=1", headers });
+            expect(response.statusCode, response.body).toBe(200);
+            return AccountPlanResponseV1Schema.parse(response.json());
+        };
+        const open = () => post("/v1/billing/checkout", {
+            product: "plan:plus:year", returnUrl: "https://app.happier.dev/settings/plan",
+        });
+        const check = () => post("/v1/billing/refresh", { checkoutId });
+        const switchTo = (interval: "month" | "year") => post("/v1/billing/plan-switch", { offerId: "plus", interval });
+        const estimate = (interval: "month" | "year") => app.inject({
+            method: "GET", url: `/v1/billing/plan-switch/estimate?product=plan:plus:${interval}`, headers,
+        });
+        try {
+            vi.setSystemTime(new Date("2026-03-15T00:00:00Z"));
+            const prices = async () => (await read()).offers?.plans.find(item => item.id === "plus")?.prices;
+            expect((await prices())?.map(price => price.interval)).toEqual(["month"]);
+            expect((await open()).statusCode).toBe(404);
+            process.env.HAPPIER_PLANS__CONFIG = config(true);
+            expect(await prices()).toMatchObject([{ interval: "month", amountMinor: 699 }, { interval: "year", amountMinor: 6900 }]);
+            expect((await open()).json()).toMatchObject({ checkoutId });
+            expect((await check()).json()).toMatchObject({ checkoutReceipt: { status: "pending" } });
+            checkoutStatus = "succeeded";
+            fake.state.subscriptions.push(sub);
+            fake.state.orders.push({
+                ...order(account.id, "plus", "paid"), paid: true, product_id: yearlyId, checkout_id: checkoutId,
+                customer: { external_id: account.id },
+            });
+            expect((await check()).json()).toMatchObject({ checkoutReceipt: { status: "settled" } });
+            await db.hostedUsageBucket.create({ data: {
+                ownerKind: "account", ownerId: account.id, period: "2026-03", metric: "analytics_events", settled: 12,
+            } });
+            const annual = { id: "plus", interval: "year", endsAt: Date.parse(annualEnd), renews: true };
+            const before = await read();
+            expect(before.plan).toMatchObject(annual);
+            expect(before.limits).toMatchObject(plan.limits);
+            expect(before.quota?.meters).toContainEqual(expect.objectContaining({ metric: "analytics_events", used: 12 }));
+            vi.setSystemTime(new Date("2026-04-01T00:00:00Z"));
+            const after = await read();
+            expect(after.plan).toMatchObject(annual);
+            expect(after.quota?.meters).toContainEqual(expect.objectContaining({ metric: "analytics_events", used: 0 }));
+            expect((await estimate("month")).json()).toMatchObject({
+                estimate: { amountMinor: 0, currency: "usd", startsAt: new Date(annualEnd).toISOString() },
+            });
+            expect((await switchTo("month")).statusCode).toBe(200);
+            expect(changes.at(-1)).toEqual({ product_id: monthlyId, proration_behavior: "next_period" });
+            expect((await read()).plan).toMatchObject({ ...annual, nextInterval: "month" });
+            expect((await switchTo("year")).statusCode).toBe(200);
+            expect(changes.at(-1)).toEqual({ pending_update: null });
+            expect((await read()).plan?.nextInterval).toBeUndefined();
+            expect((await switchTo("month")).statusCode).toBe(200);
+            vi.setSystemTime(new Date("2027-03-15T00:00:00Z"));
+            Object.assign(sub, {
+                product_id: monthlyId, recurring_interval: "month", amount: 699, pending_update: null,
+                current_period_start: annualEnd, current_period_end: "2027-04-01T00:00:00Z",
+                product: { metadata: { happier_kind: "plus" } },
+            });
+            await post("/v1/billing/refresh", {});
+            expect((await read()).plan).toMatchObject({ id: "plus", renews: true, endsAt: Date.parse("2027-04-01T00:00:00Z") });
+            expect((await estimate("year")).json()).toMatchObject({ estimate: { amountMinor: 6517, currency: "usd" } });
+            expect((await switchTo("year")).statusCode).toBe(200);
+            expect(changes.at(-1)).toEqual({ product_id: yearlyId, proration_behavior: "prorate" });
+            expect((await read()).plan).toMatchObject({ id: "plus", interval: "year", renews: true });
+            sub.cancel_at_period_end = true;
+            process.env.HAPPIER_PLANS__CONFIG = config(false);
+            expect((await check()).statusCode).toBe(200);
+            expect((await read()).plan).toMatchObject({ id: "plus", interval: "year", renews: false, endsAt: Date.parse("2028-03-01T00:00:00Z") });
+            expect((await prices())?.map(price => price.interval)).toEqual(["month"]);
+            expect((await open()).statusCode).toBe(404);
+        } finally {
+            vi.useRealTimers();
+            await app.close();
+        }
+    });
+
     it("reports only the Voice Pack settled for the checkout being checked", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const other = await db.account.create({ data: { encryptionMode: "plain" } });

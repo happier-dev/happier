@@ -223,6 +223,7 @@ export const HomeBillingPersonGetResultV1Schema = lazyZodSchema(() => z.strictOb
   providerFactsVerified: z.boolean(),
   providerPlans: z.array(z.strictObject({
     planId: z.string(), source: z.string(),
+    interval: z.optional(z.enum(['month', 'year'])),
     endsAt: z.nullable(z.number().check(z.int(), z.minimum(0))),
     renews: z.boolean(),
   })),

@@ -66,7 +66,10 @@ const PolarSubscriptionSchema = z.object({
     product_id: z.optional(z.string()),
     recurring_interval: z.nullish(z.string()),
     units: z.nullish(z.int().check(z.minimum(1))),
-    pending_update: z.nullish(z.object({ units: z.nullish(z.int().check(z.minimum(1))) })),
+    pending_update: z.nullish(z.object({
+        units: z.nullish(z.int().check(z.minimum(1))),
+        product_id: z.nullish(z.string()),
+    })),
     recurring_interval_count: z.nullish(z.number()),
     current_period_start: z.nullish(z.string()),
     amount: z.nullish(z.number()),
@@ -211,6 +214,7 @@ type PolarAccountSessionClient = Readonly<{
     }>): Promise<z.infer<typeof PolarCheckoutSchema>>;
     createCustomerSession(accountId: string): Promise<string>;
     changeSubscriptionProduct(subscriptionId: string, productId: string, effectiveAt?: 'now' | 'renewal'): Promise<void>;
+    clearPendingSubscriptionUpdate(subscriptionId: string): Promise<void>;
     changeSubscriptionUnits(subscriptionId: string, units: number, proration?: PolarUnitProration): Promise<{ units: number }>;
     revokeSubscription(subscriptionId: string): Promise<void>;
     cancelSubscriptionAtPeriodEnd(subscriptionId: string): Promise<void>;
@@ -403,6 +407,11 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
             await request(`/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
                 version: POLAR_API_VERSION, method: "PATCH",
                 body: { product_id: productId, proration_behavior: effectiveAt === 'renewal' ? 'next_period' : 'prorate' },
+            });
+        },
+        async clearPendingSubscriptionUpdate(subscriptionId) {
+            await request(`/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
+                version: POLAR_API_VERSION, method: "PATCH", body: { pending_update: null },
             });
         },
         changeSubscriptionUnits,

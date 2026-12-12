@@ -50,6 +50,21 @@ function read(overlay: unknown, providers: NodeJS.ProcessEnv = { POLAR_ACCESS_TO
 }
 
 describe("Cloud deployment product mappings", () => {
+    it("binds the yearly price only to Plus and only for Polar", () => {
+        const providers = { POLAR_ACCESS_TOKEN: "fixture-token", REVENUECAT_SECRET_KEY: "fixture-key" };
+        const binding = { planId: "plus", interval: "year", productId: productId(25) };
+        const result = read({ polar: { ...polar, planPrices: [...polar.planPrices, binding] }, store }, providers);
+        const prices = result.ok ? result.config?.plans.find(plan => plan.id === "plus")?.prices : [];
+        expect(prices?.find(price => price.interval === "year")).toEqual({
+            interval: "year", amountMinor: 6900, currency: "usd", polarProductId: binding.productId,
+        });
+        expect(read({ polar: { ...polar, planPrices: [...polar.planPrices, { ...binding, planId: "pro" }] }, store }, providers))
+            .toMatchObject({ ok: false, code: "cloud_provider_products_unknown" });
+        const yearlyStore = { ...store.planPrices[0], planId: "plus", interval: "year" };
+        expect(read({ polar, store: { ...store, planPrices: [...store.planPrices, yearlyStore] } }, providers))
+            .toMatchObject({ ok: false, code: "cloud_provider_products_unknown" });
+    });
+
     it("binds paid plan prices, Team, Supporter and add-ons without changing the catalog", () => {
         const result = read({ polar, store }, { POLAR_ACCESS_TOKEN: "fixture-token", REVENUECAT_SECRET_KEY: "fixture-key" });
         expect(result.ok).toBe(true);

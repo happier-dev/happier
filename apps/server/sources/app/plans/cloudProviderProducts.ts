@@ -1,7 +1,7 @@
 import { z } from "zod/mini";
 import { readServerConfig } from "@happier-dev/protocol/serverConfig/serverConfigCodec";
 import { PlanPriceV1Schema, StorePlanProductIdsV1Schema, type PlansConfigV1 } from "@happier-dev/protocol/plans/accountPlanV1";
-import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1, HAPPIER_CLOUD_YEARLY_PLUS_PRICE_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 
 import { BILLING_SERVER_CONFIG } from "@/app/billing/billingServerConfig";
 import { readBillingConfig } from "@/app/billing/readBillingConfig";
@@ -56,12 +56,16 @@ const priceKey = ({ planId, interval }: PriceIdentity) => `${planId}:${interval}
 const paidPrices = catalog.config.plans.flatMap(({ id: planId, prices }) =>
     prices.filter(({ amountMinor }) => amountMinor > 0).map(({ interval }) => priceKey({ planId, interval })));
 const paidPriceKeys = new Set(paidPrices);
+const { planId: yearlyPlanId, ...yearlyPrice } = HAPPIER_CLOUD_YEARLY_PLUS_PRICE_V1;
+const yearlyPriceKey = priceKey(HAPPIER_CLOUD_YEARLY_PLUS_PRICE_V1);
 
-function indexPrices<T extends PriceIdentity>(provider: string, prices: readonly T[] | undefined) {
+function indexPrices<T extends PriceIdentity>(provider: string, prices: readonly T[] | undefined, optionalKey?: string) {
     const index = new Map<string, T>();
     for (const price of prices ?? []) {
         const key = priceKey(price);
-        if (!paidPriceKeys.has(key)) return failure("cloud_provider_products_unknown", `has an unknown ${provider} plan price`);
+        if (!paidPriceKeys.has(key) && key !== optionalKey) {
+            return failure("cloud_provider_products_unknown", `has an unknown ${provider} plan price`);
+        }
         if (index.has(key)) return failure("cloud_provider_products_duplicate", `repeats the ${provider} plan price ${key}`);
         index.set(key, price);
     }
@@ -93,7 +97,7 @@ function bindProducts(raw: string, hasPolar: boolean, hasStore: boolean): CloudP
         ?? checkSection(hasStore && config.supporter !== null, store?.supporterOfferingId !== undefined, "a store Supporter offering");
     if (sectionFailure) return sectionFailure;
 
-    const polarPrices = indexPrices("Polar", polar?.planPrices);
+    const polarPrices = indexPrices("Polar", polar?.planPrices, yearlyPriceKey);
     if (!polarPrices.ok) return polarPrices;
     const storePrices = indexPrices("store", store?.planPrices);
     if (!storePrices.ok) return storePrices;
@@ -121,7 +125,7 @@ function bindProducts(raw: string, hasPolar: boolean, hasStore: boolean): CloudP
         ...config,
         plans: config.plans.map(plan => ({
             ...plan,
-            prices: plan.prices.map(price => {
+            prices: [...plan.prices, ...(plan.id === yearlyPlanId && polarPrices.index.has(yearlyPriceKey) ? [yearlyPrice] : [])].map(price => {
                 const key = priceKey({ planId: plan.id, interval: price.interval });
                 const polarPrice = polarPrices.index.get(key);
                 const storePrice = storePrices.index.get(key);

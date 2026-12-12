@@ -20,6 +20,8 @@ const CandidateSchema = z.object({
     endsAtMs: z.nullable(z.number()),
     renews: z.boolean(),
     voiceBillingBlocked: z.boolean(),
+    interval: z.optional(z.enum(["month", "year"])),
+    nextInterval: z.optional(z.enum(["month", "year"])),
 });
 
 const QueueProviderHealthSchema = z.object({
@@ -193,6 +195,8 @@ export async function writeProviderPlanCandidatesInTx(tx: Tx, accountId: string,
         endsAtMs: candidate.endsAt?.getTime() ?? null,
         renews: candidate.renews,
         voiceBillingBlocked: candidate.voiceBillingBlocked,
+        interval: candidate.interval,
+        nextInterval: candidate.nextInterval,
     })) });
     const previous = await tx.simpleCache.findUnique({ where: { key }, select: { value: true } });
     if (subscriberTerms) await writeSubscriberTermsInTx(tx, "account", accountId, subscriberTerms);

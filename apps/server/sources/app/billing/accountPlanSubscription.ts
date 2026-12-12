@@ -5,7 +5,13 @@ import { readVoicePacksConfig } from '@/app/voice/voicePacksConfig';
 
 import { LIVE_SUBSCRIPTION_STATUSES } from './billingFacts';
 import type { PolarClient, PolarSubscription } from './polarClient';
-import { isMonthlySubscription } from './polarProductFacts';
+import { readPolarAccountPlanFacts } from './polarProductFacts';
+
+type PlanPrice = PlansConfigV1['plans'][number]['prices'][number];
+
+function effectivePlanSwitchTime(current: Readonly<{ planId: string; interval: string }>, targetPlanId: string, target: PlanPrice) {
+    return current.interval === 'year' && target.interval === 'month' && current.planId === targetPlanId ? 'renewal' : 'now';
+}
 
 type PolarPlanRefusal = Readonly<{ status: 'none' }>
     | Readonly<{ status: 'ambiguous' }>
@@ -43,7 +49,8 @@ export function selectPolarAccountPlanSubscription(
         if (!LIVE_SUBSCRIPTION_STATUSES.has(subscription.status)) continue;
         const productId = subscription.product_id;
         if (!productId) return { status: 'unrecognized' };
-        if (planProducts.has(productId)) {
+        if (planProducts.has(productId) || (!otherProducts.has(productId)
+            && readPolarAccountPlanFacts(subscription, config.plans)?.interval === 'year')) {
             matches.push(subscription);
         } else if (!otherProducts.has(productId)) {
             return { status: 'unrecognized' };
@@ -67,45 +74,78 @@ export async function estimatePolarAccountPlanSwitch(
     if (found.status === 'unrecognized') return { error: 'polar_subscription_active' };
     if (found.status !== 'single') return { estimate: null };
     const subscription = found.subscription;
-    if (!isMonthlySubscription(subscription)) return { error: 'polar_subscription_active' };
-    const currency = subscription.currency?.toLowerCase();
-    const currentAmount = subscription.amount;
-    if (subscription.status !== 'active' || subscription.recurring_interval_count !== 1
-        || subscription.discount_id !== null || !subscription.product_id
-        || subscription.product_id === target.polarProductId
-        || !config.plans.some(plan => plan.prices.some(price => price.interval === 'month' && price.polarProductId === subscription.product_id))
-        || !currency || !/^[a-z]{3}$/.test(currency) || currency !== target.currency.toLowerCase()
-        || currentAmount == null || !Number.isSafeInteger(currentAmount) || currentAmount < 0
-        || target.amountMinor <= currentAmount) return { estimate: null };
+    const current = readPolarAccountPlanFacts(subscription, config.plans);
+    if (!current) return { error: 'polar_subscription_active' };
+    const targetPlanId = config.plans.find(plan => plan.prices.includes(target))?.id;
+    if (!targetPlanId) return { estimate: null };
     const start = Date.parse(subscription.current_period_start ?? '');
     const end = Date.parse(subscription.current_period_end ?? '');
     const at = now.getTime();
-    if (!(start <= at && at < end)) return { estimate: null };
-    return { estimate: { amountMinor: Math.round((target.amountMinor - currentAmount) * ((end - at) / (end - start))), currency } };
+    const startsAt = Number.isFinite(end) && end > at ? new Date(end).toISOString() : undefined;
+    const targetCurrency = target.currency.toLowerCase();
+    if (subscription.product_id === target.polarProductId) return { estimate: null };
+    if (effectivePlanSwitchTime(current, targetPlanId, target) === 'renewal') {
+        if (!startsAt) return { estimate: null };
+        return {
+            estimate: { amountMinor: 0, currency: targetCurrency, startsAt },
+        };
+    }
+    const currency = subscription.currency?.toLowerCase();
+    const currentAmount = subscription.amount;
+    const changesInterval = current.interval !== target.interval;
+    if (subscription.status !== 'active' || subscription.recurring_interval_count !== 1
+        || subscription.discount_id !== null || !subscription.product_id
+        || !currency || !/^[a-z]{3}$/.test(currency) || currency !== targetCurrency
+        || currentAmount == null || !Number.isSafeInteger(currentAmount) || currentAmount < 0
+        || !(start <= at && at < end)) return { estimate: null };
+    const remaining = (end - at) / (end - start);
+    if (!changesInterval) {
+        return { estimate: target.amountMinor > currentAmount
+            ? { amountMinor: Math.round((target.amountMinor - currentAmount) * remaining), currency }
+            : null };
+    }
+    const due = target.amountMinor - Math.round(currentAmount * remaining);
+    return {
+        estimate: { amountMinor: Math.max(0, due), currency, ...(due < 0 && { creditMinor: -due }) },
+    };
 }
 
 export async function changePolarAccountPlanSubscription(
-    polar: Pick<PolarClient, 'listSubscriptionsForRef'> & Readonly<{ changeSubscriptionProduct(subscriptionId: string, productId: string, effectiveAt?: 'now' | 'renewal'): Promise<void> }>,
+    polar: Pick<PolarClient, 'listSubscriptionsForRef' | 'changeSubscriptionProduct' | 'clearPendingSubscriptionUpdate'>,
     accountId: string,
     config: PlansConfigV1,
     productId: string,
     env: NodeJS.ProcessEnv,
-    effectiveAt: 'now' | 'renewal' = 'now',
-    admitIntake?: (currentProductId: string | undefined) => Promise<boolean>,
+    effectiveAt?: 'now' | 'renewal',
+    admitIntake?: (currentPlanId: string | undefined) => Promise<boolean>,
 ): Promise<PolarPlanRefusal
     | Readonly<{ status: 'capacity_reached' }>
     | Readonly<{ status: 'changed'; subscriptionId: string }> | Readonly<{ status: 'unchanged'; subscriptionId: string }>> {
     const found = await readPolarAccountPlanSubscription(polar, accountId, config, env);
     if (found.status === 'ambiguous' || found.status === 'unrecognized') return found;
-    if (found.status === 'single' && !isMonthlySubscription(found.subscription)) return { status: 'unrecognized' };
-    if (found.status === 'single' && found.subscription.product_id === productId) {
-        return { status: 'unchanged', subscriptionId: found.subscription.id };
+    if (found.status === 'none') {
+        if (admitIntake && !await admitIntake(undefined)) return { status: 'capacity_reached' };
+        return found;
     }
-    const currentProductId = found.status === 'single' ? found.subscription.product_id : undefined;
-    if (admitIntake && !await admitIntake(currentProductId)) return { status: 'capacity_reached' };
-    if (found.status === 'none') return found;
-    await polar.changeSubscriptionProduct(found.subscription.id, productId, effectiveAt);
-    return { status: 'changed', subscriptionId: found.subscription.id };
+    const subscription = found.subscription;
+    const current = readPolarAccountPlanFacts(subscription, config.plans);
+    if (!current) return { status: 'unrecognized' };
+    if (subscription.product_id === productId) {
+        if (effectiveAt === undefined && current.nextInterval) {
+            await polar.clearPendingSubscriptionUpdate(subscription.id);
+            return { status: 'changed', subscriptionId: subscription.id };
+        }
+        return { status: 'unchanged', subscriptionId: subscription.id };
+    }
+    if (subscription.pending_update?.product_id === productId && effectiveAt === undefined) {
+        return { status: 'unchanged', subscriptionId: subscription.id };
+    }
+    if (admitIntake && !await admitIntake(current.planId)) return { status: 'capacity_reached' };
+    const targetPlan = config.plans.find(plan => plan.prices.some(price => price.polarProductId === productId));
+    const targetPrice = targetPlan?.prices.find(price => price.polarProductId === productId);
+    const timing = effectiveAt ?? (targetPlan && targetPrice ? effectivePlanSwitchTime(current, targetPlan.id, targetPrice) : 'now');
+    await polar.changeSubscriptionProduct(subscription.id, productId, timing);
+    return { status: 'changed', subscriptionId: subscription.id };
 }
 
 export async function cancelPolarAccountPlanSubscription(

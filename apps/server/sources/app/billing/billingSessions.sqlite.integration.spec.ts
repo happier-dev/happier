@@ -27,7 +27,6 @@ const env = {
             },
             prices: [
                 { interval: "month", amountMinor: 1200, currency: "usd", polarProductId: productId },
-                { interval: "year", amountMinor: 12000, currency: "usd", polarProductId: productId },
             ],
         }],
         supporter: {
@@ -42,6 +41,40 @@ describe("authenticated billing sessions", () => {
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: "happier-billing-sessions-" }); }, 120_000);
     beforeEach(() => { harness.resetEnv(); });
     afterAll(async () => { await harness?.close(); });
+
+    it("opens yearly Plus only on the web with a mapped Polar product", async () => {
+        const yearlyProductId = "160d15a4-5c0c-45aa-9076-4e280c57c6bf";
+        const checkoutId = "26986242-df36-4f09-8c80-ede0d69891a3";
+        const plans = JSON.parse(env.HAPPIER_PLANS__CONFIG);
+        plans.plans[0].prices.push({ interval: "year", amountMinor: 6900, currency: "usd", polarProductId: yearlyProductId });
+        const on = { ...env, HAPPIER_PLANS__CONFIG: JSON.stringify(plans) };
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const { pathname } = new URL(String(input));
+            if (pathname === "/v1/subscriptions/") return Response.json({ items: [], pagination: { max_page: 1 } });
+            if (pathname === "/v1/checkouts/" && init?.method === "POST") {
+                expect(JSON.parse(String(init.body)).products).toEqual([yearlyProductId]);
+                return Response.json({ id: checkoutId, url: checkoutUrl });
+            }
+            return new Response(null, { status: 404 });
+        });
+        const request = { method: "POST", url: "/v1/billing/checkout", headers } as const;
+        const web = { product: "plan:plus:year", returnUrl: "https://app.happier.dev/settings/plan" };
+        await withAuthenticatedTestApp(app => billingRoutes(app, { env, fetchImpl }), async app => {
+            expect((await app.inject({ ...request, payload: web })).statusCode).toBe(404);
+            expect(fetchImpl).not.toHaveBeenCalled();
+        });
+        await withAuthenticatedTestApp(app => billingRoutes(app, { env: on, fetchImpl }), async app => {
+            expect((await app.inject({ ...request, payload: { ...web, product: "plan:pro:year" } })).statusCode).toBe(404);
+            expect((await app.inject({ ...request, payload: { ...web, product: "plan:plus:quarter" } })).statusCode).toBe(404);
+            const native = await app.inject({ ...request, payload: { ...web, returnUrl: "happier://settings/plan" } });
+            expect(native.statusCode).toBe(400);
+            expect(native.json()).toEqual({ error: "web_checkout_required" });
+            expect(fetchImpl).not.toHaveBeenCalled();
+            const result = await app.inject({ ...request, payload: web });
+            expect(result.statusCode, result.body).toBe(200);
+            expect(result.json()).toEqual({ checkoutId, url: checkoutUrl });
+        });
+    });
 
     it("re-reads a signed dispute's order identity and retries unavailable provider reads", async () => {
         const key = Buffer.from("dispute-fixture-key");
@@ -131,7 +164,7 @@ describe("authenticated billing sessions", () => {
         });
     });
 
-    it("rejects yearly checkout (monthly-only launch) and uses an HTTP(S) success URL for native monthly checkout", async () => {
+    it("rejects unmapped yearly checkout and uses an HTTP(S) success URL for native monthly checkout", async () => {
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(String(input));
             if (url.pathname === "/v1/subscriptions/" && (!init?.method || init.method === "GET")) {

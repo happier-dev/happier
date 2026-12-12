@@ -39,6 +39,7 @@ import { resolvePolarSupporterProduct } from "./supporterCheckout";
 import { readAccountReferral } from './accountReferralAttribution';
 import { preparePolarCustomerReferralCredit } from './customerReferralRewards';
 import { preparePolarCustomerFirstMonthDiscount } from './customerReferralEligibility';
+import { isPolarAccountPlanInterval } from "./billingFacts";
 
 import { isNewAccountSubscriberIntake, readSubscriberIntakeInTx } from "./subscriberIntake";
 
@@ -59,15 +60,15 @@ function resolveCheckoutProduct(config: PlansConfigV1, product: string) {
     if (product === "supporter:once" || product === "supporter_once") {
         return { ...resolvePolarSupporterProduct(config.supporter, "once"), isPlan: false };
     }
-    return resolveMonthlyPlanPrice(config, product);
+    return resolvePolarPlanPrice(config, product);
 }
 
-function resolveMonthlyPlanPrice(config: PlansConfigV1, product: string) {
+function resolvePolarPlanPrice(config: PlansConfigV1, product: string) {
     const selector = product === "plus" || product === "pro" ? `plan:${product}:month` : product;
-    // Monthly-only launch rule: reject yearly plan checkout until annual billing is enabled.
-    const match = /^plan:(.+):month$/.exec(selector);
-    const plan = match ? config.plans.find(({ id }) => id === match[1]) : undefined;
-    const price = plan?.prices.find(({ interval }) => interval === 'month');
+    const match = /^plan:(.+):([^:]+)$/.exec(selector);
+    const plan = match && isPolarAccountPlanInterval(match[1], match[2])
+        ? config.plans.find(({ id }) => id === match[1]) : undefined;
+    const price = plan?.prices.find(({ interval }) => interval === match?.[2]);
     return { productId: price?.polarProductId, isPlan: Boolean(plan), price, plan };
 }
 
@@ -112,10 +113,8 @@ function makeAccountSubscriberAdmission(
     productId: string,
 ) {
     if (typeof selected.maxActiveSubscribers !== "number") return undefined;
-    return async (currentProductId: string | undefined) => {
-        const currentPlan = currentProductId === undefined ? undefined
-            : config.plans.find(plan => plan.prices.some(price => price.polarProductId === currentProductId));
-        if (!isNewAccountSubscriberIntake(config.plans, selected.id, currentPlan?.id)) return true;
+    return async (currentPlanId: string | undefined) => {
+        if (!isNewAccountSubscriberIntake(config.plans, selected.id, currentPlanId)) return true;
         return inReadSnapshot(async tx => {
             const effective = readPlansConfig(await readHomeEffectiveEnv({ env, tx }));
             if (!effective.ok || !effective.config) throw new PolarRequestError("Plan intake policy unavailable", null);
@@ -203,7 +202,7 @@ export function registerPolarSessions(
         const config = readPlansConfig(requestEnv);
         if (!config.ok) return reply.code(503).send({ error: "provider_unavailable" });
         if (!config.config) return reply.send({ estimate: null });
-        const { price } = resolveMonthlyPlanPrice(config.config, request.query.product);
+        const { price } = resolvePolarPlanPrice(config.config, request.query.product);
         const now = new Date();
         if (!price?.polarProductId || await readActiveStorePlan(request.userId, now)) return reply.send({ estimate: null });
         try {
@@ -236,9 +235,10 @@ export function registerPolarSessions(
         if (!polar) return reply.code(503).send({ error: "provider_unavailable" });
         const unavailable = () => reply.code(404).send({ error: "plan_change_unavailable" });
         const requestEnv = env ?? await readRequestHomeEnv(request);
-        const { offerId } = request.body;
+        const { offerId, interval = "month" } = request.body;
         try {
             if (offerId.startsWith("backup_vault:")) {
+                if (interval !== "month") return unavailable();
                 const vault = readVaultOffer(requestEnv, offerId);
                 if (vault.status === "unavailable") return reply.code(503).send({ error: "provider_unavailable" });
                 if (vault.status === "none") return unavailable();
@@ -253,7 +253,7 @@ export function registerPolarSessions(
             const config = readPlansConfig(requestEnv);
             if (!config.ok) return reply.code(503).send({ error: "provider_unavailable" });
             if (!config.config) return unavailable();
-            const { plan, productId } = resolveMonthlyPlanPrice(config.config, `plan:${offerId}:month`);
+            const { plan, productId } = resolvePolarPlanPrice(config.config, `plan:${offerId}:${interval}`);
             if (!plan || !productId) return unavailable();
             const activeStore = await readActiveStorePlan(request.userId, new Date());
             if (activeStore) return reply.code(409).send({
@@ -261,7 +261,7 @@ export function registerPolarSessions(
                 store: activeStore.source === "play" ? "play_store" : "app_store",
             });
             const result = await changePolarAccountPlanSubscription(polar, request.userId, config.config, productId, requestEnv,
-                "now", makeAccountSubscriberAdmission(env, config.config, plan, productId));
+                undefined, makeAccountSubscriberAdmission(env, config.config, plan, productId));
             switch (result.status) {
                 case "none": return unavailable();
                 case "ambiguous": return reply.code(503).send({ error: "provider_unavailable" });
@@ -340,6 +340,9 @@ export function registerPolarSessions(
             if ('price' in selected) ({ price, plan } = selected);
         }
         if (!productId) return reply.code(404).send({ error: "checkout_unavailable" });
+        if (price?.interval === "year" && (!returnUrl || !isWebDestination)) {
+            return reply.code(400).send({ error: "web_checkout_required" });
+        }
         if (amountCents !== undefined && (minimumMinor === undefined || amountCents < minimumMinor)) {
             return reply.code(400).send({ error: "invalid_amount" });
         }
@@ -376,7 +379,7 @@ export function registerPolarSessions(
                 }
                 if (returnUrl && isWebDestination && isServerFeatureEnabledForRequest('plans', requestEnv)) {
                     affonsoReferral = await readAccountReferral(request.userId);
-                    if (!affonsoReferral && price) discountId = await preparePolarCustomerFirstMonthDiscount(polar, plansConfig, {
+                    if (!affonsoReferral && price?.interval === 'month') discountId = await preparePolarCustomerFirstMonthDiscount(polar, plansConfig, {
                         accountId: request.userId, productId, amountMinor: price.amountMinor, currency: price.currency,
                     });
                 }

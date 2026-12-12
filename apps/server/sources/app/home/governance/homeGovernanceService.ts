@@ -327,6 +327,7 @@ export async function readHomeBillingPersonInTx(tx: Tx, input: Readonly<{
         providerFactsVerified: provider.verified,
         providerPlans: provider.verified ? provider.candidates.map((candidate) => ({
             planId: candidate.planId, source: candidate.source,
+            ...(candidate.interval && { interval: candidate.interval }),
             endsAt: candidate.endsAt?.getTime() ?? null, renews: candidate.renews,
         })) : [],
         quota,

@@ -2,9 +2,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 
 import { db } from "@/storage/db";
-import { inReadSnapshot } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { writeProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
+import { HomeBillingPersonGetResultV1Schema } from "@happier-dev/protocol/home/governance";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { listHomeBillingPeopleInTx } from "./homeGovernanceService";
+import { listHomeBillingPeopleInTx, readHomeBillingPersonInTx } from "./homeGovernanceService";
 
 let harness: LightSqliteHarness;
 
@@ -26,6 +28,26 @@ beforeAll(async () => {
 afterAll(async () => { if (harness) await harness.close(); });
 
 describe("Home billing People", () => {
+    it("reports the paid Polar interval on the person's verified payer row", async () => {
+        const now = new Date("2026-12-06T12:00:00.000Z");
+        const endsAt = new Date("2027-12-06T12:00:00.000Z");
+        const env = { ...process.env, HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
+        const payer = await db.account.create({ data: {
+            publicKey: "billing-yearly-payer", plan: "plus", planSource: "polar", planEndsAt: endsAt, planRenews: true,
+        } });
+        await inTx(tx => writeProviderPlanCandidatesInTx(tx, payer.id, [
+            { planId: "plus", source: "polar", interval: "year", endsAt, renews: true, voiceBillingBlocked: false },
+        ]));
+        const person = await inReadSnapshot(tx => readHomeBillingPersonInTx(tx, {
+            actorAccountId: "owner", accountId: payer.id, env, now,
+        }));
+        expect(person.status).toBe("ok");
+        if (person.status !== "ok") throw new Error("owner read refused");
+        expect(HomeBillingPersonGetResultV1Schema.parse(person.result).providerPlans)
+            .toEqual([{ planId: "plus", source: "polar", endsAt: endsAt.getTime(), renews: true, interval: "year" }]);
+        await db.account.delete({ where: { id: payer.id } });
+    });
+
     it("applies plan and source before the cursor and refuses an administrator", async () => {
         const env = { ...process.env, HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
         const now = new Date("2026-12-06T12:00:00.000Z");

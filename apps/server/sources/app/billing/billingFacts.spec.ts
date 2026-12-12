@@ -82,7 +82,34 @@ describe("Voice eligibility from verified billing facts", () => {
         }
     });
 
-    it("blocks yearly and missing-interval Polar and RevenueCat product tags from granting a plan while monthly-only is active", () => {
+    it("keeps yearly Plus through its paid term with the offer removed", () => {
+        const yearly = {
+            id: "sub-yearly-plus", status: "active", recurring_interval: "year", recurring_interval_count: 1,
+            product_id: "plus-yearly", current_period_end: expiry, cancel_at_period_end: true,
+            product: { metadata: { happier_kind: "plus", happier_interval: "year" } },
+        };
+        const monthly = monthlyPlan("plus", "plus-monthly");
+        const mapped = {
+            ...monthly, prices: [...monthly.prices,
+                { interval: "year" as const, amountMinor: 6900, currency: "usd", polarProductId: yearly.product_id }],
+        };
+        for (const plan of [mapped, monthly]) {
+            const facts = deriveBillingFacts({ plans: [plan], orders: [], subscriptions: [yearly] });
+            expect(facts.plan).toMatchObject({ planId: "plus", source: "polar", endsAt: new Date(expiry), renews: false, interval: "year" });
+            expect(facts.subscriberTerms).toEqual([{ planId: "plus", endsAt: new Date(expiry) }]);
+            expect(facts.supporter).toMatchObject({ earned: true, recurringActive: true });
+        }
+        for (const subscription of [
+            { ...yearly, recurring_interval_count: 2 },
+            { ...yearly, recurring_interval: "quarter" },
+            { ...yearly, product: { metadata: { happier_kind: "pro", happier_interval: "year" } } },
+            { ...yearly, product: undefined },
+        ]) {
+            expect(deriveBillingFacts({ plans: [monthly], orders: [], subscriptions: [subscription] }).plan).toBeNull();
+        }
+    });
+
+    it("blocks unsupported intervals on Polar and keeps RevenueCat monthly-only", () => {
         expect(deriveBillingFacts({
             plans, orders: [], subscriptions: [{
                 id: "sub-yearly", status: "active", recurring_interval: "year",

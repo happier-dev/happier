@@ -357,6 +357,7 @@ export type HomeGovernanceActionResultById = {
             source: string;
             endsAt: null | number;
             renews: boolean;
+            interval?: 'month' | 'year' | undefined;
         }[];
         quota: null | ActionDtoShape_dd1e86e1b6045c17;
         manualGrant?: null | undefined | {

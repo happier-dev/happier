@@ -10,6 +10,10 @@ import type { SubscriberTerm } from "./subscriberIntake";
 /** Past due retains non-Voice access until Polar ends the subscription. */
 export const LIVE_SUBSCRIPTION_STATUSES: ReadonlySet<string> = new Set(["active", "trialing", "past_due"]);
 
+export function isPolarAccountPlanInterval(planId: string, interval: string): interval is "month" | "year" {
+    return interval === "month" || (planId === "plus" && interval === "year");
+}
+
 export function isPolarSubscriptionPastDue(subscription: Pick<PolarSubscription, "status">): boolean {
     return subscription.status === "past_due";
 }

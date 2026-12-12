@@ -1,6 +1,6 @@
 import type { PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { BACKUP_VAULT_TIER_IDS, resolveBackupVaultTierByProductId, type BackupVaultConfig } from '@/app/plans/backupVaultConfig';
-import { isMonthlyBillingPeriod, LIVE_SUBSCRIPTION_STATUSES } from './billingFacts';
+import { isMonthlyBillingPeriod, isPolarAccountPlanInterval, LIVE_SUBSCRIPTION_STATUSES } from './billingFacts';
 import type { PolarOrder, PolarSubscription } from './polarClient';
 
 export function productKind(item: PolarSubscription | PolarOrder): string | null {
@@ -20,7 +20,36 @@ export function resolvePolarBillingProductKind(
     const kind = productKind(item);
     // Older provider rows can lack a product ID, and custom catalogs can have metadata-only tiers.
     const taggedPlan = plans.find(plan => plan.id === kind);
+    // Product metadata comes from Polar's authenticated read and survives removal of the offer binding.
+    if (productId && taggedPlan && hasYearlyPlusProductTag(item)) return taggedPlan.id;
     return productId && taggedPlan?.prices.some(price => price.polarProductId) ? null : kind;
+}
+
+function hasYearlyPlusProductTag(item: PolarSubscription | PolarOrder): boolean {
+    const interval = item.product?.metadata?.happier_interval;
+    const kind = productKind(item);
+    return interval === 'year' && kind !== null && isPolarAccountPlanInterval(kind, interval);
+}
+
+export function readPolarAccountPlanFacts(
+    subscription: PolarSubscription,
+    plans: readonly Pick<PlansConfigV1['plans'][number], 'id' | 'prices'>[],
+): Readonly<{ planId: string; interval: 'month' | 'year'; nextInterval?: 'month' | 'year' }> | null {
+    const planId = resolvePolarBillingProductKind(subscription, plans);
+    const plan = plans.find(candidate => candidate.id === planId);
+    if (!plan) return null;
+    const binding = plan.prices.find(price => price.polarProductId && price.polarProductId === subscription.product_id);
+    const interval = subscription.recurring_interval?.toLowerCase();
+    if (!interval || !isPolarAccountPlanInterval(plan.id, interval) || (binding && binding.interval !== interval)) return null;
+    if (interval === 'month' && !isMonthlySubscription(subscription)) return null;
+    if (interval === 'year' && (!subscription.product_id || subscription.recurring_interval_count !== 1
+        || (!binding && !hasYearlyPlusProductTag(subscription)))) return null;
+    const next = plan.prices.find(price => price.polarProductId && price.polarProductId === subscription.pending_update?.product_id);
+    return {
+        planId: plan.id, interval,
+        ...(next && next.interval !== interval && isPolarAccountPlanInterval(plan.id, next.interval)
+            ? { nextInterval: next.interval } : {}),
+    };
 }
 
 function isIdentifiedBackupVaultProduct(item: PolarOrder | PolarSubscription, config: BackupVaultConfig | null): boolean {
@@ -39,7 +68,7 @@ export function isIdentifiedLiveBackupVaultSubscription(subscription: PolarSubsc
     return LIVE_SUBSCRIPTION_STATUSES.has(subscription.status) && isIdentifiedBackupVaultProduct(subscription, config);
 }
 
-/** Monthly-only launch rule: missing, yearly and annual intervals never grant access. */
+/** Adapter for products with a single monthly period. */
 export function isMonthlySubscription(item: PolarSubscription): boolean {
     // Older subscription responses omit the count for a single interval.
     const { recurring_interval_count: count = 1 } = item;

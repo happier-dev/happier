@@ -6,6 +6,8 @@ import { readArtifactStorageUsageInTx } from "@/app/artifacts/artifactStorageSer
 import { readPrivateRepairBrokerRelayToken } from '@/app/machines/privateRepairBrokerHome';
 import { countAccountManagedServersInTx, countAccountServerMonitorsInTx, readAccountManagedServerEnrollmentsInTx, readAccountPlanEntitlementInTx, readAlwaysOnCapacityInTx, resolveHostedAccountLimits, withAlwaysOnLimits } from "./accountPlanEntitlement";
 import { readSubscriberOffersInTx } from "@/app/billing/subscriberIntake";
+import { isPolarAccountPlanInterval } from "@/app/billing/billingFacts";
+import { readProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
 import { readBillingConfig } from "@/app/billing/readBillingConfig";
 import { resolvePolarSupporterProduct } from "@/app/billing/supporterCheckout";
 import { hasCustomerReferralPrice } from "@/app/billing/customerReferralEligibility";
@@ -88,14 +90,21 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
             vaultConfig || includeQuota ? readBackupVaultGenerationStartInTx(tx, params.accountId) : null,
         ]);
     const managedServers = enrolledMachines?.length ?? managedServerCount;
-    const [backupVaultReplacement, quota, availability] = await Promise.all([
+    const [backupVaultReplacement, quota, availability, planCandidates] = await Promise.all([
         vaultConfig ? readBackupVaultReplacementInTx(tx, params.accountId, vaultConfig, vaultGenerationStart) : undefined,
         includeQuota ? readAccountQuotaSnapshotInTx(tx, { accountId: params.accountId, env: params.env, now, vaultGenerationStart,
             ...(table.ok && { entitlement: resolveHostedAccountLimits(table, entitlement,
                 table.config?.alwaysOn ? alwaysOnCapacity : null) }),
             ...(alwaysOnCapacity && { extraAlwaysOnServers: alwaysOnCapacity.managedServers.addOnUnits }) }) : null,
         params.bits.plans ? readSubscriberOffersInTx(tx, config, now, params.accountId) : null,
+        params.bits.plans && !team && account.planSource === "polar" && resolved.plan
+            ? readProviderPlanCandidatesInTx(tx, params.accountId, now, {
+                ...account, planVoiceBillingBlocked: account.planVoiceBillingBlocked ?? false,
+            }) : null,
     ]);
+    const polarPlan = planCandidates?.verified ? planCandidates.candidates.find(candidate =>
+        candidate.source === "polar" && candidate.planId === resolved.plan?.id
+        && (candidate.endsAt?.getTime() ?? null) === endsAt) : undefined;
     const usesPublicSupporterCheckout = params.bits.supporter && table.ok && config === null && billingReference === "supporter_code";
     const plans = params.bits.plans ? config?.plans.map((plan) => ({
         id: plan.id,
@@ -103,8 +112,10 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         limits: plan.limits,
         full: availability?.account(plan.id),
         prices: plan.prices
-            .filter((price) => price.interval === "month")
-            .map(({ polarProductId: _productId, ...price }) => revenueCat ? price : withoutStorePrice(price)),
+            .filter((price) => price.interval === "month"
+                || (polar && price.polarProductId && isPolarAccountPlanInterval(plan.id, price.interval)))
+            .map(({ polarProductId: _productId, ...price }) =>
+                revenueCat && price.interval === "month" ? price : withoutStorePrice(price)),
     })) ?? [] : [];
     const supporter = params.bits.supporter
         ? publicSupporterOffer(config?.supporter ?? defaultSupporterOffer(usesPublicSupporterCheckout))
@@ -123,6 +134,8 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
                     : account.planSource === "play_sandbox" ? "play" : account.planSource,
                 endsAt,
                 renews,
+                ...(polarPlan?.interval && { interval: polarPlan.interval }),
+                ...(renews && polarPlan?.nextInterval && { nextInterval: polarPlan.nextInterval }),
                 graceEndsAt: resolved.graceEndsAt?.getTime() ?? null,
                 overdue: renews && endsAt !== null && endsAt < now.getTime(),
             }
