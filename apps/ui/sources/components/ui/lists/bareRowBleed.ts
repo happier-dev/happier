@@ -12,6 +12,19 @@ export function useBareRowBleedPx(): number {
 }
 
 /**
+ * How far free content in a bare page section stands in from the column edge to meet its rows' text edge and its
+ * title: the heading's optical inset, which the section's rows bleed less than their padding. 0 elsewhere (a contained
+ * scope's rows already stand on the column edge; a menu section uses `BareRowBleedContext`). Unlike that context, a
+ * Collection ignores it: on a page the Collection owns its own edge. `ItemGroup` provides it.
+ */
+export const BarePageContentInsetContext = React.createContext(0);
+
+/** The inset `BareSectionContent` takes: a menu section's row inset, or the page's text edge. */
+export function useBareContentInsetPx(): number {
+    return Math.max(React.useContext(BareRowBleedContext), React.useContext(BarePageContentInsetContext));
+}
+
+/**
  * How far each row of a bare section reaches past the section's content on both sides. In a contained scope (a widget
  * body or flow column that owns its padding) it is the row's own inset, so its mark and title keep the column's edge;
  * on a page it is that inset less the heading's optical inset, so its mark and chevron stand on the edges the section's

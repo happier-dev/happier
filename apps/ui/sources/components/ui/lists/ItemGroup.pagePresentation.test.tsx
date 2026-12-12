@@ -159,4 +159,31 @@ describe('ItemGroup page presentation', () => {
         );
         expect(sectionHeader(screen).direction()).toBe(direction);
     });
+    describe('free content in a bare section', () => {
+        const insetOf = async (render: (ItemGroup: typeof import('./ItemGroup').ItemGroup, BareSectionContent: typeof import('./BareSectionContent').BareSectionContent) => React.ReactElement, presentation: 'page' | 'grouped' = 'page') => {
+            const { ItemGroup } = await import('./ItemGroup');
+            const { BareSectionContent } = await import('./BareSectionContent');
+            const { ListPresentationProvider } = await import('./listPresentation');
+            const screen = await renderScreen(<ListPresentationProvider value={presentation}>{render(ItemGroup, BareSectionContent)}</ListPresentationProvider>);
+            const free = screen.findAll((node) => node.props?.testID === 'free');
+            const wrapper = free[0]!.parent!;
+            return [wrapper.props.style].flat(Infinity).filter(Boolean).reduce<number>((left, entry: any) => entry?.paddingHorizontal ?? left, 0);
+        };
+
+        it('stands on the text edge of the rows beside it on a page, as the section title does', async () => {
+            const { PAGE_LIST_METRICS } = await import('./pageListMetrics');
+            const inset = await insetOf((ItemGroup, BareSectionContent) => (
+                <ItemGroup title="Summary" surface="none"><BareSectionContent>{React.createElement('Text', { testID: 'free' }, 'FREE')}</BareSectionContent></ItemGroup>
+            ));
+            expect(inset).toBe(PAGE_LIST_METRICS.headingOpticalInsetPx);
+            expect(inset).toBeGreaterThan(0);
+        });
+
+        it('keeps a menu section\'s own inset, and adds none where rows already stand on the column edge', async () => {
+            const grouped = await insetOf((ItemGroup, BareSectionContent) => (
+                <ItemGroup title="Summary" surface="none"><BareSectionContent>{React.createElement('Text', { testID: 'free' }, 'FREE')}</BareSectionContent></ItemGroup>
+            ), 'grouped');
+            expect(grouped).toBe(0);
+        });
+    });
 });

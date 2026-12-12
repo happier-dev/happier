@@ -45,7 +45,7 @@ import { GROUPED_SURFACE_RADIUS_PX, PAGE_LIST_METRICS } from './pageListMetrics'
 import { SectionItemDensityProvider, SectionRowRoleProvider, usePageRowDensityOverride, useResolvedItemDensity, type ResolvedItemDensity } from './useResolvedItemDensity';
 import { ITEM_ROW_PADDING_HORIZONTAL } from './itemDensityMetrics';
 import { SectionLeadingColumnProvider, useIsInsideItemSection } from './sectionLeadingColumn';
-import { BareRowBleedContext, SectionRowBleedContext } from './bareRowBleed';
+import { BarePageContentInsetContext, BareRowBleedContext, SectionRowBleedContext } from './bareRowBleed';
 import {
     HappierItemGroupBehavior,
     HappierItemGroupSelectionContext,
@@ -777,6 +777,9 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
     const rowBleedPx = bleedRows ? rowPaddingPx
         : sidePaneBare ? rowPaddingPx
         : isPage && surface === 'none' && !wantsColumns ? rowPaddingPx - PAGE_LIST_METRICS.headingOpticalInsetPx : 0;
+    // Free content in that bare page section (a fact strip, a note) stands where its rows' text and its title stand.
+    const pageContentInsetPx = isPage && surface === 'none' && !wantsColumns && !bleedRows && !sidePaneBare
+        ? rowPaddingPx - rowBleedPx : 0;
     const resolvedContainerStyle = contained || nested ? [styles.containedContent, containerStyle] : containerStyle;
     // A section on a popover, menu or its phone sheet, carded or not: a floating surface draws no card, so
     // both take the menu anatomy and every row there shares the menu's text edge (a flat group kept the
@@ -814,6 +817,7 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
                     {/* Free content (a button row, a details head) stands on the menu rows' text edge, as rows bring
                         their own padding: `BareSectionContent` takes this inset back. */}
                     <BareRowBleedContext.Provider value={MENU_ROW_METRICS.paddingHorizontalPx}>
+                    <BarePageContentInsetContext.Provider value={0}>
                     <SectionItemDensityProvider value={density}>
                         <HappierItemGroupBehavior
                             accessibilityRole={accessibilityRole}
@@ -834,6 +838,7 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
                             {children}
                         </HappierItemGroupBehavior>
                     </SectionItemDensityProvider>
+                    </BarePageContentInsetContext.Provider>
                     </BareRowBleedContext.Provider>
                 </SectionRowBleedContext.Provider>
                 </BareSectionRowsContext.Provider>
@@ -911,6 +916,7 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
                 <SectionRowRoleProvider value={rows}>
                 <BareSectionRowsContext.Provider value={surface === 'none' && !bleedRows}>
                 <BareRowBleedContext.Provider value={0}>
+                <BarePageContentInsetContext.Provider value={pageContentInsetPx}>
                 <SectionRowBleedContext.Provider value={rowBleedPx}>
                     <HappierItemGroupBehavior
                         accessibilityRole={accessibilityRole}
@@ -955,6 +961,7 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
                         {children}
                     </HappierItemGroupBehavior>
                 </SectionRowBleedContext.Provider>
+                </BarePageContentInsetContext.Provider>
                 </BareRowBleedContext.Provider>
                 </BareSectionRowsContext.Provider>
                 </SectionRowRoleProvider>
