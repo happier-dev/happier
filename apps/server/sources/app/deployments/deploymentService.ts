@@ -773,8 +773,8 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         && loaded.row.telemetryPendingTargetLinkId === link.id
         && loaded.row.telemetryPendingTargetLinkRevision === input.expectedTargetLinkRevision
         ? { machineId: loaded.row.telemetryMachineId, tokenHash: loaded.row.telemetryPendingTokenHash } : null;
-    // Serving activation uses Home's acknowledged Vercel revision or the native executor's delivery.
-    const deliveredTelemetry = pendingVercelTelemetry ?? ( input.kind === 'settle' && row.operation !== 'teardown'
+    // An observer can confirm serving activation. It can only consume telemetry delivery already acknowledged by Home.
+    const deliveredTelemetry = pendingVercelTelemetry ?? (!observing && input.kind === 'settle' && row.operation !== 'teardown'
         && (input.state === 'succeeded' || input.state === 'running_unverified')
         && input.telemetryMachineId && input.telemetryMachineId === loaded.row.telemetryMachineId
         && input.telemetryTokenHash && input.telemetryTokenHash !== loaded.row.telemetryTokenHash
