@@ -24,8 +24,8 @@ export const VOICE_SERVICE_OFF_ID = '__off__';
 /**
  * In the setup card a service tile keeps its name, what it uses and its readiness. Two tiles stand side by
  * side only where each keeps its description to a couple of lines (a wide setup panel, lab SB); a narrower
- * step column (the composer popover, a phone sheet) draws one row per service with its readiness at the
- * row's end (lab TB), so every step and the footer stay in view.
+ * step column (the composer popover, a phone sheet) draws one line per service, its readiness at the end
+ * of its name (lab TB), so every step and the footer stay in view.
  */
 const SETUP_TILE_MIN_WIDTH_PX = 240;
 const SETUP_TWO_COLUMN_MIN_WIDTH_PX = 2 * SETUP_TILE_MIN_WIDTH_PX;
@@ -100,6 +100,7 @@ export function VoiceServiceGallery(props: Readonly<{
       mark: tile.mark,
       disabled: tile.disabled,
       badge: tile.badge,
+      note: setupRows ? tile.status?.text : undefined,
       testID: tile.testID,
     })),
     ...(setup ? [] : [{
@@ -146,8 +147,8 @@ export function VoiceServiceGallery(props: Readonly<{
       value={selectedId}
       density="compact"
       {...(setupRows
-        // One line per service: the chosen row is marked by its ink outline, its readiness at the row's end.
-        ? { subtitleLines: 0, maximumColumns: 1, footerPlacement: 'trailing' as const, selectionMark: 'outline' as const, tileGap: 'tight' as const }
+        // One line per service: the chosen row is marked by its ink outline, its readiness ends the name's line.
+        ? { subtitleLines: 0, maximumColumns: 1, selectionMark: 'outline' as const, tileGap: 'tight' as const }
         : setup
           ? { subtitleLines: 0, minimumColumns: 2, maximumColumns: 2, minimumTileWidth: SETUP_TILE_MIN_WIDTH_PX }
           : { subtitleLines: 0, minimumColumns: 3 })}
@@ -158,7 +159,7 @@ export function VoiceServiceGallery(props: Readonly<{
         if (next === VOICE_SERVICE_OFF_ID) props.onSelectOff();
         else props.onSelect(next);
       }}
-      renderOptionFooter={({ option }) => {
+      renderOptionFooter={setupRows ? undefined : ({ option }) => {
         const status = statusById.get(option.id);
         if (!status) return null;
         return (
@@ -175,7 +176,7 @@ export function VoiceServiceGallery(props: Readonly<{
                 />
               </View>
             ) : null}
-            <Text numberOfLines={setup && !setupRows ? undefined : 1} style={styles.footerText}>{status.text}</Text>
+            <Text numberOfLines={setup ? undefined : 1} style={styles.footerText}>{status.text}</Text>
           </View>
         );
       }}

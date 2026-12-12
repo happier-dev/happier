@@ -42,6 +42,19 @@ describe('VoiceServiceGallery', () => {
     await act(async () => { current!.props.onPress(); });
     expect(onOpenServiceList).toHaveBeenCalledTimes(1);
   });
+  it('in a narrow setup card keeps each service on one line, its readiness at the end of its name', async () => {
+    const screen = await renderScreen(
+      <VoiceServiceGallery tiles={TILES} offSelected={false} presentation="setup" onSelect={vi.fn()} onSelectOff={vi.fn()} />,
+    );
+    await layoutAt(screen, 374);
+    const choice = (testID: string) => screen.root.findAll((node) => node.props.testID === testID && typeof node.props.onPress === 'function')[0];
+    // The readiness is inside the choice (its title line), not a second line under it.
+    for (const tile of TILES) {
+      const row = choice(tile.testID)!;
+      expect(row.props.accessibilityLabel).toBe(`${tile.title}, ${tile.status!.text}`);
+      expect(row.findAll((node) => node.props.children === tile.status!.text).length).toBeGreaterThan(0);
+    }
+  });
   it('shows every word of a service name and description, with its badge, instead of cutting them to an ellipsis', async () => {
     const title = 'Codex Realtime Voice Through A Running Session';
     const subtitle = 'Talk to a Codex session that is already running on one of your computers and have it answer aloud.';

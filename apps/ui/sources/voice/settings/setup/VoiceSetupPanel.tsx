@@ -111,22 +111,22 @@ export const VoiceSetupPanel = React.memo(function VoiceSetupPanel(props: Readon
         [actions, changingService, facts.steps, model, props.renderTry, sideBySide],
     );
 
-    // A narrow card sets the title beside the planet (its mark) and the outcome beneath at full width; a wide one
-    // gives the planet its own column and stacks both beside it.
-    const title = (
-        <Text accessibilityRole="header" style={[styles.title, sideBySide ? null : styles.titleStacked]}>
-            {complete ? t('voiceMoments.setupDoneTitle') : t('voiceMoments.setupPanelTitle')}
-        </Text>
-    );
-    const description = (
-        <Text style={styles.description}>
-            {complete ? t('voiceMoments.setupDoneBody') : t('voiceMoments.setupDescription')}
-        </Text>
+    // The title and its outcome share one edge beside the planet: in the head of a narrow card (lab T1), at the top
+    // of the steps' own column in a wide one (lab SB).
+    const head = (
+        <>
+            <Text accessibilityRole="header" style={styles.title}>
+                {complete ? t('voiceMoments.setupDoneTitle') : t('voiceMoments.setupPanelTitle')}
+            </Text>
+            <Text style={styles.description}>
+                {complete ? t('voiceMoments.setupDoneBody') : t('voiceMoments.setupDescription')}
+            </Text>
+        </>
     );
 
     return (
         <View testID={props.testID} onLayout={onLayout} style={[styles.root, sideBySide ? null : styles.rootStacked]} accessibilityLabel={complete ? t('voiceMoments.setupDoneTitle') : t('voiceMoments.setupPanelTitle')}>
-            {daybreak ? <View pointerEvents="none" style={[styles.wash, daybreak]} /> : null}
+            {daybreak && sideBySide ? <View pointerEvents="none" style={[styles.wash, daybreak]} /> : null}
             <View style={sideBySide ? styles.sideBySide : styles.stacked}>
                 <View style={sideBySide ? styles.visualSide : styles.visualStacked}>
                     <VoiceMarkArt
@@ -139,11 +139,10 @@ export const VoiceSetupPanel = React.memo(function VoiceSetupPanel(props: Readon
                         size={sideBySide ? PLANET_SIDE_PX : PLANET_STACKED_PX}
                         testID={`${props.testID}.planet`}
                     />
-                    {sideBySide ? null : title}
+                    {sideBySide ? null : <View style={styles.headStacked}>{head}</View>}
                 </View>
                 <View style={styles.body}>
-                    {sideBySide ? title : null}
-                    {description}
+                    {sideBySide ? head : null}
                     {complete ? (
                         <>
                             {/* The description already says tap starts and ends; only the keyboard shortcut adds a fact. */}
@@ -434,9 +433,9 @@ function buildStep(
 }
 
 /**
- * The panel's daybreak (lab SB–SD, home-index `.hi-qrp::before`): Brand's Horizon atmosphere as a wash
- * that bleeds from the panel's corner and fades out, with no edge of its own. Web CSS only; native
- * leaves the planet on the panel's surface rather than drawing a box behind it.
+ * The wide panel's daybreak (lab SB–SD, home-index `.hi-qrp::before`): Brand's Horizon atmosphere as a wash
+ * that bleeds from the panel's corner and fades out, with no edge of its own. The narrow card has no room for it
+ * and stays on its own surface (lab T1). Web CSS only; native leaves the planet on the panel's surface.
  */
 function useDaybreakWash(): ViewStyle | null {
     const { theme } = useUnistyles();
@@ -503,10 +502,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     visualStacked: {
         flexDirection: 'row',
-        alignItems: 'center',
+        alignItems: 'flex-start',
         gap: theme.space.s12,
     },
-    titleStacked: {
+    headStacked: {
         flex: 1,
         minWidth: 0,
     },
