@@ -66,7 +66,7 @@ it('keeps the Session header mounted when a received running summary precedes it
         daemonState: { status: 'running', localServices: { v: 1, state: 'ready', runningCount: 1 } } });
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine]);
     const screen = await renderScreen(React.createElement(AppPaneProvider, {
-        children: React.createElement(SessionHeaderRunningProgramsPill, { sessionId: 'session-a', serverId, machineId: machine.id }),
+        children: React.createElement(SessionHeaderRunningProgramsPill, { sessionId: 'session-a', paneScopeId: 'session:session-a', serverId, machineId: machine.id }),
     }));
     try {
         expect(screen.findHostByTestId('session-running-programs-pill')).toBeNull();

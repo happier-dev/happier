@@ -122,7 +122,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
         hasRunningMock.mockReturnValue(false);
         const screen = await renderScreen(
             <SessionHeaderRunningProgramsPill
-                sessionId="sess-1"
+                sessionId="sess-1" paneScopeId="session:sess-1"
                 serverId="server-1"
                 machineId="machine-1"
             />,
@@ -157,7 +157,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
 
         const screen = await renderScreen(
             <SessionHeaderRunningProgramsPill
-                sessionId="sess-1"
+                sessionId="sess-1" paneScopeId="session:sess-1"
                 serverId="server-1"
                 machineId="machine-1"
             />,
@@ -174,7 +174,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
         machinePresence = { ...onlinePresence, reachability: 'unreachable', lastSeenAt: Date.now() - 240_000 };
         const screen = await renderScreen(
             <SessionHeaderRunningProgramsPill
-                sessionId="sess-1"
+                sessionId="sess-1" paneScopeId="session:sess-1"
                 serverId="server-1"
                 machineId="machine-1"
                 backgroundPrograms={[{ id: 'worker-occurrence', sessionId: 'sess-1', pid: 4101, command: 'sleep 600', label: 'Worker', status: 'running' }]}
@@ -248,7 +248,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
 
         const screen = await renderScreen(
             <SessionHeaderRunningProgramsPill
-                sessionId="sess-1"
+                sessionId="sess-1" paneScopeId="session:sess-1"
                 serverId="server-1"
                 machineId="machine-1"
             />,
@@ -321,7 +321,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
 
         const screen = await renderScreen(
             <SessionHeaderRunningProgramsPill
-                sessionId="sess-1"
+                sessionId="sess-1" paneScopeId="session:sess-1"
                 serverId="server-1"
                 machineId="machine-1"
             />,
@@ -358,7 +358,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
             portLabel: ':9090', primaryAction: null, target: secondaryTarget, internal: false,
         }]);
         const screen = await renderScreen(<SessionHeaderRunningProgramsPill
-            sessionId="sess-1" serverId="server-1" machineId="machine-1"
+            sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId="machine-1"
             backgroundPrograms={[{ id: backgroundId, sessionId: 'sess-1', terminalId: 'term-1', restartTerminalKey: 'web',
                 pid: 7711, command: 'node server.js', label: 'HTTP worker', status: 'running',
                 ports: [{ port: 8080, inventoryId }, { port: 9090, inventoryId: 'listener-2' }] },
@@ -386,7 +386,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
 
         const screen = await renderScreen(
             <SessionHeaderRunningProgramsPill
-                sessionId="sess-1"
+                sessionId="sess-1" paneScopeId="session:sess-1"
                 serverId="server-1"
                 machineId="machine-1"
                 backgroundPrograms={[
@@ -485,7 +485,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
 
         const screen = await renderScreen(
             <SessionHeaderRunningProgramsPill
-                sessionId="sess-1"
+                sessionId="sess-1" paneScopeId="session:sess-1"
                 serverId="server-1"
                 machineId="machine-1"
             />,

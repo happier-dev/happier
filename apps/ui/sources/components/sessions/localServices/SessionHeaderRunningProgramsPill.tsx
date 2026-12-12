@@ -1,7 +1,6 @@
 import * as React from 'react';
 
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
-import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { selectLocalServiceInventoryPresentationRows } from '@/sync/domains/local/services/inventory/store';
 import { useLocalServiceInventoryHasRunningServices } from '@/sync/domains/local/services/inventory/useLocalServiceInventoryRunningCount';
 import { selectLocalServiceLaunchTargets } from '@/sync/domains/local/services/launch/store';
@@ -38,6 +37,7 @@ export type SessionHeaderBackgroundProgram = Readonly<{
 
 export type SessionHeaderRunningProgramsPillProps = Readonly<{
     sessionId: string;
+    paneScopeId: string;
     serverId: string | null;
     machineId: string | null;
     /** Optional Session-owned background child processes (including non-listening workers). */
@@ -140,6 +140,7 @@ export const SessionHeaderRunningProgramsPill = React.memo(function SessionHeade
     return (
         <SessionHeaderRunningProgramsPillActive
             sessionId={props.sessionId}
+            paneScopeId={props.paneScopeId}
             serverId={props.serverId}
             machineId={props.machineId}
             backgroundPrograms={sessionBackgroundPrograms}
@@ -151,6 +152,7 @@ export const SessionHeaderRunningProgramsPill = React.memo(function SessionHeade
 const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeaderRunningProgramsPillActive(
     props: Readonly<{
         sessionId: string;
+        paneScopeId: string;
         serverId: string;
         machineId: string;
         backgroundPrograms: readonly SessionHeaderBackgroundProgram[];
@@ -245,8 +247,8 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
     }, [effectiveBackgroundPrograms, rows]);
 
     const openServiceInBrowser = useServicesOpenInBrowser({
-        scopeId: createSessionPaneScopeId(sessionId),
-        scope: 'sessionSidebar',
+        scopeId: props.paneScopeId,
+        scope: 'sessionDetails',
         sessionId,
         machineId,
         serverId,

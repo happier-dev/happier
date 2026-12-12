@@ -1820,6 +1820,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
             {DEMO_SESSION_HEADER_PILL}
             <SessionHeaderRunningProgramsPill
                 sessionId={sessionId}
+                paneScopeId={paneScopeId}
                 serverId={currentSessionRouteServerId || null}
                 machineId={headerMachineTarget?.machineId ?? null}
             />
@@ -1830,6 +1831,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         theme.colors.chrome.header.foreground,
         headerProps.rightElement,
         sessionId,
+        paneScopeId,
         currentSessionRouteServerId,
         headerMachineTarget?.machineId,
     ]);
