@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+import { canonicalizePathSync } from '@happier-dev/plugin-sdk/fs';
 import type {
   AgentAcpRuntimeOptions, AgentLaunchEnvironment, AgentRuntimeFactory,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -23,6 +25,7 @@ import {
 } from '../install/cliRuntime.js';
 import { antigravityCliUpdateRequired, isAntigravityCliAtLeast, readAntigravityCliVersion } from '../install/cliReleases.js';
 import { createAntigravityNativeTerminalSurface } from '../terminal/nativeSurface.js';
+import { isSafeAntigravityConversationId, resolveAntigravityBrainDir } from '../cliPrint/conversationStore.js';
 
 export { antigravityExternalSessionsContribution } from '../cliPrint/externalSessions.js';
 
@@ -121,6 +124,12 @@ export function resolveAntigravityLaunch(input: Readonly<{
         kind: 'stdio',
         executable: { kind: 'systemTool', id: ANTIGRAVITY_CLI_SYSTEM_TOOL_ID },
         args: ['acp', ...(geminiDir ? ['--gemini-dir', geminiDir, '--app-data-dir', ANTIGRAVITY_APP_DATA_DIR] : [])],
+      },
+      prepareExternalTranscriptSource({ cwd, environment }) {
+        const brainDir = canonicalizePathSync(resolveAntigravityBrainDir(environment, geminiDir ? resolve(cwd, geminiDir) : null));
+        return ({ providerSessionId }) => isSafeAntigravityConversationId(providerSessionId)
+          ? { kind: 'antigravityCliPrint', brainDir, conversationId: providerSessionId }
+          : undefined;
       },
       // Live-verified on agy 1.5.25: session/load replays the whole conversation, session/resume does not.
       preferSessionResume: true,

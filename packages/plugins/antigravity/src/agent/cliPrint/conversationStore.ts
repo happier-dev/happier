@@ -7,6 +7,7 @@ import type { JsonlScannerFileSystem } from '@happier-dev/plugin-sdk/sessions/fi
 import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { projectExternalSessionCandidateTitle, readSessionInputPromptUserTextV1 } from '@happier-dev/plugin-sdk/sessions/external';
 
+import { ANTIGRAVITY_APP_DATA_DIR } from '../install/cliRuntime.js';
 import {
   readAntigravityTranscriptHeadRecord,
   snapshotAntigravityTranscriptSource,
@@ -26,11 +27,12 @@ function readNonEmptyEnv(value: string | undefined): string | null {
 
 export function resolveAntigravityBrainDir(
   env: Readonly<Record<string, string | undefined>> = {},
+  nativeProfile?: string | null,
 ): string {
   const home = readNonEmptyEnv(env.HOME)
     ?? readNonEmptyEnv(env.USERPROFILE)
     ?? homedir();
-  return join(home, '.gemini', 'antigravity-cli', 'brain');
+  return join(nativeProfile ?? join(home, '.gemini'), ANTIGRAVITY_APP_DATA_DIR, 'brain');
 }
 
 export function resolveAntigravityTranscriptFullPath(
