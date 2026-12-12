@@ -1,6 +1,6 @@
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { cloudCrawlHeaders, readCloudCrawlPageRows, readPage,
-    type CloudHistoryReader, type CrawlRecord } from './crawlRepository.js';
+    type CloudHistoryReader, type Crawl, type CrawlRecord } from './crawlRepository.js';
 import { indexableDeployChanges } from './history.js';
 import { settleIndexNowHost, verifyPublishedIndexNowKey, type HostReceipt, type IndexNowReceiptStore } from './indexNow.js';
 import type { Page } from './crawler.js';
@@ -12,7 +12,7 @@ export async function submitHostedDeployIndexNow(input: {
     baseUrl: string;
     crawl?: Pick<CrawlRecord, 'crawlId' | 'pages'> & {
         header: Pick<CrawlRecord['header'], 'servingUrl' | 'startedAt'>;
-        summary: Pick<CrawlRecord['summary'], 'truncated' | 'sitemapStatus'>;
+        summary: { truncated: boolean; sitemapStatus: Crawl['sitemap_status'] };
     };
     history: CloudHistoryReader;
     receiptStore(host: string): IndexNowReceiptStore;
