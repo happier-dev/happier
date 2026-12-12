@@ -77,7 +77,7 @@ export const PersonalizeStage = React.memo(function PersonalizeStage(props: Read
     if (props.presentation === 'card') {
         const showSessions = focus === 'sessions';
         return (
-            <GlassPresetPreview preset={draft.glass} settings={draft.glassSettings} style={styles.preview}>
+            <GlassPresetPreview preset={draft.glass} settings={draft.glassSettings} style={[styles.preview, styles.previewCard]}>
                 <View testID={props.testID} style={styles.card}>
                     {showSessions ? sessions : focus === 'notifications' ? <NotificationSamples draft={draft} /> : transcript}
                 </View>
@@ -146,6 +146,8 @@ function NotificationSamples(props: Readonly<{ draft: PersonalizeChoices }>) {
 
 const styles = StyleSheet.create((theme) => ({
     preview: { flex: 1, minHeight: 0, minWidth: 0 },
+    // The material's backdrop paints the whole preview box: it takes the card's corners, so none shows past them.
+    previewCard: { borderRadius: PAGE_LIST_METRICS.sheetRadiusPx, borderCurve: 'continuous' },
     windowBody: { flex: 1, flexDirection: 'row', minHeight: 0, minWidth: 0 },
     stage: {
         flex: 1,
