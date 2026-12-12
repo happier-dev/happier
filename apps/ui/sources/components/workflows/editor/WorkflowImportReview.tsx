@@ -15,8 +15,11 @@ import { formatWorkflowIssueText } from './workflowIssueText';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 
 const styles = StyleSheet.create((theme) => ({
+    // The card chrome insets only its title band; the body stands on the same 16 edge.
     root: {
         gap: theme.space.s12,
+        paddingHorizontal: theme.space.s16,
+        paddingBottom: theme.space.s12,
     },
     explanation: {
         ...Typography.variant('reading'),
