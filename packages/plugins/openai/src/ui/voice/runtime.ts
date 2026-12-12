@@ -1,5 +1,4 @@
 import type { PluginApi } from '@happier-dev/plugin-sdk';
-import type { HostedVoiceDeadlineCause } from '@happier-dev/protocol/voice/hostedVoice';
 import type {
   VoiceConnectionMediaHost,
   RealtimeVoiceProviderRuntime,
@@ -39,11 +38,12 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
     platform: VoiceRuntimePlatform;
     sessionSettings: Readonly<Record<string, unknown>>;
   }>;
+  type HostedAdmission = Extract<Awaited<ReturnType<VoiceHostedConversationService['start']>>, { allowed: true }>;
   type Admission = Readonly<
     | { kind: 'official'; auth: VoiceClientAuthArtifact }
     | { kind: 'custom'; bearer: string; pcm: PcmAdmission }
     | { kind: 'hosted'; auth: VoiceClientAuthArtifact; pcm: PcmAdmission; hostedConversation: VoiceHostedConversationService;
-      reservedSeconds?: number; deadlineCause?: HostedVoiceDeadlineCause; identity: { providerSessionId: string | null } }
+      identity: { providerSessionId: string | null } } & Pick<HostedAdmission, 'reservedSeconds' | 'deadlineCause'>
   >;
   type PcmMedia = ReturnType<VoiceConnectionMediaHost['createPcmConnection']>;
   const preparedAuthByAttemptId = new Map<number, Readonly<{
