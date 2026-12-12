@@ -19,12 +19,12 @@ import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
 import { TRANSCRIPT_SETTINGS } from '@/components/settings/session/transcriptSettings';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { VirtualizedList } from '@/components/ui/lists/virtualized';
 import type { VirtualizedListRef } from '@/components/ui/lists/virtualized/virtualizedListTypes';
 import { MediaPicture } from '@/components/ui/media/MediaPicture';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
-import { SelectionListSearchHeader } from '@/components/ui/selectionList/SelectionListSearchHeader';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useSettingMutable } from '@/sync/store/hooks';
@@ -128,8 +128,8 @@ const SKIN_TONE_SAMPLE = '👋';
 
 const CATEGORY_ICON_NAMES = {
   people: 'smiley',
-  nature: 'leaf',
-  food: 'flame',
+  nature: 'paw-print',
+  food: 'coffee',
   activity: 'game-controller',
   travel: 'globe',
   objects: 'lightbulb',
@@ -863,6 +863,20 @@ export function ExpressionPickerView(
     if (tab === 'emoji' && !searching) {
       return (
         <View style={styles.footer} testID="expression-picker-categories">
+          {emoji.rows[0]?.key === 'recent' ? (
+            <HappierPressable
+              testID="expression-picker-category:recent"
+              accessibilityRole="button"
+              accessibilityLabel={t('agentInput.expressions.frequentlyUsed')}
+              onPress={() => scrollToRow(0)}
+              style={(state) => [
+                styles.categoryButton,
+                state.hovered || state.pressed ? styles.cellActive : null,
+              ]}
+            >
+              <Icon name="clock" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
+            </HappierPressable>
+          ) : null}
           {UNICODE_EMOJI_CATEGORIES.map((category) => (
             <HappierPressable
               key={category.id}
@@ -1014,13 +1028,15 @@ export function ExpressionPickerView(
         </View>
       ) : null}
       {needsConsent ? null : (
-        <SelectionListSearchHeader
-          value={query}
-          onChangeText={setQuery}
-          placeholder={searchPlaceholder}
-          canPop={false}
-          testID="expression-picker-search"
-        />
+        <View style={styles.search}>
+          <CompactSearchField
+            value={query}
+            onChangeText={setQuery}
+            placeholder={searchPlaceholder}
+            menuSearch
+            testID="expression-picker-search"
+          />
+        </View>
       )}
       {stickerRail}
       <View style={styles.body}>{body}</View>
@@ -1059,6 +1075,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.space.s12,
     paddingBottom: theme.space.s8,
   },
+  search: { paddingHorizontal: theme.space.s12, paddingBottom: theme.space.s8 },
   packRail: {
     flexDirection: 'row',
     alignItems: 'center',

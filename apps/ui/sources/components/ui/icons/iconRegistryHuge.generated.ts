@@ -71,6 +71,7 @@ import CloudDownloadIcon from '@hugeicons/core-free-icons/CloudDownloadIcon';
 import CloudIcon from '@hugeicons/core-free-icons/CloudIcon';
 import CloudOffIcon from '@hugeicons/core-free-icons/CloudOffIcon';
 import CloudUploadIcon from '@hugeicons/core-free-icons/CloudUploadIcon';
+import Coffee01Icon from '@hugeicons/core-free-icons/Coffee01Icon';
 import CommandIcon from '@hugeicons/core-free-icons/CommandIcon';
 import Comment01Icon from '@hugeicons/core-free-icons/Comment01Icon';
 import ComputerPhoneSyncIcon from '@hugeicons/core-free-icons/ComputerPhoneSyncIcon';
@@ -359,6 +360,7 @@ export const HUGE_ICON_REGISTRY = {
     get 'cloud-check'() { return CloudCheckIcon; },
     get 'cloud-slash'() { return CloudOffIcon; },
     get 'code'() { return SourceCodeIcon; },
+    get 'coffee'() { return Coffee01Icon; },
     get 'command'() { return CommandIcon; },
     get 'control'() { return ArrowUp01Icon; },
     get 'copy'() { return Copy01Icon; },

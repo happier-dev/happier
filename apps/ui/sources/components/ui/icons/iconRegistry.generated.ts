@@ -81,6 +81,7 @@ import { CloudCheckIcon } from 'phosphor-react-native/src/icons/CloudCheck';
 import { CloudIcon } from 'phosphor-react-native/src/icons/Cloud';
 import { CloudSlashIcon } from 'phosphor-react-native/src/icons/CloudSlash';
 import { CodeIcon } from 'phosphor-react-native/src/icons/Code';
+import { CoffeeIcon } from 'phosphor-react-native/src/icons/Coffee';
 import { CommandIcon } from 'phosphor-react-native/src/icons/Command';
 import { ControlIcon } from 'phosphor-react-native/src/icons/Control';
 import { CopyIcon } from 'phosphor-react-native/src/icons/Copy';
@@ -371,6 +372,7 @@ export const ICON_REGISTRY = {
     get 'cloud-check'() { return CloudCheckIcon; },
     get 'cloud-slash'() { return CloudSlashIcon; },
     get 'code'() { return CodeIcon; },
+    get 'coffee'() { return CoffeeIcon; },
     get 'command'() { return CommandIcon; },
     get 'control'() { return ControlIcon; },
     get 'copy'() { return CopyIcon; },
