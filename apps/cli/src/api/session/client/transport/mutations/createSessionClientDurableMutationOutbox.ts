@@ -491,6 +491,7 @@ type DurableMutationDeliveryOutcome = Readonly<{
     terminalFailureReason?:
         | 'session_turn_mutation_rejected'
         | 'metadata_tuple_conflict'
+        | 'turn_progress_policy_refused'
         | 'transcript_message_provenance_missing_or_invalid'
         | 'transcript_message_invalid_observation'
         | 'invalid_agent_state_request_settlement';
@@ -2218,6 +2219,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             return;
         }
         completedFlush = false;
+        let continueAfterTurnProgressRefusal = false;
         const trackedFlush = flushDiagnostics.track({
             operation: 'flush',
             details: {
@@ -2524,15 +2526,23 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                         continue;
                     }
                 } catch (error) {
-                    if (isAuthenticationError(error)) {
+                    const code = error !== null && typeof error === 'object' && 'code' in error ? error.code : null;
+                    const turnProgressPolicyRefused = mutation.kind === 'registered_session_state_field'
+                        && mutation.payload.fieldId === 'runtime.turnProgress'
+                        && mutation.payload.deliveryClass === 'durable_best_effort'
+                        && code === 'team_seat_required'
+                        && readAuthenticationStatus(error) === 403;
+                    if (!turnProgressPolicyRefused && isAuthenticationError(error)) {
                         outcome = {
                             delivered: false,
                             paused: createSessionAuthPause(error, env),
                         };
                     } else if (mutation.kind === 'registered_session_state_field'
-                        && error !== null && typeof error === 'object'
-                        && 'code' in error && error.code === 'metadata_tuple_conflict') {
-                        outcome = { delivered: false, terminalFailureReason: 'metadata_tuple_conflict' };
+                        && (turnProgressPolicyRefused || code === 'metadata_tuple_conflict')) {
+                        outcome = turnProgressPolicyRefused
+                            ? { delivered: false, terminalFailureReason: 'turn_progress_policy_refused',
+                                terminalFailureDiagnostic: { code } }
+                            : { delivered: false, terminalFailureReason: 'metadata_tuple_conflict' };
                         const group = registeredFieldSettlements.get(mutation.mutationId);
                         const admissionOrder = readRegisteredFieldAdmissionOrder(mutation);
                         if (group && admissionOrder !== null) {
@@ -2595,8 +2605,15 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                     }));
                     failedMutationReasons.set(mutation.mutationId, outcome.terminalFailureReason);
                     durableFailedMutationReasons.set(mutation.mutationId, outcome.terminalFailureReason);
-                    refreshInFlightMutations(index + 1);
                     didChange = true;
+                    if (outcome.terminalFailureReason === 'turn_progress_policy_refused') {
+                        // Commit the failed settlement before releasing the ordered tail.
+                        continueAfterTurnProgressRefusal = true;
+                        remaining.push(...batch.slice(index + 1));
+                        refreshInFlightMutations(batch.length);
+                        break;
+                    }
+                    refreshInFlightMutations(index + 1);
                     continue;
                 }
 
@@ -2766,6 +2783,11 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             completedFlush = true;
         } finally {
             flushInFlight = null;
+        }
+        if (continueAfterTurnProgressRefusal && mutations.length > 0) {
+            // An exact Turn waiter must observe the next delivery attempt on this flush.
+            await flush(reason);
+            return;
         }
         if (isDrained()) params.onDrained?.();
     }

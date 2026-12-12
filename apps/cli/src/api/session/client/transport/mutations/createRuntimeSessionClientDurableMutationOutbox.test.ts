@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import axios from '@/api/client/credentialAxios';
+import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusError';
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
@@ -32,6 +33,7 @@ import {
 } from './sessionClientDurableMutationTypes';
 import {
     createSessionClientDurableMutationPersistenceContext,
+    loadSessionClientDurableMutationDeadLetters,
     parseRuntimeSessionClientDurableMutation,
     resolveSessionClientDurableMutationJournalPaths,
     saveSessionClientDurableMutationOutbox,
@@ -579,6 +581,117 @@ describe('runtime session client durable mutation outbox', () => {
             'session-end:s1',
         ]);
         await outbox.close();
+    });
+
+    it.each([
+        { fieldId: 'runtime.turnProgress', status: 403, code: 'team_seat_required', terminal: true },
+        { fieldId: 'runtime.turnProgress', status: 401, code: 'not_authenticated', terminal: false },
+        { fieldId: 'runtime.turnProgress', status: 403, code: 'session_access_authentication_required', terminal: false },
+        { fieldId: 'display.title', status: 403, code: 'team_seat_required', terminal: false },
+    ] as const)('settles only definitive Turn progress refusals: $fieldId $code', async ({ fieldId, status, code, terminal }) => {
+        const sessionId = `progress-refusal-${fieldId}-${code}`;
+        const observedAt = Date.now();
+        const field = createRegisteredSessionStateFieldMutation({
+            sessionId, fieldId, observedAt, source: 'runtime',
+            deliveryClass: 'durable_best_effort', op: { kind: 'clear' },
+        });
+        const turn = {
+            v: 1, sessionId, mutationId: 'begin-turn', action: 'begin', turnId: 'turn-1', observedAt,
+        } as const;
+        const persistence = createSessionClientDurableMutationPersistenceContext({
+            activeServerDir: configurationMock.activeServerDir, custody: 'runtime', sessionId,
+            parseQueuedMutation: parseRuntimeSessionClientDurableMutation,
+        });
+        const refusal = createAuthenticationHttpStatusError(status, 'Sign in required', { error: code });
+        const deliverField = vi.fn(async () => { throw refusal; });
+        const requestReconnect = vi.fn();
+        const failuresAtBegin = vi.fn();
+        const emitWithAck = vi.fn(async (_event: string, _payload: unknown) => {
+            failuresAtBegin(await loadSessionClientDurableMutationDeadLetters(sessionId, persistence));
+            return { result: 'success', receipt: { ...turn, decision: 'applied', appliedAt: observedAt } };
+        });
+        const outbox = createRuntimeSessionClientDurableMutationOutbox({
+            token: 'token', sessionId, initiallyActive: false, flushOnReady: false,
+            getSocket: () => ({ connected: true, emit() {}, emitWithAck }),
+            requestReconnect,
+            deliverRegisteredSessionStateFieldMutation: deliverField,
+        });
+        try {
+            await outbox.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
+            await outbox.enqueueRegisteredSessionStateFieldMutation(field);
+            const failedSettlement = vi.fn();
+            const settled = vi.fn();
+            const waiter = outbox.enqueueRegisteredSessionStateFieldMutationAndWaitForDelivery(field)
+                .then(settled, failedSettlement);
+            await outbox.flush('enqueue');
+            await outbox.enqueueSessionTurnMutation(turn);
+            const admitted = JSON.parse(await readFile(persistence.paths.queuePath, 'utf8')) as {
+                mutations: Array<{ mutationId: string }>;
+            };
+            expect(admitted.mutations.map(({ mutationId }) => mutationId)).toEqual([field.mutationId, turn.mutationId]);
+            await outbox.activateDelivery();
+            if (terminal) {
+                await vi.waitFor(() => {
+                    expect(emitWithAck).toHaveBeenCalledExactlyOnceWith('session-turn-mutation', turn);
+                });
+                await outbox.flush('flush');
+                expect(failuresAtBegin).toHaveBeenCalledExactlyOnceWith([
+                    expect.objectContaining({
+                        mutationId: field.mutationId, reason: 'turn_progress_policy_refused',
+                        diagnostic: { code: 'team_seat_required' },
+                    }),
+                ]);
+                await waiter;
+                expect(failedSettlement).toHaveBeenCalledExactlyOnceWith(refusal);
+                expect(settled).not.toHaveBeenCalled();
+                expect(requestReconnect).not.toHaveBeenCalled();
+                await expect(readFile(persistence.paths.queuePath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+            } else {
+                expect(emitWithAck).not.toHaveBeenCalled();
+                expect(requestReconnect).toHaveBeenCalled();
+                expect(await loadSessionClientDurableMutationDeadLetters(sessionId, persistence)).toEqual([]);
+                expect(settled).not.toHaveBeenCalled();
+                expect(failedSettlement).not.toHaveBeenCalled();
+                const queue = JSON.parse(await readFile(persistence.paths.queuePath, 'utf8')) as { mutations: unknown[] };
+                expect(queue.mutations).toEqual([
+                    expect.objectContaining({ mutationId: field.mutationId, paused: expect.any(Object) }),
+                    expect.objectContaining({ mutationId: turn.mutationId, attempts: 0 }),
+                ]);
+            }
+            expect(deliverField).toHaveBeenCalledTimes(1);
+        } finally {
+            await outbox.close();
+        }
+    });
+
+    it('keeps an exact Turn begin waiter attached across a refused progress write', async () => {
+        const sessionId = 'progress-refusal-turn-waiter';
+        const observedAt = Date.now();
+        const field = createRegisteredSessionStateFieldMutation({
+            sessionId, fieldId: 'runtime.turnProgress', source: 'runtime', observedAt,
+            deliveryClass: 'durable_best_effort', op: { kind: 'clear' },
+        });
+        const turn = {
+            v: 1, sessionId, mutationId: 'begin-turn', action: 'begin', turnId: 'turn-1', observedAt,
+        } as const;
+        const emitWithAck = vi.fn(async () => ({
+            result: 'success', receipt: { ...turn, decision: 'applied', appliedAt: observedAt },
+        }));
+        const outbox = createRuntimeSessionClientDurableMutationOutbox({
+            token: 'token', sessionId, flushOnReady: false,
+            getSocket: () => ({ connected: true, emit() {}, emitWithAck }),
+            requestReconnect() {},
+            initialRegisteredSessionStateFieldMutations: [field],
+            deliverRegisteredSessionStateFieldMutation: async () => {
+                throw createAuthenticationHttpStatusError(403, 'Sign in required', { error: 'team_seat_required' });
+            },
+        });
+        try {
+            await expect(outbox.enqueueSessionTurnMutation(turn, { awaitDelivery: true })).resolves.toBeUndefined();
+            expect(emitWithAck).toHaveBeenCalledExactlyOnceWith('session-turn-mutation', turn);
+        } finally {
+            await outbox.close();
+        }
     });
 
     it('parks turn mutations without blocking the released-server transcript seam and replays them after upgrade', async () => {

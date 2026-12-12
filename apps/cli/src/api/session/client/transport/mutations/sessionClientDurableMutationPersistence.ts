@@ -908,6 +908,7 @@ function isSessionClientDurableMutationAttemptReason(
         || value === 'delivery_error'
         || value === 'session_turn_mutation_rejected'
         || value === 'metadata_tuple_conflict'
+        || value === 'turn_progress_policy_refused'
         || value === 'transcript_message_provenance_missing_or_invalid'
         || value === 'transcript_message_invalid_observation'
         || value === 'invalid_agent_state_request_settlement';

@@ -187,6 +187,7 @@ export type SessionClientDurableMutationAttemptReason =
     | 'delivery_error'
     | 'session_turn_mutation_rejected'
     | 'metadata_tuple_conflict'
+    | 'turn_progress_policy_refused'
     | 'transcript_message_provenance_missing_or_invalid'
     | 'transcript_message_invalid_observation'
     | 'invalid_agent_state_request_settlement';
