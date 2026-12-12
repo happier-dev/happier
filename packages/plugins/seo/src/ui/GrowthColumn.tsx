@@ -1,16 +1,17 @@
 /**
  * The Growth column: the sites a person grows, each with its one quiet fact, the Account-wide Keywords library, and
- * the Social rows (Posts and the connected accounts) that the Social plugin supplies. Drawn by the shared column
+ * the Social views the Social plugin supplies. Drawn by the shared column
  * owner, NavigationList.
  */
 import type { ReactNode } from 'react';
-import { IconButton, Icon, NavigationList, Text } from '@happier-dev/plugin-ui';
+import { IconButton, Icon, NavigationList, Text, type IconName } from '@happier-dev/plugin-ui';
 import type { SeoSiteRow } from './model.js';
 import { SiteMark } from './parts.js';
 
 export type SeoSocialColumnRow = Readonly<{
   id: string;
   title: string;
+  icon?: IconName;
   mark?: ReactNode;
   /** The row's quiet fact ("3 need you", "Reconnect"). */
   detail?: string;
@@ -77,7 +78,7 @@ export function SeoGrowthColumn(props: SeoGrowthColumnProps) {
               title={site.name}
               mark={<SiteMark name={site.name} size="small" />}
               selected={site.id === props.selectedId}
-              accessibilityLabel={site.state ? `${site.name}, ${site.state.text}` : site.name}
+              accessibilityLabel={site.state && site.state.tone !== 'danger' ? `${site.name}, ${site.state.text}` : site.name}
               onPress={() => props.onSelect(site.id)}
               {...(site.state?.tone === 'danger'
                 ? {
@@ -97,6 +98,7 @@ export function SeoGrowthColumn(props: SeoGrowthColumnProps) {
         <NavigationList.Group title="Keywords">
           <NavigationList.Row
             title="All lists"
+            icon="book"
             detail={String(props.keywords.lists.length)}
             selected={props.keywords.selectedId === null}
             accessibilityLabel={`All keyword lists, ${props.keywords.lists.length}`}
@@ -106,6 +108,7 @@ export function SeoGrowthColumn(props: SeoGrowthColumnProps) {
             <NavigationList.Row
               key={list.id}
               title={list.name}
+              icon="list"
               detail={String(list.terms)}
               selected={props.keywords!.selectedId === list.id}
               accessibilityLabel={`${list.name}, ${list.terms} keywords`}
@@ -121,8 +124,9 @@ export function SeoGrowthColumn(props: SeoGrowthColumnProps) {
               key={row.id}
               title={row.title}
               selected={row.id === props.social!.selectedId}
-              accessibilityLabel={[row.title, row.attention ?? row.detail].filter(Boolean).join(', ')}
+              accessibilityLabel={[row.title, row.attention ? undefined : row.detail].filter(Boolean).join(', ')}
               onPress={() => props.social!.onSelect(row.id)}
+              {...(row.icon ? { icon: row.icon } : {})}
               {...(row.mark ? { mark: row.mark } : {})}
               {...(row.detail ? { detail: row.detail } : {})}
               {...(row.attention

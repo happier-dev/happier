@@ -64,7 +64,7 @@ import {
 } from './postWords.js';
 
 export type SocialPostsTab = 'queue' | 'calendar' | 'campaigns' | 'published' | 'replies';
-const TABS: readonly SocialPostsTab[] = ['queue', 'calendar', 'campaigns', 'published', 'replies'];
+export const SOCIAL_POSTS_TABS: readonly SocialPostsTab[] = ['queue', 'calendar', 'campaigns', 'published', 'replies'];
 
 /** The optional plugins Social reaches only through runtime Action discovery; absent ones degrade in place. */
 export type SocialOptionalPlugins = Readonly<{
@@ -987,7 +987,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
   );
   const onTabChange = props.onTabChange;
   const onTab = useCallback((next: string) => {
-    const chosen = TABS.find((candidate) => candidate === next);
+    const chosen = SOCIAL_POSTS_TABS.find((candidate) => candidate === next);
     if (chosen === undefined) return;
     setTab(chosen);
     onTabChange?.(chosen);

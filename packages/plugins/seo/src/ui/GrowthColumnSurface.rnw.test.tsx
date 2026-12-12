@@ -41,10 +41,12 @@ it('opens Sites and Posts using the Site and Social Action results', async () =>
   }, { siteId: SITES[0].id });
   expect(mounted.text()).toContain('Social');
   await mounted.pressByName('docs.fathom.dev, Weekly crawl');
-  await mounted.pressByName('Posts, 2 need you');
+  await mounted.pressByName('Queue, 2 need you');
+  await mounted.pressByName('Replies');
   expect(openSurface.mock.calls.map(([request]) => ({ view: request.view, input: request.input }))).toEqual([
     { view: { pluginId: SEO_PLUGIN_ID, localId: 'growth' }, input: { siteId: SITES[1].id } },
-    { view: { pluginId: 'happier.social', localId: 'posts' }, input: undefined },
+    { view: { pluginId: 'happier.social', localId: 'posts' }, input: { view: 'queue' } },
+    { view: { pluginId: 'happier.social', localId: 'posts' }, input: { view: 'replies' } },
   ]);
   expect(socialInputs).toEqual([{}, { cursor: 'next-post' }]);
 });
@@ -59,10 +61,26 @@ it('keeps Site navigation available when the Social Action is unavailable', asyn
     },
     openSurface,
   });
-  expect(mounted.text()).not.toContain('Posts');
+  expect(mounted.text()).not.toContain('Queue');
   expect(mounted.text()).not.toContain('Social');
   await mounted.pressByName('docs.fathom.dev, Weekly crawl');
   expect(openSurface).toHaveBeenCalledWith(expect.objectContaining({ input: { siteId: SITES[1].id } }));
+});
+
+it('keeps the Social views reachable when the post history cannot be read', async () => {
+  const openSurface = vi.fn();
+  mounted = await mountSeoSurface(renderSurface, {
+    executeAction: ({ action }) => {
+      if (action === 'action.spec.get') return { id: 'happier.social/actions/scheduled-list' };
+      if (typeof action === 'object' && action.pluginId === SEO_PLUGIN_ID && action.localId === SEO_ACTION_IDS.keywordsList) return { items: [], nextCursor: null };
+      if (typeof action === 'object' && action.pluginId === SEO_PLUGIN_ID) return { items: SITES, nextCursor: null };
+      throw new PluginError({ code: 'plugin_action_unavailable' });
+    },
+    openSurface,
+  });
+  expect(mounted.text()).toContain('Social');
+  await mounted.pressByName('Published');
+  expect(openSurface).toHaveBeenCalledWith(expect.objectContaining({ input: { view: 'published' } }));
 });
 
 it('retries the site read without fetching Social history again', async () => {
@@ -81,7 +99,7 @@ it('retries the site read without fetching Social history again', async () => {
   });
   await mounted.pressByName('Retry');
   expect(mounted.text()).toContain('docs.fathom.dev');
-  expect(mounted.text()).toContain('Posts');
+  expect(mounted.text()).toContain('Queue');
   expect(siteReads).toBe(2);
   expect(socialReads).toBe(1);
 });

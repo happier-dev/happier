@@ -10,7 +10,15 @@ const sitesList = { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.sitesList }
 const keywordsList = { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.keywordsList };
 const growthView = { pluginId: SEO_PLUGIN_ID, localId: 'growth' };
 const scheduledList = { pluginId: 'happier.social', localId: 'scheduled-list' };
+const SCHEDULED_LIST_ACTION_ID = 'happier.social/actions/scheduled-list';
 const postsView = { pluginId: scheduledList.pluginId, localId: 'posts' };
+/** The Posts page's tabs a person reaches from the column; each opens the page on that tab. */
+const SOCIAL_VIEWS = [
+  { id: 'queue', title: 'Queue', icon: 'list' },
+  { id: 'published', title: 'Published', icon: 'send' },
+  { id: 'replies', title: 'Replies', icon: 'chat' },
+  { id: 'campaigns', title: 'Campaigns', icon: 'tag' },
+] as const;
 
 type ScheduledPost = Readonly<{
   outcome: { status: string } | null;
@@ -55,7 +63,8 @@ function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedI
   const host = usePluginHostApi();
   const [sites, setSites] = React.useState<SitesState>('loading');
   const [attempt, setAttempt] = React.useState(0);
-  const [socialCount, setSocialCount] = React.useState<number | null>(null);
+  // `null` while Social is not known to be installed; `needYou` is null when its post history could not be read.
+  const [social, setSocial] = React.useState<Readonly<{ needYou: number | null }> | null>(null);
   const [keywordLists, setKeywordLists] = React.useState<readonly KeywordListRow[] | null>(null);
   const [search, setSearch] = React.useState('');
   React.useEffect(() => {
@@ -73,10 +82,15 @@ function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedI
   React.useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    void readPages<ScheduledPost>(host, scheduledList, signal).then((posts) => {
-      if (!signal.aborted) setSocialCount(posts.filter(needsYou).length);
+    void readPages<ScheduledPost>(host, scheduledList, signal).then(
+      (posts) => ({ needYou: posts.filter(needsYou).length }),
+      // The history lives on a Machine that can be away; whether Social is installed does not.
+      () => host.executeAction('action.spec.get', { id: SCHEDULED_LIST_ACTION_ID, includeOutputSchema: false }, { signal })
+        .then(() => ({ needYou: null })),
+    ).then((next) => {
+      if (!signal.aborted) setSocial(next);
     }).catch(() => {
-      if (!signal.aborted) setSocialCount(null);
+      if (!signal.aborted) setSocial(null);
     });
     return () => controller.abort();
   }, [host]);
@@ -118,10 +132,11 @@ function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedI
         onSelect: (listId: string | null) =>
           void host.openSurface(growthView, { view: 'keywords', ...(listId ? { listId } : {}) }).catch(() => undefined),
       } } : {})}
-      social={socialCount === null ? null : {
-        rows: [{ id: postsView.localId, title: 'Posts', ...(socialCount ? { detail: `${socialCount} need you` } : {}) }],
+      social={social === null ? null : {
+        rows: SOCIAL_VIEWS.map((view) => ({ ...view,
+          ...(view.id === 'queue' && social.needYou ? { detail: `${social.needYou} need you` } : {}) })),
         selectedId: null,
-        onSelect: () => void host.openSurface(postsView).catch(() => undefined),
+        onSelect: (view) => void host.openSurface(postsView, { view }).catch(() => undefined),
       }}
     />
   );

@@ -284,7 +284,8 @@ export function SeoSiteSurface(
   );
 
   if (removed) return <SeoGrowthLanding />;
-  if (siteForm) return <SeoSiteForm site={siteForm === 'edit' ? site ?? undefined : undefined}
+  // Adding or editing a site is a flow sheet over the page it started from.
+  const siteFormSheet = siteForm ? <SeoSiteForm site={siteForm === 'edit' ? site ?? undefined : undefined}
     onCancel={() => setSiteForm(null)} onSave={(updated) => {
       if (updated.id === siteId) {
         setSavedSite(updated);
@@ -294,7 +295,7 @@ export function SeoSiteSurface(
         void hostApi.openSurface({ pluginId: SEO_PLUGIN_ID, localId: 'growth' }, { siteId: updated.id });
       }
       setSiteForm(null);
-    }} />;
+    }} /> : null;
 
   if (!site) return siteRead.kind === 'failed'
     ? <ErrorState title="This site could not be read" details={siteRead.code} />
@@ -429,6 +430,7 @@ export function SeoSiteSurface(
           onRetry={(deploymentId, host) =>
             void sendIndexNow({ deploymentId, retry: true }, `${deploymentId}:${host}`)}
         />
+        {siteFormSheet}
       </Stack>
     );
   }
@@ -681,6 +683,7 @@ export function SeoSiteSurface(
     {showMove ? (
       <SeoSiteMoveSurface site={site} machineName={machineName} onClose={() => setShowMove(false)} />
     ) : null}
+    {siteFormSheet}
     </Stack>
   );
 }
@@ -710,21 +713,24 @@ function SeoGrowthLanding() {
       />
     );
   }
-  if (adding) return <SeoSiteForm onCancel={() => setAdding(false)} onSave={(site) =>
-    void hostApi.openSurface({ pluginId: SEO_PLUGIN_ID, localId: 'growth' }, { siteId: site.id })} />;
+  const addSheet = adding ? <SeoSiteForm onCancel={() => setAdding(false)} onSave={(site) =>
+    void hostApi.openSurface({ pluginId: SEO_PLUGIN_ID, localId: 'growth' }, { siteId: site.id })} /> : null;
   const first = read.value.items[0];
   if (first) return <SeoSiteSurface siteId={first.id} initialSite={first} />;
   return (
-    <SeoFirstRun
-      onAddSite={() => setAdding(true)}
-      onConnectDeployments={() =>
-        void hostApi.openNewSession({
-          sessionName: 'Connect Deployments to Growth',
-          prompt:
-            'Use the seo-growth skill to link a deployment environment to an SEO site and enable post-deploy crawls.',
-        })
-      }
-    />
+    <>
+      <SeoFirstRun
+        onAddSite={() => setAdding(true)}
+        onConnectDeployments={() =>
+          void hostApi.openNewSession({
+            sessionName: 'Connect Deployments to Growth',
+            prompt:
+              'Use the seo-growth skill to link a deployment environment to an SEO site and enable post-deploy crawls.',
+          })
+        }
+      />
+      {addSheet}
+    </>
   );
 }
 

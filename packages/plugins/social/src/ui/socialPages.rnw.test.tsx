@@ -1371,7 +1371,7 @@ describe('Growth: Social live published posts', () => {
     outcome: { status: 'published', publishedAt: Date.now() - 5 * 60_000, posts: [{ id: 'tweet', url: 'https://x.com/alice/status/tweet' }] },
     automation: { automationId: 'a-1', enabled: false, missedSchedules: [], project: { machineId: 'machine-1', directory: '/work/lumen' } } };
 
-  async function livePublished(actions: Readonly<Record<string, (input: unknown) => unknown>>, analytics = false) {
+  async function livePublished(actions: Readonly<Record<string, (input: unknown) => unknown>>, analytics = false, launchInput?: JsonValue) {
     const { default: surface } = await import('./SocialPostsSurface.js');
     return mountNative(surface, {
       executeAction: ({ action, input }) => {
@@ -1389,8 +1389,18 @@ describe('Growth: Social live published posts', () => {
         if (local === 'scheduled-list') return { items: [sent], nextCursor: null };
         return null;
       },
-    });
+    }, launchInput);
   }
+
+  it('opens on the tab the Growth column names, already reading its replies', async () => {
+    const page = await livePublished({ 'replies/inbox': () => ({
+      items: [{ scheduledPostId: 'sent', account: nativeAccount, postId: 'tweet', postUrl: 'https://x.com/alice/status/tweet',
+        status: 'available', replies: [{ id: 'c1', author: 'Morgan', text: 'Congrats on the launch' }], nextCursor: null }],
+      nextCursor: null,
+    }) }, false, { view: 'replies' });
+    await page.getByRole('tab', { name: 'Replies', state: { selected: true } });
+    expect(byTestId('social.replies')?.textContent).toContain('Congrats on the launch');
+  });
 
   it('fills the Replies tab lazily from the reply inbox, avoids fetching on Queue, and loads continuation pages on request', async () => {
     const reads: unknown[] = [];

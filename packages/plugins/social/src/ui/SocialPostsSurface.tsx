@@ -14,7 +14,7 @@ import {
   socialComposerParts, type SocialComposerDraft, type SocialComposerSubmission, type SocialMediaSource,
 } from './posts/SocialComposer.js';
 import { PublishedReplies } from './posts/PublishedReplies.js';
-import { SocialPostsPage } from './posts/SocialPostsPage.js';
+import { SOCIAL_POSTS_TABS, SocialPostsPage, type SocialPostsTab } from './posts/SocialPostsPage.js';
 import { scheduledCopyUpdateReceipt, type StoredAttachment } from '../postRecords.js';
 import {
   DESIGN_HOME_SURFACE, providerOperand, readHostedCredentials, readRepliesInbox, readSeoSites, rowProject, scheduleProjects, socialRef, useComposeHandoff, useOptionalPlugins, useSocialData, useSocialRead,
@@ -90,6 +90,12 @@ function ScheduledPostContext({ hostApi, row, reload, undo }: Readonly<{
     }} />;
 }
 
+/** The tab a launch names (`{ view: 'replies' }`, as the Growth column opens it); any other launch opens the Queue. */
+function launchTab(launchInput: unknown): SocialPostsTab | undefined {
+  const view = launchInput && typeof launchInput === 'object' && 'view' in launchInput ? launchInput.view : undefined;
+  return SOCIAL_POSTS_TABS.find(tab => tab === view);
+}
+
 export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(function SocialPostsSurface({ hostApi, launchInput }) {
   const t = usePluginTranslation();
   const { locale, accountScope } = useSurfaceContext();
@@ -99,7 +105,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const handoff = useComposeHandoff(hostApi, launchInput);
   const analytics = plugins?.analytics ?? 'unavailable';
   const hasPublished = rows.some(row => row.outcome && 'posts' in row.outcome && row.outcome.posts?.length);
-  const [repliesOpened, setRepliesOpened] = useState(false);
+  const initialTab = launchTab(launchInput);
+  const [repliesOpened, setRepliesOpened] = useState(initialTab === 'replies');
   const [inbox, setInbox] = useState(INITIAL_INBOX_STATE);
   const inboxControllerRef = useRef<AbortController | null>(null);
   const inboxLoadingRef = useRef(false);
@@ -295,6 +302,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     published={published}
     clock={clock}
     networkMark={renderNetworkMark}
+    {...(initialTab ? { initialTab } : {})}
     onTabChange={next => { if (next === 'replies') setRepliesOpened(true); }}
     repliesPaging={{ hasMore: inbox.nextCursor !== null, loading: inbox.loading, loadMore: loadMoreInbox }}
     renderScheduledContext={post => {

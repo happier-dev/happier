@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button, ErrorState, Heading, LoadingState, Row, Select, Stack, Text, TextField, Toggle,
+import { Button, ErrorState, Field, FlowSheet, LoadingState, ModalCardFooterActions, Row, Select, Stack, TextField, Toggle,
   useExecutePluginAction, usePluginHostApi } from '@happier-dev/plugin-ui';
 import { SavedSecretChoiceList, type SavedSecretChoiceSelection } from '@happier-dev/plugin-ui/components';
 import { SharedSavedSecretReferenceSelectionV1Schema } from '@happier-dev/plugin-sdk';
@@ -91,41 +91,67 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
 
   const execution = save.execution;
   const pending = execution.status === 'pending';
+  const refusal = failure ?? (execution.status === 'error' || execution.status === 'outcomeUnknown'
+    ? { code: execution.code, message: execution.message } : null);
+  const missing = !name.trim() ? 'Name the site to add it.'
+    : !url.trim() ? 'Enter the site\u2019s address to add it.'
+    : !machine ? 'Choose the Machine that keeps its history.'
+    : !keyValid ? 'Fix the IndexNow key to save.'
+    : null;
   return (
-    <Stack gap="medium">
-      <Heading value={site ? 'Edit site' : 'Add a site'} />
-      <TextField label="Site name" value={name} onChange={setName} required />
-      <TextField label="Site URL" value={url} onChange={setUrl} keyboardType="url" required />
-      {!site && (machines.kind === 'loading' ? <LoadingState title="Reading Machines" rows={2} />
-        : machines.kind === 'failed' ? <ErrorState title={machines.message} details={machines.code} onRetry={retryMachines} />
-        : <Select label="History Machine" options={choices.map(item => ({ value: item.machineId, label: item.label }))}
-            value={machineId} onChange={value => setMachineId(String(value))} />)}
-      <TextField label="Project directory" value={directory} onChange={setDirectory} />
-      <TextField label="Search Console property" value={gscProperty} onChange={setGscProperty} />
-      <Button title={gscAccount ? 'Change Search Console account' : 'Choose Search Console account'} variant="secondary" onPress={chooseSearchAccount} />
-      <Toggle label="Sync Search Console daily" value={syncGscDaily} onChange={setSyncGscDaily} testID="seo-gsc-daily" />
-      {syncGscDaily ? <Stack gap="xsmall">
-          <Text value="For Cloud daily sync, choose a Saved Secret you permit this Home to read and use while your devices are offline. Revoke that permission in Saved Secrets to stop Cloud use." tone="secondary" />
-          <SavedSecretChoiceList testIDPrefix="seo-gsc-cloud-secret"
-            selectedRef={cloudGscSecret ? formatSharedSavedSecretRefV1(cloudGscSecret.resourceId) : null}
-            onSelect={chooseCloudSecret} />
-        </Stack> : null}
-      <Stack gap="xsmall">
-        <TextField label="IndexNow key" value={indexNowKey} onChange={setIndexNowKey}
+    <FlowSheet
+      open
+      onOpenChange={open => { if (!open && !pending) onCancel(); }}
+      title={site ? 'Edit site' : 'Add a site'}
+      subtitle={site ? site.baseUrl : 'Any site works. Its history stays on the Machine you choose.'}
+      testID="seo-site-form"
+      footer={
+        <ModalCardFooterActions
+          cancel={{ onPress: onCancel, disabled: pending }}
+          note={refusal?.message ?? missing}
+          noteTone={refusal ? 'danger' : 'secondary'}
+          noteTestID="seo-site-form-note"
+        >
+          <Button title={site ? 'Save changes' : 'Add site'} variant="primary" onPress={submit}
+            disabled={!canSave} busy={pending} testID="seo-site-form-save" />
+        </ModalCardFooterActions>
+      }
+    >
+      <Stack gap="medium">
+        <TextField label="Site URL" value={url} onChange={setUrl} keyboardType="url" placeholder="example.com"
+          autoCapitalize="none" autoCorrect={false} required />
+        <TextField label="Site name" value={name} onChange={setName} placeholder="Example" required />
+        {!site && (machines.kind === 'loading' ? <LoadingState title="Reading Machines" rows={1} />
+          : machines.kind === 'failed' ? <ErrorState title={machines.message} details={machines.code} onRetry={retryMachines} />
+          : <Select label="History Machine" presentation="field" options={choices.map(item => ({ value: item.machineId, label: item.label }))}
+              value={machineId} onChange={value => setMachineId(String(value))} />)}
+        <TextField label="Project directory" value={directory} onChange={setDirectory} placeholder="~/code/example"
           autoCapitalize="none" autoCorrect={false} />
-        <Text variant="meta" tone={keyValid ? 'secondary' : 'danger'} value={!keyValid
-          ? 'Use 8 to 128 letters, digits or dashes.'
-          : keyLocation
+        <Field label="Search Console property"
+          description={gscAccount ? 'Reads clicks and queries for the property below.' : 'Optional. Adds clicks and queries to the crawl.'}>
+          <Stack gap="small">
+            <TextField label="Search Console property" value={gscProperty} onChange={setGscProperty}
+              placeholder="sc-domain:example.com" autoCapitalize="none" autoCorrect={false} />
+            <Row gap="small" align="center">
+              <Button title={gscAccount ? 'Change account' : 'Choose account'} variant="secondary" size="small" onPress={chooseSearchAccount} />
+            </Row>
+          </Stack>
+        </Field>
+        <Field label="Sync Search Console daily"
+          description={syncGscDaily ? 'For Cloud daily sync, choose a Saved Secret you permit this Home to read and use while your devices are offline. Revoke that permission in Saved Secrets to stop Cloud use.' : undefined}>
+          <Toggle label="Sync Search Console daily" value={syncGscDaily} onChange={setSyncGscDaily} testID="seo-gsc-daily" />
+        </Field>
+        {syncGscDaily ? <SavedSecretChoiceList testIDPrefix="seo-gsc-cloud-secret"
+            selectedRef={cloudGscSecret ? formatSharedSavedSecretRefV1(cloudGscSecret.resourceId) : null}
+            onSelect={chooseCloudSecret} /> : null}
+        <Field label="IndexNow key" issue={keyValid ? undefined : 'Use 8 to 128 letters, digits or dashes.'}
+          description={keyLocation
             ? `Serve the key at ${keyLocation} so IndexNow can confirm the site is yours.`
-            : 'Tells Bing and others which pages changed after each deploy. Leave it empty to keep IndexNow off.'} />
+            : 'Tells Bing and others which pages changed after each deploy. Leave it empty to keep IndexNow off.'}>
+          <TextField label="IndexNow key" value={indexNowKey} onChange={setIndexNowKey}
+            autoCapitalize="none" autoCorrect={false} />
+        </Field>
       </Stack>
-      {failure ? <ErrorState title={failure.message} details={failure.code} /> : null}
-      {execution.status === 'error' || execution.status === 'outcomeUnknown'
-        ? <ErrorState title={execution.message} details={execution.code} /> : null}
-      <Row gap="small">
-        <Button title="Cancel" variant="plain" onPress={onCancel} disabled={pending} />
-        <Button title="Save site" onPress={submit} disabled={!canSave} busy={pending} />
-      </Row>
-    </Stack>
+    </FlowSheet>
   );
 }

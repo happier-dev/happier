@@ -177,7 +177,7 @@ describe('the site surface', () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Edited site');
       field!.dispatchEvent(new InputEvent('input', { bubbles: true }));
     });
-    await mounted.pressByName('Save site');
+    await mounted.pressByName('Save changes');
     await settle(mounted, 'Edited site');
     expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({ action: expect.objectContaining({ localId: SEO_ACTION_IDS.siteSave }),
       input: expect.objectContaining({ id: 'site-fathom', displayName: 'Edited site', syncGscDaily: true }) }));
@@ -474,7 +474,17 @@ describe('the site surface', () => {
     await mounted.pressByName('Add a site');
     await mounted.getByRole('textbox', { name: 'Site name' });
     await mounted.getByRole('textbox', { name: 'Site URL' });
-    await mounted.getByRole('button', { name: 'Save site', state: { disabled: true } });
+    // Every field says what it is on screen, not only to assistive technology (owned-audit G2).
+    await settle(mounted, 'History Machine');
+    const visible = [...document.querySelectorAll<HTMLElement>('[data-testid="seo-site-form"] div[dir="auto"]')]
+      .filter(node => node.children.length === 0).map(node => node.textContent);
+    for (const label of ['Site URL', 'Site name', 'History Machine', 'Project directory', 'Search Console property', 'IndexNow key']) {
+      expect(visible).toContain(label);
+    }
+    // The first-run page stays behind the sheet, and the disabled primary says what it waits on.
+    expect(mounted.text()).toContain('See how search finds your site');
+    expect(mounted.text()).toContain('Name the site to add it.');
+    await mounted.getByRole('button', { name: 'Add site', state: { disabled: true } });
   });
 });
 
@@ -784,10 +794,10 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       field!.dispatchEvent(new InputEvent('input', { bubbles: true }));
     });
     await type('bad');
-    await mounted.getByRole('button', { name: 'Save site', state: { disabled: true } });
+    await mounted.getByRole('button', { name: 'Save changes', state: { disabled: true } });
     await type('fathom-indexnow-key');
     expect(mounted.text()).toContain('https://fathom.dev/fathom-indexnow-key.txt');
-    await mounted.pressByName('Save site');
+    await mounted.pressByName('Save changes');
     expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
       action: expect.objectContaining({ localId: SEO_ACTION_IDS.siteSave }),
       input: expect.objectContaining({ id: SITES[0]!.id, indexNowKey: 'fathom-indexnow-key' }) }));
