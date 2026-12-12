@@ -17264,7 +17264,6 @@ const zhHant: typeof en = {
     showOlderSessions: en.showOlderSessions,
     hideOlderSessions: en.hideOlderSessions,
     scheduled: {
-        title: "已排程",
         writesHere: "寫入此處",
         empty: "沒有排程寫入此處的工作流程。",
         step: ({ title }) => title,

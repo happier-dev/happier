@@ -6403,13 +6403,12 @@ prove that match and are omitted. The existing private page filter advances past
 nonmatching pages without sending Project content to the server.
 
 The 0.3 development UI consumes this same relation for the Session Work tab's
-**Writes here** group. Upcoming rows and the global Work sidebar's **Scheduled**
-group consume `workflow.trigger.list { scope: 'account_all' }`, including
+**Writes here** group. Upcoming rows consume `workflow.trigger.list { scope: 'account_all' }`, including
 Account-inline, saved-workflow and Session-scoped sets. The existing trigger
 projection retains `scopeSessionId`; leaf labels use `workflowBlockReferenceLabel`
 and visible ordinals use `listWorkflowBlockOrdinalsV1`, continuously across
 containers within each definition. Nested definitions number their own leaves;
-persisted sibling `memberOrdinal` is unchanged. Neither UI path walks the graph.
+persisted sibling `memberOrdinal` is unchanged. This UI path does not walk the graph.
 Concurrent Account trigger reads share pending work while keeping consumer
 cancellation independent. Data remains in the incumbent Automation store.
 

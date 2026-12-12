@@ -17244,7 +17244,6 @@ const zhHans: typeof en = {
     showOlderSessions: en.showOlderSessions,
     hideOlderSessions: en.hideOlderSessions,
     scheduled: {
-        title: "已计划",
         writesHere: "写入此处",
         empty: "没有计划写入此处的工作流。",
         step: ({ title }) => title,

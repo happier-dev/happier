@@ -1128,7 +1128,7 @@ facts or revoked membership. At the entity runtime's effect-dispatch boundary,
 the list releases that presentation freeze before an optimistic Section mutation
 publishes. Row placement, full Section counts and failure rollback then follow
 the same live organization projection; the captured source and Account authority
-remain with the pending effect until settlement. The Scheduled/Drafts support
+remain with the pending effect until settlement. The Drafts support
 cell uses the existing measured-row registry only to exclude its rectangle from
 drop admission. It is not an entity or a target, and pointer movement does not
 remeasure it.

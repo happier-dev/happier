@@ -122,7 +122,7 @@ function hostTree(node: ReactTestRendererJSON | ReactTestRendererJSON[] | string
 // Module loading belongs to collection, not the existing per-interaction timeout.
 const { WorkflowTriggerSetV1Schema} = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
 const { lightTheme, darkTheme } = await import('@/theme');
-const { ScheduledWorkflowGroup, ScheduledWorkflowSectionView } = await import('./ScheduledWorkflowSection');
+const { ScheduledWorkflowSectionView } = await import('./ScheduledWorkflowSection');
 const { projectScheduledWorkflowRows } = await import('./scheduledWorkflowRows');
 const { formatTriggerSetSummary } = await import('./formatTriggerSummary');
 const { WorkflowRunItemBody } = await import('@/components/sessions/shell/row/WorkflowRunItemBody');
@@ -255,9 +255,6 @@ it.each(variants)('captures D6 source surfaces beside their existing Work-row re
             <section><h2>Session · destination work</h2>
                 <WorkSection testID="capture-writes-here" title="Writes here" count={2} anatomy="page"><ScheduledWorkflowSectionView rows={rows} onOpen={noop} sessionId="destination" />{workRow}</WorkSection>
             </section>
-            <section><h2>Session list · Scheduled group</h2><webHosts.View style={{ maxWidth: 380 }}>
-                {(['default', 'compact', 'minimal'] as const).map(density => <ScheduledWorkflowGroup key={density} density={density}
-                    read={{ available: true, rows, status: 'ready', retry: noop, serverId: home.id }} />)}</webHosts.View></section>
             <section><h2>Transcript · injected workflow message</h2>{message}</section>
             <section><h2>Transcript · run cards</h2><AppSessionTranscriptSourceProvider sessionId="destination" serverId={home.id}>
                 <WorkerUpdateCard serverId={home.id} at={Date.now() - 3 * 60_000} update={{ v: 1, workerKind: 'workflow_run',

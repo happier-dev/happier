@@ -41,7 +41,7 @@ const VIEWPORT_HEIGHT = 400;
 const ROW_COUNT = 240;
 const PLACEHOLDER_ROW_HEIGHT = 34;
 const HYDRATED_ROW_HEIGHT = 48;
-const SCHEDULED_SECTION_HEIGHT = 1200;
+const HEADER_HEIGHT = 1200;
 // The list's bottom padding is the only content that may sit under the viewport without a row.
 const MAX_UNCOVERED_GAP = 8;
 
@@ -294,7 +294,7 @@ describe('session list web window while row and header heights change', () => {
   }
 
   async function renderList(
-    params: Readonly<{ phase: Phase; scheduledHeight: number; count?: number }>,
+    params: Readonly<{ phase: Phase; leadingHeight: number; count?: number }>,
   ) {
     const { SessionListVirtualizedContent, SESSION_LIST_SUPPORTING_SECTIONS_NODE } =
       await import('./sessionListVirtualizedContent');
@@ -320,7 +320,7 @@ describe('session list web window while row and header heights change', () => {
             onStopScrollEventPropagationOnWeb={() => {}}
             showDrafts={false}
             showReminders={false}
-            scheduledSection={<div data-row-height={params.scheduledHeight} />}
+            leading={<div data-row-height={params.leadingHeight} />}
           />
         </div>,
       );
@@ -696,18 +696,18 @@ describe('session list web window while row and header heights change', () => {
   }
 
   it('measures an empty supporting slot without reserving a Session height', async () => {
-    await renderList({ phase: 'placeholders', scheduledHeight: 0, count: 2 });
+    await renderList({ phase: 'placeholders', leadingHeight: 0, count: 2 });
     // An admitted presentation slot whose children draw nothing has no estimated-row gap.
     expect(topOf(container.querySelector<HTMLElement>('[data-session-row]')!)).toBe(0);
-    await renderList({ phase: 'placeholders', scheduledHeight: 96, count: 2 });
+    await renderList({ phase: 'placeholders', leadingHeight: 96, count: 2 });
     expect(container.querySelector('[data-row-height="96"]')).not.toBeNull();
     expect(topOf(container.querySelector<HTMLElement>('[data-session-row]')!)).toBe(96);
-    await renderList({ phase: 'placeholders', scheduledHeight: 0, count: 2 });
+    await renderList({ phase: 'placeholders', leadingHeight: 0, count: 2 });
     expect(topOf(container.querySelector<HTMLElement>('[data-session-row]')!)).toBe(0);
   });
 
   it('keeps a row under every part of the viewport after the header grows and rows hydrate', async () => {
-    await renderList({ phase: 'placeholders', scheduledHeight: 0 });
+    await renderList({ phase: 'placeholders', leadingHeight: 0 });
     // The reader scrolls through the list, so every window is measured at its placeholder layout.
     for (
       let offset = 0;
@@ -718,20 +718,20 @@ describe('session list web window while row and header heights change', () => {
     }
     await scrollTo(0);
 
-    // Upcoming work hydrates above the rows and the placeholders become titled rows.
+    // Header content grows above the rows and the placeholders become titled rows.
     await renderList({
       phase: 'hydrated',
-      scheduledHeight: SCHEDULED_SECTION_HEIGHT,
+      leadingHeight: HEADER_HEIGHT,
     });
 
     const contentHeight =
-      SCHEDULED_SECTION_HEIGHT +
+      HEADER_HEIGHT +
       Array.from({ length: ROW_COUNT }, (_, index) =>
         rowHeightFor('hydrated', index),
       ).reduce((a, b) => a + b, 0);
     const gaps: Array<readonly [number, number]> = [];
     for (
-      let offset = SCHEDULED_SECTION_HEIGHT;
+      let offset = HEADER_HEIGHT;
       offset <= contentHeight - VIEWPORT_HEIGHT;
       offset += 250
     ) {
@@ -742,35 +742,4 @@ describe('session list web window while row and header heights change', () => {
     expect(gaps.filter(([, gap]) => gap > MAX_UNCOVERED_GAP)).toEqual([]);
   });
 
-  it('preserves focused supporting content when attention changes its measured cell index', async () => {
-    const { SessionListVirtualizedContent, SESSION_LIST_SUPPORTING_SECTIONS_NODE } =
-      await import('./sessionListVirtualizedContent');
-    const needs = { id: buildSessionListIndexNodeId({ type: 'session', sessionId: 'needs', serverId: 'home',
-      occurrenceRole: 'needsYou' }), kind: 'session' as const };
-    const working = { id: buildSessionListIndexNodeId({ type: 'session', sessionId: 'working', serverId: 'home',
-      occurrenceRole: 'working' }), kind: 'session' as const };
-    const ordinary = { id: buildSessionListIndexNodeId({ type: 'session', sessionId: 'ordinary', serverId: 'home' }),
-      kind: 'session' as const };
-    const render = async (withWorking: boolean) => {
-      await act(async () => root.render(<div id="host">
-        <SessionListVirtualizedContent nodes={[needs, ...(withWorking ? [working] : []),
-          SESSION_LIST_SUPPORTING_SECTIONS_NODE, ordinary]} rowHeight={48} safeAreaBottom={0}
-          renderItem={({ item }) => <div data-row-height="48" data-order={item.id} />}
-          rowExtraData={null} onStopScrollEventPropagationOnWeb={() => {}} showDrafts={false} showReminders={false}
-          scheduledSection={<div data-row-height="48" data-order="scheduled"><button data-support-focus="">Keep focus</button></div>} />
-      </div>));
-      await settle();
-    };
-    const renderedOrder = () => Array.from(container.querySelectorAll<HTMLElement>('[data-order]'))
-      .sort((left, right) => topOf(left) - topOf(right)).map(node => node.dataset.order);
-    await render(false);
-    expect(renderedOrder()).toEqual([needs.id, 'scheduled', ordinary.id]);
-    const focused = container.querySelector<HTMLButtonElement>('[data-support-focus]')!;
-    focused.focus();
-    expect(document.activeElement).toBe(focused);
-    await render(true);
-    expect(renderedOrder()).toEqual([needs.id, working.id, 'scheduled', ordinary.id]);
-    expect(container.querySelector('[data-support-focus]')).toBe(focused);
-    expect(document.activeElement).toBe(focused);
-  });
 });

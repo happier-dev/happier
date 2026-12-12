@@ -84,11 +84,6 @@ vi.mock('./useSessionListViewState', () => ({
     }),
 }));
 
-vi.mock('@/components/workflows/triggers/ScheduledWorkflowSection', () => ({
-    ScheduledWorkflowGroup: () => null,
-    useScheduledWorkflowRows: () => ({ available: false, status: 'ready', rows: [] }),
-}));
-
 vi.mock('./scroll/useSessionListScrollRetention', () => ({
     releaseSessionListScrollRetention: () => {},
     useSessionListScrollRetention: () => ({
@@ -463,9 +458,8 @@ describe('SessionsList Home scroll & refresh request cost contracts', () => {
             expect(listProps?.emptyBody).toBe(emptyBody);
             expect(listProps?.showDrafts).toBe(true);
             expect(sync.observeSessionDraftCollection).toHaveBeenCalledWith(draftLifetime.scope);
-            // Upcoming work and the Sessions-only affordances still wait for a first Session.
+            // The Sessions-only affordances still wait for a first Session.
             expect(listProps?.showReminders).toBe(false);
-            expect(listProps?.scheduledSection).toBeUndefined();
             expect(listProps?.onEndReached).toBeUndefined();
         } finally {
             await screen.unmount();

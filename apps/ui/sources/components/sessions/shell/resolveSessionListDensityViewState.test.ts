@@ -130,7 +130,7 @@ describe('resolveSessionListDensityViewState', () => {
 });
 
 describe('resolveSessionListItemDensity', () => {
-    it('gives a minimal Drafts / Scheduled / "Show more" row the session row\'s identity gap, so its title shares their edge', async () => {
+    it('gives a minimal Drafts / "Show more" row the session row\'s identity gap, so its title shares their edge', async () => {
         const { resolveSessionListItemDensity } = await import('./resolveSessionListDensityViewState');
         const { ITEM_ICON_MARGIN_RIGHT } = await import('@/components/ui/lists/itemDensityMetrics');
         // Minimal session rows draw on the collection row's compact anatomy (identity slot, then contentGap).

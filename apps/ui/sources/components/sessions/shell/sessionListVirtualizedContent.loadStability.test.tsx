@@ -8,7 +8,6 @@ import {
   type SessionListVirtualizedNode,
 } from './sessionListVirtualizedNodes';
 import { SessionListFirstGroupContext } from './SessionListGroup';
-import type { ScheduledWorkflowRowsRead } from '@/components/workflows/triggers/ScheduledWorkflowSection';
 
 // Genuine third-party render boundary; none of these list tests renders Markdown.
 vi.mock(
@@ -20,7 +19,6 @@ vi.mock(
 
 const probe = vi.hoisted(() => ({
   legendProps: null as any,
-  legendMounts: 0,
   /** The first-group fact each header cell read on its first commit, before any layout event. */
   firstGroupAtFirstCommit: new Map<string, boolean>(),
 }));
@@ -48,12 +46,6 @@ vi.mock(
 // layout event is ever delivered, as on the first painted frame.
 vi.mock('@legendapp/list/react-native', async (importOriginal) => {
   const ReactModule = await import('react');
-  const Mount = () => {
-    ReactModule.useEffect(() => {
-      probe.legendMounts += 1;
-    }, []);
-    return null;
-  };
   return {
     ...(await importOriginal<Record<string, unknown>>()),
     LegendList: ReactModule.forwardRef<unknown, any>((props) => {
@@ -61,7 +53,6 @@ vi.mock('@legendapp/list/react-native', async (importOriginal) => {
       return ReactModule.createElement(
         ReactModule.Fragment,
         null,
-        ReactModule.createElement(Mount),
         props.data
           .filter((item: SessionListVirtualizedNode) => item.kind === 'header')
           .map((item: SessionListVirtualizedNode, index: number) =>
@@ -106,19 +97,6 @@ const SESSION_TAIL: SessionListVirtualizedNode = {
   isGroupTail: true,
 };
 
-function scheduledRead(
-  overrides: Partial<ScheduledWorkflowRowsRead>,
-): ScheduledWorkflowRowsRead {
-  return {
-    available: true,
-    rows: [],
-    status: 'ready',
-    retry: () => {},
-    serverId: 'srv',
-    ...overrides,
-  };
-}
-
 function build(props: Record<string, unknown>) {
   return React.createElement(SessionListVirtualizedContent as any, {
     nodes: [
@@ -143,7 +121,6 @@ describe('SessionListVirtualizedContent load stability', () => {
   afterEach(() => {
     standardCleanup();
     probe.legendProps = null;
-    probe.legendMounts = 0;
     probe.firstGroupAtFirstCommit.clear();
   });
 
@@ -179,62 +156,4 @@ describe('SessionListVirtualizedContent load stability', () => {
     await screen.unmount();
   });
 
-  it('spaces the groups below upcoming scheduled work from the first frame', async () => {
-    const row = {
-      key: 'k',
-    } as unknown as ScheduledWorkflowRowsRead['rows'][number];
-    const screen = await renderScreen(
-      build({
-        showReminders: false,
-        scheduledRead: scheduledRead({ rows: [row] }),
-      }),
-    );
-    // Needs you leads every group; the project groups follow Scheduled.
-    expect(probe.firstGroupAtFirstCommit.get(ATTENTION_HEADER.id)).toBe(true);
-    expect(probe.firstGroupAtFirstCommit.get(PROJECT_HEADER.id)).toBe(false);
-    await screen.unmount();
-  });
-
-  it('presents the list once, after its upcoming-work read first settles', async () => {
-    const screen = await renderScreen(
-      build({
-        showReminders: false,
-        scheduledRead: scheduledRead({ status: 'loading' }),
-      }),
-    );
-    // The shared loading rows stand in; no rows are placed that Scheduled would later push down.
-    expect(probe.legendMounts).toBe(0);
-    expect(screen.findByTestId('session-list-skeleton')).toBeTruthy();
-
-    await screen.update(
-      build({
-        showReminders: false,
-        scheduledRead: scheduledRead({ status: 'ready' }),
-      }),
-    );
-    expect(probe.legendMounts).toBe(1);
-    expect(screen.findByTestId('session-list-skeleton')).toBeNull();
-
-    // A later refresh never takes the presented list back to loading.
-    await screen.update(
-      build({
-        showReminders: false,
-        scheduledRead: scheduledRead({ status: 'loading' }),
-      }),
-    );
-    expect(probe.legendMounts).toBe(1);
-    expect(screen.findByTestId('session-list-skeleton')).toBeNull();
-    await screen.unmount();
-  });
-
-  it('presents at once when the read settles as a failure', async () => {
-    const screen = await renderScreen(
-      build({
-        showReminders: false,
-        scheduledRead: scheduledRead({ status: 'failed' }),
-      }),
-    );
-    expect(probe.legendMounts).toBe(1);
-    await screen.unmount();
-  });
 });

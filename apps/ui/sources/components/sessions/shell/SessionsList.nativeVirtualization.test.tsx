@@ -579,15 +579,6 @@ describe('SessionsList (native virtualization)', () => {
             expect(state.profile.id).toBe('account-a');
             expect(state.isDataReady).toBe(true);
         });
-        // This fixture has no scheduled workflows. Publish the settled empty
-        // Account read, so list assertions start after the scheduled skeleton.
-        const accountLifetime = expectPresent(captureActiveServerAccountScopeLifetime(), 'expected an active Account lifetime');
-        const automationState = realStorage.getState();
-        automationState.applyWorkflowTriggerSetPage({
-            queryKey: workflowTriggerQueryKey({ scope: 'account_all' }),
-            sets: [],
-            focusedAccountRead: automationState.beginFocusedAccountTriggerRead(accountLifetime),
-        });
         fetchMoreSessionsMock.mockClear();
         hydrateSessionListRowsMock.mockClear();
         refreshSessionsMock.mockClear();
@@ -2983,27 +2974,37 @@ describe('SessionsList (native virtualization)', () => {
         }
     });
 
-    it('withdraws Scheduled and Drafts from a coordinator/status filtered list and restores them after reset', async () => {
+    it('keeps scheduled work out of My work while Drafts follow the filter scope', async () => {
         const { SessionsListViewWithFilterController } = await import('./SessionsList');
-        const { ScheduledWorkflowGroup } = await import('@/components/workflows/triggers/ScheduledWorkflowSection');
         const { NewSessionDraftsSection } = await import('./NewSessionDraftsSection');
+        const { WorkflowTriggerSetV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
+        const lifetime = expectPresent(captureActiveServerAccountScopeLifetime(), 'expected an active Account lifetime');
+        realStorage.getState().applyWorkflowTriggerSetPage({
+            queryKey: workflowTriggerQueryKey({ scope: 'account_all' }),
+            sets: [WorkflowTriggerSetV1Schema.parse({ automationId: 'my-work-schedule', revision: 1,
+                enabled: true, health: 'available', triggers: [{ id: 'timer', revision: 1, enabled: true,
+                    kind: 'schedule', nextRunAt: Date.now() + 60_000, createdAt: 1, updatedAt: 1,
+                    triggerDefinitionEnvelope: null,
+                    schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } }] })],
+            focusedAccountRead: realStorage.getState().beginFocusedAccountTriggerRead(lifetime),
+        });
         const screen = await renderSessionsList();
         const readController = (): React.ComponentProps<typeof SessionsListViewWithFilterController>['filterController'] => (
             screen.findByType(SessionsListViewWithFilterController).props.filterController
         );
-        expect(screen.findAllByType(ScheduledWorkflowGroup)).toHaveLength(1);
+        expect(screen.findByTestId('scheduled-workflow:my-work-schedule:timer')).toBeNull();
         expect(screen.findAllByType(NewSessionDraftsSection)).toHaveLength(1);
         await act(async () => {
             readController().updateFilters(current => ({ ...current, coordinator: 'coordinator', statuses: { include: ['failed'], exclude: [] } }));
         });
         await flushHookEffects();
-        expect(screen.findAllByType(ScheduledWorkflowGroup)).toHaveLength(0);
+        expect(screen.findByTestId('scheduled-workflow:my-work-schedule:timer')).toBeNull();
         expect(screen.findAllByType(NewSessionDraftsSection)).toHaveLength(0);
         await act(async () => {
             readController().resetFilters();
         });
         await flushHookEffects();
-        expect(screen.findAllByType(ScheduledWorkflowGroup)).toHaveLength(1);
+        expect(screen.findByTestId('scheduled-workflow:my-work-schedule:timer')).toBeNull();
         expect(screen.findAllByType(NewSessionDraftsSection)).toHaveLength(1);
     });
 

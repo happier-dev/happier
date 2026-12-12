@@ -320,15 +320,14 @@ async function executeDemoAction(id: Parameters<ReturnType<typeof defaultActions
     return schema.parse(envelope.result);
 }
 
-it('settles the My work scheduled trigger read with an empty snapshot', async () => {
+it('settles the Session Account trigger read with an empty snapshot', async () => {
     await bootDemoRuntime(new URL('?capture', location.href));
-    const { isScheduledWorkflowGroupShown, useScheduledWorkflowRows } = await import('@/components/workflows/triggers/ScheduledWorkflowSection');
+    const { useWorkflowTriggerSets } = await import('@/components/workflows/triggers/useWorkflowTriggerSets');
     const { renderHook } = await import('@/dev/testkit/hooks/renderHook');
-    const scheduled = await renderHook(() => useScheduledWorkflowRows());
+    const scheduled = await renderHook(() => useWorkflowTriggerSets({ scope: 'account_all' }));
     try {
-        await expect.poll(() => scheduled.getCurrent()).toMatchObject({ available: true, status: 'ready', rows: [] });
+        await expect.poll(() => scheduled.getCurrent()).toMatchObject({ status: 'ready', sets: [] });
         expect(storage.getState().workflowTriggerSetIdsByQuery.account_all).toEqual([]);
-        expect(isScheduledWorkflowGroupShown(scheduled.getCurrent())).toBe(false);
     } finally {
         await scheduled.unmount();
     }

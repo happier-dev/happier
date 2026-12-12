@@ -8,8 +8,6 @@ import { createNearViewportTracker } from '@/components/widgets/nearViewport';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { t, type TranslationKey } from '@/text';
 import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
-import { isScheduledWorkflowGroupShown, type ScheduledWorkflowRowsRead } from '@/components/workflows/triggers/ScheduledWorkflowSection';
-import { useFailureExplainedByUnreachableHome } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { useMarkLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
 import { usePhoneTabNavRow } from '@/components/navigation/shell/phoneTabNavRow';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -18,7 +16,6 @@ import { SessionsListHeader } from './sessionListChrome';
 import { NewSessionDraftsSection } from './NewSessionDraftsSection';
 import { SessionListFirstGroupContext } from './SessionListGroup';
 import { SessionListViewEmptyState } from './SessionListViewEmptyState';
-import { SessionListSkeletonRows } from './SessionListSkeletonRows';
 import type { SessionListQueryPresentation } from '@/sync/domains/session/listing/sessionListIndexPresentation';
 import type { SessionListViewContext, SessionListViewFilters } from './search/sessionListViewFilters';
 import { SESSION_LIST_SUPPORTING_SECTIONS_NODE, type SessionListVirtualizedNode } from './sessionListVirtualizedNodes';
@@ -26,7 +23,6 @@ import { SessionListHeaderFrame, type RegisterSessionListTreeRowBounds, type Unr
 import type { SessionListLayoutChoice } from '@/sync/domains/session/listing/sessionListLayout';
 import { hasPendingSessionListLayoutFlight, playSessionListLayoutFlight } from './sessionListLayoutFlight';
 
-const NO_HOMES: readonly string[] = Object.freeze([]);
 export { SESSION_LIST_SUPPORTING_SECTIONS_NODE, type SessionListVirtualizedNode } from './sessionListVirtualizedNodes';
 
 type SessionListScrollEvent = Readonly<{
@@ -59,16 +55,14 @@ type SessionListSupportingSectionsProps = Readonly<{
     rowDensity: SessionListRowDensity;
     showDrafts?: boolean;
     first: boolean;
-    scheduledSection?: React.ReactNode;
-    scheduledShown: boolean;
     viewContext?: SessionListViewContext;
 }>;
 const SessionListSupportingSectionsContext = React.createContext<SessionListSupportingSectionsProps>({
-    rowDensity: 'default', first: false, scheduledShown: false,
+    rowDensity: 'default', first: false,
 });
 
 /**
- * Whether Scheduled or Drafts lead the list. Mounted header cells read it through context, because the virtualizer
+ * Whether Drafts lead the list. Mounted header cells read it through context, because the virtualizer
  * keeps their render until their own item changes: a closure value would leave the first group label spaced as if it
  * opened the column after Drafts appeared (owner 2026-11-16, r2 item 3: Drafts → Sessions stood 32 instead of 40).
  */
@@ -84,15 +78,11 @@ const SessionListSupportingSections = React.memo(function SessionListSupportingS
     // Legend retains this fixed-key cell when only parent render props change.
     // Transport current slot props here without invalidating any entity cell.
     const props = React.useContext(SessionListSupportingSectionsContext);
-    // The column's first group sits just under its header; whichever leading group draws decides it,
-    // from the read that draws it rather than from its measured layout.
+    // The column's first group sits just under its header; Drafts owns that place when visible.
     return (
         <>
-            <SessionListFirstGroupContext.Provider value={props.first}>
-                {props.scheduledSection}
-            </SessionListFirstGroupContext.Provider>
             {props.showDrafts !== false ? (
-                <SessionListFirstGroupContext.Provider value={props.first && !props.scheduledShown}>
+                <SessionListFirstGroupContext.Provider value={props.first}>
                     <NewSessionDraftsSection
                         density={props.rowDensity}
                         viewContext={props.viewContext}
@@ -211,10 +201,6 @@ export const SessionListVirtualizedContent = React.memo(function SessionListVirt
     viewContext?: SessionListViewContext;
     showDrafts?: boolean;
     showReminders?: boolean;
-    /** The global, live Work sidebar alone demands Account upcoming work. */
-    scheduledSection?: React.ReactNode;
-    /** The read that draws `scheduledSection`: whether it leads the groups, and the list presents once it first settles. */
-    scheduledRead?: ScheduledWorkflowRowsRead;
     /** The layout these nodes draw; a Projects ↔ Recent choice glides once it commits (web). */
     layout?: SessionListLayoutChoice;
 }>) {
@@ -248,14 +234,10 @@ export const SessionListVirtualizedContent = React.memo(function SessionListVirt
             <SessionListFilteredNoResultsMessage message={props.filteredNoResultsMessage} />
         ) : null)
     ), [props.emptyBody, props.filteredNoResultsMessage, props.queryPresentationState]);
-    // Scheduled/Drafts precede only ordinary groups; Scheduled comes from its owner, so the first frame already
-    // spaces the groups, and Drafts stay measured. The recovery-key reminder is a block of the list header, spaced by
-    // the header's own rhythm: the group after it still opens the column (owner 2026-11-10: equal space above and below).
-    const scheduledRead = props.scheduledRead;
-    // A section handed without its read (a fixed element) is drawn as given.
-    const scheduledShown = scheduledRead ? isScheduledWorkflowGroupShown(scheduledRead) : props.scheduledSection != null;
+    // Drafts precede ordinary groups and stay measured. The recovery-key reminder belongs to the
+    // list header, so the group after it still opens the column.
     const [draftsShown, setDraftsShown] = React.useState(false);
-    const leadingSectionsShown = scheduledShown || draftsShown;
+    const leadingSectionsShown = draftsShown;
     const leadingRef = React.useRef<View>(null);
     const hasLeading = props.leading != null;
     // The leading header starts at the top of the vertical scroll content.
@@ -334,22 +316,12 @@ export const SessionListVirtualizedContent = React.memo(function SessionListVirt
     );
     const firstSupportingGroup = props.nodes[0]?.kind === 'supporting_sections';
     const supportingSectionsValue = React.useMemo<SessionListSupportingSectionsProps>(() => ({
-        rowDensity, showDrafts: props.showDrafts, scheduledSection: props.scheduledSection, scheduledShown,
+        rowDensity, showDrafts: props.showDrafts,
         viewContext: props.viewContext, first: firstSupportingGroup,
-    }), [firstSupportingGroup, props.scheduledSection, scheduledShown, props.showDrafts, props.viewContext, rowDensity]);
-    // One presentation per list: until upcoming work first answers, the list's shared loading rows stand in,
-    // so Scheduled never lands above rows already on screen. A later refresh keeps the presented list.
-    const presentedRef = React.useRef(false);
-    const awaitingScheduled = !presentedRef.current && scheduledRead?.available === true && scheduledRead.status === 'loading';
-    // A Home that cannot be reached will not answer either: its kept rows stand under the column's one line instead
-    // of loading rows that never resolve (WAVE-ACCEPT-1117C).
-    const scheduledUnanswerable = useFailureExplainedByUnreachableHome(
-        awaitingScheduled && scheduledRead?.serverId ? [scheduledRead.serverId] : NO_HOMES);
-    if (!awaitingScheduled || scheduledUnanswerable) presentedRef.current = true;
-    const awaitingFirstComposition = !presentedRef.current;
+    }), [firstSupportingGroup, props.showDrafts, props.viewContext, rowDensity]);
     const phoneTabShell = usePhoneTabNavRow() !== null;
     const presented = useLayoutPresentationActive();
-    useMarkLaunchDestinationBodyMounted(phoneTabShell && presented && !awaitingFirstComposition
+    useMarkLaunchDestinationBodyMounted(phoneTabShell && presented
         && props.queryPresentationState?.presentation.kind !== 'initial_loading');
     const isWeb = Platform.OS === 'web';
     // Plays the captured glide once the nodes of the chosen layout are committed and laid out.
@@ -359,7 +331,6 @@ export const SessionListVirtualizedContent = React.memo(function SessionListVirt
         const frame = requestAnimationFrame(() => playSessionListLayoutFlight(layout));
         return () => cancelAnimationFrame(frame);
     }, [isWeb, props.layout, props.nodes]);
-    if (awaitingFirstComposition) return <SessionListSkeletonRows rowHeight={rowHeight} />;
     return (
         <SessionListSupportingSectionsContext.Provider value={supportingSectionsValue}>
         <SessionListLeadingSectionsShownContext.Provider value={leadingSectionsShown}>

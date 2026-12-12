@@ -2,7 +2,6 @@
 
 export const en = {
     scheduled: {
-        title: "Scheduled",
         writesHere: "Writes here",
         empty: "No workflows are scheduled to write here.",
         // The step that writes here, by its name: an ordinal beside a name ("step 1 · Summarize") adds nothing a person reads.

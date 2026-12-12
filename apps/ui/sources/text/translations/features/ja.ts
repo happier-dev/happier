@@ -17304,7 +17304,6 @@ const ja: typeof en = {
     showOlderSessions: en.showOlderSessions,
     hideOlderSessions: en.hideOlderSessions,
     scheduled: {
-        title: "予定",
         writesHere: "ここに書き込み",
         empty: "ここに書き込むワークフローの予定はありません。",
         step: ({ title }) => title,

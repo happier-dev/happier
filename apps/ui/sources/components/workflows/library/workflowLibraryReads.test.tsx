@@ -1062,7 +1062,7 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         }));
         const before = artifactInventoryReads().length;
         const screen = await renderScreen(<ScheduledWorkflowRows read={{ available: true, rows: projectScheduledWorkflowRows(sets),
-            status: 'ready', retry: () => {}, serverId }} />);
+            status: 'ready', retry: () => {}, serverId }} sessionId="session-one" />);
         await waitForHomeGovernance(() => {
             expect(screen.getTextContent()).toContain('Readable scheduled title');
             expect(screen.getTextContent()).toContain('Unreadable scheduled title');
@@ -1096,7 +1096,7 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         const before = artifactInventoryReads().length;
         const rpcBefore = machineRpc.mock.calls.length;
         const screen = await renderScreen(<ScheduledWorkflowRows read={{ available: true, rows: projectScheduledWorkflowRows([set]),
-            status: 'ready', retry: () => {}, serverId }} />);
+            status: 'ready', retry: () => {}, serverId }} sessionId="session-one" />);
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(plugin.title));
         expect(artifactInventoryReads()).toHaveLength(before);
         expect(machineRpc).toHaveBeenCalledTimes(rpcBefore);

@@ -17,7 +17,6 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { GlassMaterialRuntime } from '@/components/ui/glass/GlassMaterialRuntime';
 import { AccountTriggersSection } from '@/components/workflows/triggers/AccountTriggersSection';
-import { ScheduledWorkflowSection } from '@/components/workflows/triggers/ScheduledWorkflowSection';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { ModalProvider } from '@/modal';
@@ -88,7 +87,6 @@ function ThemeSurface() {
             <SurfaceStateCard testID="theme-line-loading" size="line" kind="loading" title="Loading…" animationEnabled={false} />
             <SurfaceStateCard testID="theme-line-error" size="line" kind="error" title="Could not load your triggers." action={{ label: 'Retry', onPress: () => {} }} />
             <AccountTriggersSection />
-            <ScheduledWorkflowSection />
         </View>
     </AppShellMaterialFrame>}</WorkspaceProvider>;
 }

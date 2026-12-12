@@ -17360,7 +17360,6 @@ const ca: typeof en = {
     showOlderSessions: en.showOlderSessions,
     hideOlderSessions: en.hideOlderSessions,
     scheduled: {
-        title: "Programat",
         writesHere: "Escriu aquí",
         empty: "No hi ha workflows programats per escriure aquí.",
         step: ({ title }) => title,

@@ -9,7 +9,6 @@ import type { SessionListStorageFilter } from '@/sync/domains/session/sessionSto
 import { sessionListStyles } from './sessionListStyles';
 import { SessionListDropOverlay } from './drag/SessionListDropOverlay';
 import { SessionListVirtualizedContent } from './sessionListVirtualizedContent';
-import { ScheduledWorkflowGroup, useScheduledWorkflowRows } from '@/components/workflows/triggers/ScheduledWorkflowSection';
 import { SessionListSearchChrome } from './search/SessionListSearchChrome';
 import { buildSessionListActiveFilterChips, isSessionListWorkFilterDefault, readSessionListWorkFilterSummary } from './search/SessionListFilterControl';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -377,8 +376,7 @@ function VisibleSessionsListViewContent(
     const safeArea = useChromeSafeAreaInsets();
     const sourceScopeKey = props.filterController.retentionScopeKey;
     const surfaceOwnership = props.surfaceOwnership;
-    // Drafts are the Account's own, so a first failed or pending launch shows here even before a first Session
-    // exists; Scheduled waits for the empty body to give way to rows.
+    // Drafts are the Account's own, so a first failed or pending launch shows here even before a first Session exists.
     const showDrafts = props.corpusStorage === 'active'
         && !runsPresentation && !props.filterController.filterControlsRequired;
     useSessionDraftCollectionObservation(surfaceOwnership.dataActive && showDrafts);
@@ -413,12 +411,6 @@ function VisibleSessionsListViewContent(
         surfaceOwnership,
         projectOlderRows: props.filterController.corpusStorage === 'active',
     });
-    const scheduledApplies = showDrafts && props.emptyBody == null && surfaceOwnership.dataActive
-        && props.filterController.viewContext.kind === 'global';
-    const scheduledRead = useScheduledWorkflowRows(undefined, { enabled: scheduledApplies });
-    const scheduledSection = React.useMemo(() => scheduledApplies
-        ? <ScheduledWorkflowGroup read={scheduledRead} density={viewState.rowDensity} /> : undefined,
-    [scheduledApplies, scheduledRead, viewState.rowDensity]);
     const {
         measureNodeViewportOffset,
         nodeIds,
@@ -697,8 +689,6 @@ function VisibleSessionsListViewContent(
                         onStopScrollEventPropagationOnWeb={handleStopScrollEventPropagationOnWeb}
                         showDrafts={showDrafts}
                         showReminders={props.emptyBody == null && props.filterController.displayFilters.show !== 'runs'}
-                        scheduledSection={scheduledSection}
-                        scheduledRead={scheduledApplies ? scheduledRead : undefined}
                         layout={layout}
                     />
                 </SyncPerformanceReactProfiler>

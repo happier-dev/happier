@@ -35,7 +35,6 @@ const { workflowRunRowFromSummary, workflowRunStoreKey } = await import('@/sync/
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { SessionWritesHereSection } = await import('@/components/workflows/triggers/SessionWritesHereSection');
-const { useScheduledWorkflowRows } = await import('@/components/workflows/triggers/ScheduledWorkflowSection');
 const { resetWorkflowLibraryReadsForTests, useWorkflowRunWindow } = await import('@/components/workflows/library/workflowLibraryReads');
 const { WorkViewportContext } = await import('@/components/sessions/work/WorkItemRow');
 const { WorkflowRunItemBody } = await import('./WorkflowRunItemBody');
@@ -47,7 +46,7 @@ const { useAccountWorkflowEditor } = await import('@/components/workflows/trigge
 const { ToolbarButton } = await import('@/components/ui/buttons/ToolbarButton');
 
 function SessionWritesHereTestHost(props: Readonly<{ sessionId: string; serverId: string }>) {
-    const scheduled = useScheduledWorkflowRows(props.sessionId);
+    const scheduled = { available: true, rows: [], status: 'ready' as const, retry: () => {}, serverId: props.serverId };
     const read = useWorkflowRunWindow(`destination:${props.sessionId}`);
     return <SessionWritesHereSection {...props} scheduled={scheduled} read={read} />;
 }

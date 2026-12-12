@@ -154,7 +154,7 @@ export function resolveSessionListDragPointer(
 
     const geometry = registry.getContentGeometry();
     const { supportingRow, dropZones, tree } = readDerivedGeometry(snapshot, geometry);
-    // Scheduled/Drafts occupies real content space, not a root/sibling gap.
+    // Drafts occupies real content space, not a root/sibling gap.
     // Exclude it before implicit zones can turn that space into a drop target.
     if (supportingRow && containsPointer(supportingRow.bounds, contentPointer)) {
         return { result: IDLE_RESULT, geometry: NONE_GEOMETRY };

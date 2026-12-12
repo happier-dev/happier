@@ -693,7 +693,7 @@ describe('the Session Info page Automations section', () => {
     failRunReads = true;
     const screen = await renderScreen(<SessionInfoSetup sessionId="session-1" />);
     await settle();
-    const failureIds = ['subject-triggers-read', 'scheduled-workflow-read', 'session-work-writes-here-failed'];
+    const failureIds = ['subject-triggers-read', 'session-work-writes-here-failed'];
     await vi.waitFor(() => expect(screen.findByTestId('subject-triggers-read-retry')).not.toBeNull());
     expect(failureIds.filter(id => screen.findHostByTestId(id) !== null)).toHaveLength(1);
     answer([triggerSet([lifecycleTrigger('trig-1', true)])]);
@@ -911,8 +911,8 @@ describe('the Session Info page Automations section', () => {
       };
       await vi.waitFor(assertPlacement);
       // A failed refresh must not remove or duplicate last-known content.
-      const { useScheduledWorkflowRows } = await import('./ScheduledWorkflowSection');
-      const read = await renderHook(() => useScheduledWorkflowRows('session-1'));
+      const { useSessionWorkflowContext } = await import('./useSessionWorkflowContext');
+      const read = await renderHook(() => useSessionWorkflowContext('session-1', { demanded: true }));
       await vi.waitFor(() => expect(read.getCurrent().status).toBe('ready'));
       const censusRequests = () => automationHttp.mock.calls.filter(([url, init]) => {
         if (url.pathname !== '/v3/automations/query') return false;

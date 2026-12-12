@@ -442,12 +442,9 @@ describe('visible session-list retained attention through real state', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('places attention before Scheduled and Drafts, then ordinary groups, without remounting Drafts', async () => {
+    it('places attention before Drafts, then ordinary groups, without remounting Drafts', async () => {
         const { storage } = await import('@/sync/domains/state/storage');
         const { SessionListVirtualizedContent } = await import('@/components/sessions/shell/sessionListVirtualizedContent');
-        const { ScheduledWorkflowGroup } = await import('@/components/workflows/triggers/ScheduledWorkflowSection');
-        const { projectScheduledWorkflowRows } = await import('@/components/workflows/triggers/scheduledWorkflowRows');
-        const { WorkflowTriggerSetV1Schema} = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
         const { writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
         const { buildSessionListIndexNodeId } = await import('@/sync/domains/sessionList/sessionListIndexIdentity');
         const now = Date.now();
@@ -473,16 +470,6 @@ describe('visible session-list retained attention through real state', () => {
         const draftId = '00000000-0000-4000-8000-000000000008';
         writeNewSessionDraft({ scope: { serverId, accountId: 'u1' }, draftId,
             patch: { text: 'Keep this draft focused' }, materializationIntent: 'userEdit' });
-        const schedule = WorkflowTriggerSetV1Schema.parse({ automationId: 'order-habit', revision: 1,
-            enabled: true, health: 'available', target: { kind: 'inline', definition: { version: 1,
-                blocks: [{ kind: 'step', id: 'review', document: { text: 'Review', references: [], attachments: [] },
-                    input: [], result: { kind: 'text' } }] } }, triggers: [{ id: 'timer', revision: 1,
-                enabled: true, kind: 'schedule', nextRunAt: now + 120_000, createdAt: now, updatedAt: now,
-                triggerDefinitionEnvelope: null,
-                schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } }] });
-        const scheduledRead = { available: true,
-            rows: projectScheduledWorkflowRows([schedule]), status: 'ready' as const, retry: () => {}, serverId };
-        const scheduledSection = React.createElement(ScheduledWorkflowGroup, { read: scheduledRead });
         route.pathname = '/';
         mountedRowCost.os = 'ios';
         function ComposedList() {
@@ -490,8 +477,7 @@ describe('visible session-list retained attention through real state', () => {
             return <SessionListRowFactsProvider value={state.rowFacts}>
                 <SessionListVirtualizedContent nodes={state.nodes} rowHeight={state.rowHeight}
                     rowDensity={state.rowDensity} safeAreaBottom={0} renderItem={state.renderVirtualizedItem}
-                    rowExtraData={state.virtualizedRowExtraData} scheduledSection={scheduledSection}
-                    scheduledRead={scheduledRead} showReminders={false} onStopScrollEventPropagationOnWeb={() => {}} />
+                    rowExtraData={state.virtualizedRowExtraData} showReminders={false} onStopScrollEventPropagationOnWeb={() => {}} />
             </SessionListRowFactsProvider>;
         }
         const screen = await renderScreen(<InjectedAuthProvider credentials={account!.credentials}>
@@ -500,7 +486,6 @@ describe('visible session-list retained attention through real state', () => {
         const rowId = (sessionId: string, occurrenceRole: 'base' | 'needsYou' | 'working' = 'base') =>
             `session-list-item-${buildSessionListIndexNodeId({ type: 'session', serverId, sessionId, occurrenceRole })}`;
         const draftRowId = `session-draft-row:new-session:${draftId}`;
-        const scheduledId = 'scheduled-workflow:order-habit:timer';
         const order = (ids: readonly string[]) => screen.root.findAll(node => typeof node.type === 'string'
             && ids.includes(String(node.props.testID ?? ''))).map(node => String(node.props.testID));
         try {
@@ -509,8 +494,8 @@ describe('visible session-list retained attention through real state', () => {
                 && String(node.props.testID ?? '').startsWith('session-list-project-header:'))[0];
             expect(projectHeader).toBeDefined();
             const projectHeaderId = String(projectHeader!.props.testID);
-            expect(order([rowId('needs', 'needsYou'), rowId('working', 'working'), scheduledId, draftRowId, projectHeaderId, rowId('ordinary')]))
-                .toEqual([rowId('needs', 'needsYou'), rowId('working', 'working'), scheduledId, draftRowId, projectHeaderId, rowId('ordinary')]);
+            expect(order([rowId('needs', 'needsYou'), rowId('working', 'working'), draftRowId, projectHeaderId, rowId('ordinary')]))
+                .toEqual([rowId('needs', 'needsYou'), rowId('working', 'working'), draftRowId, projectHeaderId, rowId('ordinary')]);
             const draftHost = screen.findHostByTestId(draftRowId);
             expect(draftHost).not.toBeNull();
             await act(async () => storage.getState().applySettingsLocal({
@@ -519,9 +504,9 @@ describe('visible session-list retained attention through real state', () => {
             await flushHookEffects();
             expect(screen.findHostByTestId(rowId('needs', 'needsYou'))).toBeNull();
             expect(screen.findHostByTestId(rowId('working', 'working'))).toBeNull();
-            const inPlace = order([scheduledId, draftRowId, rowId('needs'), rowId('working'), rowId('ordinary')]);
-            expect(inPlace.slice(0, 2)).toEqual([scheduledId, draftRowId]);
-            expect(inPlace.slice(2)).toHaveLength(3);
+            const inPlace = order([draftRowId, rowId('needs'), rowId('working'), rowId('ordinary')]);
+            expect(inPlace.slice(0, 1)).toEqual([draftRowId]);
+            expect(inPlace.slice(1)).toHaveLength(3);
             expect(screen.findHostByTestId(draftRowId)).toBe(draftHost);
             await act(async () => writeNewSessionDraft({ scope: { serverId, accountId: 'u1' }, draftId,
                 patch: { text: 'Live draft update stays in its mounted row' }, materializationIntent: 'userEdit' }));

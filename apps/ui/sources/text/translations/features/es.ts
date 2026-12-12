@@ -17259,7 +17259,6 @@ const es: typeof en = {
     showOlderSessions: en.showOlderSessions,
     hideOlderSessions: en.hideOlderSessions,
     scheduled: {
-        title: "Programado",
         writesHere: "Escribe aquí",
         empty: "No hay workflows programados para escribir aquí.",
         step: ({ title }) => title,
