@@ -59,7 +59,7 @@ test('replacement smoke validates the export without installing browser tooling 
   await assert.rejects(smokeSourceRuntimeReload(input), { code: 'ENOENT' });
 });
 
-test('concurrent source reloads both boot their own smoke listener', async t => {
+test('concurrent source reloads both boot their own smoke listener after a structured bind error', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-concurrent-smoke-' });
   const waiting = [];
   const barrier = createServer(socket => {
@@ -94,6 +94,11 @@ test('concurrent source reloads both boot their own smoke listener', async t => 
       const http = createServer((_request, response) => {
         response.setHeader('content-type', 'application/json');
         response.end(JSON.stringify({status:'ok',service:'happier-server'}));
+      });
+      http.once('error', error => {
+        // The Server entrypoint prints the redacted Error as a plain object.
+        console.error({ ...error, type: error.name, message: error.message, stack: error.stack, cause: error.cause });
+        process.exitCode = 1;
       });
       http.listen(Number(process.env.PORT), '127.0.0.1', () => {
         const { port } = http.address();

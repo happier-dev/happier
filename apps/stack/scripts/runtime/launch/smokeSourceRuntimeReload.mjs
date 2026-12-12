@@ -139,12 +139,13 @@ async function startSmokeServer({ server, ui, env, isolated, scratch, children, 
     serverEnv.HAPPIER_SERVER_LOG_LEVEL = 'info';
     let bound = false;
     let portInUse = false;
+    const bindConflict = `listen EADDRINUSE: address already in use 127.0.0.1:${port}`;
     const processChild = await spawnRuntimeServerAfterMigration({ serverLaunchSpec: spec, env: serverEnv, children,
       isCancellationRequested: () => signal.aborted,
       onMigrationSettled: () => finishPhase('smoke-migration'),
       onServerLine({ stream, line }) {
         if (stream === 'stdout' && line.includes(`API ready on port http://localhost:${port}`)) bound = true;
-        if (stream === 'stderr' && line.endsWith(`listen EADDRINUSE: address already in use 127.0.0.1:${port}`)) portInUse = true;
+        if (stream === 'stderr' && (line.endsWith(bindConflict) || line.trim() === `message: '${bindConflict}',`)) portInUse = true;
       },
     });
     try {
