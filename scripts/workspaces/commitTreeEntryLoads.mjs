@@ -1379,6 +1379,14 @@ async function loadUnverifiedTreeGraphs(context, ids, rollingAction) {
       || results.some(result => !['passed', 'failed'].includes(result?.status) || !Number.isFinite(result.elapsedMs))) {
       throw new Error(`entry-load harness did not return one valid result for each selected graph: ${ids.join(', ')}`);
     }
+    for (const result of results) {
+      if (result.status !== 'failed') continue;
+      const code = result.loadError?.code;
+      if (result.signal || code === 'import_timeout' || (result.exitCode === null
+        && ['ENOENT', 'EACCES', 'EAGAIN', 'ENOMEM', 'ENOSPC', 'EMFILE', 'ENFILE', 'EIO'].includes(code))) {
+        throw new Error(`entry-load probe ${result.graph} did not complete (${result.signal ?? code})`);
+      }
+    }
     const failures = results.filter(result => result.status === 'failed').map(result => {
       if (rollingAction && result.graph === ACTION_DTO_GRAPH) return actionDtoFailure(result, dir);
       const module = result.firstFailingModule ? relative(dir, resolve(dir, result.firstFailingModule)) : result.entry;
@@ -1550,6 +1558,7 @@ ${SERVER_ROUTES_PROBE}`
     child.stdout.on('data', chunk => { stdout += chunk; });
     child.stderr.on('data', chunk => { stderr += chunk; });
     const code = await waitForTreeChild(child);
+    if (code === null) throw new Error(`entry-load probe ${SERVER_ROUTES_GRAPH} did not complete (${child.signalCode})`);
     const line = stdout.split('\n').find(entry => entry.startsWith('ENTRY_RESULT '));
     // A probe that dies before reporting failed to load the server's startup graph; the stderr names the cause.
     if (!line) {

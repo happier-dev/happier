@@ -656,6 +656,21 @@ test('an archived gate runner launches capped entry loads using the exact worktr
     assert.deepEqual(result.results.map(({ graph, status }) => [graph, status]), [['archive', 'passed']], JSON.stringify(result));
   });
 
+test('a signalled runtime entry does not produce a code verdict', { skip: process.platform === 'win32' }, async t => {
+  const entry = 'packages/sample/src/index.mjs';
+  const { repo, tree } = miniatureRevision(t, {
+    'apps/stack/scripts/perf/entry-graphs.mjs': `export const ENTRY_GRAPHS = [
+      { id: 'fixture', entry: '${entry}', cwd: 'packages/sample', args: [] }
+    ];`,
+    'apps/stack/scripts/build/source_revision.mjs': 'export async function deriveRevisionGeneratedInputs() {}',
+    'packages/cli-common/registerSourceRuntime.mjs': '',
+    'packages/sample/package.json': '{"name":"@fixture/sample"}',
+    [entry]: "process.kill(process.pid, 'SIGTERM');",
+  });
+  await assert.rejects(commitTreeEntryLoads({ repo, base: tree, tree, graphIds: ['fixture'] }),
+    /entry-load admission did not return a verdict \(exit 75\)/u);
+});
+
 test('overlaps the daemon and CLI probes only when admission covers both', async t => {
   const harness = 'apps/stack/scripts/perf/entry-load.mjs';
   const graphIds = ['daemon', 'cli', 'voice-inference-worker'];

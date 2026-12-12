@@ -2523,7 +2523,8 @@ test('rolling runtime loads publish one stall and recovery across newer HEADs', 
   const recovered = await commit('README.md', 'worker back');
   const nextStall = await commit('README.md', 'next incident');
   const posted = [];
-  const run = (head, reason) => rollingRuntimeEntryLoads({ repo, head, env, log: () => {},
+  const logged = [];
+  const run = (head, reason) => rollingRuntimeEntryLoads({ repo, head, env, log: line => logged.push(line),
     post: entry => posted.push(entry),
     probe: async () => {
       if (reason) throw new Error(reason);
@@ -2534,6 +2535,8 @@ test('rolling runtime loads publish one stall and recovery across newer HEADs', 
   assert.equal(await run(anchor), 0);
   assert.equal(await run(first, 'worker lost its connection'), 75);
   assert.equal(await run(second, 'worker lost its connection'), 75);
+  assert.ok(logged.includes(`[rolling-entry-loads] not run ${first}: worker lost its connection`));
+  assert.equal(logged.some(line => line.includes(' RED ')), false);
   assert.equal(posted.length, 1);
   assert.match(posted[0], /ROLLING-CHECKS-1207 — HOLD — Runtime entry-load verdict stalled/u);
   assert.ok(posted[0].includes(first));
@@ -2606,6 +2609,7 @@ test('rolling runtime loads confirm the introducing commit, notify its lane once
   const fix = await commit('apps/cli/src/index.ts', 'export const value = 2;');
   const checked = [];
   const posted = [];
+  const logged = [];
   const redRevisions = new Set([red, next]);
   const probe = async (base, revision) => {
     checked.push([base, revision]);
@@ -2613,9 +2617,11 @@ test('rolling runtime loads confirm the introducing commit, notify its lane once
     return { findings: failed ? ['cli: unknown route'] : [],
       results: [{ graph: 'cli', status: failed ? 'failed' : 'passed' }] };
   };
-  const run = head => rollingRuntimeEntryLoads({ repo, head, env, probe, log: () => {}, post: text => posted.push(text) });
+  const run = head => rollingRuntimeEntryLoads({ repo, head, env, probe, log: line => logged.push(line), post: text => posted.push(text) });
   assert.equal(await run(green), 0);
   assert.equal(await run(next), 10);
+  assert.ok(logged.includes(`[rolling-entry-loads] RED ${next}: cli: unknown route`));
+  assert.ok(logged.includes(`[rolling-entry-loads] RED ${next} introduced by ${red}: cli: unknown route`));
   assert.deepEqual(checked.slice(1), [[green, next], [red, red], [green, green]]);
   assert.match(posted[0], /Fixture Lane, P03 ORCH — URGENT/u);
   assert.ok(posted[0].includes(red));

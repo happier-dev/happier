@@ -1530,11 +1530,13 @@ export async function rollingRuntimeEntryLoads({ repo, head, env = process.env, 
   mkdirSync(state, { recursive: true });
   const episode = error => publishRuntimeEntryLoadEpisode({ repo, state, head, env, error, log, post,
     baseline: prior?.status === 'RED' && !prior.culprit ? prior.base : prior?.revision });
-  const record = verdict => {
+  const reason = value => redactFailureDiagnostic(value, env).replace(/\s+/gu, ' ').slice(0, 600);
+  const record = (verdict, finding) => {
     const path = runtimeEntryVerdictPath(state);
     writeFileSync(`${path}.tmp`, JSON.stringify(verdict));
     renameSync(`${path}.tmp`, path);
-    log(`[rolling-entry-loads] ${verdict.status} ${head}${verdict.culprit ? ` introduced by ${verdict.culprit}` : ''}`);
+    const introduced = verdict.culprit ? ` introduced by ${verdict.culprit}` : '';
+    log(`[rolling-entry-loads] ${verdict.status} ${head}${introduced}${finding ? `: ${reason(finding)}` : ''}`);
   };
   let exactRed = false;
   try {
@@ -1547,7 +1549,7 @@ export async function rollingRuntimeEntryLoads({ repo, head, env = process.env, 
       if (!failure) throw new Error('an incomplete diagnostic cannot be attributed');
       const graph = current.results.find(row => row.status === 'failed' && failure.startsWith(`${row.graph}:`))?.graph;
       if (!graph) throw new Error(`could not match a failed graph to ${failure}`);
-      record({ revision: head, base, status: 'RED' });
+      record({ revision: head, base, status: 'RED' }, failure);
       exactRed = true;
       const judged = new Map([[headTree, current]]);
       let announced = false;
@@ -1605,11 +1607,11 @@ export async function rollingRuntimeEntryLoads({ repo, head, env = process.env, 
             + rows.map(finding => `- ${finding.replace(/\s+/gu, ' ').slice(0, 350)}\n`).join('') });
       }
     }
-    record({ revision: head, base, ...(culprit ? { status: 'RED', culprit } : { status: 'GREEN' }) });
+    record({ revision: head, base, ...(culprit ? { status: 'RED', culprit } : { status: 'GREEN' }) }, culprit && failure);
     await episode();
     return culprit ? 10 : 0;
   } catch (error) {
-    log(`[rolling-entry-loads] ${exactRed ? 'attribution incomplete' : 'incomplete'} ${head}: ${error.message}`);
+    log(`[rolling-entry-loads] ${exactRed ? 'attribution incomplete' : 'not run'} ${head}: ${reason(error.message)}`);
     await episode(error);
     return exactRed ? 10 : 75;
   }
@@ -2833,7 +2835,8 @@ function runtimeEntryLoadWorker({ repo, state, env, log, toolingTree, transport,
           const judged = new Map(result.results.map(row => [row.graph, row.status]));
           if (selected.every(graph => ['passed', 'failed'].includes(judged.get(graph)))) return result;
         }
-        incomplete.push(`${worker}: no complete verdict (exit ${run.status ?? run.signal})`);
+        const detail = run.diagnostic ? `: ${run.diagnostic}` : '';
+        incomplete.push(`${worker}: no complete verdict (exit ${run.status ?? run.signal})${detail}`);
       } catch (error) {
         incomplete.push(`${worker}: invalid verdict (${error.message})`);
       }
