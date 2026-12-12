@@ -270,14 +270,16 @@ describe('SelectionTiles', () => {
       const first: unknown = map.keys().next().value;
       return typeof first === 'string' && first.startsWith('height-option-') && Number(rawGet.call(map, first)) >= 120;
     };
-    const reads = vi.spyOn(Map.prototype, 'get').mockImplementation(function (this: Map<unknown, unknown>, key: unknown) {
+    // Plain patches, not vi.spyOn: a mock records its own bookkeeping in Maps, so spying on
+    // Map.prototype.get re-enters itself (stack overflow) and records every Map read in the process.
+    Map.prototype.get = function (this: Map<unknown, unknown>, key: unknown) {
       if (measuring !== null && key !== measuring && typeof key === 'string' && key.startsWith('height-option-') && isHeightMap(this)) untouched++;
       return rawGet.call(this, key);
-    });
-    const copying = vi.spyOn(Map.prototype, Symbol.iterator).mockImplementation(function (this: Map<unknown, unknown>) {
+    };
+    Map.prototype[Symbol.iterator] = function (this: Map<unknown, unknown>) {
       if (measuring !== null && isHeightMap(this)) copies += this.size;
       return rawIterator.call(this);
-    });
+    };
     try {
       await act(async () => { layout(group, 390, 400); });
       act(() => measure(tile(0)!, 120));
@@ -316,7 +318,7 @@ describe('SelectionTiles', () => {
       act(() => measure(tile(1)!, 100));
       expect(twoColumnSpacer - spacer()).toBe(99 * 40);
       expect(document.activeElement).toBe(tile(0));
-    } finally { reads.mockRestore(); copying.mockRestore(); mount.unmount(); }
+    } finally { Map.prototype.get = rawGet; Map.prototype[Symbol.iterator] = rawIterator; mount.unmount(); }
   });
 
   it.each(['card', 'visual'] as const)('retains the first eligible %s tab stop before focus and away from its line', async (variant) => {
@@ -694,7 +696,8 @@ describe('SelectionTiles', () => {
     // a row, so the four previews wrap into two equal pairs instead of being squeezed together.
     const basis = getComputedStyle(radios(mount.container)[0]!).flexBasis;
     expect(basis.endsWith('%')).toBe(true);
-    expect(Number.parseFloat(basis) * 3).toBeGreaterThanOrEqual(100);
+    // jsdom serializes the percentage to four decimals (33.3333%), so three bases sum to 99.9999.
+    expect(Number.parseFloat(basis) * 3).toBeCloseTo(100, 3);
     await pressKey(radios(mount.container)[1]!, 'ArrowDown');
     expect(onChange).toHaveBeenLastCalledWith('cozy');
     mount.unmount();
@@ -839,7 +842,7 @@ describe('SelectionTiles', () => {
     // short last row, takes the same width; nothing stretches to the natural maximum.
     act(() => handler({ nativeEvent: { layout: { x: 0, y: 0, width: 330, height: 240 } } }));
     expect(radios(mount.container).map((tile) => Number.parseFloat(tile.style.width)))
-      .toEqual(Array(5).fill((330 - 20) / 3));
+      .toEqual(Array(5).fill(expect.closeTo((330 - 20) / 3, 2)));
     mount.unmount();
   });
   it('is one named radio group whose tiles say which option is chosen, and a press chooses', async () => {
