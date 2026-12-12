@@ -36,6 +36,7 @@ import {
   formatPlanCheckoutError,
   formatPrice,
   includesHostedCustody,
+  planAudienceLine,
   planShortName,
   shownPlanPrice,
   type PlanLadderColumn,
@@ -56,6 +57,12 @@ type PlanUpgradeInput = Readonly<{
     estimateScope?: ServerAccountScopeLifetime;
     /** Opens a new checkout or submits the confirmed change to an existing subscription. */
     onConfirm: () => Promise<CheckoutOpenResult | 'changed'>;
+    /** The checkout `onConfirm` opened in the browser. Its owner closes the sheet once it settles or is refused. */
+    checkout: Readonly<{
+      /** Asks whether it is done; resolves to what went wrong, or null while it is still open. */
+      checkAgain: () => Promise<string | null>;
+      cancel: () => void;
+    }>;
   }>;
 
 /**
@@ -80,6 +87,7 @@ export type PlanUpgradeSheetProps = CustomModalInjectedProps & (PlanUpgradeInput
  * Upgrade to a plan (plans-system r2/r3): the question head, "What changes" as two aligned columns (Now | With, through {@link PlanChanges}),
  * the custody line where the plan runs hosted Voice or Always-On, then the price lines: the plan's price (and what
  * it replaces), and Due today above one hairline. The footer carries how it bills, the legal links and one primary.
+ * A hosted checkout finishes in the browser: the same sheet then waits for it, holding only what will be paid.
  */
 export function PlanUpgradeSheet(props: PlanUpgradeSheetProps) {
   return props.mode === 'reset' ? <PlanResetBody {...props} /> : <PlanUpgradeBody {...props} />;
@@ -89,6 +97,8 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   const { current, target, setChrome, onClose, onConfirm } = props;
+  const { checkout } = props;
+  const [pending, setPending] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   // Native apps show no web price: the store's own sheet, opened by the primary, says what it costs.
@@ -131,26 +141,37 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
   const purchaseNote = React.useMemo(() => (
     <View style={styles.footerNote} testID="plan-upgrade-purchase-note">
       <Text variant="meta" style={styles.secondary}>
-        {props.billedBy ? t('planSurface.billingLine', { by: props.billedBy }) : t('planSurface.billedMonthlyCancel')}
+        {pending ? t('planSurface.checkoutPendingNote')
+          : props.billedBy ? t('planSurface.billingLine', { by: props.billedBy }) : t('planSurface.billedMonthlyCancel')}
       </Text>
       <PurchaseLegalFinePrint />
     </View>
-  ), [props.billedBy]);
+  ), [pending, props.billedBy]);
   const confirm = React.useCallback(async () => {
     setBusy(true);
     setError(null);
     const result = await onConfirm();
     setBusy(false);
-    if (result === 'opened' || result === 'changed') onClose();
+    if (result === 'opened') setPending(true);
+    else if (result === 'changed') onClose();
     else setError(formatPlanCheckoutError(result));
   }, [onClose, onConfirm]);
+  const checkAgain = React.useCallback(async () => {
+    setBusy(true);
+    setError(null);
+    const failure = await checkout.checkAgain();
+    setBusy(false);
+    setError(failure);
+  }, [checkout]);
 
   React.useEffect(() => {
     setChrome?.({
       kind: 'card',
       header: 'question',
-      title: t('planSurface.upgradeToPlan', { plan: planShortName(target.name) }),
-      subtitle: t('planSurface.upgradeLead'),
+      screenKey: pending ? 'pending' : 'review',
+      title: pending ? t('planSurface.checkoutPendingTitle') : t('planSurface.upgradeToPlan', { plan: planShortName(target.name) }),
+      subtitle: pending ? t('planSurface.checkoutPendingLead', { plan: planShortName(target.name) })
+        : planAudienceLine(target) ?? t('planSurface.upgradeLead'),
       testID: 'plan-upgrade-sheet',
       scrollHost: 'bounded',
       phonePresentation: 'sheet',
@@ -163,11 +184,19 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
           <RoundButton
             size="small"
             display="inverted"
-            title={t('planSurface.notNow')}
-            onPress={onClose}
+            title={pending ? t('planSurface.cancel') : t('planSurface.notNow')}
+            onPress={pending ? checkout.cancel : onClose}
             testID="plan-upgrade-not-now"
           />
-          {target.full ? (
+          {pending ? (
+            <RoundButton
+              size="small"
+              testID="plan-upgrade-check-again"
+              title={t('planSurface.checkAgain')}
+              loading={busy}
+              onPress={() => void checkAgain()}
+            />
+          ) : target.full ? (
             // A full plan takes no new subscriptions: it says so where its purchase would be, as the ladder does.
             <Text variant="meta" emphasis="semiBold" testID="plan-upgrade-full">{t('planSurface.planFull')}</Text>
           ) : (
@@ -184,15 +213,50 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
     });
   }, [
     busy,
+    checkAgain,
+    checkout.cancel,
     confirm,
     onClose,
+    pending,
     phoneSheet,
     price,
     purchaseNote,
     setChrome,
-    target.full,
-    target.name,
+    target,
   ]);
+
+  // The failure stays in the sheet, right above the way to try again (the footer's note holds the legal links).
+  const failure = error ? (
+    <Text variant="body" style={styles.error} testID="plan-upgrade-error">
+      {error}
+    </Text>
+  ) : null;
+  if (pending) {
+    const dueToday = replacing ? (estimate ? formatMinorAmount(estimate.amountMinor, estimate.currency) : null) : price;
+    return (
+      <View style={styles.body} testID="plan-upgrade-pending">
+        {price ? (
+          <View style={styles.receipt}>
+            <HappierMetadata
+              presentation="leaders"
+              theme={pluginTheme}
+              testID="plan-upgrade-receipt"
+              entries={[
+                ...(dueToday ? [{
+                  label: t('planSurface.dueToday'),
+                  value: dueToday,
+                  glyph: <Icon name="calendar" size={13} color={theme.colors.text.secondary} />,
+                }] : []),
+                { label: t('planSurface.thenMonthly'), value: price },
+              ]}
+            />
+          </View>
+        ) : null}
+        {failure}
+        {phoneSheet ? purchaseNote : null}
+      </View>
+    );
+  }
 
   return (
     <View style={styles.body} testID="plan-upgrade-body">
@@ -223,23 +287,17 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
               label: target.name,
               value: price,
               unit: t('planSurface.perMonthShort'),
-              description: replacing
-                ? t('planSurface.replacesFromToday', {
-                    plan: current.name,
-                    price: formatPrice(current.price),
-                  })
-                : t('planSurface.billedMonthlyCancel'),
+              // The footer says how it bills, so a first plan's line stands on its price alone.
+              ...(replacing ? { description: t('planSurface.replacesFromToday', {
+                plan: current.name,
+                price: formatPrice(current.price),
+              }) } : {}),
             },
           ]}
           {...(total ? { total } : {})}
         />
       ) : null}
-      {/* The failure stays in the sheet, right above the way to try again (the footer's note holds the legal links). */}
-      {error ? (
-        <Text variant="body" style={styles.error} testID="plan-upgrade-error">
-          {error}
-        </Text>
-      ) : null}
+      {failure}
       {phoneSheet ? purchaseNote : null}
     </View>
   );
@@ -370,11 +428,14 @@ function PlanResetBody(props: CustomModalInjectedProps & PlanResetInput) {
   );
 }
 
-/** Opens the upgrade sheet for the plan above the person's, or its reset mode for a capped month meter. */
+/**
+ * Opens the upgrade sheet for the plan above the person's, or its reset mode for a capped month meter. Returns the
+ * sheet's modal id: the owner of the pending checkout closes it when that checkout settles.
+ */
 export function showPlanUpgradeSheet(
   params: PlanUpgradeInput | PlanResetInput,
-): void {
-  Modal.show({
+): string {
+  return Modal.show({
     component: PlanUpgradeSheet,
     webPlacement: 'top',
     chrome: {
@@ -413,6 +474,13 @@ const styles = StyleSheet.create((theme) => ({
   },
   limitCard: {
     borderWidth: 1,
+    borderRadius: theme.borderRadius.md,
+    paddingVertical: theme.space.s12,
+    paddingHorizontal: theme.space.s16,
+  },
+  receipt: {
+    borderWidth: 1,
+    borderColor: theme.colors.border.default,
     borderRadius: theme.borderRadius.md,
     paddingVertical: theme.space.s12,
     paddingHorizontal: theme.space.s16,

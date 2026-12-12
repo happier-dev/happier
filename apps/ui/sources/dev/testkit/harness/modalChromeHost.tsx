@@ -9,7 +9,7 @@ import type {
 
 /**
  * Hosts a modal's content the way `CustomModal` does for its chrome: published chrome merges into the last one and
- * the frame draws its subtitle and footer, so a test can press a flow sheet's footer actions and read its head.
+ * the frame draws its subtitle, head slot, aside and footer, so a test can press a flow sheet's footer actions and read its head.
  * `onChrome` sees every merged chrome, for tests that follow the title across steps.
  */
 export function ModalChromeHost(
@@ -44,6 +44,8 @@ export function ModalChromeHost(
   return (
     <>
       {content}
+      {card?.headerTop ?? null}
+      {card?.aside ?? null}
       {card?.subtitle ? (
         <Text testID={card.subtitleTestID}>{card.subtitle}</Text>
       ) : null}

@@ -152,6 +152,8 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
                 ? {
                     freeSeats: config.teams.freeSeats,
                     full: availability?.team,
+                    limitsFromPlanId: config.teams.limitsFromPlanId,
+                    hostedAnalyticsEventsPerMonthPooled: config.teams.hostedAnalyticsEventsPerMonthPooled,
                     seatPrices: config.teams.seatPrices
                         .filter((price) => price.interval === "month")
                         .map(withoutStorePrice),

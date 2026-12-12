@@ -9,32 +9,28 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Typography } from '@/constants/Typography';
 import { deriveChoiceSelectionInk } from '@/theme/selectionInk';
 import { t } from '@/text';
 
 import {
+  formatCompactMonthlyAllowance,
   nextPlanUp,
   planAudienceLine,
   planShortName,
   planCompareRows,
+  planFactLeftToYou,
   planPrintFacts,
   shownPlanPrice,
   type PlanLadderColumn,
+  type PlanLadderTeam,
 } from '../planSurfaceCopy';
 import {
   PlanLimitMatrixHead,
   PlanLimitMatrixRow,
   PlanLimitMatrixValue,
 } from '../PlanLimitMatrix';
-
-/** The Team offer as the server sends it: Team Free covers up to `freeSeats` members; a paid Team bills every member at the seat price. */
-export type PlanLadderTeam = Readonly<{
-  freeSeats: number;
-  seatPrice: PlanPriceV1 | null;
-  /** The Home takes no new paid Teams ("Beta full"); Team Free and existing Teams are unaffected. */
-  full: boolean;
-}>;
 
 export type PlanLadderProps = Readonly<{
   columns: readonly PlanLadderColumn[];
@@ -184,6 +180,7 @@ export const PlanLadder = React.memo(function PlanLadder(
               entries={facts.map((fact) => ({
                 label: fact.key,
                 value: fact.value(column.limits),
+                ...(planFactLeftToYou(fact, column.limits) ? { tone: 'muted' as const } : {}),
                 testID: `plan-ladder-fact-${column.id}-${fact.id}`,
               }))}
             />
@@ -225,6 +222,16 @@ export const PlanLadder = React.memo(function PlanLadder(
                       count: props.team.freeSeats,
                     }),
                   },
+                  ...(props.team.seat && props.team.seatPlanName ? [
+                    {
+                      label: t('planSurface.factSeat'),
+                      value: t('planSurface.seatLimitsOf', { plan: props.team.seatPlanName }),
+                    },
+                    ...(props.team.seat.limits.hostedAnalyticsEventsPerMonth ? [{
+                      label: t('planSurface.factAnalytics'),
+                      value: formatCompactMonthlyAllowance(props.team.seat.limits.hostedAnalyticsEventsPerMonth),
+                    }] : []),
+                  ] : []),
                 ]}
               />
             ) : null}
@@ -266,7 +273,7 @@ export const PlanLadder = React.memo(function PlanLadder(
               ? props.columns.filter(
                   (column) => column.current || column === upgrade,
                 )
-              : props.columns
+              : props.team?.seat ? [...props.columns, props.team.seat] : props.columns
           }
         />
       ) : null}
@@ -321,6 +328,11 @@ function Price(props: Readonly<{ price: PlanPriceV1 | null; unit: string }>) {
   );
 }
 
+/** A leader's lowercase value ("self-host") as a table cell's own words. */
+function sentenceStart(value: string): string {
+  return value.charAt(0).toLocaleUpperCase() + value.slice(1);
+}
+
 /** Every limit the server sends, as plain text: a row name, then each plan's value, in the one plan-limit matrix. */
 function CompareTable(
   props: Readonly<{ columns: readonly PlanLadderColumn[]; heading?: string }>,
@@ -331,6 +343,7 @@ function CompareTable(
     name: planShortName(column.name),
   }));
   const limits = new Map(props.columns.map((column) => [column.id, column.limits]));
+  const paid = new Set(props.columns.filter((column) => column.price).map((column) => column.id));
   return (
     <View style={styles.table} testID="plan-ladder-compare">
       {props.heading ? <Text accessibilityRole="header" testID="plan-ladder-compare-heading" style={styles.compareHeading}>{props.heading}</Text> : null}
@@ -342,19 +355,29 @@ function CompareTable(
           title={row.title}
           columns={columns}
           renderCell={(column) => (
-            <PlanLimitMatrixValue>
-              {row.value(limits.get(column.id)!)}
+            <PlanLimitMatrixValue quiet={planFactLeftToYou(row, limits.get(column.id)!)}>
+              {sentenceStart(row.value(limits.get(column.id)!))}
             </PlanLimitMatrixValue>
           )}
         />
       ))}
+      {/* Every paid plan brings the Supporter Pack (PlanAddOns shows it as included). */}
+      <PlanLimitMatrixRow
+        testID="plan-ladder-compare-supporter"
+        title={t('planSurface.addOnSupporterTitle')}
+        columns={columns}
+        renderCell={(column) => (
+          <PlanLimitMatrixValue quiet={!paid.has(column.id)}>
+            {paid.has(column.id) ? t('planSurface.included') : '—'}
+          </PlanLimitMatrixValue>
+        )}
+      />
     </View>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
   print: {
-    marginTop: theme.space.s20,
     borderTopWidth: 1,
     borderBottomWidth: 1,
     borderColor: theme.colors.border.default,
@@ -365,7 +388,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   cell: {
     gap: theme.space.s12,
-    paddingHorizontal: theme.space.s16,
+    paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
     paddingVertical: theme.space.s20,
   },
   cellSide: {
@@ -445,22 +468,22 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: theme.space.s8,
-    paddingHorizontal: theme.space.s16,
+    paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
     paddingTop: theme.space.s16,
     paddingBottom: theme.space.s8,
     alignSelf: 'flex-start',
   },
   disclosureText: {
-    ...Typography.variant('reading'),
-    color: theme.colors.text.primary,
+    ...Typography.variant('body'),
+    color: theme.colors.text.secondary,
   },
   compareHeading: {
     ...Typography.variant('reading'),
     color: theme.colors.text.primary,
     marginBottom: theme.space.s8,
+    paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
   },
   table: {
-    marginHorizontal: theme.space.s16,
     marginBottom: theme.space.s8,
   },
 }));

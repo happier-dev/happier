@@ -33,11 +33,13 @@ async function open(currentPlanId: string | null, onConfirm = vi.fn(async (): Pr
     const target = columns.find((column) => column.id === 'pro')!;
     const screen = await renderScreen(
         <ModalChromeHost>{(setChrome) => (
-            <PlanUpgradeSheet setChrome={setChrome} onClose={onClose} current={current} target={target} billedBy={null} onConfirm={onConfirm} />
+            <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={onClose} current={current} target={target} billedBy={null} onConfirm={onConfirm} />
         )}</ModalChromeHost>,
     );
     return { screen, onConfirm, onClose };
 }
+
+const checkout = { checkAgain: vi.fn(async (): Promise<string | null> => null), cancel: vi.fn() };
 
 describe('PlanUpgradeSheet', () => {
     // Plans are bought with a price on the web (hosted checkout); the native cases set their platform themselves.
@@ -56,7 +58,19 @@ describe('PlanUpgradeSheet', () => {
         expect(screen.findAllByTestId('purchase-legal-terms').length).toBeGreaterThan(0);
         await screen.pressByTestIdAsync('plan-upgrade-confirm');
         expect(onConfirm).toHaveBeenCalledTimes(1);
-        expect(onClose).toHaveBeenCalledTimes(1);
+
+        // The checkout is open in the browser: the same sheet waits for it, with what will be paid and a way to ask.
+        expect(onClose).not.toHaveBeenCalled();
+        expect(screen.findHostByTestId('plan-upgrade-changes')).toBeNull();
+        expect(screen.findHostByTestId('plan-upgrade-receipt')).not.toBeNull();
+        checkout.checkAgain.mockResolvedValueOnce('Couldn’t check.');
+        await act(async () => { await screen.pressByTestIdAsync('plan-upgrade-check-again'); });
+        expect(screen.findHostByTestId('plan-upgrade-error')).not.toBeNull();
+        await act(async () => { await screen.pressByTestIdAsync('plan-upgrade-check-again'); });
+        expect(checkout.checkAgain).toHaveBeenCalledTimes(2);
+        expect(screen.findHostByTestId('plan-upgrade-error')).toBeNull();
+        await screen.pressByTestIdAsync('plan-upgrade-not-now');
+        expect(checkout.cancel).toHaveBeenCalledTimes(1);
     });
 
     it('says Beta full where the primary stood for a full plan and never opens its checkout', async () => {
@@ -66,7 +80,7 @@ describe('PlanUpgradeSheet', () => {
         const onConfirm = vi.fn(async (): Promise<CheckoutOpenResult> => 'opened');
         const screen = await renderScreen(
             <ModalChromeHost>{(setChrome) => (
-                <PlanUpgradeSheet setChrome={setChrome} onClose={vi.fn()} current={current} target={target} billedBy={null} onConfirm={onConfirm} />
+                <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={vi.fn()} current={current} target={target} billedBy={null} onConfirm={onConfirm} />
             )}</ModalChromeHost>,
         );
         expect(screen.findAllByTestId('plan-upgrade-confirm')).toHaveLength(0);
@@ -89,7 +103,7 @@ describe('PlanUpgradeSheet', () => {
         const columns = ladder('plus');
         const billing = { loadSwitchEstimate: async () => ({ amountMinor: 321, currency: 'eur' }) };
         const screen = await renderScreen(
-            <PlanUpgradeSheet current={columns.find((column) => column.current)!} target={columns.find((column) => column.id === 'pro')!}
+            <PlanUpgradeSheet checkout={checkout} current={columns.find((column) => column.current)!} target={columns.find((column) => column.id === 'pro')!}
                 {...billing} billedBy="Polar" onClose={vi.fn()} onConfirm={async () => 'opened'} />,
         );
         await act(async () => { await Promise.resolve(); });
@@ -128,7 +142,7 @@ describe('PlanUpgradeSheet', () => {
         });
         const screen = await renderScreen(
             <ModalChromeHost>{(setChrome) => (
-                <PlanUpgradeSheet setChrome={setChrome} onClose={vi.fn()} current={columns[0]!} target={columns[1]!} billedBy={null}
+                <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={vi.fn()} current={columns[0]!} target={columns[1]!} billedBy={null}
                     onConfirm={async (): Promise<CheckoutOpenResult> => 'opened'} />
             )}</ModalChromeHost>,
         );

@@ -677,7 +677,7 @@ describe("Account plan state on a real database", () => {
                 ],
             }],
             teams: {
-                freeSeats: 3, limitsFromPlanId: "plus",
+                freeSeats: 3, limitsFromPlanId: "plus", hostedAnalyticsEventsPerMonthPooled: 500_000,
                 seatPrices: [
                     { interval: "month", amountMinor: 2400, currency: "usd" },
                     { interval: "year", amountMinor: 24000, currency: "usd" },
@@ -688,6 +688,8 @@ describe("Account plan state on a real database", () => {
         expect(body.offers?.plans[0]?.prices).toEqual([
             { interval: "month", amountMinor: 699, currency: "usd", checkoutUrl: "https://buy.polar.sh/plus-monthly" },
         ]);
+        // What a paid seat brings, for the Team column of the plan comparison.
+        expect(body.offers?.teams).toMatchObject({ limitsFromPlanId: "plus", hostedAnalyticsEventsPerMonthPooled: 500_000 });
         expect(body.offers?.teams?.seatPrices).toEqual([
             { interval: "month", amountMinor: 2400, currency: "usd" },
         ]);

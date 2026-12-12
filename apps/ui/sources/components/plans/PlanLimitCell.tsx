@@ -67,11 +67,7 @@ export const PlanLimitCell = React.memo(function PlanLimitCell(
               .join(', ')
       }
       neutralFillColor={theme.colors.text.secondary}
-      trackColor={
-        theme.dark
-          ? theme.colors.surface.pressedOverlay
-          : theme.colors.border.default
-      }
+      trackColor={theme.colors.border.default}
       placeholderColor={theme.colors.surface.pressedOverlay}
     />
   );

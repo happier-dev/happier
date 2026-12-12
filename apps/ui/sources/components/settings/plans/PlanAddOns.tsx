@@ -40,6 +40,8 @@ export function PlanAddOns(props: Readonly<{
     /** The Supporter offer's minimum, formatted; null when the server sends no offer or this app shows no web prices. */
     supporterFrom: string | null;
     onSupporter: (() => void) | null;
+    /** One more managed server, formatted with its unit; null where the Home sells none or this app shows no web prices. */
+    extraServerPrice: string | null;
     companyPass: CompanyPassOffer | null;
     backupVault?: NonNullable<AccountPlanResponseV1['offers']>['backupVault'];
     backupVaultReplacement?: AccountPlanResponseV1['backupVaultReplacement'];
@@ -49,6 +51,7 @@ export function PlanAddOns(props: Readonly<{
     const web = Platform.OS === 'web';
     const presented = useLayoutPresentationActive();
     const voiceMinutes = useHappierVoiceMinutes(web && presented);
+    const voicePack = voiceMinutes?.packOffers[0];
     const replacement = props.backupVaultReplacement;
     const vaultNotice = replacement?.renewed
         ? t('planSurface.vaultRenewedNotice')
@@ -64,8 +67,8 @@ export function PlanAddOns(props: Readonly<{
                 : props.supporterFrom ? { detail: t('planSurface.fromAmountShort', { amount: props.supporterFrom }) } : {}),
             onPress: props.supporterIncluded ? null : props.onSupporter,
         },
-        { id: 'server', icon: 'hard-drives', title: t('planSurface.addOnServerTitle'), subtitle: t('planSurface.addOnServerBody'), onPress: () => router.push(SETTINGS_ROUTES.deployments) },
-        ...(voiceMinutes?.canPurchaseTopUp ? [{ id: 'voice', icon: 'microphone' as const, title: t('planSurface.addOnVoiceTitle'), subtitle: t('planSurface.addOnVoiceBody'), onPress: () => showHappierVoiceMinutesSheet() }] : []),
+        { id: 'server', icon: 'hard-drives', title: t('planSurface.addOnServerTitle'), subtitle: t('planSurface.addOnServerBody'), ...(props.extraServerPrice ? { detail: props.extraServerPrice } : {}), onPress: () => router.push(SETTINGS_ROUTES.deployments) },
+        ...(voiceMinutes?.canPurchaseTopUp ? [{ id: 'voice', icon: 'microphone' as const, title: t('planSurface.addOnVoiceTitle'), subtitle: t('planSurface.addOnVoiceBody'), ...(voicePack ? { detail: formatMinorAmount(voicePack.amountMinor, voicePack.currency) } : {}), onPress: () => showHappierVoiceMinutesSheet() }] : []),
         ...(web ? [{
             id: 'vault', icon: 'archive' as const, title: t('planSurface.addOnVaultTitle'),
             subtitle: vaultNotice ?? t('planSurface.addOnVaultBody'), wrapSubtitle: vaultNotice !== null,

@@ -1,7 +1,7 @@
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 const PLAN_REFRESH_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ hour: '2-digit', minute: '2-digit' });
 import * as React from 'react';
-import { ActivityIndicator, Platform, Pressable, View, type LayoutChangeEvent } from 'react-native';
+import { ActivityIndicator, Platform, View, type LayoutChangeEvent } from 'react-native';
 import { useIsFocused, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -11,7 +11,7 @@ import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, B
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SUPPORTER_GITHUB_LINK_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
-import { buildPlanLadder, formatMinorAmount, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, includesHostedCustody, monthlyPrice, planCheckoutActionFailure, shownHostedAmount } from '@/components/plans/planSurfaceCopy';
+import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, monthlyPrice, planCheckoutActionFailure, shownHostedAmount } from '@/components/plans/planSurfaceCopy';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
 import { showSupporterThanks } from '@/components/plans/offer/SupporterThanks';
 import { PlanLadder, planLadderFootnote } from '@/components/plans/offer/PlanLadder';
@@ -36,7 +36,7 @@ import { SupporterPerkRows } from './SupporterPerkRows';
 import { GithubStarRow } from './GithubStarRow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Switch } from '@/components/ui/forms/Switch';
-import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { Icon } from '@/components/ui/icons/Icon';
 import { Modal } from '@/modal';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -55,8 +55,9 @@ import { type CheckoutOpenResult, supportsHostedCheckout, supportsStoreCheckout,
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
-import { t, type TranslationKeyNoParams } from '@/text';
+import { t } from '@/text';
 
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { planSurfaceTitle, usePlanSurfacePresentation } from './usePlanSurfaceVisibility';
 import { useBackupVaultCheckoutEmailOffer } from './useBackupVaultCheckoutEmailOffer';
 
@@ -149,9 +150,13 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         Boolean(data) && !isOfficialCloud && !(data?.supporter.active && data.supporter.number !== null) && data?.nextSupporterNumber == null,
     );
     const planId = data?.plan?.id ?? null;
+    // The upgrade sheet that opened the checkout waits for it, so it leaves with it.
+    const upgradeSheet = React.useRef<string | null>(null);
     const clearPendingCheckout = React.useCallback(() => {
         currentCheckout.current = null;
         setPendingCheckout(null);
+        if (upgradeSheet.current) Modal.hide(upgradeSheet.current);
+        upgradeSheet.current = null;
     }, []);
 
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
@@ -200,19 +205,20 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             if (!result.ok) return planCheckoutActionFailure(result.errorCode);
             if (result.result.storePurchaseCompleted) {
                 showSupporterThanks({ editionLabel, profileName: firstName ?? null });
-            } else {
-                setPendingCheckout({ checkoutId: result.result.checkoutId, editionLabel, scope });
+                return 'changed';
             }
+            setPendingCheckout({ checkoutId: result.result.checkoutId, editionLabel, scope });
             return 'opened';
         } finally {
             setBusyPlanId(null);
         }
     }, [actions, data?.offers?.plans, firstName]);
 
-    const checkAgain = React.useCallback(async () => {
+    /** Resolves to what went wrong, for the sheet that asked; null while the checkout is still open or once it is done. */
+    const checkAgain = React.useCallback(async (): Promise<string | null> => {
         if (pendingCheckout && !pendingCheckout.scope.isCurrent()) {
             clearPendingCheckout();
-            return;
+            return null;
         }
         setChecking(true);
         setInlineError(null);
@@ -222,10 +228,10 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             const result = await actions.execute(BILLING_REFRESH_ACTION_ID_V1, checkoutId ? { checkoutId } : {}, {
                 surface: 'ui', serverId: scope?.serverId, expectedAccountId: scope?.accountId,
             });
-            if (pendingCheckout && (currentCheckout.current !== pendingCheckout || !pendingCheckout.scope.isCurrent())) return;
+            if (pendingCheckout && (currentCheckout.current !== pendingCheckout || !pendingCheckout.scope.isCurrent())) return null;
             if (!result.ok) {
                 setInlineError(t('planSurface.checkFailed'));
-                return;
+                return t('planSurface.checkFailed');
             }
             const receipt = result.result.checkoutReceipt;
             if (pendingCheckout && receipt?.status === 'settled') {
@@ -235,12 +241,17 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 clearPendingCheckout();
                 setInlineError(formatPlanCheckoutActionError(receipt.reason));
             }
+            return null;
         } catch {
             setInlineError(t('planSurface.checkFailed'));
+            return t('planSurface.checkFailed');
         } finally {
             setChecking(false);
         }
     }, [actions, clearPendingCheckout, firstName, pendingCheckout]);
+    // The sheet keeps the props it opened with, so it reaches the page's latest checkout through stable callbacks.
+    const checkAgainFromSheet = useEventCallback(checkAgain);
+    const sheetCheckout = React.useMemo(() => ({ checkAgain: checkAgainFromSheet, cancel: clearPendingCheckout }), [checkAgainFromSheet, clearPendingCheckout]);
 
     const manage = React.useCallback(async () => {
         const result = await actions.execute(BILLING_MANAGE_OPEN_ACTION_ID_V1, {}, { surface: 'ui' });
@@ -325,17 +336,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     ) : (
         <SettingsPageHeader
             title={title}
-            titleAccessory={data ? <PlanChip data={data} paidPlans={paidPlans} /> : undefined}
-            description={t('planSurface.storyLede')}
-            detailsPlacement="column"
-            details={(
-                <PlanStory
-                    onClaimNumber={data && props.supporter && data.offers?.supporter && !(data.supporter.active && data.supporter.number !== null) && !data.plan
-                        && canPurchaseSupporterOffer(data.offers.supporter)
-                        ? openSupporterSheet
-                        : null}
-                />
-            )}
+            titleAccessory={data ? <PlanChip data={data} selfHosted={!isOfficialCloud} /> : undefined}
+            description={t('planSurface.supportLede')}
         />
     );
 
@@ -388,15 +390,17 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         const changeSubscription = hostedCheckout && accountBilling
             && data.plan?.source === 'polar' && data.plan.via === 'account' && data.plan.graceEndsAt === null;
         const estimateScope = loadEstimate && changeSubscription ? checkoutScope : null;
-        showPlanUpgradeSheet({
+        upgradeSheet.current = showPlanUpgradeSheet({
             current: currentColumn,
             target,
-            billedBy: storeCheckout && !hostedCheckout ? billedByLabel(Platform.OS === 'android' ? 'play' : 'app_store') : null,
+            billedBy: storeCheckout && !hostedCheckout ? billedByLabel(Platform.OS === 'android' ? 'play' : 'app_store')
+                : hostedCheckout ? HOSTED_CHECKOUT_SELLER : null,
             ...(estimateScope && estimateScope.scope.accountId === accountId && loadEstimate ? {
                 estimateScope,
                 loadSwitchEstimate: (signal: AbortSignal) => loadEstimate(chosenId, signal),
             } : {}),
             onConfirm: () => startCheckout(chosenId, checkoutScope, changeSubscription),
+            checkout: sheetCheckout,
         });
     };
     const isMember = data.plan !== null;
@@ -428,6 +432,11 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
 
     // The Supporter minimum, where this app may show it; native store sheets price the pack themselves.
     const supporterFrom = supporterOffer ? shownHostedAmount(supporterOffer.minimumMinor, supporterOffer.currency) : null;
+    const serverAddOn = accountBilling ? offers?.alwaysOn : undefined;
+    const serverPrice = serverAddOn?.managedServers.unitPriceCents && serverAddOn.alwaysOn.currency
+        ? shownHostedAmount(serverAddOn.managedServers.unitPriceCents, serverAddOn.alwaysOn.currency)
+        : null;
+    const extraServerPrice = serverPrice ? `+${serverPrice}${t('planSurface.perMonthShort')}` : null;
     // Support Happier for anyone without a pass of their own. Its preview pass is styled in the Supporter
     // sheet, the one picker for a pass not yet owned (owner 12-09, PL1).
     const supportBlock = supporterOffer && !paidPlans && !isMember && !isSupporter ? (
@@ -463,10 +472,10 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             {paidPlans ? <PlanQuotaSection data={data} /> : null}
 
             {paidPlans && offers ? (
-                <ItemGroup surface="none" header="none" testID="plan-print-group">
+                <ItemGroup surface="none" title={t('planSurface.titlePlans')} testID="plan-print-group">
                     <PlanLadder
                         columns={ladder}
-                        team={offers.teams ? { freeSeats: offers.teams.freeSeats, seatPrice: monthlyPrice({ prices: offers.teams.seatPrices }), full: offers.teams.full === true } : null}
+                        team={buildPlanLadderTeam(offers)}
                         compact={compact}
                         purchasable={purchasable}
                         busyPlanId={busyPlanId}
@@ -495,6 +504,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                     supporterIncluded={isMember || isSupporter}
                     supporterFrom={supporterFrom}
                     onSupporter={supporterOffer && canPurchaseSupporterOffer(supporterOffer) && !isMember && !isSupporter ? () => openSupporterSheet(null) : null}
+                    extraServerPrice={extraServerPrice}
                     companyPass={companyPass}
                     backupVault={accountBilling ? offers?.backupVault : undefined}
                     backupVaultReplacement={accountBilling ? data.backupVaultReplacement : undefined}
@@ -725,55 +735,15 @@ function perkSubtitle(id: (typeof SUPPORTER_PACK_PERKS)[number]['id'], data: Acc
     }
 }
 
-const STORY_FACTS = [
-    { icon: 'code', label: 'planSurface.storyFactOpenSource' },
-    { icon: 'globe', label: 'planSurface.storyFactEverywhere' },
-    { icon: 'heart', label: 'planSurface.storyFactSupporters' },
-] as const satisfies ReadonlyArray<Readonly<{ icon: IconName; label: TranslationKeyNoParams }>>;
-
-/**
- * Why the page exists, before any chart: Happier is independent and MIT open source, every feature
- * is free everywhere, and supporters (and, on Cloud, plans) are what fund it. A person who is not a
- * supporter yet is invited to the permanent number, with no number promised until the server gives one.
- */
-function PlanStory(props: Readonly<{ onClaimNumber: ((prefilledCode: string | null) => void) | null }>) {
-    const { theme } = useUnistyles();
-    const { onClaimNumber } = props;
-    return (
-        <View style={styles.story} testID="plan-story">
-            <Text style={styles.storyBody}>{t('planSurface.storyBodySelf')}</Text>
-            <View style={[styles.storyFacts, { borderTopColor: theme.colors.border.default }]}>
-                {STORY_FACTS.map((fact) => (
-                    <View key={fact.icon} style={styles.storyFact}>
-                        <Icon name={fact.icon} size={15} color={fact.icon === 'heart' ? theme.colors.supporter.accent : theme.colors.text.secondary} />
-                        <Text style={styles.storyFactText}>{t(fact.label)}</Text>
-                    </View>
-                ))}
-            </View>
-            {onClaimNumber ? (
-                <Pressable
-                    testID="plan-story-claim-number"
-                    accessibilityRole="button"
-                    onPress={() => onClaimNumber(null)}
-                    style={({ pressed }) => [styles.storyInvite, { backgroundColor: theme.colors.supporter.tint }, pressed ? styles.storyInvitePressed : null]}
-                >
-                    <Icon name="star" weight="fill" size={14} color={theme.colors.supporter.accent} />
-                    <Text style={[styles.storyInviteText, { color: theme.colors.supporter.onTint }]}>{t('planSurface.storyNumberInvite')}</Text>
-                    <Icon name="arrow-right" size={14} color={theme.colors.supporter.onTint} />
-                </Pressable>
-            ) : null}
-        </View>
-    );
-}
-
-function PlanChip(props: Readonly<{ data: AccountPlanResponseV1; paidPlans: boolean }>) {
+/** What this Account holds here: its plan and Supporter number, or that the Home is the person's own server. */
+function PlanChip(props: Readonly<{ data: AccountPlanResponseV1; selfHosted: boolean }>) {
     const number = props.data.supporter.active && props.data.supporter.number ? formatSupporterNumber(props.data.supporter.number) : null;
     if (props.data.plan) {
         return <GoldChip label={number ? t('planSurface.chipPlanNumber', { plan: props.data.plan.name, number }) : props.data.plan.name} />;
     }
     if (number) return <GoldChip label={t('planSurface.chipSupporterNumber', { number })} />;
-    return props.paidPlans
-        ? <StatusPill variant="neutral" label={t('planSurface.free')} labelVariant="phrase" />
+    return props.selfHosted
+        ? <StatusPill variant="neutral" label={t('planSurface.selfHosted')} labelVariant="phrase" />
         : null;
 }
 
@@ -925,7 +895,7 @@ function MemberFact(props: Readonly<{ label: string; value: string | null }>) {
     );
 }
 
-function PendingCheckoutLine(props: Readonly<{ checking: boolean; onCheckAgain: () => Promise<void>; onCancel: () => void }>) {
+function PendingCheckoutLine(props: Readonly<{ checking: boolean; onCheckAgain: () => Promise<unknown>; onCancel: () => void }>) {
     return (
         <View style={styles.pending} testID="plan-checkout-pending">
             <Text style={styles.pendingText}>{t('planSurface.pendingLine')}</Text>
@@ -940,52 +910,6 @@ function PendingCheckoutLine(props: Readonly<{ checking: boolean; onCheckAgain: 
 const styles = StyleSheet.create((theme) => ({
     list: {
         paddingTop: 0,
-    },
-    story: {
-        gap: 10,
-        marginTop: 16,
-        maxWidth: 660,
-    },
-    // The lede is the page's voice: larger and calm, set a touch tight like the title above it.
-    storyBody: {
-        ...Typography.variant('reading'),
-        color: theme.colors.text.secondary,
-    },
-    storyFacts: {
-        flexDirection: 'row',
-        flexWrap: 'wrap',
-        columnGap: 22,
-        rowGap: 8,
-        marginTop: 6,
-        paddingTop: 14,
-        borderTopWidth: StyleSheet.hairlineWidth,
-    },
-    storyFact: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 7,
-    },
-    storyFactText: {
-        ...Typography.variant('body', 'semiBold'),
-        color: theme.colors.text.secondary,
-    },
-    storyInvite: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        alignSelf: 'flex-start',
-        gap: 8,
-        marginTop: 6,
-        paddingHorizontal: 12,
-        minHeight: 36,
-        borderRadius: 18,
-    },
-    storyInvitePressed: {
-        transform: [{ scale: 0.98 }],
-        opacity: 0.85,
-    },
-    storyInviteText: {
-        ...Typography.variant('label', 'semiBold'),
-        flexShrink: 1,
     },
     passColumn: {
         alignItems: 'center',

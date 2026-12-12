@@ -43,6 +43,9 @@ export function useFlowSheetGutterPx(): number {
     return resolveFlowSheetGutterPx(theme, useIsBottomSheet());
 }
 
+/** The rail an `aside` takes beside the card's own width (plans-system r2: 300 beside the 560 sheet). */
+export const MODAL_CARD_ASIDE_WIDTH_PX = 300;
+
 const NO_POPOVER_BOUNDARY: React.RefObject<unknown> = { current: null };
 
 type ModalCardFrameProps = Readonly<{
@@ -86,6 +89,8 @@ type ModalCardFrameProps = Readonly<{
      * included, the footer draws it as the ghost Back beside its primary (`ModalCardFooterActions`).
      */
     back?: ModalCardFlowBack;
+    /** A left rail the card's full height beside its head, body and footer (see the chrome's `aside`). */
+    aside?: React.ReactNode;
     scrollHost?: 'overlay' | 'body' | 'bounded';
     /**
      * `bounded` only: names the screen the card shows. The card keeps its tallest height within one screen (a
@@ -204,6 +209,27 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexShrink: 1,
         minHeight: 0,
     },
+    // Drawn after the card's own column, so what leaves the picture (the pass's assembling digits) passes over it.
+    aside: {
+        position: 'absolute',
+        top: 0,
+        bottom: 0,
+        left: 0,
+        width: MODAL_CARD_ASIDE_WIDTH_PX,
+        pointerEvents: 'box-none',
+    },
+    asideGround: {
+        ...StyleSheet.absoluteFill,
+        backgroundColor: theme.colors.surface.inset,
+        borderRightWidth: StyleSheet.hairlineWidth,
+        borderRightColor: theme.colors.border.default,
+        pointerEvents: 'none',
+    },
+    asideContent: {
+        alignItems: 'center',
+        paddingTop: theme.space.s32,
+        paddingBottom: theme.space.s24,
+    },
     bodyUnscrolled: {
         flexGrow: 0,
         flexShrink: 0,
@@ -248,13 +274,21 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
         const height = Math.round(event.nativeEvent.layout.height);
         setBodyHeight(previous => (previous === height ? previous : height));
     }, []);
-    const dimensions = useModalCardDimensions({
+    const aside = framed && !sheet && !fullscreen ? props.aside ?? null : null;
+    const [asideHeight, setAsideHeight] = React.useState(0);
+    const onAsideLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const height = Math.round(event.nativeEvent.layout.height);
+        setAsideHeight(previous => (previous === height ? previous : height));
+    }, []);
+    const cardDimensions = useModalCardDimensions({
         ...props.dimensions,
         size: props.size ?? props.dimensions?.size,
         fullscreen,
         sheet,
         ...(props.topPlacementDepth !== undefined && !sheet ? { topPlacementDepth: props.topPlacementDepth } : null),
     });
+    const dimensions = aside === null ? cardDimensions
+        : { ...cardDimensions, width: cardDimensions.width + MODAL_CARD_ASIDE_WIDTH_PX };
 
     // A sheet its modal can dismiss draws the grabber and follows a downward drag (lab A2p).
     const sheetDismiss = useSheetDismiss();
@@ -446,6 +480,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                     paddingLeft: props.safeAreaInsets?.left ?? 0,
                 } : null,
                 sheet ? styles.sheetFrame : null,
+                aside !== null ? { paddingLeft: MODAL_CARD_ASIDE_WIDTH_PX, minHeight: Math.min(asideHeight, dimensions.maxHeight) } : null,
             ]}>
                 <SheetDragHandlersProvider panHandlers={dismiss ? drag.panHandlers : null}>
                 {dismiss ? <SheetGrabber panHandlers={drag.panHandlers} {...(props.testID ? { testID: `${props.testID}.grabber` } : {})} /> : null}
@@ -519,6 +554,12 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                         testID={props.testID ? `${props.testID}.safe-area-foot` : undefined} />
                 ) : null}
                 </SheetDragHandlersProvider>
+                {aside !== null ? (
+                    <View testID="modal-card-aside" style={styles.aside}>
+                        <View style={styles.asideGround} />
+                        <View testID="modal-card-aside-content" style={styles.asideContent} onLayout={onAsideLayout}>{aside}</View>
+                    </View>
+                ) : null}
                 {framed && !fullscreen ? <SurfaceRim role="floating" radius={theme.borderRadius.modalCard} border="modal" /> : null}
             </GlassSurface>
             </GlassLivePictureBackdropContext.Provider>

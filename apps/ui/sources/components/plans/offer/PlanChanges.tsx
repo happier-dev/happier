@@ -9,8 +9,6 @@ import {
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
-import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
 import {
@@ -19,7 +17,6 @@ import {
   type PlanLadderColumn,
 } from '../planSurfaceCopy';
 
-/** Each plan fact's glyph in a "What changes" comparison; every plan sheet draws the same marks. */
 /** Each plan fact's glyph, wherever its leader is drawn ("What changes", a Home's review of its own limits). */
 export const PLAN_FACT_GLYPHS: Readonly<Record<PlanFactId, IconName>> = {
   history: 'clock-counter-clockwise',
@@ -66,11 +63,11 @@ export function PlanChanges(
   const shown = open ? [...rows.atRest, ...rows.more] : rows.atRest;
   return (
     <View style={styles.block} testID={props.testID}>
-      <Text style={styles.title}>{t('planSurface.whatChanges')}</Text>
       <HappierMetadata
         presentation="compare"
         theme={pluginTheme}
         title={t('planSurface.whatChanges')}
+        heading={t('planSurface.whatChanges')}
         columns={props.columns}
         entries={shown.map((row) => ({
           label: row.key,
@@ -104,9 +101,5 @@ export function PlanChanges(
 const styles = StyleSheet.create((theme) => ({
   block: {
     gap: theme.space.s6,
-  },
-  title: {
-    ...Typography.variant('label'),
-    color: theme.colors.text.primary,
   },
 }));

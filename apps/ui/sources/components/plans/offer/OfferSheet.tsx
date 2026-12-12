@@ -9,10 +9,11 @@ import { SUPPORTER_GITHUB_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/action
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text, TextInput } from '@/components/ui/text/Text';
-import { AppIconTile } from '@/components/settings/appearance/appIcon/AppIconTile';
 import { Typography } from '@/constants/Typography';
 import type { CustomModalInjectedProps } from '@/modal';
+import { AppIconTile } from '@/components/settings/appearance/appIcon/AppIconTile';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
 import { HappierMetadata } from '@happier-dev/plugin-ui/presentation';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -24,13 +25,13 @@ import type { Package } from '@/sync/domains/purchases/types';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t } from '@/text';
-import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
 
-import { formatMinorAmount, formatPlanCheckoutActionError, formatSupporterNumber } from '../planSurfaceCopy';
+import { formatMinorAmount, formatPlanCheckoutActionError, formatSupporterNumber, HOSTED_CHECKOUT_SELLER } from '../planSurfaceCopy';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SupporterPass } from '../pass/SupporterPass';
 import { SupporterPassStylePicker } from '../pass/SupporterPassStylePicker';
-import { SUPPORTER_SHEET_PASS_WIDTH, SUPPORTER_SHEET_WIDE_MIN_WINDOW_PX, SupporterThanksForAccount } from './SupporterThanks';
+import { SupporterThanksForAccount } from './SupporterThanks';
+import { SUPPORTER_SHEET_PASS_WIDTH, useSupporterSheetRail } from './supporterSheetRail';
 import { AmountPicker, resolveAmountMinor, type AmountChoice } from './AmountPicker';
 import { PurchaseLegalFinePrint } from './PurchaseLegalFinePrint';
 import { supporterCodeApplyError } from './supporterCodeApplyCopy';
@@ -90,9 +91,8 @@ export function OfferSheet(props: OfferSheetProps) {
     const [codeOpen, setCodeOpen] = React.useState(props.prefilledCode !== null);
     const [code, setCode] = React.useState(props.prefilledCode ?? '');
     const hosted = supportsHostedCheckout();
-    // The pass and its story sit side by side on a dialog-wide sheet and stack on a phone.
-    // Side by side needs the whole 760 pt dialog and its window margins: the pass beside the choice.
-    const wide = useWindowWidthAtLeast(SUPPORTER_SHEET_WIDE_MIN_WINDOW_PX);
+    const rail = useSupporterSheetRail();
+    const gutter = useFlowSheetGutterPx();
     const actions = React.useMemo(() => createDefaultActionExecutor(), []);
     const [githubPending, setGithubPending] = React.useState(false);
     const claimGitHub = React.useCallback(async () => {
@@ -225,16 +225,24 @@ export function OfferSheet(props: OfferSheetProps) {
         { label: t('planSurface.perkKeyPage'), value: t('planSurface.perkValuePage'), icon: 'link' as const },
         { label: t('planSurface.perkKeyCredits'), value: t('planSurface.perkValueCredits'), icon: 'list' as const },
     ];
-    const payTitle = amountLabel
+    // An amount under the minimum says so where the press would be, so the refusal needs no second line.
+    const payTitle = checkoutAvailable && disabledReason ? disabledReason : amountLabel
         ? (interval === 'monthly' ? t('planSurface.payMonthly', { amount: amountLabel }) : t('planSurface.payOnce', { amount: amountLabel }))
         : t('planSurface.supportCta');
     // Only a monthly amount renews; the legal links stand under every way to pay.
     const billingNote = hosted
-        ? (interval === 'monthly' ? t('planSurface.billedMonthlyCancel') : t('planSurface.onceLine'))
+        ? (interval === 'monthly' ? t('planSurface.billingLine', { by: HOSTED_CHECKOUT_SELLER }) : t('planSurface.onceLine'))
         : null;
 
     // A phone sheet's footer holds only its actions, so the billing line and the legal links close the body there.
     const phoneSheet = useIsBottomSheet();
+    // The live pass is what this sheet sells: beside the whole choice in the card's rail, or folded into a phone's head.
+    const pass = React.useMemo(() => (
+        <View style={styles.pass}>
+            <SupporterPass editionLabel={t('planSurface.passSupporterEdition')} identity={null} previewNumber={nextNumber} width={rail ? SUPPORTER_SHEET_PASS_WIDTH.wide : SUPPORTER_SHEET_PASS_WIDTH.compact} />
+            <SupporterPassStylePicker show={rail ? 'all' : 'swatches'} />
+        </View>
+    ), [nextNumber, rail]);
     React.useEffect(() => {
         // The thank-you step publishes its own head and Done.
         if (step === 'thanks') return;
@@ -247,7 +255,9 @@ export function OfferSheet(props: OfferSheetProps) {
             testID: 'supporter-offer-sheet',
             scrollHost: 'bounded',
             phonePresentation: 'sheet',
-            dimensions: { width: 760, maxHeightRatio: 0.9, size: 'dialog' },
+            dimensions: { size: 'md' },
+            headerTop: rail ? null : pass,
+            ...(rail ? { aside: pass } : {}),
             footer: (
                 <View style={phoneSheet && (hosted || step === 'pending') ? styles.phoneFooter : undefined}>
                     <ModalCardFooterActions
@@ -277,14 +287,7 @@ export function OfferSheet(props: OfferSheetProps) {
                 </View>
             ),
         });
-    }, [billingNote, busy, checkAgain, disabledReason, hosted, pay, payTitle, phoneSheet, setChrome, step]);
-
-    const pass = (
-        <View style={[styles.passColumn, wide ? styles.passColumnWide : null]}>
-            <SupporterPass editionLabel={t('planSurface.passSupporterEdition')} identity={null} previewNumber={nextNumber} width={wide ? SUPPORTER_SHEET_PASS_WIDTH.wide : SUPPORTER_SHEET_PASS_WIDTH.compact} />
-            {step === 'choose' ? <SupporterPassStylePicker /> : null}
-        </View>
-    );
+    }, [billingNote, busy, checkAgain, disabledReason, hosted, pass, pay, payTitle, phoneSheet, rail, setChrome, step]);
 
     if (step === 'thanks') {
         return (
@@ -297,25 +300,28 @@ export function OfferSheet(props: OfferSheetProps) {
         );
     }
 
+    // What every amount brings; it stays in place while the checkout is open in the browser.
+    const pack = (
+        <HappierMetadata
+            presentation="leaders"
+            theme={pluginTheme}
+            entries={perks.map((perk) => ({
+                label: perk.label,
+                value: perk.value,
+                glyph: <Icon name={perk.icon} size={13} color={theme.colors.text.secondary} />,
+            }))}
+        />
+    );
+
     if (step === 'pending') {
-        return <View style={styles.body} testID="supporter-pending">{pass}{error ? <Text style={styles.error} testID="supporter-offer-error">{error}</Text> : null}{phoneSheet ? purchaseNote(billingNote) : null}</View>;
+        return <View style={[styles.body, { paddingHorizontal: gutter }]} testID="supporter-pending">{pack}{error ? <Text style={styles.error} testID="supporter-offer-error">{error}</Text> : null}{phoneSheet ? purchaseNote(billingNote) : null}</View>;
     }
 
     return (
-        <View style={[styles.body, wide ? styles.bodyWide : null]} testID="supporter-choose">
-            {pass}
-            <View style={styles.choose} testID="supporter-offer-hero">
+        <View style={[styles.body, { paddingHorizontal: gutter }]} testID="supporter-choose">
+            {pack}
+            <View style={styles.choose}>
                 {props.previewIconId && <AppIconTile iconId={props.previewIconId} />}
-                <HappierMetadata
-                    presentation="leaders"
-                    theme={pluginTheme}
-                    title={t('planSurface.packTitle')}
-                    entries={perks.map((perk) => ({
-                        label: perk.label,
-                        value: perk.value,
-                        glyph: <Icon name={perk.icon} size={13} color={theme.colors.text.secondary} />,
-                    }))}
-                />
                 {hosted ? <>
                     <SegmentedTabBar
                         testIDPrefix="supporter-interval"
@@ -337,7 +343,6 @@ export function OfferSheet(props: OfferSheetProps) {
                         onChange={setChoice}
                         disabled={busy}
                     />
-                    {disabledReason && 'otherText' in choice ? <Text style={styles.reason}>{disabledReason}</Text> : null}
                     {!checkoutAvailable ? <Text style={styles.reason}>{t('planSurface.checkoutUnavailable')}</Text> : null}
                 </> : (
                     <View style={styles.storeTiers}>
@@ -409,28 +414,14 @@ const styles = StyleSheet.create((theme) => ({
         paddingTop: theme.space.s8,
     },
     body: {
-        paddingHorizontal: theme.space.s24,
         gap: theme.space.s20,
-        alignItems: 'stretch',
     },
-    // Wide: the pass stands beside the choice, its top level with the facts.
-    bodyWide: {
-        flexDirection: 'row',
-        alignItems: 'flex-start',
-        gap: theme.space.s24,
-    },
-    passColumn: {
+    pass: {
         alignItems: 'center',
-        gap: theme.space.s12,
-    },
-    // Beside the choice the column holds the seven swatches on one line; the finish wraps under them.
-    passColumnWide: {
-        width: 260,
+        gap: theme.space.s8,
     },
     choose: {
-        flex: 1,
-        minWidth: 0,
-        gap: theme.space.s16,
+        gap: theme.space.s12,
     },
     storeTiers: {
         gap: theme.space.s8,

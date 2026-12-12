@@ -113,10 +113,11 @@ describe('SupporterThanks', () => {
                 </React.Profiler>,
             );
             await wait(1_500);
-            const stage = screen.root.find((node) => node.props.testID === 'supporter-thanks' && typeof node.props.onPointerMove === 'function');
+            const stage = screen.root.find((node) => node.props.testID === 'supporter-pass-moment' && typeof node.props.onPointerMove === 'function');
             const settled = commits;
 
             await act(async () => {
+                stage.props.onPointerEnter({ currentTarget: { getBoundingClientRect: () => ({ left: 40, top: 60, width: 210, height: 292 }) } });
                 for (let index = 0; index < 30; index += 1) {
                     stage.props.onPointerMove({ nativeEvent: { pointerType: 'mouse', clientX: 40 + index * 10, clientY: 60 + index * 5 } });
                 }

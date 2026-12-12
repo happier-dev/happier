@@ -170,7 +170,8 @@ describe('OfferSheet', () => {
         const input = screen.root.find((node) => node.props.testID === 'supporter-amount-other-input' && typeof node.props.onChangeText === 'function');
         await act(async () => input.props.onChangeText('2'));
         expect(cta().props.disabled).toBe(true);
-        expect(cta().props.accessibilityHint).toBeTruthy();
+        // The button names the minimum where the press would be.
+        expect(cta().props.title).toBe(t('planSurface.minimumAmount', { amount: '$3' }));
 
         await pressTile('1000');
         expect(cta().props.disabled).toBeFalsy();
@@ -319,7 +320,7 @@ describe('OfferSheet', () => {
 
         if (os === 'web') {
             // A monthly amount says how it bills beside the links; a one-time amount says it does not renew.
-            expect(screen.getTextContent()).toContain('Billed monthly. Cancel any time.');
+            expect(screen.getTextContent()).toContain(t('planSurface.billingLine', { by: 'Polar' }));
             const once = screen.root.find((node) => node.props.testID === 'supporter-interval:once' && typeof node.props.onPress === 'function');
             await act(async () => once.props.onPress());
             expect(screen.getTextContent()).toContain('One payment');

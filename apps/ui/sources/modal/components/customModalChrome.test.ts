@@ -35,6 +35,12 @@ describe('custom modal chrome ownership', () => {
         expect(firstStep).not.toHaveProperty('back', back);
         expect((firstStep as { back?: unknown }).back).toBeUndefined();
     });
+    it('keeps an aside to the step that published it', () => {
+        const choosing = mergeChromeConfig({ kind: 'card', title: 'Support' }, { kind: 'card', aside: 'pass' });
+        expect(choosing).toMatchObject({ title: 'Support', aside: 'pass' });
+        expect(areChromeConfigsEqual(choosing, { kind: 'card', title: 'Support', aside: 'another pass' })).toBe(false);
+        expect((mergeChromeConfig(choosing, { kind: 'card', footer: 'done' }) as { aside?: unknown }).aside).toBeUndefined();
+    });
     it('anchors content that draws its own phone sheet to the bottom edge on a phone only', () => {
         expect(resolveCustomModalPresentation(null, 'phone', 'sheet')).toMatchObject({ card: null, placement: 'bottom', showBackdrop: true });
         expect(resolveCustomModalPresentation(null, 'tablet', 'sheet')).toMatchObject({ placement: 'center' });

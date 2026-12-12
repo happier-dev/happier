@@ -65,6 +65,8 @@ type SelectionTilesBaseProps<T extends string> = Readonly<{
   subtitleLines?: number;
   /** Card tiles: place a description below the title row, with its preview above. */
   descriptionPlacement?: HappierSingleSelectionTilesProps<T, IconName>['descriptionPlacement'];
+  /** Compact cards: `center` draws short values centred at one fixed height, marked by the outline alone. */
+  contentAlign?: HappierSingleSelectionTilesProps<T, IconName>['contentAlign'];
   /** Only action tiles start operations; choice variants do not accept an action callback. */
   onPress?: undefined;
   renderOptionFooter?: (input: Readonly<{ option: SelectionTilesOption<T>; selected: boolean; disabled: boolean }>) => ReactNode;
@@ -189,6 +191,7 @@ export function SelectionTiles<T extends string>(props: SelectionTilesProps<T>):
     minimumTileWidth: props.minimumTileWidth,
     subtitleLines: props.subtitleLines,
     descriptionPlacement: props.descriptionPlacement,
+    contentAlign: props.contentAlign,
     renderOptionFooter: props.renderOptionFooter,
     renderOptionAccessory: props.renderOptionAccessory,
     scroll: props.scroll,

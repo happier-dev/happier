@@ -111,6 +111,8 @@ function response(state: PlansSpecimenState, nowMs: number): AccountPlanResponse
             teams: HAPPIER_CLOUD_PLANS_CATALOG_V1.config.teams
                 ? {
                     freeSeats: HAPPIER_CLOUD_PLANS_CATALOG_V1.config.teams.freeSeats,
+                    limitsFromPlanId: HAPPIER_CLOUD_PLANS_CATALOG_V1.config.teams.limitsFromPlanId,
+                    hostedAnalyticsEventsPerMonthPooled: HAPPIER_CLOUD_PLANS_CATALOG_V1.config.teams.hostedAnalyticsEventsPerMonthPooled,
                     seatPrices: [...HAPPIER_CLOUD_PLANS_CATALOG_V1.config.teams.seatPrices],
                 }
                 : null,

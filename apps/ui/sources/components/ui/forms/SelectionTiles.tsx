@@ -114,6 +114,8 @@ type SelectionTilesBaseProps<T extends string> = {
     surface?: 'tiles' | 'sheet';
     /** Card variant: `below` sets each description, and the footer, under the title row at the card's full width. */
     descriptionPlacement?: 'beside' | 'below';
+    /** Compact cards: `center` draws short values (amounts) centred at one fixed height, marked by the outline alone. */
+    contentAlign?: 'start' | 'center';
     renderOptionFooter?: SelectionTileFooterRenderer<T>;
     /** Card variant: `trailing` stands the footer at the tile's end, outside the choice (a phone option row's Try). */
     footerPlacement?: 'below' | 'trailing';

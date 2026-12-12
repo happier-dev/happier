@@ -45,6 +45,8 @@ const SWATCH_INSET = (HIT - SWATCH) / 2;
 export const SupporterPassStylePicker = React.memo(function SupporterPassStylePicker(props: Readonly<{
     /** `center` under a pass; `start` in a text column beside it. */
     align?: 'center' | 'start';
+    /** `swatches`: the art alone, where a small pass leads a phone sheet and the finish keeps its place on the Plans page. */
+    show?: 'all' | 'swatches';
 }>) {
     const start = props.align === 'start';
     const [style, setStyle] = useLocalSettingMutable('supporterPassStyle');
@@ -81,7 +83,7 @@ export const SupporterPassStylePicker = React.memo(function SupporterPassStylePi
                         );
                     })}
                 </View>
-                <SegmentedTabBar<SupporterPassFinishId>
+                {props.show === 'swatches' ? null : <SegmentedTabBar<SupporterPassFinishId>
                     role="radiogroup"
                     compact
                     segmentSizing="content"
@@ -90,7 +92,7 @@ export const SupporterPassStylePicker = React.memo(function SupporterPassStylePi
                     tabs={finishTabs}
                     activeTabId={finish}
                     onSelectTab={setFinish}
-                />
+                />}
             </View>
         </View>
     );

@@ -283,6 +283,12 @@ type HappierChoiceTilesBaseProps<T extends string, I extends string> = HappierSe
    * full width, and so is the footer (cards that carry a body: a target's facts, its Machine field).
    */
   descriptionPlacement?: 'beside' | 'below';
+  /**
+   * Compact card variant. `center`: the options are short values (an amount, a size), centred in tiles of one fixed
+   * height with a description tucked under its value, so describing one tile never changes the group. The outline
+   * alone marks the choice. Pair it with `minimumTileWidth` and `minimumColumns` for how many share a row.
+   */
+  contentAlign?: 'start' | 'center';
   renderOptionFooter?: HappierSelectionTileFooterRenderer<T, I>;
   /**
    * Card variant. `below` (default): the footer continues the text column under it. `trailing`: the footer stands at
@@ -1132,11 +1138,17 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
   // The asked minimum holds even with fewer options: a lone tile keeps its column's width, so groups stacked in one
   // flow (Deploy an app's sections) share one tile width instead of a short group stretching across the row.
   const minimumColumns = Math.max(1, props.minimumColumns ?? 1);
+  // A caller that says how narrow its tiles may be decides how many fit; the density's own width is the default.
+  const requestedTileWidth = props.minimumTileWidth;
+  const valueTiles = compact && !sheet && props.contentAlign === 'center';
 
   const columns = useMemo(() => {
     const ensureMinimumColumns = (computed: number, availableWidth: number): number => {
       if (minimumColumns <= 1) {
         return computed;
+      }
+      if (requestedTileWidth !== undefined) {
+        return Math.max(computed, Math.min(minimumColumns, Math.floor((availableWidth + gap) / (requestedTileWidth + gap))));
       }
       const enforcedColumns = minimumColumns;
       const minimumTileWidth = compact ? 108 : 144;
@@ -1167,9 +1179,9 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
     if (width >= 520) return ensureMinimumColumns(Math.min(3, props.options.length), width);
     if (width >= 260) return ensureMinimumColumns(Math.min(2, props.options.length), width);
     return ensureMinimumColumns(1, width);
-  }, [compact, fallbackViewportWidth, gap, minimumColumns, props.options.length, width]);
+  }, [compact, fallbackViewportWidth, gap, minimumColumns, props.options.length, requestedTileWidth, width]);
 
-  const minimumTileWidth = props.minimumTileWidth;
+  const minimumTileWidth = requestedTileWidth;
   const fittedColumns = useMemo(() => {
     let next = Math.min(columns, Math.max(1, props.maximumColumns ?? columns));
     if (!minimumTileWidth || width <= 0) return next;
@@ -1329,12 +1341,17 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
                 below ? styles.tilePressableBelow : null,
                 below && compact ? styles.tilePressableBelowCompact : null,
                 sheet ? styles.sheetCellPressable : null,
+                valueTiles ? styles.valueTile : null,
                 // The frame above owns the column's share before measurement; the press target fills it
                 // (a second percentage here would take a share of the share).
                 trailing ? styles.tilePressableTrailing : fillsRow || !tileWidth ? FILL_TILE_FRAME : { width: tileWidth },
                 { opacity: pressOpacity(disabled, pressed) },
               ]}
             >
+              {valueTiles ? <>
+                {props.renderText({ role: 'cardTitle', text: option.title, selected, compact, numberOfLines: 1 })}
+                {hasSubtitle ? props.renderText({ role: 'cardSubtitle', text: option.subtitle!, selected, compact, numberOfLines: 1 }) : null}
+              </> : <>
               {leadingPreview ? (
                 <View style={[styles.cardLeadingPreview, { aspectRatio: props.previewAspectRatio ?? CARD_LEADING_PREVIEW_ASPECT_RATIO }]}
                   pointerEvents="none" aria-hidden>{option.preview}</View>
@@ -1378,6 +1395,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
                   {option.status ? <View aria-hidden style={compact ? styles.stateBelowCompact : null}>{props.renderText({ role: 'badge', text: option.status, selected, compact, numberOfLines: 1 })}</View> : null}
                 </View>
               ) : null}
+              </>}
             </SelectionTilePressable>
             {markBeside ? (
               <View style={[styles.markColumn, compact ? styles.markColumnCompact : null]}>
@@ -1469,6 +1487,8 @@ function SelectionTilePressable({ hitReach, style, children, ...rest }: Omit<Com
   );
 }
 
+/** A centred value's press target inside its one-pixel outline: a 40 tile (lab plans-system-1203 `supporter-web`). */
+const VALUE_TILE_HEIGHT_PX = 38;
 /** A described compact card's inset on every side (owner-approved machine-pick o-1). */
 const CARD_COMPACT_DESCRIBED_PADDING_PX = HAPPIER_SPACE_STEPS.s12;
 
@@ -1695,6 +1715,15 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       minHeight: HAPPIER_FIELD_BOX_METRICS.minHeightPx,
       paddingTop: 6,
       paddingBottom: 6,
+      justifyContent: 'center',
+    },
+    // A short value and, inside the same height, the word that qualifies it ("Suggested").
+    valueTile: {
+      height: VALUE_TILE_HEIGHT_PX,
+      minHeight: VALUE_TILE_HEIGHT_PX,
+      flexGrow: 0,
+      paddingVertical: 0,
+      alignItems: 'center',
       justifyContent: 'center',
     },
     headerRow: {

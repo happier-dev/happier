@@ -11,6 +11,9 @@ import { formatMinorAmount } from '../planSurfaceCopy';
 
 const OTHER_ID = 'other';
 
+/** The narrowest tile that still holds an amount over "Suggested" on one line. */
+const AMOUNT_TILE_MIN_WIDTH_PX = 88;
+
 /** The server's currency as the person's locale prints its symbol, e.g. "$" for usd. */
 function currencySymbol(currency: string): string {
     return formatMinorAmount(0, currency).replace(/[\d\s.,]/g, '');
@@ -61,8 +64,10 @@ export const AmountPicker = React.memo(function AmountPicker(props: AmountPicker
             <SelectionTiles
                 testIdPrefix="supporter-amount"
                 density="compact"
-                // Every amount on one row when the sheet is wide enough; the tiles wrap on a phone.
+                // Every amount on one row when the sheet is wide enough; a phone takes three.
+                contentAlign="center"
                 minimumColumns={options.length}
+                minimumTileWidth={AMOUNT_TILE_MIN_WIDTH_PX}
                 options={options}
                 value={value}
                 onChange={(next) => {

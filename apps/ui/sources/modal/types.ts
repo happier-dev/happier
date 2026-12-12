@@ -146,6 +146,12 @@ export type CustomModalChromeCardConfig = Readonly<{
      * returns to a flow's first screen need not clear the previous step's.
      */
     back?: ModalCardFlowBack;
+    /**
+     * The thing being bought or made, drawn live in a left rail the card's full height, for a flow whose every answer
+     * changes it (the Supporter pass). The frame widens by the rail; a phone sheet draws none, so the flow folds the
+     * picture into its head. Like `back` it belongs to the publication that names it and does not carry over.
+     */
+    aside?: ReactNode;
     title?: ReactNode;
     subtitle?: ReactNode;
     /**

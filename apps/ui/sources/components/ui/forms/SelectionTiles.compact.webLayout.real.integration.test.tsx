@@ -86,3 +86,33 @@ it('aligns a compact bottom-pinned inline-link state with its neighbouring plain
     expect(layout.rect('linked-state').bottom).toBe(layout.rect('plain-state').bottom);
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
+
+// The Supporter sheet's amounts (lab plans-system-1203 `supporter-web`): five on a dialog's row, three on a phone's,
+// and the same tile whether or not one of them describes itself (Monthly suggests an amount, Once does not).
+it('keeps short centred values on one row at one height, described or not', async () => {
+  const host = document.createElement('div'); document.body.appendChild(host);
+  const root = createRoot(host);
+  const ids = ['3', '5', '10', '25', 'other'];
+  const render = (width: number, described: boolean) => <View style={{ width }}><HappierSelectionTiles
+      density="compact" contentAlign="center" minimumColumns={5} minimumTileWidth={88} value="5" onChange={() => {}} testIdPrefix="amount"
+      options={ids.map((id) => ({ id, title: `$${id}`, ...(described && id === '5' ? { subtitle: 'Suggested' } : {}) }))}
+      colors={{tileBackground:'white',tileBorder:'gray',selection:'black',glyph:'black',ring:'black',previewBackground:'white',actionBackground:'white',actionBorderHovered:'black'}}
+      renderGlyph={() => null}
+      renderText={({text, role}) => <Text style={role === 'cardTitle' ? {fontSize:14,lineHeight:20} : {fontSize:12,lineHeight:16}}>{text}</Text>}
+    /></View>;
+  const tiles = async (width: number, described: boolean) => {
+    await act(async () => root.render(render(width, described)));
+    const layout = await measureWebLayout(host, {viewport:{width:1440,height:900},settle:replay=>act(replay)});
+    return ids.map((id) => layout.rect(`amount:${id}`));
+  };
+  const rowLength = (rects: readonly { top: number }[]) => rects.filter((rect) => rect.top === rects[0]!.top).length;
+  try {
+    const monthly = await tiles(512, true);
+    expect(rowLength(monthly)).toBe(5);
+    expect(new Set(monthly.map((rect) => rect.height)).size).toBe(1);
+    expect((await tiles(512, false)).map((rect) => rect.height)).toEqual(monthly.map((rect) => rect.height));
+    const phone = await tiles(350, true);
+    expect(rowLength(phone)).toBe(3);
+    expect(new Set(phone.map((rect) => rect.height)).size).toBe(1);
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});

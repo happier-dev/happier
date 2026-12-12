@@ -150,16 +150,16 @@ const styles = StyleSheet.create((theme) => ({
     perk: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 12,
+        gap: theme.space.s10,
         width: '50%',
-        paddingRight: 12,
+        paddingRight: theme.space.s8,
     },
     perkStacked: {
         width: '100%',
         paddingRight: 0,
     },
     perkText: {
-        ...Typography.variant('reading', 'semiBold'),
+        ...Typography.variant('label', 'medium'),
         color: theme.colors.text.primary,
     },
     // With the content's 12 pt gap: 24 pt gives the call to action its own beat.

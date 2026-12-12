@@ -33,11 +33,12 @@ import { PlanSupporterScreen } from './PlanSupporterScreen';
 vi.mock('@/components/qr', () => ({ QRCode: () => null }));
 // The modal host and the system browser are the boundaries: the thank-you opens as a modal, and a
 // plan checkout opens in the browser.
-const modal = vi.hoisted(() => ({ show: null as null | { mock: { calls: Array<[{ props?: Record<string, unknown> }]> } } }));
+const modal = vi.hoisted(() => ({ show: null as null | { mock: { calls: Array<[{ props?: Record<string, unknown> }]> } }, hide: null as null | import('vitest').Mock }));
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     const mock = createModalModuleMock();
     modal.show = mock.spies.show as never;
+    modal.hide = mock.spies.hide as never;
     return mock.module;
 });
 const openBrowser = vi.hoisted(() => vi.fn(async (_url: string) => true));
@@ -678,9 +679,13 @@ describe('PlanSupporterScreen', () => {
             expect(shows.slice(before).map(([config]) => config.props).filter((props) => typeof props?.onConfirm !== 'function')).toEqual([]);
             expect(screen.findByTestId('plan-check-again')).toBeTruthy();
 
+            // Asked from the sheet that waits for it, the settled checkout closes that sheet before the thank-you opens.
             status = 'settled';
-            await screen.pressByTestIdAsync('plan-check-again');
+            modal.hide!.mockClear();
+            const { checkAgain } = sheet!.checkout as { checkAgain: () => Promise<string | null> };
+            await act(async () => { expect(await checkAgain()).toBeNull(); });
             await flush();
+            expect(modal.hide).toHaveBeenCalledTimes(1);
             const opened = shows.slice(before).map(([config]) => config.props).filter((props) => typeof props?.onConfirm !== 'function');
             expect(opened).toEqual([expect.objectContaining({ editionLabel: 'Lite' })]);
             await screen.unmount();

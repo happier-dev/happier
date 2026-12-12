@@ -48,6 +48,7 @@ export function areChromeConfigsEqual(
             && a.leading === b.leading
             && a.leadingPlacement === b.leadingPlacement
             && a.back === b.back
+            && a.aside === b.aside
             && a.actions === b.actions
             && a.actionsFit === b.actionsFit
             && a.footer === b.footer
@@ -103,6 +104,7 @@ export function mergeChromeConfig(
             // The way back is the published step's own: a step that publishes none has none, so a later step never
             // inherits a Back that goes nowhere.
             back: override.back,
+            aside: override.aside,
             title: override.title !== undefined ? override.title : base.title,
             subtitle: override.subtitle !== undefined ? override.subtitle : base.subtitle,
             subtitleLines: override.subtitleLines !== undefined ? override.subtitleLines : base.subtitleLines,

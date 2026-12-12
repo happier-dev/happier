@@ -89,6 +89,46 @@ export function buildPlanLadder(params: Readonly<{
     return columns;
 }
 
+/** The Team offer as the server sends it: Team Free covers up to `freeSeats` members; a paid Team bills every member at the seat price. */
+export type PlanLadderTeam = Readonly<{
+    freeSeats: number;
+    seatPrice: PlanPriceV1 | null;
+    /** The Home takes no new paid Teams ("Beta full"); Team Free and existing Teams are unaffected. */
+    full: boolean;
+    /** The plan whose limits each paid seat has, with the Team's pooled analytics; null from a server that does not name it. */
+    seat: PlanLadderColumn | null;
+    /** The name of that plan ("Pro"). */
+    seatPlanName: string | null;
+}>;
+
+/** The Team column of the plans: its price and free tier, and the limits a paid seat brings. */
+export function buildPlanLadderTeam(offers: Pick<NonNullable<AccountPlanResponseV1['offers']>, 'plans' | 'teams'>): PlanLadderTeam | null {
+    const teams = offers.teams;
+    if (!teams) return null;
+    const seatPrice = monthlyPrice({ prices: teams.seatPrices });
+    const plan = seatPrice ? offers.plans.find((entry) => entry.id === teams.limitsFromPlanId) : undefined;
+    const pooled = teams.hostedAnalyticsEventsPerMonthPooled;
+    return {
+        freeSeats: teams.freeSeats,
+        seatPrice,
+        full: teams.full === true,
+        seat: plan ? {
+            id: 'team',
+            name: t('planSurface.teamTitle'),
+            price: seatPrice,
+            limits: pooled === undefined ? plan.limits : { ...plan.limits, hostedAnalyticsEventsPerMonth: pooled },
+            current: false,
+            full: teams.full === true,
+        } : null,
+        seatPlanName: plan ? planShortName(plan.name) : null,
+    };
+}
+
+/** A monthly allowance in a plan's narrow column: "500K/mo". */
+export function formatCompactMonthlyAllowance(count: number, locale?: string): string {
+    return t('planSurface.perMonthCount', { count: formatWithCachedNumberFormatter(count, locale, { notation: 'compact' }) });
+}
+
 export type { PlanFactId };
 
 /**
@@ -100,8 +140,15 @@ export type PlanFact = Readonly<{
     limit: keyof AccountLimitsV1;
     key: string;
     title: string;
+    /** A service Happier runs: a plan that includes none of it leaves it to the person ("self-host", "own key"). */
+    hosted?: true;
     value: (limits: AccountLimitsV1) => string;
 }>;
+
+/** This plan runs none of a hosted service, so the value names what the person brings and reads quieter than an inclusion. */
+export function planFactLeftToYou(fact: PlanFact, limits: AccountLimitsV1): boolean {
+    return fact.hosted === true && allowance(limits[fact.limit]) === 0;
+}
 
 const allowance = planFactAllowance;
 
@@ -131,26 +178,27 @@ export function planFacts(): Readonly<Record<PlanFactId, PlanFact>> {
     files: { id: 'files', limit: PLAN_FACT_LIMIT_KEY.files, key: t('planSurface.factFiles'), title: t('planSurface.ladderFiles'), value: (limits) => formatStorageLimit(limits.artifactStorageBytes) },
     machines: { id: 'machines', limit: PLAN_FACT_LIMIT_KEY.machines, key: t('planSurface.factMachines'), title: t('planSurface.ladderMachines'), value: (limits) => formatCapacity(limits.registeredPersistentMachinesMax) },
     agents: { id: 'agents', limit: PLAN_FACT_LIMIT_KEY.agents, key: t('planSurface.factAgents'), title: t('planSurface.ladderAgentsAtOnce'), value: (limits) => formatCapacity(limits.concurrentInteractiveRuns) },
-    alwaysOnEvents: { id: 'alwaysOnEvents', limit: PLAN_FACT_LIMIT_KEY.alwaysOnEvents, key: t('planSurface.factAlwaysOnEvents'), title: t('planSurface.ladderAlwaysOnEvents'), value: (limits) => formatMonthlyAllowance(limits.hostedIngressEventsPerMonth) },
-    analytics: { id: 'analytics', limit: PLAN_FACT_LIMIT_KEY.analytics, key: t('planSurface.factAnalytics'), title: t('planSurface.ladderAnalytics'), value: (limits) => formatMonthlyAllowance(limits.hostedAnalyticsEventsPerMonth) },
-    servers: { id: 'servers', limit: PLAN_FACT_LIMIT_KEY.servers, key: t('planSurface.factServers'), title: t('planSurface.ladderServers'), value: (limits) => formatAllowance(limits.includedManagedServers) },
-    monitors: { id: 'monitors', limit: PLAN_FACT_LIMIT_KEY.monitors, key: t('planSurface.factMonitors'), title: t('planSurface.ladderMonitors'), value: (limits) => formatAllowance(limits.includedServerMonitors) },
+    alwaysOnEvents: { id: 'alwaysOnEvents', limit: PLAN_FACT_LIMIT_KEY.alwaysOnEvents, key: t('planSurface.factAlwaysOnEvents'), title: t('planSurface.ladderAlwaysOnEvents'), hosted: true, value: (limits) => formatMonthlyAllowance(limits.hostedIngressEventsPerMonth) },
+    analytics: { id: 'analytics', limit: PLAN_FACT_LIMIT_KEY.analytics, key: t('planSurface.factAnalytics'), title: t('planSurface.ladderAnalytics'), hosted: true, value: (limits) => formatMonthlyAllowance(limits.hostedAnalyticsEventsPerMonth) },
+    servers: { id: 'servers', limit: PLAN_FACT_LIMIT_KEY.servers, key: t('planSurface.factServers'), title: t('planSurface.ladderServers'), hosted: true, value: (limits) => formatAllowance(limits.includedManagedServers) },
+    monitors: { id: 'monitors', limit: PLAN_FACT_LIMIT_KEY.monitors, key: t('planSurface.factMonitors'), title: t('planSurface.ladderMonitors'), hosted: true, value: (limits) => formatAllowance(limits.includedServerMonitors) },
     voice: {
         id: 'voice',
         limit: PLAN_FACT_LIMIT_KEY.voice,
         key: t('planSurface.factVoice'),
         title: t('planSurface.ladderVoice'),
+        hosted: true,
         value: (limits) => {
             const minutes = allowance(limits.voiceMinutesPerMonth);
             return minutes > 0 ? t('planSurface.voiceMinutesPerMonth', { count: minutes }) : t('planSurface.voiceOwnKey');
         },
     },
-    voiceSessions: { id: 'voiceSessions', limit: PLAN_FACT_LIMIT_KEY.voiceSessions, key: t('planSurface.factVoiceSessions'), title: t('planSurface.ladderVoiceSessions'), value: (limits) => formatAllowance(limits.voiceConcurrentSessions) },
-    automationRuns: { id: 'automationRuns', limit: PLAN_FACT_LIMIT_KEY.automationRuns, key: t('planSurface.factAutomationRuns'), title: t('planSurface.ladderAutomationRuns'), value: (limits) => formatAllowance(limits.automationConcurrentRuns) },
+    voiceSessions: { id: 'voiceSessions', limit: PLAN_FACT_LIMIT_KEY.voiceSessions, key: t('planSurface.factVoiceSessions'), title: t('planSurface.ladderVoiceSessions'), hosted: true, value: (limits) => formatAllowance(limits.voiceConcurrentSessions) },
+    automationRuns: { id: 'automationRuns', limit: PLAN_FACT_LIMIT_KEY.automationRuns, key: t('planSurface.factAutomationRuns'), title: t('planSurface.ladderAutomationRuns'), hosted: true, value: (limits) => formatAllowance(limits.automationConcurrentRuns) },
     // Growth's monthly allowances, named as the quota rows name them.
-    crawl: { id: 'crawl', limit: PLAN_FACT_LIMIT_KEY.crawl, key: t('planSurface.factCrawl'), title: t('planSurface.quota.crawl'), value: (limits) => formatMonthlyAllowance(limits.growthCrawlPagesPerMonth) },
-    searchConsole: { id: 'searchConsole', limit: PLAN_FACT_LIMIT_KEY.searchConsole, key: t('planSurface.factSearchConsole'), title: t('planSurface.quota.searchConsole'), value: (limits) => formatMonthlyAllowance(limits.growthGscSyncsPerMonth) },
-    social: { id: 'social', limit: PLAN_FACT_LIMIT_KEY.social, key: t('planSurface.factSocial'), title: t('planSurface.quota.social'), value: (limits) => formatMonthlyAllowance(limits.growthSocialJobsPerMonth) },
+    crawl: { id: 'crawl', limit: PLAN_FACT_LIMIT_KEY.crawl, key: t('planSurface.factCrawl'), title: t('planSurface.quota.crawl'), hosted: true, value: (limits) => formatMonthlyAllowance(limits.growthCrawlPagesPerMonth) },
+    searchConsole: { id: 'searchConsole', limit: PLAN_FACT_LIMIT_KEY.searchConsole, key: t('planSurface.factSearchConsole'), title: t('planSurface.quota.searchConsole'), hosted: true, value: (limits) => formatMonthlyAllowance(limits.growthGscSyncsPerMonth) },
+    social: { id: 'social', limit: PLAN_FACT_LIMIT_KEY.social, key: t('planSurface.factSocial'), title: t('planSurface.quota.social'), hosted: true, value: (limits) => formatMonthlyAllowance(limits.growthSocialJobsPerMonth) },
     };
 }
 
@@ -331,6 +379,9 @@ export function formatSupporterTenure(supporter: AccountPlanResponseV1['supporte
 export function formatSupporterNumber(value: number): string {
     return String(value).padStart(4, '0');
 }
+
+/** Who sells and bills a purchase made in the hosted web checkout, by its own name in every language. */
+export const HOSTED_CHECKOUT_SELLER = 'Polar';
 
 /** Who bills a plan, from the plan's `source` (plan 03 writes polar, app_store, play, manual, team). */
 export function billedByLabel(source: string | null): string | null {

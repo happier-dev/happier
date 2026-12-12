@@ -594,6 +594,34 @@ describe('ModalCardFrame', () => {
         expect(screen.findByTestId('sheet-head-band')).toBeNull();
     });
 
+    it.each([
+        { presentation: 'card' as const, drawn: 1 },
+        { presentation: 'sheet' as const, drawn: 0 },
+    ])('stands an aside beside the whole card, and a phone sheet draws none ($presentation)', async ({ presentation, drawn }) => {
+        const { ModalCardFrame, MODAL_CARD_ASIDE_WIDTH_PX } = await import('./ModalCardFrame');
+        const frame = (aside: React.ReactNode) => (
+            <ModalCardFrame header="question" title="Support Happier" presentation={presentation} scrollHost="bounded" size="md"
+                testID="modal-card-frame" aside={aside}>
+                {React.createElement('Child')}
+            </ModalCardFrame>
+        );
+        const width = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
+            flattenStyle(screen.findByTestId('modal-card-frame')?.props.style).width;
+        const plain = width(await renderScreen(frame(undefined)));
+        const screen = await renderScreen(frame(React.createElement('Pass', { testID: 'the-pass' })));
+
+        expect(screen.root.findAllByProps({ testID: 'the-pass' })).toHaveLength(drawn);
+        // The head, body and footer keep the width they have without it.
+        expect(width(screen)).toBe(drawn ? Number(plain) + MODAL_CARD_ASIDE_WIDTH_PX : plain);
+        if (!drawn) return;
+        // A picture taller than the step's words is never cut: the card is at least as tall as its aside.
+        await act(async () => {
+            screen.findByTestId('modal-card-aside-content')?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 300, height: 470 } } });
+        });
+        const heights = screen.root.findAll((node) => flattenStyle(node.props.style).minHeight === 470);
+        expect(heights.length).toBeGreaterThan(0);
+    });
+
     it('renders a leading header slot when provided', async () => {
         const { ModalCardFrame } = await import('./ModalCardFrame');
 

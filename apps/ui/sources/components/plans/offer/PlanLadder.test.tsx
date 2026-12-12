@@ -5,7 +5,7 @@ import type { AccountLimitsV1, PlanDefinitionV1 } from '@happier-dev/protocol';
 import { renderScreen } from '@/dev/testkit';
 import { t } from '@/text';
 
-import { buildPlanLadder } from '../planSurfaceCopy';
+import { buildPlanLadder, buildPlanLadderTeam } from '../planSurfaceCopy';
 
 const limits = (overrides: Partial<AccountLimitsV1>): AccountLimitsV1 => ({
   sessionRetentionDays: 30,
@@ -54,6 +54,13 @@ const ladder = (currentPlanId: string | null) =>
     ],
     currentPlanId,
   });
+
+/** A comparison row's cells, in order. */
+const rowText = (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) =>
+  screen.findHostByTestId(`plan-ladder-compare-${id}`)!
+    .findAll((node) => node.type === 'Text')
+    .map((node) => [node.props.children].flat(Infinity).filter((child) => typeof child === 'string').join(''))
+    .join(' | ');
 
 describe('PlanLadder', () => {
   it('marks a full plan Beta full with no purchase, and keeps the current plan and moving down (U3)', async () => {
@@ -171,6 +178,8 @@ describe('PlanLadder', () => {
           freeSeats: 3,
           seatPrice: { interval: 'month', amountMinor: 2400, currency: 'usd' },
           full: false,
+          seat: null,
+          seatPlanName: null,
         }}
         compact={false}
         purchasable
@@ -212,7 +221,7 @@ describe('PlanLadder', () => {
     const screen = await renderScreen(
       <PlanLadder
         columns={ladder(null)}
-        team={{ freeSeats: 3, seatPrice: { interval: 'month', amountMinor: 2400, currency: 'usd' }, full: true }}
+        team={{ freeSeats: 3, seatPrice: { interval: 'month', amountMinor: 2400, currency: 'usd' }, full: true, seat: null, seatPlanName: null }}
         compact={false}
         purchasable
         busyPlanId={null}
@@ -232,7 +241,7 @@ describe('PlanLadder', () => {
     const render = (seatPrice: { interval: 'month'; amountMinor: number; currency: string } | null) => renderScreen(
       <PlanLadder
         columns={ladder(null)}
-        team={{ freeSeats: 3, seatPrice, full: false }}
+        team={{ freeSeats: 3, seatPrice, full: false, seat: null, seatPlanName: null }}
         compact={false}
         purchasable
         busyPlanId={null}
@@ -245,7 +254,7 @@ describe('PlanLadder', () => {
     const paid = (await render({ interval: 'month', amountMinor: 2400, currency: 'usd' })).getTextContent();
     expect(paid).toContain('Every member is billed');
     expect(paid).toContain('Team Free');
-    expect(paid).toContain('Up to 3 members');
+    expect(paid).toContain('up to 3');
     expect(paid).not.toContain('3 free');
     expect(paid).not.toContain('Free up to 3 members');
 
@@ -253,5 +262,38 @@ describe('PlanLadder', () => {
     const free = (await render(null)).getTextContent();
     expect(free).toContain('Free up to 3 members');
     expect(free).not.toContain('Every member is billed');
+  });
+
+  it('compares the Team beside the plans with its seat plan limits and pooled analytics, and names what each plan leaves to you', async () => {
+    const { PlanLadder } = await import('./PlanLadder');
+    const pro = plan('pro', 'Pro · Always-On', 1900, { pinnedSessions: 500, includedManagedServers: 3, hostedAnalyticsEventsPerMonth: 250_000 });
+    const teams = { freeSeats: 3, seatPrices: [{ interval: 'month' as const, amountMinor: 2400, currency: 'usd' }] };
+    const render = (team: ReturnType<typeof buildPlanLadderTeam>) => renderScreen(
+      <PlanLadder
+        columns={buildPlanLadder({ baseLimits: limits({}), plans: [pro], currentPlanId: null })}
+        team={team}
+        compact={false}
+        purchasable
+        busyPlanId={null}
+        onChoosePlan={() => {}}
+        onMovePlan={null}
+        onSetUpTeam={() => {}}
+      />,
+    );
+    const screen = await render(buildPlanLadderTeam({ plans: [pro], teams: { ...teams, limitsFromPlanId: 'pro', hostedAnalyticsEventsPerMonthPooled: 500_000 } }));
+    expect(screen.getTextContent()).toContain('Pro limits');
+    await screen.pressByTestIdAsync('plan-ladder-compare-toggle');
+    const row = (id: string) => rowText(screen, id);
+    expect(row('servers')).toBe('Managed servers | Self-host | 3 | 3');
+    expect(row('analytics')).toBe('Hosted analytics | Self-host | 250,000/mo | 500,000/mo');
+    expect(row('supporter')).toBe('Supporter Pack | — | Included | Included');
+    await screen.unmount();
+
+    // A server that does not name the seat's plan still sells the Team; its limits are not guessed.
+    const older = await render(buildPlanLadderTeam({ plans: [pro], teams }));
+    expect(older.getTextContent()).not.toContain('Pro limits');
+    await older.pressByTestIdAsync('plan-ladder-compare-toggle');
+    expect(rowText(older, 'supporter')).toBe('Supporter Pack | — | Included');
+    await older.unmount();
   });
 });

@@ -134,10 +134,10 @@ export function PlanLimitMatrixRow(
   );
 }
 
-/** A `text` cell: the limit in words, tabular, on its plan's column, sharing the row's baseline. */
-export function PlanLimitMatrixValue(props: Readonly<{ children: string }>) {
+/** A `text` cell: the limit in words, tabular, on its plan's column, sharing the row's baseline; `quiet` where the plan includes none of it. */
+export function PlanLimitMatrixValue(props: Readonly<{ children: string; quiet?: boolean }>) {
   return (
-    <Text style={[styles.textCell, styles.textValue]}>{props.children}</Text>
+    <Text style={[styles.textCell, styles.textValue, props.quiet ? styles.textValueQuiet : null]}>{props.children}</Text>
   );
 }
 
@@ -153,11 +153,13 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'baseline',
     gap: theme.space.s12,
     paddingVertical: theme.space.s8,
-    borderBottomWidth: 1,
-    borderBottomColor: theme.colors.border.default,
+    paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.border.default,
   },
   textHead: {
     paddingTop: theme.space.s4,
+    borderTopWidth: 0,
   },
   textLabel: {
     flex: 1.4,
@@ -172,13 +174,16 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
   },
   textHeadText: {
-    ...Typography.variant('body', 'medium'),
+    ...Typography.variant('label', 'semiBold'),
     color: theme.colors.text.primary,
   },
   textValue: {
     ...Typography.variant('body'),
     color: theme.colors.text.primary,
     fontVariant: ['tabular-nums'],
+  },
+  textValueQuiet: {
+    color: theme.colors.text.tertiary,
   },
   fieldsHead: {
     flexDirection: 'row',

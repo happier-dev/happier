@@ -567,6 +567,9 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
       freeSeats: z.int().check(z.minimum(0)),
       seatPrices: z.array(PlanPriceV1Schema),
       full: z.optional(z.boolean()),
+      /** The plan whose limits a paid seat has, and the analytics the Team pools instead of that plan's own. */
+      limitsFromPlanId: z.optional(z.string()),
+      hostedAnalyticsEventsPerMonthPooled: z.optional(z.int().check(z.minimum(0))),
     })),
     supporter: z.nullable(SupporterOfferV1Schema),
     portalUrl: z.nullable(z.string()),

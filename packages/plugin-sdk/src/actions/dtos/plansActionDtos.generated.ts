@@ -279,6 +279,8 @@ export type PlansActionResultById = {
                 freeSeats: number;
                 seatPrices: ActionDtoShape_1c18d72cf6699a40[];
                 full?: boolean | undefined;
+                limitsFromPlanId?: string | undefined;
+                hostedAnalyticsEventsPerMonthPooled?: number | undefined;
             };
             supporter: null | {
                 presets: ActionDtoShape_1e9aaa67725b2763;
