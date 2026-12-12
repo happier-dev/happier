@@ -8,6 +8,7 @@ import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { layout } from '@/components/ui/layout/layout';
 import { Item } from '@/components/ui/lists/Item';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { VirtualizedList } from '@/components/ui/lists/virtualized';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import {
@@ -31,12 +32,14 @@ const keyExtractor = (entry: SupportersWallEntry) => String(entry.number);
 // A supporter with no public name is credited by number. No row links anywhere: links are kept for
 // company sponsorships.
 const renderItem = ({ item }: { item: SupportersWallEntry }) => (
-  <Item
-    title={item.name || t('planSurface.thanksNumberLine', { number: formatSupporterNumber(item.number) })}
-    subtitle={item.since !== undefined ? t('planSurface.creditsSince', { year: sinceYear(item.since) }) : undefined}
-    detail={item.name ? `No. ${formatSupporterNumber(item.number)}` : undefined}
-    showChevron={false}
-  />
+  <View style={styles.row}>
+    <Item
+      title={item.name || t('planSurface.thanksNumberLine', { number: formatSupporterNumber(item.number) })}
+      subtitle={item.since !== undefined ? t('planSurface.creditsSince', { year: sinceYear(item.since) }) : undefined}
+      detail={item.name ? `No. ${formatSupporterNumber(item.number)}` : undefined}
+      showChevron={false}
+    />
+  </View>
 );
 
 /**
@@ -118,4 +121,6 @@ const styles = StyleSheet.create(() => ({
     maxWidth: layout.maxWidth,
     alignSelf: 'center',
   },
+  // A bare list: the names stand on the page title's edge.
+  row: { paddingHorizontal: PAGE_LIST_METRICS.headingOpticalInsetPx },
 }));

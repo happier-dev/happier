@@ -1562,7 +1562,7 @@ export const ca: TranslationStructure = {
         factPins: "fixats",
         factFiles: "fitxers",
         factServers: "servidors",
-        factMonitors: "comprovacions",
+        factMonitors: "uptime",
         factVoice: "veu",
         factVoiceSessions: "veu alhora",
         factAutomationRuns: "execucions alhora",

@@ -62,6 +62,8 @@ export const HAPPIER_METADATA_LEADER_METRICS = Object.freeze({
   /** The mono meta face sits a hundredth of an em tight (lab `.pf3`). */
   letterSpacingEm: -0.01,
   leaderMinWidthPx: 10,
+  /** Against the key's 1: the value takes the whole squeeze until it stands at its longest word. */
+  valueShrink: 100_000,
   /** One dot every this many pixels, at the leader ink's strength. */
   leaderDotPitchPx: 4,
   leaderOpacity: 0.28,
@@ -152,7 +154,7 @@ export function HappierMetadataLeaders(
   const { colors } = props.theme;
   // A list without glyphs (a plan print) keeps no empty glyph column: its keys start at the row edge.
   const glyphs = hasGlyphs(props.entries);
-  // Disclosures remain readable at every width; the key and dotted leader keep their room.
+  // The value wraps first, between words and never inside one; only then does its key shorten.
   return (
     <View role="group" accessibilityLabel={props.title} testID={props.testID}>
       {props.entries.map((entry, index) => (
@@ -164,7 +166,7 @@ export function HappierMetadataLeaders(
           {glyphs ? <Glyph glyph={entry.glyph} /> : null}
           <HappierText
             numberOfLines={1}
-            style={{ ...text, color: colors.mutedText, flexShrink: 0 }}
+            style={{ ...text, color: colors.mutedText, flexShrink: 1, minWidth: 0 }}
           >
             {entry.label}
           </HappierText>
@@ -172,7 +174,7 @@ export function HappierMetadataLeaders(
           <HappierText
             selectable
             tabularNumbers
-            style={{ ...text, color: entry.tone ? resolveHappierToneTextColor(props.theme, entry.tone) : colors.text, textAlign: 'right', flexShrink: 1, minWidth: 0 }}
+            style={{ ...text, color: entry.tone ? resolveHappierToneTextColor(props.theme, entry.tone) : colors.text, textAlign: 'right', flexShrink: HAPPIER_METADATA_LEADER_METRICS.valueShrink }}
           >
             {entry.value}
           </HappierText>

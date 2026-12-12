@@ -1544,7 +1544,7 @@ export const fr: TranslationStructure = {
         factPins: "épingles",
         factFiles: "fichiers",
         factServers: "serveurs",
-        factMonitors: "vérifs de disponibilité",
+        factMonitors: "disponibilité",
         factVoice: "voix",
         factVoiceSessions: "voix simultanées",
         factAutomationRuns: "exécutions simultanées",
