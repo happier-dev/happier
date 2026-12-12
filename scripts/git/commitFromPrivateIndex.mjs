@@ -4,8 +4,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BOARD_PATH, commitLane, defaultBoard } from '../board/postBoardEntry.mjs';
 import { allocateRegisteredScratch } from '../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
-import { removeHappierTempDirAsync } from '../../packages/cli-common/tempDirOwnership.mjs';
-import { commitGateScratchRoot } from '../workspaces/commitGateScratch.mjs';
+import { commitGateScratchRoot, installCommitIndexExitSignals, registerCommitIndexScratch } from '../workspaces/commitGateScratch.mjs';
 import { syncPublishedIndex } from '../workspaces/commitSharedIndex.mjs';
 
 function gitAt(cwd, env) {
@@ -264,11 +263,12 @@ function reconcilePublishedCheckout(cwd, env, commit, exactTree = false) {
 
 export async function reconcileExactTreeCheckout({ repo, commit }) {
   const temp = allocateRegisteredScratch('commit-scratch', commitGateScratchRoot(), 'happier-commit-');
+  const removeScratch = registerCommitIndexScratch(temp);
   const env = { ...process.env, GIT_LITERAL_PATHSPECS: '1', GIT_INDEX_FILE: path.join(temp, 'index') };
   try {
     reconcilePublishedCheckout(repo, env, commit, true);
   } finally {
-    await removeHappierTempDirAsync(temp);
+    removeScratch();
   }
 }
 
@@ -277,6 +277,7 @@ export async function commitFromPrivateIndex({
 }) {
   if (patchFile && paths.length) throw new Error('Use either --patch-file or working-tree paths');
   const temp = allocateRegisteredScratch('commit-scratch', commitGateScratchRoot(), 'happier-commit-');
+  const removeScratch = registerCommitIndexScratch(temp);
   const env = { ...process.env, GIT_LITERAL_PATHSPECS: '1', GIT_INDEX_FILE: path.join(temp, 'index') };
   const git = (...args) => gitAt(cwd, env)(...args).trim();
   try {
@@ -347,7 +348,7 @@ export async function commitFromPrivateIndex({
     console.error(kickRollingHeadTypecheck({ repo: cwd }));
     return commit;
   } finally {
-    await removeHappierTempDirAsync(temp);
+    removeScratch();
   }
 }
 
@@ -371,6 +372,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
       else if (args[i] === '--') { options.paths = args.slice(i + 1); break; }
       else throw new Error('Usage: node scripts/git/commitFromPrivateIndex.mjs --message-file FILE [--base SHA] (--patch-file PATCH | -- <exact files>); recovery: --sync-commit SHA');
     }
+    installCommitIndexExitSignals();
     try {
       console.log(await commitFromPrivateIndex(options));
     } catch (error) {

@@ -365,6 +365,35 @@ test('waits for an existing index.lock without deleting it', async (t) => {
   assert.equal(f.git('diff', '--cached', '--name-status', '--', 'unrelated'), '');
 });
 
+test('removes its private index scratch on SIGTERM while preserving the foreign lock', { skip: process.platform === 'win32' }, async t => {
+  const f = fixture(t);
+  const root = path.join(f.cwd, 'owned-scratch');
+  fs.mkdirSync(root);
+  f.write('changed', 'selected\n');
+  const lock = path.join(f.cwd, '.git', 'index.lock');
+  fs.writeFileSync(lock, 'other writer');
+  const child = spawn(process.execPath, [fileURLToPath(new URL('./commitFromPrivateIndex.mjs', import.meta.url)),
+    '--message-file', f.messageFile, '--', 'changed'], {
+    cwd: f.cwd, env: { ...process.env, P03_COMMIT_TREE_WORK_DIR: root }, stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
+  const closed = once(child, 'close');
+  let stderr = '';
+  await Promise.race([
+    new Promise(resolve => child.stderr.on('data', data => {
+      stderr += data;
+      if (stderr.includes('Waiting for shared index lock')) resolve();
+    })),
+    closed.then(() => assert.fail(`commit exited before waiting for the shared index lock: ${stderr}`)),
+  ]);
+  assert.match(fs.readdirSync(root, { recursive: true }).join('\n'), /(?:happier-commit|commit-scratch)-/u);
+  child.kill('SIGTERM');
+  const [code, signal] = await closed;
+  assert.ok(code === 143 || signal === 'SIGTERM');
+  assert.doesNotMatch(fs.readdirSync(root, { recursive: true }).join('\n'), /(?:happier-commit|commit-scratch)-/u);
+  assert.equal(fs.readFileSync(lock, 'utf8'), 'other writer');
+});
+
 test('refuses a patch combined with working-tree paths without changing HEAD or the index', t => {
   const f = fixture(t);
   const head = f.git('rev-parse', 'HEAD');

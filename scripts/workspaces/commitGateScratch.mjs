@@ -1,3 +1,4 @@
+import { removeHappierTempDir } from '../../packages/cli-common/tempDirOwnership.mjs';
 import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { observeWorkerFilesystem } from '../../apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs';
@@ -20,4 +21,27 @@ export function assertCommitGateDisk(env, ...paths) {
       );
     }
   }
+}
+
+// Publication indexes are read only by synchronous Git calls. A separate
+// runtime check can have live consumers and retains its own cleanup scope.
+export function registerCommitIndexScratch(directory) {
+  const cleanOnExit = () => {
+    try {
+      removeHappierTempDir(directory);
+    } catch (error) {
+      console.error(`WARNING HSTACK_COMMIT_SCRATCH_CLEANUP_FAILED: ${error.message}`);
+    }
+  };
+  process.once('exit', cleanOnExit);
+  return () => {
+    cleanOnExit();
+    process.removeListener('exit', cleanOnExit);
+  };
+}
+
+export function installCommitIndexExitSignals() {
+  process.once('SIGHUP', () => process.exit(129));
+  process.once('SIGINT', () => process.exit(130));
+  process.once('SIGTERM', () => process.exit(143));
 }

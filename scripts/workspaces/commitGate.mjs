@@ -14,6 +14,7 @@ import { commitSourceSyntax } from './commitSourceSyntax.mjs';
 import { syncPublishedIndex } from './commitSharedIndex.mjs';
 import { withCommitLock } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
+import { installCommitIndexExitSignals, registerCommitIndexScratch } from './commitGateScratch.mjs';
 
 export { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 export { commitGateLockPath, withCommitLock } from './commitWriterLock.mjs';
@@ -271,15 +272,12 @@ export async function finalizeFrozenCommit({
   };
 
   let result;
+  scratch = mkdtempSync(join(tmpdir(), 'happier-commit-replay-'));
+  const removeScratch = registerCommitIndexScratch(scratch);
   try {
-    scratch = mkdtempSync(join(tmpdir(), 'happier-commit-replay-'));
     result = dry ? await publish() : await withPublicationLock({ repo, lane }, publish);
   } finally {
-    try {
-      if (scratch) rmSync(scratch, { recursive: true, force: true });
-    } catch (error) {
-      console.error(`WARNING HSTACK_COMMIT_SCRATCH_CLEANUP_FAILED: ${error.message}`);
-    }
+    removeScratch();
   }
   if (result.commit && syncIndex) {
     try {
@@ -345,6 +343,9 @@ async function main(args) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
+    if (process.argv.some(argument => argument.startsWith('--candidate=') || argument === '--writer-attempt')) {
+      installCommitIndexExitSignals();
+    }
     process.exitCode = await main(process.argv.slice(2));
   } catch (error) {
     console.error(`commit gate unavailable: ${error.message}`);
