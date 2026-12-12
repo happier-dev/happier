@@ -341,7 +341,7 @@ import {
   type TeamCredentialDirectMaterialSourceWake,
 } from './connectedServices/directMaterial/daemonTeamCredentialDirectMaterialReconciler';
 import { createRequesterTeamCredentialDirectMaterialClient } from './connectedServices/directMaterial/teamCredentialDirectMaterialClient';
-import { reconcileTeamCredentialNativeHomeCredentials } from './connectedServices/stateSharing/reconcileTeamCredentialNativeHomeCredentials';
+import { createTeamCredentialNativeHomeCredentialReconciler } from './connectedServices/stateSharing/reconcileTeamCredentialNativeHomeCredentials';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { createProviderCatalogAdmissionError, readProviderSettingsForCli } from '@/providers/settings/read';
 import { prepareProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
@@ -2561,6 +2561,11 @@ export async function startDaemon(
             }
           },
         });
+        const reconcileNativeHomes = createTeamCredentialNativeHomeCredentialReconciler({
+          baseDir: connectedServicesMaterializationBaseDir,
+          homeDomainAction,
+          signal: homeTransportCancellation.signal,
+        });
         const reconcileIfEnabled = async (
           wakeReason?: TeamCredentialDirectMaterialWakeReason,
           sourceWake?: TeamCredentialDirectMaterialSourceWake,
@@ -2571,11 +2576,7 @@ export async function startDaemon(
             || readServerEnabledBit(snapshot.features, 'teams.credentialResources') !== true
           ) return { prepared: 0, remaining: 0, failures: [] };
           const cleanup = !wakeReason || wakeReason === 'request' || wakeReason === 'startup' || wakeReason.startsWith('account-')
-            ? reconcileTeamCredentialNativeHomeCredentials({
-                baseDir: connectedServicesMaterializationBaseDir,
-                homeDomainAction,
-                signal: homeTransportCancellation.signal,
-              })
+            ? reconcileNativeHomes()
             : Promise.resolve();
           // Both duties consume the existing natural wake; report either failure.
           const [publication, withdrawal] = await Promise.allSettled([reconciler.reconcile(wakeReason, sourceWake), cleanup]);

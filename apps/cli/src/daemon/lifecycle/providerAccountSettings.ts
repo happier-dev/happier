@@ -1,6 +1,7 @@
 import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
+import { createCoalescedAsyncPass } from '@/utils/async/createCoalescedAsyncPass';
 import { listExistingConnectedServiceHomeSelections } from '@/daemon/connectedServices/homes/inventory';
 import { isDeepStrictEqual } from 'node:util';
 import type { JsonValue, Disposable } from '@happier-dev/plugin-sdk';
@@ -23,12 +24,6 @@ export function createProviderAccountSettingsController(params: Readonly<{
   onError: (error: unknown) => void;
 }>) {
   let stopped = false;
-  let activeRun: Promise<void> | null = null;
-  let queuedRefresh: Readonly<{
-    promise: Promise<void>;
-    resolve: () => void;
-    reject: (error: unknown) => void;
-  }> | null = null;
   let boundLease: PluginRuntimeRegistryLease | null = null;
   let watches: Disposable[] = [];
   let settingIds: string[] = [];
@@ -127,37 +122,7 @@ export function createProviderAccountSettingsController(params: Readonly<{
       if (releaseLease) await lease.release();
     }
   };
-  // Single-flight + one coalesced trailing pass: overlapping triggers while a refresh
-  // is running collapse onto one rerun instead of stacking N sequential full passes.
-  const launchPass = (): Promise<void> => {
-    const run = executePass();
-    activeRun = run;
-    const onSettled = () => {
-      if (activeRun !== run) return;
-      const next = queuedRefresh;
-      queuedRefresh = null;
-      if (next) {
-        launchPass().then(next.resolve, next.reject);
-      } else {
-        activeRun = null;
-      }
-    };
-    void run.then(onSettled, onSettled);
-    return run;
-  };
-  const refresh = (): Promise<void> => {
-    if (!activeRun) return launchPass();
-    if (!queuedRefresh) {
-      let resolve!: () => void;
-      let reject!: (error: unknown) => void;
-      const promise = new Promise<void>((res, rej) => {
-        resolve = res;
-        reject = rej;
-      });
-      queuedRefresh = { promise, resolve, reject };
-    }
-    return queuedRefresh.promise;
-  };
+  const { trigger: refresh, waitForIdle } = createCoalescedAsyncPass(executePass);
   const unsubscribers = [
     subscribeActiveAccountSettingsKeys(() => ({ settings: settingIds, rawSettings: settingIds }), () => {
       void refresh().catch(params.onError);
@@ -172,9 +137,7 @@ export function createProviderAccountSettingsController(params: Readonly<{
     stop: async () => {
       stopped = true;
       for (const unsubscribe of unsubscribers) unsubscribe();
-      while (activeRun) {
-        await activeRun.catch(() => {});
-      }
+      await waitForIdle();
       await disposeWatches();
       await boundLease?.release(); boundLease = null;
     },

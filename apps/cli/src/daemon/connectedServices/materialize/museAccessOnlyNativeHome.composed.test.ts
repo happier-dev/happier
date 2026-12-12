@@ -16,7 +16,7 @@ import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '../requ
 import { materializeConnectedServicesForSpawn } from './materializeConnectedServicesForSpawn';
 import { resolveConnectedServiceMaterializedRootDir } from './resolveConnectedServiceMaterializedRootDir';
 import { readConnectedServiceStateSharingManifest } from '../stateSharing/connectedServiceStateSharingManifest';
-import { reconcileTeamCredentialNativeHomeCredentials } from '../stateSharing/reconcileTeamCredentialNativeHomeCredentials';
+import { createTeamCredentialNativeHomeCredentialReconciler } from '../stateSharing/reconcileTeamCredentialNativeHomeCredentials';
 
 describe('Muse access-only native home', () => {
   let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
@@ -109,9 +109,9 @@ describe('Muse access-only native home', () => {
         await expect(materializeConnectedServicesForSpawn({ ...params,
           qualifiedPurposeBindingSnapshot: { ...params.qualifiedPurposeBindingSnapshot, directMaterialOrigins: [] },
         })).rejects.toMatchObject({ code: 'plugin_connected_account_credentials_unavailable' });
-        await reconcileTeamCredentialNativeHomeCredentials({ baseDir: params.baseDir,
+        await createTeamCredentialNativeHomeCredentialReconciler({ baseDir: params.baseDir,
           homeDomainAction: async () => ({ resources: [], nextCursor: null }),
-        });
+        })();
         await expect(stat(join(targetHome, 'muse/auth.json'))).rejects.toMatchObject({ code: 'ENOENT' });
         return;
       }
@@ -120,9 +120,9 @@ describe('Muse access-only native home', () => {
         await writeFile(join(targetHome, 'muse/auth.json'), JSON.stringify({ ...auth, providers: { meta: {
           ...auth.providers.meta, access_token: 'synthetic-refreshed-team-access', api_key: 'synthetic-member-inference',
         } } }));
-        await reconcileTeamCredentialNativeHomeCredentials({ baseDir: params.baseDir,
+        await createTeamCredentialNativeHomeCredentialReconciler({ baseDir: params.baseDir,
           homeDomainAction: async () => ({ resources: [], nextCursor: null }),
-        });
+        })();
         await expect(stat(join(targetHome, 'muse/auth.json'))).rejects.toMatchObject({ code: 'ENOENT' });
         expect((await readConnectedServiceStateSharingManifest(targetHome)).teamCredentialDeliveries).toEqual([]);
         expect(await readFile(join(personalHome, 'muse/auth.json'), 'utf8')).toBe(personalAuth);
@@ -137,14 +137,14 @@ describe('Muse access-only native home', () => {
         },
       });
       if (replacement) replacements.push(replacement);
-      await reconcileTeamCredentialNativeHomeCredentials({ baseDir: params.baseDir, homeDomainAction: async request => {
+      await createTeamCredentialNativeHomeCredentialReconciler({ baseDir: params.baseDir, homeDomainAction: async request => {
         expect(request.input).toMatchObject({ resourceId: 'replacement-share' });
         return { resources: [{ id: 'replacement-share', teamId: 'member-team', sourceOwnerDisplayName: null,
-          displayName: 'Replacement Muse', resourceRevision: 1, readiness: { kind: 'available' }, recoveryAction: null,
+          displayName: null, resourceRevision: 1, readiness: { kind: 'available' }, recoveryAction: null,
           mayBroker: false, mayReceiveDirect: true, directMaterialState: 'current', sessionUsePolicy: null,
           providerModels: [], connectedServiceSelections: [], sourcePresentation: { kind: 'connected_service', service: account.service },
         }], nextCursor: null };
-      } });
+      } })();
       expect((await readConnectedServiceStateSharingManifest(targetHome)).teamCredentialDeliveries?.map(row => row.resourceId))
         .toEqual(['replacement-share']);
       expect(await readFile(join(targetHome, 'muse/auth.json'), 'utf8')).toContain('synthetic-member-access');
@@ -153,9 +153,9 @@ describe('Muse access-only native home', () => {
         qualifiedPurposeBindingSnapshot: { ...params.qualifiedPurposeBindingSnapshot, directMaterialOrigins: [] },
       });
       if (personal) replacements.push(personal);
-      await reconcileTeamCredentialNativeHomeCredentials({ baseDir: params.baseDir, homeDomainAction: async () => {
+      await createTeamCredentialNativeHomeCredentialReconciler({ baseDir: params.baseDir, homeDomainAction: async () => {
         throw new Error('Personal credentials do not need a Team entitlement read');
-      } });
+      } })();
       expect((await readConnectedServiceStateSharingManifest(targetHome)).teamCredentialDeliveries).toEqual([]);
       expect(await readFile(join(targetHome, 'muse/auth.json'), 'utf8')).toContain('synthetic-new-personal-access');
 

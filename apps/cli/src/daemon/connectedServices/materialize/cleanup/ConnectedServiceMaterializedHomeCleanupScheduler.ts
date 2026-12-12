@@ -5,6 +5,7 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import { normalizeMaterializationKeyForPath } from '../normalizeMaterializationKeyForPath';
 import { hasLocalConnectedServiceResumeState } from '../../stateSharing/connectedServiceStateSharingManifest';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
+import { createCoalescedAsyncPass } from '@/utils/async/createCoalescedAsyncPass';
 
 const CLEANUP_FS_CONCURRENCY = 8;
 
@@ -205,6 +206,12 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
   readonly #fileOperationTimeoutMs: number;
   readonly #removePath: RemovePath;
   readonly #sanitizeRetainedMaterializedHome: ConnectedServiceRetainedMaterializedHomeSanitizer | null;
+  #sanitizeStoppedOnNextPass = false;
+  readonly #cleanup = createCoalescedAsyncPass(() => {
+    const sanitizeStopped = this.#sanitizeStoppedOnNextPass;
+    this.#sanitizeStoppedOnNextPass = false;
+    return this.#reconcileLocalHomes(sanitizeStopped);
+  });
 
   constructor(private readonly deps: Readonly<{
     baseDir: string;
@@ -455,12 +462,13 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
   }
 
   /** Daemon start. */
-  async reconcile(): Promise<ReadonlyArray<ConnectedServiceMaterializedHomeCleanupResult>> {
-    return await this.#reconcileLocalHomes(true);
+  reconcile(): Promise<ReadonlyArray<ConnectedServiceMaterializedHomeCleanupResult>> {
+    this.#sanitizeStoppedOnNextPass = true;
+    return this.#cleanup.trigger();
   }
 
   /** Runner exit: removal only; the exit owner already sanitized the home that stopped. */
-  async cleanupPendingMaterializedHomes(): Promise<ReadonlyArray<ConnectedServiceMaterializedHomeCleanupResult>> {
-    return await this.#reconcileLocalHomes(false);
+  cleanupPendingMaterializedHomes(): Promise<ReadonlyArray<ConnectedServiceMaterializedHomeCleanupResult>> {
+    return this.#cleanup.trigger();
   }
 }

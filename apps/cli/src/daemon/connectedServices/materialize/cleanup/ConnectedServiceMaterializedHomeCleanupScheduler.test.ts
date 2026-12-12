@@ -27,6 +27,45 @@ async function touchOld(path: string, mtimeMs: number): Promise<void> {
 }
 
 describe('ConnectedServiceMaterializedHomeCleanupScheduler', () => {
+  it('shares one follow-up census across runner exits during startup cleanup', async () => {
+    const root = await createTempDir('happier-home-cleanup-burst-');
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    try {
+      const baseDir = join(root, 'materialized');
+      await createIdentityRoot(baseDir, 'retained');
+      let censuses = 0;
+      const scheduler = new ConnectedServiceMaterializedHomeCleanupScheduler({
+        baseDir,
+        nowMs: () => 10_000,
+        orphanTtlMs: 1_000,
+        getLiveMaterializationKeys: () => [],
+        getRetainedMaterializationKeys: async () => {
+          censuses++;
+          if (censuses === 1) {
+            started.resolve();
+            await release.promise;
+          }
+          return ['retained'];
+        },
+        sanitizeRetainedMaterializedHome: async () => {},
+      });
+      const startup = scheduler.reconcile();
+      await started.promise;
+      const lateOrphan = await createIdentityRoot(baseDir, 'late-orphan');
+      await touchOld(lateOrphan, 1_000);
+      const exits = Array.from({ length: 32 }, () => scheduler.cleanupPendingMaterializedHomes());
+      release.resolve();
+      await Promise.all([startup, ...exits]);
+      await expectMissing(lateOrphan);
+      // Startup census, one exit census, and the existing pre-removal authority check.
+      expect(censuses).toBe(3);
+    } finally {
+      release.resolve();
+      await removeTempDir(root);
+    }
+  });
+
   it('cleans abandoned attempts without reading Session retention when no identity homes exist', async () => {
     const root = await createTempDir('happier-attempt-only-cleanup-');
     try {

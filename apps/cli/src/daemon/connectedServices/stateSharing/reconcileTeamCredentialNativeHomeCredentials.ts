@@ -5,16 +5,24 @@ import { readConnectedServiceHomeDirectoryNames } from '../homes/inventory';
 import { listConnectedServiceMaterializedIdentityRoots } from '../materialize/cleanup/ConnectedServiceMaterializedHomeCleanupScheduler';
 import { runSerializedMaterializationPromotion } from '../materialize/rootQueue';
 import { readSessionTeamCredentialResourceCatalog } from '@/session/services/sessionTeamCredentialCatalog';
+import { createCoalescedAsyncPass } from '@/utils/async/createCoalescedAsyncPass';
 import { readExistingConnectedServiceStateSharingManifest, writeConnectedServiceStateSharingManifest } from './connectedServiceStateSharingManifest';
 import { removeConnectedServiceNativeHomeCredentials } from './materializeConnectedServiceNativeHomeCredentials';
 
-/** The daemon owns only these Account-local staging homes. Agent-UID launch
- * material is removed by its existing child-finally cleanup at process exit. */
-export async function reconcileTeamCredentialNativeHomeCredentials(input: Readonly<{
+type WithdrawalScope = Readonly<{
   baseDir: string;
   homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']>;
   signal?: AbortSignal;
-}>): Promise<void> {
+}>;
+
+/** The daemon owns only these Account-local staging homes. Agent-UID launch
+ * material is removed by its existing child-finally cleanup at process exit. */
+export function createTeamCredentialNativeHomeCredentialReconciler(input: WithdrawalScope): () => Promise<void> {
+  return createCoalescedAsyncPass(() => reconcileTeamCredentialNativeHomeCredentials(input)).trigger;
+}
+
+async function reconcileTeamCredentialNativeHomeCredentials(input: WithdrawalScope): Promise<void> {
+  input.signal?.throwIfAborted();
   const resources = new Map<string, Promise<readonly TeamCredentialResourceCatalogEntryV1[]>>();
   const failures: unknown[] = [];
   const reconcileHome = async (home: string): Promise<boolean> => {

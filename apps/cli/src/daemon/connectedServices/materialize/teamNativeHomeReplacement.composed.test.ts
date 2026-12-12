@@ -11,7 +11,7 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '../requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { readConnectedServiceStateSharingManifest } from '../stateSharing/connectedServiceStateSharingManifest';
-import { reconcileTeamCredentialNativeHomeCredentials } from '../stateSharing/reconcileTeamCredentialNativeHomeCredentials';
+import { createTeamCredentialNativeHomeCredentialReconciler } from '../stateSharing/reconcileTeamCredentialNativeHomeCredentials';
 import { materializeConnectedServicesForSpawn } from './materializeConnectedServicesForSpawn';
 
 let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
@@ -78,9 +78,9 @@ it('removes untouched Team files on partial personal admission and preserves per
     results.push(replacement);
     expect(replacement.env.CODEX_HOME).toBe(home);
     expect((await readConnectedServiceStateSharingManifest(home)).teamCredentialDeliveries).toEqual([]);
-    await reconcileTeamCredentialNativeHomeCredentials({ baseDir: params.baseDir,
+    await createTeamCredentialNativeHomeCredentialReconciler({ baseDir: params.baseDir,
       homeDomainAction: async () => ({ resources: [], nextCursor: null }),
-    });
+    })();
     await expect(readFile(join(home, 'accounts'))).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await readFile(join(home, 'auth.json'), 'utf8')).toBe('synthetic-personal-auth');
     expect(await readFile(join(home, 'rollout.jsonl'), 'utf8')).toBe('retained Session');
