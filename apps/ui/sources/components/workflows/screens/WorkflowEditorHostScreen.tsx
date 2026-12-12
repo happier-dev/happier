@@ -577,7 +577,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const sourceGenerationRef = React.useRef(0);
     const [testSource, setTestSource] = React.useState<Awaited<ReturnType<typeof getWorkflowDefinition>> | null>(null);
     const [testSourcePending, setTestSourcePending] = React.useState(false);
-    const [testRun, setTestRun] = React.useState<Readonly<{ runId: string; definition: Awaited<ReturnType<typeof getWorkflowDefinition>>['definition'] }> | null>(null);
+    const [testRun, setTestRun] = React.useState<Readonly<{ runId: string; definition: Awaited<ReturnType<typeof getWorkflowDefinition>>['definition']; source: 'saved' | 'draft' }> | null>(null);
+    const [testDraft, setTestDraft] = React.useState(false);
     /** The Step I/O overlay's Test step under review: the draft runs from that occurrence, pins as mock outputs. */
     const [testStep, setTestStep] = React.useState<WorkflowTestStepRequest | null>(null);
     const [definitionAccess, setDefinitionAccess] = React.useState<ArtifactCallerAccessV1 | null>(null);
@@ -821,6 +822,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         setStoreCopyUpdatePending(false);
         setStoreCopyComparison(null);
         setTestSource(null);
+        setTestDraft(false);
+        setTestStep(null);
         setTestSourcePending(false);
         setTestRun(null);
         setDefinitionAccess(null);
@@ -1113,6 +1116,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const draft = draftStore.get();
         if (planPendingRef.current || draft === null) return;
         const retained = runNow.retainedRequest;
+        const testingDraft = testDraft || testStep !== null;
         const runProjectTarget = retained === null && projectTarget && directory !== undefined ? { ...projectTarget, directory } : projectTarget;
         if (retained === null && (runProjectTarget === null || runProjectTarget.directory.trim().length === 0)) return;
         if (retained === null && runProjectTarget !== projectTarget) setProjectTarget(runProjectTarget);
@@ -1135,7 +1139,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const source = retained?.input.source ?? (normalizedDefinition === undefined ? null : testSource === null ? {
             kind: 'inline' as const,
             ...(saved?.definitionId ? { sourceArtifactId: saved.definitionId } : {}),
-            // A test step runs this person's private draft: it is never a Team's (the start schema refuses both).
+            // Test step uses this device’s mock outputs and runs privately.
             ...(visibleTeamId === undefined || testStep !== null ? {} : { visibleTeamId }),
             definition: { ...normalizedDefinition, inputs: [...normalizedDefinition.inputs], blocks: [...normalizedDefinition.blocks] },
             ...(testStep === null ? {} : { testStep: { fromOccurrencePath: testStep.fromOccurrencePath,
@@ -1144,7 +1148,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         } : { kind: 'saved' as const, definitionId: testSource.definitionId, revision: testSource.revision,
             ...(visibleTeamId === undefined ? {} : { visibleTeamId }) });
         if (source === null) return;
-        const runId = pendingRunId ?? (testSource === null && planReview && reviewedRunSeed
+        const runId = pendingRunId ?? (testSource === null && !testingDraft && planReview && reviewedRunSeed
             ? planReview.runId ?? deriveWorkflowPlanRunId(reviewedRunSeed.sourceRunId, planReview.invocationId) : randomUUID());
         pendingRunIdRef.current = runId;
         const sourceGenerationIsCurrent = captureSourceGeneration();
@@ -1173,7 +1177,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 ...(inputs === undefined ? {} : { inputs }),
                 ...(roleOverrides === undefined ? {} : { roleOverrides: [...roleOverrides] }),
                 ...(runProjectTarget === null ? {} : { project: runProjectTarget }),
-                ...(ownedPlanOriginId && reportBack ? { onComplete: { kind: 'originating_session' as const } } : {}),
+                ...(ownedPlanOriginId && reportBack && !testDraft ? { onComplete: { kind: 'originating_session' as const } } : {}),
                 // A saved revision is sent by reference; its reviewed contents stay with this admission so a
                 // later review shows that revision, never one saved since.
                 ...(testSource === null ? {} : { reviewedDefinition: testSource.definition }),
@@ -1185,7 +1189,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         });
         let admitted: Awaited<ReturnType<typeof runNow.runNow>>;
         try {
-            if (testSource === null && planReview && reviewedRunSeed && normalizedDefinition !== undefined) {
+            if (testSource === null && !testingDraft && planReview && reviewedRunSeed && normalizedDefinition !== undefined) {
                 planPendingRef.current = true;
                 setPlanPending(true);
                 // The draft may stay open after Cancel. Re-read the canonical live
@@ -1241,12 +1245,12 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         setInputSheetOpen(false);
         const testedDefinition = retained !== null
             ? retained.input.source.kind === 'saved' ? retained.reviewedDefinition
-                : retained.input.source.kind === 'inline' && retained.input.source.testStep !== undefined ? normalizedDefinition : undefined
-            : testSource?.definition ?? (testStep !== null ? normalizedDefinition : undefined);
-        // A tested step's results read in place, in its Step I/O Output, never on a Run page.
+                : retained.input.source.kind === 'inline' && testingDraft ? normalizedDefinition : undefined
+            : testSource?.definition ?? (testingDraft ? normalizedDefinition : undefined);
         if (testStep !== null) setTestStep(null);
+        if (testDraft) setTestDraft(false);
         if (testedDefinition !== undefined) {
-            setTestRun({ runId: admitted.run.id, definition: testedDefinition });
+            setTestRun({ runId: admitted.run.id, definition: testedDefinition, source: testingDraft ? 'draft' : 'saved' });
             return;
         }
         // The retained editor gives focus back to the field the person left from when shown again.
@@ -1255,9 +1259,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const openRun = () => router.pushRetainingCurrent(createWorkflowRunRoute(admitted.run.id, lifetime.scope.serverId) as never);
         if (focusReturn) focusReturn.navigate(openRun);
         else openRun();
-    }, [accountLifetime, captureSourceGeneration, draftStore, executionTarget, pendingRunId, projectTarget, router, runAsTargets, runNow, planReview, reviewedRunSeed, ownedPlanOriginId, reportBack, saved?.definitionId, setProjectTarget, testSource, testStep]);
+    }, [accountLifetime, captureSourceGeneration, draftStore, executionTarget, pendingRunId, projectTarget, router, runAsTargets, runNow, planReview, reviewedRunSeed, ownedPlanOriginId, reportBack, saved?.definitionId, setProjectTarget, testDraft, testSource, testStep]);
 
-    const handleRunNow = React.useCallback(() => {
+    const openDraftRunReview = React.useCallback((testingDraft: boolean) => {
         if (draftStore.get() === null || testSourcePending || runNow.isPending(pendingRunId ?? '')) return;
         // Remember the field focused before the review takes focus; Start's navigation carries it.
         runFocusReturnRef.current?.cancel();
@@ -1271,9 +1275,13 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             setProjectTarget({ ...projectTarget, directory: reviewInputSeed.directory });
         }
         setTestSource(null);
+        setTestDraft(testingDraft);
         setTestStep(null);
         setInputSheetOpen(true);
     }, [draftStore, navigateWithFocusReturn, pendingRunId, projectTarget, reviewInputSeed.directory, runNow, setProjectTarget, testSourcePending]);
+
+    const handleRunNow = React.useCallback(() => openDraftRunReview(false), [openDraftRunReview]);
+    const handleTestDraft = React.useCallback(() => openDraftRunReview(true), [openDraftRunReview]);
 
     // Test step (Plan D `OD-D1`): the same reviewed start as Run now, for the draft from one occurrence, with this
     // device's pins as that request's mock outputs.
@@ -1284,6 +1292,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             return;
         }
         setTestSource(null);
+        setTestDraft(false);
         setTestStep(request);
         setInputSheetOpen(true);
     }, [draftStore, pendingRunId, runNow, testSourcePending]);
@@ -1298,6 +1307,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (lifetime === null) return;
         const sourceIsCurrent = captureSourceGeneration();
         setTestStep(null);
+        setTestDraft(false);
         setTestSourcePending(true);
         void getWorkflowDefinition({ definitionId: saved.definitionId, accountLifetime }).then((result) => {
             if (!lifetime.isCurrent() || !sourceIsCurrent()) return;
@@ -1431,7 +1441,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         // Run now hangs under the editor's own header, which already names this workflow.
         ...(testSource === null && !retainedTest ? { identityOnPage: true } : {}),
         preview: (runRetained !== null ? runRetained.input.metadata?.description ?? '' : testSource?.metadata.description ?? (testSource === null ? description : '')) || (retainedDefinition?.blocks ?? testSource?.definition.blocks ?? runReviewDraft.blocks).map((block) => workflowBlockReferenceLabel(block)).join('\n'),
-        ...(planReview ? { preview: readWorkflowPlanResult(planReview.value)?.document, notice: t('workflows.review.planRunNotice') } : {}),
+        ...(planReview && !testDraft ? { preview: readWorkflowPlanResult(planReview.value)?.document, notice: t('workflows.review.planRunNotice') } : {}),
+        ...(testDraft ? { notice: t('workflows.testRun.draftNotice') } : {}),
         ...(testSource === null && !retainedTest ? {} : { notice: t('workflows.testRun.savedNotice') }),
         // A retained request is described by what it sent, not by how the draft compares now.
         includesUnsavedEdits: runRetained === null && testSource === null && (definitionDraftDirty || descriptionDraftDirty),
@@ -1456,7 +1467,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         }),
         // The page's Run as belongs to the next start; the review's "Each step runs in" row already names what a
         // sent request runs in (the composer's reviewed target), so Start adds no second chip saying it again.
-        ...(ownedPlanOriginId ? [{ ...createExecutionRunStartContentChip({ ...getWorkflowContextChipDefinition('planReport'), pending: true,
+        ...(ownedPlanOriginId && !testDraft ? [{ ...createExecutionRunStartContentChip({ ...getWorkflowContextChipDefinition('planReport'), pending: true,
             label: t('workflows.review.reportBackTitle', { session: planOriginName }), title: t('workflows.review.reportBackTitle', { session: planOriginName }),
             testID: 'workflow-plan-report-chip', revision: String([reportShown, runRetained !== null]), renderContent: <Item
                 title={t('workflows.review.reportBackTitle', { session: planOriginName })} subtitle={t('workflows.review.reportBackBody', { session: planOriginName })}
@@ -1476,7 +1487,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         pending: planPending || runNow.isPending(pendingRunId ?? ''),
         reconciling: runNow.stateFor(pendingRunId ?? '') === 'reconciling',
         startProblem: runNow.refusal,
-    }), [activeAccountScope?.serverId, definitionDraftDirty, descriptionDraftDirty, description, dismissInputSheet, executionTarget, runReviewDraft, inputRawTextValues, inputValues, machineName, machines, pendingRunId, projectTarget, retainedDefinition, whereHomeDir, whereMachineName, runNow, runRetained, saved?.definitionId, startRun, planReview, ownedPlanOriginId, planOriginName, reportShown, planPending, retainedTest, testSource, canEditDefinition, bodyDraftStore, changeReviewedEngine, changeReviewedProject, authoringHost.authoringFacts]);
+    }), [activeAccountScope?.serverId, definitionDraftDirty, descriptionDraftDirty, description, dismissInputSheet, executionTarget, runReviewDraft, inputRawTextValues, inputValues, machineName, machines, pendingRunId, projectTarget, retainedDefinition, whereHomeDir, whereMachineName, runNow, runRetained, saved?.definitionId, startRun, planReview, ownedPlanOriginId, planOriginName, reportShown, planPending, retainedTest, testDraft, testSource, testStep, canEditDefinition, bodyDraftStore, changeReviewedEngine, changeReviewedProject, authoringHost.authoringFacts]);
 
     const runComposer = useWorkflowRunComposerModal({ open: inputSheetOpen, props: inputModalProps,
         anchorRef: testSource === null && !retainedTest ? runNowAnchorRef : testRunAnchorRef,
@@ -1610,6 +1621,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                                 setRetargetFailed(false);
                                 setTestSourcePending(false);
                                 setTestSource(null);
+                                setTestDraft(false);
+                                setTestStep(null);
                                 setTestRun(null);
                                 pendingRunIdRef.current = null;
                                 history.reset();
@@ -2616,6 +2629,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     }, []);
     const menuActions = React.useMemo((): readonly PageHeaderMenuAction[] => {
         const actions: PageHeaderMenuAction[] = [];
+        if (canEditDefinition) actions.push({ id: 'testDraft', title: t('workflows.testRun.draftTitle'),
+            testID: 'workflow-editor-menu-test-draft', disabled: testSourcePending || runNow.isPending(pendingRunId ?? ''),
+            onSelect: handleTestDraft });
         if (saved !== null && activeAccountScope) actions.push({ id: 'mentionInComposer', title: t('entityDragDrop.composer.mentionInComposer'),
             testID: 'workflow-editor-menu-mention-in-composer',
             onSelect: async () => { await mention({ kind: 'workflow', scope: activeAccountScope, workflowId: saved.definitionId }, readShareName() || t('workflows.page.untitled')); } });
@@ -2705,7 +2721,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         return actions;
     }, [accountLifetime, activeAccountScope, accessResolved, applyStoreCopyUpdate, canEditDefinition, compareStoreCopyUpdate, detailsPaneAvailable, draftDuplicable,
         editWithAgent, handleCopyDocument, handleDelete, handleDuplicate, handlePasteWorkflow, mention, presentDraftCommand, readShareName,
-        currentStoreCopyUpdate, routeDraftDirty, savePending, deletePending, saved, storeCopyUpdatePending]);
+        currentStoreCopyUpdate, routeDraftDirty, savePending, deletePending, saved, storeCopyUpdatePending, handleTestDraft, testSourcePending, runNow, pendingRunId]);
 
     React.useEffect(() => {
         if (props.source.kind !== 'new' || props.source.requestImport !== true || importRequestedRef.current) return;
@@ -3067,6 +3083,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 {...(saved === null ? {} : { onTestRun: handleTestRun, testRunPending: testSourcePending })}
                 testRunId={testRun?.runId ?? null}
                 testRunDefinition={testRun?.definition ?? null}
+                testRunSource={testRun?.source}
                 onTestStep={handleTestStep}
                 testStepPending={testSourcePending || runNow.isPending(pendingRunId ?? '')}
                 runNowAnchorRef={runNowAnchorRef}

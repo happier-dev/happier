@@ -382,7 +382,7 @@ export function useWorkflowInputProducerOutputs(input: Readonly<{
 
 /** In-place results consume the same paged Action, fact store and Home wake as Run detail. */
 export function useWorkflowTestRunPresentation(input: Readonly<{
-    runId: string | null; definition: WorkflowDefinitionV1 | null; editable: boolean;
+    runId: string | null; definition: WorkflowDefinitionV1 | null; editable: boolean; source?: 'saved' | 'draft';
     history: WorkflowRunInvocationHistoryRead; lifetime: ServerAccountScopeLifetime | null;
 }>): WorkflowDocumentPresentation {
     const { lifetime } = input;
@@ -392,7 +392,7 @@ export function useWorkflowTestRunPresentation(input: Readonly<{
         editable: input.editable,
         ...(input.runId === null || input.definition === null ? {} : {
             note: <View style={styles.output}>
-                <Text style={styles.detail}>{t('workflows.testRun.resultsNotice')}</Text>
+                <Text style={styles.detail}>{t(input.source === 'draft' ? 'workflows.testRun.draftResultsNotice' : 'workflows.testRun.resultsNotice')}</Text>
                 {failure !== null ? <SurfaceStateCard kind="error" size="line" title={formatWorkflowProblemMessage(failure)}
                     action={{ label: t('common.retry'), onPress: retry }} />
                     : pending ? <SurfaceStateCard kind="loading" size="line" title={t('workflows.testRun.loading')} /> : null}
@@ -403,7 +403,7 @@ export function useWorkflowTestRunPresentation(input: Readonly<{
                     readAttempt={refresh} onReadFailure={setFailure} lifetime={lifetime} />,
             }),
         }),
-    }), [failure, input.editable, input.runId, input.definition, lifetime, pending, refresh, retry, setFailure]);
+    }), [failure, input.editable, input.runId, input.definition, input.source, lifetime, pending, refresh, retry, setFailure]);
 }
 
 const styles = StyleSheet.create((theme) => ({

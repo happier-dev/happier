@@ -999,7 +999,7 @@ export default {
       id: 'recipes',
       eyebrow: 'STARTERS & SESSION HABITS',
       title: 'Start from a recipe, or give any session a&nbsp;habit.',
-      lede: `${WORKFLOW_STARTERS.length} editable starters come pre-wired with a trigger you can change, and Test run checks the saved copy in place. Inside a session, habits keep the work moving after every turn.`,
+      lede: `${WORKFLOW_STARTERS.length} editable starters come pre-wired with a trigger you can change, and you can test the current draft or the saved copy in place. Inside a session, habits keep the work moving after every turn.`,
       html: recipesHTML(),
       mount: mountRecipes,
     },

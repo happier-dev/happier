@@ -426,6 +426,7 @@ export type WorkflowEditorBodyProps = Readonly<{
     /** This editor's latest test run, whose step outputs the Step I/O overlay shows when no Run is debugged. */
     testRunId?: string | null;
     testRunDefinition?: WorkflowDefinitionV1 | null;
+    testRunSource?: 'saved' | 'draft';
     /** The Step I/O overlay's Test step: the host's one test-run start, with this device's pins as mock outputs. */
     onTestStep?: (request: WorkflowTestStepRequest) => void;
     testStepPending?: boolean;
@@ -1456,7 +1457,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const testRunSelected = props.testRunId != null && props.testRunId === stepIoRunId;
     const runDefinition = inspectedRun.detail?.definition ?? (testRunSelected ? props.testRunDefinition ?? null : null);
     const testRunPresentation = useWorkflowTestRunPresentation({ runId: testRunSelected ? stepIoRunId : null,
-        definition: runDefinition, editable: documentEditable, history: inspectedRun.history, lifetime: inspectedRun.lifetime });
+        definition: runDefinition, editable: documentEditable, source: props.testRunSource,
+        history: inspectedRun.history, lifetime: inspectedRun.lifetime });
     const documentPresentation = testRunSelected ? testRunPresentation : props.documentPresentation;
     const stepIoPinScope = React.useMemo(() => props.currentWorkflowRef && navigationScope
         ? { scope: navigationScope, workflowId: props.currentWorkflowRef } : null, [navigationScope, props.currentWorkflowRef]);

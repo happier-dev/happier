@@ -6268,6 +6268,44 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(body.findAllByType(KeyboardAwareScrollView)).toEqual(pageScrolls);
     });
 
+    it('tests the edited draft in place without saving the Workflow', async () => {
+        await prepareRunAdmissionFixture();
+        setEditorMachines([createMachineFixture({ id: 'machine-1', activeAt: Date.now() })]);
+        const definitionId = SAVED_TRIGGER_WORKFLOW_ID;
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} />);
+        await vi.waitFor(() => expect(readBodyProps()?.saveStatus.kind).toBe('saved'));
+        const editor = readBodyProps()!;
+        const { updateWorkflowBlock } = await import('@happier-dev/protocol/workflows/workflowDefinitionEditV1');
+        await act(async () => {
+            const draft = editor.draftStore.get();
+            editor.onChange(updateWorkflowBlock({
+                ...draft,
+                inputs: [{ name: 'topic', valueType: 'string', required: true }],
+            }, 'analyze', (block) => block.kind === 'step'
+                ? { ...block, document: { ...block.document, text: 'Summarize only the changed files' } }
+                : block));
+            editor.onChangeProjectTarget!({ machineId: 'machine-1', directory: '/repo' });
+        });
+
+        await screen.pressByTestIdAsync('workflow-editor-menu.trigger');
+        await settlePopoverLayout(screen);
+        await screen.pressByTestIdAsync('workflow-editor-menu-test-draft');
+        await act(async () => invokeTestInstanceHandler(runComposerInput(screen), 'onChangeText', 'Changed files'));
+        await pressRunStart(screen);
+
+        await vi.waitFor(() => expect(runStartSpy).toHaveBeenCalledOnce());
+        const request = runStartSpy.mock.calls[0]![0];
+        expect(request.source).toMatchObject({ kind: 'inline', sourceArtifactId: definitionId, definition: {
+            blocks: expect.arrayContaining([expect.objectContaining({ id: 'analyze', document: expect.objectContaining({ text: 'Summarize only the changed files' }) })]),
+        } });
+        expect(request.inputs).toEqual({ topic: 'Changed files' });
+        expect(readBodyProps()?.testRunId).toBe(request.runId);
+        expect(readBodyProps()?.saveStatus.kind).toBe('unsaved');
+        expect(definitionActions.update).not.toHaveBeenCalled();
+        expect(routerSpy.push).not.toHaveBeenCalled();
+        await screen.unmount();
+    });
+
     it('keeps the editor mounted while the composer collects Run inputs', async () => {
         const { WorkflowEditorHostScreen } = await import('./WorkflowEditorHostScreen');
         const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new' }} />);
