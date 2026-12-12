@@ -804,8 +804,9 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         const installationProof = signMachineInstallationProof({
             payload: { version: 1, installationId, machineId, accountId }, privateKey: installation.secretKey,
         });
+        const machineToken = await auth.createToken(accountId, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
         const registration = await app.inject({ method: 'POST', url: '/v1/machines', headers: {
-            authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+            authorization: `Bearer ${machineToken}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
         }, payload: { id: machineId, installationId, installationPublicKey: encodeBase64(installation.publicKey, 'base64url'),
             installationProof, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
             metadata: encodePlainMachineStoredContent({ host: 'registry-seam', platform: process.platform, arch: process.arch,
@@ -817,7 +818,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
             authorizeRequest: request => authorizeMachineRpcRequest(request, { machineId,
                 resolveCustodianAccountId: async () => accountId, resolveInstallationId: () => installationId,
                 verifyMachineAdmission: input => verifyMachineRpcAdmissionCurrent({ ...input,
-                    privateKey: installation.secretKey, daemonToken: token, serverHttpBaseUrl: origin }),
+                    privateKey: installation.secretKey, daemonToken: machineToken, serverHttpBaseUrl: origin }),
             }),
         });
         manager = rpcManager;
@@ -855,7 +856,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
             resolvePluginProjectionExecutionOriginContext: () => ({ serverIdentityId, machineId }),
         });
         const machineSocket = ioClient(origin, { path: '/v1/updates/', transports: ['websocket'], autoConnect: false,
-            reconnection: false, auth: { token, clientType: 'machine-scoped', machineId, installationId,
+            reconnection: false, auth: { token: machineToken, clientType: 'machine-scoped', machineId, installationId,
                 installationPublicKey: encodeBase64(installation.publicKey, 'base64url'), installationProof,
                 ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
             },
@@ -1306,8 +1307,9 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
             privateKey: installation.secretKey });
         let machineSocket: Socket | undefined;
         try {
+            const machineToken = await auth.createToken(accountId, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
             const registered = await app.inject({ method: 'POST', url: '/v1/machines', headers: {
-                authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+                authorization: `Bearer ${machineToken}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
             }, payload: { id: machineId, installationId, installationPublicKey: encodeBase64(installation.publicKey, 'base64url'),
                 installationProof, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
                 metadata: encodePlainMachineStoredContent({ host: 'registry-update-seam', platform: process.platform,
@@ -1322,7 +1324,7 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
                 authorizeRequest: request => authorizeMachineRpcRequest(request, { machineId,
                     resolveCustodianAccountId: async () => accountId, resolveInstallationId: () => installationId,
                     verifyMachineAdmission: input => verifyMachineRpcAdmissionCurrent({ ...input,
-                        privateKey: installation.secretKey, daemonToken: token, serverHttpBaseUrl: origin }),
+                        privateKey: installation.secretKey, daemonToken: machineToken, serverHttpBaseUrl: origin }),
                 }),
             });
             registerExternalActionRpcHandler(rpcManager, { machineId, currentServerId: origin, currentServerHttpBaseUrl: origin,
@@ -1334,7 +1336,7 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
                 executor,
             });
             machineSocket = ioClient(origin, { path: '/v1/updates/', transports: ['websocket'], autoConnect: false,
-                reconnection: false, auth: { token, clientType: 'machine-scoped', machineId, installationId,
+                reconnection: false, auth: { token: machineToken, clientType: 'machine-scoped', machineId, installationId,
                     installationPublicKey: encodeBase64(installation.publicKey, 'base64url'), installationProof,
                     ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
                 },
