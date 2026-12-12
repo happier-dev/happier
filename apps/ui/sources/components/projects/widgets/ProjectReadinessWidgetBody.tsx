@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
+import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import type { ProjectReadinessFactV1, ProjectReadinessReadInputV1 } from '@happier-dev/protocol/projects/readinessV1';
 import type { ProjectSurfaceTargetV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -67,6 +68,11 @@ export function ProjectReadinessWidgetBody(props: Readonly<{ target: ProjectSurf
   const selected = chosenEnvironmentId !== null
     ? collection.snapshot.value?.items.find(item => item.environment.id === chosenEnvironmentId) : undefined;
   const environment = selected?.environment;
+  const deploymentEnvironment = React.useMemo<DeploymentEnvironmentRefV1 | null>(() => environment ? {
+    serverId: environment.serverId,
+    projectSourceId: environment.projectSourceId,
+    environmentId: environment.id,
+  } : null, [environment?.serverId, environment?.projectSourceId, environment?.id]);
   const input = React.useMemo<ProjectReadinessReadInputV1 | null>(() => environment?.controllerMachineId && projectId ? {
     serverId: environment.serverId, machineId: environment.controllerMachineId, projectId,
     environments: [{ environmentId: environment.id, expectedRevision: environment.revision }],
@@ -111,6 +117,7 @@ export function ProjectReadinessWidgetBody(props: Readonly<{ target: ProjectSurf
           diagnosticCode={readiness.failureCode} /> : null}
         {!readiness.result && readiness.pending ? <SurfaceStateCard kind="loading" size="line" title={t('projects.readiness.loading')} /> : null}
         {readiness.result ? <ReadinessFacts key={environment!.id} facts={readiness.result.facts}
+          deploymentEnvironment={deploymentEnvironment!}
           serverId={environment!.serverId} projectId={projectId} environmentId={environment!.id}
           machineId={environment!.controllerMachineId!} lifetime={lifetime} testID={props.testID} /> : null}
       </>}
@@ -139,7 +146,8 @@ function ReadinessFacts(props: Omit<React.ComponentProps<typeof ReadinessFact>, 
   </>;
 }
 
-function ReadinessFact(props: Readonly<{ fact: ProjectReadinessFactV1; serverId: string; projectId: string;
+function ReadinessFact(props: Readonly<{ fact: ProjectReadinessFactV1; deploymentEnvironment: DeploymentEnvironmentRefV1;
+  serverId: string; projectId: string;
   environmentId: string; machineId: string; lifetime: ServerAccountScopeLifetime | null; testID: string }>) {
   const { theme } = useUnistyles();
   const router = useRouter();
@@ -187,8 +195,9 @@ function ReadinessFact(props: Readonly<{ fact: ProjectReadinessFactV1; serverId:
       <SectionActionButton testID={`${props.testID}.ask`} title={t('projects.readiness.askAgent')} icon="sparkle"
         loading={investigation.pending} onPress={() => { void investigation.investigate(); }} />
     </View> : null}
-    {openingChecks ? <AddCheckSetup testID={`${props.testID}.checkSetup`} onClose={() => setOpeningChecks(false)}
+    {openingChecks && props.lifetime ? <AddCheckSetup testID={`${props.testID}.checkSetup`} onClose={() => setOpeningChecks(false)}
       lifetime={props.lifetime}
+      deploymentEnvironment={props.deploymentEnvironment}
       seed={subjectStarterEventSeed('addCheck', { subject: { kind: 'environment', environmentId: props.environmentId,
         machineId: props.machineId }, controllerMachineId: props.machineId })} /> : null}
     {investigation.showOutcome && investigation.outcome ? <InvestigationOutcomeBanner outcome={investigation.outcome}

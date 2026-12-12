@@ -31,7 +31,7 @@ installDisconnectedServerSocketBoundary();
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { createPluginSurfaceDestinationNavigationBinding, PluginSurfaceDestinationNavigationBindingProvider } = await import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation');
 const { SelectionListFilterChip } = await import('@/components/ui/selectionList/SelectionListFilterChips');
-const { TriggerPopover } = await import('@/components/workflows/triggers/TriggerPopover');
+const { AddCheckSetup } = await import('@/components/projects/deployments/AddCheckSetup');
 const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
 const { AccountNoticeInvestigationBoundary } = await import('@/hooks/inbox/AccountNoticeInvestigationProvider');
 const { ProjectReadinessWidgetBody } = await import('./ProjectReadinessWidgetBody');
@@ -221,16 +221,25 @@ it('opens the provider native surface in the current Project navigation scope wi
 });
 
 it('opens the existing Health Event editor for the exact source and controller before any write', async () => {
-  const { screen } = await readinessScreen([{ kind: 'alerts', owner: 'alertSources', environmentId: 'staging',
+  const { screen, identity } = await readinessScreen([{ kind: 'alerts', owner: 'alertSources', environmentId: 'staging',
     status: 'actionNeeded', reason: 'health_alerts_required' }]);
   try {
     await vi.waitFor(() => expect(screen.findByTestId('readiness.alerts.fix')).toBeTruthy());
     await act(async () => screen.pressByTestId('readiness.alerts.fix'));
-    await vi.waitFor(() => expect(screen.findByType(TriggerPopover).props).toMatchObject({ machineId: 'controller',
-      initialEventSeed: { sourceInstanceId: createHealthCheckSourceInstanceIdV1({ kind: 'environment', environmentId: 'staging' }),
-        monitoringMachineId: 'controller', setupInput: { v: 1, subject: { kind: 'environment', environmentId: 'staging' } } } }));
-    await act(async () => screen.findByType(TriggerPopover).props.onRequestClose());
-    expect(screen.findAllByType(TriggerPopover)).toEqual([]);
+    const setup = screen.findByType(AddCheckSetup);
+    expect(setup.props.lifetime.isCurrent()).toBe(true);
+    expect(setup.props.deploymentEnvironment).toEqual({
+      serverId: identity,
+      projectSourceId: 'project',
+      environmentId: 'staging',
+    });
+    expect(setup.props.seed).toMatchObject({
+      sourceInstanceId: createHealthCheckSourceInstanceIdV1({ kind: 'environment', environmentId: 'staging' }),
+      monitoringMachineId: 'controller',
+      setupInput: { v: 1, subject: { kind: 'environment', environmentId: 'staging' } },
+    });
+    await act(async () => setup.props.onClose());
+    expect(screen.findAllByType(AddCheckSetup)).toEqual([]);
     expect(homes.requests.filter(request => (request.method === 'POST' && new URL(request.path, 'https://home.test').pathname === '/v1/sessions') || request.path.includes('/v1/actions/workflow.trigger.add'))).toEqual([]);
   } finally { await screen.unmount(); }
 });
