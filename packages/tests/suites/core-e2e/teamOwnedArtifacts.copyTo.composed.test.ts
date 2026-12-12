@@ -2,10 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { BOT_TEMPLATE_DRAFT_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
+import { BotTemplateDraftResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionSchemasV1';
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -86,5 +90,66 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
             .toHaveLength(1);
         expect(await reviewed(reader, read, { id: copy.id })).toMatchObject({ status: 'present', profile: copy });
         expect(await reviewed(author, read, { id: original.id })).toEqual(before);
+
+        const teamBefore = await reviewed(reader, read, { id: copy.id });
+        const personal = { ...copy, id: randomUUID(), name: 'My release notes' };
+        fixture.takeRequestObservations();
+        expect(await reviewed(reader, create, { profile: personal, expectedRevision: 'absent' }))
+            .toMatchObject({ status: 'updated', id: personal.id });
+        expect(await reviewed(reader, read, { id: personal.id })).toMatchObject({ status: 'present', profile: personal });
+        expect(await reviewed(reader, read, { id: copy.id })).toEqual(teamBefore);
+        expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'POST' && path === '/v1/artifacts'))
+            .toHaveLength(1);
+    });
+
+    describe('release-bound Bot template', () => {
+        let machine: Awaited<ReturnType<TeamSetupFFixture['enrollDaemon']>>;
+        let original: ReturnType<typeof BotTemplateDraftResultV1Schema.parse>;
+        const content = { v: 1, identity: { name: 'Release evidence Bot', description: '' },
+            instructions: { markdown: 'Read the release evidence before reporting.' }, memoryRules: [], skills: [],
+            needs: { software: [], connectedAccounts: [], mcpServers: [] } };
+
+        async function startDraftSource() {
+            const started = await author.executeAsPerson('session.spawn_new', { executionTarget: machine.target,
+                directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' } });
+            if (!started.ok) throw new Error(`Bot template source refused: ${started.errorCode}`);
+            const birth = SessionSpawnNewActionResultV1Schema.parse(started.result);
+            if (birth.type !== 'success') throw new Error(`Bot template source settled ${birth.type}`);
+            return { serverId: fixture.serverId, sessionId: birth.sessionId };
+        }
+
+        beforeAll(async () => {
+            machine = await fixture.enrollDaemon(author);
+            const sourceSessionRef = await startDraftSource();
+            const drafted = await author.executeAsPerson(BOT_TEMPLATE_DRAFT_ACTION_ID_V1, { sourceSessionRef, content });
+            if (!drafted.ok) throw new Error(`Personal draft refused: ${drafted.errorCode}`);
+            original = BotTemplateDraftResultV1Schema.parse(drafted.result);
+        }, 0);
+
+        it('returns an unreleased personal draft through the Bot template Action', async () => {
+            expect(original.summary.identity).toEqual(content.identity);
+            expect(await author.executeAsPerson('template.preview', { source: { kind: 'artifact', serverId: fixture.serverId,
+                artifactId: original.draftArtifactId } })).toMatchObject({ ok: false, errorCode: 'invalid_request' });
+        });
+
+        it.fails('copies portable template content as a new Team draft without creating a release (PC-TEAM U2)', async () => {
+            const sourceSessionRef = await startDraftSource();
+            fixture.takeRequestObservations();
+            const drafted = await author.executeAsPerson(BOT_TEMPLATE_DRAFT_ACTION_ID_V1, {
+                sourceSessionRef, owner: { kind: 'team', teamId }, content,
+            });
+            if (!drafted.ok) throw new Error(`Team draft refused: ${drafted.errorCode}`);
+            const copy = BotTemplateDraftResultV1Schema.parse(drafted.result);
+            expect(copy.draftArtifactId).not.toBe(original.draftArtifactId);
+            expect(copy).toMatchObject({ sourceSessionRef, summary: original.summary });
+            const writes = fixture.takeRequestObservations().filter(({ method, path }) =>
+                ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && path.startsWith('/v1/artifacts'));
+            expect(writes).toEqual([expect.objectContaining({ method: 'POST', path: '/v1/artifacts' })]);
+            expect(ArtifactActionOutputSchemasV1['artifact.get'].parse(await reviewed(reader, 'artifact.get', {
+                artifactId: copy.draftArtifactId,
+            })).artifact.id).toBe(copy.draftArtifactId);
+            expect(await author.executeAsPerson('template.preview', { source: { kind: 'artifact', serverId: fixture.serverId,
+                artifactId: copy.draftArtifactId } })).toMatchObject({ ok: false, errorCode: 'invalid_request' });
+        });
     });
 });

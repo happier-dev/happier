@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamMemberMutationResultV1Schema } from '@happier-dev/protocol/teams/membership';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
 
@@ -30,11 +34,13 @@ async function invoke(account: Account, actionId: ActionId, input: unknown) {
 describe('Team Artifact key custody through Team membership and Account erasure', () => {
   let fixture: TeamSetupFFixture;
   let homeAdmin: Account;
+  const testDir = run.testDir('team-key-continuity');
 
   beforeAll(async () => {
     fixture = await startTeamSetupFFixture({
-      testDir: run.testDir('team-key-continuity'),
+      testDir,
       dbProvider: 'sqlite',
+      personActionSurface: 'coreAction',
       observeActionRequests: true,
     });
     homeAdmin = await fixture.createAccount('erasure-administrator');
@@ -120,6 +126,28 @@ describe('Team Artifact key custody through Team membership and Account erasure'
     expect((await open(laterMember, artifactId)).body).toBe(body('Surviving admin edit'));
     expect((await open(survivor, artifactId)).body).toBe(body('Surviving admin edit'));
     expect(keyCommits()).toEqual([]);
+
+    const native = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'separate-machine-custody'),
+      captureEnvironmentKeys: [], logFullStdin: false });
+    const machine = await fixture.enrollDaemon(outsider, { env: { HAPPIER_CLAUDE_PATH: native.executablePath } });
+    expect(await outsider.executeAsPerson('machines.access.grant.set', {
+      ...machine.target, principal: { kind: 'account', accountId: accountId(laterMember) }, level: 'view',
+    })).toMatchObject({ ok: true, result: { kind: 'saved' } });
+    const readGrant = () => laterMember.execute('machines.access.grants.list', machine.target);
+    const access = await readGrant();
+    if (access.ok && MachineAccessGrantsListResponseV1Schema.parse(access.result).access?.accessState === 'key_pending') {
+      await outsider.executeAsPerson('machines.access.prepareKeys', machine.target);
+    }
+    expect(await readGrant()).toMatchObject({ ok: true, result: { access: { accessState: 'ready' } } });
+    const opened = await laterMember.executeAsPerson('session.spawn_new', { executionTarget: machine.target,
+      directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' } });
+    if (!opened.ok) throw new Error(`The later member's Session refused: ${opened.errorCode}`);
+    const session = SessionSpawnNewActionResultV1Schema.parse(opened.result);
+    if (session.type !== 'success') throw new Error(`The later member's Session settled ${session.type}`);
+    const result = await fixture.executeSessionMcpAction(laterMember, { sessionId: session.sessionId, logPath: native.logPath },
+      'artifact.get', { artifactId }, { sendPrompt: laterMember.executeAsPerson });
+    expect(result).toMatchObject({ ok: true, result: { artifact: { body: body('Surviving admin edit') } } });
+    expect(await invoke(outsider, 'artifact.get', { artifactId })).toEqual({ artifact: null });
   });
 
   it.fails('refuses the last usable keyholder’s removal until a qualified successor can independently open (Team U2)', async () => {
