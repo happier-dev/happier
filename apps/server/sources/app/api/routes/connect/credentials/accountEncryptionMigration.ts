@@ -286,7 +286,7 @@ export async function matchConnectedServicesAccountEncryptionMigrationPostStateI
             const identity = resolveLegacyServiceAccountTokenIdentityFields({
                 serviceId: prepared.item.serviceId,
                 profileId: prepared.item.profileId,
-                credentialKind: prepared.item.metadata?.kind ?? "oauth",
+                credentialKind: prepared.mutation.metadata.kind,
             });
             const ref = {
                 service: {

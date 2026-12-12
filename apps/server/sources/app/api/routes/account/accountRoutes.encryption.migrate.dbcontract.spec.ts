@@ -34,6 +34,8 @@ import {
     type AccountEncryptionMigrateRequest,
     type AccountEncryptionMigrateUnsignedRequest,
 } from "@happier-dev/protocol";
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 
 import {
     db,
@@ -42,6 +44,8 @@ import {
 } from "@/storage/db";
 import { initEncrypt } from "@/modules/encrypt";
 import { auth } from "@/app/auth/auth";
+import { createAccountSignInInTx } from "@/app/auth/accountSignIns";
+import { inTx } from "@/storage/inTx";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { enableErrorHandlers } from "@/app/api/utils/enableErrorHandlers";
 import {
@@ -114,6 +118,7 @@ const TARGET_SESSION_OWNER_METADATA =
 
 const requireFromHere = createRequire(import.meta.url);
 const createdAccountIds = new Set<string>();
+const migrationSignIns = new Map<string, string>();
 
 function resolveContractProviderFromEnv(): NativeDbProvider {
     const raw = (
@@ -1142,12 +1147,23 @@ async function readFixtureState(
     };
 }
 
+async function mintMigrationBearer(accountId: string): Promise<string> {
+    // The migration route requires a device sign-in with no Machine binding.
+    const signInId = migrationSignIns.get(accountId) ?? await inTx(tx => createAccountSignInInTx(tx, {
+        accountId, kind: "account", notify: false,
+    }));
+    migrationSignIns.set(accountId, signInId);
+    return await auth.createToken(accountId, undefined, {
+        signIn: { existing: signInId }, kind: "account", authority: "present_user",
+    });
+}
+
 async function injectMigration(
     app: ReturnType<typeof createTestApp>,
     accountId: string,
     payload: Record<string, unknown>,
 ) {
-    const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+    const token = await mintMigrationBearer(accountId);
     return await app.inject({
         method: "POST",
         url: "/v1/account/encryption/migrate",
@@ -1192,6 +1208,7 @@ function signPlainToE2eeMigrationRequest(
 async function cleanupCreatedAccounts(): Promise<void> {
     const accountIds = [...createdAccountIds];
     createdAccountIds.clear();
+    migrationSignIns.clear();
     if (accountIds.length === 0) return;
     const where = { accountId: { in: accountIds } };
     await db.connectedServiceUsageSource.deleteMany({
@@ -1332,6 +1349,52 @@ describe(
 
         it("refuses a legacy mode switch with null-only retained Settings history (ENCHIST null-only)", async () => {
             await exerciseNullOnlySettingsHistoryLegacyTransitionContract({ trackAccount: accountId => { createdAccountIds.add(accountId); } });
+        });
+
+        it('commits converted Discussion reaction facts and verifies exact post-state on replay', async () => {
+            const fixture = await createMigrationFixture();
+            const accountId = fixture.account.id;
+            const expectedTitleContent = { t: 'encrypted' as const, c: 'sealed-title' };
+            const expectedContent = { t: 'encrypted' as const, c: 'sealed-discussion-message' };
+            const contentKey = new Uint8Array(32).fill(13);
+            const sourceDataKey = sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey: contentKey,
+                recipientPublicKey: new Uint8Array(fixture.account.contentPublicKey!),
+                randomBytes: length => new Uint8Array(length).fill(29),
+            });
+            const discussion = await db.discussion.create({ data: { ownerAccountId: accountId, createdByAccountId: accountId,
+                encryptionMode: 'e2ee', dataEncryptionKey: sourceDataKey, titleContent: expectedTitleContent,
+                creationLocalId: randomUUID(), creationEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'A'.repeat(43) },
+                lastMessageAt: new Date(), messageSeq: 1,
+                messages: { create: { localId: randomUUID(), authorAccountId: accountId, seq: 1, content: expectedContent,
+                    requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'A'.repeat(43) } } },
+            }, include: { messages: { select: { id: true } } } });
+            const identity = { targetKind: 'discussion_message' as const, targetId: discussion.messages[0]!.id, actorId: accountId };
+            const reaction = { kind: 'unicode' as const, emoji: '👍' };
+            const expected = { ...identity, equalityToken: deriveMessageReactionEqualityTokenV1(identity, reaction, contentKey),
+                encryptedPayload: { t: 'encrypted' as const, c: 'sealed-reaction' } };
+            const replacement = { ...identity, equalityToken: deriveMessageReactionEqualityTokenV1(identity, reaction, null),
+                encryptedPayload: { t: 'plain' as const, v: reaction } };
+            await db.messageReaction.create({ data: expected });
+            const base = buildMigrationRequest(fixture);
+            const item = { discussionId: discussion.id, expectedDataEncryptionKey: privacyKit.encodeBase64(sourceDataKey),
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, expectedTitleContent, titleContent: { t: 'plain' as const, v: { v: 1, title: 'Discussion' } },
+                messages: [{ id: identity.targetId, expectedContent,
+                    content: { t: 'plain' as const, v: { v: 1, parts: [{ t: 'text', text: 'Message' }] } },
+                    reactions: [{ expected, replacement }],
+                }], recipientKeyEnvelopes: [],
+            };
+            const stale = await injectMigration(app, accountId, { ...base, discussions: { items: [{ ...item,
+                messages: item.messages.map(message => ({ ...message, reactions: [] })),
+            }] } });
+            expect(stale.statusCode, stale.body).toBe(400);
+            expect(await db.messageReaction.findFirstOrThrow({ where: identity })).toMatchObject(expected);
+            const request = { ...base, discussions: { items: [item] } };
+            const response = await injectMigration(app, accountId, request);
+            expect(response.statusCode, response.body).toBe(200);
+            expect(await db.messageReaction.findFirstOrThrow({ where: identity })).toMatchObject(replacement);
+            const replay = await injectMigration(app, accountId, request);
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(replay.json()).toEqual(response.json());
         });
 
         it("reseals all retained Settings history without losing versions or timestamps (ENCHIST)", async () => {
