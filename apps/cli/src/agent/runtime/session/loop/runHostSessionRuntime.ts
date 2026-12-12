@@ -64,7 +64,7 @@ import { resolveModelDisplayName } from '@happier-dev/protocol/models/descriptor
 import { clearSessionExplicitStopV1FromMetadata, readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import type { SessionModelMutationScopeV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { WORKFLOW_STEP_INPUT_EVENT_MESSAGE, isSessionContextOnlyHostInput } from '@/session/shared/sessionTurnLifecycle';
-import { createWorkflowOriginContextInputPort } from '@/agent/runtime/session/contextOnly/workflowOriginInput';
+import { createWorkflowOriginContextInputPort, type WorkflowOriginDeliveryReader } from '@/agent/runtime/session/contextOnly/workflowOriginInput';
 import { readSessionWorkflowOriginBinding } from '@/api/session/snapshotSync';
 import { createWorkflowRunStorageClient } from '@/daemon/workflows/workflowRunStorageClient';
 import { readAppliedParentConnectedServices } from '@/daemon/controlClient';
@@ -2162,25 +2162,58 @@ async function runHostedSessionRuntime(
   };
   const readWorkflowInputPort = (): HostContextOnlyInputPort | undefined => {
     if (config.hostContextOnlyInput) return config.hostContextOnlyInput;
-    // Restricted ephemeral runners have no Account authority and are not persistent origin Sessions.
-    if (!accountCredentials || !workflowAccountId) return undefined;
     const originSessionId = currentLifecycleSession.sessionId;
+    const protectedOrigin = protectedRequesterLaunch?.projection.sessionId === originSessionId;
+    if (!protectedOrigin && (!accountCredentials || !workflowAccountId)) return undefined;
     if (currentWorkflowInput?.sessionId !== originSessionId) {
-      currentWorkflowInput = { sessionId: originSessionId, port: createWorkflowOriginContextInputPort({
+      const deliverWorkflowOrigin = async (demand: import('@/agent/runtime/session/process/workflowOriginDaemonProtocol').WorkflowOriginDaemonDemand,
+        signal: AbortSignal) => {
+        if (currentLifecycleSession.sessionId !== originSessionId || !daemonTurnContributionsBridge?.deliverWorkflowOrigin) {
+          throw new Error('workflow_origin_delivery_unavailable');
+        }
+        return await daemonTurnContributionsBridge.deliverWorkflowOrigin(demand, signal);
+      };
+      const admittedOwner: WorkflowOriginDeliveryReader = {
+        async readPage(cursor, signal) {
+          const page = await deliverWorkflowOrigin({ kind: 'page', ...(cursor === undefined ? {} : { cursor }) }, signal);
+          if (page.kind !== 'page') throw new Error('workflow_origin_delivery_unavailable');
+          const workers = page.workers.map(worker => {
+            if (worker.update.workerKind !== 'workflow_run') throw new Error('workflow_origin_delivery_unavailable');
+            return { ...worker, update: worker.update };
+          });
+          return { ...page, workers };
+        },
+        async isStepDeliverable(localInputId, offer, signal) {
+          const result = await deliverWorkflowOrigin({ kind: 'step_current', localInputId, offer }, signal);
+          return result.kind === 'step_current' && result.current;
+        },
+        async reportStepWithdrawn(localInputId, offer, signal) {
+          await deliverWorkflowOrigin({ kind: 'step_withdrawn', localInputId, offer }, signal);
+        },
+        async isWorkerCurrent(worker, signal) {
+          const result = await deliverWorkflowOrigin({ kind: 'worker_current', worker }, signal);
+          return result.kind === 'worker_current' && result.current;
+        },
+      };
+      const token = protectedOrigin ? runtimeAuthority.sessionCredentials.token : accountCredentials?.token;
+      if (!token) return undefined;
+      const owner = protectedOrigin ? { admittedOwner } : accountCredentials && workflowAccountId ? {
         accountId: workflowAccountId, originSessionId, machineId,
-        storage: createWorkflowRunStorageClient({ token: accountCredentials.token, machineId }),
-        readOriginBinding: () => readSessionWorkflowOriginBinding({ token: accountCredentials.token, sessionId: originSessionId }),
-        resolveEncryption: async (signal) => await resolveAutomationWorkerAccountEncryption({
-          token: accountCredentials.token, credentials: accountCredentials, signal,
+        resolveEncryption: async (signal: AbortSignal) => await resolveAutomationWorkerAccountEncryption({
+          token, credentials: accountCredentials, signal,
         }),
+      } : null;
+      if (!owner) return undefined;
+      currentWorkflowInput = { sessionId: originSessionId, port: createWorkflowOriginContextInputPort({
+        ...owner,
+        storage: createWorkflowRunStorageClient({ token, machineId }),
+        readOriginBinding: () => readSessionWorkflowOriginBinding({ token, sessionId: originSessionId }),
         readDispatchFact: async (localInputId, signal) => {
           if (currentLifecycleSession.sessionId !== originSessionId) throw new Error('workflow_origin_session_changed');
           return await readWorkflowDispatchFact(localInputId, signal);
         },
         onDispatchedInput: (input) => workflowStepWithdrawal.observeWorkflowStepDispatched(input),
-        onError: (error) => logger.debug(`${config.uiLogPrefix} Workflow origin context unavailable`, {
-          error: error instanceof Error ? error.message : 'unknown_error',
-        }),
+        onError: () => logger.warnLocalFile(`${config.uiLogPrefix} Workflow origin context unavailable`, { originSessionId }),
         deliveryWake: sessionFollowWake.workflowOrigin,
       }) };
     }

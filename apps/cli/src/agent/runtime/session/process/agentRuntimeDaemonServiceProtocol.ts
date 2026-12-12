@@ -1,3 +1,4 @@
+import { WorkflowOriginDaemonDemandSchema, WorkflowOriginDaemonResultSchema } from './workflowOriginDaemonProtocol';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { z } from 'zod/mini';
 import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
@@ -194,6 +195,7 @@ export type RunnerAdmittedFacts = z.infer<typeof AdmittedFactsSchema>;
 
 const SESSION_IDENTITY_OPERATIONS = [
   z.strictObject({ kind: z.literal('admitted_facts.read'), demand: AdmittedFactsDemandSchema }),
+  z.strictObject({ kind: z.literal('workflow_origin.delivery'), demand: WorkflowOriginDaemonDemandSchema }),
   z.strictObject({ kind: z.literal('connected_account.identity.observe'),
     observation: asHostProtocolZod(AgentSessionConnectedAccountIdentityObservedEventV1Schema) }),
   z.strictObject({ kind: z.literal('native_realtime.input.admit'), admission: NativeRealtimeInputAdmissionV1Schema }),
@@ -438,6 +440,7 @@ export const AgentRuntimeDaemonServiceRequestV1Schema: z.ZodMiniType<AgentRuntim
 function createSessionIdentityResultSchemas() {
   return [
     z.strictObject({ kind: z.literal('admitted_facts'), facts: AdmittedFactsSchema }),
+    z.strictObject({ kind: z.literal('workflow_origin.delivery'), delivery: WorkflowOriginDaemonResultSchema }),
     z.strictObject({ kind: z.literal('connected_account.identity.observed') }),
     z.strictObject({ kind: z.literal('native_realtime.input.admission'), admission: NativeRealtimeInputAdmissionV1Schema }),
     z.strictObject({ kind: z.literal('native_realtime.input.retired') }),

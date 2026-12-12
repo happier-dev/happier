@@ -38,6 +38,10 @@ type DaemonAgentRuntimeAgentCompositionContributions = Extract<
  * This contract is independent of the retired whole-runtime session bridge.
  */
 export type DaemonAgentRuntimeTurnContributionsBridge = Readonly<{
+    deliverWorkflowOrigin?(
+        demand: import('./workflowOriginDaemonProtocol').WorkflowOriginDaemonDemand,
+        signal: AbortSignal,
+    ): Promise<import('./workflowOriginDaemonProtocol').WorkflowOriginDaemonResult>;
     readAdmittedFacts?(demand: RunnerAdmittedFactsDemand, signal?: AbortSignal): Promise<RunnerAdmittedFacts>;
     observeConnectedAccountIdentity?(observation: Extract<AgentSessionRuntimeEventV1,
         { kind: 'connected-account-identity-observed' }>, options?: Readonly<{ signal?: AbortSignal }>): Promise<void>;

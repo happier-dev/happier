@@ -34,6 +34,21 @@ describe('Agent runtime daemon-owned session facets protocol', () => {
     expect(AgentRuntimeDaemonServiceResponseV1Schema.parse(response)).toEqual(response);
   });
 
+  it('admits exact Workflow origin delivery without Account or Session overrides', () => {
+    const operation = { kind: 'workflow_origin.delivery', demand: { kind: 'page' } };
+    expect(AgentRuntimeDaemonServiceRequestV1Schema.parse(request(operation)).operation).toEqual(operation);
+    expect(AgentRuntimeDaemonServiceRequestV1Schema.safeParse(request({ ...operation,
+      demand: { ...operation.demand, originSessionId: 'sibling' },
+    })).success).toBe(false);
+
+    const delivery = { kind: 'page', steps: [], workers: [], incomplete: false };
+    const response = { ok: true, result: { kind: 'workflow_origin.delivery', delivery } };
+    expect(AgentRuntimeDaemonServiceResponseV1Schema.parse(response)).toEqual(response);
+    expect(AgentRuntimeDaemonServiceResponseV1Schema.safeParse({ ...response,
+      result: { ...response.result, delivery: { ...delivery, accountContentRoot: 'excess' } },
+    }).success).toBe(false);
+  });
+
   it('transports the exact host request cause with its turn admission witness', () => {
     const actionRequestAttributionV1 = { requestRef: 'input-1',
       requester: { serverId: 'home', accountId: 'bob' },

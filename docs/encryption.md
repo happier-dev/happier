@@ -1260,6 +1260,12 @@ and reads the current Settings. The host keeps Pending conservative and hides
 Ready preview text until it has a current projection. Reconnect recovers the
 exact Session transcript and snapshot without an Account changes cursor.
 
+For a protected originating Session, the daemon qualifies the retained
+Workflow content with its current Account authority. The Session receives the
+frozen step input or selected worker update through the authenticated local
+Session channel. The origin still checks the exact transcript for dispatch
+and acknowledges only the accepted worker revision.
+
 When the daemon resumes a protected Session from retained custody, it verifies
 the Session, Home and Machine installation before reopening Account Settings.
 For the same authenticated Account and predecessor key, it can open Settings

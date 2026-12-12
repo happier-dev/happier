@@ -17,7 +17,10 @@ import {
   type WorkflowRunRecipientCensusResponseV1,
   type WorkflowRunSummaryV1,
 } from '@happier-dev/protocol';
-import { createWorkflowOriginContextInputPort } from './workflowOriginInput';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { createWorkflowOriginContextInputPort, createWorkflowOriginDeliveryReader } from './workflowOriginInput';
 import { createSessionFollowWakeSignal, publishSessionFollowWakeInvalidation } from '../follow/sessionFollowWakeSignal';
 
 describe('origin workflow current-state pull', () => {
@@ -388,13 +391,18 @@ describe('origin workflow current-state pull', () => {
     }
   });
 
-  it.each(['available', 'missing', 'wrong-run'] as const)('opens only the census-bound Run key for an E2EE origin (%s)', async (keyState) => {
+  it.each(['available', 'protected-host', 'missing', 'wrong-run'] as const)('opens only the census-bound Run key for an E2EE origin (%s)', async (keyState) => {
+    const contentRoot = randomBytes(32);
+    const publicKey = await deriveAccountXWingDraft11PublicKey(contentRoot);
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-      material: { type: 'legacy', secret: randomBytes(32) } });
+      material: { type: 'legacy', secret: randomBytes(32), contentRoot } });
     const encryption: AvailableE2eeAutomationAccountEncryptionV1 = { kind: 'available', material,
       witness: { mode: 'e2ee', version: 1,
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) } };
-    const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption, randomBytes });
+    const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption, randomBytes, census: {
+      ...plainCensus, encryptionMode: 'e2ee', ownerAccountCurrentness: encryption.witness,
+      ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(publicKey), bindingFingerprint: computeContentPublicKeyFingerprint(publicKey) },
+    } });
     if (prepared.runCrypto.mode !== 'e2ee') throw new Error('expected E2EE workflow run crypto');
     const ownerEnvelope = prepared.recipientKeyEnvelopes[0]!.encryptedDataKey;
     const census: WorkflowRunRecipientCensusResponseV1 = { ...plainCensus,
@@ -420,26 +428,81 @@ describe('origin workflow current-state pull', () => {
         attempt: '0', logicalInvocationRecordId: 'producer', result: 'Run-key protected result' } });
     const errors: unknown[] = [];
     const operations: string[] = [];
-    const port = createWorkflowOriginContextInputPort({ ...dispatchBoundary, accountId, originSessionId: 'origin', machineId: 'machine',
+    const localInputId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId, invocationRecordId: 'step' });
+    const stepIndex = { ...producerIndex, id: 'step', lifecycle: 'admitting' };
+    const stepEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      ...prepared.runCrypto, randomBytes,
+      binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: stepIndex.id,
+        sequence: stepIndex.sequence, parentRecordId: stepIndex.parentRecordId, memberOrdinal: stepIndex.memberOrdinal, attempt: stepIndex.attempt },
+      progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step',
+        invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: stepIndex.id,
+        input: { document: { text: 'Authored input', references: [], attachments: [] }, input: [], renderedText: 'Frozen protected input' },
+        resultContract: { kind: 'text' }, execution: { kind: 'session', sessionId: 'origin', localInputId },
+      },
+    }));
+    let stepPending = keyState === 'protected-host';
+    let acknowledgedRevision = 0;
+    const ownerOptions = { accountId, originSessionId: 'origin', machineId: 'machine',
       resolveEncryption: async () => encryption,
       // Only the storage network boundary is replaced; recipient-key opening and all codecs are real.
-      storage: { execute: async (operation) => {
+      storage: { execute: async (operation: import('@/daemon/workflows/workflowRunStorageClient').WorkflowRunStorageOperation) => {
         operations.push(operation.operation);
         if (operation.operation === 'run-key.census') return census;
         if (operation.operation === 'delivery.pull' || operation.operation === 'get') {
-          const snapshot = { run, acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(accepted),
-            resultEnvelope: serializeWorkflowStoredContentEnvelopeV1(final) };
+          const snapshot = {
+            run: stepPending ? { ...run, state: 'running', originDeliveryAckRevision: null }
+              : { ...run, originDeliveryAckRevision: acknowledgedRevision },
+            acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(accepted),
+            resultEnvelope: stepPending ? null : serializeWorkflowStoredContentEnvelopeV1(final),
+            hasOriginInputCandidates: stepPending,
+          };
           return operation.operation === 'get' ? snapshot : { runs: [snapshot] };
+        }
+        if (operation.operation === 'invocations.list') return { invocations: [stepIndex],
+          progressEnvelopesByInvocationId: { [stepIndex.id]: stepEnvelope } };
+        if (operation.operation === 'invocations.current' || (operation.operation === 'invocations.get' && operation.invocationId === stepIndex.id)) {
+          return { invocation: { index: stepIndex, contentEnvelope: stepEnvelope } };
         }
         if (operation.operation === 'invocations.get') return { invocation: { index: producerIndex,
           contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(producer) } };
         throw new Error('unexpected origin mutation');
-      } }, onError: error => { errors.push(error); } });
-    const input = (await port.prepareWorkerUpdates!({ signal: new AbortController().signal, maxUtf8Bytes: 65536 }))[0] ?? null;
-    if (keyState === 'available') {
+       } }, onError: (error: unknown) => { errors.push(error); } };
+    const hostAccountReads: string[] = [];
+    const port = createWorkflowOriginContextInputPort({
+      ...dispatchBoundary,
+      ...ownerOptions,
+      ...(keyState === 'protected-host' ? {
+        resolveEncryption: async () => ({ kind: 'retry' as const, witness: encryption.witness }),
+        storage: { execute: async operation => {
+          hostAccountReads.push(operation.operation);
+          if (operation.operation === 'delivery.ack' && operation.runId === runId && typeof operation.revision === 'number') {
+            acknowledgedRevision = operation.revision;
+            return { acknowledgedRevision };
+          }
+          throw new Error('protected Session cannot read Account Workflow content');
+        } },
+        admittedOwner: createWorkflowOriginDeliveryReader(ownerOptions),
+      } : {}),
+    });
+    const signal = new AbortController().signal;
+    if (keyState === 'protected-host') {
+      expect(await port.take(signal)).toMatchObject({ kind: 'workflow_step', localInputId,
+        text: 'Frozen protected input', workflowInvocation: { runId, invocationRecordId: stepIndex.id } });
+      expect(await port.isWorkflowStepDeliverable({ localInputId })).toBe(true);
+      stepPending = false;
+    }
+    const input = (await port.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 }))[0] ?? null;
+    if (keyState === 'available' || keyState === 'protected-host') {
       expect(input).toMatchObject({ update: { result: 'Run-key protected result' } });
+      expect(hostAccountReads).toEqual([]);
       if (!input) throw new Error('expected current encrypted result');
-      expect(await input.recheckAdmission(new AbortController().signal)).toBe(true);
+      expect(await input.recheckAdmission(signal)).toBe(true);
+      if (keyState === 'protected-host') {
+        input.acknowledgeAccepted();
+        expect(await port.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 })).toEqual([]);
+        expect(acknowledgedRevision).toBe(run.revision);
+        expect(hostAccountReads).toEqual(['delivery.ack']);
+      }
       expect(errors).toEqual([]);
     } else {
       expect(input).toBeNull();

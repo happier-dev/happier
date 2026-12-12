@@ -13644,7 +13644,8 @@ export async function startDaemonSessionControlRuntime(
         },
         dispatch: async (request, context) => {
           const { sessionId, runner, trackedSession } = context;
-          if (request.operation.kind === 'admitted_facts.read') {
+          if (request.operation.kind === 'admitted_facts.read' || request.operation.kind === 'workflow_origin.delivery') {
+            const operation = request.operation;
             const unavailable = { ok: false as const, error: { code: 'requester_admitted_facts_unavailable',
               message: 'Requester Session facts are unavailable' } };
             const requester = trackedSession?.requesterSessionRuntimeContext;
@@ -13660,7 +13661,16 @@ export async function startDaemonSessionControlRuntime(
             if (currentOrigin?.machineId !== bootstrap.attribution.machineId
               || currentOrigin.serverIdentityId !== bootstrap.homeServerIdentityId || !await isCurrent()) return unavailable;
             const serverHttpBaseUrl = normalizeServerHttpBaseUrl(bootstrap.serverHttpBaseUrl);
-            const demand = request.operation.demand;
+            if (operation.kind === 'workflow_origin.delivery') {
+              const signal = context.signal;
+              if (!signal) return unavailable;
+              const { deliverAdmittedWorkflowOrigin } = await import('../agentRuntime/deliverAdmittedWorkflowOrigin');
+              return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => deliverAdmittedWorkflowOrigin({
+                sessionId, machineId: params.machineId, serverHttpBaseUrl, demand: operation.demand,
+                bootstrap, signal, isCurrent,
+              }));
+            }
+            const demand = operation.demand;
             if (demand.kind === 'session_home') {
               return { ok: true as const, result: { kind: 'admitted_facts' as const, facts: {
                 kind: 'session_home' as const, homeServerIdentityId: bootstrap.homeServerIdentityId, serverHttpBaseUrl,

@@ -249,6 +249,11 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
                 if (!bridge?.observeConnectedAccountIdentity) throw new Error('connected_account_identity_observation_unavailable');
                 await bridge.observeConnectedAccountIdentity(observation, options);
             },
+            async deliverWorkflowOrigin(demand, signal) {
+                const bridge = requireClaimed().daemonTurnContributionsBridge;
+                if (!bridge?.deliverWorkflowOrigin) throw new Error('workflow_origin_delivery_unavailable');
+                return await bridge.deliverWorkflowOrigin(demand, signal);
+            },
             async readAdmittedFacts(demand, signal) {
                 const bridge = requireClaimed().daemonTurnContributionsBridge;
                 if (!bridge?.readAdmittedFacts) throw new Error('requester_admitted_facts_unavailable');
@@ -1224,6 +1229,21 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                     if (response.result.kind !== 'connected_account.identity.observed') {
                         throw new Error('connected_account_identity_observation_unavailable');
                     }
+                },
+                async deliverWorkflowOrigin(demand, signal) {
+                    const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({
+                        authority: expectedAuthority,
+                        createRequest: token => ({ v: 1,
+                            context: { token, sessionId: expectedAuthority.sessionId,
+                                ...(input.executionRunSnapshot ? { executionRunSnapshotId: input.executionRunSnapshot.snapshotId } : {}) },
+                            operation: { kind: 'workflow_origin.delivery', demand } }),
+                        signal: AbortSignal.any([lifetime.signal, signal]),
+                    });
+                    if (!response.ok) throw new Error(response.error.code);
+                    if (response.result.kind !== 'workflow_origin.delivery' || response.result.delivery.kind !== demand.kind) {
+                        throw new Error('workflow_origin_delivery_unavailable');
+                    }
+                    return response.result.delivery;
                 },
                 async readAdmittedFacts(demand, signal) {
                     const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({
