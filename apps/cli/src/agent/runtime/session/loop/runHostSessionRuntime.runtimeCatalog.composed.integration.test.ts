@@ -16,7 +16,8 @@ import { createScopedRuntimeActionSettingsProvider } from '@/settings/scopedRunt
 import { extractAssistantTextSnapshotFromAcpMessage } from '@/api/session/turns/extractAssistantTextSnapshot';
 import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
 import { configuration, reloadConfiguration } from '@/configuration';
-import { clearDaemonStateForTestTeardown, readSettings, writeSettings, writeDaemonState } from '@/persistence';
+import { bindRequesterSessionCredentialScope, clearDaemonStateForTestTeardown, readSettings, writeSettings, writeDaemonState } from '@/persistence';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { encodeAccountArtifactListCursor } from '@/api/artifacts/accountArtifactStore';
@@ -1126,6 +1127,42 @@ async function useShellBridgeRuntimeFixture(config: HostSessionRuntimeConfig) {
 }
 
 describe('runHostSessionRuntime', () => {
+  it('uses the admitted requester Machine for eager hosted startup', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-runtime-requester-machine-'));
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    env.patch({ HAPPIER_HOME_DIR: home });
+    reloadConfiguration();
+    try {
+      await updateMachineRegistration(() => ({ machineId: 'ambient-machine' }));
+      writeDaemonState({ pid: process.pid, httpPort: 1, startedAt: Date.now(), startedWithCliVersion: 'test', controlToken: 'test-token' });
+      const sessionId = 'machine-admission-session';
+      const machineId = 'admitted-machine';
+      const harness = createHarness(sessionId);
+      const credentials = bindRequesterSessionCredentialScope(harness.opts.credentials, {
+        serverId: configuration.activeServerId, serverHttpBaseUrl: configuration.apiServerUrl,
+        requesterSession: { sessionId, homeServerIdentityId: 'srv_fixture', attribution: {
+          serverId: configuration.activeServerId, accountId: 'runtime-catalog-account', machineId, installationId: 'installed',
+        } },
+      });
+      const reachedSessionTransport = new Error('Reached Session transport');
+      harness.config.beforeInitializeSession = undefined;
+      const initializeBackendRunSessionFn = async ({ metadata }: InitializeBackendRunSessionOptions) => {
+        expect(metadata.machineId).toBe(machineId);
+        throw reachedSessionTransport;
+      };
+
+      await expect(runHostSessionRuntime({ ...harness.opts, credentials, startedBy: 'daemon', directory: home,
+        existingSessionId: sessionId, admittedMachineId: machineId,
+      }, harness.config, { ...harness.deps, initializeBackendApiContextFn: undefined, createSessionMetadataFn: undefined,
+        initializeBackendRunSessionFn,
+      })).rejects.toBe(reachedSessionTransport);
+    } finally {
+      env.restore();
+      reloadConfiguration();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it.each(['current', 'released-predecessor'] as const)(
     'commits named model changes on %s Home, including repeated transitions',
     async (home) => {

@@ -4716,6 +4716,7 @@ function createCanonicalHostSessionRuntimeRunOptions(
     : null;
   return {
     credentials: opts.credentials,
+    ...(opts.admittedMachineId !== undefined ? { admittedMachineId: opts.admittedMachineId } : {}),
     ...(opts.initialAccess !== undefined ? { initialAccess: opts.initialAccess } : {}),
     ...(opts.primaryTeamId !== undefined ? { primaryTeamId: opts.primaryTeamId } : {}),
     ...(opts.teamCredentialBindings !== undefined ? { teamCredentialBindings: opts.teamCredentialBindings } : {}),
