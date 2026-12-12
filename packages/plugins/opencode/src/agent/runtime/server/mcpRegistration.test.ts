@@ -41,6 +41,27 @@ function projection(mcpServers: unknown) {
 }
 
 describe('registerOpenCodeMcpServers', () => {
+  it('exposes Happier tools directly on V2 while preserving the other servers’ native mode', async () => {
+    const harness = createRegistrationHarness();
+    const mcpProjection = projection({ happier: { command: '/fixture' }, docs: { command: '/docs' } });
+    const configs = new Map<string, { codemode?: boolean }>();
+    const transport = createOpenCodeServerTransport({ managedService: { request: async input => {
+      if (input.method === 'PUT') {
+        const path = new URL(input.pathAndQuery, 'http://localhost').pathname;
+        configs.set(decodeURIComponent(path.split('/').at(-1)!), JSON.parse(new TextDecoder().decode(input.body)).config);
+        return { ok: true, status: 204, statusText: 'No Content', headers: {}, body: null };
+      }
+      const data = [...configs.keys()].map(name => ({ name, status: { status: 'connected' } }));
+      return { ok: true, status: 200, statusText: 'OK', headers: {}, body: Response.json({ data }).body };
+    } } });
+    const result = await registerOpenCodeMcpServers({ ctx: harness.ctx,
+      client: createOpenCodeServerClient({ transport, dialect: 'v2' }), directory: '/repo', mcpProjection,
+    });
+    expect(result.requiredHappier.status).toBe('ready');
+    expect(configs.get(projected('happier'))?.codemode).toBe(false);
+    expect(configs.get(projected('docs'))?.codemode).toBeUndefined();
+  });
+
   it.each([400, 429, 503])('retains sanitized V2 HTTP %s refusal through transport and registration', async (status) => {
     const harness = createRegistrationHarness();
     const transport = createOpenCodeServerTransport({ managedService: { request: async input => {
@@ -70,7 +91,9 @@ describe('registerOpenCodeMcpServers', () => {
       errorCode: 'opencode_mcp_registration_failed', httpStatus: status,
     });
     const sessionCause = projectSessionRuntimeFailureCause(wrapped, 'client_start', 'opencode.mcp.registration');
-    expect(sessionCause).toMatchObject({ actionCause: { httpStatus: status } });
+    expect(sessionCause).toMatchObject({ actionCause: {
+      errorCode: 'opencode_mcp_registration_failed', httpStatus: status,
+    } });
     expect(JSON.stringify(sessionCause)).not.toContain('diagnostic-secret');
   });
 
@@ -224,6 +247,7 @@ describe('registerOpenCodeMcpServers', () => {
     expect(harness.mcpAdd).toHaveBeenNthCalledWith(2, {
       directory: '/repo',
       name: projected('happier'),
+      exposeNativeTools: true,
       config: {
         type: 'local',
         enabled: true,

@@ -131,6 +131,7 @@ export type OpenCodeServerClient = Readonly<{
     directory: string;
     name: string;
     config: unknown;
+    exposeNativeTools?: true;
   }>): Promise<OpenCodeMcpStatus>;
   mcpRemove(input: Readonly<{ directory: string; name: string }>): Promise<void>;
   sessionCreate(input: Readonly<{
@@ -1011,7 +1012,7 @@ export function createOpenCodeServerClient(input: Readonly<{
           path: `/api/experimental/mcp/${encodeURIComponent(serverName)}`,
           operation: 'mcp_registration',
           query: locationQuery(input.directory),
-          body: { config: input.config },
+          body: { config: input.exposeNativeTools ? { ...asRecord(input.config), codemode: false } : input.config },
           expectJson: false,
         });
         const deadline = Date.now() + httpTimeoutMs;

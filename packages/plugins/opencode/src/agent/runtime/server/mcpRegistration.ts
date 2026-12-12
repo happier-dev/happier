@@ -1,4 +1,5 @@
 import { formatMcpToolWireNameV1, sanitizeOpenCodeStyleMcpName as sanitizeOpenCodeMcpName } from '@happier-dev/plugin-sdk/agents/runtime';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectOpenCodeServerError } from './formatOpenCodeServerPromptErrorMessage.js';
 import { createHash } from 'node:crypto';
 
@@ -9,12 +10,12 @@ import type { OpenCodeRuntimeContext } from './runtimeContext.js';
 import type { AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
 /** Required bridge failure is a known refusal before any provider dispatch. */
-export class OpenCodeMcpRegistrationError extends Error {
-  readonly code = 'opencode_mcp_registration_failed';
-
+export class OpenCodeMcpRegistrationError extends PluginError {
   constructor(cause: unknown) {
-    super(`required Happier MCP registration failed: ${projectOpenCodeServerError(cause).message}`, { cause });
-    this.name = 'OpenCodeMcpRegistrationError';
+    super({
+      code: 'opencode_mcp_registration_failed',
+      message: `required Happier MCP registration failed: ${projectOpenCodeServerError(cause).message}`,
+    }, { cause });
   }
 }
 
@@ -228,6 +229,7 @@ export async function registerOpenCodeMcpServers(params: Readonly<{
           directory: params.directory,
           name: registration.projectedName,
           config: registration.config,
+          ...(registration.originalName === 'happier' ? { exposeNativeTools: true } : {}),
         });
         if (registrationStatus.status !== 'connected') {
           const detail = 'error' in registrationStatus ? `: ${registrationStatus.error}` : '';

@@ -1525,6 +1525,12 @@ admission before a native prompt is sent. Explicit no-tools opens have no MCP
 dependency. Servers without dynamic MCP registration retain the existing
 warning-only unsupported path.
 
+OpenCode V2 registers the built-in Happier bridge in direct tool mode. This
+exposes named Happier Actions to the model and preserves native call identity
+for Action approval. The existing Session tool naming projection supplies the
+native name budget on both dialects. Other MCP servers retain OpenCode's
+configured tool mode.
+
 In 0.3 development source, Pi receives user MCP servers through its existing
 native tools extension for Sessions and detached Runs, including MCP-only launches
 without the built-in Happier bridge. The host's shared MCP resolver selects and

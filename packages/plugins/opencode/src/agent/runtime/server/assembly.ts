@@ -327,8 +327,7 @@ export async function createOpenCodeServerRuntimeAssembly(
     );
     let mcpServers = configuredMcpServers;
     let toolAliasPrefix: string | undefined;
-    // V2 has no registration route; retain its established unsupported capability path.
-    if (dialectDetection.dialect !== 'v2' && params.mcpService?.resolveToolNaming) {
+    if (params.mcpService?.resolveToolNaming) {
       const required = initialProjection.registrations.find(registration => registration.originalName === 'happier');
       if (required) {
         const naming = await params.mcpService.resolveToolNaming({ serverName: 'happier',
