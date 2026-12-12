@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { AccountLimitsV1, PlanDefinitionV1 } from '@happier-dev/protocol';
+import type { AccountLimitsV1, AccountPlanResponseV1, PlanDefinitionV1 } from '@happier-dev/protocol';
 
 import { t } from '@/text';
 
@@ -25,18 +25,18 @@ const limits = (overrides: Partial<AccountLimitsV1>): AccountLimitsV1 => ({
 
 const plan = (id: string, amountMinor: number, pins: number): PlanDefinitionV1 => ({
     id,
-    name: id === 'lite' ? 'Lite' : 'Plus',
+    name: id === 'pro' ? 'Pro' : 'Plus',
     limits: limits({ pinnedSessions: pins }),
     prices: [{ interval: 'month', amountMinor, currency: 'usd' }],
 });
 
 describe('planSurfaceCopy', () => {
     it('draws exactly the offered plans, with Free only when the server publishes base limits', () => {
-        const lite = plan('lite', 299, 100);
         const plus = plan('plus', 699, 500);
+        const pro = plan('pro', 1900, 1_000);
 
-        const three = buildPlanLadder({ baseLimits: limits({ pinnedSessions: 50 }), plans: [lite, plus], currentPlanId: null });
-        expect(three.map((column) => column.id)).toEqual(['free', 'lite', 'plus']);
+        const three = buildPlanLadder({ baseLimits: limits({ pinnedSessions: 50 }), plans: [plus, pro], currentPlanId: null });
+        expect(three.map((column) => column.id)).toEqual(['free', 'plus', 'pro']);
         expect(three.map((column) => column.current)).toEqual([true, false, false]);
         expect(three[0]?.limits.pinnedSessions).toBe(50);
 
@@ -47,10 +47,10 @@ describe('planSurfaceCopy', () => {
     it('offers the next plan up from the current one and none above the top', () => {
         const ladder = buildPlanLadder({
             baseLimits: limits({}),
-            plans: [plan('lite', 299, 100), plan('plus', 699, 500)],
-            currentPlanId: 'lite',
+            plans: [plan('plus', 699, 500), plan('pro', 1900, 1_000)],
+            currentPlanId: 'plus',
         });
-        expect(nextPlanUp(ladder)?.id).toBe('plus');
+        expect(nextPlanUp(ladder)?.id).toBe('pro');
         expect(nextPlanUp(buildPlanLadder({ baseLimits: limits({}), plans: [plan('plus', 699, 500)], currentPlanId: 'plus' }))).toBeNull();
     });
 
@@ -84,22 +84,25 @@ describe('plan facts', () => {
         const ladder = buildPlanLadder({
             baseLimits: hosted({}),
             plans: [
-                priced('plus', 'Plus', 699, { sessionRetentionDays: 365, artifactStorageBytes: 5_000_000_000 }),
-                priced('pro', 'Pro · Always-On', 1900, { sessionRetentionDays: 365, includedManagedServers: 3, voiceMinutesPerMonth: 60 }),
+                priced('plus', 'Plus', 699, { sessionRetentionDays: 365, artifactStorageBytes: 5_000_000_000, includedServerMonitors: 5, voiceMinutesPerMonth: 20 }),
+                priced('pro', 'Pro · Always-On', 1900, { sessionRetentionDays: 365, includedManagedServers: 3, includedServerMonitors: 25, voiceMinutesPerMonth: 60 }),
             ],
             currentPlanId: 'plus',
         });
         const facts = planPrintFacts(ladder);
-        expect(facts.map((fact) => fact.id)).toEqual(['history', 'files', 'pins', 'servers', 'voice']);
+        expect(facts.map((fact) => fact.id)).toEqual(['history', 'files', 'pins', 'servers', 'monitors', 'voice']);
         const values = (columnId: string) => facts.map((fact) => fact.value(ladder.find((column) => column.id === columnId)!.limits));
-        expect(values('free')).toEqual(['30 days', '500 MB', '50', 'self-host', 'own key']);
-        expect(values('pro')).toEqual(['1 year', '500 MB', '50', '3', '60 min/mo']);
+        expect(values('free')).toEqual(['30 days', '500 MB', '50', 'self-host', 'self-host', 'own key']);
+        expect(values('plus')).toEqual(['1 year', '5 GB', '50', 'self-host', '5', '20 min/mo']);
+        expect(values('pro')).toEqual(['1 year', '500 MB', '50', '3', '25', '60 min/mo']);
     });
 
     it('says who every Happier Cloud plan is for, so a new catalog plan cannot ship without its line', async () => {
         const { HAPPIER_CLOUD_PLANS_CONFIG_V1: config, HAPPIER_CLOUD_FREE_LIMITS_V1 } = await import('@happier-dev/protocol/plans/happierCloudPlansCatalog');
         const { planAudienceLine } = await import('./planSurfaceCopy');
-        const ladder = buildPlanLadder({ baseLimits: HAPPIER_CLOUD_FREE_LIMITS_V1, plans: config.plans, currentPlanId: null });
+        // Lite left the ladder on 2026-12-12; the catalog change that removes it removes this filter.
+        const plans = config.plans.filter((entry) => String(entry.id) !== 'lite');
+        const ladder = buildPlanLadder({ baseLimits: HAPPIER_CLOUD_FREE_LIMITS_V1, plans, currentPlanId: null });
         const lines = ladder.map(planAudienceLine);
         expect(lines.every((line) => typeof line === 'string' && line.length > 0)).toBe(true);
         expect(new Set(lines).size).toBe(lines.length);
@@ -168,11 +171,12 @@ describe('plan facts', () => {
 
         // Pro and Plus both keep a year of history and 5 GB of files: neither is a change.
         const toPlus = planChangeRows(column('pro'), column('plus'));
-        expect(ids(toPlus.atRest)).toEqual(['pins', 'servers', 'voice']);
-        expect(ids(toPlus.more)).toEqual(['subagents', 'toolOutputs', 'machines', 'agents', 'monitors', 'alwaysOnEvents', 'voiceSessions', 'automationRuns', 'analytics', 'crawl', 'searchConsole', 'social']);
+        expect(ids(toPlus.atRest)).toEqual(['pins', 'servers', 'monitors', 'voice']);
+        // Plus talks one conversation at a time too once it includes voice minutes, so that row may or may not move.
+        expect(ids(toPlus.more).filter((id) => id !== 'voiceSessions')).toEqual(['subagents', 'toolOutputs', 'machines', 'agents', 'alwaysOnEvents', 'automationRuns', 'analytics', 'crawl', 'searchConsole', 'social']);
 
         const toFree = planChangeRows(column('pro'), column('free'));
-        expect(ids(toFree.atRest)).toEqual(['history', 'files', 'pins', 'servers', 'voice']);
+        expect(ids(toFree.atRest)).toEqual(['history', 'files', 'pins', 'servers', 'monitors', 'voice']);
 
         // Where none of the printed facts moves, the changes themselves are the list; one more change is not worth a disclosure.
         const base = column('plus');
@@ -184,6 +188,47 @@ describe('plan facts', () => {
 
         // The same limits change nothing.
         expect(planChangeRows(base, base)).toEqual({ atRest: [], more: [] });
+    });
+});
+
+describe('a Home that offers no hosted Voice', () => {
+    const plus = { ...plan('plus', 699, 500), limits: limits({ voiceMinutesPerMonth: 20, voiceConcurrentSessions: 1, includedServerMonitors: 5 }) };
+    const read: AccountPlanResponseV1 = {
+        plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: null, renews: true, graceEndsAt: null, overdue: false },
+        limits: plus.limits,
+        usage: { pinnedSessions: 1, artifactStorageBytes: 0 },
+        supporter: { active: false, since: null, number: null, recurringSince: null },
+        supporterRing: false,
+        quota: {
+            period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z',
+            meters: [
+                { metric: 'voice_seconds', used: 0, baseLimit: 1_200, granted: 0, limit: 1_200, remaining: 1_200 },
+                { metric: 'hosted_ingress_events', used: 3, baseLimit: 5_000, granted: 0, limit: 5_000, remaining: 4_997 },
+            ],
+        },
+        offers: { baseLimits: limits({}), graceDays: 90, plans: [plus], teams: null, supporter: null, portalUrl: null },
+    };
+    const facts = async (plan: AccountPlanResponseV1) => {
+        const { planCompareRows, planPrintFacts } = await import('./planSurfaceCopy');
+        const ladder = buildPlanLadder({ baseLimits: plan.offers!.baseLimits, plans: plan.offers!.plans, currentPlanId: 'plus' });
+        return [...planPrintFacts(ladder), ...planCompareRows(ladder)].map((fact) => fact.id);
+    };
+
+    it('names no voice minutes in the plans or the month, and keeps every other limit', async () => {
+        const { accountPlanOnHome } = await import('./planSurfaceCopy');
+        const { buildPlanQuotaGroups } = await import('./planQuotaRows');
+        const rows = (plan: AccountPlanResponseV1) => buildPlanQuotaGroups(plan, 'en').flatMap((group) => group.rows.map((row) => row.id));
+
+        expect(accountPlanOnHome(read, { hostedVoice: true })).toBe(read);
+        expect(await facts(read)).toEqual(expect.arrayContaining(['voice', 'voiceSessions', 'monitors']));
+        expect(rows(read)).toContain('voice_seconds');
+
+        const bare = accountPlanOnHome(read, { hostedVoice: false });
+        const ids = await facts(bare);
+        expect(ids).toContain('monitors');
+        expect(ids.filter((id) => id.startsWith('voice'))).toEqual([]);
+        expect(rows(bare)).toContain('hosted_ingress_events');
+        expect(rows(bare)).not.toContain('voice_seconds');
     });
 });
 
@@ -200,10 +245,10 @@ describe('Beta full plans (U3)', () => {
     it('carries a full plan into its ladder column and says a refused checkout is full', () => {
         const ladder = buildPlanLadder({
             baseLimits: null,
-            plans: [{ ...plan('plus', 699, 500), full: true }, plan('lite', 299, 100)],
+            plans: [{ ...plan('plus', 699, 500), full: true }, plan('pro', 1900, 1_000)],
             currentPlanId: null,
         });
-        expect(ladder.map((column) => [column.id, column.full])).toEqual([['plus', true], ['lite', false]]);
+        expect(ladder.map((column) => [column.id, column.full])).toEqual([['plus', true], ['pro', false]]);
         expect(formatPlanCheckoutActionError('plan_capacity_reached')).toBe(t('planSurface.planFullRefusal'));
         expect(t('planSurface.planFullRefusal')).not.toBe(formatPlanCheckoutActionError('checkout_open_failed'));
     });

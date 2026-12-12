@@ -33,7 +33,7 @@ const SUPPORTER_THANKS_PHONE_PASS_WIDTH_PX = 156;
 
 /**
  * The Supporter thank-you (plan 04 `sp2Sup.done`): the last step of the Supporter sheet, and a
- * one-step sheet of its own after Lite or Plus. The head thanks the person by name with their number;
+ * one-step sheet of its own after a paid plan. The head thanks the person by name with their number;
  * the pass turns over to that number in the rail the purchase showed it in (`SupporterPassMoment`, the
  * flow's signature moment), or over the words on a phone. Beside it, the perks the person controls
  * (the ring, on, and the credits opt-in); Done ends the flow in the footer.
@@ -42,7 +42,7 @@ const SUPPORTER_THANKS_PHONE_PASS_WIDTH_PX = 156;
  * Developer preview only flips a local value.
  */
 export function SupporterThanks(props: Readonly<{
-    /** The edition the pass prints: the plan bought (Lite, Plus) or the Supporter pack. */
+    /** The edition the pass prints: the plan bought (Plus, Pro) or the Supporter pack. */
     editionLabel?: string;
     /** Null keeps the pass blank until the number arrives; it turns over once it has assembled. */
     identity: SupporterPassIdentity | null;
@@ -139,7 +139,7 @@ const selectIconPerks = (entry: AccountPlanEntry) => hasSupporterPerks(entry.dat
 
 /**
  * The thank-you for this account's own purchase, whichever it was: the Supporter pack from its
- * sheet, or a Lite or Plus plan from the plans page. The number and the ring come from the account
+ * sheet, or a paid plan from the plans page. The number and the ring come from the account
  * plan read; the buyer's own flow turns the ring on once here, and only here, so a gift by someone
  * else never marks anyone (Decided 11).
  */
@@ -203,7 +203,7 @@ function SupporterThanksModal(props: CustomModalInjectedProps & Readonly<{ editi
 
 /**
  * Opens the thank-you as its own one-step sheet, after a purchase made outside the Supporter sheet
- * (Lite or Plus from the plans page). The Supporter sheet shows the same step in place instead.
+ * (a paid plan from the plans page). The Supporter sheet shows the same step in place instead.
  */
 export function showSupporterThanks(params: Readonly<{ editionLabel: string; profileName: string | null }>): void {
     Modal.show({

@@ -283,7 +283,7 @@ describe('HomeAdministrationPeopleScreen on a Home that sells plans', () => {
       .props.filter.model.availableFields.find(
         (field: { id: string }) => field.id === 'planId',
       ).valueOptions;
-    // Lite is in the Cloud catalog; this Home does not sell it, so it is not a choice.
+    // This Home's own plans under its own names, not the Cloud catalog's.
     expect(planChoices).toEqual([
       { value: 'free', label: 'Cloud Free' },
       { value: 'plus', label: 'Studio' },

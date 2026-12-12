@@ -18,6 +18,8 @@ import { Typography } from '@/constants/Typography';
  */
 export type PlanLimitMatrixColumn = Readonly<{ id: string; name: string }>;
 export type PlanLimitMatrixCells = 'text' | 'fields';
+/** `text`: where a limit's name stands. `above` gives the whole width to the plans (a phone). */
+export type PlanLimitMatrixLabels = 'beside' | 'above';
 
 /**
  * A field column's width: wide enough for the longest value a limit takes ("250,000", "No limit") in the field box,
@@ -29,6 +31,7 @@ export function PlanLimitMatrixHead(
   props: Readonly<{
     columns: readonly PlanLimitMatrixColumn[];
     cells?: PlanLimitMatrixCells;
+    labels?: PlanLimitMatrixLabels;
     /** Injected by `ItemGroup` for a `fields` head. */
     showDivider?: boolean;
     testID?: string;
@@ -59,7 +62,7 @@ export function PlanLimitMatrixHead(
   }
   return (
     <View style={[styles.textRow, styles.textHead]} testID={props.testID}>
-      <View style={styles.textLabel} />
+      {props.labels === 'above' ? null : <View style={styles.textLabel} />}
       {props.columns.map((column) => (
         <Text
           key={column.id}
@@ -82,6 +85,7 @@ export function PlanLimitMatrixRow(
     note?: React.ReactNode;
     columns: readonly PlanLimitMatrixColumn[];
     cells?: PlanLimitMatrixCells;
+    labels?: PlanLimitMatrixLabels;
     renderCell: (column: PlanLimitMatrixColumn) => React.ReactNode;
     /**
      * `fields`: the limit is still being read. The caller's placeholder (its own loading bars, in the label's two line
@@ -120,16 +124,23 @@ export function PlanLimitMatrixRow(
       </SectionContentRow>
     );
   }
+  const values = props.columns.map((column) => (
+    <React.Fragment key={column.id}>{props.renderCell(column)}</React.Fragment>
+  ));
+  if (props.labels === 'above') {
+    return (
+      <View style={styles.stackedRow} testID={props.testID}>
+        <Text style={styles.textLabelText}>{props.title}</Text>
+        <View style={styles.stackedValues}>{values}</View>
+      </View>
+    );
+  }
   return (
     <View style={styles.textRow} testID={props.testID}>
       <Text style={[styles.textLabel, styles.textLabelText]}>
         {props.title}
       </Text>
-      {props.columns.map((column) => (
-        <React.Fragment key={column.id}>
-          {props.renderCell(column)}
-        </React.Fragment>
-      ))}
+      {values}
     </View>
   );
 }
@@ -160,6 +171,18 @@ const styles = StyleSheet.create((theme) => ({
   textHead: {
     paddingTop: theme.space.s4,
     borderTopWidth: 0,
+  },
+  stackedRow: {
+    gap: theme.space.s2,
+    paddingVertical: theme.space.s8,
+    paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.border.default,
+  },
+  stackedValues: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: theme.space.s12,
   },
   textLabel: {
     flex: 1.4,

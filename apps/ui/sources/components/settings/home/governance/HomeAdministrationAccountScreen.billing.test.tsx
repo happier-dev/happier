@@ -442,7 +442,7 @@ describe('the billing sheets', () => {
       'home-billing-person-set-plan',
       'home-billing-set-plan-body',
     );
-    await press(screen, 'home-billing-set-plan-plan:lite');
+    await press(screen, 'home-billing-set-plan-plan:plus');
     await pressPrimary(screen);
 
     await waitForHomeGovernance(() =>
@@ -498,7 +498,7 @@ describe('the billing sheets', () => {
   it('shows a Home grant a Polar plan outranks, and ends only the grant (J08)', async () => {
     const GRANT_ENDS = Date.UTC(2027, 0, 4);
     const home = await addHome({
-      person: { ...polarPerson(), manualGrant: { planId: 'lite', endsAt: GRANT_ENDS } },
+      person: { ...polarPerson(), manualGrant: { planId: 'plus', endsAt: GRANT_ENDS } },
     });
     harness.answer(home, CANCEL_PATH, {
       body: { kind: 'grant', revoked: 1, providerRecoveryNeeded: false },
@@ -534,9 +534,9 @@ describe('the billing sheets', () => {
         ...polarPerson(),
         effective: { planId: 'pro', source: 'manual', endsAt: GRANT_ENDS },
         manualGrant: { planId: 'pro', endsAt: GRANT_ENDS },
-        providerPlanAfterGrantEnds: 'lite',
+        providerPlanAfterGrantEnds: 'plus',
         providerPlans: [
-          { planId: 'lite', source, endsAt: RENEWS_AT, renews: true },
+          { planId: 'plus', source, endsAt: RENEWS_AT, renews: true },
         ],
       },
     });
@@ -550,7 +550,7 @@ describe('the billing sheets', () => {
     const changes = screen.tree.root
       .findAllByProps({ testID: 'home-billing-cancel-changes' })
       .find((node) => node.props.to?.id !== undefined)!;
-    expect([changes.props.from.id, changes.props.to.id]).toEqual(['pro', 'lite']);
+    expect([changes.props.from.id, changes.props.to.id]).toEqual(['pro', 'plus']);
   });
 
   it('lets an agent propose ending a grant and reaches the Home only after approval', async () => {
@@ -581,7 +581,7 @@ describe('the billing sheets', () => {
         effective: { planId: 'pro', source: 'manual', endsAt: GRANT_ENDS },
         manualGrant: { planId: 'pro', endsAt: GRANT_ENDS },
         providerPlans: [
-          { planId: 'lite', source: 'polar', endsAt: RENEWS_AT, renews: true },
+          { planId: 'plus', source: 'polar', endsAt: RENEWS_AT, renews: true },
         ],
       },
     });
@@ -704,7 +704,6 @@ describe('the plans a Home sells', () => {
 
     expect(hasTestId(screen, 'home-billing-set-plan-plan:plus')).toBe(true);
     expect(hasTestId(screen, 'home-billing-set-plan-plan:pro')).toBe(true);
-    expect(hasTestId(screen, 'home-billing-set-plan-plan:lite')).toBe(false);
     await press(screen, 'home-billing-set-plan-plan:plus');
     // What changes compares the Home's own number for Plus, not the catalog's.
     expect(hasTestId(screen, 'home-billing-set-plan-changes')).toBe(true);
@@ -885,7 +884,7 @@ describe('a person’s balances and the sheets that change them', () => {
   async function renderWithBalances(home: string) {
     const screen = await renderWithBilling(home);
     await waitForHomeGovernance(() =>
-      expect(hasTestId(screen, 'plan-quota-row-sandboxHours')).toBe(true),
+      expect(hasTestId(screen, 'plan-quota-row-sandboxMinutes')).toBe(true),
     );
     return screen;
   }
@@ -899,7 +898,7 @@ describe('a person’s balances and the sheets that change them', () => {
     const limitCells = screen.tree.root
       .findAll((node) => typeof node.props.row?.id === 'string' && typeof node.props.row?.fillPct === 'number')
       .map((node) => node.props.row.id as string);
-    expect([...new Set(limitCells)]).toEqual(['hosted_ingress_events', 'voice_seconds', 'backupVault', 'sandboxHours']);
+    expect([...new Set(limitCells)]).toEqual(['hosted_ingress_events', 'voice_seconds', 'backupVault', 'sandboxMinutes']);
     const plan = screen.tree.root.findByProps({ testID: 'home-billing-person' });
     const resets = plan.findAll((node) => node.props.testID === 'home-billing-person-resets' && typeof node.props.subtitle === 'string')[0]!;
     expect(resets.props.title).toBe(t('planSurface.reset.resetsTitle'));
@@ -931,7 +930,7 @@ describe('a person’s balances and the sheets that change them', () => {
     expect(voice.some((line) => line.includes('38') && line.includes('planSurface.quota.of'))).toBe(true);
     expect(
       says('home-billing-credits-row:sandbox_credits').some((line) =>
-        line.includes('planSurface.quotaLive.hoursLeft'),
+        line.includes('planSurface.quotaLive.minutesLeft'),
       ),
     ).toBe(true);
     expect(harness.requestsFor(PERSON_PATH)).toHaveLength(1);

@@ -113,7 +113,7 @@ describe('billing administration activity', () => {
         if (!isHomeBillingEvent(removed)) throw new Error('billing event');
         expect(presentHomeBillingLedgerEvent(removed)).toMatchObject({
             title: 'homeGovernance.billing.timeline.creditsRemoved',
-            amount: '−homeGovernance.billing.timeline.hours',
+            amount: '−homeGovernance.billing.timeline.minutes',
         });
         const role = HomeAdministrationEventV1Schema.parse({ ...base, action: 'account.role.set', summary: { from: 'member', to: 'admin' } });
         expect(isHomeBillingEvent(role)).toBe(false);

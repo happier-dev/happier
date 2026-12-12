@@ -230,7 +230,7 @@ export function HomeBillingPersonView(
     ],
   );
 
-  // This period's meters, then the balances the same read carries (sandbox hours, the Vault's estimate): the rows
+  // This period's meters, then the balances the same read carries (sandbox minutes, the Vault's estimate): the rows
   // the person's own Plan page draws from it. Resets held are a row of the plan, not a limit.
   const quotaRows = React.useMemo(() => {
     const quota = person?.quota ?? null;

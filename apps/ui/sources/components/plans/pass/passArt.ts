@@ -4,7 +4,7 @@
  *
  * The pass is an object, like an app icon: it keeps one material per edition whatever the app
  * theme, so these colours are deliberately not theme tokens. This file is their only home
- * (`apps/ui/AGENTS.md`, bounded art-directed exception). Graphite is Plus; paper is Lite and the
+ * (`apps/ui/AGENTS.md`, bounded art-directed exception). Graphite is Plus; paper is the
  * Supporter pack. Contrast of the pass's own text is set against these fixed grounds.
  *
  * The art is the first-open glyph field: the smile planet drawn in monospaced cells by luminance,

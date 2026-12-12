@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 
 import {
   homePlanLimitPath,
@@ -18,13 +19,13 @@ import {
   type HomePlansDraftEntry,
 } from './homePlansEditorModel';
 
-const LITE_PINS = homePlanLimitPath('lite', 'pinnedSessions');
+const PLUS_PINS = homePlanLimitPath('plus', 'pinnedSessions');
 const PRO_PINS = homePlanLimitPath('pro', 'pinnedSessions');
 const PLUS_FILES = homePlanLimitPath('plus', 'artifactStorageBytes');
 const PRO_SESSIONS = homePlanLimitPath('pro', 'sessionRetentionDays');
 const PRO_SERVERS = homePlanLimitPath('pro', 'includedManagedServers');
 const OVERRIDES = {
-  [LITE_PINS]: 150,
+  [PLUS_PINS]: 150,
   [PLUS_FILES]: 10_000_000_000,
   graceDays: 60,
 };
@@ -47,11 +48,9 @@ const text = (value: string): HomePlansDraftEntry => ({
 
 describe('homePlansEditorModel', () => {
   it('gives every plan a column and leaves out limits that have no plan fact', () => {
-    expect(fields.columns.map((column) => column.id)).toEqual([
-      'lite',
-      'plus',
-      'pro',
-    ]);
+    expect(fields.columns.map((column) => column.id)).toEqual(
+      HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.map((plan) => plan.id),
+    );
     expect(fields.sections.map((section) => section.id)).toEqual([
       'storage',
       'runs',
@@ -84,16 +83,16 @@ describe('homePlansEditorModel', () => {
   });
 
   it('treats a value typed back to the default as following the default again', () => {
-    // Lite pins are overridden to 150; the catalog says 100.
+    // Plus pins are overridden to 150; the catalog says 500.
     expect(
-      cellAt(LITE_PINS, draftOf({ [LITE_PINS]: text('100') })),
+      cellAt(PLUS_PINS, draftOf({ [PLUS_PINS]: text('500') })),
     ).toMatchObject({
       state: 'pendingReset',
-      change: { path: LITE_PINS, reset: true },
+      change: { path: PLUS_PINS, reset: true },
     });
     expect(
-      cellAt(LITE_PINS, draftOf({ [LITE_PINS]: text('') })).change,
-    ).toEqual({ path: LITE_PINS, reset: true });
+      cellAt(PLUS_PINS, draftOf({ [PLUS_PINS]: text('') })).change,
+    ).toEqual({ path: PLUS_PINS, reset: true });
     // The same number on a limit that already follows its default changes nothing.
     expect(
       cellAt(PRO_SERVERS, draftOf({ [PRO_SERVERS]: text('3') })),
@@ -102,8 +101,8 @@ describe('homePlansEditorModel', () => {
 
   it('stages "No limit" as a value, over an override and over a numeric default alike', () => {
     expect(
-      cellAt(LITE_PINS, draftOf({ [LITE_PINS]: { kind: 'noLimit' } })).change,
-    ).toEqual({ path: LITE_PINS, value: null });
+      cellAt(PLUS_PINS, draftOf({ [PLUS_PINS]: { kind: 'noLimit' } })).change,
+    ).toEqual({ path: PLUS_PINS, value: null });
     // Pro's pins default to the organization maximum (2635068aacc), so "No limit" there is a change too.
     expect(
       cellAt(PRO_PINS, draftOf({ [PRO_PINS]: { kind: 'noLimit' } })).change,
@@ -131,7 +130,7 @@ describe('homePlansEditorModel', () => {
 
   it('under Reset all sends only the edits made on top of it, and counts every limit that would move', () => {
     const draft = draftOf(
-      { [PRO_SERVERS]: text('5'), [LITE_PINS]: { kind: 'default' } },
+      { [PRO_SERVERS]: text('5'), [PLUS_PINS]: { kind: 'default' } },
       true,
     );
     expect(homePlansChangeInput(fields, draft, 'en')).toEqual({
@@ -152,8 +151,8 @@ describe('homePlansEditorModel', () => {
   it('drops an edit that changes nothing once its field is left, and keeps one that does', () => {
     const untouched = settleHomePlansDraftEntry(
       fields,
-      fieldAt(LITE_PINS),
-      draftOf({ [LITE_PINS]: text('150') }),
+      fieldAt(PLUS_PINS),
+      draftOf({ [PLUS_PINS]: text('150') }),
       'en',
     );
     expect(untouched.entries).toEqual({});
@@ -179,7 +178,7 @@ describe('homePlansEditorModel', () => {
       draftOf({
         [PRO_SERVERS]: text('5'),
         graceDays: text('90'),
-        [LITE_PINS]: text('150'),
+        [PLUS_PINS]: text('150'),
       }),
       'en',
     );

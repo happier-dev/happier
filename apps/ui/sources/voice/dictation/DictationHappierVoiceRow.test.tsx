@@ -229,8 +229,8 @@ describe('Dictation: Happier Voice', () => {
       monthlyIncludedSeconds: monthlyMinutes * 60,
       remainingSeconds: 18 * 60,
       packRemainingSeconds: packMinutes * 60,
-      planId: 'lite',
-    }), 'Lite');
+      planId: 'starter',
+    }), 'Starter');
 
     expect(row(screen, 'hosted').description).toBe(
       t('settingsVoice.pages.minutes.minLeft', { minutes: 18 }),

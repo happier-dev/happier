@@ -1564,7 +1564,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         teamFreeTierValue: ({ count }: { count: number }) => `最多 ${count} 人`,
         factSeat: "席位",
         seatLimitsOf: ({ plan }: { plan: string }) => `${plan} 限額`,
-        compareCurrentAndNext: "你目前的方案與下一級方案",
         referrals: {
             title: "好友推薦",
             copy: "複製推薦連結",
@@ -1623,7 +1622,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         ladderPins: '固定項目',
         ladderFiles: '檔案和產出物',
         audienceFree: "你自己的機器，或你自己的伺服器",
-        audienceLite: "日常同步和更長的歷史記錄",
         audiencePlus: "更大的專案和一整年的歷史記錄",
         audiencePro: "機器人、觸發器和伺服器，全天候運行",
         included: '包含',
@@ -1820,9 +1818,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             extraServers: '額外託管伺服器',
             extraServersSub: ({ count }: { count: string }) => `方案內 ${count} 台之外`,
             extraServersSubNone: '已加入你的方案',
-            sandbox: '沙盒時數',
+            sandbox: '沙盒分鐘數',
             sandboxSub: '託管沙盒額度',
-            hoursLeft: '小時剩餘',
+            minutesLeft: '分鐘剩餘',
         },
         reset: {
             titleAtLimit: ({ meter }: { meter: string }) => `你已用完本月的${meter}`,

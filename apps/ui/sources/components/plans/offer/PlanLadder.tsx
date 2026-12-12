@@ -30,6 +30,7 @@ import {
   PlanLimitMatrixHead,
   PlanLimitMatrixRow,
   PlanLimitMatrixValue,
+  type PlanLimitMatrixLabels,
 } from '../PlanLimitMatrix';
 
 export type PlanLadderProps = Readonly<{
@@ -267,14 +268,8 @@ export const PlanLadder = React.memo(function PlanLadder(
       </Pressable>
       {compareOpen ? (
         <CompareTable
-          heading={props.compact && props.columns.length > 2 && current && upgrade ? t('planSurface.compareCurrentAndNext') : undefined}
-          columns={
-            props.compact
-              ? props.columns.filter(
-                  (column) => column.current || column === upgrade,
-                )
-              : props.team?.seat ? [...props.columns, props.team.seat] : props.columns
-          }
+          labels={props.compact ? 'above' : 'beside'}
+          columns={!props.compact && props.team?.seat ? [...props.columns, props.team.seat] : props.columns}
         />
       ) : null}
     </View>
@@ -333,9 +328,12 @@ function sentenceStart(value: string): string {
   return value.charAt(0).toLocaleUpperCase() + value.slice(1);
 }
 
-/** Every limit the server sends, as plain text: a row name, then each plan's value, in the one plan-limit matrix. */
+/**
+ * Every limit the server sends, as plain text: a row name, then each plan's value, in the one plan-limit matrix. On a
+ * phone the name stands above its values, so every plan keeps a readable column.
+ */
 function CompareTable(
-  props: Readonly<{ columns: readonly PlanLadderColumn[]; heading?: string }>,
+  props: Readonly<{ columns: readonly PlanLadderColumn[]; labels: PlanLimitMatrixLabels }>,
 ) {
   const rows = planCompareRows(props.columns);
   const columns = props.columns.map((column) => ({
@@ -346,14 +344,14 @@ function CompareTable(
   const paid = new Set(props.columns.filter((column) => column.price).map((column) => column.id));
   return (
     <View style={styles.table} testID="plan-ladder-compare">
-      {props.heading ? <Text accessibilityRole="header" testID="plan-ladder-compare-heading" style={styles.compareHeading}>{props.heading}</Text> : null}
-      <PlanLimitMatrixHead columns={columns} />
+      <PlanLimitMatrixHead columns={columns} labels={props.labels} />
       {rows.map((row) => (
         <PlanLimitMatrixRow
           key={row.id}
           testID={`plan-ladder-compare-${row.id}`}
           title={row.title}
           columns={columns}
+          labels={props.labels}
           renderCell={(column) => (
             <PlanLimitMatrixValue quiet={planFactLeftToYou(row, limits.get(column.id)!)}>
               {sentenceStart(row.value(limits.get(column.id)!))}
@@ -366,6 +364,7 @@ function CompareTable(
         testID="plan-ladder-compare-supporter"
         title={t('planSurface.addOnSupporterTitle')}
         columns={columns}
+        labels={props.labels}
         renderCell={(column) => (
           <PlanLimitMatrixValue quiet={!paid.has(column.id)}>
             {paid.has(column.id) ? t('planSurface.included') : '—'}
@@ -395,9 +394,6 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     flexBasis: 0,
     minWidth: 0,
-    // The lab print's cell inset (plans-system r2 `.pc2`): its facts keep one line at 1440 px beside the settings rail;
-    // a longer locale's value wraps under itself rather than clipping.
-    paddingHorizontal: theme.space.s14,
   },
   cellStacked: {
     alignSelf: 'stretch',
@@ -476,12 +472,6 @@ const styles = StyleSheet.create((theme) => ({
   disclosureText: {
     ...Typography.variant('body'),
     color: theme.colors.text.secondary,
-  },
-  compareHeading: {
-    ...Typography.variant('reading'),
-    color: theme.colors.text.primary,
-    marginBottom: theme.space.s8,
-    paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
   },
   table: {
     marginBottom: theme.space.s8,

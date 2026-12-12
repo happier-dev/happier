@@ -6,8 +6,8 @@ import { PLAN_FACT_LIMIT_KEY, planCompareFactIds, planPrintFactIds } from './pla
 const cloudLimits = [HAPPIER_CLOUD_FREE_LIMITS_V1, ...HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.map((plan) => plan.limits)];
 
 describe('plan fact rows', () => {
-  it('prints the five facts every Cloud plan shares, in the ladder order', () => {
-    expect(planPrintFactIds(cloudLimits)).toEqual(['history', 'files', 'pins', 'servers', 'voice']);
+  it('prints the six facts every Cloud plan shares, in the ladder order', () => {
+    expect(planPrintFactIds(cloudLimits)).toEqual(['history', 'files', 'pins', 'servers', 'monitors', 'voice']);
   });
 
   it('compares every limit the Cloud catalog carries, the print facts included', () => {

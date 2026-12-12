@@ -35,11 +35,6 @@ const ladder = (currentPlanId: string | null) =>
       artifactStorageBytes: 500_000_000,
     }),
     plans: [
-      plan('lite', 'Lite', 299, {
-        sessionRetentionDays: 90,
-        toolOutputRetentionDays: 60,
-        artifactStorageBytes: 1_000_000_000,
-      }),
       plan('plus', 'Plus', 699, {
         sessionRetentionDays: 365,
         toolOutputRetentionDays: 90,
@@ -65,7 +60,7 @@ const rowText = (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) =
 describe('PlanLadder', () => {
   it('marks a full plan Beta full with no purchase, and keeps the current plan and moving down (U3)', async () => {
     const { PlanLadder } = await import('./PlanLadder');
-    const columns = ladder('plus').map((column) => (column.id === 'pro' || column.id === 'plus' || column.id === 'lite' ? { ...column, full: true } : column));
+    const columns = ladder('plus').map((column) => (column.id === 'pro' || column.id === 'plus' ? { ...column, full: true } : column));
     const screen = await renderScreen(
       <PlanLadder
         columns={columns}
@@ -82,7 +77,7 @@ describe('PlanLadder', () => {
     expect(screen.findAllByTestId('plan-ladder-full-pro').length).toBeGreaterThan(0);
     expect(screen.getTextContent()).toContain(t('planSurface.planFull'));
     expect(screen.findAllByTestId('plan-ladder-current-plus').length).toBeGreaterThan(0);
-    expect(screen.findAllByTestId('plan-ladder-move-lite').length).toBeGreaterThan(0);
+    expect(screen.findAllByTestId('plan-ladder-move-free').length).toBeGreaterThan(0);
     await screen.unmount();
   });
 
@@ -104,10 +99,10 @@ describe('PlanLadder', () => {
       screen.findHostByTestId('plan-ladder-fact-free-servers')?.props,
     ).toBeDefined();
     expect(screen.getTextContent()).toMatch(
-      /30 days[\s\S]*90 days[\s\S]*1 year/,
+      /30 days[\s\S]*1 year[\s\S]*1 year/,
     );
     expect(screen.getTextContent()).toMatch(
-      /self-host[\s\S]*self-host[\s\S]*self-host[\s\S]*3/,
+      /self-host[\s\S]*self-host[\s\S]*3/,
     );
     expect(screen.findHostByTestId('plan-ladder-compare')).toBeNull();
 
@@ -160,7 +155,7 @@ describe('PlanLadder', () => {
     expect(text).toMatch(/history[\s\S]*files[\s\S]*pins/);
     expect(text).not.toContain('Sessions');
     expect(text).not.toContain('Files and artifacts');
-    for (const id of ['free', 'lite', 'plus', 'pro']) {
+    for (const id of ['free', 'plus', 'pro']) {
       expect(screen.findHostByTestId(`plan-ladder-audience-${id}`)).not.toBeNull();
     }
     // A plan this app has no line for (a server's own plan) draws none rather than a guess.
@@ -190,14 +185,14 @@ describe('PlanLadder', () => {
       />,
     );
     expect(screen.findHostByTestId('plan-ladder-current-plus')).not.toBeNull();
-    expect(screen.findHostByTestId('plan-ladder-cta-lite')).toBeNull();
+    expect(screen.findHostByTestId('plan-ladder-cta-free')).toBeNull();
     await screen.pressByTestIdAsync('plan-ladder-cta-pro');
     expect(choose).toHaveBeenCalledWith('pro');
     await screen.pressByTestIdAsync('plan-ladder-move-free');
     expect(move).toHaveBeenCalledTimes(1);
   });
 
-  it('explains why the phone comparison shows the current plan and one upgrade', async () => {
+  it('compares every plan on a phone too, each limit naming itself above its values', async () => {
     const { PlanLadder } = await import('./PlanLadder');
     const screen = await renderScreen(
       <PlanLadder
@@ -212,8 +207,9 @@ describe('PlanLadder', () => {
       />,
     );
     await screen.pressByTestIdAsync('plan-ladder-compare-toggle');
-    expect(screen.findHostByTestId('plan-ladder-compare-heading')?.props.accessibilityRole).toBe('header');
-    expect(screen.getTextContent()).toContain('Your plan and the next');
+    // The person on the top plan had nothing beside their own column, and one on Free never saw Pro.
+    expect(rowText(screen, 'history')).toBe('Sessions | 30 days | 1 year | 1 year');
+    expect(rowText(screen, 'servers')).toBe('Managed servers | Self-host | Self-host | 3');
   });
 
   it('says a full paid Team is Beta full and still lets people set up Team Free (U3)', async () => {

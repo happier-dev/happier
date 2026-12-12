@@ -497,7 +497,7 @@ export function presentHomeBillingLedgerEvent(
                 title: event.summary.amount < 0 ? t('homeGovernance.billing.timeline.creditsRemoved') : t('homeGovernance.billing.timeline.creditsAdded'),
                 detail: [event.summary.meter === 'voice_seconds'
                     ? t('homeGovernance.billing.sheets.voiceMinutes')
-                    : t('homeGovernance.billing.sheets.sandboxHours'), ...tail].join(' · '),
+                    : t('homeGovernance.billing.sheets.sandboxMinutes'), ...tail].join(' · '),
             };
         case 'billing.resync':
             return {

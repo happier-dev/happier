@@ -277,19 +277,18 @@ export function formatHomeBillingResetAmount(
   return `+${NUMBER(amount, locale)}`;
 }
 
-/** A prepaid balance in its display unit: "140 min", "6.5 h". */
+/** A prepaid balance in minutes: "140 min". */
 export function formatHomeBillingCreditAmount(
   meter: PrepaidCreditMeter,
   amount: number,
   locale = getPreferredLanguage(),
 ): string {
-  const count = NUMBER(prepaidCreditToDisplay(meter, amount), locale);
-  return meter === 'voice_seconds'
-    ? t('homeGovernance.billing.timeline.minutes', { count })
-    : t('homeGovernance.billing.timeline.hours', { count });
+  return t('homeGovernance.billing.timeline.minutes', {
+    count: NUMBER(prepaidCreditToDisplay(meter, amount), locale),
+  });
 }
 
-/** A credit correction as a signed figure: "+100 min", "−2 h". */
+/** A credit correction as a signed figure: "+100 min", "−120 min". */
 export function formatHomeBillingCreditChange(
   meter: PrepaidCreditMeter,
   amount: number,
@@ -299,11 +298,7 @@ export function formatHomeBillingCreditChange(
     Math.abs(prepaidCreditToDisplay(meter, amount)),
     locale,
   );
-  const value =
-    meter === 'voice_seconds'
-      ? t('homeGovernance.billing.timeline.minutes', { count: display })
-      : t('homeGovernance.billing.timeline.hours', { count: display });
-  return `${amount < 0 ? '−' : '+'}${value}`;
+  return `${amount < 0 ? '−' : '+'}${t('homeGovernance.billing.timeline.minutes', { count: display })}`;
 }
 
 export function isPrepaidCreditMeter(

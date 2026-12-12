@@ -73,6 +73,21 @@ function lowering(several: boolean, nowMs: number, cloud: AccountPlanResponseV1)
     };
 }
 
+/** A Plus person's month: a sandbox balance left over, and the voice minutes their plan includes, where it does. */
+function plusMonth(plan: AccountLimitsV1, nowMs: number): NonNullable<AccountPlanResponseV1['quota']> {
+    const now = new Date(nowMs);
+    const voiceMinutes = plan.voiceMinutesPerMonth ?? 0;
+    return {
+        period: now.toISOString().slice(0, 7),
+        expiresAt: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString(),
+        live: {
+            connectedMachines: 2, concurrentAgents: 1, workflowRuns: 0, activeVoiceSessions: 0,
+            extraAlwaysOnServers: 0, sandboxAvailableMillicredits: 12_500,
+        },
+        meters: voiceMinutes > 0 ? [meter('voice_seconds', 6 * 60, voiceMinutes * 60)] : [],
+    };
+}
+
 function response(state: PlansSpecimenState, nowMs: number): AccountPlanResponseV1 {
     if (state === 'lowering-one' || state === 'lowering-several') {
         return lowering(state === 'lowering-several', nowMs, response('free', nowMs));
@@ -92,18 +107,19 @@ function response(state: PlansSpecimenState, nowMs: number): AccountPlanResponse
             offers: { baseLimits: null, graceDays: 0, plans: [], teams: null, supporter: supporterOffer, portalUrl: null },
         };
     }
-    const plus = state === 'plus';
+    const plus = state === 'plus' ? CLOUD_PLANS.find((plan) => plan.id === 'plus')! : null;
     return {
         plan: plus
-            ? { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: nowMs + 30 * DAY_MS, renews: true, graceEndsAt: null, overdue: false }
+            ? { id: plus.id, name: plus.name, via: 'account', source: 'polar', endsAt: nowMs + 30 * DAY_MS, renews: true, graceEndsAt: null, overdue: false }
             : null,
-        limits: plus ? CLOUD_PLANS[1]!.limits : limits({}),
-        usage: { pinnedSessions: 31, artifactStorageBytes: 1_200_000_000 },
+        limits: plus ? { ...plus.limits, serverMonitors: plus.limits.includedServerMonitors } : limits({}),
+        usage: { pinnedSessions: 31, artifactStorageBytes: 1_200_000_000, ...(plus?.limits.includedServerMonitors ? { serverMonitors: 2 } : {}) },
+        ...(plus ? { quota: plusMonth(plus.limits, nowMs) } : {}),
         supporter: plus
             ? { active: true, since: nowMs - 200 * DAY_MS, number: 43, recurringSince: nowMs - 200 * DAY_MS }
             : { active: false, since: null, number: null, recurringSince: null },
         ...(plus ? {} : { nextSupporterNumber: 43 }),
-        supporterRing: plus,
+        supporterRing: plus !== null,
         offers: {
             baseLimits: limits({}),
             graceDays: HAPPIER_CLOUD_PLANS_CATALOG_V1.config.graceDays,
@@ -132,5 +148,5 @@ export function PlansSpecimen(props: Readonly<{ state: PlansSpecimenState }>) {
         return { data: response(props.state, nowMs), status: 'ready', readAtMs: nowMs };
     }, [props.state]);
     const paidPlans = props.state !== 'selfhosted';
-    return <PlanSupporterBody plans={paidPlans} supporter entry={entry} paidPlans={paidPlans} isOfficialCloud={paidPlans} />;
+    return <PlanSupporterBody plans={paidPlans} supporter entry={entry} paidPlans={paidPlans} isOfficialCloud={paidPlans} hostedVoice />;
 }

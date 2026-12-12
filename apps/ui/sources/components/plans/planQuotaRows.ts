@@ -122,18 +122,23 @@ export function fromDisplayUnits(metric: PlanQuotaMetric, value: number): number
 /** A prepaid balance an Admin can correct: voice in seconds, sandbox in integer millicredits. */
 export type PrepaidCreditMeter = 'voice_seconds' | 'sandbox_credits';
 
-/** A prepaid balance as the person reads it: whole voice minutes, sandbox hours. */
+const SANDBOX_MILLICREDITS_PER_MINUTE = SANDBOX_MILLICREDITS_PER_STANDARD_HOUR / 60;
+
+/**
+ * A prepaid balance as the person reads it: whole minutes of voice or sandbox. Sandbox rounds to the nearest minute,
+ * because a minute is not a whole number of millicredits: 20 minutes added as 333 still read 20.
+ */
 export function prepaidCreditToDisplay(meter: PrepaidCreditMeter, amount: number): number {
   return meter === 'voice_seconds'
     ? toDisplayUnits('voice_seconds', amount)
-    : amount / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR;
+    : Math.round(amount / SANDBOX_MILLICREDITS_PER_MINUTE);
 }
 
-/** The ledger amount for a correction typed in display units (minutes, hours). */
+/** The ledger amount for a correction typed in minutes. */
 export function prepaidCreditFromDisplay(meter: PrepaidCreditMeter, value: number): number {
   return meter === 'voice_seconds'
     ? fromDisplayUnits('voice_seconds', value)
-    : Math.round(value * SANDBOX_MILLICREDITS_PER_STANDARD_HOUR);
+    : Math.round(value * SANDBOX_MILLICREDITS_PER_MINUTE);
 }
 
 const isPlanQuotaMetric = (meter: string): meter is PlanQuotaMetric =>
@@ -307,7 +312,7 @@ export function buildQuotaMonthRows(
 /**
  * The balances a quota read carries beside its month meters, in one place for the person's Plan page and a Home
  * owner's view of that person: the Backup Vault's last measured size (an estimate, never a live balance) and the
- * prepaid sandbox hours left. A balance the read does not carry is left out.
+ * prepaid sandbox minutes left. A balance the read does not carry is left out.
  */
 export function buildQuotaBalanceRows(
   quota: AccountPlanQuotaV1 | null,
@@ -332,17 +337,14 @@ export function buildQuotaBalanceRows(
       state: 'ok',
     });
   }
-  if (live && live.sandboxAvailableMillicredits > 0) {
+  const sandboxMinutes = prepaidCreditToDisplay('sandbox_credits', live?.sandboxAvailableMillicredits ?? 0);
+  if (sandboxMinutes > 0) {
     rows.push({
-      id: 'sandboxHours',
+      id: 'sandboxMinutes',
       label: t('planSurface.quotaLive.sandbox'),
       sub: t('planSurface.quotaLive.sandboxSub'),
-      value: formatWithCachedNumberFormatter(
-        live.sandboxAvailableMillicredits / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR,
-        locale,
-        { maximumFractionDigits: 1 },
-      ),
-      tail: ` ${t('planSurface.quotaLive.hoursLeft')}`,
+      value: formatWithCachedNumberFormatter(sandboxMinutes, locale),
+      tail: ` ${t('planSurface.quotaLive.minutesLeft')}`,
       fillPct: 0,
       state: 'ok',
     });

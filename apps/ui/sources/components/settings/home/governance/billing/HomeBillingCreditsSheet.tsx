@@ -38,16 +38,16 @@ const METERS: readonly PrepaidCreditMeter[] = [
   'voice_seconds',
   'sandbox_credits',
 ];
-/** One press of a stepper: ten voice minutes, one sandbox hour. */
+/** One press of a stepper: ten voice minutes, an hour of sandbox. */
 const STEP: Readonly<Record<PrepaidCreditMeter, number>> = {
   voice_seconds: 10,
-  sandbox_credits: 1,
+  sandbox_credits: 60,
 };
 
 function meterTitle(meter: PrepaidCreditMeter): string {
   return meter === 'voice_seconds'
     ? t('homeGovernance.billing.sheets.voiceMinutes')
-    : t('homeGovernance.billing.sheets.sandboxHours');
+    : t('homeGovernance.billing.sheets.sandboxMinutes');
 }
 
 const BILLING_CREDIT_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({
@@ -71,7 +71,7 @@ function meterAmount(
 
 /**
  * Each stepper's number as it stands, from the rows Plan & usage draws from the same read: voice against this
- * month's included minutes ("38 of 60 min"), sandbox as the hours left. A balance the read does not carry says nothing.
+ * month's included minutes ("38 of 60 min"), sandbox as the minutes left. A balance the read does not carry says nothing.
  */
 function currentNumbers(
   quota: AccountPlanQuotaV1 | null,
@@ -87,7 +87,7 @@ function currentNumbers(
   };
   return {
     voice_seconds: line('voice_seconds'),
-    sandbox_credits: line('sandboxHours'),
+    sandbox_credits: line('sandboxMinutes'),
   };
 }
 

@@ -11,7 +11,7 @@ import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, B
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SUPPORTER_GITHUB_LINK_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
-import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, monthlyPrice, planCheckoutActionFailure, shownHostedAmount } from '@/components/plans/planSurfaceCopy';
+import { accountPlanOnHome, buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, monthlyPrice, planCheckoutActionFailure, shownHostedAmount } from '@/components/plans/planSurfaceCopy';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
 import { showSupporterThanks } from '@/components/plans/offer/SupporterThanks';
 import { PlanLadder, planLadderFootnote } from '@/components/plans/offer/PlanLadder';
@@ -45,6 +45,7 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { useHappierVoiceSupport } from '@/hooks/server/useHappierVoiceSupport';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { fetchAccountPlanSwitchEstimate, fetchAccountSupporter, fetchCloudNextSupporterNumber } from '@/sync/api/account/apiAccountPlan';
 import { setClipboardStringSafe, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
@@ -102,11 +103,12 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
     const { paidPlans } = usePlanSurfacePresentation(props.plans);
     const { serverUrl } = useActiveServerSnapshot();
     const isOfficialCloud = isHappierCloudServerUrl(serverUrl);
+    const hostedVoice = useHappierVoiceSupport();
     const focused = useIsFocused();
     useBackupVaultCheckoutEmailOffer(focused ? props.vaultCheckoutId : undefined);
     // The paid Plans page shows this month's quota, so its plan read asks for it.
     const entry = useAccountPlan(selectEntry, { quota: paidPlans, enabled: focused });
-    return <PlanSupporterBody {...props} entry={entry} paidPlans={paidPlans} isOfficialCloud={isOfficialCloud}
+    return <PlanSupporterBody {...props} entry={entry} paidPlans={paidPlans} isOfficialCloud={isOfficialCloud} hostedVoice={hostedVoice}
         loadSwitchEstimate={fetchAccountPlanSwitchEstimate} />;
 });
 
@@ -116,13 +118,15 @@ export type PlanSupporterBodyProps = PlanSupporterScreenProps & Readonly<{
     /** The Home offers paid plans or Team seats. */
     paidPlans: boolean;
     isOfficialCloud: boolean;
+    /** The Home runs hosted Voice; without it the page names no voice minutes. */
+    hostedVoice: boolean;
 }>;
 
 /** The page over the plan read it is given: the screen binds the owners, `/dev/plans` binds fixtures. */
 export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const { theme } = useUnistyles();
     const router = useRouter();
-    const { entry, paidPlans, isOfficialCloud } = props;
+    const { entry, paidPlans, isOfficialCloud, hostedVoice } = props;
     const actions = React.useMemo(() => createDefaultActionExecutor(), []);
     const accountId = useStorage((state) => state.profile.id);
     const firstName = useStorage((state) => state.profile.firstName);
@@ -144,7 +148,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const [inlineError, setInlineError] = React.useState<string | null>(null);
     const [checking, setChecking] = React.useState(false);
 
-    const data = entry.data;
+    const data = React.useMemo(() => entry.data && accountPlanOnHome(entry.data, { hostedVoice }), [entry.data, hostedVoice]);
     // A self-hosted server cannot say which number Cloud would issue next, so the preview asks Cloud.
     const cloudNextNumber = useCloudNextSupporterNumber(
         Boolean(data) && !isOfficialCloud && !(data?.supporter.active && data.supporter.number !== null) && data?.nextSupporterNumber == null,

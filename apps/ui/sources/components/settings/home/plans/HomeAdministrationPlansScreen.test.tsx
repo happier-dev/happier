@@ -68,7 +68,7 @@ const PREVIEW_PATH = '/v1/home/plans/editor/preview';
 const APPLY_PATH = '/v1/home/plans/editor/apply';
 const ACCOUNT = 'account-ada';
 
-const LITE_PINS = homePlanLimitPath('lite', 'pinnedSessions');
+const PRO_PINS = homePlanLimitPath('pro', 'pinnedSessions');
 const PLUS_PINS = homePlanLimitPath('plus', 'pinnedSessions');
 const PLUS_FILES = homePlanLimitPath('plus', 'artifactStorageBytes');
 const PRO_SESSIONS = homePlanLimitPath('pro', 'sessionRetentionDays');
@@ -77,7 +77,7 @@ const PRO_MONITORS = homePlanLimitPath('pro', 'includedServerMonitors');
 
 /** The lab's story: four limits changed earlier. */
 const OVERRIDES = {
-  [LITE_PINS]: 150,
+  [PLUS_PINS]: 150,
   [PLUS_FILES]: 10_000_000_000,
   [PRO_TOOL_OUTPUTS]: 120,
   graceDays: 60,
@@ -238,9 +238,9 @@ describe('HomeAdministrationPlansScreen', () => {
   it('reviews paid subscriber caps from the Home projection without applying them', async () => {
     const home = await addHome();
     const read = homePlansEditorReadFixture();
-    const paths = ['plans.lite.maxActiveSubscribers', 'plans.plus.maxActiveSubscribers',
+    const paths = ['plans.plus.maxActiveSubscribers',
       'plans.pro.maxActiveSubscribers', 'teams.maxActiveSubscribers'];
-    // The loaded Home lists these four fields even when their default is unlimited.
+    // The loaded Home lists these three fields even when their default is unlimited.
     harness.answer(home, READ_PATH, { body: { ...read, fields: [
       ...read.fields,
       ...paths.map((path) => ({ path, protocolDefault: null, effectiveValue: null, isOverridden: false })),
@@ -249,12 +249,12 @@ describe('HomeAdministrationPlansScreen', () => {
     const screen = await renderLoaded(home);
 
     expect(ids(screen)).toEqual(expect.arrayContaining(paths.map(cellId)));
-    await type(screen, paths[2]!, '0');
-    await type(screen, paths[3]!, '12');
+    await type(screen, paths[1]!, '0');
+    await type(screen, paths[2]!, '12');
     const { sheet } = await openReview(screen);
 
     await waitForHomeGovernance(() => expect(inputs(PREVIEW_PATH)).toEqual([{
-      changes: [{ path: paths[2], value: 0 }, { path: paths[3], value: 12 }],
+      changes: [{ path: paths[1], value: 0 }, { path: paths[2], value: 12 }],
     }]));
     expect(ids(sheet)).toContain('home-plans-review-plan:pro-subscriberCap');
     expect(ids(sheet)).toContain('home-plans-review-team-teamSubscriberCap');
@@ -271,23 +271,23 @@ describe('HomeAdministrationPlansScreen', () => {
 
     expect(inputs(READ_PATH)).toEqual([{}]);
     // A default is what the empty field stands for; an override is an entered value.
-    expect(field(screen, PLUS_PINS)).toMatchObject({
+    expect(field(screen, PRO_SESSIONS)).toMatchObject({
       value: '',
-      placeholder: '500',
+      placeholder: '365',
     });
-    expect(field(screen, LITE_PINS)).toMatchObject({ value: '150' });
+    expect(field(screen, PLUS_PINS)).toMatchObject({ value: '150' });
     // Storage is kept in bytes and edited in GB.
     expect(field(screen, PLUS_FILES)).toMatchObject({ value: '10' });
     expect(field(screen, 'graceDays')).toMatchObject({ value: '60' });
     // Only an overridden limit offers its reset.
     expect(ids(screen)).toEqual(
       expect.arrayContaining([
-        `${cellId(LITE_PINS)}.reset`,
+        `${cellId(PLUS_PINS)}.reset`,
         `${cellId('graceDays')}.reset`,
         'home-plans-reset-all',
       ]),
     );
-    expect(ids(screen)).not.toContain(`${cellId(PLUS_PINS)}.reset`);
+    expect(ids(screen)).not.toContain(`${cellId(PRO_SESSIONS)}.reset`);
     // Hosted Homes are not offered: the contract's field has no row.
     expect(ids(screen).some((id) => id.includes('hostedHomesMax'))).toBe(false);
     // Nothing is staged, so nothing to review or discard.
@@ -332,7 +332,7 @@ describe('HomeAdministrationPlansScreen', () => {
     const screen = await renderLoaded(home);
 
     await type(screen, PRO_MONITORS, '20');
-    await screen.pressByTestIdAsync(`${cellId(LITE_PINS)}.reset`);
+    await screen.pressByTestIdAsync(`${cellId(PLUS_PINS)}.reset`);
     // Typing a limit back to what the Home already has is not a change.
     await type(screen, PRO_TOOL_OUTPUTS, '90');
     await type(screen, PRO_TOOL_OUTPUTS, '120');
@@ -346,7 +346,7 @@ describe('HomeAdministrationPlansScreen', () => {
     expect(inputs(PREVIEW_PATH)).toEqual([
       {
         changes: [
-          { path: LITE_PINS, reset: true },
+          { path: PLUS_PINS, reset: true },
           { path: PRO_MONITORS, value: 20 },
         ],
       },
@@ -365,11 +365,11 @@ describe('HomeAdministrationPlansScreen', () => {
 
     await screen.pressByTestIdAsync('home-plans-reset-all');
     // Each overridden limit shows the default it returns to.
-    expect(field(screen, LITE_PINS)).toMatchObject({
+    expect(field(screen, PLUS_PINS)).toMatchObject({
       value: '',
-      placeholder: '100',
+      placeholder: '500',
     });
-    await type(screen, PLUS_PINS, '750');
+    await type(screen, PRO_PINS, '750');
 
     const { sheet } = await openReview(screen);
     await waitForHomeGovernance(() =>
@@ -377,7 +377,7 @@ describe('HomeAdministrationPlansScreen', () => {
     );
 
     expect(inputs(PREVIEW_PATH)).toEqual([
-      { changes: [{ path: PLUS_PINS, value: 750 }], resetAll: true },
+      { changes: [{ path: PRO_PINS, value: 750 }], resetAll: true },
     ]);
     await sheet.unmount();
   });
@@ -517,13 +517,13 @@ describe('HomeAdministrationPlansScreen', () => {
     harness.answer(home, READ_PATH, {
       body: homePlansEditorReadFixture({
         revision: 9,
-        overrides: { ...OVERRIDES, [PLUS_PINS]: 600 },
+        overrides: { ...OVERRIDES, [PRO_PINS]: 600 },
       }),
     });
     harness.answer(home, APPLY_PATH, {
       body: homePlansEditorReadFixture({
         revision: 10,
-        overrides: { ...OVERRIDES, [PLUS_PINS]: 600, [PRO_MONITORS]: 20 },
+        overrides: { ...OVERRIDES, [PRO_PINS]: 600, [PRO_MONITORS]: 20 },
       }),
     });
     await primary();
@@ -536,7 +536,7 @@ describe('HomeAdministrationPlansScreen', () => {
     expect(inputs(PREVIEW_PATH)[1]).toEqual({
       changes: [{ path: PRO_MONITORS, value: 20 }],
     });
-    expect(field(screen, PLUS_PINS)).toMatchObject({ value: '600' });
+    expect(field(screen, PRO_PINS)).toMatchObject({ value: '600' });
     expect(field(screen, PRO_MONITORS)).toMatchObject({ value: '20' });
 
     await waitForHomeGovernance(() =>
@@ -701,7 +701,7 @@ describe('HomeAdministrationPlansScreen', () => {
       body: homePlansEditorReadFixture({ overrides: OVERRIDES }),
     });
     const screen = await renderLoaded(home);
-    expect(field(screen, LITE_PINS).editable).not.toBe(false);
+    expect(field(screen, PLUS_PINS).editable).not.toBe(false);
 
     harness.answer(home, READ_PATH, {
       status: 503,
@@ -717,11 +717,11 @@ describe('HomeAdministrationPlansScreen', () => {
       expect(ids(screen)).toContain('home-plans-stale'),
     );
 
-    expect(field(screen, LITE_PINS)).toMatchObject({
+    expect(field(screen, PLUS_PINS)).toMatchObject({
       value: '150',
       editable: false,
     });
-    expect(ids(screen)).not.toContain(`${cellId(LITE_PINS)}.reset`);
+    expect(ids(screen)).not.toContain(`${cellId(PLUS_PINS)}.reset`);
     expect(ids(screen)).not.toContain('home-plans-reset-all');
   });
 

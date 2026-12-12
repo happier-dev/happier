@@ -34,12 +34,13 @@ export function planFactAllowance(value: number | null | undefined): number {
 
 const someLimits = (all: readonly AccountLimitsV1[], carries: (limits: AccountLimitsV1) => boolean) => all.some(carries);
 
-/** The facts every plan prints the same way: history, files (where there is a file budget), pins, servers and Voice (where a plan runs them). */
+/** The facts every plan prints the same way: history, files (where there is a file budget), pins, servers, uptime checks and Voice (where a plan runs them). */
 export function planPrintFactIds(all: readonly AccountLimitsV1[]): PlanFactId[] {
   const ids: PlanFactId[] = ['history'];
   if (someLimits(all, (limits) => limits.artifactStorageBytes !== null)) ids.push('files');
   ids.push('pins');
   if (someLimits(all, (limits) => planFactAllowance(limits.includedManagedServers) > 0)) ids.push('servers');
+  if (someLimits(all, (limits) => planFactAllowance(limits.includedServerMonitors) > 0)) ids.push('monitors');
   if (someLimits(all, (limits) => planFactAllowance(limits.voiceMinutesPerMonth) > 0)) ids.push('voice');
   return ids;
 }

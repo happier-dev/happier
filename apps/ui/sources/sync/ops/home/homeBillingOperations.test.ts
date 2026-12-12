@@ -126,7 +126,7 @@ describe('homeBillingOperations', () => {
     const outcome = await billing.setHomeBillingPlan({
       scope,
       accountId: 'a',
-      planId: 'lite',
+      planId: 'plus',
     });
 
     expect(outcome).toMatchObject({

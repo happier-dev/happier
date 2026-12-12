@@ -55,6 +55,32 @@ export function monthlyPrice(plan: Pick<PlanDefinitionV1, 'prices'>): PlanPriceV
     return plan.prices.find((price) => price.interval === 'month') ?? null;
 }
 
+const withoutVoice = (limits: AccountLimitsV1): AccountLimitsV1 => ({ ...limits, voiceMinutesPerMonth: 0, voiceConcurrentSessions: 0 });
+
+/**
+ * The plan read as this Home can honour it. A plan's limits carry its voice minutes whether or not the Home runs
+ * hosted Voice; where it does not, no plan, change or month names them. Voice already used this month stays a fact.
+ */
+export function accountPlanOnHome(data: AccountPlanResponseV1, home: Readonly<{ hostedVoice: boolean }>): AccountPlanResponseV1 {
+    if (home.hostedVoice) return data;
+    return {
+        ...data,
+        limits: withoutVoice(data.limits),
+        ...(data.quota ? {
+            quota: {
+                ...data.quota,
+                meters: data.quota.meters.map((meter) => meter.metric === 'voice_seconds' ? { ...meter, baseLimit: 0, limit: meter.granted, remaining: Math.max(0, meter.granted - meter.used) } : meter),
+            },
+        } : {}),
+        ...(data.offers ? {
+            offers: {
+                ...data.offers,
+                baseLimits: data.offers.baseLimits ? withoutVoice(data.offers.baseLimits) : null,
+                plans: data.offers.plans.map((plan) => ({ ...plan, limits: withoutVoice(plan.limits) })),
+            },
+        } : {}),
+    };
+}
 
 /**
  * The comparison drawn in "Keep more": Free (only when the server publishes base limits) followed by
@@ -210,7 +236,6 @@ export function planFacts(): Readonly<Record<PlanFactId, PlanFact>> {
 export function planAudienceLine(column: Pick<PlanLadderColumn, 'id'>): string | null {
     switch (column.id) {
         case FREE_COLUMN_ID: return t('planSurface.audienceFree');
-        case 'lite': return t('planSurface.audienceLite');
         case 'plus': return t('planSurface.audiencePlus');
         case 'pro': return t('planSurface.audiencePro');
         default: return null;
@@ -219,7 +244,7 @@ export function planAudienceLine(column: Pick<PlanLadderColumn, 'id'>): string |
 
 /**
  * The few facts every plan prints the same way, so the eye runs across the plans: history, files (where the server
- * has a file budget), pins, managed servers and Happier Voice (where a plan includes them). A plan that runs none of
+ * has a file budget), pins, managed servers, uptime checks and Happier Voice (where a plan includes them). A plan that runs none of
  * a hosted allowance reads "self-host" or "own key", never blank.
  */
 export function planPrintFacts(columns: readonly PlanLadderColumn[]): PlanFact[] {
@@ -236,7 +261,7 @@ export function planCompareRows(columns: readonly PlanLadderColumn[]): PlanFact[
 /**
  * "What changes" between two plans: only the limits whose two values differ, so a row under that title is always a
  * change. `atRest` is the short list a sheet draws: the facts every plan prints (history, files, pins, servers,
- * voice) that move. `more` is every other limit that moves, opened by "Compare all features". Where none of the
+ * uptime checks, voice) that move. `more` is every other limit that moves, opened by "Compare all features". Where none of the
  * printed facts moves, the changes themselves are the list; a single further change joins it instead of hiding
  * behind a disclosure.
  */
