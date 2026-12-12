@@ -12,7 +12,7 @@ import {
     type VoiceProviderContribution,
 } from '@happier-dev/protocol/plugins/contributions/voice';
 import { PluginMachineExecutionOriginV1Schema, type PluginMachineExecutionOriginV1, type PluginMachineMaterializationExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
+import { PluginAvailabilityActionHttpPathsV1, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import type { PluginClientApi } from '@happier-dev/plugin-sdk';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -26,7 +26,7 @@ import {
     normalizePluginUiSettingsPageBindingV1,
 } from '@happier-dev/protocol/plugins/ui';
 
-import { createDeferred, createMachineFixture, createRenderCommitCounter, flushHookEffects, renderScreen, standardCleanup,
+import { createDeferred, createRenderCommitCounter, flushHookEffects, renderScreen, standardCleanup,
     useRenderCommitCounter } from '@/dev/testkit';
 import * as projectionCurrentness from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { forgetPluginUiProjectionAdmissionSnapshots, pluginUiProjectionAdmissionTargetKey,
@@ -122,7 +122,10 @@ import { commitPreferredLanguage, getPreferredLanguage } from '@/text/preferredL
 import { pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createServerAccountConnectionProbeHttpResponse } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { pushRuntimeFetchOverlay, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
 describe('app-shell projection bootstrap targets', () => {
     it('restores retained presentation targets before live machine inventory arrives', () => {
@@ -474,9 +477,14 @@ vi.mock('@/sync/domains/local/services/preview/platform', () => ({
 const initialPersistentStorageState = persistentStorage.getState();
 
 beforeEach(async () => {
-    setRuntimeFetch(async input => new URL(String(input)).pathname.startsWith('/v1/features')
-        ? Response.json(createRootLayoutFeaturesResponse({ features: { machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } } } }))
-        : Response.json({ error: 'not_found' }, { status: 404 }));
+    setRuntimeFetch(async input => {
+        const path = new URL(String(input)).pathname;
+        if (path.startsWith('/v1/features')) {
+            return Response.json(createRootLayoutFeaturesResponse({ features: { machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } } } }));
+        }
+        return createServerAccountConnectionProbeHttpResponse(path)
+            ?? Response.json({ error: 'not_found' }, { status: 404 });
+    });
     resetServerProfilesRuntimeForTests();
     // Routed credential hooks normalize through the real configured-Home owner,
     // not the scheduling fixture's presentation-only profile list.
@@ -571,7 +579,15 @@ type AppScopeArtifactFixture = Readonly<{
 }>;
 
 function createLiveMachine(machineId: string): Machine {
-    return createMachineFixture({ id: machineId, activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState });
+    return createScopedLiveMachine(machineId, APP_SCOPE_FIXTURE.accountId);
+}
+
+function createScopedLiveMachine(machineId: string, accountId: string): Machine {
+    return createHydratedPlainMachineFixture({
+        id: machineId,
+        accountId,
+        machine: { activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState, presenceProtocolVersion: 1 },
+    });
 }
 
 /**
@@ -602,8 +618,9 @@ function installSelectedAppScopePluginFixture(input: Readonly<{
             pluginId: input.pluginId,
         }),
     });
-    const machine = createLiveMachine(input.machineId);
+    const machine = createScopedLiveMachine(input.machineId, accountId);
     const machines = [...storageState.machines.filter((candidate) => candidate.id !== machine.id), machine];
+    publishMachineActivityForTest(machines);
     const previous = persistentStorage.getState();
     persistentStorage.setState({
         isDataReady: true,
@@ -1879,15 +1896,16 @@ describe('AppShellPluginUiProjectionProvider', () => {
             return null;
         }
         const screen = await renderScreen(<AppPaneProvider><AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets />
-            <SessionResolver />
+            <PresentedFixturePluginOrigin pluginId={pluginId} /><SessionResolver />
         </AppShellPluginUiProjectionProvider></AppPaneProvider>);
-        await flushHookEffects({ cycles: 10 });
-        expect(session.binding).not.toBeNull();
-        expect(browsePlacements).toHaveLength(1);
-        // No explicit pin is required: Administration auto-picks a qualified
-        // supply on this Home (2026-10-16 owner ruling).
-        expect(readPluginUiContributionOrigin(browsePlacements[0])).toMatchObject({
-            machineId: 'machine-1', executionOrigin: origin, interactionEnabled: true,
+        await vi.waitFor(() => {
+            expect(session.binding).not.toBeNull();
+            expect(browsePlacements).toHaveLength(1);
+            // Presentation acquires demand; Administration selects a qualified
+            // supply on this Home without a stored preference.
+            expect(readPluginUiContributionOrigin(browsePlacements[0])).toMatchObject({
+                machineId: 'machine-1', executionOrigin: origin, interactionEnabled: true,
+            });
         });
         const host = createPluginSurfaceOpenSurfaceHandler(session.binding!.openSurface);
         await act(async () => {
@@ -4128,7 +4146,15 @@ describe('AppShellPluginUiProjectionProvider', () => {
     });
 
     it('keeps Account source pins inert while local Machine memory controls current development selection', async () => {
+        // App entry registers Sync before a surface can demand the Account census.
+        await import('@/sync/syncEngine');
         const pluginId = 'acme.source-page';
+        const availabilityPaths: readonly string[] = Object.values(PluginAvailabilityActionHttpPathsV1);
+        onTestFinished(pushRuntimeFetchOverlay(next => async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            return (availabilityPaths.includes(path) && createEmptyAccountBootstrapHttpResponse(path, init))
+                || await next(input, init);
+        }));
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         if (!accountLifetime) throw new Error('Source fixture must have an applied Account lifetime');
         storageState.machines = [createLiveMachine('machine-a'), createLiveMachine('machine-b')];
@@ -4241,7 +4267,9 @@ describe('AppShellPluginUiProjectionProvider', () => {
         expect(readExecution().selection.canExecute).toBe(false);
         expect(readExecution().selection.resolveExecutionOrigin()).toBeNull();
         expect(readExecution().isExecutionOriginCurrent()).toBe(false);
-        expect(persistentStorage.getState().settings).not.toHaveProperty('machineAdministrationSelectionsV1');
+        expect(persistentStorage.getState().settings).toHaveProperty(
+            'machineAdministrationSelectionsV1', retainedSettings.machineAdministrationSelectionsV1,
+        );
         await act(async () => { persistentStorage.setState(state => ({ settings: { ...state.settings,
             machineAdministrationTargetsLocalV1: clearPluginMachineExecutionOriginPreference(state.settings.machineAdministrationTargetsLocalV1, pluginId),
         } })); });
