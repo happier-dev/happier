@@ -5,6 +5,9 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
+import { isSessionAttentionResponseActionId } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import type { ApprovalProfileSessionAttentionBoundsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { FollowNeedsYouTypeV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { PluginActionPlacementV2Schema, type PluginActionPlacementV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { findActionSpec, getActionSpec, isActionEffectHookableV1, listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { AutomationTriggerActionIdV1Schema } from '@happier-dev/protocol/automations/automationActionIdentityV1';
@@ -15,6 +18,9 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { parseQualifiedPluginResourcePolicyId, formatQualifiedPluginResourcePolicyId, type ActionSettingsActionId } from '@happier-dev/protocol/actions/actionSettings';
 
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
+import { MultiSelectField } from '@/components/ui/forms/dropdown/MultiSelectField';
+import { Switch } from '@/components/ui/forms/Switch';
+import { usePresentedProjectPicker } from '@/components/projects/useProjectPickerOptions';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -63,6 +69,8 @@ import { ACCOUNT_ACTION_SETTINGS_TARGET, approvalProfileSetsAction, buildApprova
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 
 const categoryOrder: readonly ActionSettingsTargetCategory[] = ['app', 'voice', 'integrations'];
+const ALL_ATTENTION_PROJECTS = '__allProjects__';
+const ALL_ATTENTION_PROJECTS_SELECTION = [ALL_ATTENTION_PROJECTS];
 
 const stylesheet = StyleSheet.create(() => ({
     headerActions: {
@@ -207,6 +215,16 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
                 ? { kind: 'failed', reason: t('workflows.triggers.guided.profile.notFoundDescription') }
                 : { kind: 'failed', reason: t('common.requestFailed'), onRetry: targetSettings.retryProfile };
     const writePolicy = useActionPolicyWriter(target);
+    const attentionActionId = profile && isSessionAttentionResponseActionId(props.actionId) ? props.actionId : null;
+    const attentionBounds = attentionActionId ? profile?.actions?.[attentionActionId]?.sessionAttention : undefined;
+    const [attentionProjectPickerOpen, setAttentionProjectPickerOpen] = React.useState(false);
+    const { projects: attentionProjects, status: attentionProjectStatus } = usePresentedProjectPicker(
+        attentionActionId !== null && attentionProjectPickerOpen,
+        attentionActionId !== null,
+    );
+    const writeAttentionBounds = React.useCallback(async (sessionAttention: ApprovalProfileSessionAttentionBoundsV1) => {
+        if (attentionActionId) await writePolicy({ actionId: attentionActionId, sessionAttention });
+    }, [attentionActionId, writePolicy]);
     const scmRemoteConfirmPolicy = useSetting('scmRemoteConfirmPolicy');
     // Every Action that starts agent work follows the one agent-start policy; its rules live on Create session.
     const agentStart = inProfile ? undefined : readAgentStartActionV1(props.actionId);
@@ -388,6 +406,82 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
                     description={t('settingsActions.contributed.removedTargetsBody')}
                 />
             ) : null}
+
+            {attentionActionId ? (() => {
+                const attentionText = 'settingsActions.sessionAttention' as const;
+                const attentionKinds = FollowNeedsYouTypeV1Schema.options;
+                const kindOptions = attentionKinds.map(id => ({ id, title: t(`${attentionText}.kinds.${id}`) }));
+                const selectedKinds = attentionBounds ? attentionBounds.allowedAttentionKinds ?? attentionKinds : [];
+                const allProjects = t('capabilities.store.allProjects');
+                const noProjects = t(`${attentionText}.noProjects`);
+                const projectNames = new Map(attentionProjects.map(project => [project.projectKey, project.label]));
+                for (const id of attentionBounds?.allowedProjectIds ?? []) {
+                    if (!projectNames.has(id)) projectNames.set(id, id);
+                }
+                const projectChoices = [{ id: ALL_ATTENTION_PROJECTS, title: allProjects },
+                    ...Array.from(projectNames, ([id, title]) => ({ id, title }))];
+                const dangerDisabled = readOnly || selectedKinds.length === 0;
+                const dangerLabel = t(`${attentionText}.danger`);
+                const prefix = 'settings-actions:session-attention';
+                return (
+                    <ItemGroup title={t(`${attentionText}.title`)} description={t(`${attentionText}.description`)}>
+                        <MultiSelectField
+                            testID={`${prefix}:kinds`}
+                            optionTestIDPrefix={`${prefix}:kind`}
+                            title={t(`${attentionText}.allowedKinds`)}
+                            candidates={kindOptions}
+                            selectedIds={selectedKinds}
+                            subtitle={(_count, _total, ids) => kindOptions.filter(option => ids.has(option.id))
+                                .map(option => option.title).join(', ') || t('common.off')}
+                            emptySubtitle={t('common.off')}
+                            searchPlaceholder={t('common.search')}
+                            disabled={readOnly}
+                            menuChrome
+                            onCommit={(ids) => {
+                                const allowedAttentionKinds = attentionKinds.filter(kind => ids.includes(kind));
+                                return writeAttentionBounds({ ...attentionBounds, allowedAttentionKinds });
+                            }}
+                        />
+                        <MultiSelectField
+                            testID={`${prefix}:projects`}
+                            optionTestIDPrefix={`${prefix}:project`}
+                            title={t(`${attentionText}.projectScope`)}
+                            candidates={projectChoices}
+                            selectedIds={attentionBounds?.allowedProjectIds ?? ALL_ATTENTION_PROJECTS_SELECTION}
+                            exclusiveId={ALL_ATTENTION_PROJECTS}
+                            subtitle={(_count, _total, ids) => {
+                                if (ids.has(ALL_ATTENTION_PROJECTS)) return allProjects;
+                                if (ids.size === 0) return noProjects;
+                                if (ids.size === 1) return projectNames.get([...ids][0]!) ?? noProjects;
+                                return t('settingsPlugins.surfaces.projectScopeCount', { count: ids.size });
+                            }}
+                            emptySubtitle={noProjects}
+                            searchPlaceholder={t('projects.searchPlaceholder')}
+                            disabled={readOnly}
+                            menuChrome
+                            onOpenChange={setAttentionProjectPickerOpen}
+                            optionsStatus={attentionProjectPickerOpen && attentionProjectStatus !== 'ready' ? {
+                                title: t(attentionProjectStatus === 'loading'
+                                    ? 'projects.identity.rowsLoadingTitle' : 'projects.identity.rowsUnavailableTitle'),
+                                loading: attentionProjectStatus === 'loading',
+                            } : undefined}
+                            onCommit={(ids) => {
+                                if (attentionProjectStatus !== 'ready') return;
+                                const { allowedProjectIds: _previous, ...otherBounds } = attentionBounds ?? { allowedAttentionKinds: [] };
+                                return writeAttentionBounds(ids.includes(ALL_ATTENTION_PROJECTS)
+                                    ? otherBounds : { ...otherBounds, allowedProjectIds: [...ids] });
+                            }}
+                        />
+                        <Item title={dangerLabel} subtitle={t(`${attentionText}.dangerDescription`)} disabled={dangerDisabled}
+                            showChevron={false} rightElement={<Switch
+                                testID={`${prefix}:danger`}
+                                value={attentionBounds?.allowDanger === true}
+                                disabled={dangerDisabled}
+                                onValueChange={(allowDanger) => { void writeAttentionBounds({ ...attentionBounds, allowDanger }); }}
+                            />} />
+                    </ItemGroup>
+                );
+            })() : null}
 
             <CompactSearchField
                 placement="page"

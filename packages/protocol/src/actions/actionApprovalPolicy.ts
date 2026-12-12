@@ -1,7 +1,7 @@
 import { ACTION_IDS } from './actionIds.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID } from './workflowTriggerActionIds.js';
-import { evaluateApprovalProfileSessionAttentionAutoDecisionV1, isExternalRestrictedApprovalProfileIdV1, resolveProfiledActionsSettingsV1, type ApprovalProfileResolutionV1, type ActionTargetApprovalV1 } from './approvalProfiles.js';
+import { evaluateApprovalProfileSessionAttentionAutoDecisionV1, isExternalRestrictedApprovalProfileIdV1, resolveProfiledActionsSettingsV1, type ApprovalProfileResolutionV1, type ApprovalProfileSessionAttentionActionIdV1, type ActionTargetApprovalV1 } from './approvalProfiles.js';
 import { isAutomationApprovalRequestSurface, canRequestPresentUserApprovalForActionInputV1 } from './decisionAuthority.js';
 import { isCurrentUiContextActionId, type ActionId } from './actionIds.js';
 
@@ -408,9 +408,7 @@ export function readActionApprovalDeciderRequirement(spec: ActionSpec, input: un
   return hostRequirement ?? spec.approvalPolicy?.deciderRequirementForInput?.(input);
 }
 
-type SessionAttentionResponseActionId = 'session.permission.respond' | 'session.user_action.answer';
-
-function isSessionAttentionResponseActionId(actionId: ActionId): actionId is SessionAttentionResponseActionId {
+export function isSessionAttentionResponseActionId(actionId: string): actionId is ApprovalProfileSessionAttentionActionIdV1 {
   return actionId === 'session.permission.respond' || actionId === 'session.user_action.answer';
 }
 

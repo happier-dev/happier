@@ -14,6 +14,12 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import {
+    APPROVAL_PROFILE_ARTIFACT_KIND_V1,
+    ApprovalProfileArtifactV1Schema,
+    buildApprovalProfileArtifactHeaderV1,
+} from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -176,6 +182,7 @@ const { Item } = await import("@/components/ui/lists/Item");
 const { CompactSearchField } = await import("@/components/ui/forms/CompactSearchField");
 const { Switch } = await import("@/components/ui/forms/Switch");
 const { DropdownMenu } = await import("@/components/ui/forms/dropdown/DropdownMenu");
+const { MultiSelectField } = await import('@/components/ui/forms/dropdown/MultiSelectField');
 const { SegmentedTabBar } = await import("@/components/ui/navigation/SegmentedTabBar");
 let renderedScreen: Awaited<ReturnType<typeof renderRealScreen>> | null = null;
 async function renderScreen(...args: Parameters<typeof renderRealScreen>) {
@@ -262,6 +269,45 @@ describe('ActionSettingsDetailView', () => {
         expect(renderedProps(Item).some((item) => item.testID === 'settings-actions:action:review.start:target:cli')).toBe(false);
         expect(renderedProps(SegmentedTabBar).some((bar) => bar.testIDPrefix?.startsWith('settings-actions:action:review.start:target:'))).toBe(false);
         await screen.unmount();
+    });
+
+    it.each([
+        { actionId: 'session.user_action.answer', attentionKind: 'decision' },
+        { actionId: 'session.permission.respond', attentionKind: 'approval' },
+    ] as const)('stores scoped attention responses for $actionId on the profile only', async ({ actionId, attentionKind }) => {
+        const id = 'attention-profile';
+        const content = ApprovalProfileArtifactV1Schema.parse({
+            kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1,
+            profile: { name: 'Attention profile', actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } },
+        });
+        account.artifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+            id, isDecrypted: true, title: content.profile.name, rawHeader: buildApprovalProfileArtifactHeaderV1(content),
+            body: JSON.stringify(content), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }, account.scope.accountId));
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { readApprovalProfileCatalog } = await import('@/sync/engine/settings/approvalProfileCatalog');
+        const context = await captureLazyActionAccountContext(account.scope.serverId);
+        expect((await readApprovalProfileCatalog(context)).some(row => row.id === id)).toBe(true);
+        const storedRule = () => ApprovalProfileArtifactV1Schema.parse(JSON.parse(account.artifacts.readPlainBody(id)!))
+            .profile.actions?.[actionId];
+        const prefix = 'settings-actions:session-attention';
+        const field = (name: string) => renderedProps(MultiSelectField).find(props => props.testID === `${prefix}:${name}`);
+        const danger = () => renderedProps(Switch).find(props => props.testID === `${prefix}:danger`);
+
+        const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+        await renderScreen(<ActionSettingsDetailContent actionId={actionId} target={{ kind: 'profile', id }} />);
+
+        await vi.waitFor(() => expect(field('kinds')).toBeDefined());
+        expect(danger()?.value).toBe(false);
+        expect(danger()?.disabled).toBe(true);
+        await React.act(async () => { await (field('kinds')?.onCommit as (ids: string[]) => Promise<void>)([attentionKind]); });
+        await vi.waitFor(() => expect(storedRule()?.sessionAttention).toEqual({ allowedAttentionKinds: [attentionKind] }));
+        await vi.waitFor(() => expect(danger()?.disabled).toBe(false));
+        await React.act(async () => { (danger()?.onValueChange as (value: boolean) => void)(true); });
+        await vi.waitFor(() => expect(storedRule()).toEqual({
+            approvalRequiredSurfaces: ['cli'], sessionAttention: { allowedAttentionKinds: [attentionKind], allowDanger: true },
+        }));
+        expect(account.persistedSettings.actionsSettingsV1.actions?.[actionId]).toBeUndefined();
     });
 
     // QA-B E13: a hookable Action hosts the shared Automations section, its Workflows facts inside it.

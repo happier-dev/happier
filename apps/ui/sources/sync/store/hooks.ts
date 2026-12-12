@@ -254,12 +254,13 @@ import {
   readProjectAtmosphere,
   readCurrentProjectAccountRows,
   EMPTY_PINNED_WORKSPACE_REF_IDS,
+  EMPTY_WORKSPACE_REFS,
   EMPTY_WORKSPACE_RELATIONSHIPS,
   EMPTY_PROJECT_ORGANIZATIONS,
 } from './domains/projectAccountRows';
 
-export function useWorkspaceRefs() {
-  return useStorage(readProjectWorkspaceRefs);
+export function useWorkspaceRefs(enabled = true) {
+  return useStorage(state => enabled ? readProjectWorkspaceRefs(state) : EMPTY_WORKSPACE_REFS);
 }
 
 /** One fact over the current Account's checkouts; the reader renders only when that fact changes. */
@@ -268,8 +269,8 @@ export function useWorkspaceRefsSelector<T>(select: (refs: readonly WorkspaceRef
   return useStorage(useShallow((state) => select(readProjectWorkspaceRefs(state))));
 }
 
-export function useProjectOrganizations() {
-  return useStorage((state) => readCurrentProjectAccountRows(state)?.organizations ?? EMPTY_PROJECT_ORGANIZATIONS);
+export function useProjectOrganizations(enabled = true) {
+  return useStorage((state) => (enabled ? readCurrentProjectAccountRows(state)?.organizations : undefined) ?? EMPTY_PROJECT_ORGANIZATIONS);
 }
 
 export function useProjectAtmosphere(project?: Readonly<{ serverId: string; projectKey: string }>) {

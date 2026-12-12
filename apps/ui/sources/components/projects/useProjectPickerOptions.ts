@@ -14,10 +14,10 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 export type ProjectPickerOption = QualifiedProjectKeyV1 & Readonly<{ label: string; disabled?: boolean }>;
 
 /** The existing Project picker choices, shared by Sessions and Store: same projection and names as Projects. */
-export function useProjectPickerOptions(): readonly ProjectPickerOption[] {
-    const serverId = String(useActiveServerSnapshot().serverId ?? '').trim();
-    const workspaceRefs = useWorkspaceRefs();
-    const organizations = useProjectOrganizations();
+export function useProjectPickerOptions(enabled = true): readonly ProjectPickerOption[] {
+    const serverId = String(useActiveServerSnapshot(enabled).serverId ?? '').trim();
+    const workspaceRefs = useWorkspaceRefs(enabled);
+    const organizations = useProjectOrganizations(enabled);
     return React.useMemo(() => {
         if (!serverId) return [];
         const { projectGroups } = projectProjectListV1({ serverId,
@@ -32,8 +32,8 @@ export function useProjectPickerOptions(): readonly ProjectPickerOption[] {
 }
 
 /** An opened picker joins the Account's existing initial census and observes its readiness. */
-export function usePresentedProjectPicker(presented: boolean) {
-    const projects = useProjectPickerOptions();
+export function usePresentedProjectPicker(presented: boolean, enabled = true) {
+    const projects = useProjectPickerOptions(enabled);
     const lifetime = useActiveServerAccountScopeLifetime(presented);
     const status = useProjectAccountRows(rows => {
         if (isProjectAccountRowsCensusComplete(rows)) return 'ready';
