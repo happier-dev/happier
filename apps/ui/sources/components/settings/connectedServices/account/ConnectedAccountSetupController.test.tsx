@@ -1968,7 +1968,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
             PluginAccountAvailabilityIntentsListResponseV1Schema, PluginAvailabilityActionHttpPathsV1 } = await import('@happier-dev/protocol/plugins/availability');
         const features = createRootLayoutFeaturesResponse({ capabilities: {
             serverIdentity: { serverIdentityId: account.home.serverIdentityId! },
-            connectedServices: { qualifiedAccounts: { protocolVersion: 4 } },
+            connectedServices: { credentialDelete: { revisionGuard: true }, qualifiedAccounts: { protocolVersion: 4 } },
         }, features: {
             plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } },
         } });
