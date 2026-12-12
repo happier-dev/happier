@@ -1397,7 +1397,7 @@ export default {
         ],
         [
           'Can linked conversations use different Approval Profiles?',
-          'In 0.3 development builds, choose a Home Approval Profile for a linked Session or thread router. External / Restricted is the default. A profile already saved on the Session takes precedence.',
+          'In 0.3 development builds, choose a Home Approval Profile for a linked Session or thread router. External / Restricted is the default. An explicit Session choice, including Account settings or Trust thread, takes precedence. Otherwise, a linked conversation’s choice applies to the turn started by that delivery.',
         ],
         [
           'Which commands can I send right inside a chat thread?',
