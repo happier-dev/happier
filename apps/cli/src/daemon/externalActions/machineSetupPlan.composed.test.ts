@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { getMachineSetupDesiredV1, type MachineMetadataFieldPortV1, type MachineSetupDesiredV1 } from '@happier-dev/protocol';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createMachineSetupPlanAction } from '@/machines/setup/machineSetupAction';
 
@@ -33,10 +34,16 @@ it('keeps the receiving current-copy plan owner through the actual credentialed 
   });
   const result = await executor.execute('machines.setup.plan', { homeId: 'home', machineId: 'guest' },
     { surface: 'rpc', authority: 'present_user', externalActionTarget: { kind: 'machine', machineId: 'guest' } });
-  expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: {
-    desiredRevision: 2, sources: desired.sources, exclusions: [],
+  if (!result.ok) throw new Error(`The receiving Machine refused its Setup plan: ${result.errorCode}`);
+  const plan = MachineSetupPlanResultV1Schema.parse(result.result);
+  expect(plan).toMatchObject({
+    desiredRevision: 2, exclusions: [],
     support: [{ sourceIndex: 1, itemIndex: 0, status: 'unverifiable', reason: 'required_fact_unavailable' }],
-  } });
+  });
+  expect(plan.sources).toStrictEqual([
+    { kind: 'accountPresetOpaque', presetId: 'saved', presetRevision: 1, contentEncryptionMode: 'plain' },
+    desired.sources[1],
+  ]);
   expect({ metadataReads, writes, selfRpc, catalogReads }).toEqual({ metadataReads: 1, writes: 0, selfRpc: 0, catalogReads: 0 });
 });
 
