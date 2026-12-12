@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { Metadata } from '@/api/types';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+import { reserveEphemeralPort, waitForHttpReady } from '@/testkit/http/portUtils';
+import { waitForProcessExit } from '@/testkit/process/spawn';
+import { resolveComparableCliVersion } from './resolveComparableCliVersion';
+import { spawnStoppableHttpDaemon } from './testkit/fakeDaemonLifecycle.testkit';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -36,10 +41,17 @@ const { spawnChildProcess } = vi.hoisted(() => ({
   })),
 }));
 
-vi.mock('node:child_process', async (importOriginal) => ({
-  ...await importOriginal<typeof import('node:child_process')>(),
-  spawn: spawnChildProcess,
-}));
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return {
+    ...actual,
+    spawn: (command: string, args: string[], options: import('node:child_process').SpawnOptions) => (
+      command === process.execPath && args?.[0] === '-e'
+        ? actual.spawn(command, args, options)
+        : spawnChildProcess()
+    ),
+  };
+});
 
 vi.mock('socket.io-client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('socket.io-client')>();
@@ -263,9 +275,8 @@ async function resetAutomationDaemonTestDefaults(): Promise<void> {
     machine: createRegisteredMachine(machineId),
   }));
 
-  const { daemonInspectionMatchesInstalledHappyVersion } = await import('./controlClient');
-  vi.mocked(daemonInspectionMatchesInstalledHappyVersion).mockReset();
-  vi.mocked(daemonInspectionMatchesInstalledHappyVersion).mockReturnValue(false);
+  const { readDaemonState } = await import('@/persistence');
+  vi.mocked(readDaemonState).mockReset().mockResolvedValue(null);
 
   const { fetchAccountProfile } = await import('@/api/accountProfile');
   vi.mocked(fetchAccountProfile).mockReset();
@@ -643,11 +654,13 @@ vi.mock('@/backends/catalog', async (importOriginal) => ({
 }));
 
 vi.mock('@/persistence', async (importOriginal) => {
-  const { requireEncryptionCredentials } = await importOriginal<typeof import('@/persistence')>();
+  const { parseDaemonLockPid, requireEncryptionCredentials } = await importOriginal<typeof import('@/persistence')>();
   const writeDaemonState = vi.fn();
   const clearDaemonState = vi.fn(async () => true);
   return {
     requireEncryptionCredentials,
+    parseDaemonLockPid,
+    readDaemonState: vi.fn<typeof import('@/persistence').readDaemonState>(async () => null),
     clearDaemonState,
     writeDaemonState,
     writeDaemonStateIfLockOwned: vi.fn((state: unknown) => {
@@ -699,12 +712,9 @@ vi.mock('@/settings/accountSettings/refreshAccountSettingsForMinimumVersion', ()
   }),
 }));
 
-vi.mock('./controlClient', () => ({
-  cleanupDaemonState: vi.fn(async () => {}),
-  daemonInspectionMatchesInstalledHappyVersion: vi.fn(() => false),
-  inspectDaemonRunningStateAndCleanupStaleState: vi.fn(async () => ({ status: 'not-running' as const })),
+vi.mock('./controlClient', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./controlClient')>(),
   resolveDaemonSpawnSessionByNonce: vi.fn(async () => null),
-  stopDaemon: vi.fn(async () => {}),
 }));
 
 vi.mock('@/daemon/ownership/evaluateCurrentDaemonOwner', () => ({
@@ -1176,6 +1186,30 @@ function readCapturedDaemonControlToken(): string {
   return controlToken;
 }
 
+async function withIncumbentDaemon(check: (pid: number) => Promise<void>): Promise<void> {
+  const httpPort = await reserveEphemeralPort();
+  const controlToken = 'automation-incumbent';
+  const incumbent = spawnStoppableHttpDaemon(httpPort, 200, { controlToken });
+  try {
+    expect(await waitForHttpReady(httpPort)).toBe(true);
+    const { readDaemonState } = await import('@/persistence');
+    vi.mocked(readDaemonState).mockResolvedValue({
+      pid: incumbent.pid,
+      httpPort,
+      controlToken,
+      machineId: 'machine-automation',
+      startedAt: Date.now(),
+      startedWithCliVersion: resolveComparableCliVersion({
+        fallbackVersion: packageJson.version,
+        readFileSyncImpl: readFileSync,
+      }),
+    });
+    await check(incumbent.pid);
+  } finally {
+    if (!await waitForProcessExit(incumbent.pid, { timeoutMs: 1 })) await incumbent.kill();
+  }
+}
+
 describe('startDaemon automation wiring (integration)', () => {
   beforeEach(async () => {
     vi.resetModules();
@@ -1525,33 +1559,23 @@ describe('startDaemon automation wiring (integration)', () => {
     }
   });
 
-  it('checks same-version daemon compatibility after auth resolves the current machine id', async () => {
+  it('keeps a same-version incumbent when auth resolves the same machine id', async () => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-
-    try {
-      const { authAndSetupMachineIfNeeded } = await import('@/ui/auth');
-      const { daemonInspectionMatchesInstalledHappyVersion, inspectDaemonRunningStateAndCleanupStaleState } = await import('./controlClient');
-      const incumbent = { status: 'starting' as const, pid: process.pid };
-      vi.mocked(inspectDaemonRunningStateAndCleanupStaleState).mockResolvedValueOnce(incumbent);
-      vi.mocked(daemonInspectionMatchesInstalledHappyVersion).mockReturnValueOnce(true);
-
+    await withIncumbentDaemon(async (pid) => {
+      const { acquireDaemonLock } = await import('@/persistence');
       const { startDaemon } = await import('./startDaemon');
       await startDaemon();
 
-      expect(authAndSetupMachineIfNeeded).toHaveBeenCalledTimes(1);
-      expect(daemonInspectionMatchesInstalledHappyVersion).toHaveBeenCalledWith(incumbent, {
-        expectedMachineId: 'machine-automation',
-      });
+      expect(() => process.kill(pid, 0)).not.toThrow();
+      expect(acquireDaemonLock).not.toHaveBeenCalled();
       expect(exitSpy).toHaveBeenCalledWith(0);
-    } finally {
-      exitSpy.mockRestore();
-    }
+    });
   });
 
   it('restarts a same-version daemon when machine registration rotates the machine id before startup', async () => {
-    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
 
-    try {
+    await withIncumbentDaemon(async (pid) => {
       const { ensureMachineRegistered } = await import('@/api/machine/ensureMachineRegistered');
       const ensureMachineRegisteredMock = ensureMachineRegistered as unknown as {
         mockImplementation: (impl: (params: { machineId: string }) => unknown) => void;
@@ -1565,12 +1589,6 @@ describe('startDaemon automation wiring (integration)', () => {
         };
       });
 
-      const { daemonInspectionMatchesInstalledHappyVersion, inspectDaemonRunningStateAndCleanupStaleState, stopDaemon } = await import('./controlClient');
-      vi.mocked(inspectDaemonRunningStateAndCleanupStaleState).mockResolvedValueOnce({ status: 'starting', pid: process.pid });
-      vi.mocked(daemonInspectionMatchesInstalledHappyVersion).mockImplementation((_, params) => (
-        params?.expectedMachineId === 'machine-automation'
-      ));
-
       const { writeDaemonState } = await import('@/persistence');
       const { startDaemon } = await import('./startDaemon');
       await startDaemon();
@@ -1580,7 +1598,7 @@ describe('startDaemon automation wiring (integration)', () => {
         'Expected automation worker to start after machine registration rotation',
       );
 
-      expect(stopDaemon).toHaveBeenCalledTimes(1);
+      expect(await waitForProcessExit(pid, { timeoutMs: 1_000 })).toBe(true);
       expect(ensureMachineRegistered).toHaveBeenCalledTimes(2);
       expect(vi.mocked(ensureMachineRegistered).mock.calls[0]?.[0]).not.toHaveProperty('daemonState');
       expect(vi.mocked(ensureMachineRegistered).mock.calls[1]?.[0]).toEqual(expect.objectContaining({
@@ -1594,9 +1612,7 @@ describe('startDaemon automation wiring (integration)', () => {
         machineId: 'machine-rotated',
       }));
       expect(harness.startAutomationWorker).toHaveBeenCalledTimes(1);
-    } finally {
-      exitSpy.mockRestore();
-    }
+    });
   });
 
   it('backs off machine registration retries after transient failures', async () => {
