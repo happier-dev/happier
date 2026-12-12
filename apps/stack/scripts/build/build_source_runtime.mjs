@@ -401,7 +401,7 @@ async function readReusableSourceBundle({ outputDir, record, repoDir, component,
   const dependencyPublication = await readBuildInputDependencies({ sourceDir: record.dependencyRootDir ?? repoDir, env });
   if (!sourceRuntimeDependencyIdentityMatches(record.dependencyPublication, dependencyPublication, component)) return null;
   if (newestCompleted && !predatesBoundary) {
-    const { reuseFingerprint, sourceInputDigests, inputIdentity, ...built } = record;
+    const { reuseFingerprint, sourceInputDigests, payloadDigests, inputIdentity, ...built } = record;
     return { outputDir, built: { ...built, dependencyPublication: { ...record.dependencyPublication, ...dependencyPublication } } };
   }
   if (record.inputIdentity !== await sourceBundleFingerprint({ repoDir, component, serverComponent, dbProvider, sharedSourceInputs, env,
@@ -421,7 +421,7 @@ async function readReusableSourceBundle({ outputDir, record, repoDir, component,
   // changed. An older capture with the same current input identity already
   // contains the exact bytes the new capture would read, so rebuilding it
   // would only repeat plugin/UI and author-package work on a daemon reload.
-  const {reuseFingerprint, sourceInputDigests, inputIdentity, ...built} = record;
+  const {reuseFingerprint, sourceInputDigests, payloadDigests, inputIdentity, ...built} = record;
   return {outputDir, built: { ...built,
     dependencyPublication: { ...record.dependencyPublication, ...dependencyPublication } }};
 }
@@ -1029,7 +1029,7 @@ export async function withSourceBundlePublication({ stackBaseDir, repoDir, outpu
 async function readSelectedSourceRuntimeBundle(options) {
   const record = await readSelectedSourceRuntimeRecord(options);
   if (!record) return null;
-  const { reuseFingerprint, sourceInputDigests, inputIdentity, ...built } = record;
+  const { reuseFingerprint, sourceInputDigests, payloadDigests, inputIdentity, ...built } = record;
   return built;
 }
 
@@ -1489,7 +1489,7 @@ async function buildSourceRuntimeBundlePass(options) {
         stackBaseDir, component: options.component, required: selection !== 'if-available',
       });
       if (!record) return null;
-      const { reuseFingerprint, sourceInputDigests, inputIdentity, ...built } = record;
+      const { reuseFingerprint, sourceInputDigests, payloadDigests, inputIdentity, ...built } = record;
       return built;
     };
     // Read the component pair under the selection owner so a multi-component
@@ -1593,12 +1593,14 @@ async function emitSharedSourceRuntimeBundle({ repoDir, stackBaseDir, component,
   try {
     // This worker inherits dependency custody and owns fingerprint custody and compiler admission.
     // There is no second launch/admission for the same finite graph.
-    const {sourceInputDigests, inputIdentity, captureFingerprint, ...built} = await buildSourceRuntimeBundleInProcess({...inputs, outputDir, retainedPluginUiInventoryPath, retainedRuntime: incumbent, env, signal});
+    const {sourceInputDigests, inputIdentity, captureFingerprint, payloadDigests, ...built} = await buildSourceRuntimeBundleInProcess({
+      ...inputs, outputDir, retainedPluginUiInventoryPath, retainedRuntime: incumbent, recordPayloadDigests: true, env, signal,
+    });
     signal?.throwIfAborted();
     const probeStarted = performance.now();
     await probePreparedSourceRuntimeBundle({ built, component, repoDir, env, signal });
     logSourceRuntimePhase(component, 'probe', probeStarted);
-    const record = {...built, sourceInputDigests, inputIdentity, reuseFingerprint:fingerprint};
+    const record = {...built, sourceInputDigests, payloadDigests, inputIdentity, reuseFingerprint:fingerprint};
     return { component, dispose, async publish() {
       signal?.throwIfAborted();
       const publicationStarted = performance.now();
@@ -1724,7 +1726,7 @@ export async function activatePreparedSourceRuntimeSelection({ stackBaseDir, com
   }));
 }
 
-async function buildSourceRuntimeBundleInProcess({ repoDir, outputDir, component, serverComponent, dbProvider, retainedPluginUiInventoryPath, retainedRuntime, sharedSourceInputs, pinCheckout, env = process.env, signal }) {
+async function buildSourceRuntimeBundleInProcess({ repoDir, outputDir, component, serverComponent, dbProvider, retainedPluginUiInventoryPath, retainedRuntime, sharedSourceInputs, pinCheckout, recordPayloadDigests = false, env = process.env, signal }) {
   if (component === 'server' && !sharedSourceInputs) {
     const { ensureServerGeneratedProviderOutputs } = await import('../utils/proc/pm.mjs');
     // A queued standalone build checks readiness at its actual capture point.
@@ -1736,7 +1738,8 @@ async function buildSourceRuntimeBundleInProcess({ repoDir, outputDir, component
   try {
     return await withBuildInputDependencies({ sourceDir: dependencyRootDir, env, signal }, async (env, publication) => ({
       ...await consumeSourceRuntimeBuildInputs({ repoDir, outputDir, component, serverComponent, dbProvider,
-        retainedPluginUiInventoryPath, retainedRuntime, sharedSourceInputs, pinCheckout, env, signal, onOutputReady: () => { ownsOutput = true; } }),
+        retainedPluginUiInventoryPath, retainedRuntime, sharedSourceInputs, pinCheckout, recordPayloadDigests,
+        env, signal, onOutputReady: () => { ownsOutput = true; } }),
       dependencyPublication: { ...publication.state,
         markerPath: resolveDependencyRefreshMarkerPath(resolveDependencyInstallRoot(dependencyRootDir)),
         generationPath: `${resolveDependencyRefreshLockPath(resolveDependencyInstallRoot(dependencyRootDir), env)}.generation`,
@@ -1748,7 +1751,7 @@ async function buildSourceRuntimeBundleInProcess({ repoDir, outputDir, component
   }
 }
 
-async function consumeSourceRuntimeBuildInputs({ repoDir, outputDir, component, serverComponent, dbProvider, retainedPluginUiInventoryPath, retainedRuntime, sharedSourceInputs, pinCheckout, env, signal, onOutputReady }) {
+async function consumeSourceRuntimeBuildInputs({ repoDir, outputDir, component, serverComponent, dbProvider, retainedPluginUiInventoryPath, retainedRuntime, sharedSourceInputs, pinCheckout, recordPayloadDigests, env, signal, onOutputReady }) {
   if (component !== 'daemon' && component !== 'server') throw new Error(`Unsupported source runtime component: ${component}`);
   repoDir = resolve(repoDir);
   outputDir = resolve(outputDir);
@@ -1779,7 +1782,7 @@ async function consumeSourceRuntimeBuildInputs({ repoDir, outputDir, component, 
   try {
     const built = await emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootDir, capturedFiles: captured.files, guestPayloadTargets,
       captureDependencies: pinCheckout || Boolean(captured.revision) || env.HAPPIER_STACK_RUNTIME_MODE === 'source-snapshot',
-      outputDir, component, serverComponent, dbProvider, retainedPluginUiInventoryPath, retainedRuntime, projectDir, runtimeDir, manifest, requireFromProject, esbuild, env, signal });
+      outputDir, component, serverComponent, dbProvider, retainedPluginUiInventoryPath, retainedRuntime, recordPayloadDigests, projectDir, runtimeDir, manifest, requireFromProject, esbuild, env, signal });
     if (guestPayloadTargets) {
       built.guestPayload = await buildSourceGuestPayload({ repoDir, sourceRepoDir, outputDir,
         ...(captured.dependencyRootDir ? { dependencyRootDir } : {}),
@@ -1871,7 +1874,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   }
 }
 
-async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootDir = sourceRepoDir, capturedFiles, guestPayloadTargets, captureDependencies, outputDir, component, serverComponent, dbProvider, retainedPluginUiInventoryPath, retainedRuntime,
+async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootDir = sourceRepoDir, capturedFiles, guestPayloadTargets, captureDependencies, outputDir, component, serverComponent, dbProvider, retainedPluginUiInventoryPath, retainedRuntime, recordPayloadDigests,
   projectDir, runtimeDir, manifest, requireFromProject, esbuild, env, signal }) {
   let phaseStarted = performance.now();
   let activePhase = 'input-digests';
@@ -2296,9 +2299,15 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
       manifestPath: join(projectDir, 'package.json'), retainedRuntime, signal })
     : { imports: runtimeImports, identity: readSourceRuntimeDependencyIdentity({ imports: runtimeImports, signal }) }) : null;
   const hash = createHash('sha256');
+  // Sharing uses these same final emitted bytes from the sealed bundle record.
+  const payloadDigests = recordPayloadDigests && process.platform !== 'win32' ? new Map() : null;
   for (const absolute of retainedCodeFiles.sort()) {
+    const contents = await readFile(absolute);
     hash.update(relative(runtimeDir, absolute));
-    hash.update(await readFile(absolute));
+    hash.update(contents);
+    if (payloadDigests) {
+      payloadDigests.set(relative(outputDir, absolute), createHash('sha256').update(contents).digest('hex'));
+    }
   }
   // Native source changes select a new identity even when the compiler emits
   // identical bytes (for example after an input-only Rust edit).
@@ -2309,6 +2318,7 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
   phase('output-identity');
   return {
     identity, entrypoint, runtimeCommand: entrypoint, args: [], runtimeDir, sourceInputDigests,
+    ...(payloadDigests ? { payloadDigests: [...payloadDigests] } : {}),
     ...(irohInputDigest ? { irohInputDigest } : {}),
     ...(runtimeDependencyClosure ? { runtimeDependencyClosure } : {}),
     ...(authorPackageInputIdentities ? { authorPackageInputIdentities } : {}),

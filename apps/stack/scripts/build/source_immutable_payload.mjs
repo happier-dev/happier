@@ -1,10 +1,18 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { link, lstat, mkdtemp, readdir, rename, rmdir, unlink } from 'node:fs/promises';
+import { link, lstat, mkdtemp, readdir, readFile, rename, rmdir, unlink } from 'node:fs/promises';
 import { dirname, join, relative, sep } from 'node:path';
 
 async function statIfPresent(path) {
   try { return await lstat(path); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+}
+
+async function readRecordedPayloadDigests(path, signal) {
+  try {
+    const record = JSON.parse(await readFile(path, { encoding: 'utf8', signal }));
+    return record.payloadDigests ? new Map(record.payloadDigests) : null;
+  }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
 
@@ -23,7 +31,7 @@ function sameSealedPayload(source, target) {
 }
 
 async function sharePayloadFiles(source, output, options) {
-  const { temporary, signal, onRefused, shared, digests } = options;
+  const { outputDir, temporary, signal, onRefused, shared, digests, precedingDigests, outputDigests } = options;
   if (shared.has(output)) return;
   signal?.throwIfAborted();
   const previous = await statIfPresent(source);
@@ -40,6 +48,10 @@ async function sharePayloadFiles(source, output, options) {
     return;
   }
   if (!sameSealedPayload(previous, next)) return;
+  const path = outputDigests && relative(outputDir, output);
+  const recordedPrevious = precedingDigests?.get(path);
+  const recordedNext = outputDigests?.get(path);
+  if (recordedPrevious && recordedNext && recordedPrevious !== recordedNext) return;
   try {
     // Acquire the actual inode before hashing it. A retiring predecessor can
     // disappear before this link or unlink its own name after it.
@@ -52,13 +64,17 @@ async function sharePayloadFiles(source, output, options) {
     throw error;
   }
   try {
-    if (!sameSealedPayload(await lstat(temporary), next)) return;
+    const pinned = await lstat(temporary);
+    if (!sameSealedPayload(pinned, next)) return;
     const digest = async (path, info) => {
       const key = `${info.dev}:${info.ino}`;
       if (!digests.has(key)) digests.set(key, fileDigest(path, signal));
       return await digests.get(key);
     };
-    const [oldDigest, newDigest] = await Promise.all([digest(temporary, previous), digest(output, next)]);
+    const [oldDigest, newDigest] = await Promise.all([
+      (pinned.ino === previous.ino && recordedPrevious) || digest(temporary, pinned),
+      recordedNext || digest(output, next),
+    ]);
     signal?.throwIfAborted();
     if (oldDigest === newDigest) {
       await rename(temporary, output);
@@ -100,16 +116,26 @@ export async function shareSourceImmutablePayload({ bundleRoot, outputDir, recor
   // bundle. No pool or extra lifetime authority: a link keeps its inode alive.
   const selected = retainedRuntime?.runtimeDir && dirname(dirname(retainedRuntime.runtimeDir));
   bundles.sort((a, b) => Number(b === selected) - Number(a === selected));
+  const outputDigests = record.payloadDigests ? new Map(record.payloadDigests) : null;
   const scratch = await mkdtemp(join(outputDir, '.immutable-payload-'));
   try {
-    const options = { temporary: join(scratch, 'link'), signal, onRefused: onRefused ?? (() => {}),
+    const options = { outputDir, temporary: join(scratch, 'link'), signal, onRefused: onRefused ?? (() => {}),
       shared: new Set(), digests: new Map() };
     for (const precedingBundle of bundles) {
-      if (!(await statIfPresent(join(precedingBundle, 'source-bundle.json')))?.isFile()) continue;
+      const completionPath = join(precedingBundle, 'source-bundle.json');
+      const completion = await statIfPresent(completionPath);
+      if (!completion?.isFile()) continue;
       for (const root of roots) {
         const path = root.split(sep);
         if (await ownedDirectory(precedingBundle, path) && await ownedDirectory(outputDir, path)) {
-          await sharePayloadFiles(join(precedingBundle, root), join(outputDir, root), options);
+          const recordedOutput = root === runtimeRoot ? outputDigests : null;
+          // A predecessor may retire while we read its sealed completion
+          // record, or predate these digests.
+          const precedingDigests = recordedOutput && (completion.mode & 0o222) === 0
+            ? await readRecordedPayloadDigests(completionPath, signal) : null;
+          await sharePayloadFiles(join(precedingBundle, root), join(outputDir, root), {
+            ...options, outputDigests: recordedOutput, precedingDigests,
+          });
         }
       }
     }

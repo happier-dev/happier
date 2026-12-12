@@ -4524,7 +4524,15 @@ test('concurrent stacks share one read-only source bundle and retain selected bu
   }));
   assert.equal(results[0].entrypoint, results[1].entrypoint);
   assert.equal((await readFile(builds, 'utf8')).trim().split('\n').length, 1);
-  if (process.platform !== 'win32') assert.equal((await stat(results[0].entrypoint)).mode & 0o222, 0);
+  if (process.platform !== 'win32') {
+    const entrypoint = results[0].entrypoint;
+    const bundleDir = resolve(dirname(entrypoint), '../../..');
+    const receiptPath = join(bundleDir, 'source-bundle.json');
+    const digests = new Map(JSON.parse(await readFile(receiptPath, 'utf8')).payloadDigests);
+    assert.equal(digests.get(relative(bundleDir, entrypoint)), createHash('sha256').update(await readFile(entrypoint)).digest('hex'));
+    assert.equal((await stat(receiptPath)).mode & 0o222, 0);
+    assert.equal((await stat(entrypoint)).mode & 0o222, 0);
+  }
   await writeFile(join(cliDir, 'src/index.ts'), 'export const ready = 1;');
   const unchanged = await build({repoDir, stackBaseDir:stacks[0], component:'daemon',env:buildEnv});
   assert.equal(unchanged.entrypoint, results[0].entrypoint, 'content, not write time, owns reuse');
