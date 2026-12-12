@@ -512,14 +512,13 @@ describe('nested deploy cleanup never replaces primary result', () => {
 
         expect(writeNotice).toHaveBeenCalledWith(expect.objectContaining({
             healthPhase: 'open',
-            source: expect.objectContaining({
-                subject: { kind: 'environment', environmentId: 'env-1', targetLinkId: 'link-1', condition: 'health' },
-            }),
+            source: { kind: 'host', topic: 'backup_vault' },
             title: expect.stringContaining('writer restart'),
             body: expect.stringContaining('worker-a'),
         }));
 
-        // A later healthy backup writes to the backup subject and cannot overwrite the open environment/health writer warning.
+        // A later healthy backup writes to the backup subject and cannot overwrite the open backup_vault writer warning,
+        // and the degraded-writer warning never shares the environment/health aggregate outage key.
         writeNotice.mockClear();
         await publish({
             environment: {
