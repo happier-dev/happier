@@ -494,7 +494,12 @@ host's deployment-target role admission and invocation path. For an admitted
 `context.services.deploymentSource.materialize` to acquire the reviewed source.
 The built-in Vercel uploader consumes that source for file uploads and
 provider-side builds; the Cloudflare Pages uploader consumes it for its build
-and asset upload. Each role still depends on the installed target declaration
+and asset upload. For a complete exact-source/runtime `deploy` Action example
+and all four deployment service ports (`deploymentSource`, `deploymentExecEnv`,
+`deploymentTelemetry`, and `deploymentDatabases`), see
+[Use reviewed deployment source](/plugins/guides/invocation-services#use-reviewed-deployment-source)
+and [Deployment environment custody](/plugins/services/exec#deployment-environment-custody-03-development-source).
+Each role still depends on the installed target declaration
 and the host's available services.
 A projected entry grants no filesystem, secret,
 or deployment authority. Check the generated

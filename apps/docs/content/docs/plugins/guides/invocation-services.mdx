@@ -32,6 +32,128 @@ Use `context.ui` only for invocation-local presentation such as status and
 notifications. Interactions belong to `context.services.interactions`; neither
 service is a way to persist host state or bypass its lifecycle.
 
+## Use reviewed deployment source
+
+In unreleased 0.3 development builds, bind a daemon Action to the
+deployment target's `deploy` role under `deploymentTargets` using the canonical
+role schemas from `@happier-dev/plugin-sdk`. When the host admits the
+invocation, use the Environment and receipt IDs from that role's input to
+materialize the exact reviewed repository commit or stored definition, prepare
+the opaque runtime attachment, run the native activation command, and commit
+only after activation succeeds:
+
+```ts
+import {
+  DeploymentTargetRoleInputProtocolSchemasV1,
+  DeploymentTargetRoleResultV1ProtocolSchema,
+  deploymentTargetRoleWithNativeSelectorV1,
+  type DeploymentSourceMaterializationPortV1,
+  type DeploymentTargetRoleResultV1,
+} from '@happier-dev/plugin-sdk';
+import type { DeploymentExecEnvPortV1 } from '@happier-dev/plugin-sdk/exec';
+
+const selector = { type: 'object', properties: {}, additionalProperties: false } as const;
+
+export const deployAction = {
+  title: 'Deploy reviewed release',
+  scopes: ['global'],
+  surfaces: ['plugin'],
+  dangerLevel: 'writesLocal',
+  readOnly: false,
+  inputSchema: deploymentTargetRoleWithNativeSelectorV1(
+    DeploymentTargetRoleInputProtocolSchemasV1.deploy.jsonSchema,
+    selector,
+  ),
+  resultSchema: DeploymentTargetRoleResultV1ProtocolSchema.jsonSchema,
+  async run(input, context): Promise<DeploymentTargetRoleResultV1> {
+    const deploymentSource: DeploymentSourceMaterializationPortV1 = context.services.deploymentSource;
+    const deploymentExecEnv: DeploymentExecEnvPortV1 = context.services.deploymentExecEnv;
+    const { exec } = context.services;
+    const { signal } = context;
+
+    const source = await deploymentSource.materialize(
+      { environmentId: input.environmentId, deploymentId: input.deploymentId },
+      { signal },
+    );
+    let committed = false;
+    try {
+      await source.assertCurrent();
+      const deploymentEnv = await deploymentExecEnv.prepare(
+        { source, phase: 'runtime' },
+        { signal },
+      );
+      try {
+        // Use a native launch command that waits for activation before a successful exit.
+        const result = await exec.run(
+          { executable, args, cwd: source.rootPath, deploymentEnv },
+          { signal },
+        );
+        const exit = result.termination.observed;
+        if (exit.kind !== 'exit' || exit.exitCode !== 0) {
+          return {
+            v: 1,
+            state: 'failed',
+            observedAtMs: Date.now(),
+            steps: [{ id: 'activate', label: 'Activate release', state: 'failed' }],
+          };
+        }
+        await source.commit();
+        committed = true;
+        return {
+          v: 1,
+          state: 'succeeded',
+          providerDeploymentId: source.deploymentId,
+          observedAtMs: Date.now(),
+          steps: [{ id: 'activate', label: 'Activate release', state: 'succeeded' }],
+        };
+      } finally {
+        await deploymentEnv.dispose();
+      }
+    } finally {
+      if (!committed) await source.abort();
+    }
+  },
+};
+```
+
+Call `source.commit()` only after the native lifecycle confirms activation; if
+activation fails or throws before commit, `source.abort()` releases the
+uncommitted staging tree without touching any committed serving release.
+The host owns the source path and binding values. The attachment supplies the
+admitted runtime inputs to Exec and redacts their values from captured output.
+A stopped or stale invocation, mismatched receipt, or unavailable role returns
+the host's typed failure. Treat it as the Action outcome. The materialized tree
+is contained under the reviewed source root. Keep native reads and upload paths
+within that tree, and let the host release uncommitted staging on cancellation.
+
+For a controller-side `uploadDeploy` Action, acquire the source with the same
+receipt IDs and pass `source.rootPath` and `signal` to your upload handler. The
+controller gets source custody for the upload. Prepare runtime bindings only
+in a Machine role that has the admitted runtime port. Leave the controller's
+scratch source uncommitted so invocation cleanup can release it when the upload
+ends.
+
+### Deployment service ports
+
+Four invocation-scoped deployment service ports are published in the SDK; check
+the generated [capability matrix](/plugins/manifest/availability) for exact
+availability and import entrypoints:
+
+| Port | Purpose | Scope and limits |
+| --- | --- | --- |
+| `context.services.deploymentSource` | Materialize an admitted receipt's exact commit or stored definition (`materialize`, `assertCurrent`, `commit`, `abort`). | Available to admitted daemon `uploadDeploy` and runtime effect roles; unavailable for `observe`, `cancel`, and portable Account invocations. |
+| `context.services.deploymentExecEnv` | Prepare opaque Exec attachments for a materialized phase (`{ source, phase: 'runtime' }`), one operational binding (`{ bindingIdentity }`), or a backup destination (`{ backupDestination: { configKey: 'destination' } }`). | Available to admitted daemon runtime effect and operational/backup roles; unavailable for `observe`, `cancel`, `uploadDeploy`, and portable Account invocations. |
+| `context.services.deploymentTelemetry` | Read Home-authoritative collector assignments (`readAssignments`, `subscribeAssignmentsChanged`) and publish the runtime listener endpoint (`exposeEndpoint`). | Daemon collector background materialization; returns Environment IDs and token hashes, never raw tokens. |
+| `context.services.deploymentDatabases` | Discover, authorize, and resolve admitted Environment databases (`listTargets`, `admit`, `resolve`) through the deployment host's custody owner. | Available when the invocation carries admitted Environment database access; credentials stay in process. |
+
+The maintained public-authoring companion (`reviewExactDeploymentSource`,
+`runDeploymentRuntimeProbe`, and `runBackupDestinationProbe` in
+`packages/plugin-sdk/examples/public-authoring/daemon.ts`) demonstrates exact
+source review, opaque runtime execution, and backup-destination custody through
+these ports. [Deployment target declarations](/plugins/manifest/contributions#deployment-target-declarations-03-development-source) ·
+[Exec and source custody](/plugins/services/exec#deployment-environment-custody-03-development-source) ·
+[Managed database targets](/plugins/guides/cross-plugin-contributions#managed-database-targets-in-03-development-source)
+
 ## Portable Account services in development
 
 Unreleased 0.3 source gives Account Action contexts admitted `services.http` and
