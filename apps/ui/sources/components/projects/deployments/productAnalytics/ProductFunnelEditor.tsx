@@ -8,6 +8,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { FIELD_BOX_METRICS } from '@/components/ui/forms/fieldBox';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -17,7 +18,9 @@ import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { t } from '@/text';
 
+import { deploymentActionRefusalRemedy, deploymentReadIssue } from '../deploymentPresentation';
 import { deploymentSheetStyles } from '../deploymentSheet';
+import { telemetryCaptureFailureCode } from '../telemetryCaptureReads';
 import { getProductFunnelStepPath } from './productAnalyticsModel';
 import type { ProductFunnelEdit, ProductFunnelStepDraft } from './productAnalyticsModel';
 
@@ -36,6 +39,7 @@ export function ProductFunnelEditor(
     fallbackName: string;
     initial: readonly ProductFunnelStepDraft[];
     onSave: (edit: ProductFunnelEdit) => Promise<void>;
+    onReload?: () => void;
     /** Absent for a new funnel and for the Environment's last one. */
     onDelete: (() => Promise<void>) | null;
     readEventNames?: (signal: AbortSignal) => Promise<readonly string[]>;
@@ -62,6 +66,7 @@ export function ProductFunnelEditor(
   });
   const [eventNames, setEventNames] = React.useState<readonly string[]>(NO_EVENT_NAMES);
   const [saving, setSaving] = React.useState(false);
+  const [failure, setFailure] = React.useState<Readonly<{ code: string; operation: 'save' | 'delete' }> | null>(null);
   const { readEventNames } = props;
   React.useEffect(() => {
     if (!readEventNames) return;
@@ -77,8 +82,18 @@ export function ProductFunnelEditor(
     return () => controller.abort();
   }, [readEventNames]);
   const complete = steps.filter((step) => step.event.trim() !== '');
-  const canSave = complete.length >= 2 && !saving;
-  const { onDelete, onClose, setChrome, testID } = props;
+  const { onDelete, onClose, onReload, setChrome, testID } = props;
+  const contentUnavailable = failure?.code === 'deployment_content_unavailable';
+  const reload = failure?.code === 'deployment_conflict' || contentUnavailable ? onReload : undefined;
+  const canSave = complete.length >= 2 && !saving && !reload;
+  const submit = (operation: 'save' | 'delete', write: () => Promise<void>) => {
+    setFailure(null);
+    setSaving(true);
+    void write().then(onClose, (error: unknown) => {
+      setFailure({ code: telemetryCaptureFailureCode(error), operation });
+      setSaving(false);
+    });
+  };
   const confirmDelete = useEventCallback(() => {
     if (!onDelete) return;
     void Modal.confirm(
@@ -87,25 +102,21 @@ export function ProductFunnelEditor(
       { destructive: true, confirmText: t('common.delete') },
     ).then((confirmed) => {
       if (!confirmed) return;
-      setSaving(true);
-      onDelete().then(onClose, () => setSaving(false));
+      submit('delete', onDelete);
     });
   });
   const save = useEventCallback(() => {
-    setSaving(true);
-    void props
-      .onSave({
-        funnelId: props.funnelId,
-        name: name.trim() || props.fallbackName,
-        steps: complete.map((entry) => {
-          if (initialSteps.includes(entry)) return entry;
-          const event = entry.event.trim();
-          const path = getProductFunnelStepPath(entry)?.trim();
-          if (path !== undefined) return path ? { event, propertyFilter: { key: 'path', value: path } } : { event };
-          return { ...entry, event };
-        }),
-      })
-      .then(onClose, () => setSaving(false));
+    submit('save', () => props.onSave({
+      funnelId: props.funnelId,
+      name: name.trim() || props.fallbackName,
+      steps: complete.map((entry) => {
+        if (initialSteps.includes(entry)) return entry;
+        const event = entry.event.trim();
+        const path = getProductFunnelStepPath(entry)?.trim();
+        if (path !== undefined) return path ? { event, propertyFilter: { key: 'path', value: path } } : { event };
+        return { ...entry, event };
+      }),
+    }));
   });
   const deletable = onDelete !== null;
   const footer = React.useMemo(() => (
@@ -117,7 +128,7 @@ export function ProductFunnelEditor(
           display="destructive"
           testID={`${testID}.delete`}
           title={t('deploymentTelemetry.product.funnel.deleteFunnel')}
-          disabled={saving}
+          disabled={saving || Boolean(reload)}
           onPress={confirmDelete}
         />
       ) : undefined}
@@ -130,7 +141,7 @@ export function ProductFunnelEditor(
         onPress={save}
       />
     </ModalCardFooterActions>
-  ), [onClose, saving, deletable, testID, confirmDelete, canSave, save]);
+  ), [onClose, saving, deletable, testID, confirmDelete, canSave, save, reload]);
   const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
   useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
@@ -152,6 +163,25 @@ export function ProductFunnelEditor(
     });
   return (
     <View style={deploymentSheetStyles.body} testID={props.testID}>
+      {failure ? (
+        <SurfaceStateCard
+          kind="error"
+          size="line"
+          title={deploymentReadIssue(failure.code) === 'homeUnreachable' ? t('projects.deployments.unavailableTitle')
+            : failure.operation === 'save' ? t('common.saveError') : t('common.requestFailed')}
+          reason={contentUnavailable ? t('projects.deployments.environmentErrorTitle') : deploymentActionRefusalRemedy(failure.code)}
+          diagnosticCode={failure.code}
+          testID={`${testID}.failure`}
+          action={reload ? {
+            label: t('common.reload'),
+            testID: `${testID}.failure.action`,
+            onPress: () => {
+              reload();
+              onClose();
+            },
+          } : undefined}
+        />
+      ) : null}
       <HappierField theme={fieldTheme} label={t('common.name')}>
         <FieldTextInput
           value={name}

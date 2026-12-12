@@ -110,6 +110,7 @@ export type ProductAnalyticsViewProps = Readonly<{
   /** `telemetry.funnel.set` for one named funnel; null where the reader cannot edit funnels. */
   onSaveFunnel: ((edit: ProductFunnelEdit) => Promise<void>) | null;
   onDeleteFunnel?: ((funnelId: string) => Promise<void>) | null;
+  onReloadFunnel?: () => void;
   /** Measures another of the Environment's named funnels. */
   onSelectFunnel?: (funnelId: string) => void;
   /** `telemetry.events.export` for the active window; null where export is unavailable. */
@@ -761,6 +762,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
           onSelectFunnel={props.onSelectFunnel}
           onSaveFunnel={props.onSaveFunnel}
           onDeleteFunnel={props.onDeleteFunnel ?? null}
+          onReloadFunnel={props.onReloadFunnel}
           readEventNames={props.readEventNames}
           testID={`${testID}.funnel`}
         />

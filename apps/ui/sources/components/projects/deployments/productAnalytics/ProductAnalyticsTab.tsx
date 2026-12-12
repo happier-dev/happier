@@ -121,6 +121,7 @@ export function ProductAnalyticsTab(
     servingDeploymentId?: string | null;
     endpoint: ProductEventsEndpoint;
     canEditFunnel: boolean;
+    onReloadEnvironment?: () => void;
     canDeleteActor?: boolean;
   }>,
 ) {
@@ -287,6 +288,11 @@ export function ProductAnalyticsTab(
     },
     [reads, revision, activeFunnelId],
   );
+  const { onReloadEnvironment } = props;
+  const onReloadFunnel = React.useCallback(() => {
+    if (onReloadEnvironment) onReloadEnvironment();
+    else setFunnelAttempt((value) => value + 1);
+  }, [onReloadEnvironment]);
   // Choosing the funnel already measured reads nothing (null and its own id read the same funnel).
   const onSelectFunnel = React.useCallback(
     (id: string) => { if (id !== activeFunnelId) setFunnelId(id); },
@@ -378,6 +384,7 @@ export function ProductAnalyticsTab(
       receiptFailure={receiptFailure}
       onSaveFunnel={props.canEditFunnel ? onSaveFunnel : null}
       onDeleteFunnel={props.canEditFunnel ? onDeleteFunnel : null}
+      onReloadFunnel={onReloadFunnel}
       onSelectFunnel={onSelectFunnel}
       onExportEvents={reads.supportsProductPrivacyActions ? onExportEvents : null}
       onDeleteActor={canDeleteActor && reads.supportsProductPrivacyActions ? onDeleteActor : null}

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { invokeTestInstanceHandler } from '@/dev/testkit/render/renderScreen';
 import { t } from '@/text';
+import { HappyError } from '@/utils/errors/errors';
 
 const viewport = vi.hoisted(() => ({
   width: 1440,
@@ -477,6 +478,74 @@ describe('ProductAnalyticsView', () => {
       expect(funnels().map(entry => entry.id)).toEqual(['signup', 'checkout']);
     } finally {
       now.mockRestore();
+    }
+  });
+
+  it('shows a rejected funnel save and keeps the entered steps available for retry', async () => {
+    let rejectSave = true;
+    const { reads, funnels } = productReads({
+      beforeRead: async (actionId) => {
+        if (actionId === database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1 && rejectSave) {
+          throw new HappyError('Home cannot be reached', true, { code: 'home_unreachable' });
+        }
+      },
+    });
+    const screen = await renderScreen(productTab(reads));
+    const funnel = 'project-deployments.telemetry.product.funnel';
+    const editor = `${funnel}.editor`;
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId(`${funnel}.new`)).toBeTruthy());
+      await screen.pressByTestIdAsync(`${funnel}.new`);
+      await act(async () => screen.changeTextByTestId(`${editor}.name`, 'Trial'));
+      await act(async () => screen.changeTextByTestId(`${editor}.event.0`, 'trial_started'));
+      await act(async () => screen.changeTextByTestId(`${editor}.event.1`, 'trial_converted'));
+      await screen.pressByTestIdAsync(`${editor}.save`);
+      expect(textIn(screen.findByTestId(`${editor}.failure`))).toContain(t('projects.deployments.unavailableTitle'));
+      expect(funnels().some((definition) => definition.name === 'Trial')).toBe(false);
+
+      rejectSave = false;
+      await screen.pressByTestIdAsync(`${editor}.save`);
+      await vi.waitFor(() => expect(screen.findByTestId(editor)).toBeNull());
+      expect(funnels().at(-1)).toMatchObject({ name: 'Trial', steps: [
+        { event: 'trial_started' }, { event: 'trial_converted' },
+      ] });
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('shows a rejected funnel save with a reload action for a changed Environment', async () => {
+    let rejectSave = true;
+    const { reads, funnels } = productReads({
+      beforeRead: async (actionId) => {
+        if (actionId === database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1 && rejectSave) {
+          throw new HappyError('Environment changed', false, { code: 'deployment_conflict' });
+        }
+      },
+    });
+    const screen = await renderScreen(productTab(reads));
+    const funnel = 'project-deployments.telemetry.product.funnel';
+    const editor = `${funnel}.editor`;
+    async function enterFunnel() {
+      await screen.pressByTestIdAsync(`${funnel}.new`);
+      await act(async () => screen.changeTextByTestId(`${editor}.name`, 'Trial'));
+      await act(async () => screen.changeTextByTestId(`${editor}.event.0`, 'trial_started'));
+      await act(async () => screen.changeTextByTestId(`${editor}.event.1`, 'trial_converted'));
+      await screen.pressByTestIdAsync(`${editor}.save`);
+    }
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId(`${funnel}.new`)).toBeTruthy());
+      await enterFunnel();
+      expect(textIn(screen.findByTestId(`${editor}.failure`))).toContain(t('projects.deployments.copy.refresh'));
+      expect(funnels().some((definition) => definition.name === 'Trial')).toBe(false);
+
+      rejectSave = false;
+      await screen.pressByTestIdAsync(`${editor}.failure.action`);
+      await vi.waitFor(() => expect(screen.findByTestId(editor)).toBeNull());
+      await enterFunnel();
+      await vi.waitFor(() => expect(funnels().at(-1)?.name).toBe('Trial'));
+    } finally {
+      await screen.unmount();
     }
   });
 

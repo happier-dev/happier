@@ -73,6 +73,7 @@ export function ProductFunnelCard(
     onSelectFunnel?: (funnelId: string) => void;
     onSaveFunnel: ((edit: ProductFunnelEdit) => Promise<void>) | null;
     onDeleteFunnel: ((funnelId: string) => Promise<void>) | null;
+    onReloadFunnel?: () => void;
     readEventNames?: (signal: AbortSignal) => Promise<readonly string[]>;
     testID: string;
   }>,
@@ -91,6 +92,7 @@ export function ProductFunnelCard(
             fallbackName: target?.name || t('deploymentTelemetry.product.funnel.defaultName', { count: funnels.length + 1 }),
             initial: target ? target.steps : [],
             onSave,
+            onReload: props.onReloadFunnel,
             // The owner keeps the Environment's last funnel; deleting is offered only while another remains.
             onDelete: target?.id && onDelete && funnels.length > 1 ? () => onDelete(target.id) : null,
             readEventNames: props.readEventNames,
