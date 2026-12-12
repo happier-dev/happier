@@ -561,7 +561,7 @@ export async function resolveLatestProductionNativeBuildSources({ repository, ca
   try {
     if (!/^[\w.-]+\/[\w.-]+$/u.test(repository)) throw new Error('invalid native baseline repository');
     const api = (endpoint, paginate = false) => JSON.parse(String(capture('gh',
-      ['api', endpoint, ...(paginate ? ['--paginate', '--slurp'] : [])], { encoding: 'utf8' })));
+      ['api', endpoint, ...(paginate ? ['--paginate', '--slurp'] : [])], { encoding: 'utf8', maxBuffer: Infinity })));
     for (let page = 1; ; page += 1) {
       const response = asRecord(api(`repos/${repository}/actions/workflows/release.yml/runs?status=completed&per_page=100&page=${page}`), 'native baseline history');
       if (!Array.isArray(response.workflow_runs)) throw new Error('native baseline history must contain workflow_runs');
