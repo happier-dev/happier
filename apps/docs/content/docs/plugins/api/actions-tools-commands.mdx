@@ -1074,6 +1074,12 @@ Mounted Window Actions such as `ui.current_context.read` and
 `ui.current_context.command.invoke` are available through the UI, Voice, Agent,
 MCP and CLI. In a contributed client Action, use its host-admitted
 `context.currentUiContext` snapshot.
+For a retained plugin Event open in Workflows, read the Window’s commands with
+`ui.current_context.read`, then pass the returned **Automate this event** command
+ID to `ui.current_context.command.invoke`. It opens the ordinary editable draft
+for that Event. The command expires when its Event view closes. The author still
+reviews, enables and saves the draft.
+
 An older app that does not advertise the method is unavailable in the same way.
 If a response is lost after dispatch, `outcome_uncertain` means the operation may
 have run; the host does not automatically retry it.
