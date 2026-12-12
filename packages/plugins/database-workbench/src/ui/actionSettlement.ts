@@ -35,7 +35,8 @@ export function databaseBriefComposeError(execution: PluginUiActionControlExecut
     if (handoff?.kind === 'failed') return projectPluginActionControlExecutionV1(handoff.failure, translate);
     const authoring = handoff?.kind === 'authoringResult' ? handoff.result : undefined;
     if (authoring?.kind === 'opened') return null;
-    const details = handoff?.kind === 'unavailable' ? handoff.reason : authoring?.reason;
+    const failure = handoff?.kind === 'unavailable' ? handoff : authoring;
+    const details = failure && 'reason' in failure ? failure.reason : undefined;
     return { title: translate('plugins.database.insights.composerUnavailable', 'The brief could not be opened in the Composer.'),
         ...(details === undefined ? {} : { details }) };
 }
