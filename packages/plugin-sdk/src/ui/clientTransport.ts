@@ -215,7 +215,7 @@ function isAdvertisableHostMethod(
 function asJsonReference(reference: PluginReference): JsonValue {
     return typeof reference === 'string' ? reference : { pluginId: reference.pluginId, localId: reference.localId };
 }
-function asJsonResourceReference(reference: Parameters<PluginUiHostApi['watchResource']>[0]): JsonValue {
+function asJsonResourceReference(reference: Parameters<PluginUiHostApi['watchResource']>[0]) {
     const parsed = PluginUiResourceSubscriptionTargetV1Schema.safeParse(reference);
     if (!parsed.success) throw new PluginUiHostApiClientError('invalid_payload', 'Resource reference is invalid.');
     return parsed.data;
@@ -658,6 +658,11 @@ export async function createPluginUiHostApiClientFromTransport(
         return negotiated?.methodSet.has(method) === true;
     }
 
+    function supportsDiscussionReactionExtensions(): boolean {
+        return negotiated !== undefined
+            && isPluginUiHostMethodSupportedInVersionV1('mutateDiscussionReaction', negotiated.version.apiVersion);
+    }
+
     function assertComposerScopeSupported(ref: ComposerRefV1): void {
         if (ref.kind === 'discussion' && !advertises('readDiscussionComposer')) {
             throw new PluginUiHostApiClientError('unsupported_method', 'Discussion Composer operations are unavailable.');
@@ -1028,6 +1033,9 @@ export async function createPluginUiHostApiClientFromTransport(
             return parsed.data;
         },
         openExpressionPicker: async options => {
+            if (options?.mode === 'react' && !supportsDiscussionReactionExtensions()) {
+                throw new PluginUiHostApiClientError('unsupported_method');
+            }
             const result = await request('openExpressionPicker', options?.mode ? { mode: options.mode } : null, options?.signal);
             const parsed = PluginUiExpressionPickV1Schema.safeParse(result);
             if (!parsed.success) throw new PluginUiHostApiClientError('malformed_response', 'Expression choice is invalid.');
@@ -1108,9 +1116,13 @@ export async function createPluginUiHostApiClientFromTransport(
             if (selected && !selected.success) {
                 throw new PluginUiHostApiClientError('invalid_payload', 'Selected Action input is invalid.');
             }
+            const reference = asJsonResourceReference(resource);
+            const exactDiscussionWatch = typeof reference !== 'string' && 'hostRead' in reference
+                && reference.hostRead === 'discussion.get' && supportsDiscussionReactionExtensions();
             const subscription = await subscribe(
                 'watchResource',
-                { resource: asJsonResourceReference(resource),
+                { resource: reference,
+                    ...(exactDiscussionWatch ? { includeMessageSeqs: true } : {}),
                     ...(requestOptions?.input === undefined ? {} : { input: requestOptions.input }) },
                 (value, subscriptionId) => listener(readResourceSubscriptionEvent(value, subscriptionId)),
                 requestOptions?.signal,

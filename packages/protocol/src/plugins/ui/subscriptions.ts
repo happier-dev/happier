@@ -96,6 +96,8 @@ export const PluginUiResourceSubscriptionRequestV1Schema = lazyZodSchema(() => z
   subscriptionId: z.string().check(z.trim(), z.minLength(1)),
   resource: PluginUiResourceSubscriptionTargetV1Schema,
   input: z.optional(PluginUiLaunchInputV1Schema),
+  /** A 1.8-or-later watcher can decode exact Discussion message invalidations. */
+  includeMessageSeqs: z.optional(z.literal(true)),
 }));
 export type PluginUiResourceSubscriptionRequestV1 =
   z.infer<typeof PluginUiResourceSubscriptionRequestV1Schema>;

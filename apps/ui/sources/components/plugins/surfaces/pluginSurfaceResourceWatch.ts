@@ -252,7 +252,7 @@ export function createPluginSurfaceResourceWatchHandlers(input: Readonly<{
                 return errorPayload('invalid_payload', 'plugin_resource_request_invalid');
             }
             if (hostReference.success && input.hostResourceStore) {
-                const { subscriptionId } = parsed.data;
+                const { subscriptionId, includeMessageSeqs } = parsed.data;
                 hostWatches.get(subscriptionId)?.();
                 const merged = mergeAbortSignals([input.lifetimeSignal, options?.signal]);
                 const signal = merged.signal;
@@ -269,7 +269,9 @@ export function createPluginSurfaceResourceWatchHandlers(input: Readonly<{
                 release = entry.subscribe(messageSeqs => {
                     if (!established || signal?.aborted || input.isCurrent?.() === false) return;
                     if (messageSeqs && lastDigest !== undefined) {
-                        input.deliver({ version: 1, subscriptionId, kind: 'invalidated', digest: lastDigest, messageSeqs: [...messageSeqs] });
+                        input.deliver(includeMessageSeqs
+                            ? { version: 1, subscriptionId, kind: 'invalidated', digest: lastDigest, messageSeqs: [...messageSeqs] }
+                            : invalidatedEvent(subscriptionId, lastDigest));
                         return;
                     }
                     const snapshot = entry.getSnapshot();

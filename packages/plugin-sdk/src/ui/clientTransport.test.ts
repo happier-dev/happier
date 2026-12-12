@@ -46,6 +46,42 @@ it('correlates a malformed selector draft before sending a hosted request', asyn
 });
 
 describe('Host API negotiation admission', () => {
+    it.each([
+        { apiVersion: '1.7.0', supportsExactReactions: false },
+        { apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, supportsExactReactions: true },
+    ])('preserves the expression and Discussion wire shapes for $apiVersion', async ({ apiVersion, supportsExactReactions }) => {
+        let receive: ((message: unknown) => void) | undefined;
+        const payloads: unknown[] = [];
+        const api = await createPluginUiHostApiClientFromTransport({ identity, apiRange: apiVersion, transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, identity, kind: 'negotiated',
+                    apiVersion, methods: ['openExpressionPicker', 'watchResource'] });
+                if (message.kind === 'request') {
+                    payloads.push(message.payload);
+                    receive?.({ wireVersion: 1, identity, kind: 'result', requestId: message.requestId,
+                        method: message.method, result: null });
+                }
+                if (message.kind === 'subscribe') {
+                    payloads.push(message.payload);
+                    receive?.({ wireVersion: 1, identity, kind: 'result', requestId: message.requestId,
+                        method: message.method, result: { subscriptionId: message.subscriptionId, digest: `sha256:${'a'.repeat(64)}` } });
+                }
+            },
+        } });
+
+        await expect(api.openExpressionPicker()).resolves.toBeNull();
+        const reaction = api.openExpressionPicker({ mode: 'react' });
+        if (supportsExactReactions) await expect(reaction).resolves.toBeNull();
+        else await expect(reaction).rejects.toMatchObject({ code: 'unsupported_method' });
+        const resource = { hostRead: 'discussion.get', input: { discussionId: 'watched-discussion' } } as const;
+        const watch = await api.watchResource(resource, () => undefined);
+        expect(payloads).toEqual(supportsExactReactions
+            ? [null, { mode: 'react' }, { resource, includeMessageSeqs: true }]
+            : [null, { resource }]);
+        await watch.dispose();
+    });
+
     it('retains an explicitly requested base generation and refuses a silent default downgrade', async () => {
         const create = (apiRange?: string) => {
             let receive: ((message: unknown) => void) | undefined;
