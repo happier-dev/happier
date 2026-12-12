@@ -1186,10 +1186,11 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
     expect(qualifiedApi.listAccounts).toHaveBeenCalledTimes(2);
   });
 
-  it('refuses custodian native login for an isolated requester before invoking the OS credential owner', async () => {
+  it.each(['isolated requester', 'guest with an unbound admitted purpose'] as const)('refuses the custodian native login before invoking the OS credential owner for %s', async mode => {
     const acquireNativeCredentials = vi.fn(async () => ({ kind: 'httpHeaders' as const, headers: { Authorization: 'Bearer fixture-native-token' } }));
+    const isolated = mode === 'isolated requester';
     const runtime = createDaemonConnectedAccountPurposeBindingRuntime({
-      store: emptyStore(), allowNativeAccountCredentials: false,
+      store: emptyStore(), credentialOwnerAccountId: 'machine-owner', allowNativeAccountCredentials: !isolated,
       establishedRuntimeOwner: { invokeWithReceipt: async () => { throw new Error('Unexpected stored Account read'); },
         invokeDirectMaterial: unavailableDirectMaterial },
       resolveQualifiedConnectedAccountV4Support: () => 'advertised',
@@ -1198,11 +1199,22 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
           authentication: { ...testAuthentication, native: { systemTool: 'gh' as const } } }), materializeNative: acquireNativeCredentials, release: async () => undefined,
       }) },
     });
-    await expect(runtime.owner.materialize({ purpose, serviceRefs: [githubService], nativeService: githubService,
-      request: { kind: 'httpHeaders', origin: 'https://api.github.com', headerNames: ['authorization'] },
-      signal: new AbortController().signal })).rejects.toMatchObject({ code: 'plugin_connected_account_native_unavailable',
-        remediation: { kind: 'selectAccount', service: githubService } });
-    expect(acquireNativeCredentials).not.toHaveBeenCalled();
+    const lease = isolated ? undefined : runtime.activatePurposeBindings({
+      subject: { kind: 'operation', operationId: 'native-action', consumer: purpose.consumer, isCurrent: () => true },
+      purposes: [purpose], bindings: [],
+    });
+    try {
+      await expect(runtime.owner.materialize({ purpose, serviceRefs: [githubService], nativeService: githubService,
+        ...(lease ? { requesterAccountId: 'guest', exactPurposeBindingSubjectId: lease.subjectId } : {}),
+        request: { kind: 'httpHeaders', origin: 'https://api.github.com', headerNames: ['authorization'] },
+        signal: new AbortController().signal,
+      })).rejects.toMatchObject(isolated
+        ? { code: 'plugin_connected_account_native_unavailable', remediation: { kind: 'selectAccount', service: githubService } }
+        : { code: 'plugin_host_access_resource_not_selected' });
+      expect(acquireNativeCredentials).not.toHaveBeenCalled();
+    } finally {
+      lease?.dispose();
+    }
   });
   it('materializes a contributed non-GitHub native login without reading or writing server credentials', async () => {
     const service = { pluginId: 'acme.native', localId: 'work' };

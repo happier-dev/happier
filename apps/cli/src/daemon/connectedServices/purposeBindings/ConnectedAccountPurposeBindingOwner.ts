@@ -1592,6 +1592,7 @@ export function createConnectedAccountPurposeBindingOwner(
     });
     if (!resolved) {
       if (!input.nativeService || !dependencies.materializeNative) throw resourceNotSelected(input.purpose);
+      assertRequesterOwnsCredentials(input.requesterAccountId, input.purpose);
       if (!nativeService?.success) throw bindingOutOfScope();
       const service = Object.freeze(nativeService.data);
       const materialization = await dependencies.materializeNative({ service, request: input.request, signal: input.signal })
