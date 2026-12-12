@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { ArtifactReadOnlyViewerV1 } from '@happier-dev/plugin-sdk/ui';
 import { useUnistyles } from 'react-native-unistyles';
 
+import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
 import { resolveArtifactReadOnlyViewer } from './artifactReadOnlyViewer.web';
@@ -61,6 +62,12 @@ function OpenedPreview({ header, title, storedBody, binaryBytes, load, children 
         '--btn': theme.colors.button.primary.background,
         '--btn-fg': theme.colors.button.primary.foreground,
         colorScheme: theme.dark ? 'dark' : 'light',
+        // A viewer fills a bounded frame and takes its own height in a scrolling page.
+        display: state === 'fallback' ? 'none' : 'flex',
+        flexDirection: 'column',
+        flex: '1 1 auto',
+        minHeight: 0,
+        fontFamily: Typography.default().fontFamily,
     };
     return <>
         <div ref={rootRef} style={viewerStyle} hidden={state === 'fallback'} aria-busy={state === 'loading'} />
