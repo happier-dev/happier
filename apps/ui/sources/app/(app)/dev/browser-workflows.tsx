@@ -116,7 +116,7 @@ const RUNNING_PROGRAMS: readonly SessionRunningProgramItem[] = [
         pid: 48213,
         uptimeMs: 12 * 60_000,
         status: 'running',
-        port: 5173,
+        ports: [5173],
         previewUrl: 'http://127.0.0.1:5173',
     },
     {
@@ -126,7 +126,7 @@ const RUNNING_PROGRAMS: readonly SessionRunningProgramItem[] = [
         pid: 47990,
         uptimeMs: 41 * 60_000,
         status: 'running',
-        port: 5432,
+        ports: [5432],
     },
 ];
 
@@ -140,7 +140,7 @@ const ERROR_PROGRAMS: readonly SessionRunningProgramItem[] = [
         uptimeMs: 41 * 60_000,
         status: 'exited_error',
         exitCode: 1,
-        port: 5432,
+        ports: [5432],
     },
 ];
 

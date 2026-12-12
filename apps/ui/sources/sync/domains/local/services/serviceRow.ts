@@ -3,7 +3,7 @@ import type { LocalServiceInventoryPresentationRow as LocalServiceInventoryRow }
 
 import {
     isLocalServiceRowAttributedToSession,
-    resolveLocalServiceLaunchTargetPortLabel,
+    resolveLocalServiceLaunchTargetPort,
     resolveLocalServiceOpenableTarget,
     resolveLocalServicePortLabel,
 } from '@/sync/domains/local/services/presentation';
@@ -26,6 +26,7 @@ export type ServiceRow = Readonly<{
     id: string; // stable presentation identity; target.id retains native Action identity
     scope: ServiceRowScope; // ranking band
     title: string;
+    port?: number;
     portLabel: string | null; // ":<port>" or null (single port-token authority)
     scheme: 'http' | 'https' | 'unknown' | null;
     host: string | null; // "localhost" / "127.0.0.1" / null
@@ -170,7 +171,7 @@ function readEndpointAddressLabel(endpointUrl: string | undefined): string | nul
     }
 }
 
-function inventoryIdFromTarget(target: LocalServiceLaunchTarget): string | null {
+export function inventoryIdFromTarget(target: LocalServiceLaunchTarget): string | null {
     if (target.sourceClass?.kind === 'inventory_entry' || target.sourceClass?.kind === 'managed_service') {
         return target.sourceClass.inventoryEntryId ?? null;
     }
@@ -365,9 +366,8 @@ export function buildLocalServiceRows(input: Readonly<{
         const status = resolveStatus(target, inventoryRow);
         const declared = target.declaration ? input.describeDeclaration?.(target.declaration, target) ?? null : null;
         const processLabel = readProcessLabel(inventoryRow, target) ?? declared?.command ?? null;
-        // The inventory's numeric port is the authority; the target's subtitle is the fallback.
-        const portLabel = (inventoryRow ? resolveLocalServicePortLabel(inventoryRow) : null)
-            ?? resolveLocalServiceLaunchTargetPortLabel(target);
+        const port = inventoryRow?.port ?? resolveLocalServiceLaunchTargetPort(target);
+        const portLabel = resolveLocalServicePortLabel({ port: port ?? null });
         const title = resolveServiceRowTitle(target, processLabel, portLabel);
         const listenerKey = inventoryRow ? localServiceListenerGroupKey(inventoryRow) : null;
         const primaryAction = resolvePrimaryAction(target);
@@ -378,6 +378,7 @@ export function buildLocalServiceRows(input: Readonly<{
             id: input.rowIdsByTargetId?.get(target.id) ?? target.id,
             scope: resolveBand(target, input.sessionId, input.scope),
             title,
+            ...(port !== undefined ? { port } : {}),
             portLabel,
             scheme: readScheme(inventoryRow),
             host: readHost(inventoryRow),

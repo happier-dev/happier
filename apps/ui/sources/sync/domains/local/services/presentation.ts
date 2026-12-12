@@ -99,20 +99,12 @@ export function resolveLocalServiceOpenableTarget(
     return target.browserTarget || target.actions.includes('register_preview') ? target : null;
 }
 
-/**
- * The monospace `:<port>` token for a launch target. Launch targets carry their
- * address in `subtitle` (e.g. `localhost:5173`), not a numeric `port` field, so
- * we parse the trailing `:<digits>` and funnel it through
- * {@link resolveLocalServicePortLabel} for a single port-token authority.
- */
-export function resolveLocalServiceLaunchTargetPortLabel(target: LocalServiceLaunchTarget): string | null {
+/** Older launcher targets carry their endpoint in the subtitle. */
+export function resolveLocalServiceLaunchTargetPort(target: LocalServiceLaunchTarget): number | undefined {
     const subtitle = readString(target.subtitle);
-    if (!subtitle) {
-        return null;
-    }
-    const match = /:(\d{1,5})(?:\/|$)/.exec(subtitle);
-    const port = match ? Number.parseInt(match[1] as string, 10) : NaN;
-    return resolveLocalServicePortLabel({ port: Number.isFinite(port) ? port : null });
+    const match = subtitle && /:(\d{1,5})(?:\/|$)/.exec(subtitle);
+    const port = match ? Number(match[1]) : 0;
+    return port > 0 ? port : undefined;
 }
 
 /** A row carrying session attribution — a launch target (`sessionId`) or an inventory row (`provenance.session.id`). */

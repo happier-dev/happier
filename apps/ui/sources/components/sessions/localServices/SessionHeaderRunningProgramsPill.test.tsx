@@ -139,6 +139,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 id: 'svc-vite',
                 scope: 'thisSession',
                 title: 'vite',
+                port: 5173,
                 portLabel: ':5173',
                 scheme: 'http',
                 host: '127.0.0.1',
@@ -347,20 +348,28 @@ describe('SessionHeaderRunningProgramsPill', () => {
         const backgroundId = 'bg:sess-1:term-1:7711';
         const target = { id: `inventory:${inventoryId}`, source: 'inventory_entry',
             sourceClass: { kind: 'inventory_entry', inventoryEntryId: inventoryId } };
+        const secondaryTarget = { id: 'inventory:listener-2', source: 'inventory_entry',
+            sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'listener-2' } };
         buildRowsMock.mockReturnValue([{
             id: target.id, scope: 'thisSession', title: 'HTTP worker', status: 'running', scheme: null,
             portLabel: ':8080', primaryAction: { kind: 'open', openTarget: target }, target, internal: false,
+        }, {
+            id: secondaryTarget.id, scope: 'thisSession', title: 'HTTP worker auxiliary listener', status: 'running', scheme: null,
+            portLabel: ':9090', primaryAction: null, target: secondaryTarget, internal: false,
         }]);
         const screen = await renderScreen(<SessionHeaderRunningProgramsPill
             sessionId="sess-1" serverId="server-1" machineId="machine-1"
             backgroundPrograms={[{ id: backgroundId, sessionId: 'sess-1', terminalId: 'term-1', restartTerminalKey: 'web',
                 pid: 7711, command: 'node server.js', label: 'HTTP worker', status: 'running',
-                ports: [{ port: 8080, inventoryId, previewUrl: 'http://127.0.0.1:8080' }] },
+                ports: [{ port: 8080, inventoryId }, { port: 9090, inventoryId: 'listener-2' }] },
             { id: 'bg:raw', sessionId: 'sess-1', terminalId: 'raw', pid: 7722, command: 'node raw.js',
                 label: 'Raw worker', status: 'running' }]}
         />);
 
+        expect(screen.findByTestId('session-running-programs-pill')?.props.accessibilityLabel)
+            .toBe(t('localServices.runningPrograms.runningWithPortsA11y', { count: 2, ports: ':8080 :9090' }));
         await screen.pressByTestIdAsync('session-running-programs-pill');
+        expect(screen.getTextContent()).not.toContain('HTTP worker auxiliary listener');
         await screen.pressByTestIdAsync(`session-program-open-preview-${target.id}`);
         expect(openInBrowserMock).toHaveBeenCalledWith(target);
         await screen.pressByTestIdAsync(`session-program-restart-${target.id}`);

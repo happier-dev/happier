@@ -38,7 +38,7 @@ const httpProgram: SessionRunningProgramItem = {
     pid: 4101,
     uptimeMs: 185_000,
     status: 'running',
-    port: 5173,
+    ports: [5173],
     previewUrl: 'http://127.0.0.1:5173/',
 };
 
@@ -58,7 +58,7 @@ const exitedErrorProgram: SessionRunningProgramItem = {
     pid: 4103,
     status: 'exited_error',
     exitCode: 1,
-    port: 5432,
+    ports: [5432],
 };
 
 describe('SessionRunningProgramsPill', () => {
@@ -201,7 +201,7 @@ describe('SessionRunningProgramsPill', () => {
             name: 'api-server',
             uptimeMs: 65_000,
             status: 'running',
-            port: 3000,
+            ports: [3000],
         };
         const zeroPidProgram: SessionRunningProgramItem = {
             id: 'bg:sess-1:zeropid',

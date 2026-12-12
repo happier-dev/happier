@@ -5,7 +5,7 @@ import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPan
 import { selectLocalServiceInventoryPresentationRows } from '@/sync/domains/local/services/inventory/store';
 import { useLocalServiceInventoryHasRunningServices } from '@/sync/domains/local/services/inventory/useLocalServiceInventoryRunningCount';
 import { selectLocalServiceLaunchTargets } from '@/sync/domains/local/services/launch/store';
-import { buildLocalServiceRows, type ServiceRow } from '@/sync/domains/local/services/serviceRow';
+import { buildLocalServiceRows, inventoryIdFromTarget, type ServiceRow } from '@/sync/domains/local/services/serviceRow';
 
 import {
     SessionRunningProgramsPill,
@@ -62,13 +62,6 @@ function mapRowStatus(status: ServiceRow['status']): SessionRunningProgramStatus
     }
 }
 
-function parsePort(portLabel: string | null): number | undefined {
-    if (!portLabel) return undefined;
-    const digits = portLabel.startsWith(':') ? portLabel.slice(1) : portLabel;
-    const parsed = Number.parseInt(digits, 10);
-    return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
-}
-
 function readRowPid(row: ServiceRow): number | undefined {
     const target = row.target as Readonly<Record<string, unknown>>;
     if (typeof target.pid === 'number' && Number.isInteger(target.pid) && target.pid > 0) {
@@ -94,7 +87,6 @@ function isStartableLauncherTarget(row: ServiceRow): boolean {
 function toProgramItem(row: ServiceRow): SessionRunningProgramItem | null {
     const status = mapRowStatus(row.status);
     if (!status) return null;
-    const port = parsePort(row.portLabel);
     const pid = readRowPid(row);
     const openTarget = row.primaryAction?.kind === 'open' ? row.primaryAction.openTarget : undefined;
     return {
@@ -103,13 +95,12 @@ function toProgramItem(row: ServiceRow): SessionRunningProgramItem | null {
         ...(row.processLabel ? { command: row.processLabel } : {}),
         ...(pid !== undefined ? { pid } : {}),
         status,
-        ...(port !== undefined ? { port } : {}),
+        ...(row.port !== undefined ? { ports: [row.port] } : {}),
         ...(openTarget ? { browserOpenTarget: openTarget } : {}),
     };
 }
 
 function toBackgroundProgramItem(program: SessionHeaderBackgroundProgram): SessionRunningProgramItem {
-    const primaryPort = program.ports?.[0]?.port;
     return {
         id: program.id,
         name: program.label,
@@ -118,9 +109,7 @@ function toBackgroundProgramItem(program: SessionHeaderBackgroundProgram): Sessi
         ...(program.uptimeMs !== undefined ? { uptimeMs: program.uptimeMs } : {}),
         status: program.status,
         ...(program.terminalId && program.restartTerminalKey ? { canRestart: true } : {}),
-        ...(typeof primaryPort === 'number' && Number.isInteger(primaryPort) && primaryPort > 0
-            ? { port: primaryPort }
-            : {}),
+        ports: [...new Set(program.ports?.map(binding => binding.port))],
     };
 }
 
@@ -210,38 +199,49 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
         [effectiveBackgroundPrograms],
     );
     const { programs, backgroundProgramsByRowId } = React.useMemo(() => {
+        const backgroundByInventoryId = new Map<string, SessionHeaderBackgroundProgram>();
+        for (const program of effectiveBackgroundPrograms) {
+            for (const binding of program.ports ?? []) {
+                if (binding.inventoryId) backgroundByInventoryId.set(binding.inventoryId, program);
+            }
+        }
         const programs: SessionRunningProgramItem[] = [];
-        const backgroundProgramsByRowId = new Map<string, SessionHeaderBackgroundProgram>();
-        const rowsByInventoryId = new Map<string, ServiceRow>();
-        const coveredPids = new Set<number>();
-        const coveredIds = new Set<string>();
+        const matched = new Map<string, { row: ServiceRow; item: SessionRunningProgramItem }>();
         for (const row of rows) {
             const item = toProgramItem(row);
             if (!item) continue;
-            programs.push(item);
-            coveredIds.add(item.id);
-            coveredIds.add(row.target.id);
-            if (typeof item.pid === 'number') coveredPids.add(item.pid);
-            const source = row.target.sourceClass;
-            if (source?.kind === 'inventory_entry') rowsByInventoryId.set(source.inventoryEntryId, row);
-        }
-        for (const bg of effectiveBackgroundPrograms) {
-            let alreadyCovered = coveredPids.has(bg.pid) || coveredIds.has(bg.id);
-            for (const port of bg.ports ?? []) {
-                if (!port.inventoryId) continue;
-                const row = rowsByInventoryId.get(port.inventoryId);
-                if (row) backgroundProgramsByRowId.set(row.id, bg);
-                if (row || coveredIds.has(port.inventoryId)) alreadyCovered = true;
+            const inventoryId = inventoryIdFromTarget(row.target);
+            const background = inventoryId ? backgroundByInventoryId.get(inventoryId) : undefined;
+            if (!background) {
+                programs.push(item);
+                continue;
             }
-            if (!alreadyCovered) {
-                programs.push(toBackgroundProgramItem(bg));
+            const existing = matched.get(background.id);
+            if (!existing) {
+                matched.set(background.id, { row, item });
+                continue;
+            }
+            // Preserve a managed lifecycle when present, and keep the Open intent from any bound HTTP listener.
+            const useNewRow = existing.row.target.source !== 'managed_service' && row.target.source === 'managed_service';
+            const selected = useNewRow ? { row, item } : existing;
+            const preview = selected.item.browserOpenTarget ?? (useNewRow ? existing.item : item).browserOpenTarget;
+            matched.set(background.id, {
+                row: selected.row,
+                item: { ...selected.item, ...(preview ? { browserOpenTarget: preview } : {}) },
+            });
+        }
+        const backgroundProgramsByRowId = new Map<string, SessionHeaderBackgroundProgram>();
+        for (const background of effectiveBackgroundPrograms) {
+            const occurrence = toBackgroundProgramItem(background);
+            const binding = matched.get(background.id);
+            if (binding) {
+                backgroundProgramsByRowId.set(binding.row.id, background);
+                programs.push({ ...binding.item, ...occurrence, id: binding.row.id, status: binding.item.status });
+            } else {
+                programs.push(occurrence);
             }
         }
-        return { programs: programs.map(program => {
-            const background = backgroundProgramsByRowId.get(program.id);
-            return background?.terminalId && background.restartTerminalKey
-                ? { ...program, canRestart: true } : program;
-        }), backgroundProgramsByRowId };
+        return { programs, backgroundProgramsByRowId };
     }, [effectiveBackgroundPrograms, rows]);
 
     const openServiceInBrowser = useServicesOpenInBrowser({

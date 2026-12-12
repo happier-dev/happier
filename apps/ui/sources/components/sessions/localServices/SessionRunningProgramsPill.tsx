@@ -26,8 +26,8 @@ export type SessionRunningProgramItem = Readonly<{
     status: SessionRunningProgramStatus;
     canRestart?: boolean;
     exitCode?: number | null;
-    /** Listening localhost TCP port, if any. */
-    port?: number;
+    /** Listening TCP ports bound to this occurrence. */
+    ports?: readonly number[];
     /** HTTP/HTTPS preview URL; only present for HTTP listeners so Open preview is HTTP-only. */
     previewUrl?: string;
     /** Optional canonical browser target for useServicesOpenInBrowser. */
@@ -381,8 +381,8 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
                                     <Text style={styles.rowName} numberOfLines={1}>
                                         {program.name}
                                     </Text>
-                                    {typeof program.port === 'number' ? (
-                                        <Text style={styles.rowPort}>{`:${program.port}`}</Text>
+                                    {program.ports?.length ? (
+                                        <Text style={styles.rowPort}>{program.ports.map(port => `:${port}`).join(' ')}</Text>
                                     ) : null}
                                 </View>
                                 {isError ? (
@@ -553,10 +553,7 @@ export function SessionRunningProgramsPill(
         return null;
     }
 
-    const ports = runningPrograms
-        .map((p) => p.port)
-        .filter((port): port is number => typeof port === 'number' && Number.isInteger(port) && port > 0);
-    const uniquePorts = [...new Set(ports)];
+    const uniquePorts = [...new Set(runningPrograms.flatMap(program => program.ports ?? []))];
     const portsSummary = uniquePorts.length > 0 ? uniquePorts.map((port) => `:${port}`).join(' ') : null;
 
     const pillDotStatus: ServiceRowStatus = disconnected
