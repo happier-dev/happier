@@ -23,6 +23,7 @@ import { answerVoiceModelCatalogRpcRequest } from '@/dev/testkit/harness/voiceMo
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { t } from '@/text';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
 vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
@@ -283,6 +284,7 @@ describe('LocalModelsSettingsView', () => {
         expect(byTestId(tree, 'local-models-offline').length).toBeGreaterThan(0);
         expect(byTestId(tree, 'local-models-choose-another').length).toBeGreaterThan(0);
         expect(byTestId(tree, 'local-models-installed-empty')).toHaveLength(0);
+        expect(byTestId(tree, 'local-models-offline')[0]?.props.subtitle).toBeUndefined();
         // Nothing was read before it went away: the published catalog still lists, with nothing to press.
         expect(byTestId(tree, `local-model-${BIREFNET_LITE_MODEL_PACK_ID}`).length).toBeGreaterThan(0);
         expect(byTestId(tree, `local-model-${BIREFNET_LITE_MODEL_PACK_ID}-more`)).toEqual([]);
@@ -399,15 +401,18 @@ describe('LocalModelsSettingsView', () => {
         const scope = await restore();
         await account.selectMachine(scope.serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
         reply([status(BIREFNET_LITE_MODEL_PACK_ID, { installState: 'installed' })]);
+        const observedAt = Date.now();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(observedAt);
         const tree = await mount();
         expect(byTestId(tree, `local-model-${BIREFNET_LITE_MODEL_PACK_ID}-more`).length).toBeGreaterThan(0);
         const reads = catalogReads().length;
 
+        clock.mockReturnValue(observedAt + 5 * 60 * 1000);
         // The reachability owner's own record of a request the Machine did not answer.
         await act(async () => recordMachineRequestFailed({ serverId: scope.serverId, accountId: scope.accountId, machineId: 'machine-b' }));
         await settle();
 
-        expect(byTestId(tree, 'local-models-offline').length).toBeGreaterThan(0);
+        expect(byTestId(tree, 'local-models-offline')[0]?.props.subtitle).toContain(formatAsOfTime(observedAt));
         expect(byTestId(tree, 'local-models-choose-another').length).toBeGreaterThan(0);
         expect(byTestId(tree, `local-model-${BIREFNET_LITE_MODEL_PACK_ID}`).length).toBeGreaterThan(0);
         expect(byTestId(tree, `local-model-${BIREFNET_LITE_MODEL_PACK_ID}-more`)).toEqual([]);

@@ -26,6 +26,7 @@ import {
 } from '@/voice/settings/panels/modelCatalog/useDaemonVoiceModelCatalogState';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { t } from '@/text';
 
 import { buildLocalModelRows, type LocalModelRow } from './buildLocalModelRows';
@@ -102,6 +103,7 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
         target: target?.target ?? null,
     });
 
+    const inventoryAsOf = daemonCatalog.state.lastObservedAtMs;
     const activeCatalog = usingDevice ? deviceCatalog : daemonCatalog;
     const hasTarget = usingDevice || target !== null;
     const targetOnline = usingDevice || online;
@@ -237,6 +239,7 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
                         testID="local-models-offline"
                         icon={<Icon name="wifi-slash" />}
                         title={t('localModels.offline')}
+                        subtitle={inventoryAsOf === undefined ? undefined : t('surfaceState.asOf', { time: formatAsOfTime(inventoryAsOf) })}
                         subtitleLines={0}
                         titleLines={0}
                         rightElement={(

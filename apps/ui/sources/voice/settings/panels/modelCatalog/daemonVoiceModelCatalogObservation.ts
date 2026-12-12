@@ -26,6 +26,7 @@ export type DaemonVoiceModelCatalogObservationState = Readonly<{
     message?: string;
     failureCause?: ActionFailureCauseV1;
     loading: boolean;
+    lastObservedAtMs?: number;
     /** The full discovery catalog still needs a read; partial rows may be current. */
     stale: boolean;
 }>;
@@ -131,6 +132,9 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
             publish({ ...snapshot, ...readDaemonVoiceModelCatalogFailure(error) });
         }).finally(() => retirement.dispose());
     }
+    function publishFullInventory(statuses: readonly DaemonVoiceInferenceModelStatus[]) {
+        publish({ statuses, errorCode: null, loading: false, stale: false, lastObservedAtMs: Date.now() });
+    }
     function startInventory(client: CatalogClient, follow: DaemonVoiceInferenceClient['followModelInventory']) {
         const controller = new AbortController();
         const first = Promise.withResolvers<readonly DaemonVoiceInferenceModelStatus[] | null>();
@@ -180,7 +184,8 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
         }
         if (snapshot.statuses === next.statuses && snapshot.errorCode === next.errorCode
             && snapshot.message === next.message && (snapshot.failureCause === next.failureCause || sameStrictJsonValue(snapshot.failureCause, next.failureCause, { omitUndefinedObjectMembers: true }))
-            && snapshot.loading === next.loading && snapshot.stale === next.stale) return;
+            && snapshot.loading === next.loading && snapshot.stale === next.stale
+            && snapshot.lastObservedAtMs === next.lastObservedAtMs) return;
         snapshot = next;
         scheduleInstallProgress();
         for (const listener of listeners) listener();
