@@ -15,6 +15,7 @@ import {
     type HealthCheckDefinitionV1, type HomeMonitorDefinitionV1,
 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 
 import type { AutomationDefinition } from './automationTypes';
 
@@ -60,6 +61,7 @@ export type PluginEventAutomationEditSeed = Readonly<{
     enabled: boolean;
     eventRef: Readonly<{ pluginId: string; localId: string }>;
     source: PluginEventAutomationSetupResultV1;
+    payloadSchema?: PluginJsonSchemaV2 | null;
     observation: PluginEventAutomationEditSeedObservation;
     filter: AutomationEventFilterV1 | null;
     maximumObservationAgeMs: number | null;
@@ -288,6 +290,7 @@ function projectPluginEventAutomationEditSeed(
         enabled: trigger.enabled,
         eventRef: Object.freeze({ ...trigger.eventRef }),
         source: source.data,
+        ...(trigger.payloadSchema === undefined ? {} : { payloadSchema: trigger.payloadSchema }),
         observation,
         filter: storedDefinition.filter,
         maximumObservationAgeMs: storedDefinition.maximumObservationAgeMs,

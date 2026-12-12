@@ -34,6 +34,7 @@ import { describeKnownWorkflowRunFailure, formatWorkflowRunMissedCause } from '.
 import { WorkflowSkippedReasonV1Schema, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { formatQuietSkippedRunRowSubtitle } from '../run/workflowRunDetailPresentation';
 import { useWorkflowInlineRunControls } from '../run/useWorkflowInlineRunControls';
+import { TriggerEventDiagnostic } from './TriggerEventDiagnostic';
 
 type DispositionFilterKey = 'all' | 'ran' | 'skipped' | 'failed' | 'gaps';
 
@@ -563,6 +564,10 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
             title={read.status === 'loading' ? t('common.loading') : emptyWithNext
                 ? t('workflows.destination.history.triggerEmpty', { when: formatNextScheduledRunTime(nextRunAt, true, nowMs) })
                 : t('workflows.empty.runsTitle')} /> : null}
+        {empty && read.status !== 'loading' && savedTrigger?.kind === 'pluginEvent' && read.accountLifetime
+            ? <TriggerEventDiagnostic kind="savedSample" testID={`session-work-trigger-history:${props.automationId}-test-sample`}
+                serverId={sourceHomeId ?? null} accountLifetime={read.accountLifetime}
+                automationId={props.automationId} triggerId={savedTrigger.id} triggerRevision={savedTrigger.revision} /> : null}
         {/* History's Runs are rows of its page section wherever the section is hosted (the editor's When card,
             a Session's or the Account's triggers): flat on the section's edge, and on a narrow row their name and
             progress wrap rather than clip (QA-LAYOUT H1). */}

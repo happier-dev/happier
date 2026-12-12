@@ -2,7 +2,7 @@ import * as React from 'react';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { act, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { buildAutomationTriggerDispositionChangeEntityIdV1 } from '@happier-dev/protocol/changes';
 import type { AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
@@ -321,6 +321,58 @@ it('links a paused Folder Watch warning to the observing Machine on its Home', a
   expect(screen.findByTestId(`${warningId}-action`)).not.toBeNull();
   await screen.pressByTestIdAsync(`${warningId}-action`);
   expect(routerPush).toHaveBeenLastCalledWith(machinePageHref({ door: 'rail', target: { machineId: watcher.machineId, serverId } }));
+});
+
+it('tests a saved Folder filter from empty History without starting a Run', async () => {
+  const { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture, selectWorkflowAutomationListFixture } =
+    await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+  const { createAutomationDefinitionSummary } = await import('@/sync/domains/automations/automationDefinitionProjection');
+  const eventRef = { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' };
+  const watcher = { machineId: 'files-machine', pluginId: eventRef.pluginId, materializationId: 'folder-watcher' };
+  const trigger = createWorkflowAutomationTriggerDetailFixture('hourly', { triggerId, trigger: {
+    kind: 'pluginEvent', enabled: false, eventRef, sourceInstanceId: 'inbox', sourceContractVersion: 1,
+    displayLabel: '/files/inbox', sourceConfig: { v: 1, directoryPath: '/files/inbox', machineId: watcher.machineId },
+    filter: { v: 1, all: [{ field: '/sizeBytes', op: 'eq', value: 100 }] }, maximumObservationAgeMs: null,
+    observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: watcher },
+  } }, 1);
+  if (trigger.kind !== 'pluginEvent') throw new Error('Expected the Folder Watch source');
+  const automation = createWorkflowAutomationDetailFixture({ id: 'hourly', revision: 1 });
+  const page = selectWorkflowAutomationListFixture([{ ...automation, triggers: [trigger] }], {});
+  home.answer(serverId, '/v3/automations', { body: page });
+  const exactRoute = '/v3/automations/hourly';
+  home.answer(serverId, exactRoute, { body: { ...automation, triggers: [{ ...trigger, payloadSchema: {
+    type: 'object', additionalProperties: false, properties: {
+      relativePath: { type: 'string', default: 'sample.txt' },
+      sizeBytes: { type: 'integer', minimum: 0 },
+    },
+  } }] } });
+  const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+  const target = getActiveServerSnapshot();
+  const credentials = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId });
+  if (!credentials) throw new Error('Expected credentials for the saved Folder Watch Home');
+  const connection = await restoreServerAccountForTest({ serverUrl: target.serverUrl, accountId: 'account-a', credentials, request: home.request });
+  onTestFinished(() => connection.dispose());
+  storage.getState().applyAutomations(page.automations.map(createAutomationDefinitionSummary), null);
+
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  const sampleId = 'session-work-trigger-history:hourly-test-sample';
+  await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('workflows.empty.runsTitle')));
+  const historyReads = home.requestsFor(route).length;
+  expect(home.requestsFor(exactRoute)).toHaveLength(0);
+  expect(screen.findByTestId(sampleId)).not.toBeNull();
+  const { Modal } = await import('@/modal');
+  const alert = vi.spyOn(Modal, 'alert').mockResolvedValue(undefined);
+  try {
+    await screen.pressByTestIdAsync(sampleId);
+    await waitForHomeGovernance(() => {
+      expect(alert).not.toHaveBeenCalled();
+      expect(screen.findByTestId(`${sampleId}-result`)).not.toBeNull();
+    });
+  } finally { alert.mockRestore(); }
+  expect(screen.getTextContent()).toContain(t('workflows.triggers.activity.noMatch'));
+  expect(home.requestsFor(exactRoute)).toHaveLength(1);
+  expect(home.requestsFor(route)).toHaveLength(historyReads);
+  expect(home.requestsFor('/v3/automations/hourly/runs')).toHaveLength(0);
 });
 
 it('renders compact trigger disposition rows when present and omits them when empty', async () => {
