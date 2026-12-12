@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import { getActionSpec, PublicActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { isActionExecutableFromStandaloneMcp } from '@happier-dev/protocol/actions/actionToolExposure';
+import { FilesystemLocalCopyInputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -11,6 +12,7 @@ import { configuration } from '@/configuration';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { StoredCredentials } from '@/persistence';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
+import { resolveFilesystemTransferCustodyFailure } from '@/session/actions/filesystemTransferCustody';
 import { createPatPublicActionMcpExecutor } from '@/session/actions/patPublicActionExecutor';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { createChangeTitleToolHandler } from '@/agent/tools/happierTools/createChangeTitleToolHandler';
@@ -175,14 +177,15 @@ export function createExternalPatMcpServer(
   const defaultSessionAddress = normalizedDefaultSessionId
     ? { serverId, sessionId: normalizedDefaultSessionId }
     : null;
-  const patExecutor = createPatPublicActionMcpExecutor({
+  const executorOptions = {
     credentials: params.credentials,
     actionsSettingsProvider,
     serverId,
     serverApiUrl: serverHttpBaseUrl,
     ...(params.machineId ? { machineId: params.machineId } : {}),
     ...(serverIdentityId ? { serverIdentityId } : {}),
-  });
+  };
+  const patExecutor = createPatPublicActionMcpExecutor(executorOptions);
 
   return assembleExternalMcpServer({
     credentials: params.credentials,
@@ -192,7 +195,25 @@ export function createExternalPatMcpServer(
     serverFeaturesSnapshot: params.serverFeaturesSnapshot,
     actionsSettingsProvider,
     usesApiToken: true,
-    executor: patExecutor,
+    executor: {
+      execute: async (actionId, input, context) => {
+        const custodyFailure = resolveFilesystemTransferCustodyFailure(actionId, context ?? { surface: 'mcp' });
+        if (custodyFailure) return custodyFailure;
+        if (actionId === 'daemon.filesystem.copy' && !FilesystemLocalCopyInputSchema.safeParse(input).success) {
+          // Qualified copy needs the transfer driver to establish concrete custody before dispatch.
+          const { createCliActionExecutorFromCredentials } = await import('@/session/actions/createCliActionExecutorFromCredentials');
+          return await createCliActionExecutorFromCredentials({
+            ...executorOptions,
+            resolveServerFeaturesSnapshot: async () => {
+              if (params.serverFeaturesSnapshot?.status === 'ready') return params.serverFeaturesSnapshot;
+              const { fetchServerFeaturesSnapshot } = await import('@/features/serverFeaturesClient');
+              return await fetchServerFeaturesSnapshot({ serverUrl: serverHttpBaseUrl, token: params.credentials.token });
+            },
+          }).execute(actionId, input, context);
+        }
+        return await patExecutor.execute(actionId, input, context);
+      },
+    },
     getDefaultSessionAddress: () => defaultSessionAddress,
     onClose: patExecutor.close,
   });

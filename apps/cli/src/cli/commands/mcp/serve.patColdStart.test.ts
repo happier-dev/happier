@@ -220,6 +220,7 @@ describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
 
   it('reuses one SDK connect() client across consecutive PAT action_execute calls and closes it once on server shutdown', async () => {
     const actionRequests: Array<Readonly<{ path: string; body: unknown; auth: string | undefined }>> = [];
+    const homeRequests: string[] = [];
     const machineRow = ExternalActionMachineBootstrapV1Schema.parse({
       id: 'mach-1',
       kind: 'persistent',
@@ -228,6 +229,7 @@ describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
       replacedByMachineId: null,
     });
     const home = createServer(async (request, response) => {
+      homeRequests.push(request.url ?? '');
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(Buffer.from(chunk));
       const body: unknown = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null;
@@ -236,13 +238,14 @@ describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
         response.end(JSON.stringify([machineRow]));
         return;
       }
-      if (request.url === '/v1/actions/projects.list') {
+      if (request.url === '/v1/actions/projects.list' || request.url === '/v1/actions/daemon.filesystem.copy') {
+        const localCopy = request.url === '/v1/actions/daemon.filesystem.copy';
         actionRequests.push({ path: request.url, body, auth: request.headers.authorization });
         response.end(JSON.stringify({
           v: 1,
-          actionId: 'projects.list',
+          actionId: localCopy ? 'daemon.filesystem.copy' : 'projects.list',
           requestId: body && typeof body === 'object' ? Reflect.get(body, 'requestId') : undefined,
-          execution: { ok: true, result: { items: [], truncated: false, coverage: 'complete' } },
+          execution: { ok: true, result: localCopy ? { success: true } : { items: [], truncated: false, coverage: 'complete' } },
         }));
         return;
       }
@@ -285,6 +288,34 @@ describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
       expect(sdkConnectTelemetry.connectCount).toBe(0);
       expect(sdkConnectTelemetry.closeCount).toBe(0);
 
+      const source = { serverId: 'source-home', machineId: 'source', rootPath: '/repo', path: 'file.dat' };
+      const destination = { ...source, serverId: 'destination-home', machineId: 'mach-1', path: 'copy.dat' };
+      const copyOptions = { destination, overwrite: false, recursive: false };
+      const refusals = [
+        { actionId: 'daemon.filesystem.upload', input: {
+          rootPath: '/repo', path: 'file.dat', source: { sourceId: 'unowned-source', sizeBytes: 4 }, overwrite: false,
+        } },
+        { actionId: 'daemon.filesystem.download', input: {
+          rootPath: '/repo', path: 'file.dat', destination: { destinationId: 'unowned-destination' }, asZip: false,
+        } },
+        { actionId: 'daemon.filesystem.copy', input: { ...copyOptions, kind: 'target_copy', source } },
+        { actionId: 'daemon.filesystem.copy', input: { ...copyOptions, kind: 'prepared_transfer', source: {
+          ...source, kind: 'entry_tree', sourceId: 'unowned-tree', sizeBytes: 4, sha256: 'a'.repeat(64),
+          entryTree: { operationId: 'unowned-operation', expectation: { kind: 'missing' }, blobs: [] },
+        } } },
+      ];
+      const requestsBeforeRefusals = homeRequests.length;
+      for (const { actionId, input } of refusals) {
+        const result = CallToolResultSchema.parse(await withCliApiToken(patToken, () => client.callTool({
+          name: 'action_execute',
+          arguments: { actionId, input, machineId: 'mach-1' },
+        })));
+        expect.soft(result.isError).toBe(true);
+        expect.soft(JSON.stringify(result.content), JSON.stringify(input)).toContain('filesystem_transfer_custody_required');
+      }
+      expect.soft(homeRequests.slice(requestsBeforeRefusals)).toEqual([]);
+      expect.soft(sdkConnectTelemetry.connectCount).toBe(0);
+
       const first = CallToolResultSchema.parse(await withCliApiToken(patToken, () => client.callTool({
         name: 'action_execute',
         arguments: { actionId: 'projects.list', input: {}, machineId: 'mach-1' },
@@ -295,7 +326,11 @@ describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
 
       const second = CallToolResultSchema.parse(await withCliApiToken(patToken, () => client.callTool({
         name: 'action_execute',
-        arguments: { actionId: 'projects.list', input: {}, machineId: 'mach-1' },
+        arguments: {
+          actionId: 'daemon.filesystem.copy',
+          input: { rootPath: '/repo', from: 'file.dat', to: 'copy.dat', overwrite: false, recursive: false },
+          machineId: 'mach-1',
+        },
       })));
       expect(second.isError, JSON.stringify(second)).not.toBe(true);
       expect(sdkConnectTelemetry.connectCount).toBe(1);
@@ -317,7 +352,7 @@ describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
       expect(actionRequests).toHaveLength(3);
       expect(actionRequests.map((r) => r.path)).toEqual([
         '/v1/actions/projects.list',
-        '/v1/actions/projects.list',
+        '/v1/actions/daemon.filesystem.copy',
         '/v1/actions/action.invoke',
       ]);
       expect(actionRequests.every((r) => r.auth === `Bearer ${patToken}`)).toBe(true);
