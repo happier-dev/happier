@@ -66,6 +66,8 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
   const freshness = { repo, base, tree, env, paths: paths.map(row => row.path) };
   const scratch = cacheDir ?? mkdtempSync(join(tmpdir(), 'happier-post-commit-'));
   try {
+    const freshnessFailure = await checkRollingGeneratedFreshness({ ...freshness, onCheck });
+    if (freshnessFailure) return refusal(freshnessFailure.check, freshnessFailure.findings);
     const runChecks = async checks => {
       for (const [check, run] of checks) {
         const findings = await run();
@@ -91,8 +93,6 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
       ['plugin manifests', async () => (await commitPluginManifests({ repo, base, tree, cacheDir: scratch })).findings],
     ]);
     if (structural) return structural;
-    const freshnessFailure = await checkRollingGeneratedFreshness({ ...freshness, onCheck });
-    if (freshnessFailure) return refusal(freshnessFailure.check, freshnessFailure.findings);
     return await runChecks([
       ['bundled plugin TypeScript', async () => {
         if (!touchesBundledPluginCompilerInputs(paths)) return [];
