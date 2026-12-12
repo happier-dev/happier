@@ -182,6 +182,8 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
+  '@agentclientprotocol/sdk@2.13.2>@modelcontextprotocol/server:peer': '-'
+  fumadocs-core@16.20.1>@modelcontextprotocol/server:peer: '-'
   '@anthropic-ai/claude-agent-sdk@0.3.337>@anthropic-ai/claude-agent-sdk-darwin-arm64': '-'
   '@anthropic-ai/claude-agent-sdk@0.3.337>@anthropic-ai/claude-agent-sdk-darwin-x64': '-'
   '@anthropic-ai/claude-agent-sdk@0.3.337>@anthropic-ai/claude-agent-sdk-linux-arm64': '-'
@@ -1217,6 +1219,12 @@ importers:
       '@happier-dev/transfers':
         specifier: 0.0.0
         version: link:../../packages/transfers
+      '@modelcontextprotocol/node':
+        specifier: 2.1.2
+        version: 2.1.2(@modelcontextprotocol/server@2.5.0)
+      '@modelcontextprotocol/server':
+        specifier: 2.5.0
+        version: 2.5.0
       '@prisma/adapter-mariadb':
         specifier: 7.10.1
         version: 7.10.1
@@ -5555,11 +5563,7 @@ packages:
   '@agentclientprotocol/sdk@2.13.2':
     resolution: {integrity: sha512-In+QiV+B2u5O4vC1TVTxRojsy+aFI8wdFJOUC7x9n2MdUzpRv6G2mR1O8kxAYhoIChVyTrrfTbi/cCcumWgqSQ==}
     peerDependencies:
-      '@modelcontextprotocol/server': ^2.4.0
       zod: ^3.25.76 || ^4.0.0
-    peerDependenciesMeta:
-      '@modelcontextprotocol/server':
-        optional: true
 
   '@alcalzone/ansi-tokenize@0.3.2':
     resolution: {integrity: sha512-GZdcaU9RV2Gn9SAg1hcsSoQ4nIWZfutPqIvxayUYsOzfBPJioJ+aQIXnMJiGDz+35Gg2pskkPxioYnSblPELEw==}
@@ -8363,6 +8367,16 @@ packages:
   '@mixmark-io/domino@2.2.0':
     resolution: {integrity: sha512-Y28PR25bHXUg88kCV7nivXrP2Nj2RueZ3/l/jdx6J9f8J4nsEGcgX0Qe6lt7Pa+J79+kPiJU3LguR6O/6zrLOw==}
 
+  '@modelcontextprotocol/core@2.5.0':
+    resolution: {integrity: sha512-rnEcZtyZm/TLb0jmeeHpq4vRGFqUWjwx/6Jrlp3Bd41xAIDD6V27h8E+551bI6NjRIBybN74dUA5rWdKlKeD4A==}
+    engines: {node: '>=20'}
+
+  '@modelcontextprotocol/node@2.1.2':
+    resolution: {integrity: sha512-IIcIqBpr6NCQQs5DgJTgvbSOAw+3iaR/uquqg+e0nXCdudfjPg/80x0TseUnQx14AUAtE4fsJCEpJKPyb6WPVA==}
+    engines: {node: '>=20'}
+    peerDependencies:
+      '@modelcontextprotocol/server': ^2.4.0
+
   '@modelcontextprotocol/sdk@1.32.2':
     resolution: {integrity: sha512-SWsVtH/0vULSQStoZ6xxH2K09Li8fXYTMC64ZeogCdpZ3XSi1eCPOByV1OpuJxuI3OcmHhosDWYyii07tpPsLw==}
     engines: {node: '>=18'}
@@ -8372,6 +8386,10 @@ packages:
     peerDependenciesMeta:
       '@cfworker/json-schema':
         optional: true
+
+  '@modelcontextprotocol/server@2.5.0':
+    resolution: {integrity: sha512-+dFfxiExDbgLF9rvHgEHbgXUwtl2aGjHNcnPZpnlakm8CSqGj6a47tOJhHAvyk2dwiwZurvtszEtmfrfn3iI5g==}
+    engines: {node: '>=20'}
 
   '@more-tech/react-native-libsodium@1.5.6':
     resolution: {integrity: sha512-D8QVpKcXqPGxoQrCA7iZOWl38UzaFFOf5KbW8qVdYSdLsrRiqeIZQhu6x4LtF+HGuV3UtbYx7/oI0nwpaWPMpA==}
@@ -14203,7 +14221,6 @@ packages:
     peerDependencies:
       '@mdx-js/mdx': '*'
       '@mixedbread/sdk': 0.x.x
-      '@modelcontextprotocol/server': 2.x.x
       '@orama/core': 1.x.x
       '@oramacloud/client': 2.x.x
       '@pierre/highlights': 0.x.x
@@ -14226,8 +14243,6 @@ packages:
       '@mdx-js/mdx':
         optional: true
       '@mixedbread/sdk':
-        optional: true
-      '@modelcontextprotocol/server':
         optional: true
       '@orama/core':
         optional: true
@@ -22407,6 +22422,16 @@ snapshots:
 
   '@mixmark-io/domino@2.2.0': {}
 
+  '@modelcontextprotocol/core@2.5.0':
+    dependencies:
+      zod: 4.6.7
+
+  '@modelcontextprotocol/node@2.1.2(@modelcontextprotocol/server@2.5.0)':
+    dependencies:
+      '@hono/node-server': 1.19.9(hono@4.13.24)
+      '@modelcontextprotocol/server': 2.5.0
+      hono: 4.13.24
+
   '@modelcontextprotocol/sdk@1.32.2(supports-color@8.1.1)(zod@4.6.7)':
     dependencies:
       '@hono/node-server': 1.19.9(hono@4.13.24)
@@ -22428,6 +22453,12 @@ snapshots:
       zod-to-json-schema: 3.25.1(zod@4.6.7)
     transitivePeerDependencies:
       - supports-color
+
+  '@modelcontextprotocol/server@2.5.0':
+    dependencies:
+      '@modelcontextprotocol/core': 2.5.0
+      '@opentelemetry/api': 1.9.1
+      zod: 4.6.7
 
   '@more-tech/react-native-libsodium@1.5.6(patch_hash=3049d2f313754b32665ca438e2a020d3e5ce8590edf7455f28315e8dee0841f1)(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)':
     dependencies:

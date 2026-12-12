@@ -150,6 +150,8 @@ export const API_CORS_ALLOWED_HEADERS = [
     SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER,
     TEAM_OAUTH_INVITATION_HEADER_V1,
     'mcp-protocol-version',
+    'mcp-method',
+    'mcp-name',
     'mcp-session-id',
 ];
 export const API_CORS_EXPOSED_HEADERS = [

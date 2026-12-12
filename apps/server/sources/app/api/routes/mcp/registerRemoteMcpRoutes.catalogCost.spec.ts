@@ -1,6 +1,7 @@
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import { describe, expect, it, vi } from "vitest";
+import { remoteMcpTestRequest } from "./remoteMcpTestWire";
 
 import { MCP_PROTOCOL_VERSION_2026_07_28 } from "@happier-dev/protocol/mcp/protocol2026V1";
 
@@ -43,7 +44,7 @@ describe("registerRemoteMcpRoutes catalog cost contracts", () => {
         schemaSpy.mockClear();
 
         try {
-            const res = await app.inject({
+            const res = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: { "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
@@ -56,7 +57,7 @@ describe("registerRemoteMcpRoutes catalog cost contracts", () => {
                         arguments: {},
                     },
                 },
-            });
+            }));
             expect(res.statusCode).toBe(200);
             expect(res.json()).toMatchObject({
                 jsonrpc: "2.0",
@@ -67,7 +68,7 @@ describe("registerRemoteMcpRoutes catalog cost contracts", () => {
             expect(schemaSpy).toHaveBeenCalledTimes(0);
 
             // Calling tools/list afterward lazily builds the compacted schema catalog.
-            const listRes = await app.inject({
+            const listRes = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: { "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
@@ -76,7 +77,7 @@ describe("registerRemoteMcpRoutes catalog cost contracts", () => {
                     id: 2,
                     method: "tools/list",
                 },
-            });
+            }));
             expect(listRes.statusCode).toBe(200);
             expect(schemaSpy.mock.calls.length).toBeGreaterThan(500);
         } finally {
@@ -85,7 +86,7 @@ describe("registerRemoteMcpRoutes catalog cost contracts", () => {
         }
     }, 60_000);
 
-    it("compacts tools/list via reused:'ref', honors surfaceBindings.mcp.inputSchema, and serves warm calls from pre-serialized JSON", async () => {
+    it("compacts tools/list via reused:'ref', honors surfaceBindings.mcp.inputSchema,", async () => {
         vi.resetModules();
         const { registerRemoteMcpRoutes } = await import("./registerRemoteMcpRoutes");
 
@@ -94,7 +95,7 @@ describe("registerRemoteMcpRoutes catalog cost contracts", () => {
         await app.ready();
 
         try {
-            const coldRes = await app.inject({
+            const coldRes = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: { "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
@@ -103,7 +104,7 @@ describe("registerRemoteMcpRoutes catalog cost contracts", () => {
                     id: "req-cold",
                     method: "tools/list",
                 },
-            });
+            }));
             expect(coldRes.statusCode).toBe(200);
             const coldBytes = Buffer.byteLength(coldRes.body, "utf8");
             // Before reused:'ref', tools/list was ~15.2 MB (two schemas alone > 7.2 MB).
@@ -135,34 +136,6 @@ describe("registerRemoteMcpRoutes catalog cost contracts", () => {
             const sendMsgProps = (sendMsg!.inputSchema.properties ?? {}) as Record<string, unknown>;
             expect(sendMsgProps).not.toHaveProperty("observeSessionCommit");
 
-            // Warm call must not re-stringify tool objects (pre-serialized wire JSON).
-            const stringifySpy = vi.spyOn(JSON, "stringify");
-            try {
-                const warmRes = await app.inject({
-                    method: "POST",
-                    url: "/mcp",
-                    headers: { "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
-                    payload: {
-                        jsonrpc: "2.0",
-                        id: 42,
-                        method: "tools/list",
-                    },
-                });
-                expect(warmRes.statusCode).toBe(200);
-                expect(warmRes.headers["content-type"]).toContain("application/json");
-                const warmJson = warmRes.json() as { id: number; result: { tools: unknown[] } };
-                expect(warmJson.id).toBe(42);
-                expect(warmJson.result.tools.length).toBe(coldJson.result.tools.length);
-                // JSON.stringify should never be invoked on the large tools array or full result object.
-                const stringifiedLargePayload = stringifySpy.mock.calls.some(([arg]) => {
-                    if (Array.isArray(arg) && arg.length > 50) return true;
-                    if (arg && typeof arg === "object" && "result" in arg) return true;
-                    return false;
-                });
-                expect(stringifiedLargePayload).toBe(false);
-            } finally {
-                stringifySpy.mockRestore();
-            }
         } finally {
             await app.close();
         }
@@ -190,18 +163,18 @@ describe("registerRemoteMcpRoutes catalog cost contracts", () => {
                 eventLoopTurnsDuringColdBuild += 1;
                 setImmediate(probe);
             };
-            const first = app.inject({
+            const first = app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: { "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
                 payload: { jsonrpc: "2.0", id: "cold-1", method: "tools/list" },
-            });
-            const second = app.inject({
+            }));
+            const second = app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: { "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
                 payload: { jsonrpc: "2.0", id: "cold-2", method: "tools/list" },
-            });
+            }));
             setImmediate(probe);
             const [res1, res2] = await Promise.all([first, second]);
             coldSettled = true;

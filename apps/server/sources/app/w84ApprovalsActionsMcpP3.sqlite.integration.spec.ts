@@ -1,5 +1,4 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type { FastifyReply, FastifyRequest } from "fastify";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
@@ -9,27 +8,8 @@ import {
   validateSessionTeamCredentialBindingIntentsInTx,
 } from "@/app/teams/credentials/sessionBinding";
 import { TEST_AUTHENTICATION } from "@/app/teams/credentials/sessionBinding.testkit";
-import {
-  createRemoteMcpToolsListCatalog,
-  sendRemoteMcpToolsListResponse,
-  type RemoteMcpWireTool,
-} from "@/app/api/routes/mcp/remoteMcpToolsListWire";
 
-function createMockReply() {
-  let payload: unknown;
-  const reply = {
-    code: () => reply,
-    header: () => reply,
-    send: (body: unknown) => {
-      payload = body;
-      return reply;
-    },
-    readPayload: () => payload,
-  };
-  return reply;
-}
-
-describe("W84 Server Approvals, Actions & MCP P3 cost contracts", () => {
+describe("W84 Server Approvals & Actions cost contracts", () => {
   let harness: LightSqliteHarness;
 
   beforeAll(async () => {
@@ -168,102 +148,4 @@ describe("W84 Server Approvals, Actions & MCP P3 cost contracts", () => {
     expect(staleResult).toMatchObject({ ok: false, reason: "resource_changed", revisionComparison: { expectedRevision: 1, observedRevision: 0 } });
   });
 
-  it("avoids re-stringifying tool JSON schemas on paginated and query-filtered Remote MCP tools/list responses (N=1200 tools)", async () => {
-    const tools: RemoteMcpWireTool[] = Array.from({ length: 1200 }, (_, i) => ({
-      name: `happier_${i % 4 === 0 ? "session" : "workspace"}_domain_${i}_op`,
-      description: `Execute structured operation ${i} on remote MCP catalog`,
-      inputSchema: {
-        type: "object",
-        properties: {
-          id: { type: "string", description: `Identifier ${i}` },
-          mode: { type: "string", enum: ["fast", "strict", "balanced"] },
-          nested: {
-            type: "object",
-            properties: {
-              a: { type: "number" },
-              b: { type: "boolean" },
-              tags: { type: "array", items: { type: "string" } },
-            },
-            required: ["a"],
-          },
-        },
-        required: ["id"],
-      },
-      annotations: {
-        title: `Operation ${i}`,
-        readOnlyHint: i % 2 === 0,
-        destructiveHint: false,
-      },
-    }));
-    const catalog = createRemoteMcpToolsListCatalog(tools);
-    const request = { headers: { "accept-encoding": "identity" } } as unknown as FastifyRequest;
-    const prefixBuf = Buffer.from("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":", "utf8");
-
-    // Warm compact + search haystacks once
-    const warmReply = createMockReply();
-    await sendRemoteMcpToolsListResponse({
-      request,
-      reply: warmReply as unknown as FastifyReply,
-      requestId: 1,
-      protocolVersion: "2025-11-25",
-      params: { query: "session", limit: 50, compact: true },
-      prefixBuf,
-      catalog,
-    });
-    const warmParsed = JSON.parse((warmReply.readPayload() as Buffer).toString("utf8")) as {
-      result: { tools: RemoteMcpWireTool[]; nextCursor?: string };
-    };
-    expect(warmParsed.result.tools).toHaveLength(50);
-
-    let toolArrayStringifyCalls = 0;
-    const origStringify = JSON.stringify;
-    vi.spyOn(JSON, "stringify").mockImplementation(((value: unknown, ...rest: unknown[]) => {
-      if (Array.isArray(value) && value.length > 0 && typeof (value[0] as { name?: unknown })?.name === "string") {
-        toolArrayStringifyCalls += 1;
-      }
-      return origStringify(value, ...(rest as [never, never]));
-    }) as typeof JSON.stringify);
-
-    let cursor: string | undefined;
-    for (let page = 0; page < 10; page += 1) {
-      const reply = createMockReply();
-      await sendRemoteMcpToolsListResponse({
-        request,
-        reply: reply as unknown as FastifyReply,
-        requestId: page + 2,
-        protocolVersion: "2025-11-25",
-        params: cursor ? { cursor } : { limit: 50 },
-        prefixBuf,
-        catalog,
-      });
-      const parsed = JSON.parse((reply.readPayload() as Buffer).toString("utf8")) as {
-        result: { tools: RemoteMcpWireTool[]; nextCursor?: string };
-      };
-      expect(parsed.result.tools).toHaveLength(50);
-      expect(parsed.result.tools[0]).toEqual(tools[page * 50]);
-      cursor = parsed.result.nextCursor;
-    }
-
-    for (let q = 0; q < 10; q += 1) {
-      const reply = createMockReply();
-      await sendRemoteMcpToolsListResponse({
-        request,
-        reply: reply as unknown as FastifyReply,
-        requestId: q + 100,
-        protocolVersion: "2025-11-25",
-        params: { query: "session", limit: 50 },
-        prefixBuf,
-        catalog,
-      });
-      const parsed = JSON.parse((reply.readPayload() as Buffer).toString("utf8")) as {
-        result: { tools: RemoteMcpWireTool[] };
-      };
-      expect(parsed.result.tools).toHaveLength(50);
-      expect(parsed.result.tools[0]).toEqual(tools[0]);
-    }
-
-    // BEFORE: 20 full-page JSON.stringify(pageTools) calls over 1,000 deep tool schemas.
-    // AFTER: 0 tool-array JSON.stringify calls (uses pre-serialized catalog slices).
-    expect(toolArrayStringifyCalls).toBe(0);
-  });
 });

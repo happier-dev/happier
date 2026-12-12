@@ -2,6 +2,7 @@ import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happi
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { readRemoteMcpTestResponse, remoteMcpTestRequest } from "./remoteMcpTestWire";
 
 import {
     getActionSpec,
@@ -96,7 +97,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
         const app = createComposedParityApp();
         await app.ready();
         try {
-            const listResponse = await app.inject({
+            const listResponse = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -104,7 +105,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                     "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
                 },
                 payload: { jsonrpc: "2.0", id: 1, method: "tools/list" },
-            });
+            }));
             expect(listResponse.statusCode).toBe(200);
             const tools: Array<{
                 name: string;
@@ -250,11 +251,11 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                     ["home_economics_overview_read", { revenue: [] }],
                     ["home_economics_csv_export", { fileName: "economics-2026-02-01-to-2026-03-01.csv", csv: expect.any(String) }],
                 ] as const) {
-                    const response = await app.inject({
+                    const response = await app.inject(remoteMcpTestRequest({
                         method: "POST", url: "/mcp", headers: { authorization: `Bearer ${pat.token}` },
                         payload: { jsonrpc: "2.0", id: 1, method: "tools/call",
                             params: { name, arguments: { fromDay: "2026-02-01", toDay: "2026-03-01" } } },
-                    });
+                    }));
                     expect(response.statusCode, response.body).toBe(200);
                     const result = response.json().result;
                     expect(result, response.body).toBeDefined();
@@ -297,8 +298,8 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             const headers = { authorization: `Bearer ${token}` };
             const mcp = async (actionId: ActionId, input: object) => {
                 const name = listActionSpecMcpToolBindings().find(([, id]) => id === actionId)?.[0];
-                const response = await app.inject({ method: "POST", url: "/mcp", headers,
-                    payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: input } } });
+                const response = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp", headers,
+                    payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: input } } }));
                 expect(response.statusCode).toBe(200);
                 const { result } = response.json();
                 return { isError: result.isError, value: JSON.parse(result.content[0].text) };
@@ -416,8 +417,8 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                 });
                 const headers = { authorization: `Bearer ${pat.token}` };
                 const mcp = async (method: string, params?: object) => {
-                    const response = await app.inject({ method: "POST", url: "/mcp", headers,
-                        payload: { jsonrpc: "2.0", id: 1, method, params } });
+                    const response = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp", headers,
+                        payload: { jsonrpc: "2.0", id: 1, method, params } }));
                     expect(response.statusCode, response.body).toBe(200);
                     const result = response.json().result;
                     expect(result, response.body).toBeDefined();
@@ -484,12 +485,12 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
         }));
         await app.ready();
         const mcp = async (method: string, params?: { name: string; arguments: Record<string, string> }, token = pat.token) =>
-            await app.inject({
+            await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: { authorization: `Bearer ${token}` },
                 payload: { jsonrpc: "2.0", id: 1, method, params },
-            });
+            }));
         try {
             const catalog = await mcp("tools/list");
             expect(catalog.statusCode).toBe(200);
@@ -634,7 +635,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             ];
 
             for (const testCase of cases) {
-                const response = await app.inject({
+                const response = await app.inject(remoteMcpTestRequest({
                     method: "POST",
                     url: "/mcp",
                     headers: {
@@ -647,11 +648,13 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                         method: "tools/call",
                         params: { name: testCase.toolName, arguments: testCase.args },
                     },
-                });
+                }));
                 expect(response.statusCode, testCase.toolName).toBe(200);
-                expect(response.headers["mcp-protocol-version"]).toBe(testCase.protocolVersion);
-                expect(response.json(), response.body).toHaveProperty("result.content");
-                const result = response.json().result;
+                const message = readRemoteMcpTestResponse(response) as {
+                    result: { content: Array<{ text: string }>; isError?: boolean };
+                };
+                expect(message, response.body).toHaveProperty("result.content");
+                const { result } = message;
                 const parsed = JSON.parse(result.content[0].text);
                 expect(result.isError, `${testCase.toolName}: ${parsed.errorCode ?? "success"}`).toBeUndefined();
                 expect(parsed).toMatchObject({
@@ -666,7 +669,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             });
 
             // 2. Permission-changing policy mutation (`actions_policy_set`) is excluded from External Remote MCP (-32602)
-            const policySetRefusal = await app.inject({
+            const policySetRefusal = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -682,7 +685,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                         arguments: { actionId: "session.spawn_new", audience: "agent", mode: "ask_first" },
                     },
                 },
-            });
+            }));
             expect(policySetRefusal.statusCode).toBe(200);
             expect(policySetRefusal.json().error).toMatchObject({
                 code: -32602,
@@ -690,7 +693,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
 
             // 3. E2EE account calling daemon-dispatched tools via External Remote MCP returns e2ee_machine_required
             for (const { toolName, args } of cases.filter(testCase => testCase.toolName !== "actions_policy_get")) {
-                const e2eeResponse = await app.inject({
+                const e2eeResponse = await app.inject(remoteMcpTestRequest({
                     method: "POST",
                     url: "/mcp",
                     headers: {
@@ -703,7 +706,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                         method: "tools/call",
                         params: { name: toolName, arguments: args },
                     },
-                });
+                }));
                 expect(e2eeResponse.statusCode).toBe(200);
                 expect(e2eeResponse.json().result.isError).toBe(true);
                 expect(JSON.parse(e2eeResponse.json().result.content[0].text)).toMatchObject({

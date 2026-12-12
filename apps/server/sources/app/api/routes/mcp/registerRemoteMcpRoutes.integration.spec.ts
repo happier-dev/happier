@@ -1,20 +1,24 @@
 import Fastify from "fastify";
+import { once } from "node:events";
 import { Server } from "socket.io";
+import { io as connectSocket } from "socket.io-client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { remoteMcpTestRequest } from "./remoteMcpTestWire";
 
-import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol";
+import { API_TOKEN_FULL_GRANT_V1, decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
 import { ACCOUNT_PLAN_GET_ACTION_ID } from "@happier-dev/protocol/actions/actionIds";
 import { APPROVAL_ARTIFACT_KINDS_V1 } from "@happier-dev/protocol/approvals/approvalArtifactKindV1";
 import { ApiTokenGrantV1Schema } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID, PluginAvailabilityActionHttpPathsV1 } from "@happier-dev/protocol/plugins/availability/actions";
 import { getActionSpec, listActionSpecMcpToolBindings, PublicActionIdSchema } from "@happier-dev/protocol/actions/actionSpecs";
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
-import { prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
+import { ExternalActionDaemonDispatchRequestSchema, prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
+import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from "@happier-dev/protocol/socketRpc";
 import {
     MCP_PROTOCOL_VERSION_2025_11_25,
     MCP_PROTOCOL_VERSION_2026_07_28,
-    McpServerDiscoverResultSchema,
+    MCP_SERVER_INFO_META_KEY,
 } from "@happier-dev/protocol/mcp/protocol2026V1";
 
 import { registerWorkflowRunStorageRoutes } from "@/app/api/routes/automations/registerWorkflowRunStorageRoutes";
@@ -31,8 +35,11 @@ import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import {
     createExternalActionDaemonDispatcher,
+    EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
     type ExternalActionDaemonDispatcher,
 } from "@/app/api/socket/externalActionDispatcher";
+import { buildRpcMethodRoom } from "@/app/api/socket/rpc/rpcMethodRoom";
+import { qualifyCurrentAccountStoredContentSocket } from "@/app/api/testkit/accountStoredContentCompatibility";
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
 import { createDiscussion } from "@/app/discussions/mutations";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
@@ -110,8 +117,8 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         const headers = (token: string) => ({ authorization: `Bearer ${token}`, "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 });
         try {
             const name = findMcpToolNameForActionId(ACCOUNT_PLAN_GET_ACTION_ID);
-            const callTool = (token: string, args: object) => app.inject({ method: "POST", url: "/mcp", headers: headers(token),
-                payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } } });
+            const callTool = (token: string, args: object) => app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp", headers: headers(token),
+                payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } } }));
             const direct = await app.inject({ method: "GET", url: "/v1/account/plan", headers: headers(allowed.token) });
             expect(direct.statusCode, direct.body).toBe(200);
             expect(direct.json()).toMatchObject({ supporterRing: true });
@@ -156,9 +163,9 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             const direct = await app.inject({ method: "POST", url: PluginAvailabilityActionHttpPathsV1[actionId], headers, payload: input });
             expect(direct.statusCode, direct.body).toBe(200);
             expect(direct.json().intent.writableCollections).toEqual([ref]);
-            const callTool = (args: object) => app.inject({ method: "POST", url: "/mcp", headers,
+            const callTool = (args: object) => app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp", headers,
                 payload: { jsonrpc: "2.0", id: 1, method: "tools/call",
-                    params: { name: "account_plugins_availability_intent_read", arguments: args } } });
+                    params: { name: "account_plugins_availability_intent_read", arguments: args } } }));
             const remote = await callTool(input);
             expect(remote.statusCode, remote.body).toBe(200);
             expect(JSON.parse(remote.json().result.content[0].text)).toEqual(direct.json());
@@ -205,7 +212,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         });
 
         async function call(actionId: string, input: Readonly<Record<string, unknown>>) {
-            const response = await app.inject({
+            const response = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: { authorization: `Bearer ${token}` },
@@ -215,7 +222,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                     method: "tools/call",
                     params: { name: findMcpToolNameForActionId(actionId), arguments: input },
                 },
-            });
+            }));
             expect(response.statusCode).toBe(200);
             const { result } = response.json();
             return { isError: result.isError, value: JSON.parse(result.content[0].text) };
@@ -318,27 +325,21 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             const token = await auth.createToken(account.id, undefined, {
                 signIn: "new", kind: "account", authority: "present_user",
             });
-            const discover = await app.inject({
+            const discover = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: new URL(card.remotes[0].url).pathname,
                 headers: {
                     authorization: `Bearer ${token}`,
                     "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
-                    "mcp-method": "server/discover",
                 },
                 payload: {
                     jsonrpc: "2.0", id: 1, method: "server/discover",
-                    params: { _meta: {
-                        "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION_2026_07_28,
-                        "io.modelcontextprotocol/clientInfo": { name: "server-card-fixture", version: "1" },
-                        "io.modelcontextprotocol/clientCapabilities": {},
-                    } },
                 },
-            });
+            }));
             expect(discover.statusCode, discover.body).toBe(200);
             expect(discover.json().result).toMatchObject({
-                serverInfo: { name: card.name, version: card.version },
-                supportedVersions: card.remotes[0].supportedProtocolVersions,
+                _meta: { [MCP_SERVER_INFO_META_KEY]: { name: card.name, version: card.version } },
+                supportedVersions: [MCP_PROTOCOL_VERSION_2026_07_28],
             });
 
             const getMcp = await app.inject({
@@ -347,6 +348,9 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             });
             expect(getMcp.statusCode).toBe(405);
             expect(getMcp.headers.allow).toBe("POST");
+            const deleteMcp = await app.inject({ method: "DELETE", url: "/mcp" });
+            expect(deleteMcp.statusCode).toBe(405);
+            expect(deleteMcp.headers.allow).toBe("POST");
         } finally {
             await app.close();
         }
@@ -356,98 +360,20 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         const app = createTestApp();
         await app.ready();
         try {
-            const missingAuth = await app.inject({
+            const missingAuth = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 payload: { jsonrpc: "2.0", id: 1, method: "server/discover" },
-            });
+            }));
             expect(missingAuth.statusCode).toBe(401);
 
-            const invalidAuth = await app.inject({
+            const invalidAuth = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: { authorization: "Bearer invalid-token-value" },
                 payload: { jsonrpc: "2.0", id: 2, method: "server/discover" },
-            });
+            }));
             expect(invalidAuth.statusCode).toBe(401);
-        } finally {
-            await app.close();
-        }
-    });
-
-    it("supports both 2025-11-25 initialize and 2026-07-28 stateless server/discover", async () => {
-        const account = await db.account.create({ data: { encryptionMode: "plain" } });
-        const pat = await auth.createApiToken({
-            accountId: account.id,
-            tokenId: crypto.randomUUID(),
-            label: await preparePlainAccountApiTokenLabel(account.id, "Remote MCP"),
-        });
-        const app = createTestApp();
-        await app.ready();
-        try {
-            const initResponse = await app.inject({
-                method: "POST",
-                url: "/mcp",
-                headers: {
-                    authorization: `Bearer ${pat.token}`,
-                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2025_11_25,
-                },
-                payload: {
-                    jsonrpc: "2.0",
-                    id: 1,
-                    method: "initialize",
-                    params: {
-                        protocolVersion: MCP_PROTOCOL_VERSION_2025_11_25,
-                        capabilities: {},
-                        clientInfo: { name: "test-client-2025", version: "1.0.0" },
-                    },
-                },
-            });
-            expect(initResponse.statusCode).toBe(200);
-            expect(initResponse.headers["mcp-protocol-version"]).toBe(MCP_PROTOCOL_VERSION_2025_11_25);
-            expect(initResponse.json()).toMatchObject({
-                jsonrpc: "2.0",
-                id: 1,
-                result: {
-                    protocolVersion: MCP_PROTOCOL_VERSION_2025_11_25,
-                    capabilities: { tools: expect.any(Object) },
-                    serverInfo: { name: expect.any(String), version: expect.any(String) },
-                },
-            });
-
-            const initializedNotification = await app.inject({
-                method: "POST",
-                url: "/mcp",
-                headers: {
-                    authorization: `Bearer ${pat.token}`,
-                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2025_11_25,
-                },
-                payload: {
-                    jsonrpc: "2.0",
-                    method: "notifications/initialized",
-                },
-            });
-            expect(initializedNotification.statusCode).toBe(202);
-
-            const discoverResponse = await app.inject({
-                method: "POST",
-                url: "/mcp",
-                headers: {
-                    authorization: `Bearer ${pat.token}`,
-                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
-                },
-                payload: {
-                    jsonrpc: "2.0",
-                    id: 2,
-                    method: "server/discover",
-                },
-            });
-            expect(discoverResponse.statusCode).toBe(200);
-            expect(discoverResponse.headers["mcp-protocol-version"]).toBe(MCP_PROTOCOL_VERSION_2026_07_28);
-            const discoverJson = discoverResponse.json();
-            expect(discoverJson.id).toBe(2);
-            const parsedDiscover = McpServerDiscoverResultSchema.parse(discoverJson.result);
-            expect(parsedDiscover.protocolVersion).toBe(MCP_PROTOCOL_VERSION_2026_07_28);
         } finally {
             await app.close();
         }
@@ -463,7 +389,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         const app = createTestApp();
         await app.ready();
         try {
-            const listResponse = await app.inject({
+            const listResponse = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -475,7 +401,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                     id: 10,
                     method: "tools/list",
                 },
-            });
+            }));
             expect(listResponse.statusCode).toBe(200);
             const body = listResponse.json();
             const tools: Array<{
@@ -577,7 +503,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             const projectsListTool = findMcpToolNameForActionId("projects.list");
             const sessionOpenTool = findMcpToolNameForActionId("session.open");
 
-            const okCall = await app.inject({
+            const okCall = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -593,7 +519,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                         arguments: {},
                     },
                 },
-            });
+            }));
             expect(okCall.statusCode).toBe(200);
             const okBody = okCall.json();
             expect(okBody.result.isError).not.toBe(true);
@@ -607,7 +533,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             });
 
             // Scoped token calling an ungranted Action fails closed before dispatch.
-            const scopeDenied = await app.inject({
+            const scopeDenied = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -623,7 +549,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                         arguments: { sessionId: "sess-1" },
                     },
                 },
-            });
+            }));
             expect(scopeDenied.statusCode).toBe(200);
             const scopeDeniedBody = scopeDenied.json();
             expect(scopeDeniedBody.result.isError).toBe(true);
@@ -633,7 +559,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             expect(dispatchedCalls).toHaveLength(1);
 
             // Typed approval_required refusal passes through unchanged.
-            const approvalCall = await app.inject({
+            const approvalCall = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -649,7 +575,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                         arguments: { sessionId: "sess-1" },
                     },
                 },
-            });
+            }));
             expect(approvalCall.statusCode).toBe(200);
             const approvalBody = approvalCall.json();
             expect(approvalBody.result.isError).toBe(true);
@@ -658,7 +584,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 details: { approvalRequestId: "apr-123" },
             });
 
-            const listPluginGrants = (token: string) => app.inject({
+            const listPluginGrants = (token: string) => app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -671,7 +597,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                     method: "tools/call",
                     params: { name: "plugins_permissions_grants_list", arguments: {} },
                 },
-            });
+            }));
             const read = await listPluginGrants(fullPat.token);
             expect(read.json()).toMatchObject({
                 result: { content: [{ type: "text" }] },
@@ -698,7 +624,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         await app.ready();
         try {
             const call = async (actionId: string, input: Record<string, unknown>) => {
-                const response = await app.inject({
+                const response = await app.inject(remoteMcpTestRequest({
                     method: "POST",
                     url: "/mcp",
                     headers: {
@@ -711,7 +637,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                         method: "tools/call",
                         params: { name: findMcpToolNameForActionId(actionId), arguments: input },
                     },
-                });
+                }));
                 expect(response.statusCode).toBe(200);
                 const { result } = response.json();
                 return { isError: result.isError, value: JSON.parse(result.content[0].text) };
@@ -751,7 +677,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         const app = createTestApp();
         registerSessionOrganizationRoutes(app);
         try {
-            const response = await app.inject({
+            const response = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: { authorization: `Bearer ${pat.token}` },
@@ -761,7 +687,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                     method: "tools/call",
                     params: { name: findMcpToolNameForActionId("session.sections.list"), arguments: {} },
                 },
-            });
+            }));
             expect(response.statusCode).toBe(200);
             const { result } = response.json();
             expect(result.isError).toBe(true);
@@ -769,6 +695,99 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 errorCode: "present_user_required",
             });
         } finally {
+            await app.close();
+        }
+    });
+
+    it("dispatches a Plain Account's admitted target to its daemon and preserves the E2EE refusal", async () => {
+        const io = new Server({ transports: ["websocket"] });
+        const app = createTestApp(createExternalActionDaemonDispatcher({ io }));
+        io.attach(app.server);
+        let daemon: ReturnType<typeof connectSocket> | undefined;
+        try {
+            const plain = await db.account.create({ data: { encryptionMode: "plain" } });
+            const installationId = crypto.randomUUID();
+            const machine = await db.machine.create({ data: {
+                id: crypto.randomUUID(), accountId: plain.id, installationId,
+                metadata: encodePlainMachineStoredContent({ host: "mcp-fixture", platform: "linux", happyCliVersion: "test" }),
+                dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"),
+                active: true,
+                operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+                operationProtocolCapabilitiesRevision: 1,
+            } });
+            const pat = await auth.createApiToken({
+                accountId: plain.id, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(plain.id, "Plain remote MCP"),
+            });
+            const { accountId: e2eeId } = await createRotatedE2eeAccount({ seed: 39 });
+            const e2eeTokenId = crypto.randomUUID();
+            const e2eePat = await auth.createApiToken({
+                accountId: e2eeId, tokenId: e2eeTokenId,
+                label: await prepareCurrentE2eeAccountApiTokenLabel(e2eeId, e2eeTokenId, "E2EE remote MCP"),
+            });
+            const daemonMethod = `${machine.id}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`;
+            const joined = new Promise<void>((resolve, reject) => io.once("connection", (socket) => {
+                socket.data.clientType = "machine-scoped";
+                socket.data.userId = plain.id;
+                socket.data.machineId = machine.id;
+                socket.data.verifiedMachineInstallationId = installationId;
+                qualifyCurrentAccountStoredContentSocket(socket);
+                Promise.resolve(socket.join(buildRpcMethodRoom({ userId: plain.id, method: daemonMethod }))).then(resolve, reject);
+            }));
+            const address = await app.listen({ port: 0, host: "127.0.0.1" });
+            daemon = connectSocket(address, { transports: ["websocket"], reconnection: false, autoConnect: false });
+            const received: Array<ReturnType<typeof ExternalActionDaemonDispatchRequestSchema.parse>> = [];
+            // The daemon process is the transport boundary. Home admission and delivery are real.
+            daemon.on(SOCKET_RPC_EVENTS.REQUEST, (packet: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
+                const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(packet.params);
+                received.push(dispatch);
+                const prepared = prepareExternalActionResponseEnvelopeV1({
+                    v: 1, actionId: dispatch.actionId, requestId: dispatch.envelope.requestId,
+                    execution: { ok: true, result: { admittedTargetConfirmed: true } },
+                });
+                acknowledge({ kind: "response", body: new TextEncoder().encode(prepared.body) });
+            });
+            const connected = once(daemon, "connect");
+            daemon.connect();
+            await Promise.all([connected, joined]);
+            const actionId = "machines.provisioners.check";
+            const tool = findMcpToolNameForActionId(actionId);
+            const input = {
+                homeId: "srv_mcp_test",
+                controller: { machineId: machine.id, installationId },
+                contribution: { pluginId: "acme.compute", localId: "cloud" },
+            };
+            const call = async (token: string) => {
+                const request = remoteMcpTestRequest({
+                    method: "POST", url: "/mcp", headers: { authorization: `Bearer ${token}` },
+                    payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: input } },
+                });
+                const response = await fetch(address + "/mcp", {
+                    method: "POST",
+                    headers: new Headers({ ...Object.fromEntries(Object.entries(request.headers ?? {}).map(
+                        ([name, value]) => [name, String(value)],
+                    )), "content-type": "application/json" }),
+                    body: JSON.stringify(request.payload),
+                });
+                const body = await response.text();
+                expect(response.status, body).toBe(200);
+                const { result } = JSON.parse(body);
+                return { isError: result.isError, payload: JSON.parse(result.content[0].text) };
+            };
+            expect(await call(pat.token)).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
+            expect(received).toMatchObject([{
+                actionId,
+                envelope: { v: 1, target: { kind: "machine", machineId: machine.id }, input },
+                executionAuthorization: { binding: { accountId: plain.id, machineId: machine.id } },
+            }]);
+
+            expect(await call(e2eePat.token)).toMatchObject({
+                isError: true, payload: { errorCode: "e2ee_machine_required" },
+            });
+            expect(received).toHaveLength(1);
+        } finally {
+            daemon?.disconnect();
+            await io.close();
             await app.close();
         }
     });
@@ -801,7 +820,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         await app.ready();
         try {
             const sessionOpenTool = findMcpToolNameForActionId("session.open");
-            const response = await app.inject({
+            const response = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -817,7 +836,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                         arguments: { sessionId: sessionA.id },
                     },
                 },
-            });
+            }));
             expect(response.statusCode).toBe(200);
             const body = response.json();
             expect(body.result.isError).toBe(true);
@@ -844,7 +863,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         const app = createTestApp();
         await app.ready();
         try {
-            const beforeRevoke = await app.inject({
+            const beforeRevoke = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -856,7 +875,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                     id: 50,
                     method: "server/discover",
                 },
-            });
+            }));
             expect(beforeRevoke.statusCode).toBe(200);
 
             const revoked = await auth.revokeApiToken({
@@ -865,7 +884,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             });
             expect(revoked.revoked).toBe(true);
 
-            const afterRevoke = await app.inject({
+            const afterRevoke = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -877,7 +896,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                     id: 51,
                     method: "server/discover",
                 },
-            });
+            }));
             expect(afterRevoke.statusCode).toBe(401);
         } finally {
             await app.close();
@@ -932,7 +951,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             const provisionersCheckTool = findMcpToolNameForActionId("machines.provisioners.check");
             const managedAcquireTool = findMcpToolNameForActionId("machines.managed.acquire");
 
-            const allowedCheck = await app.inject({
+            const allowedCheck = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -958,7 +977,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                         },
                     },
                 },
-            });
+            }));
             expect(allowedCheck.statusCode).toBe(200);
             const allowedCheckBody = allowedCheck.json();
             expect(allowedCheckBody.result.isError, allowedCheckBody.result.content[0].text).not.toBe(true);
@@ -969,7 +988,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 },
             ]);
 
-            const deniedCheck = await app.inject({
+            const deniedCheck = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -995,7 +1014,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                         },
                     },
                 },
-            });
+            }));
             expect(deniedCheck.statusCode).toBe(200);
             const deniedCheckBody = deniedCheck.json();
             expect(deniedCheckBody.result.isError).toBe(true);
@@ -1004,7 +1023,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             });
             expect(dispatchedCalls).toHaveLength(1);
 
-            const allowedAcquire = await app.inject({
+            const allowedAcquire = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -1026,7 +1045,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                         },
                     },
                 },
-            });
+            }));
             expect(allowedAcquire.statusCode).toBe(200);
             const allowedAcquireBody = allowedAcquire.json();
             expect(allowedAcquireBody.result.isError).toBe(true);

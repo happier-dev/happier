@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { remoteMcpTestRequest } from "./remoteMcpTestWire";
 
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -145,11 +146,11 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                 remotes: [{ type: "streamable-http", url: "https://home.happier.example/mcp" }],
             });
 
-            const unauthMcp = await app.inject({
+            const unauthMcp = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 payload: { jsonrpc: "2.0", id: 1, method: "server/discover" },
-            });
+            }));
             expect(unauthMcp.statusCode).toBe(401);
             expect(unauthMcp.headers["www-authenticate"]).toBe(
                 'Bearer resource_metadata="https://home.happier.example/.well-known/oauth-protected-resource"',
@@ -315,7 +316,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             const projectsListTool = findMcpToolNameForActionId("projects.list");
             const sessionOpenTool = findMcpToolNameForActionId("session.open");
 
-            const mcpOk = await app.inject({
+            const mcpOk = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -328,7 +329,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                     method: "tools/call",
                     params: { name: projectsListTool, arguments: {} },
                 },
-            });
+            }));
             expect(mcpOk.statusCode).toBe(200);
             const mcpOkBody = mcpOk.json();
             expect(mcpOkBody.result.isError).not.toBe(true);
@@ -338,7 +339,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             expect(dispatchedCalls).toEqual([{ actionId: "projects.list", accountId: account.id }]);
 
             // Ungranted action is denied by the scoped token grant
-            const mcpDenied = await app.inject({
+            const mcpDenied = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -351,7 +352,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                     method: "tools/call",
                     params: { name: sessionOpenTool, arguments: { sessionId: "sess-1" } },
                 },
-            });
+            }));
             expect(mcpDenied.statusCode).toBe(200);
             expect(mcpDenied.json().result.isError).toBe(true);
             expect(JSON.parse(mcpDenied.json().result.content[0].text)).toMatchObject({
@@ -365,7 +366,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             });
             expect(revoked.revoked).toBe(true);
 
-            const mcpAfterRevoke = await app.inject({
+            const mcpAfterRevoke = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -377,7 +378,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                     id: 102,
                     method: "server/discover",
                 },
-            });
+            }));
             expect(mcpAfterRevoke.statusCode).toBe(401);
             expect(mcpAfterRevoke.headers["www-authenticate"]).toBe(
                 'Bearer resource_metadata="https://home.happier.example/.well-known/oauth-protected-resource"',
@@ -790,7 +791,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             }
 
             // 2. OAuth-bound token succeeds on POST /mcp for its consented resource & scope
-            const mcpDiscover = await app.inject({
+            const mcpDiscover = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -798,7 +799,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                     "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
                 },
                 payload: { jsonrpc: "2.0", id: 1, method: "server/discover" },
-            });
+            }));
             expect(mcpDiscover.statusCode).toBe(200);
 
             // 3. OAuth-bound token is REFUSED on non-MCP PAT routes
@@ -817,7 +818,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             });
             expect(manualOnNonMcp.statusCode).toBe(200);
 
-            const manualOnMcp = await app.inject({
+            const manualOnMcp = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -825,7 +826,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                     "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
                 },
                 payload: { jsonrpc: "2.0", id: 2, method: "server/discover" },
-            });
+            }));
             expect(manualOnMcp.statusCode).toBe(200);
 
             // 5. OAuth token bound to a different resource or insufficient scope is refused on POST /mcp
@@ -841,7 +842,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                     },
                 }),
             });
-            const wrongResourceRes = await app.inject({
+            const wrongResourceRes = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -849,7 +850,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                     "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
                 },
                 payload: { jsonrpc: "2.0", id: 3, method: "server/discover" },
-            });
+            }));
             expect(wrongResourceRes.statusCode).toBe(403);
             expect(wrongResourceRes.json()).toMatchObject({ error: "credential_scope_denied" });
 
@@ -865,7 +866,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                     },
                 }),
             });
-            const wrongScopeRes = await app.inject({
+            const wrongScopeRes = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -873,7 +874,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                     "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
                 },
                 payload: { jsonrpc: "2.0", id: 4, method: "server/discover" },
-            });
+            }));
             expect(wrongScopeRes.statusCode).toBe(403);
             expect(wrongScopeRes.json()).toMatchObject({ error: "credential_scope_denied" });
         } finally {
@@ -1020,7 +1021,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             const accountPlanToolName = listActionSpecMcpToolBindings().find(
                 ([, id]) => id === ACCOUNT_PLAN_GET_ACTION_ID,
             )![0];
-            const mcpToolCall = await app.inject({
+            const mcpToolCall = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -1036,7 +1037,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                         arguments: {},
                     },
                 },
-            });
+            }));
             expect(mcpToolCall.statusCode).toBe(200);
             const toolPayload = mcpToolCall.json();
             expect(toolPayload.error).toBeUndefined();

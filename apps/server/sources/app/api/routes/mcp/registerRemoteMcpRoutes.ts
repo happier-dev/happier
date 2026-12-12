@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { Readable } from "node:stream";
 
+import { toWebRequest } from "@modelcontextprotocol/node";
+import { createMcpHandler, ProtocolError, ProtocolErrorCode, Server } from "@modelcontextprotocol/server";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import * as privacyKit from "privacy-kit";
 import { z } from "zod/mini";
@@ -30,15 +33,7 @@ import {
     ManagedMachineActionInputSchemasV1,
 } from "@happier-dev/protocol/machines/managed/actionsV1";
 import { evaluateApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
-import {
-    buildMcpServerDiscoverResultV1,
-    MCP_PROTOCOL_VERSION_2025_11_25,
-    MCP_PROTOCOL_VERSION_2026_07_28,
-    SUPPORTED_MCP_PROTOCOL_VERSIONS,
-    readMcpRequestProtocolVersionV1,
-    wrapMcp2026ResultV1,
-    type McpProtocolVersion,
-} from "@happier-dev/protocol/mcp/protocol2026V1";
+import { SUPPORTED_MCP_PROTOCOL_VERSIONS } from "@happier-dev/protocol/mcp/protocol2026V1";
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from "@happier-dev/protocol/server/http/requestBodyBoundsV1";
 
 import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
@@ -63,10 +58,10 @@ import {
 import {
     compactRemoteMcpInputSchema,
     createRemoteMcpToolsListCatalog,
-    sendRemoteMcpToolsListResponse,
+    listRemoteMcpTools,
     type RemoteMcpToolsListCatalog,
     type RemoteMcpWireTool,
-} from "./remoteMcpToolsListWire";
+} from "./remoteMcpToolsListCatalog";
 
 export const REMOTE_MCP_HTTP_PATH = "/mcp" as const;
 export const REMOTE_MCP_SERVER_CARD_PATH = "/.well-known/mcp/server-card.json" as const;
@@ -93,17 +88,9 @@ const FALLBACK_OBJECT_JSON_SCHEMA = Object.freeze({
     properties: {},
 });
 
-const JsonRpcRequestSchema = z.object({
-    jsonrpc: z.literal("2.0"),
-    id: z.optional(z.union([z.string(), z.number(), z.null()])),
-    method: z.string().check(z.minLength(1)),
-    params: z.optional(z.unknown()),
-});
-
-const ToolsCallParamsSchema = z.object({
-    name: z.string().check(z.minLength(1)),
-    arguments: z.optional(z.record(z.string(), z.unknown())),
-});
+// The SDK validates the MCP envelope. Happier also supports catalog options
+// in tools/list params or _meta, which its core tools/list schema would strip.
+const ToolsListParamsSchema = z.looseObject({});
 
 let cachedRawBindingIndex: ReadonlyMap<string, ActionId> | null = null;
 const cachedEligibleActionByToolName = new Map<string, ActionId | null>();
@@ -244,20 +231,6 @@ function getStandaloneRemoteMcpCatalog(): RemoteMcpToolsListCatalog | Promise<Re
     return build;
 }
 
-function readNegotiatedProtocolVersion(
-    request: FastifyRequest,
-    requestParams?: unknown,
-    initializeRequested?: unknown,
-): McpProtocolVersion {
-    const rawHeader = request.headers["mcp-protocol-version"];
-    const headerValue = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
-    return readMcpRequestProtocolVersionV1({
-        headerVersion: headerValue,
-        requestParams,
-        initializeProtocolVersion: initializeRequested,
-    });
-}
-
 async function resolveRemoteMcpActionTarget(
     actionId: ActionId,
     args: Readonly<Record<string, unknown>>,
@@ -312,29 +285,14 @@ function formatMcpToolError(
     };
 }
 
-function createRequestAbortSignal(
-    request: FastifyRequest,
-    reply: FastifyReply,
-): Readonly<{ signal: AbortSignal; dispose: () => void }> {
+function createRequestAbortSignal(reply: FastifyReply): AbortSignal {
     const controller = new AbortController();
-    const abort = (): void => {
-        if (!controller.signal.aborted) {
-            controller.abort(new Error("Remote MCP request ended"));
-        }
+    const abortIfUnfinished = () => {
+        if (!reply.raw.writableFinished) controller.abort();
     };
-    const abortIfUnfinished = (): void => {
-        if (!reply.raw.writableEnded) abort();
-    };
-    request.raw.once("aborted", abort);
-    reply.raw.once("close", abortIfUnfinished);
-    if (request.raw.aborted) abort();
-    return {
-        signal: controller.signal,
-        dispose: () => {
-            request.raw.removeListener("aborted", abort);
-            reply.raw.removeListener("close", abortIfUnfinished);
-        },
-    };
+    if (reply.raw.destroyed) abortIfUnfinished();
+    else reply.raw.once("close", abortIfUnfinished);
+    return controller.signal;
 }
 
 function tryParseJson(raw: string): unknown {
@@ -573,47 +531,6 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     return formatMcpToolSuccess(parsed);
 }
 
-function sendJsonRpcResult(
-    reply: FastifyReply,
-    protocolVersion: McpProtocolVersion,
-    id: string | number | null,
-    result: unknown,
-): FastifyReply {
-    return reply
-        .code(200)
-        .header("cache-control", "no-store")
-        .header("mcp-protocol-version", protocolVersion)
-        .header("content-type", "application/json; charset=utf-8")
-        .send({
-            jsonrpc: "2.0",
-            id,
-            result,
-        });
-}
-
-function sendJsonRpcError(
-    reply: FastifyReply,
-    protocolVersion: McpProtocolVersion,
-    id: string | number | null,
-    code: number,
-    message: string,
-    httpStatus = 200,
-): FastifyReply {
-    return reply
-        .code(httpStatus)
-        .header("cache-control", "no-store")
-        .header("mcp-protocol-version", protocolVersion)
-        .header("content-type", "application/json; charset=utf-8")
-        .send({
-            jsonrpc: "2.0",
-            id,
-            error: {
-                code,
-                message,
-            },
-        });
-}
-
 /**
  * Remote Happier MCP endpoint on the Home server (SEP-2127 Server Card +
  * stateless Streamable HTTP `/mcp` supporting dual `2025-11-25` / `2026-07-28`).
@@ -628,6 +545,56 @@ export function registerRemoteMcpRoutes(
     dependencies: RegisterRemoteMcpRoutesDependencies = {},
 ): void {
     const dispatch = dependencies.dispatch ?? app.forwardExternalActionToMachine;
+
+    // Bind the SDK's per-request instance to the authenticated Fastify
+    // request. The key is the in-process HTTP exchange, never a client ID.
+    const requestContext = new WeakMap<Request, FastifyRequest>();
+    const mcp = createMcpHandler(({ requestInfo }) => {
+        const request = requestInfo && requestContext.get(requestInfo);
+        const server = new Server(REMOTE_MCP_SERVER_INFO, { capabilities: REMOTE_MCP_CAPABILITIES });
+        server.setRequestHandler("tools/list", { params: ToolsListParamsSchema }, async (params) => {
+            const listed = listRemoteMcpTools(await getStandaloneRemoteMcpCatalog(), params);
+            if (!listed.ok) {
+                throw new ProtocolError(ProtocolErrorCode.InvalidParams, listed.message);
+            }
+            return listed.result;
+        });
+        server.setRequestHandler("tools/call", async ({ params }, { mcpReq }) => {
+            if (!request) {
+                throw new ProtocolError(ProtocolErrorCode.InternalError, "Missing authenticated MCP request");
+            }
+            const actionId = resolveStandaloneRemoteMcpActionId(params.name);
+            if (!actionId) {
+                throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Tool "${params.name}" not found`);
+            }
+            return executeRemoteMcpToolCall({
+                app,
+                request,
+                actionId,
+                args: params.arguments ?? {},
+                dispatch,
+                signal: mcpReq.signal,
+            });
+        });
+        return server;
+    }, { maxRequestBodySize: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 });
+    app.addHook("preClose", () => mcp.close());
+
+    const handleMcpRequest = async (request: FastifyRequest, reply: FastifyReply) => {
+        const exchange = await toWebRequest(request.raw, request.body, {
+            signal: createRequestAbortSignal(reply),
+            maxRequestBodySize: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1,
+        });
+        requestContext.set(exchange, request);
+        const response = await mcp.fetch(exchange, { parsedBody: request.body });
+        reply.code(response.status).headers(Object.fromEntries(response.headers));
+        // Forward SDK bodies through Fastify so the existing HTTP compression
+        // and response hooks still apply.
+        if (response.status === 405) reply.header("allow", "POST");
+        const noTransform = response.headers.get("cache-control")?.includes("no-transform");
+        reply.header("cache-control", noTransform ? "no-store, no-transform" : "no-store");
+        return reply.send(response.body ? Readable.fromWeb(response.body) : undefined);
+    };
 
     registerRemoteMcpOAuthRoutes(app, dependencies.oauth);
 
@@ -652,23 +619,10 @@ export function registerRemoteMcpRoutes(
             });
     });
 
-    // Stateless Streamable HTTP server accepts POST only; register GET/DELETE
-    // explicitly so UI root-mount fallbacks never serve index.html on `/mcp`.
-    app.get(REMOTE_MCP_HTTP_PATH, async (_request, reply) => {
-        return reply
-            .code(405)
-            .header("allow", "POST")
-            .header("cache-control", "no-store")
-            .send({ error: "method_not_allowed" });
-    });
-
-    app.delete(REMOTE_MCP_HTTP_PATH, async (_request, reply) => {
-        return reply
-            .code(405)
-            .header("allow", "POST")
-            .header("cache-control", "no-store")
-            .send({ error: "method_not_allowed" });
-    });
+    // Register the stateless session methods so the UI fallback cannot
+    // intercept them. The SDK supplies their transport response.
+    app.get(REMOTE_MCP_HTTP_PATH, handleMcpRequest);
+    app.delete(REMOTE_MCP_HTTP_PATH, handleMcpRequest);
 
     app.post(
         REMOTE_MCP_HTTP_PATH,
@@ -712,140 +666,7 @@ export function registerRemoteMcpRoutes(
                         .send({ error: "credential_scope_denied" });
                 }
             }
-            const parsed = JsonRpcRequestSchema.safeParse(request.body);
-            const fallbackVersion = readNegotiatedProtocolVersion(
-                request,
-                parsed.success ? parsed.data.params : undefined,
-            );
-            if (!parsed.success) {
-                return sendJsonRpcError(
-                    reply,
-                    fallbackVersion,
-                    null,
-                    -32600,
-                    "Invalid Request",
-                    400,
-                );
-            }
-
-            const message = parsed.data;
-            const isNotification = message.id === undefined;
-            const requestId = message.id ?? null;
-
-            if (isNotification) {
-                return reply
-                    .code(202)
-                    .header("cache-control", "no-store")
-                    .header("mcp-protocol-version", fallbackVersion)
-                    .send();
-            }
-
-            if (message.method === "initialize") {
-                const requestedVersion =
-                    message.params !== null
-                    && typeof message.params === "object"
-                    && "protocolVersion" in message.params
-                        ? (message.params as { protocolVersion?: unknown }).protocolVersion
-                        : undefined;
-                const protocolVersion = readNegotiatedProtocolVersion(request, message.params, requestedVersion);
-                return sendJsonRpcResult(reply, protocolVersion, requestId, {
-                    protocolVersion,
-                    capabilities: REMOTE_MCP_CAPABILITIES,
-                    serverInfo: REMOTE_MCP_SERVER_INFO,
-                });
-            }
-
-            if (message.method === "server/discover") {
-                return sendJsonRpcResult(
-                    reply,
-                    MCP_PROTOCOL_VERSION_2026_07_28,
-                    requestId,
-                    buildMcpServerDiscoverResultV1({
-                        capabilities: REMOTE_MCP_CAPABILITIES,
-                        serverInfo: REMOTE_MCP_SERVER_INFO,
-                    }),
-                );
-            }
-
-            if (message.method === "ping") {
-                return sendJsonRpcResult(
-                    reply,
-                    fallbackVersion,
-                    requestId,
-                    wrapMcp2026ResultV1(fallbackVersion, {}),
-                );
-            }
-
-            if (message.method === "tools/list") {
-                const catalog = await getStandaloneRemoteMcpCatalog();
-                const is2026 = fallbackVersion === MCP_PROTOCOL_VERSION_2026_07_28;
-                const prefixBuf = Buffer.from(
-                    is2026
-                        ? `{"jsonrpc":"2.0","id":${JSON.stringify(requestId)},"result":{"resultType":"complete","tools":`
-                        : `{"jsonrpc":"2.0","id":${JSON.stringify(requestId)},"result":{"tools":`,
-                    "utf8",
-                );
-                return await sendRemoteMcpToolsListResponse({
-                    request,
-                    reply,
-                    requestId,
-                    protocolVersion: fallbackVersion,
-                    params: message.params,
-                    prefixBuf,
-                    catalog,
-                });
-            }
-
-            if (message.method === "tools/call") {
-                const callParams = ToolsCallParamsSchema.safeParse(message.params);
-                if (!callParams.success) {
-                    return sendJsonRpcError(
-                        reply,
-                        fallbackVersion,
-                        requestId,
-                        -32602,
-                        "Invalid params",
-                    );
-                }
-                const actionId = resolveStandaloneRemoteMcpActionId(callParams.data.name);
-                if (!actionId) {
-                    return sendJsonRpcError(
-                        reply,
-                        fallbackVersion,
-                        requestId,
-                        -32602,
-                        `Tool "${callParams.data.name}" not found`,
-                    );
-                }
-
-                const lifetime = createRequestAbortSignal(request, reply);
-                try {
-                    const toolResult = await executeRemoteMcpToolCall({
-                        app,
-                        request,
-                        actionId,
-                        args: callParams.data.arguments ?? {},
-                        dispatch,
-                        signal: lifetime.signal,
-                    });
-                    return sendJsonRpcResult(
-                        reply,
-                        fallbackVersion,
-                        requestId,
-                        wrapMcp2026ResultV1(fallbackVersion, toolResult),
-                    );
-                } finally {
-                    lifetime.dispose();
-                }
-            }
-
-            return sendJsonRpcError(
-                reply,
-                fallbackVersion,
-                requestId,
-                -32601,
-                `Method not found: ${message.method}`,
-            );
+            return handleMcpRequest(request, reply);
         },
     );
 }

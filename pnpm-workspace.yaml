@@ -64,6 +64,9 @@ supportedArchitectures:
     - glibc
     - musl
 overrides:
+  # Keep the optional MCP server adapters out of CLI and Docs, which do not use them.
+  "@agentclientprotocol/sdk@2.13.2>@modelcontextprotocol/server:peer": "-"
+  "fumadocs-core@16.20.1>@modelcontextprotocol/server:peer": "-"
   # The Claude plugin uses the managed executable for agent turns.
   "@anthropic-ai/claude-agent-sdk@0.3.337>@anthropic-ai/claude-agent-sdk-darwin-arm64": "-"
   "@anthropic-ai/claude-agent-sdk@0.3.337>@anthropic-ai/claude-agent-sdk-darwin-x64": "-"

@@ -74,6 +74,28 @@ describe('API_CORS_EXPOSED_HEADERS', () => {
 });
 
 describe('createApiCorsOptions', () => {
+  it('lets browser MCP clients send the modern protocol, method and tool headers', async () => {
+    const app = fastify();
+    app.register(import('@fastify/cors'), createApiCorsOptions({}));
+    const headers = ['authorization', 'content-type', 'mcp-protocol-version', 'mcp-method', 'mcp-name'];
+    try {
+      const preflight = await app.inject({
+        method: 'OPTIONS',
+        url: '/mcp',
+        headers: {
+          origin: 'https://app.example.test',
+          'access-control-request-method': 'POST',
+          'access-control-request-headers': headers.join(','),
+        },
+      });
+      expect(preflight.statusCode).toBe(204);
+      expect(String(preflight.headers['access-control-allow-headers']).split(/,\s*/u))
+        .toEqual(expect.arrayContaining(headers));
+    } finally {
+      await app.close();
+    }
+  });
+
   it.each(['auth', 'connect'])('allows split-origin Team OAuth %s to send the invitation header', async (family) => {
     const app = fastify();
     app.register(import('@fastify/cors'), createApiCorsOptions({}));

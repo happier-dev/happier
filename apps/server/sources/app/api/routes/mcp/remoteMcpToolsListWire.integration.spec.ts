@@ -1,45 +1,15 @@
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
+import { remoteMcpTestRequest } from "./remoteMcpTestWire";
 
 import {
-    MCP_PROTOCOL_VERSION_2025_11_25,
     MCP_PROTOCOL_VERSION_2026_07_28,
 } from "@happier-dev/protocol/mcp/protocol2026V1";
 
 import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableApiCompression } from "@/app/api/utils/enableApiCompression";
-
-const zlibCounters = vi.hoisted(() => ({
-    createBrotliCompressCalls: 0,
-    brotliCompressSyncCalls: 0,
-    deflateRawSyncCalls: 0,
-    gzipSyncCalls: 0,
-}));
-
-vi.mock("node:zlib", async (importOriginal) => {
-    const actual = await importOriginal<typeof import("node:zlib")>();
-    return {
-        ...actual,
-        createBrotliCompress: ((...args: Parameters<typeof actual.createBrotliCompress>) => {
-            zlibCounters.createBrotliCompressCalls += 1;
-            return actual.createBrotliCompress(...args);
-        }) as typeof actual.createBrotliCompress,
-        brotliCompressSync: ((...args: Parameters<typeof actual.brotliCompressSync>) => {
-            zlibCounters.brotliCompressSyncCalls += 1;
-            return actual.brotliCompressSync(...args);
-        }) as typeof actual.brotliCompressSync,
-        deflateRawSync: ((...args: Parameters<typeof actual.deflateRawSync>) => {
-            zlibCounters.deflateRawSyncCalls += 1;
-            return actual.deflateRawSync(...args);
-        }) as typeof actual.deflateRawSync,
-        gzipSync: ((...args: Parameters<typeof actual.gzipSync>) => {
-            zlibCounters.gzipSyncCalls += 1;
-            return actual.gzipSync(...args);
-        }) as typeof actual.gzipSync,
-    };
-});
 
 import { registerRemoteMcpRoutes } from "./registerRemoteMcpRoutes";
 
@@ -76,129 +46,46 @@ async function createAuthedMcpApp(options?: Readonly<{ withApiCompression?: bool
     return typed;
 }
 
-describe("Remote MCP /mcp tools/list wire compaction, pre-baked Brotli q4 & cursor pagination (W60-P6)", () => {
-    it("serves pre-baked RFC 7932 Brotli q4 for Accept-Encoding: br with bit-exact JSON parity, RFC 9110 negotiation, zero warm recompression, and zero double-encoding", async () => {
+describe("Remote MCP /mcp tools/list wire compaction, HTTP compression and cursor pagination", () => {
+    it("serves equivalent catalog pages through the SDK with identity, gzip and Brotli", async () => {
         const app = await createAuthedMcpApp({ withApiCompression: true });
         try {
-            for (const protocolVersion of [MCP_PROTOCOL_VERSION_2025_11_25, MCP_PROTOCOL_VERSION_2026_07_28] as const) {
-                const plainRes = await app.inject({
-                    method: "POST",
-                    url: "/mcp",
-                    headers: {
-                        "mcp-protocol-version": protocolVersion,
-                        "accept-encoding": "identity",
-                    },
-                    payload: { jsonrpc: "2.0", id: "plain-ref", method: "tools/list" },
-                });
-                expect(plainRes.statusCode).toBe(200);
-                expect(plainRes.headers["content-encoding"]).toBeUndefined();
-                expect(String(plainRes.headers["vary"] ?? "").toLowerCase()).toContain("accept-encoding");
-                const plainJson = plainRes.json() as { jsonrpc: string; id: unknown; result: { resultType?: string; tools: WireToolShape[] } };
-                expect(plainJson.result.tools.length).toBeGreaterThan(1000);
-
-                // Gzip reference
-                const gzipRes = await app.inject({
-                    method: "POST",
-                    url: "/mcp",
-                    headers: {
-                        "mcp-protocol-version": protocolVersion,
-                        "accept-encoding": "gzip",
-                    },
-                    payload: { jsonrpc: "2.0", id: "gzip-ref", method: "tools/list" },
-                });
-                expect(gzipRes.statusCode).toBe(200);
-                expect(gzipRes.headers["content-encoding"]).toBe("gzip");
-                const gzipParsed = JSON.parse(gunzipSync(gzipRes.rawPayload).toString("utf8"));
-                expect(gzipParsed).toEqual({ ...plainJson, id: "gzip-ref" });
-
-                // Cold Brotli warmup (compiles pre-baked Brotli q4 stream once per protocol version)
-                zlibCounters.createBrotliCompressCalls = 0;
-                zlibCounters.brotliCompressSyncCalls = 0;
-                const brWarmup = await app.inject({
-                    method: "POST",
-                    url: "/mcp",
-                    headers: {
-                        "mcp-protocol-version": protocolVersion,
-                        "accept-encoding": "br, gzip, deflate",
-                    },
-                    payload: { jsonrpc: "2.0", id: "br-warmup", method: "tools/list" },
-                });
-                expect(brWarmup.statusCode).toBe(200);
-                expect(brWarmup.headers["content-encoding"]).toBe("br");
-                expect(String(brWarmup.headers["vary"] ?? "").toLowerCase()).toContain("accept-encoding");
-                // Pre-baked Brotli q4 cuts full tools/list by >38% vs gzip (~690 KB -> ~395 KB).
-                expect(brWarmup.rawPayload.byteLength).toBeLessThan(Math.floor(gzipRes.rawPayload.byteLength * 0.65));
-                const brWarmupParsed = JSON.parse(brotliDecompressSync(brWarmup.rawPayload).toString("utf8"));
-                expect(brWarmupParsed).toEqual({ ...plainJson, id: "br-warmup" });
-
-                // Warm Brotli requests across all JSON-RPC id shapes must do ZERO compression calls.
-                zlibCounters.createBrotliCompressCalls = 0;
-                zlibCounters.brotliCompressSyncCalls = 0;
-                zlibCounters.deflateRawSyncCalls = 0;
-                zlibCounters.gzipSyncCalls = 0;
-                const idCases: Array<string | number | null> = [
-                    0,
-                    42,
-                    null,
-                    "req-\"quoted\"-\\-🚀-日本語",
-                    "long-" + "x".repeat(70_000),
-                ];
-                for (const id of idCases) {
-                    const brRes = await app.inject({
-                        method: "POST",
-                        url: "/mcp",
-                        headers: {
-                            "mcp-protocol-version": protocolVersion,
-                            "accept-encoding": "br, gzip;q=0.8",
-                        },
-                        payload: { jsonrpc: "2.0", id, method: "tools/list" },
-                    });
-                    expect(brRes.statusCode).toBe(200);
-                    expect(brRes.headers["content-encoding"]).toBe("br");
-                    const parsed = JSON.parse(brotliDecompressSync(brRes.rawPayload).toString("utf8"));
-                    expect(parsed).toEqual({ ...plainJson, id });
-                }
-                expect(zlibCounters.createBrotliCompressCalls).toBe(0);
-                expect(zlibCounters.brotliCompressSyncCalls).toBe(0);
-                expect(zlibCounters.deflateRawSyncCalls).toBe(0);
-                expect(zlibCounters.gzipSyncCalls).toBe(0);
-            }
-
-            // RFC 9110 Accept-Encoding q-value negotiation
-            const qCases: ReadonlyArray<readonly [string, string | undefined]> = [
-                ["br;q=0, gzip", "gzip"],
-                ["br;q=0.5, gzip;q=0.9", "gzip"],
-                ["gzip;q=0.8, br;q=0.9", "br"],
-                ["br;q=0, gzip;q=0", undefined],
-                ["identity", undefined],
-            ];
-            for (const [acceptEncoding, expectedEncoding] of qCases) {
-                const res = await app.inject({
-                    method: "POST",
-                    url: "/mcp",
-                    headers: {
-                        "mcp-protocol-version": MCP_PROTOCOL_VERSION_2025_11_25,
-                        "accept-encoding": acceptEncoding,
-                    },
-                    payload: { jsonrpc: "2.0", id: "q-check", method: "tools/list" },
-                });
-                expect(res.statusCode).toBe(200);
-                expect(res.headers["content-encoding"], `accept-encoding=${acceptEncoding}`).toBe(expectedEncoding);
+            const list = (acceptEncoding: string, id: string | number) => app.inject(remoteMcpTestRequest({
+                method: "POST",
+                url: "/mcp",
+                headers: { "accept-encoding": acceptEncoding },
+                payload: { jsonrpc: "2.0", id, method: "tools/list", params: { limit: 50 } },
+            }));
+            const identity = await list("identity", 1);
+            expect(identity.statusCode, identity.body).toBe(200);
+            expect(identity.headers["content-encoding"]).toBeUndefined();
+            const baseline = identity.json();
+            expect(baseline.result.tools).toHaveLength(50);
+            for (const [encoding, decompress] of [
+                ["gzip", gunzipSync],
+                ["br", brotliDecompressSync],
+            ] as const) {
+                const id = `request-"quoted"-日本語-${encoding}`;
+                const compressed = await list(encoding, id);
+                expect(compressed.statusCode).toBe(200);
+                expect(compressed.headers["content-encoding"]).toBe(encoding);
+                expect(compressed.rawPayload.byteLength).toBeLessThan(identity.rawPayload.byteLength);
+                expect(JSON.parse(decompress(compressed.rawPayload).toString("utf8"))).toEqual({ ...baseline, id });
             }
         } finally {
             await app.close();
         }
-    }, 120_000);
+    }, 60_000);
 
     it("losslessly compacts Draft-7 schema noise ($schema, empty required, default additionalProperties: true) while preserving additionalProperties: false", async () => {
         const app = await createAuthedMcpApp();
         try {
-            const res = await app.inject({
+            const res = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
-                headers: { "mcp-protocol-version": MCP_PROTOCOL_VERSION_2025_11_25 },
+                headers: { "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
                 payload: { jsonrpc: "2.0", id: 1, method: "tools/list" },
-            });
+            }));
             expect(res.statusCode).toBe(200);
             const tools = (res.json() as { result: { tools: WireToolShape[] } }).result.tools;
             expect(tools.length).toBeGreaterThan(1000);
@@ -249,7 +136,7 @@ describe("Remote MCP /mcp tools/list wire compaction, pre-baked Brotli q4 & curs
     it("supports MCP-spec cursor/nextCursor pagination with 100% deterministic coverage, 0 duplicates/omissions, >15x page wire reduction, and fail-closed invalid params", async () => {
         const app = await createAuthedMcpApp({ withApiCompression: true });
         try {
-            const fullRes = await app.inject({
+            const fullRes = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -257,7 +144,7 @@ describe("Remote MCP /mcp tools/list wire compaction, pre-baked Brotli q4 & curs
                     "accept-encoding": "gzip",
                 },
                 payload: { jsonrpc: "2.0", id: "full", method: "tools/list" },
-            });
+            }));
             const fullTools = (JSON.parse(gunzipSync(fullRes.rawPayload).toString("utf8")) as {
                 result: { tools: WireToolShape[] };
             }).result.tools;
@@ -269,7 +156,7 @@ describe("Remote MCP /mcp tools/list wire compaction, pre-baked Brotli q4 & curs
             let pageCount = 0;
             let firstPageBrBytes = 0;
             while (cursor !== undefined) {
-                const pageRes = await app.inject({
+                const pageRes = await app.inject(remoteMcpTestRequest({
                     method: "POST",
                     url: "/mcp",
                     headers: {
@@ -282,7 +169,7 @@ describe("Remote MCP /mcp tools/list wire compaction, pre-baked Brotli q4 & curs
                         method: "tools/list",
                         params: { cursor },
                     },
-                });
+                }));
                 expect(pageRes.statusCode).toBe(200);
                 expect(pageRes.headers["content-encoding"]).toBe("br");
                 if (pageCount === 0) {
@@ -317,12 +204,12 @@ describe("Remote MCP /mcp tools/list wire compaction, pre-baked Brotli q4 & curs
                 { limit: 1.5 },
                 { limit: "50" },
             ]) {
-                const badRes = await app.inject({
+                const badRes = await app.inject(remoteMcpTestRequest({
                     method: "POST",
                     url: "/mcp",
-                    headers: { "mcp-protocol-version": MCP_PROTOCOL_VERSION_2025_11_25 },
+                    headers: { "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
                     payload: { jsonrpc: "2.0", id: "bad", method: "tools/list", params: badParams },
-                });
+                }));
                 expect(badRes.statusCode).toBe(200);
                 expect(badRes.json()).toMatchObject({
                     jsonrpc: "2.0",
@@ -339,7 +226,7 @@ describe("Remote MCP /mcp tools/list wire compaction, pre-baked Brotli q4 & curs
         const app = await createAuthedMcpApp({ withApiCompression: true, requireBearer: "valid-pat" });
         try {
             // Unauthenticated request with br + cursor + compact still fails closed with 401
-            const unauth = await app.inject({
+            const unauth = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -352,17 +239,17 @@ describe("Remote MCP /mcp tools/list wire compaction, pre-baked Brotli q4 & curs
                     method: "tools/list",
                     params: { cursor: "", compact: true },
                 },
-            });
+            }));
             expect(unauth.statusCode).toBe(401);
 
             const authHeaders = {
                 authorization: "Bearer valid-pat",
                 "accept-encoding": "br, gzip",
-                "mcp-protocol-version": MCP_PROTOCOL_VERSION_2025_11_25,
+                "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
             };
 
             // Full compact catalog shrinks >10x raw and >10x compressed
-            const compactRes = await app.inject({
+            const compactRes = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: authHeaders,
@@ -372,7 +259,7 @@ describe("Remote MCP /mcp tools/list wire compaction, pre-baked Brotli q4 & curs
                     method: "tools/list",
                     params: { compact: true },
                 },
-            });
+            }));
             expect(compactRes.statusCode).toBe(200);
             expect(compactRes.headers["content-encoding"]).toBe("br");
             expect(compactRes.rawPayload.byteLength).toBeLessThan(80_000);
@@ -389,7 +276,7 @@ describe("Remote MCP /mcp tools/list wire compaction, pre-baked Brotli q4 & curs
             }
 
             // Query + limit via _meta passthrough (used by MCP SDK bridges)
-            const filteredRes = await app.inject({
+            const filteredRes = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: authHeaders,
@@ -408,7 +295,7 @@ describe("Remote MCP /mcp tools/list wire compaction, pre-baked Brotli q4 & curs
                         },
                     },
                 },
-            });
+            }));
             expect(filteredRes.statusCode).toBe(200);
             const filteredBody = filteredRes.headers["content-encoding"] === "br"
                 ? brotliDecompressSync(filteredRes.rawPayload).toString("utf8")

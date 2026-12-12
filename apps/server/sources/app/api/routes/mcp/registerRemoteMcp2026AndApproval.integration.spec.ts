@@ -6,7 +6,6 @@ import { listActionSpecMcpToolBindings } from "@happier-dev/protocol/actions/act
 import {
     MCP_PROTOCOL_VERSION_2025_11_25,
     MCP_PROTOCOL_VERSION_2026_07_28,
-    MCP_PROTOCOL_VERSION_META_KEY,
     MCP_RESULT_TYPE_COMPLETE,
     MCP_SERVER_INFO_META_KEY,
 } from "@happier-dev/protocol/mcp/protocol2026V1";
@@ -16,6 +15,7 @@ import { auth } from "@/app/auth/auth";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { registerRemoteMcpRoutes } from "./registerRemoteMcpRoutes";
+import { readRemoteMcpTestResponse, remoteMcpTestRequest } from "./remoteMcpTestWire";
 
 let harness: LightSqliteHarness;
 
@@ -39,7 +39,7 @@ function findMcpToolNameForActionId(actionId: string): string {
 }
 
 describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R6)", () => {
-    it("MCP-R1: returns supportedVersions and resultType on 2026-07-28 server/discover and tools/list while keeping 2025-11-25 clean", async () => {
+    it("serves independent legacy SSE and modern JSON calls with SDK protocol validation", async () => {
         const account = await db.account.create({
             data: { publicKey: `pk-r1-${randomUUID()}`, encryptionMode: "plain" },
             select: { id: true },
@@ -53,24 +53,84 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
         enableAuthentication(app as never);
-        registerRemoteMcpRoutes(app as never, {});
-        await app.ready();
+        registerRemoteMcpRoutes(app as never);
+        const headers = { authorization: `Bearer ${token}` };
 
         try {
-            const discover = await app.inject({
+            const legacyHeaders = { ...headers, "mcp-protocol-version": MCP_PROTOCOL_VERSION_2025_11_25 };
+            const initialize = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
-                headers: {
-                    authorization: `Bearer ${token}`,
-                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
+                headers: legacyHeaders,
+                payload: {
+                    jsonrpc: "2.0",
+                    id: 1,
+                    method: "initialize",
+                    params: {
+                        protocolVersion: MCP_PROTOCOL_VERSION_2025_11_25,
+                        clientInfo: { name: "test-client-2025", version: "1" },
+                        capabilities: {},
+                    },
                 },
-                payload: { jsonrpc: "2.0", id: 1, method: "server/discover", params: {} },
+            }));
+            expect(initialize.statusCode, initialize.body).toBe(200);
+            expect(initialize.headers["content-type"]).toMatch(/^text\/event-stream/u);
+            expect(initialize.headers["mcp-session-id"]).toBeUndefined();
+            expect(readRemoteMcpTestResponse(initialize)).toMatchObject({
+                id: 1,
+                result: { protocolVersion: MCP_PROTOCOL_VERSION_2025_11_25, capabilities: { tools: {} } },
             });
-            expect(discover.statusCode).toBe(200);
+
+            const initialized = await app.inject(remoteMcpTestRequest({
+                method: "POST",
+                url: "/mcp",
+                headers: legacyHeaders,
+                payload: { jsonrpc: "2.0", method: "notifications/initialized" },
+            }));
+            expect(initialized.statusCode).toBe(202);
+            expect(initialized.body).toBe("");
+
+            const listParams = { _meta: { "happier/toolsList": { limit: 1 } } };
+            const legacyList = await app.inject(remoteMcpTestRequest({
+                method: "POST",
+                url: "/mcp",
+                headers: legacyHeaders,
+                payload: { jsonrpc: "2.0", id: 2, method: "tools/list", params: listParams },
+            }));
+            expect(legacyList.statusCode, legacyList.body).toBe(200);
+            expect(legacyList.headers["mcp-session-id"]).toBeUndefined();
+            const legacyMessage = readRemoteMcpTestResponse(legacyList) as { result: { tools: unknown[] } };
+            expect(legacyMessage.result.tools).toHaveLength(1);
+            expect(legacyMessage.result).not.toHaveProperty("resultType");
+
+            const callParams = { name: findMcpToolNameForActionId("session.list"), arguments: {} };
+            const legacyCall = await app.inject(remoteMcpTestRequest({
+                method: "POST",
+                url: "/mcp",
+                headers: legacyHeaders,
+                payload: { jsonrpc: "2.0", id: 3, method: "tools/call", params: callParams },
+            }));
+            expect(legacyCall.statusCode, legacyCall.body).toBe(200);
+            const legacyCallMessage = readRemoteMcpTestResponse(legacyCall);
+            expect(legacyCallMessage).toMatchObject({
+                id: 3,
+                result: { content: [{ type: "text" }] },
+            });
+
+            expect(legacyCallMessage).not.toHaveProperty("result.isError");
+
+            const discover = await app.inject(remoteMcpTestRequest({
+                method: "POST",
+                url: "/mcp",
+                headers,
+                payload: { jsonrpc: "2.0", id: 4, method: "server/discover" },
+            }));
+            expect(discover.statusCode, discover.body).toBe(200);
+            expect(discover.headers["content-type"]).toMatch(/^application\/json/u);
+            expect(discover.headers["mcp-session-id"]).toBeUndefined();
             expect(discover.json().result).toMatchObject({
                 resultType: MCP_RESULT_TYPE_COMPLETE,
-                supportedVersions: [MCP_PROTOCOL_VERSION_2026_07_28, MCP_PROTOCOL_VERSION_2025_11_25],
-                protocolVersion: MCP_PROTOCOL_VERSION_2026_07_28,
+                supportedVersions: [MCP_PROTOCOL_VERSION_2026_07_28],
                 _meta: {
                     [MCP_SERVER_INFO_META_KEY]: {
                         name: "dev.happier/home-mcp",
@@ -80,46 +140,45 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
                 },
             });
 
-            const list2026 = await app.inject({
+            const modernList = await app.inject(remoteMcpTestRequest({
+                method: "POST",
+                url: "/mcp",
+                headers,
+                payload: { jsonrpc: "2.0", id: 5, method: "tools/list", params: listParams },
+            }));
+            expect(modernList.statusCode, modernList.body).toBe(200);
+            expect(modernList.json().result).toMatchObject({
+                resultType: MCP_RESULT_TYPE_COMPLETE,
+                tools: legacyMessage.result.tools,
+            });
+
+            const modernCall = await app.inject(remoteMcpTestRequest({
+                method: "POST",
+                url: "/mcp",
+                headers,
+                payload: { jsonrpc: "2.0", id: 6, method: "tools/call", params: callParams },
+            }));
+            expect(modernCall.statusCode, modernCall.body).toBe(200);
+            expect(modernCall.json().result).toMatchObject({
+                resultType: MCP_RESULT_TYPE_COMPLETE,
+                content: [{ type: "text" }],
+            });
+
+            expect(modernCall.json().result.isError).toBeUndefined();
+
+            const withoutEnvelope = await app.inject({
                 method: "POST",
                 url: "/mcp",
                 headers: {
-                    authorization: `Bearer ${token}`,
+                    ...headers,
+                    accept: "application/json, text/event-stream",
                     "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
+                    "mcp-method": "server/discover",
                 },
-                payload: { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+                payload: { jsonrpc: "2.0", id: 8, method: "server/discover" },
             });
-            expect(list2026.statusCode).toBe(200);
-            expect(list2026.json().result.resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
-            expect(Array.isArray(list2026.json().result.tools)).toBe(true);
-
-            // Protocol version carried via 2026 request _meta also negotiates 2026-07-28.
-            const ping2026Meta = await app.inject({
-                method: "POST",
-                url: "/mcp",
-                headers: { authorization: `Bearer ${token}` },
-                payload: {
-                    jsonrpc: "2.0",
-                    id: 21,
-                    method: "ping",
-                    params: { _meta: { [MCP_PROTOCOL_VERSION_META_KEY]: MCP_PROTOCOL_VERSION_2026_07_28 } },
-                },
-            });
-            expect(ping2026Meta.statusCode).toBe(200);
-            expect(ping2026Meta.headers["mcp-protocol-version"]).toBe(MCP_PROTOCOL_VERSION_2026_07_28);
-            expect(ping2026Meta.json().result.resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
-
-            const list2025 = await app.inject({
-                method: "POST",
-                url: "/mcp",
-                headers: {
-                    authorization: `Bearer ${token}`,
-                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2025_11_25,
-                },
-                payload: { jsonrpc: "2.0", id: 3, method: "tools/list", params: {} },
-            });
-            expect(list2025.statusCode).toBe(200);
-            expect(list2025.json().result.resultType).toBeUndefined();
+            expect(withoutEnvelope.statusCode).toBe(400);
+            expect(withoutEnvelope.json()).toMatchObject({ id: 8, error: { code: -32602 } });
         } finally {
             await app.close();
         }
@@ -172,7 +231,7 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
 
         try {
             const projectsListTool = findMcpToolNameForActionId("projects.list");
-            const askRes = await app.inject({
+            const askRes = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -185,7 +244,7 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
                     method: "tools/call",
                     params: { name: projectsListTool, arguments: {} },
                 },
-            });
+            }));
             expect(askRes.statusCode).toBe(200);
             const askResult = askRes.json().result;
             expect(askResult.resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
@@ -205,7 +264,7 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
             expect(artifact!.accountId).toBe(plainAccount.id);
 
             // E2EE account remains strictly fail-closed
-            const e2eeRes = await app.inject({
+            const e2eeRes = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -218,7 +277,7 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
                     method: "tools/call",
                     params: { name: projectsListTool, arguments: {} },
                 },
-            });
+            }));
             expect(e2eeRes.statusCode).toBe(200);
             const e2eePayload = JSON.parse(e2eeRes.json().result.content[0].text);
             expect(e2eePayload.errorCode).toBe("e2ee_machine_required");
