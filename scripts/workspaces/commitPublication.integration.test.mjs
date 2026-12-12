@@ -200,7 +200,7 @@ for (const alreadySupportsWrite of [true, false]) {
   });
 }
 
-test('publication refreshes a bundled manifest from replayed transitive workspace inputs', async t => {
+test('publication validates a bundled manifest against replayed transitive workspace inputs', async t => {
   // The tiny committed fixture exercises Git and generation, independent of
   // the developer worker's production scratch-space admission threshold.
   const nativeSpawnSync = childProcess.spawnSync;
@@ -239,19 +239,35 @@ test('publication refreshes a bundled manifest from replayed transitive workspac
       const output = process.argv[process.argv.indexOf('--daemon-output-root') + 1];
       const read = path => readFileSync(path, 'utf8').split('"')[1];
       const id = read(${JSON.stringify(input)}) + '-' + read(${JSON.stringify(companion)});
-      const asset = join(output, ${JSON.stringify(asset)});
-      mkdirSync(dirname(asset), { recursive: true });
-      writeFileSync(asset, ${JSON.stringify({
-        'revised-initial': render('revised-initial'),
-        'revised-newer': render('revised-newer'),
-      })}[id]);
-      writeBundledPluginPublicationFailures(output, []);
+      if (id === 'revised-initial') {
+        writeBundledPluginPublicationFailures(output, [{
+          packageName: '@happier-dev/plugins-klipy', pluginId: 'happier.klipy',
+          diagnostic: { code: 'plugin_manifest_invalid', message: 'Unrecognized key packageContent' },
+        }]);
+      } else {
+        const asset = join(output, ${JSON.stringify(asset)});
+        mkdirSync(dirname(asset), { recursive: true });
+        writeFileSync(asset, ${JSON.stringify(render('revised-newer'))});
+        writeBundledPluginPublicationFailures(output, []);
+      }
     `,
   });
   const candidate = commit(input, 'export const id = "revised";\n');
   git('read-tree', base);
+  const unrelated = commit('shared.txt', 'unrelated newer commit\n');
+  git('read-tree', base);
   const winner = commit(companion, 'export const name = "newer";\n');
   writeFileSync(join(repo, input), 'export const id = "dirty";\n');
+  git('update-ref', 'HEAD', unrelated, base);
+  const invalid = await finalizeFrozenCommit({ repo, candidate, dry: true });
+  assert.equal(invalid.gate.check, 'bundled manifest generation');
+  assert.match(invalid.gate.findings.join('\n'), /Unrecognized key packageContent/u);
+  assert.equal(git('rev-parse', 'HEAD'), unrelated);
+  git('update-ref', 'HEAD', winner, unrelated);
+  const replay = await finalizeFrozenCommit({ repo, candidate, dry: true });
+  assert.ok(replay.commit, JSON.stringify(replay));
+  assert.equal(git('show', `${replay.tree}:${asset}`), render('revised-newer').trim());
+  git('update-ref', 'HEAD', base, winner);
   const result = await finalizeFrozenCommit({ repo, candidate }, undefined, async (_, publish) => {
     if (git('rev-parse', 'HEAD') === base) git('update-ref', 'HEAD', winner, base);
     return await publish();

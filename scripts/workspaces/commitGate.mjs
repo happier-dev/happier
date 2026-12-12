@@ -187,17 +187,18 @@ export async function finalizeFrozenCommit({
   const sdkApiPacket = sdkApi && hasSdkApiWriter(originalTree) ? await renderSdkApi(originalTree) : undefined;
   const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(changedPaths, { includeOutputChanges: false });
   const renderManifests = !mergeParents.length && (selected.size > 0 || sharedRoots.size > 0 || generatorChanged);
-  const renderManifestPacket = async tree => {
+  const renderManifestPacket = async ({ tree, head }) => {
     const request = { repo, tree, paths: changedPaths, env: process.env };
     let packet;
     if (targetRef === 'refs/heads/v0.3') {
       // The exact worker uses committed tooling. A moving checkout can
       // load this caller before the worker implementation is published.
-      const tooling = git(['show', 'HEAD:scripts/workspaces/commitPackageTypecheck.mjs']);
+      const tooling = git(['show', `${head}:scripts/workspaces/commitPackageTypecheck.mjs`]);
       if (tooling.includes('export async function workerBundledManifestPublication(')) {
-        const { planBundledManifestCheck } = await import('./commitTreeEntryLoads.mjs');
-        if (await planBundledManifestCheck({ ...request, includeOutputChanges: false })) {
-          packet = await (await import('./commitPackageTypecheck.mjs')).workerBundledManifestPublication(request);
+        const { planBundledManifestPublication } = await import('./commitTreeEntryLoads.mjs');
+        if (await planBundledManifestPublication(request)) {
+          const toolingTree = git(['rev-parse', `${head}^{tree}`]).trim();
+          packet = await (await import('./commitPackageTypecheck.mjs')).workerBundledManifestPublication({ ...request, toolingTree });
         }
       }
     } else {
@@ -205,19 +206,22 @@ export async function finalizeFrozenCommit({
     }
     return { tree, packet };
   };
-  let manifests = renderManifests ? await renderManifestPacket(originalTree) : undefined;
-  const manifestRefusal = () => manifests?.packet?.findings?.length
-    ? { gate: refusal('bundled manifest generation', manifests.packet.findings) } : undefined;
-  const initialManifestRefusal = manifestRefusal();
-  if (initialManifestRefusal) return initialManifestRefusal;
+  let manifests;
+  let manifestOutputs = [];
+  if (renderManifests && changedPaths.some(path => BUNDLED_MANIFEST_ASSET.test(path))) {
+    // Exclude only the generator-owned assets when replaying over newer outputs.
+    const { planBundledManifestPublication } = await import('./commitTreeEntryLoads.mjs');
+    const plan = await planBundledManifestPublication({ repo, tree: originalTree, paths: changedPaths });
+    manifestOutputs = plan?.outputs ?? [];
+  }
   let scratch;
   let syncIndex = false;
   const replayDelta = regenerateSdkApi => git(['diff', '--binary', '--full-index', '--no-renames',
     '--no-ext-diff', '--no-textconv', '-U3', base, candidate, '--',
     ...(regenerateSdkApi ? [`:(exclude)${SDK_API_CENSUS}`] : []),
-    ...(manifests?.packet?.files.map(([path]) => `:(exclude)${path}`) ?? [])], { encoding: 'buffer' });
+    ...manifestOutputs.map(path => `:(exclude)${path}`)], { encoding: 'buffer' });
 
-  const publish = async () => {
+  const publish = async ({ prepareOnly = false } = {}) => {
     const head = git(['rev-parse', '--verify', targetRef]).trim();
     let commit = candidate;
     let tree = originalTree;
@@ -244,15 +248,20 @@ export async function finalizeFrozenCommit({
         return stale(conflicts.length ? `Patch conflicts with HEAD in: ${conflicts.join(', ')}.` : 'Patch could not be applied to HEAD.');
       }
       tree = git(['write-tree'], { env }).trim();
+    }
+    if (renderManifests) {
+      const packet = manifests?.packet;
+      if (!manifests || (manifests.tree !== tree && (!packet?.files
+        || git(['diff', '--name-only', manifests.tree, tree, '--', ...packet.inputs,
+          ...packet.files.map(([path]) => `:(exclude)${path}`)]).trim()))) {
+        return { renderManifest: { head, tree } };
+      }
+      if (packet?.findings?.length) return { gate: refusal('bundled manifest generation', packet.findings) };
+    }
+    if (prepareOnly) return;
+    if (head !== base) {
       const replayGate = await runCommitGate({ repo, base: head, tree });
       if (replayGate.verdict !== 'pass') return { gate: replayGate };
-    }
-    if (manifests?.packet && tree !== manifests.tree) {
-      const { inputs, files } = manifests.packet;
-      if (git(['diff', '--name-only', manifests.tree, tree, '--', ...inputs,
-        ...files.map(([path]) => `:(exclude)${path}`)]).trim()) {
-        return { renderManifestTree: tree };
-      }
     }
     if (regenerateSdkApi) {
       const inputsMoved = !sdkApiPacket || (tree !== originalTree
@@ -321,13 +330,14 @@ export async function finalizeFrozenCommit({
   scratch = mkdtempSync(join(tmpdir(), 'happier-commit-replay-'));
   const removeScratch = registerCommitIndexScratch(scratch);
   try {
-    result = dry ? await publish() : await withPublicationLock({ repo, lane }, publish);
-    while (result.renderManifestTree) {
-      // Re-render outside the writer lock so unrelated packets can keep publishing.
-      manifests = await renderManifestPacket(result.renderManifestTree);
-      const replayManifestRefusal = manifestRefusal();
-      if (replayManifestRefusal) return replayManifestRefusal;
-      result = dry ? await publish() : await withPublicationLock({ repo, lane }, publish);
+    const attempt = () => dry ? publish() : withPublicationLock({ repo, lane }, publish);
+    // Prepare the replay and its manifest before joining the publication lock.
+    const prepared = renderManifests ? await publish({ prepareOnly: true }) : undefined;
+    if (prepared?.renderManifest) manifests = await renderManifestPacket(prepared.renderManifest);
+    result = await attempt();
+    while (result.renderManifest) {
+      manifests = await renderManifestPacket(result.renderManifest);
+      result = await attempt();
     }
   } finally {
     removeScratch();

@@ -722,15 +722,11 @@ class BundledManifestPublicationValidationError extends Error {
   }
 }
 
-export async function renderBundledManifestPublication({ repo, tree, paths, env, installDir = repo }) {
+export async function planBundledManifestPublication({ repo, tree, paths }) {
   const git = gitAt(repo);
   const graph = BUNDLED_MANIFEST_GRAPH;
   if (!git(['ls-tree', '--name-only', tree, '--', graph.entry]).length) return;
-  let inputs;
-  const candidate = await prepareBundledManifestCheck({
-    repo, git, tree, env, paths, includeOutputChanges: false,
-    recordInputs: captured => { inputs = captured; },
-  });
+  const candidate = await planBundledManifestCheck({ repo, git, tree, paths, includeOutputChanges: false });
   if (!candidate) return;
   const { bundledPluginPackageName } = await import(new URL('apps/cli/scripts/build-owned/bundledPluginMembership.ts', tooling).href);
   const outputs = [...treeWorkspacePackages(git, tree)].flatMap(([name, { root, manifest }]) => {
@@ -739,9 +735,17 @@ export async function renderBundledManifestPublication({ repo, tree, paths, env,
       ? [`apps/cli/assets/bundled-plugin-manifests/${id}.json`] : [];
   });
   if (!outputs.length) return;
+  return { ...candidate, outputs };
+}
+
+export async function renderBundledManifestPublication({ repo, tree, paths, env, installDir = repo }) {
+  const candidate = await planBundledManifestPublication({ repo, tree, paths });
+  if (!candidate) return;
+  const git = gitAt(repo);
+  const { outputs, inputs, capturePaths } = candidate;
   try {
     const entries = await regenerateCommitOutputs({
-      repo, tree, outputs, env, installDir, capturePaths: candidate.paths, recordInputs() {},
+      repo, tree, outputs, env, installDir, capturePaths, recordInputs() {},
     });
     const files = entries.map(([path, entry]) => {
       if (!entry) throw new Error(`Bundled manifest generator did not produce ${path}`);
