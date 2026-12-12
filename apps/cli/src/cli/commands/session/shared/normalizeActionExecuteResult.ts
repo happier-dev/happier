@@ -1,5 +1,6 @@
 import { stripVTControlCharacters } from 'node:util';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol';
+import { AccountRecipientEnvelopeUnavailableReasonSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { ActionFailureCauseV1Schema, parseActionExecuteFailure, projectActionFailureForAgentV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/normalizeActionExecutorThrownError';
 import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
@@ -95,6 +96,11 @@ export function formatCliActionFailureText(
   const heading = message ?? projected.message ?? projected.code;
   const summary = options?.suffix ? `${heading} ${options.suffix}` : heading;
   const cause = projected.failureCause;
+  const recipientReason = projected.code === 'recipient_key_unavailable' && isRecord(projected.details)
+    ? AccountRecipientEnvelopeUnavailableReasonSchema.safeParse(projected.details.reason)
+    : undefined;
+  const nativeReason = cause && 'nativeErrorReason' in cause ? cause.nativeErrorReason : undefined;
+  const reason = recipientReason?.success ? recipientReason.data : nativeReason;
   const handoff = projectSessionHandoffFailureDetails(options?.actionId ?? '', {
     errorCode: projected.code, details: projected.details,
   });
@@ -105,7 +111,7 @@ export function formatCliActionFailureText(
     cause?.errorCode && cause.errorCode !== projected.code ? `Cause: ${cause.errorCode}` : null,
     cause && cause.httpStatus !== null ? `HTTP ${cause.httpStatus}` : null,
     cause && 'nativeErrorCode' in cause && cause.nativeErrorCode ? `Native code: ${cause.nativeErrorCode}` : null,
-    cause && 'nativeErrorReason' in cause && cause.nativeErrorReason ? `Reason: ${cause.nativeErrorReason}` : null,
+    reason ? `Reason: ${reason}` : null,
     ...(handoff && 'diagnostics' in handoff ? handoff.diagnostics.map(({ code, details }) =>
       `Handoff diagnostic: ${code} (${details.pathKind})`) : []),
     projected.requestId ? `requestId: ${terminalField(projected.requestId)}` : null,

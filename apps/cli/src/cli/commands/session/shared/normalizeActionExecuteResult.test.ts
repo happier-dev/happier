@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { normalizeActionExecuteResult, normalizeCliActionThrownError, projectCliActionFailure } from './normalizeActionExecuteResult';
+import { formatCliActionFailureText, normalizeActionExecuteResult, normalizeCliActionThrownError, projectCliActionFailure } from './normalizeActionExecuteResult';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 it('guides only unfinished recipient enrollment to the existing recovery sign-in', () => {
@@ -15,6 +15,14 @@ it('guides only unfinished recipient enrollment to the existing recovery sign-in
 });
 
 describe('CLI Action failure presentation', () => {
+  it('shows the typed seal refusal in human output without displaying unrecognized reason text', () => {
+    const { failure } = normalizeCliActionThrownError(new AccountRecipientKeyUnavailableError('encryption_inconsistent'));
+    expect(formatCliActionFailureText(undefined, failure)).toContain('encryption_inconsistent');
+
+    const unrecognized = { ...failure, details: { reason: 'PRIVATE_DIAGNOSTIC_MARKER' } };
+    expect(formatCliActionFailureText(undefined, unrecognized)).not.toContain('PRIVATE_DIAGNOSTIC_MARKER');
+  });
+
   it('explains the Home Team creation refusal and keeps its typed detail in JSON', () => {
     const errorCode = 'team_forbidden';
     const details = { error: errorCode, details: { reason: 'managed_only' } };
