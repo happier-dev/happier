@@ -2588,18 +2588,38 @@ describe('BrowserSurfaceHost', () => {
         const { readRegisteredBrowserRuntimeControlAdapter } = await import('@/sync/domains/browser/actions/runtimeControlRegistry');
         const { Modal } = await import('@/modal');
         const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const scope = getActiveServerAccountScope();
+        if (!scope) throw new Error('Expected Browser Account');
+        browserFeatures = createRootLayoutFeaturesResponse({ features: { browser: {
+            enabled: true, internal: { enabled: true }, viewTargets: { enabled: true },
+        } } });
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        expect((await getServerFeaturesSnapshot({ force: true })).status).toBe('ready');
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.getState().applySessions([createSessionFixture({ id: 'session_1', metadata: {
+            path: '/work/app', host: 'studio.local', homeDir: '/work', machineId: 'machine_1' } })]);
+        // The Machine's open Action is the boundary: Chrome cannot reopen here, so it refuses every open.
+        const opens: unknown[] = [];
+        browserActionHttp = async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            const machineResponse = createPlainMachineReadHttpResponseFixture(path, init, 'account-1');
+            if (machineResponse) return machineResponse;
+            if (path !== '/v1/actions/browser.view.open') return null;
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
+            opens.push(BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS['browser.view.open'].parse(envelope.input));
+            return null;
+        };
         const capabilities = buildBrowserAdapterCapabilities({ adapterKind: 'userBrowserExtension',
             supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'] });
         const target = { kind: 'streamedBrowser' as const, targetId: 'chrome-source', streamId: 'chrome-source' };
         const identity = { browserSessionId: 'session_1', viewId: 'chrome-tab' };
         const initialBrowserState = openBrowserTarget(createBrowserViewState(), target, { ...identity, platform: 'web', currentUrl: 'https://app.test/login' });
-        const sendDaemonCommand = vi.fn(async () => ({ ok: false as const, reason: 'request_failed' as const }));
         const screen = await renderScreen(<BrowserSurfaceHost
             browserSessionId="browser_surface:launchpad" platform="web" initialBrowserState={initialBrowserState}
-            pluginBrowserActionContext={{ sessionId: 'session_1' }}
+            pluginBrowserActionContext={{ sessionId: 'session_1', machineId: 'machine_1', serverId: scope.serverId }}
             policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: false, contextEnabled: false }}
             productModels={{ browserProfile: { profile: sessionBrowserProfile, activePermissionGrantCount: 0 } }}
-            browserFeatureDecision={enabledBrowserDecision} sendDaemonCommand={sendDaemonCommand} testID="browser-surface"
+            browserFeatureDecision={enabledBrowserDecision} testID="browser-surface"
         />);
         try {
             const control = readRegisteredBrowserRuntimeControlAdapter('session_1', 'chrome-tab');
@@ -2608,15 +2628,14 @@ describe('BrowserSurfaceHost', () => {
                     currentUrl: 'https://app.test/login', adapterKind: 'userBrowserExtension', engineKind: 'streamedSurface', adapterCapabilities: capabilities },
                 { kind: 'adapterUnavailable', eventId: `end-${reasonCode}`, occurredAt: 2, ...identity, adapterKind: 'userBrowserExtension', reasonCode },
             ]); });
-            const opens = () => sendDaemonCommand.mock.calls.map(call => (call as readonly unknown[])[0]);
             await end('tab_closed');
             await screen.pressByTestIdAsync('browser-surface-presence-ended-action');
-            await vi.waitFor(() => expect(opens()).toContainEqual(expect.objectContaining({ kind: 'openView', ...identity,
-                engineOverride: 'userBrowser', target: expect.objectContaining({ url: 'https://app.test/login' }) })));
-            await vi.waitFor(() => expect(alert).toHaveBeenCalled());
+            await vi.waitFor(() => expect(opens).toContainEqual(expect.objectContaining({ ...identity,
+                engineOverride: 'userBrowser', target: expect.objectContaining({ url: 'https://app.test/login' }) })), { timeout: 5_000 });
+            await vi.waitFor(() => expect(alert).toHaveBeenCalled(), { timeout: 5_000 });
             await end('extension_disconnected');
             await screen.pressByTestIdAsync('browser-surface-presence-ended-action');
-            await vi.waitFor(() => expect(opens()).toContainEqual(expect.objectContaining({ kind: 'openView', ...identity, engineOverride: 'managed' })));
+            await vi.waitFor(() => expect(opens).toContainEqual(expect.objectContaining({ ...identity, engineOverride: 'managed' })), { timeout: 5_000 });
         } finally { await screen.unmount(); alert.mockRestore(); }
     });
 
