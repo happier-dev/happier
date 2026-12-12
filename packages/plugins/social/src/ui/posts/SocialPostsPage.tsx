@@ -1031,28 +1031,26 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
           })}
     />
   );
-  if (props.accounts.length === 0) {
-    return (
-      <Screen testID="social.posts">
-        {header}
-        <SurfaceState
-          kind="empty"
-          title={t('plugins.social.noAccount', 'Connect an account to post')}
-          description={t(
-            'plugins.social.noAccount.description',
-            'Choose an account for publishing. You can set approval preferences in Action settings.',
-          )}
-          action={{
-            label: t(
-              'plugins.social.noAccount.action',
-              'Open Settings → Social',
-            ),
-            onPress: props.intents.openSettings,
-          }}
-          testID="social.noAccount"
-        />
-      </Screen>
-    );
+  const connectionNotice = props.accounts.length === 0 ? (
+    <SurfaceState
+      kind="empty"
+      title={t('plugins.social.noAccount', 'Connect an account to post')}
+      description={t(
+        'plugins.social.noAccount.description',
+        'Choose an account for publishing. You can set approval preferences in Action settings.',
+      )}
+      action={{
+        label: t(
+          'plugins.social.noAccount.action',
+          'Open Settings → Social',
+        ),
+        onPress: props.intents.openSettings,
+      }}
+      testID="social.noAccount"
+    />
+  ) : null;
+  if (connectionNotice && !composing) {
+    return <Screen testID="social.posts">{header}{connectionNotice}</Screen>;
   }
   const needsYou = countSocialNeedsYou(props.queue);
   const unanswered = countUnansweredReplies(props.published);
@@ -1070,6 +1068,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
       <Screen testID="social.posts" onLayout={onLayout}>
         {header}
         {props.feedback}
+        {connectionNotice}
         <SocialComposer
           accounts={props.accounts}
           campaigns={projectSocialCampaigns({ queue: props.queue, published: props.published, now: props.clock.now })}

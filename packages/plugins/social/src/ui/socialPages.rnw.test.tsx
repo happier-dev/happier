@@ -1594,6 +1594,25 @@ describe('Social surface: Send to Social', () => {
     expect(reads).toEqual([{ artifactId: capture.artifactId, revision: capture.artifactRevision }]);
   });
 
+  it('reviews a captured image before a publishing account has been connected', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const page = await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return { accounts: [] };
+        if (id === 'media/prepare') return { path: 'attachment.png', ...(input as object) } as never;
+        return { items: [], nextCursor: null };
+      },
+    }, { compose: { media: [capture] } });
+    expect(byTestId('social.compose.visuals')?.textContent).toContain('attachment.png');
+    expect(byTestId('social.noAccount')).not.toBeNull();
+    const submit = byTestId('social.compose.submit');
+    expect(submit).not.toBeNull();
+    expect(submit?.getAttribute('aria-disabled') === 'true' || submit?.hasAttribute('disabled')).toBe(true);
+    await page.press(await page.getByRole('button', { name: 'Back to posts' }));
+    expect(byTestId('social.noAccount')).not.toBeNull();
+  });
+
   it('keeps the typed post text across Design visual: it goes to Design and comes back with the images', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const opened: unknown[] = [];

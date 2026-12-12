@@ -312,7 +312,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   if (accountsRead?.status === 'rejected' || (accounts.length > 0 && historyRead?.status === 'rejected')) {
     return <ErrorState title={t('plugins.social.readFailed', 'Social posts could not be loaded')} onRetry={retryFailedReads} />;
   }
-  if (!accountsRead || (accounts.length > 0 && (!historyRead || handoff === 'preparing'))) {
+  if (!accountsRead || handoff === 'preparing' || (accounts.length > 0 && !historyRead)) {
     return <LoadingState title={t('plugins.social.loading', 'Reading Social posts')} />;
   }
   const result = publish.execution.status === 'success' ? publish.execution.result : null;
