@@ -734,6 +734,9 @@ When an aged head fits memory, it has priority for the next CPU release that can
 fit it. Each host allows one pressure-exempt offer or active slot at a time.
 That slot reserves memory and CPU immediately, and the exemption survives broker
 succession on the existing lifetime socket. Other offers count outside pressure.
+Shared source bundle workers release their own slots after all requested graphs
+are emitted and probed. Payload sharing and publication continue under the
+producer and fingerprint leases. An inherited slot stays with its admitting job.
 Existing slot and resource events wake CPU waiters. The resource catch-up also
 checks external CPU pressure while it blocks a waiter and refreshes memory before
 making an offer.

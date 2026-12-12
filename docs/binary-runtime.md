@@ -1721,6 +1721,11 @@ custody; it does not request a separate validation capacity reservation. A first
 startup without retained output still needs a cold build. Retained startup and
 availability recovery do not replay an older migration ledger; current source
 replacement remains the migration owner.
+
+A newer development Stack start supersedes the earlier activation request. The
+shared source producer can finish and publish its candidate for the successor.
+The successor reuses the candidate when it still matches its source and dependency
+inputs. Only the current activation request can retain or select it for that start.
 Source QA uses the same startup admission policy, including nested compiler
 leaves. A warm start reads the retained role without producer custody and prepares
 current source through the existing pending-start owner in the background. That

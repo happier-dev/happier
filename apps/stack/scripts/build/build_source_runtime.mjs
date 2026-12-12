@@ -10,6 +10,7 @@ import { performance } from 'node:perf_hooks';
 import { tmpdir } from 'node:os';
 import { runSourceBuildCommand, sourceBuildNodeArgs } from '../utils/proc/runSourceBuildCommand.mjs';
 import { runWorkspaceBuildAdmission } from '../utils/proc/workspace_build_admission.mjs';
+import { releaseSourceBuildAdmission } from '../utils/proc/admission_client.mjs';
 import { SOURCE_RELOAD_ADMISSION_CLASS } from '../utils/dev_targets/command_resources.mjs';
 import { isRepoStackIdentityName } from '../utils/stack/repo_stack_identity.mjs';
 import { assertSharedDatabaseMigrationsApplied, SharedDatabaseMigrationError } from '../utils/server/shared_database_migration_gate.mjs';
@@ -1055,7 +1056,7 @@ async function assertSelectedSourceRuntimeInputCoherence({ stackBaseDir }) {
   );
 }
 
-async function selectCompletedSourceRuntimeBundle({ stackBaseDir, component, built, signal, reuseSelected, pendingRequestId }) {
+async function selectCompletedSourceRuntimeBundle({ stackBaseDir, component, built, signal, reuseSelected, pendingRequestId, allowSuperseded }) {
   const outputDir = resolve(built.runtimeDir, '../..');
   const completed = await readOptionalJson(join(outputDir, 'source-bundle.json'));
   if (completed?.identity !== built.identity || completed?.entrypoint !== built.entrypoint || !existsSync(built.entrypoint)) {
@@ -1063,7 +1064,7 @@ async function selectCompletedSourceRuntimeBundle({ stackBaseDir, component, bui
   }
   signal?.throwIfAborted();
   if (pendingRequestId) {
-    await retainPendingSourcePreparation({ stackBaseDir, requestId: pendingRequestId, preparationDir: outputDir, signal });
+    await retainPendingSourcePreparation({ stackBaseDir, requestId: pendingRequestId, preparationDir: outputDir, signal, allowSuperseded });
     return built;
   }
   // The only selection writer, after completion/read-only success. A failed
@@ -1131,7 +1132,7 @@ export function sourceRuntimeProducerUnavailable(cause, context) {
 
 async function readCompletedProducerComponents({ repoDir, stackBaseDir, components, env, signal,
   sourceCapturedAfter, pending, reuseSelected, requireCurrentSource = false, captureFingerprints,
-  requireLastGreen = false, revision, sharedSourceInputs, pinCheckout = false, select = true }) {
+  requireLastGreen = false, revision, sharedSourceInputs, pinCheckout = false, select = true, allowSuperseded }) {
   const bundleRoot = join(dirname(stackBaseDir), 'source-bundles');
   // A revision selects the exact revision build, or (by default) the latest
   // built revision; content-equal captures go through captureFingerprints.
@@ -1192,7 +1193,7 @@ async function readCompletedProducerComponents({ repoDir, stackBaseDir, componen
           producerCandidateKey: candidates[index].producerCandidateKey });
       }
       if (select) for (const [component, built] of Object.entries(prepared)) prepared[component] = await selectCompletedSourceRuntimeBundle({
-        stackBaseDir, component, built, signal, reuseSelected, pendingRequestId: pending?.requestId });
+        stackBaseDir, component, built, signal, reuseSelected, pendingRequestId: pending?.requestId, allowSuperseded });
     });
     return prepared;
   }
@@ -1217,6 +1218,7 @@ export async function prepareSourceRuntimeProducer({ repoDir, stackBaseDir, comp
   signal, sourceCapturedAfter, pending, reuseSelected, requireLastGreen = false, sourceRevision, devStartup = false,
   requestBaseArchive, dependencyRootDir: selectedDependencyRoot, logger = console, stderrStream = process.stderr }) {
   const installPins = [];
+  let stopForwardingAbort;
   try {
   repoDir = resolve(repoDir);
   stackBaseDir = resolve(stackBaseDir);
@@ -1267,19 +1269,37 @@ export async function prepareSourceRuntimeProducer({ repoDir, stackBaseDir, comp
       && isRepoStackIdentityName(context.producerStackName)
       ? { ...context.env, HAPPIER_ADMISSION_PREPARES_CLASS: SOURCE_RELOAD_ADMISSION_CLASS }
       : context.env;
+    signal?.throwIfAborted();
+    let producerSignal = signal;
+    const allowSuperseded = Boolean(pending?.requestId && pending.signal);
+    if (allowSuperseded) {
+      // Replacing an activation request revokes its selection. The admitted
+      // compiler still owns the producer lease and publishes for its successor.
+      const producer = new AbortController();
+      const forwardAbort = () => {
+        const reason = signal.reason;
+        if (reason === pending.signal.reason && reason?.supersededByRequestId) return;
+        producer.abort(reason);
+      };
+      signal.addEventListener('abort', forwardAbort, { once: true });
+      stopForwardingAbort = () => signal.removeEventListener('abort', forwardAbort);
+      producerSignal = producer.signal;
+    }
     const response = await withSingleTrailingBuildPass({ run: async trailingPass => {
+      if (trailingPass) signal?.throwIfAborted();
       const response = await withSourceRuntimeWorkerResult(async resultPath => {
         const result = await runWorkspaceBuildAdmission({ repoDir,
           launcherPath: fileURLToPath(new URL('../../bin/hstack-exec', import.meta.url)), command: process.execPath,
           args: sourceBuildNodeArgs({ repoDir, scriptPath: fileURLToPath(import.meta.url), args: [JSON.stringify({ repoDir,
             stackBaseDir: context.producerStackBaseDir, consumerStackBaseDir: stackBaseDir, pendingRequestId: pending?.requestId,
             producerComponents: components, sourceCapturedAfter, reuseSelected, requireCurrentSource,
-            revision: revision && { ...revision, latest: false }, pinCheckout, select: select(), dependencyRootDir, trailingPass, resultPath })] }),
+            revision: revision && { ...revision, latest: false }, pinCheckout, select: select(), dependencyRootDir, trailingPass, resultPath,
+            allowSuperseded })] }),
           // A revision and a moving-checkout capture share the same disk.
           // Keep the lease through the worker's publication and retirement.
           locks: [{ path: sourceRuntimeProducerBuildLockPath(context.producerStackBaseDir), kind: 'workspace', timeoutMs: null,
             errorLabel: 'source runtime producer lock' }],
-          cwd: repoDir, env: admissionEnv, signal, devStartup: true, admissionClass: 'source-bundle', stdio: ['ignore', 'pipe', 'pipe'],
+          cwd: repoDir, env: admissionEnv, signal: producerSignal, devStartup: true, admissionClass: 'source-bundle', stdio: ['ignore', 'pipe', 'pipe'],
           captureStdout: false, onStdout: chunk => stderrStream.write(chunk),
           onStderr: chunk => stderrStream.write(chunk) });
         if (result.error) throw result.error;
@@ -1299,24 +1319,26 @@ export async function prepareSourceRuntimeProducer({ repoDir, stackBaseDir, comp
       await retainAfterSourcePublication({ stackBaseDir: context.producerStackBaseDir, repoDir });
       throw cause;
     });
+    signal?.throwIfAborted();
     return report(response);
   } catch (cause) {
-    if (signal?.aborted) throw cause;
+    if (signal?.aborted) signal.throwIfAborted();
     if (cause instanceof SharedDatabaseMigrationError) throw cause;
     throw sourceRuntimeProducerUnavailable(cause, context);
   }
   } finally {
+    stopForwardingAbort?.();
     await releaseRevisionInstallPins(installPins);
   }
 }
 
 async function prepareSourceRuntimeProducerInProcess({ repoDir, stackBaseDir, consumerStackBaseDir, pendingRequestId,
-  producerComponents: components, sourceCapturedAfter, reuseSelected, requireCurrentSource, revision, pinCheckout = false, select = true, revisionArchivePath, dependencyRootDir, trailingPass, env = process.env, signal }) {
+  producerComponents: components, sourceCapturedAfter, reuseSelected, requireCurrentSource, revision, pinCheckout = false, select = true, revisionArchivePath, dependencyRootDir, trailingPass, env = process.env, signal, allowSuperseded }) {
   if (pendingRequestId) await updatePendingSourcePreparationPhase({ stackBaseDir: consumerStackBaseDir,
-    requestId: pendingRequestId, phase: 'building',
+    requestId: pendingRequestId, phase: 'building', allowSuperseded,
     ...(components.length === 1 ? { component: components[0].component } : {}), signal });
   const lookup = { repoDir, stackBaseDir: consumerStackBaseDir, components, env, signal, sourceCapturedAfter, reuseSelected,
-    revision, pinCheckout, select, pending: { requestId: pendingRequestId } };
+    revision, pinCheckout, select, pending: { requestId: pendingRequestId }, allowSuperseded };
   const completed = await readCompletedProducerComponents({ ...lookup, requireCurrentSource });
   if (completed) return completed;
   // A checkout capture keys its locks before capture. A revision capture is
@@ -1336,9 +1358,18 @@ async function prepareSourceRuntimeProducerInProcess({ repoDir, stackBaseDir, co
   };
   const buildComponents = async (fingerprints, sharedSourceInputs) => {
     const prepared = {};
-    for (const [index, descriptor] of components.entries()) prepared[descriptor.component] = await prepareSharedSourceRuntimeBundle({
-      repoDir, stackBaseDir, ...descriptor, fingerprint: fingerprints[index], sharedSourceInputs, pinCheckout, env, signal,
-    });
+    const emissions = [];
+    try {
+      for (const [index, descriptor] of components.entries()) emissions.push(await emitSharedSourceRuntimeBundle({
+        repoDir, stackBaseDir, ...descriptor, fingerprint: fingerprints[index], sharedSourceInputs, pinCheckout, env, signal,
+      }));
+      // Older callers may retry in this process. Current callers launch a new
+      // admitted worker for a trailing compiler pass if publication detects drift.
+      if (typeof trailingPass === 'boolean') await releaseSourceBuildAdmission(env);
+      for (const emission of emissions) prepared[emission.component] = await emission.publish();
+    } finally {
+      for (const emission of emissions) emission.dispose();
+    }
     if (sourceCapturedAfter != null && Object.values(prepared).some(built => !(Date.parse(built.sourceCapture?.capturedAt) >= sourceCapturedAfter))) {
       throw sourceRuntimeCaptureUnavailable({
         message: 'Producer capture predates the requested sourceCapturedAfter boundary',
@@ -1360,7 +1391,7 @@ async function prepareSourceRuntimeProducerInProcess({ repoDir, stackBaseDir, co
           candidateKey: producerCandidateKey, producerCompletedAt, producerCandidateKey });
       }
       if (select) for (const [component, built] of Object.entries(prepared)) prepared[component] = await selectCompletedSourceRuntimeBundle({
-        stackBaseDir: consumerStackBaseDir, component, built, signal, reuseSelected, pendingRequestId });
+        stackBaseDir: consumerStackBaseDir, component, built, signal, reuseSelected, pendingRequestId, allowSuperseded });
     });
     return prepared;
   };
@@ -1529,7 +1560,7 @@ async function buildSourceRuntimeBundleOnce({ repoDir, outputDir, component, ser
   }
 }
 
-async function prepareSharedSourceRuntimeBundle({ repoDir, stackBaseDir, component, serverComponent, dbProvider,
+async function emitSharedSourceRuntimeBundle({ repoDir, stackBaseDir, component, serverComponent, dbProvider,
   fingerprint, sharedSourceInputs, pinCheckout, env = process.env, signal }) {
   const bundleRoot = join(dirname(stackBaseDir), 'source-bundles');
   const inputs = { repoDir, component, serverComponent, dbProvider, sharedSourceInputs, pinCheckout };
@@ -1545,6 +1576,10 @@ async function prepareSharedSourceRuntimeBundle({ repoDir, stackBaseDir, compone
   // Typed allocation kinds stay in the same store. Already-loaded legacy
   // retainers do not nominate these newly deferred shared candidates.
   const outputDir = await mkdtemp(join(bundleRoot, `runtime-${fingerprint}-`));
+  let published = false;
+  const dispose = () => {
+    if (!published && existsSync(outputDir)) removeOwnedDirectorySync(outputDir);
+  };
   try {
     // This worker inherits dependency custody and owns fingerprint custody and compiler admission.
     // There is no second launch/admission for the same finite graph.
@@ -1553,17 +1588,21 @@ async function prepareSharedSourceRuntimeBundle({ repoDir, stackBaseDir, compone
     const probeStarted = performance.now();
     await probePreparedSourceRuntimeBundle({ built, component, repoDir, env, signal });
     logSourceRuntimePhase(component, 'probe', probeStarted);
-    const publicationStarted = performance.now();
     const record = {...built, sourceInputDigests, inputIdentity, reuseFingerprint:fingerprint};
-    const published = await withSourceBundlePublication({ stackBaseDir, repoDir, outputDir, record, retainedRuntime: incumbent, signal,
-      dependencySourceDir: built.dependencyRootDir ?? repoDir, dependencyEnv: env }, async () => {
-      await publishSourceBundleCandidate({ bundleRoot, outputDir, record, candidateKey: sourceRuntimeCaptureCandidateKey(captureFingerprint) });
-      return built;
-    });
-    logSourceRuntimePhase(component, 'publication', publicationStarted);
-    return published;
+    return { component, dispose, async publish() {
+      signal?.throwIfAborted();
+      const publicationStarted = performance.now();
+      const result = await withSourceBundlePublication({ stackBaseDir, repoDir, outputDir, record, retainedRuntime: incumbent, signal,
+        dependencySourceDir: built.dependencyRootDir ?? repoDir, dependencyEnv: env }, async () => {
+        await publishSourceBundleCandidate({ bundleRoot, outputDir, record, candidateKey: sourceRuntimeCaptureCandidateKey(captureFingerprint) });
+        return built;
+      });
+      published = true;
+      logSourceRuntimePhase(component, 'publication', publicationStarted);
+      return result;
+    } };
   } catch (error) {
-    if (existsSync(outputDir)) { removeOwnedDirectorySync(outputDir); }
+    dispose();
     throw error;
   }
 }

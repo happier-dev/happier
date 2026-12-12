@@ -60,14 +60,17 @@ export async function readPendingSourcePreparation({ stackBaseDir }) {
 }
 
 /** The admitted producer updates only its caller's existing pending request. */
-export async function updatePendingSourcePreparationPhase({ stackBaseDir, requestId, phase, component, target, signal }) {
+export async function updatePendingSourcePreparationPhase({ stackBaseDir, requestId, phase, component, target, signal, allowSuperseded = false }) {
   const preparation = readSourcePreparationPhase({ phase, component });
   if (!preparation) throw new Error('invalid source preparation phase');
   const markerPath = join(stackBaseDir, 'source-runtime/start.pending.json');
   await withJsonOwnerFileLock(async () => {
     signal?.throwIfAborted();
     const current = await readJsonIfExists(markerPath);
-    if (current?.requestId !== requestId) throw supersededError();
+    if (current?.requestId !== requestId) {
+      if (allowSuperseded) return;
+      throw supersededError();
+    }
     if (target) {
       await writeJsonAtomic(markerPath, { ...current, targets: { ...current.targets, [target]: preparation } });
     } else if (component) {
@@ -162,12 +165,15 @@ export function supersededError(message = 'Source Stack start superseded by a ne
 
 /** The finite producer pins completed output before it releases build custody.
  * It consumes the same pending request as its Stack caller, never selects UI. */
-export async function retainPendingSourcePreparation({ stackBaseDir, requestId, preparationDir, signal }) {
+export async function retainPendingSourcePreparation({ stackBaseDir, requestId, preparationDir, signal, allowSuperseded = false }) {
   const markerPath = join(stackBaseDir, 'source-runtime/start.pending.json');
   await withJsonOwnerFileLock(async () => {
     signal?.throwIfAborted();
     const current = await readJsonIfExists(markerPath);
-    if (current?.requestId !== requestId) throw supersededError();
+    if (current?.requestId !== requestId) {
+      if (allowSuperseded) return;
+      throw supersededError();
+    }
     const preparationDirs = [...new Set([...(current.preparationDirs ?? []), current.preparationDir, preparationDir].filter(Boolean))];
     // Already-loaded retainers may only understand the original singular
     // field. Keep its primary graph pinned while current readers retain all
@@ -218,7 +224,9 @@ export async function beginPendingSourceStart({ stackBaseDir, onPhase, requestId
     if (closed || controller.signal.aborted) return;
     const current = await readJsonIfExists(markerPath);
     if (!closed && current?.requestId !== requestId) {
-      controller.abort(supersededError(current ? undefined : 'Source Stack start cancelled because its request was released'));
+      const error = supersededError(current ? undefined : 'Source Stack start cancelled because its request was released');
+      if (current) error.supersededByRequestId = current.requestId;
+      controller.abort(error);
     }
     if (!closed && current?.requestId === requestId && onPhase) {
       const phase = readSourcePreparationPhase(current);

@@ -644,6 +644,91 @@ test('repo-dev daemon finishes one captured build while source edits and depende
   assert.equal(JSON.parse(await readFile(join(stackBaseDir, 'source-runtime/selected-daemon.json'), 'utf8')).entrypoint, second.entrypoint);
 });
 
+test('a same-source daemon restart joins the producer already building for the superseded start',
+  { skip: process.platform !== 'linux', timeout: 60_000 }, async t => {
+    const { fixture, native, repoDir, cliDir, compilers, env } = await createProducerFixture(t);
+    const stackName = 'repo-dev-a1cc5e0671';
+    const stackBaseDir = fixture.path(`stacks/${stackName}`);
+    const options = { repoDir, stackBaseDir, component: 'daemon', devStartup: true,
+      env: { ...env, HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: stackName } };
+    const release = fixture.path('release-compiler');
+    await writeFile(join(cliDir, 'src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts'), `
+      import { appendFileSync, existsSync } from 'node:fs';
+      import { watch } from 'node:fs/promises';
+      appendFileSync(${JSON.stringify(compilers)}, 'daemon\\n');
+      if (!existsSync(${JSON.stringify(release)})) for await (const event of watch(${JSON.stringify(fixture.root)})) {
+        if (event.filename === 'release-compiler' || existsSync(${JSON.stringify(release)})) break;
+      }
+      export const BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS = [];
+    `);
+    let entered;
+    const started = new Promise(resolve => { entered = resolve; });
+    const watcher = watch(fixture.root, (_event, name) => { if (name === 'compilers') entered(); });
+    t.after(() => watcher.close());
+    const first = await beginPendingSourceStart({ stackBaseDir, repoDir, env: options.env });
+    t.after(() => first.dispose());
+    const predecessor = native.build({ ...options, pending: first });
+    void predecessor.catch(() => {});
+    let successor;
+    try {
+      await Promise.race([started, predecessor.then(() => assert.fail('producer completed before the compiler gate'))]);
+      const superseded = new Promise(resolve => first.signal.addEventListener('abort', resolve, { once: true }));
+      const replacement = await beginPendingSourceStart({ stackBaseDir, repoDir, env: options.env });
+      t.after(() => replacement.dispose());
+      successor = native.build({ ...options, pending: replacement });
+      void successor.catch(() => {});
+      await superseded;
+    } finally {
+      await writeFile(release, 'ready');
+    }
+    const built = await successor;
+    await assert.rejects(predecessor, { code: 'ESOURCESTARTSUPERSEDED' });
+    assert.ok(existsSync(built.entrypoint));
+    assert.equal(await readFile(compilers, 'utf8'), 'daemon\n', 'the replacement must adopt the running build');
+  });
+
+test('a source producer releases its CPU slot before payload sharing and keeps publication custody',
+  { skip: process.platform !== 'linux', timeout: 60_000 }, async t => {
+    const { fixture, native, repoDir, entry, env } = await createProducerFixture(t);
+    const options = { repoDir, stackBaseDir: fixture.path('stacks/repo-producer'), component: 'daemon', env };
+    await native.build(options);
+    await writeFile(entry, 'export const value = 2;');
+    const started = fixture.path('sharing-started');
+    const release = fixture.path('sharing-release');
+    const preload = fixture.path('hold-sharing.mjs');
+    await writeFile(preload, `
+      import fs, { existsSync, writeFileSync } from 'node:fs';
+      import { watch } from 'node:fs/promises';
+      import { syncBuiltinESMExports } from 'node:module';
+      if (process.argv[1] === ${JSON.stringify(native.runtimePath)}) {
+        const mkdtemp = fs.promises.mkdtemp;
+        fs.promises.mkdtemp = async (prefix, ...args) => {
+          if (prefix.endsWith('/.immutable-payload-')) {
+            writeFileSync(${JSON.stringify(started)}, 'sharing');
+            if (!existsSync(${JSON.stringify(release)})) for await (const event of watch(${JSON.stringify(fixture.root)})) {
+              if (event.filename === 'sharing-release' || existsSync(${JSON.stringify(release)})) break;
+            }
+          }
+          return await mkdtemp(prefix, ...args);
+        };
+        syncBuiltinESMExports();
+      }
+    `);
+    let entered;
+    const sharing = new Promise(resolve => { entered = resolve; });
+    const watcher = watch(fixture.root, (_event, name) => { if (name === 'sharing-started') entered(); });
+    t.after(() => watcher.close());
+    const replacement = native.build({ ...options, env: { ...env, NODE_OPTIONS: `${env.NODE_OPTIONS} --import=${pathToFileURL(preload)}` } });
+    try {
+      await Promise.race([sharing, replacement.then(() => assert.fail('producer published before the sharing gate'))]);
+      assert.equal((await native.brokerStatus()).reservedCpuCores, 0, 'payload sharing must leave the CPU exemption available');
+      assert.ok(existsSync(fixture.path('stacks/source-bundles/build-producer.lock')), 'the producer lease covers publication');
+    } finally {
+      await writeFile(release, 'ready');
+      await replacement;
+    }
+  });
+
 test('repo-dev default daemon startup enters the existing reload preparation tier', { skip: process.platform !== 'linux' }, async t => {
   const childProcess = (await import('node:child_process')).default;
   const { syncBuiltinESMExports } = await import('node:module');

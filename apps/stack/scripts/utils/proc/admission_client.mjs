@@ -95,6 +95,19 @@ export async function requestAdmissionSample(root, request = { kind: 'sample' })
   }
 }
 
+/** A source build releases its own slot before publishing its prepared graph. */
+export async function releaseSourceBuildAdmission(env) {
+  const address = env.HAPPIER_HEAVYWEIGHT_ADMISSION_RELEASE_ADDRESS;
+  if (!address) return;
+  const socket = createConnection(address);
+  try {
+    for await (const response of brokerResponses(socket, { kind: 'slot-release' })) {
+      if (response.kind === 'slot-released') return;
+    }
+    throw new Error('Source build admission closed before acknowledging its slot release');
+  } finally { socket.destroy(); }
+}
+
 /** The broker pushes admission/release and deadline crossings on the existing
  * control transport. Reconnection uses the same succession owner as samples. */
 export async function* watchAdmissionSamples(root, { signal } = {}) {
@@ -193,8 +206,9 @@ async function runPayload({ command, args, env, signal, onProgress }) {
   });
 }
 
-/** The client retains canonical filesystem custody and its kernel slot until
- * the payload finishes. Broker loss only reconnects control, never the payload.
+/** The client retains canonical filesystem custody until the payload finishes.
+ * Its kernel slot can be released at the end of source compilation. Broker
+ * loss only reconnects control, never the payload.
  */
 export async function runAdmittedTask({ root, className, floorKiB, machine,
   locks = [], noWait = false, requireInherited = false, failureId, repoDir = process.cwd(),
@@ -239,20 +253,24 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     cancellation.abort();
   };
   for (const name of ['SIGHUP', 'SIGINT', 'SIGTERM']) process.on(name, interrupt);
-  const closeSlot = async () => {
-    for (const socket of slotConnections) socket.destroy();
-    if (slotServer) {
-      await new Promise(done => slotServer.close(done));
-      slotServer = null;
-    }
+  const closeSlot = async releasePeer => {
+    const server = slotServer;
+    slotServer = null;
+    for (const socket of slotConnections) if (socket !== releasePeer) socket.destroy();
+    if (!server) return;
+    const closed = new Promise(done => server.close(done));
+    releasePeer?.end('{"kind":"slot-released"}\n');
+    await closed;
   };
   const run = (acquiredEnv, onProgress) => Promise.resolve().then(() => action(acquiredEnv, cancellation.signal, onProgress));
   const runInherited = async inheritedEnv => {
     const { withWorkspaceBuildResources, assertInheritedWorkspaceBuildResources } = await import('./workspace_build_admission.mjs');
+    const env = { ...inheritedEnv };
+    delete env.HAPPIER_HEAVYWEIGHT_ADMISSION_RELEASE_ADDRESS;
     if (coherence || requireInherited) {
-      assertInheritedWorkspaceBuildResources({ locks: requireInherited ? locks : coherenceLocks, env: inheritedEnv });
+      assertInheritedWorkspaceBuildResources({ locks: requireInherited ? locks : coherenceLocks, env });
     }
-    return await withWorkspaceBuildResources({ locks, env: inheritedEnv, signal: cancellation.signal,
+    return await withWorkspaceBuildResources({ locks, env, signal: cancellation.signal,
       admittedResourceWait: !requireInherited }, acquiredEnv => run(acquiredEnv));
   };
   const modernInherited = env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT === root
@@ -342,6 +360,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     let selectedFloorKiB = floorKiB;
     let selectedWorkers;
     let selectedCpuCores;
+    let releaseAddress;
     const address = brokerAddress(root);
     const readSocketIdentity = () => {
       const state = lstatSync(address, { bigint: true, throwIfNoEntry: false });
@@ -401,17 +420,23 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               control.write(JSON.stringify({ kind: 'resources-busy' }) + '\n');
               continue;
             }
+            releaseAddress = className === 'source-bundle' ? response.slotAddress : undefined;
             slotServer = createServer(socket => {
               slotConnections.add(socket);
               socket.once('close', () => slotConnections.delete(socket));
               socket.on('error', () => socket.destroy());
               if (admittedDuration) socket.write(JSON.stringify(admittedDuration) + '\n');
-              if (settleStalledPayload) {
+              if (settleStalledPayload || releaseAddress) {
                 const lines = createInterface({ input: socket });
                 lines.on('error', () => socket.destroy());
                 lines.on('line', line => {
                   let decision;
                   try { decision = JSON.parse(line); } catch { return; }
+                  if (decision?.kind === 'slot-release' && releaseAddress && payload && !payloadSettled) {
+                    releaseAddress = undefined;
+                    void closeSlot(socket);
+                    return;
+                  }
                   if (decision?.kind !== 'slot-stalled' || decision.slotId !== admittedDuration?.slotId
                     || !payload || payloadSettled || cancellation.signal.aborted
                     || !Number.isSafeInteger(decision.idleForMs)
@@ -462,6 +487,8 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT: String(process.pid),
               HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB: String(selectedFloorKiB),
               HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: '0' };
+            delete acquiredEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_RELEASE_ADDRESS;
+            if (releaseAddress) acquiredEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_RELEASE_ADDRESS = releaseAddress;
             const workers = selectedWorkers ?? selectedCpuCores;
             if (workers !== undefined) applyWorkerLimit(acquiredEnv, workers, className, { explicitVitestArg: hasExplicitVitestWorkerFlag(commandArgs) });
             // Include the terminal scope observation before the lifetime socket
