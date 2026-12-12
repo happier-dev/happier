@@ -34,11 +34,12 @@ installPermissionShellCommonModuleMocks({
 });
 
 /**
- * `permission-footer.allow-for-session` exists only in the Codex decision
- * protocol branch, so its presence is a clean read of which Agent's protocol
- * the footer chose.
+ * `permission-footer.allow-execpolicy` is offered only by the Codex decision
+ * protocol (its frozen behavior supports exec-policy amendments; Claude's does
+ * not), so its presence is a clean read of which Agent's protocol the footer
+ * chose. Both protocols render `allow-for-session`, which cannot tell them apart.
  */
-const CODEX_PROTOCOL_TEST_ID = 'permission-footer.allow-for-session';
+const CODEX_PROTOCOL_TEST_ID = 'permission-footer.allow-execpolicy';
 
 describe('PermissionFooter historical Agent', () => {
     afterEach(() => {
@@ -65,7 +66,7 @@ describe('PermissionFooter historical Agent', () => {
                         permission={{ id: 'p1', status: params.status }}
                         sessionId="s1"
                         toolName="Bash"
-                        toolInput={{ command: 'pwd' }}
+                        toolInput={{ command: 'pwd', proposed_execpolicy_amendment: ['allow', 'read'] }}
                         metadata={{ flavor: 'claude' } as never}
                     />
                 </TranscriptRowSeqProvider>

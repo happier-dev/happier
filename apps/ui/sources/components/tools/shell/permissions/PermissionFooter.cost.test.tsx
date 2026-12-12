@@ -25,16 +25,6 @@ describe('PermissionFooter cost contract', () => {
         });
 
         let renderCount = 0;
-        const originalUseAgentState = source.useAgentState;
-        const originalUseAgentStateSelection = source.useAgentStateSelection;
-        const originalUsePendingRequests = source.usePendingRequests;
-        const trackedSource = {
-            ...source,
-            useAgentState: () => originalUseAgentState(),
-            useAgentStateSelection: <T,>(select: (state: any) => T) => originalUseAgentStateSelection(select),
-            usePendingRequests: () => originalUsePendingRequests(),
-        };
-
         const settledPermission = {
             id: 'perm-historical-1',
             status: 'approved' as const,
@@ -58,7 +48,7 @@ describe('PermissionFooter cost contract', () => {
             );
         }
 
-        const screen = await renderWithSessionTranscriptSource(<Probe />, trackedSource);
+        const screen = await renderWithSessionTranscriptSource(<Probe />, source);
         const initialRenders = renderCount;
         expect(initialRenders).toBeGreaterThanOrEqual(1);
 

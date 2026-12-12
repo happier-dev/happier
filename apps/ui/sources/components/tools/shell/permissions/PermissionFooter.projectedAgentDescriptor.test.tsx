@@ -96,26 +96,20 @@ describe('PermissionFooter for an external Agent', () => {
         expect(ops.abort).not.toHaveBeenCalled();
     });
 
-    it('honors the projected descriptor stop handling instead of aborting the run', async () => {
-        const { publishProjectedAgentUiBehaviorDescriptors } = await import(
-            '@/agents/registry/agentUiBehaviorProjection'
-        );
-        publishProjectedAgentUiBehaviorDescriptors({
-            machineId: 'm1',
-            descriptorsByAgentId: {
-                [EXTERNAL_AGENT_ID]: {
-                    permissions: {
-                        promptProtocol: 'claude',
-                        footer: { stopHandling: 'denyOnly' },
-                    },
-                },
+    it('does not read a published permissions declaration: the Agent still gets denial only', async () => {
+        await publishForMachine('m1', {
+            permissions: {
+                promptProtocol: 'claude',
+                footer: { stopHandling: 'denyOnly' },
             },
         });
 
         const screen = await renderPendingPermissionFooter({ machineId: 'm1' });
-        await screen.pressByTestIdAsync('permission-footer.stop');
 
-        expect(ops.deny).toHaveBeenCalledTimes(1);
+        expect(screen.findAllByTestId('permission-footer.allow')).toHaveLength(0);
+        expect(screen.findAllByTestId('permission-footer.stop')).toHaveLength(0);
+        await screen.pressByTestIdAsync('permission-footer.deny');
+        expect(ops.deny).toHaveBeenCalledWith({ id: 'p1', approved: false, decision: 'denied' });
         expect(ops.abort).not.toHaveBeenCalled();
     });
 
@@ -137,10 +131,10 @@ describe('PermissionFooter for an external Agent', () => {
 });
 
 /**
- * An installed Agent's descriptor is a fact of ONE machine. Two machines in the
- * same Account can hold different versions of the same Agent, so a permission
- * request has to be answered with the descriptor of the machine that owns the
- * Session — never with whichever machine happens to sort first.
+ * Live permission declarations are retired: the footer's answer semantics for a
+ * retained occurrence are frozen per Agent, so no machine's published
+ * descriptor can grant approval or stop semantics, whichever machine owns the
+ * Session.
  */
 describe('PermissionFooter across two machines holding different descriptors', () => {
     afterEach(async () => {
@@ -153,51 +147,30 @@ describe('PermissionFooter across two machines holding different descriptors', (
         ops.abort.mockClear();
     });
 
-    async function publishDisagreeingMachines() {
-        // `machine-a` sorts first, so it is exactly what a machine-blind read
-        // returns for a Session that actually runs on `machine-b`.
+    it.each(['machine-a', 'machine-b'])('offers denial only for a Session on %s', async (machineId) => {
         await publishForMachine('machine-a', {
-            permissions: {
-                promptProtocol: 'claude',
-                footer: { stopHandling: 'denyOnly' },
-            },
+            permissions: { promptProtocol: 'claude', footer: { stopHandling: 'denyOnly' } },
         });
         await publishForMachine('machine-b', {
-            permissions: {
-                promptProtocol: 'claude',
-                footer: { stopHandling: 'denyAndAbortRun' },
-            },
+            permissions: { promptProtocol: 'claude', footer: { stopHandling: 'denyAndAbortRun' } },
         });
-    }
 
-    it('uses the owning machine’s stop handling, not the first machine’s', async () => {
-        await publishDisagreeingMachines();
+        const screen = await renderPendingPermissionFooter({ machineId });
 
-        const screen = await renderPendingPermissionFooter({ machineId: 'machine-b' });
-        await screen.pressByTestIdAsync('permission-footer.stop');
-
-        expect(ops.deny).toHaveBeenCalledTimes(1);
-        expect(ops.deny).toHaveBeenCalledWith({ id: 'p1', approved: false, decision: 'abort' });
-        expect(ops.abort).not.toHaveBeenCalled();
-    });
-
-    it('still honours the other machine’s deny-only handling for a Session that runs there', async () => {
-        await publishDisagreeingMachines();
-
-        const screen = await renderPendingPermissionFooter({ machineId: 'machine-a' });
-        await screen.pressByTestIdAsync('permission-footer.stop');
-
-        expect(ops.deny).toHaveBeenCalledTimes(1);
+        expect(screen.findAllByTestId('permission-footer.allow')).toHaveLength(0);
+        expect(screen.findAllByTestId('permission-footer.stop')).toHaveLength(0);
+        await screen.pressByTestIdAsync('permission-footer.deny');
+        expect(ops.deny).toHaveBeenCalledWith({ id: 'p1', approved: false, decision: 'denied' });
         expect(ops.abort).not.toHaveBeenCalled();
     });
 });
 
 /**
- * The prompt protocol selects the footer's whole action model, so an installed
- * Agent that speaks the decision protocol has to be able to declare it through
- * the same public block a bundled Agent uses.
+ * A published prompt protocol, readable or not, is never an answer authority:
+ * an external Agent without stored native choices is refused instead of being
+ * given another Agent family's action model.
  */
-describe('PermissionFooter for an external Agent that declares the decision protocol', () => {
+describe('PermissionFooter for an external Agent that publishes a prompt protocol', () => {
     afterEach(async () => {
         const { clearProjectedAgentUiBehaviorDescriptors } = await import(
             '@/agents/registry/agentUiBehaviorProjection'
@@ -208,31 +181,12 @@ describe('PermissionFooter for an external Agent that declares the decision prot
         ops.abort.mockClear();
     });
 
-    it('renders the decision action set and answers with a decision', async () => {
-        await publishForMachine('machine-a', {
-            permissions: {
-                promptProtocol: 'codexDecision',
-                footer: { supportsExecPolicyAmendment: true },
-            },
-        });
-
-        const screen = await renderPendingPermissionFooter({
-            machineId: 'machine-a',
-            toolInput: { command: 'pwd', proposed_execpolicy_amendment: ['allow', 'read'] },
-        });
-
-        // These two controls exist only in the decision branch.
-        expect(screen.findAllHostsByTestId('permission-footer.allow-for-session').length).toBeGreaterThan(0);
-        expect(screen.findAllHostsByTestId('permission-footer.allow-execpolicy').length).toBeGreaterThan(0);
-
-        await screen.pressByTestIdAsync('permission-footer.allow');
-        expect(ops.approve).toHaveBeenCalledWith({ id: 'p1', approved: true, decision: 'approved' });
-    });
-
-    it('fails closed when an external Agent declares no protocol', async () => {
-        await publishForMachine('machine-a', {
-            permissions: { footer: { supportsExecPolicyAmendment: true } },
-        });
+    it.each([
+        ['a decision protocol', { promptProtocol: 'codexDecision', footer: { supportsExecPolicyAmendment: true } }],
+        ['no protocol', { footer: { supportsExecPolicyAmendment: true } }],
+        ['an unreadable protocol', { promptProtocol: 'acmeDecision', footer: { supportsExecPolicyAmendment: true } }],
+    ])('fails closed for %s', async (_label, permissions) => {
+        await publishForMachine('machine-a', { permissions });
 
         const screen = await renderPendingPermissionFooter({
             machineId: 'machine-a',
@@ -247,27 +201,5 @@ describe('PermissionFooter for an external Agent that declares the decision prot
         await screen.pressByTestIdAsync('permission-footer.deny');
         expect(ops.deny).toHaveBeenCalledWith({ id: 'p1', approved: false, decision: 'denied' });
         expect(ops.abort).not.toHaveBeenCalled();
-    });
-
-    it('refuses an unreadable protocol instead of impersonating another Agent family', async () => {
-        await publishForMachine('machine-a', {
-            permissions: { promptProtocol: 'acmeDecision', footer: { supportsExecPolicyAmendment: true } },
-        });
-
-        const screen = await renderPendingPermissionFooter({
-            machineId: 'machine-a',
-            toolInput: { command: 'pwd', proposed_execpolicy_amendment: ['allow', 'read'] },
-        });
-
-        expect(screen.findAllHostsByTestId('permission-footer.allow-execpolicy')).toHaveLength(0);
-        expect(screen.findAllByTestId('permission-footer.allow')).toHaveLength(0);
-        expect(screen.findAllByTestId('permission-footer.stop')).toHaveLength(0);
-        expect(screen.findAllByTestId('permission-footer.deny').length).toBeGreaterThan(0);
-
-        const { readProjectedAgentUiBehaviorDiagnostics } = await import(
-            '@/agents/registry/agentUiBehaviorProjection'
-        );
-        expect(readProjectedAgentUiBehaviorDiagnostics('machine-a').map((entry) => entry.path))
-            .toContain('permissions.promptProtocol');
     });
 });
