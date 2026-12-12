@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+import { isJSONRPCErrorResponse, isJSONRPCNotification, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import {
   buildMcpServerDiscoverResultV1,
   isMcpProtocol2026OrNewer,
@@ -115,6 +115,7 @@ export function attachDualMcpProtocolBoundary(
 
       const origSend = transport.send.bind(transport);
       transport.send = (message, sendOptions) => {
+        if (isJSONRPCErrorResponse(message) && message.id !== undefined) pendingRequests.delete(message.id);
         if (
           message
           && typeof message === 'object'
@@ -152,6 +153,10 @@ export function attachDualMcpProtocolBoundary(
         const currentOnMessage = transport.onmessage;
         if (currentOnMessage) {
           transport.onmessage = (message, extra) => {
+            if (isJSONRPCNotification(message) && message.method === 'notifications/cancelled') {
+              const cancelledId = message.params?.requestId;
+              if (typeof cancelledId === 'string' || typeof cancelledId === 'number') pendingRequests.delete(cancelledId);
+            }
             if (
               message
               && typeof message === 'object'

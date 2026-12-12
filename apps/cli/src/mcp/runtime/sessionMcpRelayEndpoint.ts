@@ -3,11 +3,14 @@ import type { Socket } from 'node:net';
 import type { Readable, Writable } from 'node:stream';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { MCP_SUBSCRIPTION_ID_META_KEY } from '@happier-dev/protocol/mcp/protocol2026V1';
 
 import { bindToHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { logger } from '@/ui/logger';
 import { createMcpWatchSession, type McpWatchSession } from '@/mcp/resources/watchSubscriptions';
 import type { ForwardingMcpUpstreamKind } from '@/mcp/bridges/forwardingMcpServer';
+import type { OutboundMcpListen } from '@/mcp/bridges/outboundMcpTransport';
+import { attachDualMcpProtocolBoundary } from '@/mcp/sdk/protocolBoundary';
 
 /**
  * Agent relays (`happier-session-holder mcp-relay`, the stdio MCP server every Agent launches)
@@ -121,13 +124,49 @@ export async function serveSessionMcpRelayConnection(
             await Promise.resolve(mcp.close()).catch(() => undefined);
         }
     });
+    const listen: OutboundMcpListen = bindToHostedSessionScope(async (params, listenOptions) => {
+        const [{ createOutboundMcpStdioTransport }, mcp] = await Promise.all([
+            import('@/mcp/bridges/outboundMcpTransport'),
+            host.createRequestServer({ kind: 'read', watchSession }),
+        ]);
+        const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
+        const transport = createOutboundMcpStdioTransport(clientSide, {
+            clientInfo: { name: 'happier-session-relay', version: '1' },
+            capabilities: {},
+            signal: listenOptions.signal,
+        });
+        attachDualMcpProtocolBoundary(mcp);
+        try {
+            await mcp.connect(serverSide);
+            await transport.start();
+            return await transport.listen(params, listenOptions);
+        } finally {
+            await transport.close().catch(() => undefined);
+            await Promise.resolve(mcp.close()).catch(() => undefined);
+        }
+    });
     const server = createForwardingMcpServer({
         upstream,
+        listen,
         ...(toolNameMaxLength === undefined ? {} : { toolNameMaxLength }),
         forwardResources: host.forwardResources ?? true,
     });
-    watchSession.attachNotificationStream(async uri => {
-        if (!host.lifetimeSignal.aborted && !connection.isClosed()) await server.server.sendResourceUpdated({ uri });
+    watchSession.attachNotificationStream(async (uri, watchOptions) => {
+        if (host.lifetimeSignal.aborted || connection.isClosed()) return;
+        const subscriptionId = watchOptions?.subscriptionId;
+        if (subscriptionId === undefined) {
+            await server.server.sendResourceUpdated({ uri });
+            return;
+        }
+        await server.server.notification({ method: 'notifications/resources/updated',
+            params: { uri, _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: subscriptionId } } }, { relatedRequestId: subscriptionId });
+    });
+    watchSession.attachListChangedStream?.(async (method, watchOptions) => {
+        if (host.lifetimeSignal.aborted || connection.isClosed()) return;
+        const subscriptionId = watchOptions?.subscriptionId;
+        if (subscriptionId === undefined) return;
+        await server.server.notification({ method,
+            params: { _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: subscriptionId } } }, { relatedRequestId: subscriptionId });
     });
     let closed = false;
     const close = () => {
@@ -143,10 +182,11 @@ export async function serveSessionMcpRelayConnection(
     const transport = new StdioServerTransport(connection.input, connection.output);
     if (acceptedAt !== undefined) {
         const send = transport.send.bind(transport);
+        let initializeReplyLogged = false;
         transport.send = async message => {
             await send(message);
-            if (transport.send !== send && isJSONRPCResultResponse(message) && InitializeResultSchema.safeParse(message.result).success) {
-                transport.send = send;
+            if (!initializeReplyLogged && isJSONRPCResultResponse(message) && InitializeResultSchema.safeParse(message.result).success) {
+                initializeReplyLogged = true;
                 logger.infoFile('[happierMCP] Startup phase', {
                     phase: 'relay_initialize_reply',
                     sessionId,

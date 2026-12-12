@@ -3,16 +3,19 @@ import { EventEmitter, once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { McpSubscriptionAcknowledgedNotificationSchema, McpSubscriptionUpdatedNotificationSchema } from '@happier-dev/protocol/mcp/protocol2026V1';
 
 import { resolveNodeBackedMcpServerCommand } from '@/mcp/runtime/resolveNodeBackedMcpServerCommand';
 import { createStableDeclaredMcpTransportConnector } from '@/plugins/runtime/invocation/services/mcpDeclaredTransport';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import type { DeclaredTransportConnector } from '@/plugins/runtime/invocation/services/mcp';
 import { connectRemoteMcpClient, createRemoteMcpOutputRedaction } from './connectRemoteMcpClient';
+import { createOutboundMcpStdioTransport } from './outboundMcpTransport';
 
 const version = '2026-07-28';
 const fixtureTool = { name: 'say_hello', inputSchema: { type: 'object' }, description: 'Say hello' };
@@ -142,6 +145,47 @@ function connect(url: string) {
     createRemoteMcpOutputRedaction(),
   );
 }
+
+it('keeps a watch open across the public stdio bridge and closes its upstream HTTP stream on cancellation', async () => {
+  await withMcpEndpoint('modern', async (url, wire, events) => {
+    const bridge = new StdioClientTransport({
+      command: process.execPath,
+      args: ['--conditions=happier-source', '--import',
+        fileURLToPath(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url)),
+        fileURLToPath(new URL('./happierMcpStdioBridge.ts', import.meta.url)), '--url', url],
+      env: { TSX_TSCONFIG_PATH: fileURLToPath(new URL('../../../tsconfig.json', import.meta.url)) },
+    });
+    const clientInfo = { name: 'watch-client', version: '1' };
+    const transport = createOutboundMcpStdioTransport(bridge, { clientInfo, capabilities: {} });
+    const client = new Client(clientInfo);
+    const controller = new AbortController();
+    const notifications: string[] = [];
+    const uri = 'test://public-watch';
+    const cancelled = new Error('test watch cancelled');
+    try {
+      await client.connect(transport);
+      const listening = transport.listen({ notifications: { resourceSubscriptions: [uri] } }, {
+        signal: controller.signal,
+        async onNotification(message) {
+          if (McpSubscriptionAcknowledgedNotificationSchema.safeParse(message).success) notifications.push('acknowledged');
+          const updated = McpSubscriptionUpdatedNotificationSchema.safeParse(message);
+          if (updated.success) notifications.push(updated.data.params.uri);
+        },
+      }).catch((error: unknown) => error);
+      await expect.poll(() => notifications).toEqual(['acknowledged']);
+      events.emit('update');
+      await expect.poll(() => notifications).toEqual(['acknowledged', uri]);
+      const closed = once(events, 'stream-closed');
+      controller.abort(cancelled);
+      expect(await listening).toBe(cancelled);
+      await closed;
+      expect(wire).toEqual(['server/discover', 'subscriptions/listen']);
+    } finally {
+      controller.abort();
+      await client.close();
+    }
+  });
+});
 
 function connectPlugin(transport: Extract<Parameters<DeclaredTransportConnector>[0]['declaration']['definition'], { kind: 'static' }>['transport'],
   resolveExecutable?: NonNullable<Parameters<typeof createStableDeclaredMcpTransportConnector>[0]>['resolveExecutable']) {

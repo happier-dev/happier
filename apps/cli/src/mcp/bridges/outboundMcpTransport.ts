@@ -1,9 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import { DEFAULT_REQUEST_TIMEOUT_MSEC } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import {
   ErrorCode, McpError, isJSONRPCErrorResponse, isJSONRPCNotification, isJSONRPCRequest, isJSONRPCResultResponse,
   type ClientCapabilities, type Implementation, type JSONRPCErrorResponse, type JSONRPCRequest,
-  type JSONRPCResultResponse, type RequestId,
+  type JSONRPCNotification, type JSONRPCResultResponse, type RequestId,
 } from '@modelcontextprotocol/sdk/types.js';
 import {
   MCP_PROTOCOL_VERSION_2025_11_25,
@@ -20,12 +21,22 @@ import {
 } from '@happier-dev/protocol/mcp/protocol2026V1';
 
 type DiscoverResponse = JSONRPCErrorResponse | JSONRPCResultResponse;
+type ActiveWatch =
+  | { kind: 'legacy'; uri: string; acknowledged: boolean }
+  | { kind: 'relay'; receive: (response: DiscoverResponse) => void; fail: (error: unknown) => void;
+      notify: Parameters<OutboundMcpListen>[1]['onNotification'] };
 export type OutboundMcpPeer = Readonly<{
   clientInfo: Implementation;
   capabilities: ClientCapabilities;
   signal?: AbortSignal;
 }>;
-export type OutboundMcpTransport = Transport & Readonly<{ protocolVersion?: string }>;
+type McpListenParams = ReturnType<typeof McpSubscriptionsListenRequestSchema.parse>['params'];
+export type OutboundMcpListen = (params: McpListenParams, options: Readonly<{
+  signal: AbortSignal;
+  onNotification: (notification: JSONRPCNotification) => Promise<void>;
+  requestId?: RequestId;
+}>) => Promise<JSONRPCResultResponse['result']>;
+export type OutboundMcpTransport = Transport & Readonly<{ protocolVersion?: string; listen: OutboundMcpListen }>;
 
 const DISCOVERY_ID = 'happier:server/discover';
 const MODERN_VERSION = MCP_PROTOCOL_VERSION_2026_07_28;
@@ -77,12 +88,15 @@ export function createOutboundMcpTransport(
   let discovery: McpServerDiscoverResult | undefined;
   let protocolVersion: string | undefined;
   let pendingDiscovery: { onResponse: (response: DiscoverResponse) => void; reject: (error: unknown) => void } | undefined;
-  const resourceWatches = new Map<RequestId, { uri: string; acknowledged: boolean }>();
+  const watches = new Map<RequestId, ActiveWatch>();
   let closed = false;
   const onClose = () => {
     if (closed) return;
     closed = true;
-    resourceWatches.clear();
+    for (const watch of watches.values()) {
+      if (watch.kind === 'relay') watch.fail(new McpError(ErrorCode.ConnectionClosed, 'MCP connection closed during watch'));
+    }
+    watches.clear();
     pendingDiscovery?.reject(new McpError(ErrorCode.ConnectionClosed, 'MCP connection closed during discovery'));
     outbound.onclose?.();
   };
@@ -92,8 +106,7 @@ export function createOutboundMcpTransport(
     jsonrpc: '2.0', id, error: { code: ErrorCode.InvalidRequest, message },
   });
   const cancelWatch = async (id: RequestId) => {
-    resourceWatches.delete(id);
-    await active.send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } });
+    if (watches.delete(id)) await active.send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } });
   };
   const attach = (transport: Transport) => {
     transport.onclose = () => { if (active === transport) onClose(); };
@@ -101,13 +114,17 @@ export function createOutboundMcpTransport(
     transport.onmessage = (message, extra) => {
       if (isJSONRPCResultResponse(message) || isJSONRPCErrorResponse(message)) {
         const { id } = message;
-        if (id === DISCOVERY_ID) {
-          pendingDiscovery?.onResponse(message);
+        if (id === DISCOVERY_ID && pendingDiscovery) {
+          pendingDiscovery.onResponse(message);
           return;
         }
-        const watch = id === undefined ? undefined : resourceWatches.get(id);
+        const watch = id === undefined ? undefined : watches.get(id);
         if (watch && id !== undefined) {
-          resourceWatches.delete(id);
+          watches.delete(id);
+          if (watch.kind === 'relay') {
+            watch.receive(message);
+            return;
+          }
           if (watch.acknowledged) {
             if (isJSONRPCErrorResponse(message)) reportError(McpError.fromError(message.error.code, message.error.message, message.error.data));
             return;
@@ -119,8 +136,12 @@ export function createOutboundMcpTransport(
         }
       } else if (isJSONRPCNotification(message)) {
         const id = message.params?._meta?.[MCP_SUBSCRIPTION_ID_META_KEY];
-        const watch = typeof id === 'string' || typeof id === 'number' ? resourceWatches.get(id) : undefined;
+        const watch = typeof id === 'string' || typeof id === 'number' ? watches.get(id) : undefined;
         if (watch && (typeof id === 'string' || typeof id === 'number')) {
+          if (watch.kind === 'relay') {
+            void watch.notify(message).catch(watch.fail);
+            return;
+          }
           if (message.method === McpSubscriptionAcknowledgedNotificationSchema.shape.method.value) {
             if (watch.acknowledged) return;
             const parsed = McpSubscriptionAcknowledgedNotificationSchema.safeParse(message);
@@ -174,6 +195,40 @@ export function createOutboundMcpTransport(
   const outbound: OutboundMcpTransport = {
     get protocolVersion() { return protocolVersion; },
     get sessionId() { return active.sessionId; },
+    async listen(params, options) {
+      const { signal, onNotification, requestId } = options;
+      signal.throwIfAborted();
+      if (closed) throw new McpError(ErrorCode.ConnectionClosed, 'MCP connection is closed');
+      if (!discovery) throw new McpError(ErrorCode.InvalidRequest, 'The upstream does not support MCP watch streams', {
+        code: 'watch_subscriptions_unavailable', reason: 'upstream_protocol_version',
+      });
+      const id = requestId ?? `happier:watch:${randomUUID()}`;
+      const request: JSONRPCRequest = {
+        jsonrpc: '2.0',
+        id,
+        method: McpSubscriptionsListenRequestSchema.shape.method.value,
+        params: { ...params, _meta: { ...params._meta, ...metadata } },
+      };
+      const abort = () => {
+        const watch = watches.get(id);
+        if (watch?.kind === 'relay') watch.fail(signal.reason);
+      };
+      try {
+        const response = await new Promise<DiscoverResponse>((receive, fail) => {
+          watches.set(id, { kind: 'relay', receive, fail, notify: onNotification });
+          signal.addEventListener('abort', abort, { once: true });
+          void active.send(request).catch(fail);
+        });
+        if (isJSONRPCErrorResponse(response)) {
+          const { code, message, data } = response.error;
+          throw McpError.fromError(code, message, data);
+        }
+        return response.result;
+      } finally {
+        signal.removeEventListener('abort', abort);
+        await cancelWatch(id).catch(reportError);
+      }
+    },
     setProtocolVersion(version) {
       protocolVersion = discovery ? MODERN_VERSION : version;
       if (!discovery) active.setProtocolVersion?.(version);
@@ -210,14 +265,14 @@ export function createOutboundMcpTransport(
       if (message.method === 'notifications/initialized') return;
       if (isJSONRPCNotification(message) && message.method === 'notifications/cancelled') {
         const id = message.params?.requestId;
-        if ((typeof id === 'number' || typeof id === 'string') && resourceWatches.has(id)) return await cancelWatch(id);
+        if ((typeof id === 'number' || typeof id === 'string') && watches.get(id)?.kind === 'legacy') return await cancelWatch(id);
       }
       if (!isJSONRPCRequest(message)) return await active.send(message, options);
       const request = { ...message, params: { ...message.params, _meta: { ...message.params?._meta, ...metadata } } };
       const uri = message.params?.uri;
       if (typeof uri === 'string' && message.method === 'resources/subscribe') {
-        const watch = { uri, acknowledged: false };
-        resourceWatches.set(request.id, watch);
+        const watch = { kind: 'legacy' as const, uri, acknowledged: false };
+        watches.set(request.id, watch);
         try {
           return await active.send({
             ...request,
@@ -225,14 +280,14 @@ export function createOutboundMcpTransport(
             params: { _meta: request.params._meta, notifications: { resourceSubscriptions: [uri] } },
           }, options);
         } catch (error) {
-          resourceWatches.delete(request.id);
+          watches.delete(request.id);
           if (!watch.acknowledged) throw error;
           reportError(error);
           return;
         }
       }
       if (typeof uri === 'string' && message.method === 'resources/unsubscribe') {
-        await Promise.all([...resourceWatches].flatMap(([id, watch]) => watch.uri === uri ? [cancelWatch(id)] : []));
+        await Promise.all([...watches].flatMap(([id, watch]) => watch.kind === 'legacy' && watch.uri === uri ? [cancelWatch(id)] : []));
         acknowledgeRequest(message.id);
         return;
       }

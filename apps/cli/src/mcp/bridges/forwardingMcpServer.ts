@@ -5,9 +5,12 @@ import {
   ListResourcesRequestSchema, ReadResourceRequestSchema, ListResourceTemplatesRequestSchema,
   SubscribeRequestSchema, UnsubscribeRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
+import { MCP_SUBSCRIPTION_ID_META_KEY, McpSubscriptionsListenRequestSchema } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { forwardHappierBridgeTool } from './registerHappierBridgeTools';
+import type { OutboundMcpListen } from './outboundMcpTransport';
 import { callMcpToolWithResolvedTimeout } from '@/mcp/mcpToolCallRequestOptions';
 import { isMcpToolNameAlias, projectMcpToolNames } from '@/mcp/runtime/projectMcpToolNames';
+import { attachDualMcpProtocolBoundary } from '@/mcp/sdk/protocolBoundary';
 
 /** `call` executes a tool (it inherits turn cancellation); `list_tools` is pure tool discovery; `read` is resources. */
 export type ForwardingMcpUpstreamKind = 'call' | 'read' | 'list_tools';
@@ -22,6 +25,7 @@ export type ForwardingMcpUpstream = <T>(operation: (client: Client) => Promise<T
  */
 export function createForwardingMcpServer(input: Readonly<{
   upstream: ForwardingMcpUpstream;
+  listen?: OutboundMcpListen;
   toolNameMaxLength?: number;
   /** Forward resources to the upstream (the Session owns its catalog and subscriptions). */
   forwardResources: boolean | 'read';
@@ -108,7 +112,21 @@ export function createForwardingMcpServer(input: Readonly<{
         await upstream(client => client.subscribeResource(request.params, { signal: extra.signal }), 'read'));
       server.server.setRequestHandler(UnsubscribeRequestSchema, async (request, extra) =>
         await upstream(client => client.unsubscribeResource(request.params, { signal: extra.signal }), 'read'));
+      const listen = input.listen;
+      if (listen) server.server.setRequestHandler(McpSubscriptionsListenRequestSchema, async (request, extra) => {
+        const correlate = <T extends { _meta?: Record<string, unknown> }>(params: T) => ({
+          ...params,
+          _meta: { ...params._meta, [MCP_SUBSCRIPTION_ID_META_KEY]: extra.requestId },
+        });
+        const result = await listen(request.params, {
+          requestId: extra.requestId,
+          signal: extra.signal,
+          onNotification: async ({ method, params }) => await extra.sendNotification({ method, params: correlate(params ?? {}) }),
+        });
+        return correlate(result);
+      });
     }
   }
+  attachDualMcpProtocolBoundary(server);
   return server;
 }

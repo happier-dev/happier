@@ -17,6 +17,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { runMcpStdioBridgeLifecycle } from '@/mcp/runtime/runMcpStdioBridgeLifecycle';
 import { createForwardingMcpServer } from './forwardingMcpServer';
 import { createOutboundMcpHttpTransport } from './outboundMcpHttpTransport';
+import type { OutboundMcpTransport } from './outboundMcpTransport';
 
 function parseArgs(argv: string[]): { url: string | null; toolNameMaxLength?: number } {
   let url: string | null = null;
@@ -47,11 +48,10 @@ async function main() {
     process.exit(2);
   }
 
-  let httpClient: Client | null = null;
-  let httpClientPromise: Promise<Client> | null = null;
+  type HttpUpstream = Readonly<{ client: Client; transport: OutboundMcpTransport }>;
+  let httpClientPromise: Promise<HttpUpstream> | null = null;
 
-  async function ensureHttpClient(): Promise<Client> {
-    if (httpClient) return httpClient;
+  async function ensureHttpClient(): Promise<HttpUpstream> {
     if (httpClientPromise) return await httpClientPromise;
     const pending = (async () => {
       const peer = { clientInfo: { name: 'happier-stdio-bridge', version: '1.0.0' }, capabilities: {} };
@@ -61,8 +61,7 @@ async function main() {
       });
       try {
         await client.connect(transport);
-        httpClient = client;
-        return client;
+        return { client, transport };
       } catch (error) {
         await client.close().catch(() => undefined);
         throw error;
@@ -78,7 +77,9 @@ async function main() {
   }
 
   const server = createForwardingMcpServer({
-    upstream: async operation => await operation(await ensureHttpClient()),
+    upstream: async operation => await operation((await ensureHttpClient()).client),
+    listen: async (params, { signal, onNotification }) =>
+      await (await ensureHttpClient()).transport.listen(params, { signal, onNotification }),
     ...(toolNameMaxLength === undefined ? {} : { toolNameMaxLength }),
     forwardResources: true,
   });
@@ -93,8 +94,8 @@ async function main() {
     closeServer: async () => await server.close(),
     closeUpstream: async () => {
       // Join an in-flight connection so stdio shutdown cannot orphan its socket.
-      const client = await httpClientPromise?.catch(() => undefined);
-      await client?.close();
+      const upstream = await httpClientPromise?.catch(() => undefined);
+      await upstream?.client.close();
     },
   });
   if (requestedSignal === 'SIGINT') process.exitCode = 130;
