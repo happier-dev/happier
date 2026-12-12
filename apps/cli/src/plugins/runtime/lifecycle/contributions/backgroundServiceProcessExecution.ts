@@ -81,7 +81,10 @@ export function createBackgroundServiceProcessExecution(params: Readonly<{
 
     const getChannelForCleanup = async () => {
         try { return await channelPromise; }
-        catch (error) { if (!released) throw error; }
+        catch (error) {
+            if (!released) throw error;
+            return undefined;
+        }
     };
 
     const spawnWorker = async () => {

@@ -48,6 +48,7 @@ export function createMemoryProcessBoundary(): MemoryProcessBoundary {
       pid: 43123 + children.length,
       send: frame => deliver(childListeners, frame),
       onData: listener => { parentListeners.push(listener); },
+      waitForExit: () => termination,
       waitForTermination: () => termination,
       close, terminate: close,
     };
