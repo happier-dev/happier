@@ -23,13 +23,17 @@ export type BackgroundServiceProcessChannel = Readonly<{
   pid: number | null;
   send(frame: Buffer): void;
   onData(listener: (chunk: Buffer) => void): void;
+  waitForExit(): Promise<TerminationEvent>;
   waitForTermination(): Promise<TerminationEvent>;
   close(): Promise<void>;
   terminate(): Promise<void>;
 }>;
 
-function custodyError(code: string): Error & { code: string } {
-  return Object.assign(new Error(code), { code });
+/** A launch refusal with no worker or remaining descendants to release. */
+export class BackgroundServiceProcessLaunchRefusal extends PluginError {}
+
+function custodyError(code: string): PluginError {
+  return new PluginError({ code });
 }
 
 /** Transport only: the background-service owner retains admission and runner lifecycle. */
@@ -40,7 +44,7 @@ export async function spawnBackgroundServiceProcessChannel(input: Readonly<{
   let custody: ProcessCustodySpawnSpec | undefined;
   if (process.platform === 'win32') {
     const executablePath = resolveProcessCustodyRuntimeExecutable();
-    if (!executablePath) throw custodyError('background_service_process_custody_unavailable');
+    if (!executablePath) throw new BackgroundServiceProcessLaunchRefusal({ code: 'background_service_process_custody_unavailable' });
     custody = {
       executablePath, jobName: createWindowsJobCustodyName(randomUUID()),
       handshakePath: createProcessCustodyHandshakePath(),
@@ -128,7 +132,7 @@ export async function spawnBackgroundServiceProcessChannel(input: Readonly<{
       if (!established) {
         await stopper.stop();
         await managed.waitForTermination();
-        throw custodyError('background_service_process_custody_failed');
+        throw new BackgroundServiceProcessLaunchRefusal({ code: 'background_service_process_custody_failed' });
       }
       pid = established.pid;
     } finally {
@@ -150,6 +154,7 @@ export async function spawnBackgroundServiceProcessChannel(input: Readonly<{
       pendingData = null;
       if (buffered) for (const chunk of buffered) listener(chunk);
     },
+    waitForExit: managed.waitForTermination,
     waitForTermination,
     async close() {
       await captureBeforeEnd();

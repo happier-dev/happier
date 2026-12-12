@@ -12,7 +12,10 @@ const boundary = vi.hoisted(() => ({ spawn: vi.fn(), readProc: vi.fn(), readdir:
 vi.mock('child_process', async importOriginal => ({
   ...await importOriginal<typeof import('child_process')>(), spawn: boundary.spawn,
 }));
-vi.mock('@/processes/census/linuxProcfs', () => ({ readLinuxProcFile: boundary.readProc }));
+vi.mock('@/processes/census/linuxProcfs', () => ({
+  readLinuxProcFile: async (path: string) => boundary.readProc(path),
+  readLinuxProcFileSync: (path: string) => boundary.readProc(path),
+}));
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return { ...actual, readdir: ((...args: Parameters<typeof actual.readdir>) => String(args[0]).startsWith('/proc')
@@ -46,7 +49,7 @@ describe.skipIf(process.platform !== 'linux')('background service group identity
       boundary.readdir.mockImplementation(async (path: string) => path.endsWith('/task')
         ? [path.split('/')[2]!] : [...rows.keys()].map(String));
       const procReads: string[] = [];
-      boundary.readProc.mockImplementation(async (path: string) => {
+      boundary.readProc.mockImplementation((path: string) => {
         procReads.push(path);
         const pid = Number(path.split('/')[2]);
         const row = rows.get(pid);

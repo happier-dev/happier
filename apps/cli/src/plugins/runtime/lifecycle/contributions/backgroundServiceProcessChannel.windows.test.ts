@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createSpawnHappyCliEnvScope, withTempHappyCliEntrypoint } from '@/testkit/process/spawnHappyCliHarness';
 import { spawnBackgroundServiceProcessChannel } from './backgroundServiceProcessChannel';
+import { createBackgroundServiceProcessExecution } from './backgroundServiceProcessExecution';
 
 const boundary = vi.hoisted(() => ({
   spawn: vi.fn(), execFile: vi.fn(), job: '', handshakeValid: true,
@@ -41,7 +42,10 @@ describe('background service Windows process custody', () => {
     boundary.spawn.mockReset(); boundary.execFile.mockReset(); boundary.handshakeValid = true;
   });
 
-  async function withCarrier(run: (child: EventEmitter & { stdin: PassThrough; stdout: PassThrough }) => Promise<void>) {
+  async function withCarrier(
+    run: (child: EventEmitter & { stdin: PassThrough; stdout: PassThrough }) => Promise<void>,
+    options?: Readonly<{ earlyFrame?: boolean }>,
+  ) {
     await withTempHappyCliEntrypoint(async (entrypoint) => {
       if (!platform) throw new Error('Expected configurable process platform');
       Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
@@ -52,7 +56,7 @@ describe('background service Windows process custody', () => {
       const child = Object.assign(new EventEmitter(), { pid: 45_678, stdin: new PassThrough(), stdout: new PassThrough() });
       boundary.spawn.mockImplementation((_command: string, args: string[]) => {
         boundary.job = args.find(arg => arg.startsWith('--job='))!.slice('--job='.length);
-        queueMicrotask(() => child.stdout.write(Buffer.from('early-frame')));
+        if (options?.earlyFrame !== false) queueMicrotask(() => child.stdout.write(Buffer.from('early-frame')));
         // Narrow fixture cast at the genuine child-process boundary.
         return child as unknown as ChildProcess;
       });
@@ -93,6 +97,34 @@ describe('background service Windows process custody', () => {
       });
       expect(boundary.execFile.mock.calls[0]?.[1]).toContain(`--job=${boundary.job}`);
     });
+  });
+
+  it('settles execution when the carrier exits while Job cleanup is pending', async () => {
+    await withCarrier(async child => {
+      let releaseJob!: () => void;
+      const jobCleanup = new Promise<void>(resolve => { releaseJob = resolve; });
+      boundary.execFile.mockImplementation(async () => {
+        await jobCleanup;
+        return { stdout: '{"state":"absent"}', stderr: '' };
+      });
+      const initialized = new Promise<void>(resolve => { child.stdin.once('data', () => resolve()); });
+      const execution = createBackgroundServiceProcessExecution({
+        bootstrap: { entry: 'host', entryId: 'memory-indexer', payload: null },
+        serviceId: 'indexer',
+      });
+      const running = execution.run({ signal: new AbortController().signal }).catch((error: unknown) => error);
+      try {
+        await initialized;
+        child.emit('exit', 23, null);
+        const pending = Symbol('execution still pending');
+        await expect(Promise.race([running, new Promise(resolve => setImmediate(() => resolve(pending)))]))
+          .resolves.toMatchObject({ code: 'background_service_process_exited' });
+      } finally {
+        releaseJob();
+        await running;
+        await execution.dispose();
+      }
+    }, { earlyFrame: false });
   });
 
   it('retains unconfirmed cleanup for an explicit retry after carrier exit', async () => {

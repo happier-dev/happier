@@ -188,5 +188,17 @@ describe('background service process channel', () => {
     await expect(spawnBackgroundServiceProcessChannel({ serviceId: 'indexer' })).rejects.toMatchObject({
       code: 'background_service_process_custody_unavailable',
     });
+    const execution = createBackgroundServiceProcessExecution({
+      bootstrap: { entry: 'host', entryId: 'memory-indexer', payload: null },
+      serviceId: 'indexer',
+    });
+    try {
+      await expect(execution.run({ signal: new AbortController().signal })).rejects.toMatchObject({
+        code: 'background_service_process_custody_unavailable',
+      });
+    } finally {
+      await expect(execution.dispose()).resolves.toBeUndefined();
+    }
+    expect(execution.isReleased()).toBe(true);
   });
 });

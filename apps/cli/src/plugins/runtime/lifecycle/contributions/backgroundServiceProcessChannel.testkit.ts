@@ -28,6 +28,7 @@ export function channelBoundary(ready = true) {
             }
         },
         onData(listener) { listeners.push(listener); },
+        waitForExit: () => termination,
         waitForTermination: () => termination,
         async close() { finish({ type: 'exited', code: 0 }); },
         async terminate() { terminated = true; finish({ type: 'signaled', signal: 'SIGTERM' }); },

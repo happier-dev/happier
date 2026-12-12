@@ -1,8 +1,8 @@
 import type { BackgroundServiceProcessBootstrap } from './backgroundServiceProcessBootstrap';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { createSupervisedProcess } from '@/subprocess/supervision/supervisedProcess';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
-import { spawnBackgroundServiceProcessChannel, type BackgroundServiceProcessChannel } from './backgroundServiceProcessChannel';
+import { BackgroundServiceProcessLaunchRefusal, spawnBackgroundServiceProcessChannel, type BackgroundServiceProcessChannel } from './backgroundServiceProcessChannel';
 import { createBackgroundServiceProcessServiceHost } from './backgroundServiceProcessBridge';
 import {
     createBackgroundServiceProcessFrameDecoder,
@@ -79,11 +79,20 @@ export function createBackgroundServiceProcessExecution(params: Readonly<{
         active?.settlement.reject(error);
     };
 
-    const spawnWorker = async (): Promise<BackgroundServiceProcessChannel> => {
+    const getChannelForCleanup = async () => {
+        try { return await channelPromise; }
+        catch (error) { if (!released) throw error; }
+    };
+
+    const spawnWorker = async () => {
         released = false;
-        channelPromise ??= (params.spawnChannel ?? spawnBackgroundServiceProcessChannel)({
+        channelPromise = (params.spawnChannel ?? spawnBackgroundServiceProcessChannel)({
             serviceId: params.serviceId,
             ...(params.pluginId ? { pluginId: params.pluginId } : {}),
+        }).catch(error => {
+            if (error instanceof BackgroundServiceProcessLaunchRefusal) released = true;
+            if (isPluginError(error)) fail(error);
+            throw error;
         });
         channel = await timeWebLatencyPhase('backgroundService.process.spawn', () => channelPromise!);
         const decoder = createBackgroundServiceProcessFrameDecoder();
@@ -115,7 +124,9 @@ export function createBackgroundServiceProcessExecution(params: Readonly<{
             }
         });
         send({ kind: 'initialize', bootstrap: params.bootstrap });
-        return channel;
+        // Report the root process exit promptly. Disposal still owns the
+        // physical cleanup and refuses unconfirmed release.
+        return { pid: channel.pid, waitForTermination: channel.waitForExit };
     };
     const supervisor = createSupervisedProcess({
         id: params.serviceId,
@@ -146,7 +157,7 @@ export function createBackgroundServiceProcessExecution(params: Readonly<{
         fail(stopped);
         const attempt = (async () => {
             try {
-                const current = await channelPromise;
+                const current = await getChannelForCleanup();
                 await current?.terminate();
                 released = true;
             } finally { supervisor.dispose(); }
@@ -223,22 +234,21 @@ export function createBackgroundServiceProcessExecution(params: Readonly<{
                 if (disposed) return;
                 disposed = true;
                 supervisor.markStopRequested({ reason: 'shutdown', requestedAtMs: Date.now() });
-                if (!channelPromise) return;
-                const current = await channelPromise;
                 try {
-                    // A failed run already published its semantic failure. Join custody
-                    // without reclassifying that crash as a new graceful-shutdown failure.
-                    if (!failure) {
-                        send({ kind: 'stop' });
-                        await current.close();
-                    }
-                } finally {
+                    const current = await getChannelForCleanup();
+                    if (!current) return;
                     try {
+                        // A failed run already published its semantic failure. Join custody
+                        // without reclassifying that crash as a new graceful-shutdown failure.
+                        if (!failure) {
+                            send({ kind: 'stop' });
+                            await current.close();
+                        }
+                    } finally {
                         await current.terminate();
                         released = true;
                     }
-                    finally { supervisor.dispose(); }
-                }
+                } finally { supervisor.dispose(); }
             })();
             return disposing;
         },
