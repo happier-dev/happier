@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { indexedDB, IDBKeyRange } from 'fake-indexeddb';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID } from '@happier-dev/protocol/identity/githubApps';
@@ -1956,13 +1956,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         platform.os = 'ios';
         const draftService = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
         const descriptor = BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS['happier.agent.codex/openai-codex']!.descriptor;
-        const authentication = descriptor.authentication;
         installDescription({ ...described, service: draftService, descriptor }, 'openai-codex');
-        installConnectedAccountDescriptorProjection({ scopeKey: account.home.id, status: 'ready', conflicts: [], errorReason: null,
-            descriptors: [{ id: draftService.localId, serviceId: 'openai-codex', pluginId: draftService.pluginId, title: 'ChatGPT',
-                provenance: 'first_party', sourceKind: 'bundled', authentication,
-                availability: { state: 'available', reason: 'resolved' }, capabilities: [], diagnostics: [] }] },
-        captureActiveServerAccountScopeLifetime());
         if (!enrolled) {
             machineRows = [];
             storage.getState().applyMachines([], true, { sourceServerId: account.home.id });
@@ -1997,25 +1991,27 @@ describe('ConnectedAccountSetupController real ownership', () => {
         };
         await getServerFeaturesSnapshot({ serverId: account.home.id });
         primeServerFeaturesSnapshot({ serverId: account.home.id, snapshot: { status: 'ready', features } });
-        await (await import('@/sync/sync')).sync.refreshMachines();
-        // This case replaces the bootstrap HTTP routes with the bundled
-        // Account inventory. Acquire that real producer before its AppShell consumer.
-        await (await import('@/sync/sync')).sync.refreshPluginAccountAvailability();
-        httpRequests.length = 0;
-        machineRequestStacks.length = 0;
+        const { sync } = await import('@/sync/sync');
+        await sync.refreshMachines();
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Account setup fixture has no current scope');
+        // The full app shell retains Account availability demand while the setup surface is open.
+        const releaseAvailability = sync.acquirePluginAccountAvailability(lifetime);
+        onTestFinished(() => { releaseAvailability?.(); });
+        await sync.refreshPluginAccountAvailability();
         const inventoryReads = vi.spyOn(machineInventoryProjection, 'resolveAllProfileMachineInventorySnapshots');
         const serviceKey = `${draftService.pluginId}/${draftService.localId}`;
-        const registry = getConnectedServiceRegistrySnapshot();
         const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}>
             <AppShellPluginUiProjectionProvider>{null}</AppShellPluginUiProjectionProvider>
         </InjectedAuthProvider>);
         // Opening a setup controller happens inside an already mounted AppShell.
         // Settle its real declaration producer before mounting this consumer.
-        const scope = getActiveServerAccountScope();
-        if (!scope) throw new Error('Account setup fixture has no current scope');
         const { readPluginAccountAvailability } = await import('@/sync/domains/plugins/availability/projection');
-        const availability = readPluginAccountAvailability(scope);
+        const availability = readPluginAccountAvailability(lifetime.scope);
         await vi.waitFor(() => expect(availability.readAccountUiProjection()?.connectedAccountDescriptorsById?.[serviceKey]).toBeDefined());
+        httpRequests.length = 0;
+        machineRequestStacks.length = 0;
+        const registry = getConnectedServiceRegistrySnapshot();
         await screen.update(<InjectedAuthProvider credentials={account.credentials}>
             <AppShellPluginUiProjectionProvider>
             {surface === 'controller' ? <ConnectedAccountSetupController service={draftService} targetSelection={selection}
