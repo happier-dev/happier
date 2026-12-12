@@ -12,6 +12,7 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { deleteArtifact, updateArtifactTx } from '@/app/artifacts/artifactWriteService';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { encryptString } from '@/modules/encrypt';
 import { registerHostedDataViewRoutes } from '@/app/api/routes/automations/registerHostedDataViewRoutes';
 import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
@@ -991,9 +992,18 @@ describe('Cloud Automation occurrence', () => {
         expect(await store.putScheduledSocialPost({ ...saved,
             outcome: { status: 'outcome_unknown', code: 'publish_in_progress' } }, 1)).toMatchObject({ ok: true });
         const publication = { status: 'published', posts: [{ id: 'tweet-1', url: 'https://x.com/pub-1/status/tweet-1' }] };
-        expect(await retainCloudSocialPublicationReceipt({ runId: claim.runId, workerId, attempt: claim.attempt,
+        const receipt = { runId: claim.runId, requesterAccountId: claim.requesterAccountId, workerId, attempt: claim.attempt,
             publication: { ...publication, historyError: { code: 'social_storage_unavailable' } },
-        })).toBe(true);
+        };
+        let runChecks = 0;
+        const stop = observeSqliteRequests({ before: request => {
+            if (request.model === 'AutomationRun') runChecks++;
+        } });
+        expect(await retainCloudSocialPublicationReceipt(receipt).finally(stop)).toBe(true);
+        expect(runChecks).toBe(1);
+        const sibling = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const foreignReceipt = { ...receipt, requesterAccountId: sibling.id };
+        expect(await retainCloudSocialPublicationReceipt(foreignReceipt)).toBe(false);
         await db.automationRun.update({ where: { id: claim!.runId },
             data: { leaseExpiresAt: new Date(Date.now() - 1) } });
         expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();

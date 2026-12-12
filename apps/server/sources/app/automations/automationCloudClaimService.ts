@@ -142,33 +142,29 @@ async function readCloudSocialPublicationReceiptInTx(tx: Tx, accountId: string, 
 }
 
 /** Persist the provider result before a failed scheduled-row projection can be lost to worker death. */
-export async function retainCloudSocialPublicationReceipt(input: Readonly<{
-    runId: string; workerId: string; attempt: number; publication: unknown;
+export async function retainCloudSocialPublicationReceipt({ requesterAccountId: accountId, runId, workerId, attempt, publication }: Readonly<{
+    requesterAccountId: string; runId: string; workerId: string; attempt: number; publication: unknown;
 }>) {
     const parsed = z.looseObject({
         status: z.enum(['published', 'partial', 'outcome_unknown']),
         posts: z.array(z.object({ id: z.string(), url: z.string(), cid: z.string().optional() })),
         historyError: z.object({ code: z.string() }),
-    }).parse(input.publication);
+    }).parse(publication);
     const { historyError, ...outcome } = parsed;
     const receipt = socialPublicationReceiptSchema.parse({ outcome, historyError, publishedAt: Date.now() });
     return inTx(async tx => {
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId, runIds: [runId] });
         const now = new Date();
-        const run = await tx.automationRun.findFirst({ where: { id: input.runId,
-            cloudJobKind: 'social_publish', claimedByWorkerId: input.workerId, attempt: input.attempt,
-            state: 'running', leaseExpiresAt: workerLeaseActiveWhere(now) }, select: { accountId: true } });
-        if (!run) return false;
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: run.accountId, runIds: [input.runId] });
-        const active = await tx.automationRun.count({ where: { id: input.runId, accountId: run.accountId,
-            cloudJobKind: 'social_publish', claimedByWorkerId: input.workerId, attempt: input.attempt,
-            state: 'running', leaseExpiresAt: workerLeaseActiveWhere(new Date()) } });
+        const active = await tx.automationRun.count({ where: { id: runId, accountId,
+            cloudJobKind: 'social_publish', claimedByWorkerId: workerId, attempt,
+            state: 'running', leaseExpiresAt: workerLeaseActiveWhere(now) } });
         if (active !== 1) return false;
-        const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, run.accountId, 'content');
+        const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'content');
         if (fence.status !== 'ready') return false;
-        if (await readCloudSocialPublicationReceiptInTx(tx, run.accountId, input.runId)) return true;
-        await tx.automationRunEvent.create({ data: { runId: input.runId, ts: now,
+        if (await readCloudSocialPublicationReceiptInTx(tx, accountId, runId)) return true;
+        await tx.automationRunEvent.create({ data: { runId, ts: now,
             type: 'social_publication_receipt', payload: { sealed: encodeBase64(encryptString(
-                socialReceiptKeyPath(run.accountId, input.runId), JSON.stringify(receipt))) } } });
+                socialReceiptKeyPath(accountId, runId), JSON.stringify(receipt))) } } });
         return true;
     }, { isolationLevel: 'ReadCommitted', transactionClass: 'automation-cloud-settle' });
 }

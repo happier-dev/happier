@@ -310,7 +310,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     || result.error === 'growth_execution_failed' || result.error === 'growth_job_cancelled'
                     ? 'outcome_uncertain' as const : 'failed' as const, errorCode: result.error };
             if (result.ok && 'historyError' in result.value && !await retainCloudSocialPublicationReceipt({
-                runId: claim.runId, workerId, attempt: claim.attempt, publication: result.value,
+                requesterAccountId: claim.requesterAccountId, runId: claim.runId, workerId, attempt: claim.attempt, publication: result.value,
             })) return;
             await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt, outcome });
         } finally {
