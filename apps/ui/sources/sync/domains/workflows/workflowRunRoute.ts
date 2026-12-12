@@ -39,6 +39,14 @@ export function createWorkflowRunRoute(target: string | WorkflowRunRouteTarget, 
         ? `${route}?target=occurrence&automationId=${encodeURIComponent(target.automationId)}` : route, serverId);
 }
 
+export function createWorkflowFailedStepEditRoute(target: Extract<WorkflowRunRouteTarget, { kind: 'occurrence' }>, serverId: string): `/workflows/runs/${string}` {
+    return `${createWorkflowRunRoute(target, serverId)}&editFailedStep=1`;
+}
+
+export function readWorkflowFailedStepEditIntent(params: Readonly<Record<string, unknown>>): boolean {
+    return routeParam(params.editFailedStep) === '1';
+}
+
 /** A held Run row already declares its reader, including retained Automation occurrences. */
 export function createWorkflowRunListRowRoute(row: Readonly<{
     id: string;

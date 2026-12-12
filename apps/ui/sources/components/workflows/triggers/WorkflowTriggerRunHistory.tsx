@@ -28,7 +28,7 @@ import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatAutomationTriggerObservationWarning } from '@/components/automations/list/automationListFormatting';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
-import { createWorkflowDefinitionRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { createWorkflowFailedStepEditRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { presentScheduleHold, type ScheduleHold } from './scheduleHoldPresentation';
 import { describeKnownWorkflowRunFailure, formatWorkflowRunMissedCause } from '../presentation/workflowProblemPresentation';
 import { WorkflowSkippedReasonV1Schema, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -411,10 +411,11 @@ function DispositionChain(props: Readonly<{ entry: AutomationTriggerDispositionE
 }
 
 /**
- * A failed arrival's recovery, through the Run's own owners: Edit step opens the Run's saved Workflow, and
+ * A failed arrival's recovery, through the Run's own owners: Edit step opens the Run's failed step, and
  * Retry is the inline Run again `useWorkflowInlineRunControls` offers (absent while it cannot run again).
  */
 function DispositionFailedRecovery(props: Readonly<{
+    automationId: string;
     run: WorkflowRunSummaryV1;
     accountLifetime: ServerAccountScopeLifetime;
     serverId: string | null;
@@ -425,16 +426,18 @@ function DispositionFailedRecovery(props: Readonly<{
         run: props.run, definition: null, acceptedContext: null, supportsAnotherRound: false,
         accountLifetime: props.accountLifetime, canEdit: true, onStarted: noRunStarted,
     });
-    const sourceId = props.run.sourceArtifactId ?? null;
-    const openSource = useEventCallback(() => {
-        if (sourceId !== null) router.push(createWorkflowDefinitionRoute(sourceId, props.serverId) as never);
+    const editHref = !props.run.sourceArtifactId || props.serverId === null ? null : createWorkflowFailedStepEditRoute({
+        kind: 'occurrence', automationId: props.automationId, runId: props.run.id,
+    }, props.serverId);
+    const editStep = useEventCallback(() => {
+        if (editHref !== null) router.push(editHref as never);
     });
-    if (sourceId === null && controls.runAgain === null) return null;
+    if (editHref === null && controls.runAgain === null) return null;
     return (
         <View style={dispositionStyles.recovery}>
-            {sourceId !== null ? (
+            {editHref !== null ? (
                 <ToolbarButton testID={`${props.testID}-edit-step`} label={t('workflows.triggers.activity.history.editStep')}
-                    onPress={openSource} />
+                    onPress={editStep} />
             ) : null}
             {controls.runAgain !== null ? (
                 <ToolbarButton testID={`${props.testID}-retry`} label={t('workflows.triggers.activity.history.retry')}
@@ -724,6 +727,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                                                 automationId: entry.automationId, runId: linkedRunId }, serverId) as never)} /> : null}
                                         {failedRun !== null && read.accountLifetime !== null ? (
                                             <DispositionFailedRecovery
+                                                automationId={entry.automationId}
                                                 run={failedRun}
                                                 accountLifetime={read.accountLifetime}
                                                 serverId={serverId}

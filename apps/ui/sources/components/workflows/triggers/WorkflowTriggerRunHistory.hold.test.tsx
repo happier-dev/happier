@@ -59,10 +59,13 @@ let previous = storage.getState();
 let applied = getAppliedActiveServerSnapshot();
 let available = isAppliedActiveServerRuntimeAvailable();
 
-function answerDispositions(triggerDispositions: readonly AutomationTriggerDispositionEntryV1[]) {
+function answerDispositions(
+  triggerDispositions: readonly AutomationTriggerDispositionEntryV1[],
+  runs: readonly ReturnType<typeof createWorkflowRunSummaryFixture>[] = [],
+) {
   home.answer(serverId, route, { select: input => {
     const request = (input as { request?: Record<string, unknown> })?.request;
-    return { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {},
+    return { body: { runs, acceptedEnvelopesByRunId: {}, keyCensusByRunId: {},
       ...(request?.triggerId === triggerId && request.includeTriggerDispositions === true ? { triggerDispositions } : {}) } };
   } });
 }
@@ -544,6 +547,64 @@ it('dates an older arrival and never shows its machine reason code', async () =>
   expect(screen.getTextContent()).not.toContain('overlap_coalesced');
 });
 
+it('opens an exact admitted occurrence from its disclosure even outside the current Run page', async () => {
+  const linkedId = 'session-work-trigger-history:hourly-disposition:out-of-page';
+  const filteredId = 'session-work-trigger-history:hourly-disposition:filtered';
+  answerDispositions([
+    {
+      v: 1, id: 'out-of-page', triggerId, automationId: 'hourly', disposition: 'admitted_ran',
+      observedAt: 10_000, runId: 'run-out-of-page', contentLocked: true,
+    },
+    {
+      v: 1, id: 'filtered', triggerId, automationId: 'hourly', disposition: 'filter_rejected',
+      observedAt: 9_000, contentLocked: true,
+    },
+  ]);
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+
+  await waitForHomeGovernance(() => expect(screen.findByTestId(linkedId)).not.toBeNull());
+  await screen.pressByTestIdAsync(`${filteredId}-toggle`);
+  expect(screen.findByTestId(`${filteredId}-open-run`)).toBeNull();
+  await screen.pressByTestIdAsync(`${linkedId}-toggle`);
+  await screen.pressByTestIdAsync(`${linkedId}-open-run`);
+  expect(routerPush).toHaveBeenCalledExactlyOnceWith(
+    createWorkflowRunRoute({ kind: 'occurrence', automationId: 'hourly', runId: 'run-out-of-page' }, serverId),
+  );
+});
+
+it('shows a linked quiet occurrence once and keeps a quiet Run without a disposition', async () => {
+  const linkedId = 'session-work-trigger-history:hourly-disposition:quiet';
+  const linked = createWorkflowRunSummaryFixture({
+    id: 'run-linked', ownerAccountId: 'account-a', state: 'skipped', skippedReason: 'no_work',
+    origin: { kind: 'automation', automationId: 'hourly' },
+  });
+  const legacy = createWorkflowRunSummaryFixture({
+    id: 'run-legacy', ownerAccountId: 'account-a', state: 'skipped', skippedReason: 'unchanged',
+    origin: { kind: 'automation', automationId: 'hourly' },
+  });
+  answerDispositions([{
+    v: 1, id: 'quiet', triggerId, automationId: 'hourly', disposition: 'no_matching_event',
+    observedAt: 10_000, runId: linked.id, contentLocked: true, reasonCode: 'no_work',
+  }], [linked, legacy]);
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+
+  await waitForHomeGovernance(() => expect(screen.findByTestId(linkedId)).not.toBeNull());
+  expect(screen.findByTestId('session-work-trigger-history-row:run-linked')).toBeNull();
+  expect(screen.findByTestId('workflow-run-row:run-legacy')).not.toBeNull();
+  expect(screen.getTextContent()).toContain('Nothing to do');
+  expect(screen.getTextContent()).toContain(t('workflows.contentUnavailable'));
+  await screen.pressByTestIdAsync('session-work-trigger-history:hourly-disposition-filter:skipped');
+  expect(screen.findByTestId(linkedId)).not.toBeNull();
+  await screen.pressByTestIdAsync(`${linkedId}-toggle`);
+  await screen.pressByTestIdAsync(`${linkedId}-open-run`);
+  expect(routerPush).toHaveBeenCalledExactlyOnceWith(
+    createWorkflowRunRoute({ kind: 'occurrence', automationId: 'hourly', runId: linked.id }, serverId),
+  );
+  expect(home.requestsFor(route).map(request => request.input)).toEqual([
+    expect.objectContaining({ operation: 'list' }),
+  ]);
+});
+
 it('presents quiet Run dispositions even when private event content is locked', async () => {
   const reasons = ['unchanged', 'stale', 'abstain'] as const;
   answerDispositions(reasons.map(reason => ({
@@ -577,4 +638,22 @@ it('explains a typed Run failure while keeping the observed Event private', asyn
     expect(screen.getTextContent()).toContain(t('workflows.contentUnavailable'));
   });
   expect(screen.getTextContent()).not.toContain('private event body');
+});
+
+it('opens failed-step editing for the exact occurrence without loading its body in History', async () => {
+  const run = createWorkflowRunSummaryFixture({ id: 'run-edit-failed', ownerAccountId: 'account-a', state: 'failed',
+    sourceArtifactId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', origin: { kind: 'automation', automationId: 'hourly' } });
+  answerDispositions([{
+    v: 1, id: 'edit-failed', triggerId, automationId: 'hourly', disposition: 'failed',
+    observedAt: 10_000, runId: run.id, contentLocked: true,
+  }], [run]);
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+
+  const editStep = 'session-work-trigger-history:hourly-disposition:edit-failed-edit-step';
+  await waitForHomeGovernance(() => expect(screen.findByTestId(editStep)).not.toBeNull());
+  await screen.pressByTestIdAsync(editStep);
+  expect(routerPush).toHaveBeenCalledExactlyOnceWith(
+    `/workflows/runs/${run.id}?target=occurrence&automationId=hourly&serverId=${encodeURIComponent(serverId)}&editFailedStep=1`,
+  );
+  expect(home.requestsFor(route).map(request => request.input)).toEqual([expect.objectContaining({ operation: 'list' })]);
 });

@@ -171,7 +171,7 @@ const startResponse = vi.hoisted(() => vi.fn());
 const sourceAccessResponse = vi.hoisted(() => vi.fn());
 const catalogResponse = vi.hoisted(() => vi.fn());
 const routerSpy = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn() }));
-const routeState = vi.hoisted((): { runId: string; invocationId?: string; serverId?: string } => ({ runId: '11111111-1111-4111-8111-111111111111' }));
+const routeState = vi.hoisted((): { runId: string; invocationId?: string; serverId?: string; editFailedStep?: string } => ({ runId: '11111111-1111-4111-8111-111111111111' }));
 const workspaceRoute = vi.hoisted(() => ({ pathname: '/' }));
 const platformViewport = vi.hoisted(() => ({ width: 800, height: 600, scale: 1, fontScale: 1 }));
 // Per-Action transport replies. The real detail client still parses every reply.
@@ -1717,6 +1717,37 @@ describe('WorkflowRunScreen', () => {
         expect(routerSpy.push).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/workflows/[id]',
             params: expect.objectContaining({ id: definitionId, debugRunSeedId: expect.any(String) }) }));
         await screen.unmount();
+    });
+    it('opens the exact off-page failed step in the editor when History requests it on a phone', async () => {
+        Object.assign(platformViewport, { width: 390, height: 844 });
+        const definitionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled', sourceArtifactId: definitionId });
+        const failed = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'failed', sequence: '90' });
+        const fromOccurrencePath = { blockId: 'analyze', scope: [] };
+        const replace = vi.fn();
+        routeState.editFailedStep = '1';
+        try {
+            await renderRunScreen({ run, invocations: [], historyNextCursor: 'more-history', failedInvocation: failed,
+                failedInvocationDetails: [{ index: failed, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
+                    kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: failed.attempt,
+                    logicalInvocationRecordId: failed.id, invocationPath: fromOccurrencePath,
+                }) }], wrap: body => <DestinationInstanceHost tabId="history-edit-step"
+                    ref={{ kind: 'workflowRun', params: { runId: run.id, editFailedStep: '1' } }}
+                    pathname={`/workflows/runs/${run.id}`} focused visible phone navigation={{ ...routerSpy, replace, canGoBack: () => true }}>
+                    {body}
+                </DestinationInstanceHost> });
+            await vi.waitFor(() => expect(readContentProps()?.firstFailedInvocationId).toBe(failed.id), { timeout: 10_000 });
+            expect(replace).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/workflows/[id]',
+                params: expect.objectContaining({ id: definitionId, debugRunSeedId: expect.any(String) }) }));
+            const route = replace.mock.calls[0]?.[0] as { params: { debugRunSeedId: string } };
+            const { readWorkflowDebugRunSeed } = await import('@/sync/domains/workflows/workflowDebugRunSeed');
+            expect(readWorkflowDebugRunSeed(route.params.debugRunSeedId, storeState.state.profileScope)).toMatchObject({
+                sourceRunId: run.id, sourceAttemptId: failed.id, fromOccurrencePath,
+            });
+            expect(detailActions.getInvocation).toHaveBeenCalledExactlyOnceWith({ runId: run.id, invocationId: failed.id }, expect.any(AbortSignal));
+        } finally {
+            delete routeState.editFailedStep;
+        }
     });
     it('keeps Debug in editor off the failed Run root, which has no authored step', async () => {
         const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled',

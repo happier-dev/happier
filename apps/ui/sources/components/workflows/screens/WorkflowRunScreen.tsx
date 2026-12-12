@@ -143,10 +143,9 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import type { ExecutionRunPromptResponse } from '@/components/tools/shell/permissions/executionRunPromptResponseTarget';
 import { RunWorkNotifications } from '@/components/sessions/work/RunWorkNotifications';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
-import { createWorkflowDefinitionRoute, createWorkflowInvocationRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { createWorkflowDefinitionRoute, createWorkflowInvocationRoute, createWorkflowRunRoute, readWorkflowFailedStepEditIntent, readWorkflowRunTarget } from '@/sync/domains/workflows/workflowRunRoute';
 import { WorkflowInvocationReview, type WorkflowInvocationReviewBuffers } from '../run/WorkflowInvocationReview';
 import { WorkflowOccurrenceRunContent, WorkflowOccurrenceRunDetails } from '../run/WorkflowOccurrenceRunContent';
-import { readWorkflowRunTarget } from '@/sync/domains/workflows/workflowRunRoute';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { useWorkflowPluginSource } from '../library/workflowLibraryReads';
 import { glassSurfaceBackgroundColor } from '@/components/ui/glass/glassSurfacePaint';
@@ -442,9 +441,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
     // Inside another pane the Run opens no details column of its own: a step opens its own page.
     const sidePanesAvailable = useDetailsPaneAvailable();
     const detailsPaneAvailable = sidePanesAvailable && props.embedded !== true;
-    const params = useDestinationParams<{ runId?: string | string[]; invocationId?: string | string[]; serverId?: string | string[] }>();
+    const params = useDestinationParams<{ runId?: string | string[]; invocationId?: string | string[]; serverId?: string | string[];
+        editFailedStep?: string | string[] }>();
     const runId = props.runId ?? readWorkflowRunId(firstParam(params.runId));
     const requestedInvocationId = readWorkflowInvocationId(firstParam(params.invocationId));
+    const editFailedStep = readWorkflowFailedStepEditIntent(params);
     const exactServerId = firstParam(params.serverId);
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const { binding } = useServerCredentialAccountScopeBinding(exactServerId ?? null);
@@ -2140,32 +2141,43 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
 
     // The Run root records settlement. Only an authored occurrence can be a Debug cut.
     const debugProgress = selectedProgress?.blockKind === 'root' ? null : selectedProgress;
-    const canDebugInEditor = summary !== null && summary.sourceArtifactId !== null
-        && isTerminalWorkflowRunState(summary.state) && visibleAcceptedContext !== null && visibleDefinition !== null
-        && debugProgress != null && selectedInvocationId !== null;
-    const debugInEditor = React.useCallback(() => {
-        if (summary?.sourceArtifactId == null || !visibleAcceptedContext || !visibleDefinition || !debugProgress
-            || selectedInvocationId === null || !accountLifetime?.isCurrent() || !isContentIdentityCurrent(contentIdentity)) return;
+    const canOpenDebugEditor = summary !== null && summary.sourceArtifactId !== null
+        && isTerminalWorkflowRunState(summary.state) && visibleAcceptedContext !== null && visibleDefinition !== null;
+    const debugEditorHref = React.useCallback((invocationId: string, progress: WorkflowProgressEnvelopeV1) => {
+        if (!canOpenDebugEditor || summary?.sourceArtifactId == null || !visibleAcceptedContext || !visibleDefinition
+            || progress.blockKind === 'root' || !accountLifetime?.isCurrent() || !isContentIdentityCurrent(contentIdentity)) return null;
         const prepared = prepareWorkflowRunStartV1({ definition: visibleDefinition, acceptedContext: visibleAcceptedContext });
         const block = resolveWorkflowInvocationBlock({
             definition: visibleDefinition,
             frozenChildren: visibleAcceptedContext.frozenChildren,
-            invocationPath: debugProgress.invocationPath,
+            invocationPath: progress.invocationPath,
         });
-        router.push({ pathname: '/workflows/[id]', params: {
+        return { pathname: '/workflows/[id]', params: {
             id: summary.sourceArtifactId,
             debugRunSeedId: storeWorkflowDebugRunSeed({
                 sourceRunId: summary.id, definitionId: summary.sourceArtifactId,
-                fromOccurrencePath: debugProgress.invocationPath, sourceAttemptId: selectedInvocationId,
-                stepLabel: block ? workflowBlockReferenceLabel(block) : debugProgress.invocationPath.blockId,
+                fromOccurrencePath: progress.invocationPath, sourceAttemptId: invocationId,
+                stepLabel: block ? workflowBlockReferenceLabel(block) : progress.invocationPath.blockId,
                 inputs: prepared.inputs ?? {},
                 project: projectAcceptedWorkflowRunTarget(visibleAcceptedContext.workspaceTarget.project),
                 executionTarget: visibleAcceptedContext.executionTarget,
             }, exactServerId ? accountLifetime : undefined),
             ...(exactServerId ? { serverId: exactServerId } : {}),
-        } } as never);
-    }, [accountLifetime, contentIdentity, exactServerId, isContentIdentityCurrent, router, selectedInvocationId, debugProgress,
-        summary, visibleAcceptedContext, visibleDefinition]);
+        } } as const;
+    }, [accountLifetime, canOpenDebugEditor, contentIdentity, exactServerId, isContentIdentityCurrent, summary, visibleAcceptedContext, visibleDefinition]);
+    const debugInEditor = React.useCallback(() => {
+        if (selectedInvocationId === null || debugProgress === null) return;
+        const href = debugEditorHref(selectedInvocationId, debugProgress);
+        if (href !== null) router.push(href as never);
+    }, [debugEditorHref, debugProgress, router, selectedInvocationId]);
+    // History is bodyless. Resolve the same failed step already loaded by this Run before opening its editor.
+    const failedStepId = editFailedStep ? visibleFirstFailedInvocation?.id ?? null : null;
+    const failedStepProgress = failedStepId === null ? null : visibleProgressByInvocationId.get(failedStepId) ?? null;
+    React.useEffect(() => {
+        if (!activelyViewed || failedStepId === null || failedStepProgress === null) return;
+        const href = debugEditorHref(failedStepId, failedStepProgress);
+        if (href !== null) router.replace(href as never);
+    }, [activelyViewed, debugEditorHref, failedStepId, failedStepProgress, router]);
 
     const requestRunWithAnotherAgent = React.useCallback(() => {
         if (runNow.hasUnsettledAdmission(runNow.pendingRunId ?? '')) {
@@ -2674,7 +2686,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                     }
                     : undefined}
                 runAgainAnchorRef={runAgainAnchorRef}
-                onDebugInEditor={canDebugInEditor ? debugInEditor : undefined}
+                onDebugInEditor={canOpenDebugEditor && debugProgress !== null && selectedInvocationId !== null ? debugInEditor : undefined}
                 // A failure only a Machine setting can fix leads to that Machine's page for it: admin access lives on
                 // Security, a setup the Machine can't support on Setup.
                 onOpenMachineRemedy={activeAccountScope === null ? undefined : (remedy) => router.push(machinePageHref({
