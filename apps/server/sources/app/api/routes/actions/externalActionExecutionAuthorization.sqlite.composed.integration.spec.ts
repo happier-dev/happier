@@ -10710,7 +10710,7 @@ describe("external Action execution authorization", () => {
                 }
             },
             authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, {
-                machineId, resolveHomeServerIdentityId: getOrCreateServerIdentityId, resolveInstallationId: () => installationId,
+                machineId, resolveHomeServerIdentityId: async () => homeId, resolveInstallationId: () => installationId,
                 resolveCustodianAccountId: async () => fixture.account.id,
                 verifyMachineAdmission: input => verifyMachineRpcAdmissionCurrent({ ...input, privateKey: fixture.keyPair.secretKey,
                     daemonToken: token, serverHttpBaseUrl }),
@@ -10806,25 +10806,36 @@ describe("external Action execution authorization", () => {
                 expect(phases).toContainEqual({ path: '/v1/account/encryption/currentness',
                     root: 'usage.sources.dismiss', effect: 'usage.sources.dismiss', bearer: false });
 
-                const dismissOverHttp = (requesterCredentials: typeof credentials) => dispatchOriginalAccountAction({
-                    actionId: 'usage.sources.dismiss', input, target, requestId: crypto.randomUUID(),
+                const invokeOverHttp = (actionId: 'usage.sources.get' | 'usage.sources.dismiss',
+                    input: ExternalActionRequestEnvelopeV1['input'], requesterCredentials: typeof credentials) => dispatchOriginalAccountAction({
+                    actionId, input, target, requestId: crypto.randomUUID(),
                     credentials: requesterCredentials, serverHttpBaseUrl, serverIdentityId: homeId, authority: 'account_automation',
                 });
-                const anotherPerson = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-                const foreignToken = await auth.createToken(anotherPerson.id, undefined,
-                    { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
-                expect(await dismissOverHttp({ token: foreignToken, encryption: null })).toMatchObject({ ok: false });
-                expect(forwarded).toEqual([]);
-                expect(await invoke('usage.sources.discover', address)).toMatchObject({ ok: true, result: { summary: { sourceCount: 1 } } });
 
                 const httpReadStart = sourceReads.length;
-                const httpDismiss = await dismissOverHttp(credentials);
+                const httpDismiss = await invokeOverHttp('usage.sources.dismiss', input, credentials);
                 expect(httpDismiss, JSON.stringify({ result: httpDismiss, forwarded, rpcAdmission })).toMatchObject({ ok: true, result: { status: 'dismissed' } });
                 expect(forwarded).toEqual(['usage.sources.dismiss']);
                 expect(sourceReads.slice(httpReadStart)).toEqual([source.sourceId]);
-                expect(await invoke('usage.sources.get', address)).toMatchObject({ ok: true, result: {
-                    summary: { sourceCount: 0, dismissedSourceIds: [source.sourceId] },
-                } });
+                const readDisposition = () => invokeOverHttp('usage.sources.get', address, credentials);
+                const disposition = { ok: true, result: {
+                    sources: [], dismissedSources: [{ sourceId: source.sourceId, consent: 'disabled' }],
+                } };
+                expect(await readDisposition()).toMatchObject(disposition);
+
+                const anotherPerson = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+                const foreignToken = await auth.createToken(anotherPerson.id, undefined,
+                    { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+                const foreignCredentials = { token: foreignToken, encryption: null };
+                const beforeForeignCalls = forwarded.length;
+                const foreignRead = await invokeOverHttp('usage.sources.get', address, foreignCredentials);
+                const foreignRestore = await invokeOverHttp('usage.sources.dismiss', { ...input, dismissed: false }, foreignCredentials);
+                for (const result of [foreignRead, foreignRestore]) {
+                    expect(result).toMatchObject({ ok: false, errorCode: 'access_denied', effectAttempted: false });
+                    expect(result).not.toHaveProperty('result');
+                }
+                expect(forwarded.slice(beforeForeignCalls)).toEqual([]);
+                expect(await readDisposition()).toMatchObject(disposition);
 
                 const otherKeyPath = '/v1/kv/' + encodeURIComponent('workspace:unrelated');
                 for (const actionId of ['usage.sources.discover', 'usage.sources.get', 'usage.sources.dismiss']) {
@@ -10841,6 +10852,12 @@ describe("external Action execution authorization", () => {
                     method: 'POST', path: '/v1/kv', body, privateKey: fixture.keyPair.secretKey,
                 }) });
                 expect(deniedWrite.statusCode).toBe(401);
+                const deniedClear = await app.inject({ method: 'POST', url: '/v1/kv', payload: body, headers: machineHeaders({
+                    authorizationToken: roots.get('usage.sources.dismiss')!, effectActionId: 'usage.sources.dismiss',
+                    method: 'POST', path: '/v1/kv', body, privateKey: fixture.keyPair.secretKey,
+                }) });
+                expect(deniedClear.statusCode).toBe(401);
+                expect(await readDisposition()).toMatchObject(disposition);
                 const otherMachinePath = '/v1/kv/' + encodeURIComponent(buildUsageSourceDismissalsKvKey('other-machine'));
                 const wrongMachine = await app.inject({ method: 'GET', url: otherMachinePath, headers: machineHeaders({
                     authorizationToken: roots.get('usage.sources.get')!, effectActionId: 'usage.sources.get',
