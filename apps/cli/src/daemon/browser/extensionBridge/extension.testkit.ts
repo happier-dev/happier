@@ -9,6 +9,8 @@ export function createMockChrome() {
   let nextTabId = 10;
   let nextGroupId = 100;
 
+  const groupUpdatedListeners: Array<(group: { id: number; title: string; color: string }) => void> = [];
+  const connectListeners: Array<(port: unknown) => void> = [];
   const debuggerDetachListeners: Array<(source: { tabId?: number }, reason: string) => void> = [];
   const debuggerEventListeners: Array<(source: { tabId?: number }, method: string, params?: unknown) => void> = [];
   const tabUpdatedListeners: Array<(tabId: number, changeInfo: Record<string, unknown>, tab: Record<string, unknown>) => void> = [];
@@ -61,6 +63,7 @@ export function createMockChrome() {
       getManifest: () => ({ version: '0.1.0' }),
       connectNative: vi.fn((_name: string) => nativePort),
       onMessage: { addListener: vi.fn() },
+      onConnect: { addListener: (fn: (port: unknown) => void) => connectListeners.push(fn) },
       lastError: null as null | { message: string },
     },
     tabs: {
@@ -114,6 +117,14 @@ export function createMockChrome() {
         groups.set(groupId, g);
         return g;
       }),
+      get: vi.fn(async (groupId: number) => {
+        const g = groups.get(groupId);
+        if (!g) throw new Error(`Group ${groupId} not found`);
+        return g;
+      }),
+      onUpdated: {
+        addListener: (fn: (group: { id: number; title: string; color: string }) => void) => groupUpdatedListeners.push(fn),
+      },
     },
     debugger: {
       attach: vi.fn(async () => {}),
@@ -177,6 +188,19 @@ export function createMockChrome() {
       debuggerDetachListeners.forEach((fn) => fn({ tabId }, reason)),
     emitDebuggerEvent: (tabId: number, method: string, params?: unknown) =>
       debuggerEventListeners.forEach((fn) => fn({ tabId }, method, params)),
+    recolorGroup: (groupId: number, color: string) => {
+      const group = { ...groups.get(groupId)!, color };
+      groups.set(groupId, group);
+      groupUpdatedListeners.forEach((fn) => fn(group));
+    },
+    /** Opens the toolbar popup's live port; returns the popup's close. */
+    openPopup: (onMessage: (message: unknown) => void) => {
+      let close = () => {};
+      const port = { name: 'happier-popup', postMessage: onMessage,
+        onDisconnect: { addListener: (fn: () => void) => { close = fn; } } };
+      connectListeners.forEach((fn) => fn(port));
+      return () => close();
+    },
     emitTabUpdated: (tabId: number, changeInfo: Record<string, unknown>) => {
       const tab = tabs.get(tabId) ?? { id: tabId, url: 'https://example.com', groupId: -1 };
       tabUpdatedListeners.forEach((fn) => fn(tabId, changeInfo, tab));

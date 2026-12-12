@@ -2254,6 +2254,35 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         adapter.dispose();
     });
 
+    it('keeps a Chrome tab\'s last picture after the tab closes and its source retires', async () => {
+        const chromeView: BrowserControlViewState = { ...view, adapterKind: 'userBrowserExtension' };
+        boundary.views = [daemonView({ v: 1, sourceId: 'browser-view-key-1', sourceKind: 'browser',
+            supportedCodecs: ['image.mjpeg'], inputMode: 'shared', sidebands: [], health: { status: 'available' } }, chromeView)];
+        const { useBrowserStreamedSurfaceRuntime } = await import('./useBrowserStreamedSurfaceRuntime');
+        const hook = await renderHook((current: Readonly<{ view: BrowserControlViewState; refreshKey: string }>) => useBrowserStreamedSurfaceRuntime({
+            ...current, machineId: 'machine_1', serverId,
+        }), { initialProps: { view: chromeView, refreshKey: 'live' } });
+        try {
+            await flushHookEffects({ cycles: 6, turns: 6 });
+            await waitForStreamAdmission();
+            const streamId = hook.getCurrent()?.input?.streamId;
+            if (!streamId) throw new Error('Chrome source was not admitted');
+            const envelope: MachineLiveStreamRelayEnvelopeV1 = { v: 1, sourceMachineId: 'machine_1', targetMachineId: 'machine_1',
+                message: { kind: 'frame', frame: { v: 1, streamId, sequence: 1, timestampMs: 1,
+                    codecId: 'image.mjpeg', payloadKind: 'image_keyframe', payloadEncoding: 'binary_base64',
+                    payloadBase64: 'AQID', payloadSizeBytes: 3 } } };
+            await act(async () => { for (const listener of boundary.listeners) listener(envelope); });
+            const picture = hook.getCurrent()?.playerState?.lastFrameUrl;
+            expect(picture).toBeTruthy();
+            boundary.views = [daemonView(undefined, chromeView)];
+            await hook.rerender({ view: { ...chromeView, loadingState: 'failed', lastError: 'tab_closed',
+                adapterRefreshStatus: 'error', adapterRefreshError: 'tab_closed' }, refreshKey: 'ended' });
+            await flushHookEffects({ cycles: 6, turns: 6 });
+            expect(hook.getCurrent()?.input).toBeNull();
+            expect(hook.getCurrent()?.playerState?.lastFrameUrl).toBe(picture);
+        } finally { await hook.unmount(); }
+    });
+
     it('pauses hidden stream subscriptions while retaining the discovered source and socket across show/hide/show', async () => {
         boundary.views = [daemonView({ v: 1, sourceId: 'browser-view-key-1', sourceKind: 'browser',
             supportedCodecs: ['image.mjpeg'], inputMode: 'shared', sidebands: [], health: { status: 'available' } })];

@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, pressTestInstance } from '@/dev/testkit';
+import { createBrowserRuntimeActionExecutor } from '@/sync/domains/browser/actions/runtimeActionExecutor';
 import { selectBrowserTargetAdapter } from '@/sync/domains/browser/adapters/selection';
 
 vi.mock('@/components/ui/popover', async (importOriginal) =>
@@ -51,8 +52,8 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
             browserName: 'Chrome',
             attachedTabCount: 2,
             groups: [
-              { groupId: 8, title: 'Different Session group', sessionId: 'sess-2', tabCount: 1 },
-              { groupId: 7, title: 'Happier', sessionId: 'sess-1', tabCount: 1 },
+              { browserSessionId: 'sess-2', groupId: 8, title: 'Different Session group', sessionId: 'sess-2', tabCount: 1 },
+              { browserSessionId: 'sess-1', groupId: 7, title: 'happier · Checkout', sessionId: 'sess-1', tabCount: 1 },
             ],
           },
         };
@@ -80,23 +81,22 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
       { machineId: 'machine-1' },
       expect.objectContaining({ surface: 'ui', authority: 'present_user', serverId: 'server-1' }),
     );
-    expect(screen.getTextContent()).toContain('Managed browser (Clean profile)');
+    expect(screen.getTextContent()).toContain('Managed browser');
 
     // Open menu: the connected tab group is named on its option, not repeated in the trigger.
     const trigger = screen.findByTestId('browser-target-switcher-trigger');
     await act(async () => {
       await pressTestInstance(trigger!);
     });
-    expect(screen.getTextContent()).toContain('Happier');
+    expect(screen.getTextContent()).toContain('happier · Checkout · 1 tab · Chrome');
     expect(screen.getTextContent()).not.toContain('Different Session group');
-    expect(screen.getTextContent()).toContain(' · Chrome');
 
     const userOption = screen.findByTestId('browser-target-option-userBrowser');
     await act(async () => {
       await pressTestInstance(userOption!);
     });
     expect(onSelectTarget).toHaveBeenCalledWith('userBrowser');
-    expect(screen.getTextContent()).toContain('Your Chrome tab group (Signed in)');
+    expect(screen.getTextContent()).toContain('Your Chrome tab group Signed in');
 
     // Who drives the page is the presence capsule's (BrowserShellPresence, from the daemon or in-app
     // controller). The switcher never defaults to, or optimistically flips, an "Agent driving" claim:
@@ -104,6 +104,26 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
     expect(screen.findByTestId('browser-target-take-control')).toBeNull();
     expect(screen.findByTestId('browser-target-hand-back')).toBeNull();
     expect(screen.getTextContent()).not.toContain('Agent driving');
+  });
+
+  it('reaches the Machine through the Browser Action route, which names it by the Action target', async () => {
+    // Only the Machine RPC is substituted: the route owner above it refuses a read that names no Machine target.
+    const executeOnMachine = vi.fn(async () => ({ status: 'connected', browserName: 'Chrome', attachedTabCount: 1,
+      groups: [{ browserSessionId: 'sess-1', groupId: 7, title: 'happier · Checkout', sessionId: 'sess-1', tabCount: 1 }] }));
+    const route = createBrowserRuntimeActionExecutor({ executeOnMachine });
+    const screen = await renderScreen(
+      <TestHarness
+        enabled={true}
+        machineId="machine-1"
+        serverId="server-1"
+        sessionId="sess-1"
+        executeAction={async (actionId, input, context) => await route({ actionId, input, context } as Parameters<typeof route>[0])}
+      />,
+    );
+
+    await vi.waitFor(() => expect(executeOnMachine).toHaveBeenCalledTimes(1));
+    await act(async () => { await pressTestInstance(screen.findByTestId('browser-target-switcher-trigger')!); });
+    expect(screen.getTextContent()).toContain('happier · Checkout · 1 tab · Chrome');
   });
 
   it('exposes native host installation when disconnected/not_installed and re-reads status once after install', async () => {

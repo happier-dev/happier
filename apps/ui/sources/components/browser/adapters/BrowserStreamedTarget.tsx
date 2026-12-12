@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Animated, Image, PixelRatio, Platform, View, type LayoutChangeEvent } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { MachineLiveStreamControlSidebandV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/controlV1';
 import type { BrowserEventBatchV1 } from '@happier-dev/protocol/browser/events/v1';
 import { BrowserInputModifierV1Schema, type BrowserInputEventV1, type BrowserInteractionStateV1 } from '@happier-dev/protocol/browser/input/v1';
@@ -23,6 +23,9 @@ import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionE
 import { showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import { t } from '@/text';
 import type { BrowserDaemonControlDispatchClientResult } from '@/sync/domains/browser/control/machineRpc';
+import { Icon } from '@/components/ui/icons/Icon';
+import type { ChromeTabEnd } from '@/sync/domains/browser/control/chromeTabEnd';
+import { useRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 
 import { BrowserFrameStatusCapsule } from '../frame/BrowserFrameStatusCapsule';
 import { BrowserPageInteractions } from '../streamed/BrowserPageInteractions';
@@ -43,6 +46,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         flex: 1,
         minHeight: 0,
     },
+    noPicture: {
+        flex: 1,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
     pictureFrame: {
         position: 'absolute',
     },
@@ -55,6 +63,13 @@ const stylesheet = StyleSheet.create((theme) => ({
         position: 'absolute',
         borderWidth: StyleSheet.hairlineWidth,
         borderColor: theme.colors.border.default,
+        pointerEvents: 'none',
+    },
+    // The person drives this page: an ink edge around it says so from anywhere in the pane.
+    controlRing: {
+        ...StyleSheet.absoluteFill,
+        borderWidth: 2,
+        borderColor: theme.colors.text.primary,
         pointerEvents: 'none',
     },
     // The phone keyboard's host: focusable and present (a hidden input cannot summon a keyboard), but
@@ -158,15 +173,19 @@ export function containRect(
 
 /** A kept last frame is not the live page: it recedes while the status capsule says why (lab ST). */
 const STALE_PICTURE_OPACITY = 0.72;
+/** A page whose browser ended is a memory, not a page to read: it steps further back than a reconnecting one. */
+const ENDED_PICTURE_OPACITY = 0.45;
+type PictureStanding = 'live' | 'stalled' | 'ended';
+const PICTURE_OPACITY: Record<PictureStanding, number> = { live: 1, stalled: STALE_PICTURE_OPACITY, ended: ENDED_PICTURE_OPACITY };
 
 /**
  * The picture's presence: the first frame fades up out of the connecting card instead of popping in,
  * and a kept last frame recedes and returns on the standard curve. Reduced motion: it simply shows.
  */
-function usePictureOpacity(stalled: boolean): Animated.Value {
+function usePictureOpacity(standing: PictureStanding): Animated.Value {
     const reducedMotion = useReducedMotionPreference();
     const [opacity] = React.useState(() => new Animated.Value(reducedMotion ? 1 : 0));
-    const target = stalled ? STALE_PICTURE_OPACITY : 1;
+    const target = PICTURE_OPACITY[standing];
     React.useEffect(() => {
         if (reducedMotion) {
             opacity.setValue(target);
@@ -219,14 +238,35 @@ export function BrowserStreamedConnecting(props: Readonly<{ testID: string; titl
 }
 
 function StreamedPicture(props: Readonly<{
-    stalled: boolean;
+    standing: PictureStanding;
     /** Where the page is drawn once its shape is known; the player then fills exactly that rect. */
     frame: Readonly<{ left: number; top: number; width: number; height: number }> | null;
     children: React.ReactNode;
 }>): React.ReactElement {
-    const opacity = usePictureOpacity(props.stalled);
+    const opacity = usePictureOpacity(props.standing);
     const opacityStyle = React.useMemo(() => ({ opacity }), [opacity]);
     return <Animated.View style={[props.frame ? [stylesheet.pictureFrame, props.frame] : stylesheet.picture, opacityStyle]}>{props.children}</Animated.View>;
+}
+
+/** An ended tab this device never had a picture of; the footer under it says what happened. */
+function NoLastPicture(): React.ReactElement {
+    const { theme } = useUnistyles();
+    return <View style={stylesheet.noPicture}><Icon name="browsers" size={24} color={theme.colors.text.tertiary} /></View>;
+}
+
+/** What the page was and how long ago it was seen, over the last picture of a Chrome tab that ended. */
+function ChromeTabEndCapsule(props: Readonly<{
+    end: ChromeTabEnd;
+    lastFrameAtMs: number;
+    phone: boolean;
+    action?: Readonly<{ label: string; onPress: () => void }>;
+    testID: string;
+}>): React.ReactElement {
+    const time = useRelativeTime(props.lastFrameAtMs);
+    return <BrowserFrameStatusCapsule testID={props.testID} action={props.action}
+        text={props.end !== 'tabClosed' ? t('browserPresence.stream.lastFrame', { time })
+            : props.phone ? t('browserPresence.chromeEnd.tabClosed')
+            : t('browserPresence.stream.tabClosedLastFrame', { time })} />;
 }
 
 /**
@@ -319,7 +359,9 @@ type StreamSurfaceState =
     | 'connecting'
     | 'live'
     | 'stalled'
-    | 'ended';
+    | 'ended'
+    /** A Chrome tab ended; its last picture stays, marked as one. */
+    | 'lastPicture';
 
 function hasRenderableFrame(state: BrowserStreamedSurfaceRuntime['playerState']): boolean {
     if (!state) return false;
@@ -366,6 +408,10 @@ export function BrowserStreamedTarget(props: Readonly<{
     agentless?: boolean;
     onOpenPageHere?: () => void;
     onClosePage?: () => void;
+    /** The Chrome tab this view showed ended: its last picture stays, and the pane's footer says what to do. */
+    chromeTabEnd?: Readonly<{ end: ChromeTabEnd;
+        /** Given only where no footer stands under the picture (the floating Session viewer). */
+        title?: string; detail?: string; action?: Readonly<{ label: string; onPress: () => void }> }> | null;
     /**
      * Where the page is drawn while the picture is up (`null` otherwise). The frame is fitted with
      * `contain`, so the agent cursor and viewer input both map through this one rect.
@@ -378,9 +424,11 @@ export function BrowserStreamedTarget(props: Readonly<{
     testID: string;
 }>): React.ReactElement {
     const playerState = props.runtime?.playerState ?? null;
-    const surfaceState = props.runtime?.terminal ? 'unavailable' : resolveBrowserStreamedSurfaceState(playerState);
+    const chromeTabEnd = props.chromeTabEnd ?? null;
+    const surfaceState: StreamSurfaceState = chromeTabEnd && playerState?.lastFrameUrl ? 'lastPicture'
+        : props.runtime?.terminal ? 'unavailable' : resolveBrowserStreamedSurfaceState(playerState);
     const machineName = props.runtime?.machineName ?? null;
-    const pictureUp = surfaceState === 'live' || surfaceState === 'stalled';
+    const pictureUp = surfaceState === 'live' || surfaceState === 'stalled' || surfaceState === 'lastPicture';
     const [viewport, setViewport] = React.useState<Readonly<{ width: number; height: number }> | null>(null);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
         const { width, height } = event.nativeEvent.layout;
@@ -442,6 +490,14 @@ export function BrowserStreamedTarget(props: Readonly<{
     }, [onPageRectChange, fillsPane, viewport, pageRect?.x, pageRect?.y, pageRect?.width, pageRect?.height, frameSize, pageShape?.width, pageShape?.height]); // eslint-disable-line react-hooks/exhaustive-deps
     React.useEffect(() => () => onPageRectChange?.(null), [onPageRectChange]);
 
+    if (chromeTabEnd && surfaceState !== 'lastPicture') {
+        return (
+            <View testID={`${props.testID}-chrome-ended`} style={stylesheet.root}>
+                {chromeTabEnd.title ? <SurfaceStateCard kind="unavailable" iconName="browsers" title={chromeTabEnd.title} reason={chromeTabEnd.detail}
+                    action={chromeTabEnd.action} /> : <NoLastPicture />}
+            </View>
+        );
+    }
     if (surfaceState === 'connecting' || (props.runtime?.connecting && !props.runtime.terminal && surfaceState === 'unavailable')) {
         return (
             <BrowserStreamedConnecting
@@ -506,7 +562,7 @@ export function BrowserStreamedTarget(props: Readonly<{
                     <BrowserStreamInput input={input} viewport={viewport} content={pageRect} controls={controls} keyboard={keyboardActions}
                         onRemoteActionsChange={onRemoteActionsChange} probeEditable={phone} testID={`${props.testID}-input`} />
                 ) : null}>
-            <StreamedPicture stalled={surfaceState === 'stalled'}
+            <StreamedPicture standing={surfaceState === 'stalled' ? 'stalled' : surfaceState === 'lastPicture' ? 'ended' : 'live'}
                 frame={pageRect && pageShape ? { left: pageRect.x, top: pageRect.y, width: pageRect.width, height: pageRect.height } : null}>
                 <LiveStreamPlayer
                     testID={`${props.testID}-player`}
@@ -519,6 +575,11 @@ export function BrowserStreamedTarget(props: Readonly<{
             </StreamedPicture>
             {letterboxed && pageRect ? <View style={[stylesheet.letterboxEdge, {left: pageRect.x, top: pageRect.y, width: pageRect.width, height: pageRect.height}]}
                 testID={`${props.testID}-letterbox`} /> : null}
+            {props.humanInControl === true && !otherViewerControls && surfaceState === 'live' ? (
+                <View style={[stylesheet.controlRing, letterboxed && pageRect ? { right: undefined, bottom: undefined,
+                    left: pageRect.x, top: pageRect.y, width: pageRect.width, height: pageRect.height } : null]}
+                    testID={`${props.testID}-control-ring`} />
+            ) : null}
             </RemoteViewerStage>
             {phone && controlling && sendInput ? (
                 <TextInput ref={keyboard.inputRef} {...keyboard.sentinelProps} style={stylesheet.keyboardSentinel}
@@ -544,6 +605,10 @@ export function BrowserStreamedTarget(props: Readonly<{
                 text={t('browserPresence.stream.stalled')}
                 busy
             />
+            {chromeTabEnd && playerState.lastFrameAtMs !== undefined ? (
+                <ChromeTabEndCapsule end={chromeTabEnd.end} lastFrameAtMs={playerState.lastFrameAtMs} phone={phone}
+                    action={chromeTabEnd.action} testID={`${props.testID}-last-picture-note`} />
+            ) : null}
         </View>
     );
 }

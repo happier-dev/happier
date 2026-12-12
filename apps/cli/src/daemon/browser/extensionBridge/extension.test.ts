@@ -258,7 +258,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     }
   });
 
-  it('hands a cancelled tab back only when the person explicitly selects that target', async () => {
+  it('hands a cancelled tab back only when the person selects its group', async () => {
     const mock = createMockChrome();
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
     const controller = createExtensionController(mock.chrome);
@@ -275,13 +275,13 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     mock.emitDebuggerDetach(10, 'canceled_by_user');
     await expect(mock.sendPopupMessage({ kind: 'popup_status' })).resolves.toMatchObject({
       attachedCount: 0,
-      pausedNotice: { targetId: 'tab-10' },
+      groups: [{ browserSessionId: 'browser-session', pausedTabCount: 1 }],
     });
     expect(controller.getAttachedTabs().size).toBe(0);
-    await expect(mock.sendPopupMessage({ kind: 'popup_handback', targetId: 'tab-11' })).resolves.toMatchObject({
+    await expect(mock.sendPopupMessage({ kind: 'popup_handback', groupKey: 'another-session' })).resolves.toMatchObject({
       ok: false, errorCode: 'debugger_detached',
     });
-    await expect(mock.sendPopupMessage({ kind: 'popup_handback', targetId: 'tab-10' })).resolves.toEqual({ ok: true });
+    await expect(mock.sendPopupMessage({ kind: 'popup_handback', groupKey: 'browser-session' })).resolves.toEqual({ ok: true });
     expect(mock.postedNativeMessages).toContainEqual(expect.objectContaining({
       kind: 'tab_lifecycle',
       event: 'attached',
@@ -293,7 +293,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(controller.getAttachedTabs().get(10)).toMatchObject({ mine: true, ownerSessionId: 'browser-session' });
     const status = await mock.sendPopupMessage({ kind: 'popup_status' });
     expect(status).toMatchObject({ attachedCount: 1 });
-    expect(status).not.toHaveProperty('pausedNotice');
+    expect((status as { groups: unknown[] }).groups[0]).not.toHaveProperty('pausedTabCount');
   });
 
   it('opens Happier Desktop directly from the popup through its registered protocol', () => {
@@ -1580,14 +1580,11 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
 });
 
 describe('apps/browser-extension popup visual craft & state contracts (VISUAL-LAB-EXTENSION-POPUP-1210)', () => {
-  it('popup.html and popup.css match the 360px Design Lab structure, tokens, and controls', () => {
+  it('popup.html and popup.css match the 360px Design Lab structure and controls', () => {
     const html = readFileSync(join(EXTENSION_DIR, 'popup.html'), 'utf8');
     const css = readFileSync(join(EXTENSION_DIR, 'popup.css'), 'utf8');
 
     expect(css).toContain('width: 360px;');
-    expect(css).toContain('#191717');
-    expect(css).toContain('#EFEFEF');
-    expect(css).not.toContain('#d97706');
 
     expect(html).toContain('id="groupsSection"');
     expect(html).toContain('id="connectSection"');
@@ -1601,14 +1598,14 @@ describe('apps/browser-extension popup visual craft & state contracts (VISUAL-LA
     expect(html).toContain('id="openHappierBtn"');
   });
 
-  it('groupAttachedTabs keeps Browser groups distinct when they share a capture Session', async () => {
-    const { groupAttachedTabs } = await import('../../../../../browser-extension/popup.js');
+  it('keeps Browser groups distinct when they share a capture Session', async () => {
+    const { presentTabGroups } = await import('../../../../../browser-extension/popup.js');
+    const now = 1_000_000_000;
 
-    const groups = groupAttachedTabs([
-      { groupKey: 'browser-auth', targetId: 'tab-1', sessionId: 'sess-1', sessionLabel: 'Auth refactor', mine: true, color: 'blue', status: 'working', activity: 'clicking “Sign in”' },
-      { groupKey: 'browser-auth', targetId: 'tab-2', sessionId: 'sess-1', sessionLabel: 'Auth refactor', mine: true, color: 'blue', status: 'working', activity: 'clicking “Sign in”' },
-      { groupKey: 'browser-billing', targetId: 'tab-3', sessionId: 'sess-1', sessionLabel: 'Billing QA', mine: false, color: 'orange', status: 'idle', activity: 'last step 8 min ago' },
-    ]);
+    const groups = presentTabGroups([
+      { browserSessionId: 'browser-auth', groupId: 1, sessionId: 'sess-1', title: 'happier · Auth refactor', tabCount: 2, color: 'blue', lastStep: { kind: 'click', target: 'Sign in', at: now - 2_000 } },
+      { browserSessionId: 'browser-billing', groupId: 2, sessionId: 'sess-1', title: 'happier · Billing QA', tabCount: 1, color: 'orange', lastStep: { kind: 'scroll', at: now - 8 * 60_000 } },
+    ], now);
 
     expect(groups).toHaveLength(2);
     expect(groups[0]).toMatchObject({
@@ -1636,13 +1633,13 @@ describe('apps/browser-extension popup visual craft & state contracts (VISUAL-LA
   it('derivePopupViewModel distinguishes connected populated, empty, offline, policy-denied, and Firefox capture-only states', async () => {
     const { derivePopupViewModel } = await import('../../../../../browser-extension/popup.js');
 
-    const offline = derivePopupViewModel({ connected: false, supportsCdpAutomation: true, attachedTabs: [] }, { destination: 'active_session' });
+    const offline = derivePopupViewModel({ connected: false, supportsCdpAutomation: true }, { destination: 'active_session' });
     expect(offline.mode).toBe('offline');
     expect(offline.connectionText).toBe('Not connected');
     expect(offline.captureDisabled).toBe(true);
     expect(offline.privacyText).toContain('stay in Chrome');
 
-    const empty = derivePopupViewModel({ connected: true, supportsCdpAutomation: true, machineLabel: 'MacBook Pro', attachedTabs: [] }, { destination: 'active_session' });
+    const empty = derivePopupViewModel({ connected: true, supportsCdpAutomation: true, machineLabel: 'MacBook Pro', groups: [] }, { destination: 'active_session' });
     expect(empty.mode).toBe('empty');
     expect(empty.connectionText).toBe('Connected · MacBook Pro');
     expect(empty.captureDisabled).toBe(false);
@@ -1652,20 +1649,15 @@ describe('apps/browser-extension popup visual craft & state contracts (VISUAL-LA
         connected: true,
         supportsCdpAutomation: true,
         machineLabel: 'MacBook Pro',
-        policyNotice: {
-          tone: 'error',
-          title: 'Can’t control the Settings tab',
-          body: 'Chrome keeps its own pages off-limits to extensions. The agent skipped it.',
-        },
-        attachedTabs: [{ targetId: 'tab-1', sessionLabel: 'Auth refactor', mine: true, status: 'skipped', skippedCount: 1 }],
+        groups: [{ browserSessionId: 'browser-auth', groupId: 1, title: 'happier · Auth refactor', tabCount: 2,
+          skippedTabs: [{ tabId: 4, title: 'Settings', reason: 'browser_page' }] }],
       },
       { destination: 'side_chat' },
     );
     expect(errored.mode).toBe('groups');
-    expect(errored.notice?.tone).toBe('error');
-    expect(errored.notice?.title).toContain('Settings');
+    expect(errored.notices[0]).toMatchObject({ tone: 'error', title: expect.stringContaining('Settings') });
 
-    const firefox = derivePopupViewModel({ connected: true, supportsCdpAutomation: false, attachedTabs: [] }, { destination: 'active_session' });
+    const firefox = derivePopupViewModel({ connected: true, supportsCdpAutomation: false }, { destination: 'active_session' });
     expect(firefox.mode).toBe('capture_only');
     expect(firefox.connectionText).toContain('Capture only');
     expect(firefox.captureDisabled).toBe(false);
@@ -1715,19 +1707,19 @@ describe('apps/browser-extension popup visual craft & state contracts (VISUAL-LA
     });
 
     expect(popupStatus).not.toBeNull();
-    const attachedList = (popupStatus as unknown as { attachedTabs: Array<Record<string, unknown>> }).attachedTabs;
-    expect(attachedList).toHaveLength(2);
-    expect(attachedList[0]).toMatchObject({
-      targetId: 'tab-71',
-      groupKey: 'browser_surface:details:browser_launchpad',
-      sessionLabel: 'Design Review',
+    const { groups } = popupStatus as unknown as { groups: Array<Record<string, unknown>> };
+    expect(groups).toHaveLength(2);
+    expect(groups[0]).toMatchObject({
+      browserSessionId: 'browser_surface:details:browser_launchpad',
+      title: 'happier · Design Review',
+      tabCount: 1,
     });
-    expect(attachedList[0]).not.toHaveProperty('sessionId');
-    expect(attachedList[1]).toMatchObject({
-      targetId: 'tab-72',
-      groupKey: 'browser_surface:session:design_review',
+    expect(groups[0]).not.toHaveProperty('sessionId');
+    expect(groups[1]).toMatchObject({
+      browserSessionId: 'browser_surface:session:design_review',
       sessionId: 'sess-canonical-beta',
-      sessionLabel: 'Design Review',
+      title: 'happier · Design Review',
+      tabCount: 1,
     });
 
     const { derivePopupViewModel, resolveDestinationOptions } = await import('../../../../../browser-extension/popup.js');
@@ -1761,7 +1753,7 @@ describe('apps/browser-extension popup visual craft & state contracts (VISUAL-LA
       {
         connected: true,
         supportsCdpAutomation: true,
-        attachedTabs: [{ targetId: 'tab-99', groupKey: 'unscoped-session-1', sessionLabel: 'Custom Label', mine: false }],
+        groups: [{ browserSessionId: 'unscoped-session-1', groupId: 9, title: 'happier · Custom Label', tabCount: 1 }],
       },
       { destination: 'active_session' },
     );

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { act } from 'react-test-renderer';
 import { renderScreen, pressTestInstance } from '@/dev/testkit';
@@ -12,59 +12,54 @@ vi.mock('@/components/ui/popover', async (importOriginal) =>
   }),
 );
 
+const device = vi.hoisted(() => ({ type: 'desktop' as 'desktop' | 'phone' }));
+vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/utils/platform/responsive')>(), useDeviceType: () => device.type,
+}));
+const navigation = vi.hoisted(() => ({ navigateToSession: vi.fn(async () => undefined) }));
+vi.mock('@/hooks/session/useNavigateToSession', () => ({ useNavigateToSession: () => navigation.navigateToSession }));
+afterEach(() => { device.type = 'desktop'; navigation.navigateToSession.mockClear(); });
+
 const { BrowserTargetSwitcher } = await import('./BrowserTargetSwitcher');
 
+const group = { title: 'happier · Auth refactor', tabCount: 3, color: 'blue' as const };
+
+async function open(props: Partial<React.ComponentProps<typeof BrowserTargetSwitcher>>) {
+  const screen = await renderScreen(<BrowserTargetSwitcher selectedTarget="userBrowser" extensionConnected onSelectTarget={vi.fn()} {...props} />);
+  const trigger = screen.getTextContent();
+  await act(async () => { await pressTestInstance(screen.findByTestId('browser-target-switcher-trigger')!); });
+  return { screen, trigger };
+}
+
 describe('BrowserTargetSwitcher', () => {
-  it('renders Your Chrome tab group (Signed in) and Managed browser (Clean profile) with consequence lines and zero-host-permission footer', async () => {
+  it('names the browser and whose sign-ins it has, then says in the menu where each choice goes', async () => {
     const onSelectTarget = vi.fn();
-    const screen = await renderScreen(
-      <BrowserTargetSwitcher
-        selectedTarget="userBrowser"
-        extensionConnected={true}
-        onSelectTarget={onSelectTarget}
-      />,
-    );
-
-    // Open target switcher menu
-    const trigger = screen.findByTestId('browser-target-switcher-trigger');
-    expect(trigger).toBeTruthy();
-    await act(async () => {
-      await pressTestInstance(trigger!);
-    });
-
-    const text = screen.getTextContent();
-    expect(text).toContain('Where the agent browses');
-    expect(text).toContain('Your Chrome tab group (Signed in)');
-    expect(text).toContain('Managed browser (Clean profile)');
-    expect(text).toMatch(/zero host permissions/i);
+    const { screen, trigger } = await open({ group, machineName: 'MacBook Pro', browserName: 'Chromium', onSelectTarget });
+    expect(trigger).toContain('Your Chrome tab group');
+    expect(trigger).toContain('Signed in');
+    expect(trigger).not.toContain('Auth refactor');
+    expect(screen.getTextContent()).toContain('happier · Auth refactor · 3 tabs · Chromium · MacBook Pro');
+    expect(screen.getTextContent()).toContain('Clean profile on MacBook Pro');
     expect(screen.findByTestId('browser-target-option-userBrowser-check')).not.toBeNull();
     expect(screen.findByTestId('browser-target-option-managed-check')).toBeNull();
-
-    const managedOption = screen.findByTestId('browser-target-option-managed');
-    expect(managedOption).toBeTruthy();
-    await act(async () => {
-      await pressTestInstance(managedOption!);
-    });
+    expect(screen.findByTestId('browser-target-all-groups')).toBeNull();
+    await act(async () => { await pressTestInstance(screen.findByTestId('browser-target-option-managed')!); });
     expect(onSelectTarget).toHaveBeenCalledWith('managed');
   });
 
-  it('names the target once in the trigger and keeps the tab group name for the open menu', async () => {
-    const screen = await renderScreen(
-      <BrowserTargetSwitcher
-        selectedTarget="userBrowser"
-        extensionConnected={true}
-        groupLabel="Happier · Fix checkout"
-        onSelectTarget={vi.fn()}
-      />,
-    );
+  it('offers Connect Chrome instead of a browser it cannot reach', async () => {
+    const onInstallHost = vi.fn();
+    const { screen, trigger } = await open({ extensionConnected: false, bridgeStatus: 'disconnected', onInstallHost });
+    expect(trigger).toContain('Not connected');
+    expect(screen.findByTestId('browser-target-option-userBrowser')!.props.disabled).toBe(true);
+    await act(async () => { await pressTestInstance(screen.findByTestId('browser-target-install-host')!); });
+    expect(onInstallHost).toHaveBeenCalledOnce();
+  });
 
-    const trigger = screen.findByTestId('browser-target-switcher-trigger');
-    expect(screen.getTextContent()).toContain('Your Chrome tab group (Signed in)');
-    expect(screen.getTextContent()).not.toContain('Happier · Fix checkout');
-
-    await act(async () => {
-      await pressTestInstance(trigger!);
-    });
-    expect(screen.getTextContent()).toContain('Happier · Fix checkout');
+  it('leads a phone to every tab group of the Machine, since it has no extension popup', async () => {
+    device.type = 'phone';
+    const { screen } = await open({ group, session: { id: 'session_1', serverId: 'home_1' } });
+    await act(async () => { await pressTestInstance(screen.findByTestId('browser-target-all-groups')!); });
+    expect(navigation.navigateToSession).toHaveBeenCalledWith('session_1', { serverId: 'home_1', suffix: '/tab-groups' });
   });
 });

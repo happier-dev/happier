@@ -1,17 +1,10 @@
 import * as React from 'react';
-import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
-import { BrowserBridgeStatusResultV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
 
+import { useBrowserBridgeStatus, type BrowserBridgeActionExecutor } from '../tabGroups/useBrowserBridgeStatus';
 import type {
     BrowserTargetChoice,
     BrowserTargetSwitcherProps,
 } from './BrowserTargetSwitcher';
-
-export type BrowserTargetSwitcherActionExecutor = (
-    actionId: ActionId,
-    input: unknown,
-    context?: ActionExecutorContext,
-) => Promise<ActionExecuteResult | unknown>;
 
 export type UseBrowserTargetSwitcherPropsInput = Readonly<{
     enabled: boolean;
@@ -20,80 +13,23 @@ export type UseBrowserTargetSwitcherPropsInput = Readonly<{
     sessionId?: string | null;
     initialTarget?: BrowserTargetChoice;
     onSelectTarget?: (target: BrowserTargetChoice) => void;
-    executeAction?: BrowserTargetSwitcherActionExecutor;
+    executeAction?: BrowserBridgeActionExecutor;
 }>;
-
-function unwrapBridgeStatus(raw: unknown) {
-    const candidate = raw && typeof raw === 'object' && 'ok' in raw && (raw as { ok: unknown }).ok === true && 'result' in raw
-        ? (raw as { result: unknown }).result
-        : raw;
-    const parsed = BrowserBridgeStatusResultV1Schema.safeParse(candidate);
-    return parsed.success ? parsed.data : null;
-}
 
 /**
  * Live producer for `BrowserSurfaceHost`'s `targetSwitcher` prop (BR-C4).
  *
- * Performs a single `browser.bridge.status` read when the Browser surface is open and enabled
- * (zero timers, zero idle polling when closed/hidden). Supports switching between the user's
- * signed-in browser tab group and the managed clean profile, installing the native messaging
- * host on demand. Who controls the page is not this producer's: the presence capsule
- * (`BrowserShellPresence`) projects it from the daemon or in-app controller and owns Take control /
- * Hand back, so the header never claims an owner a page does not have.
+ * Supports switching between the user's signed-in browser tab group and the managed clean profile, installing the
+ * native messaging host on demand. The bridge's facts are `useBrowserBridgeStatus`'s. Who controls the page is not
+ * this producer's: the presence capsule (`BrowserShellPresence`) projects it from the daemon or in-app controller and
+ * owns Take control / Hand back, so the header never claims an owner a page does not have.
  */
 export function useBrowserTargetSwitcherProps(
     input: UseBrowserTargetSwitcherPropsInput,
 ): BrowserTargetSwitcherProps | null {
-    const machineId = input.machineId?.trim() ?? '';
-    const serverId = input.serverId?.trim() ?? '';
     const sessionId = input.sessionId?.trim() ?? '';
-    const active = input.enabled && machineId.length > 0;
-    const actionContext = React.useMemo<ActionExecutorContext>(() => ({
-        surface: 'ui',
-        authority: 'present_user',
-        ...(sessionId ? { defaultSessionId: sessionId } : {}),
-        ...(serverId ? { serverId } : {}),
-        targetMachineId: machineId,
-    }), [machineId, serverId, sessionId]);
-
-    const [bridge, setBridge] = React.useState<ReturnType<typeof unwrapBridgeStatus>>(null);
+    const { active, bridge, installHost } = useBrowserBridgeStatus(input);
     const [selectedTarget, setSelectedTarget] = React.useState<BrowserTargetChoice>(input.initialTarget ?? 'managed');
-
-    const runAction = React.useCallback<BrowserTargetSwitcherActionExecutor>(
-        async (actionId, actionInput, context) => {
-            if (input.executeAction) {
-                return await input.executeAction(actionId, actionInput, context);
-            }
-            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-            return await createDefaultActionExecutor().execute(actionId, actionInput, context);
-        },
-        [input.executeAction],
-    );
-
-    const refreshStatus = React.useCallback(
-        async (isCancelled?: () => boolean) => {
-            if (!active) return;
-            try {
-                const raw = await runAction('browser.bridge.status', { machineId }, actionContext);
-                if (isCancelled?.()) return;
-                setBridge(unwrapBridgeStatus(raw));
-            } catch {
-                if (isCancelled?.()) return;
-                setBridge(null);
-            }
-        },
-        [actionContext, active, machineId, runAction],
-    );
-
-    React.useEffect(() => {
-        if (!active) return;
-        let cancelled = false;
-        void refreshStatus(() => cancelled);
-        return () => {
-            cancelled = true;
-        };
-    }, [active, refreshStatus]);
-
     const handleSelectTarget = React.useCallback(
         (target: BrowserTargetChoice) => {
             setSelectedTarget(target);
@@ -102,17 +38,6 @@ export function useBrowserTargetSwitcherProps(
         [input.onSelectTarget],
     );
 
-    const handleInstallHost = React.useCallback(() => {
-        if (!active) return;
-        void (async () => {
-            try {
-                await runAction('browser.bridge.installHost', { machineId }, actionContext);
-            } finally {
-                await refreshStatus();
-            }
-        })();
-    }, [actionContext, active, machineId, refreshStatus, runAction]);
-
     return React.useMemo<BrowserTargetSwitcherProps | null>(() => {
         if (!active) return null;
         return {
@@ -120,16 +45,10 @@ export function useBrowserTargetSwitcherProps(
             extensionConnected: bridge?.status === 'connected',
             bridgeStatus: bridge?.status ?? 'disconnected',
             browserName: bridge?.browserName,
-            groupLabel: bridge?.groups?.find((group) => group.sessionId === sessionId)?.title ?? null,
+            group: bridge?.groups?.find((group) => group.sessionId === sessionId) ?? null,
+            session: sessionId ? { id: sessionId, serverId: input.serverId?.trim() || null } : null,
             onSelectTarget: handleSelectTarget,
-            onInstallHost: handleInstallHost,
+            onInstallHost: installHost,
         };
-    }, [
-        active,
-        bridge,
-        handleInstallHost,
-        handleSelectTarget,
-        selectedTarget,
-        sessionId,
-    ]);
+    }, [active, bridge, handleSelectTarget, input.serverId, installHost, selectedTarget, sessionId]);
 }

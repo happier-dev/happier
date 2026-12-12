@@ -120,6 +120,7 @@ export const workspaceRouteFiles: Readonly<Record<string, string>> = {
     "session/[id]/runs": "./(app)/session/[id]/runs.tsx",
     "session/[id]/runs/[runId]": "./(app)/session/[id]/runs/[runId].tsx",
     "session/[id]/sharing": "./(app)/session/[id]/sharing.tsx",
+    "session/[id]/tab-groups": "./(app)/session/[id]/tab-groups.tsx",
     "session/[id]/template": "./(app)/session/[id]/template.tsx",
     "session/[id]/terminal": "./(app)/session/[id]/terminal.tsx",
     "session/[id]/usage": "./(app)/session/[id]/usage.tsx",

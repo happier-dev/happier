@@ -3,6 +3,7 @@ import {
     type HappierPresenceCapsuleCopy,
     type HappierPresenceCapsulePlacement,
     type HappierPresenceCapsuleProps,
+    type HappierPresenceEnded,
 } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import { View } from 'react-native';
@@ -40,6 +41,8 @@ export type BrowserPresenceAgent = Readonly<{
 export type BrowserPresenceCapsuleProps = Readonly<{
     presence: BrowserCopresence;
     agent: BrowserPresenceAgent;
+    /** The browser itself ended (its Chrome tab closed or disconnected): said instead of who controls it. */
+    ended?: HappierPresenceEnded;
     /** Absent when this surface has no route to take control. */
     onTakeControl?: HappierPresenceCapsuleProps['onTakeControl'];
     /** Absent when the owner offers no hand back from this surface. */
@@ -129,6 +132,7 @@ export function BrowserPresenceCapsule(props: BrowserPresenceCapsuleProps): Reac
     return (
         <HappierPresenceCapsule
             presence={props.presence}
+            ended={props.ended}
             copy={copy}
             renderAgentMark={renderAgentMark}
             onTakeControl={props.onTakeControl}
@@ -166,13 +170,13 @@ export function BrowserPresenceFooter(
     const { frameTestID, ...capsule } = props;
     // While this viewer controls the picture with a finger, its touch bar carries "You have control · Hand back";
     // the footer then draws no second band under it.
-    const human = capsule.presence.kind === 'human';
+    const human = capsule.presence.kind === 'human' && !capsule.ended;
     const { onHandBack, humanTitle } = capsule;
     const offer = React.useMemo(() => (human && onHandBack ? {
         title: humanTitle ?? t('browserPresence.youHaveControl'), label: t('browserPresence.handBack'), onPress: onHandBack,
     } : null), [human, humanTitle, onHandBack]);
     const barHolds = useRemoteViewerHandBackOffer(offer);
-    if (capsule.presence.kind === 'idle' || barHolds) return null;
+    if (!capsule.ended && (capsule.presence.kind === 'idle' || barHolds)) return null;
     return (
         <View style={footerStyles.footer} testID={frameTestID}>
             <BrowserPresenceCapsule {...capsule} placement="inline" />

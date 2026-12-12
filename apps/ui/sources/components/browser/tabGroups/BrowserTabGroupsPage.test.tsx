@@ -1,0 +1,80 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters/capabilities';
+
+const navigation = vi.hoisted(() => ({ navigateToSession: vi.fn(async () => undefined) }));
+vi.mock('@/hooks/session/useNavigateToSession', () => ({ useNavigateToSession: () => navigation.navigateToSession }));
+// The daemon's live stream is the network boundary: the page only reads its picture and its events.
+const stream = vi.hoisted(() => ({ byGroup: new Map<string, { enabled?: boolean; interactionEnabled?: boolean; onBrowserEvent?: (event: unknown) => void }>() }));
+vi.mock('@/components/browser/streamed/useBrowserStreamedSurfaceRuntime', () => ({
+    useBrowserStreamedSurfaceRuntime: (input: { browserSessionId: string }) => {
+        stream.byGroup.set(input.browserSessionId, input);
+        return { machineName: null, playerState: { lastFrameUrl: `data:image/png;base64,${input.browserSessionId}` } };
+    },
+}));
+afterEach(() => { stream.byGroup.clear(); navigation.navigateToSession.mockClear(); });
+
+const { BrowserTabGroupsPage } = await import('./BrowserTabGroupsPage');
+
+const auth = { browserSessionId: 'session_auth', groupId: 1, sessionId: 'session_auth', title: 'happier · Auth refactor', tabCount: 3, color: 'blue' };
+const billing = { browserSessionId: 'session_billing', groupId: 2, sessionId: 'session_billing', title: 'happier · Billing QA', tabCount: 2 };
+
+async function renderPage(answers: unknown[]) {
+    const executeAction = vi.fn(async (actionId: string) => actionId === 'browser.bridge.status'
+        ? { ok: true, result: answers.length > 1 ? answers.shift() : answers[0] } : { ok: true, result: {} });
+    const screen = await renderScreen(<BrowserTabGroupsPage sessionId="session_auth" serverId="home_1" machineId="machine_1"
+        machineName="MacBook Pro" executeAction={executeAction} />);
+    await flushHookEffects({ cycles: 3, turns: 3 });
+    return { screen, executeAction, reads: () => executeAction.mock.calls.filter(([id]) => id === 'browser.bridge.status').length };
+}
+
+const connected = (groups: readonly unknown[]) => ({ status: 'connected', attachedTabCount: groups.length, groups });
+
+describe('BrowserTabGroupsPage', () => {
+    it('shows every tab group of the Machine with its live page and opens the one pressed', async () => {
+        const { screen } = await renderPage([connected([{ ...auth, lastStep: { kind: 'click', target: 'Sign in', at: Date.now() } }, billing])]);
+        expect(screen.getTextContent()).toContain('Auth refactor 3 tabs · Clicking “Sign in”');
+        expect(screen.getTextContent()).not.toContain('happier · ');
+        expect(screen.findByTestId('browser-tab-group-picture:session_auth')).not.toBeNull();
+        expect(stream.byGroup.get('session_billing')).toMatchObject({ interactionEnabled: false });
+        await screen.pressByTestIdAsync('browser-tab-group:session_billing');
+        expect(navigation.navigateToSession).toHaveBeenCalledWith('session_billing', { serverId: 'home_1' });
+        await screen.unmount();
+    });
+
+    it('re-reads the groups when a page event says they moved, and keeps the last ones when Chrome goes away', async () => {
+        const { screen, reads } = await renderPage([connected([auth]), { status: 'disconnected', attachedTabCount: 0 }]);
+        expect(reads()).toBe(1);
+        await act(async () => { stream.byGroup.get('session_auth')?.onBrowserEvent?.({ kind: 'viewOpened', eventId: 'e', occurredAt: 1,
+            browserSessionId: 'session_auth', viewId: 'tab', platform: 'web', target: { kind: 'externalUrl', targetId: 't', url: 'https://app.test/' },
+            adapterKind: 'userBrowserExtension', engineKind: 'streamedSurface', adapterCapabilities: buildBrowserAdapterCapabilities({
+                adapterKind: 'userBrowserExtension', supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'] }) }); });
+        await flushHookEffects({ cycles: 3, turns: 3 });
+        expect(reads()).toBe(2);
+        expect(screen.findByTestId('browser-tab-groups-offline')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('Auth refactor 3 tabs · last seen');
+        expect(screen.findByTestId('browser-tab-group-picture:session_auth')).not.toBeNull();
+        await screen.unmount();
+    });
+
+    it('watches this Session\'s browser while Chrome has no group, so the first one appears on its own', async () => {
+        const { screen } = await renderPage([connected([])]);
+        expect(screen.findByTestId('browser-tab-groups-empty')).not.toBeNull();
+        expect(stream.byGroup.has('session_auth')).toBe(true);
+        await screen.unmount();
+    });
+
+    it('says the one thing that needs the person: a tab the agent had to skip, or Chrome to connect', async () => {
+        const skipped = await renderPage([connected([{ ...auth, skippedTabs: [{ tabId: 4, title: 'Settings', reason: 'browser_page' }] }])]);
+        expect(skipped.screen.findByTestId('browser-tab-groups-skipped')).not.toBeNull();
+        expect(skipped.screen.getTextContent()).toContain('1 tab skipped');
+        await skipped.screen.unmount();
+        const away = await renderPage([{ status: 'not_installed', attachedTabCount: 0 }]);
+        await away.screen.pressByTestIdAsync('browser-tab-groups-connect');
+        expect(away.executeAction).toHaveBeenCalledWith('browser.bridge.installHost', { machineId: 'machine_1' }, expect.anything());
+        await away.screen.unmount();
+    });
+});

@@ -223,6 +223,10 @@ export function applyBrowserControlEvent(state: BrowserControlState, input: Brow
                 platform: event.platform, adapterKind: event.adapterKind,
                 engineKind: event.engineKind, adapterCapabilities: event.adapterCapabilities,
                 openerViewId: event.openerViewId ?? null,
+                // The same stream opening again is the owner saying it is back (Chrome reconnected, the tab
+                // was handed back): the end it reported no longer holds.
+                ...(view.adapterRefreshStatus === 'error' ? { loadingState: 'ready' as const, lastError: null,
+                    adapterRefreshStatus: 'idle' as const, adapterRefreshError: null } : {}),
             }) : createViewFromOpenedEvent(event);
             if (nextView === view) return state;
             const viewsById = {

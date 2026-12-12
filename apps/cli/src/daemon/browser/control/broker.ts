@@ -59,9 +59,13 @@ export function createBrowserDaemonControlBroker(): BrowserDaemonControlBroker {
   const viewListeners = new Set<Readonly<{ browserSessionId: string; check: (bindingChanged?: boolean) => void }>>();
   let hasRegisteredAdapter = false;
 
-  const listViews = (browserSessionId: string, scope?: BrowserCommandScope) =>
-    [...adapters].flatMap(adapter => [...(adapter.listViews?.(browserSessionId, scope) ?? []),
-      ...(adapter.listTerminalViews?.(browserSessionId, scope) ?? [])]);
+  const listViews = (browserSessionId: string, scope?: BrowserCommandScope) => {
+    const live = [...adapters].flatMap(adapter => adapter.listViews?.(browserSessionId, scope) ?? []);
+    const ended = [...adapters].flatMap(adapter => adapter.listTerminalViews?.(browserSessionId, scope) ?? []);
+    // A view is listed once, for the browser its commands reach.
+    const listed = new Set<string>();
+    return [...live, ...ended].filter(view => !listed.has(view.viewId) && listed.add(view.viewId));
+  };
   const notify = (browserSessionId?: string) => {
     for (const listener of viewListeners) {
       if (!browserSessionId || listener.browserSessionId === browserSessionId) listener.check(Boolean(browserSessionId));
@@ -101,13 +105,16 @@ export function createBrowserDaemonControlBroker(): BrowserDaemonControlBroker {
           message: 'No Browser daemon adapter can open this target. Open workspace-owned targets with browser.workspace.open; a mounted Browser pane is not required.',
         });
       }
+      // One view has one page, so the browser it leaves gives up its identity first.
+      for (const other of adapters) if (other !== adapter) other.releaseView?.(command);
       return normalizeAdapterResult(adapter, command, await adapter.dispatchCommand(command, scope));
     }
 
     const adapter = Array.from(adapters).find((candidate) => candidate.ownsView({
       browserSessionId: command.browserSessionId,
       viewId: command.viewId,
-    }));
+    })) ?? (command.kind === 'closeView' ? Array.from(adapters).find((candidate) =>
+      candidate.listTerminalViews?.(command.browserSessionId, scope).some((view) => view.viewId === command.viewId)) : undefined);
     if (!adapter) {
       return browserCommandDispatchFailure({
         commandId: command.commandId,

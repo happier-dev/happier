@@ -42,7 +42,7 @@ import { BrowserDiagnosticsElementPickerResultV1Schema, type BrowserDiagnosticsE
 import type { ImagePointV1 } from '@happier-dev/protocol';
 import { evaluateBrowserTargetPolicy } from '@/sync/domains/browser/policy/evaluate';
 import { resolveLocalBrowserProfile } from '@/sync/domains/browser/profiles/localBrowserProfile';
-import { resolveExternalUrlTargetFromInput, selectActiveBrowserView } from '@/sync/domains/browser/shell';
+import { resolveBrowserViewPageTarget, resolveExternalUrlTargetFromInput, selectActiveBrowserView } from '@/sync/domains/browser/shell';
 import { resolveBrowserViewIdentityForTarget } from '@/sync/domains/browser/store';
 import { useSession } from '@/sync/domains/state/storage';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
@@ -97,6 +97,9 @@ import { useOptionalCurrentUiContextReader } from '@/components/appShell/current
 import { t } from '@/text';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { isBrowserCloseUnanswered } from '@/sync/domains/browser/control/closeOutcome';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
+import { getSessionName } from '@/utils/sessions/sessionUtils';
 
 type BrowserSurfaceState = Readonly<{
     browserState: BrowserControlState;
@@ -926,10 +929,10 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
     const [targetChoice, setTargetChoice] = React.useState<BrowserTargetChoice>();
     const navigateCurrentTabInPlace = React.useCallback((target: BrowserViewTargetV1, options?: BrowserLaunchpadOpenTargetOptions) => {
         const engineOverride = options?.engineOverride ?? (target.kind === 'externalUrl' ? targetChoice : undefined);
-        const identity = resolveBrowserViewIdentityForTarget(target, {
-            browserSessionId: props.browserSessionId,
-            ...(options?.engineOverride && focusedView ? { viewId: focusedView.viewId } : {}),
-        });
+        // Changing the engine keeps the tab: the same view, in the Browser session that owns it.
+        const identity = resolveBrowserViewIdentityForTarget(target, options?.engineOverride && focusedView
+            ? { browserSessionId: focusedView.browserSessionId, viewId: focusedView.viewId }
+            : { browserSessionId: props.browserSessionId });
         return onCommand({
             kind: 'openView',
             commandId: `browser_command:${identity.viewId}:open:${Date.now()}`,
@@ -945,25 +948,37 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         onCommand,
         props.browserSessionId,
         props.platform,
+        focusedView?.browserSessionId,
         focusedView?.viewId,
         targetChoice,
     ]);
 
     const selectBrowserTarget = React.useCallback(async (choice: BrowserTargetChoice) => {
-        if (focusedView && focusedView.target.kind !== 'externalUrl') return;
         if (focusedView) {
-            const url = focusedView.currentUrl ?? focusedView.pendingUrl ?? focusedView.target.url;
-            const result = await navigateCurrentTabInPlace({ ...focusedView.target, url }, { engineOverride: choice });
-            if (!result.ok) return;
-            const dispatch = BrowserCommandDispatchResultV1Schema.safeParse(result.result);
-            if (!dispatch.success || dispatch.data.status !== 'dispatched') return;
+            // A Machine's preview belongs to its Service; only a page with its own address can move.
+            const page = focusedView.target.kind === 'localServicePreview' ? null : resolveBrowserViewPageTarget(focusedView);
+            if (!page) return;
+            const result = await navigateCurrentTabInPlace(page, { engineOverride: choice });
+            const dispatch = result.ok ? BrowserCommandDispatchResultV1Schema.safeParse(result.result) : null;
+            if (!dispatch?.success || dispatch.data.status !== 'dispatched') {
+                const failure = !result.ok ? result : { ok: false as const, errorCode: dispatch?.success && dispatch.data.status === 'failed'
+                    ? dispatch.data.error.code : 'browser_open_failed', error: 'browser_open_failed' };
+                const presentation = presentActionExecutionFailure(failure, t('browserPresence.chromeEnd.openFailed'), { closedCodesOnly: true });
+                alertActionFailure({ reason: presentation.reason, code: failure.errorCode, context: Object.fromEntries(presentation.technicalDetails
+                    .filter(line => line.key !== 'code').map(line => [line.key, line.value])) });
+                return;
+            }
         }
         setTargetChoice(choice);
     }, [focusedView, navigateCurrentTabInPlace]);
-    const targetSwitcher = props.targetSwitcher && props.applyTargetSwitcherToView
-        ? { ...props.targetSwitcher, selectedTarget: targetChoice ?? props.targetSwitcher.selectedTarget,
-            onSelectTarget: selectBrowserTarget }
-        : props.targetSwitcher;
+    // The page in view says which browser it is in; the last choice speaks only before a page is open.
+    const shownTarget: BrowserTargetChoice | undefined = focusedView?.adapterKind === 'userBrowserExtension' ? 'userBrowser'
+        : hasManagedView ? 'managed' : targetChoice;
+    const targetSwitcher = props.targetSwitcher ? { ...props.targetSwitcher,
+        machineName: props.targetSwitcher.machineName ?? browserMachineName,
+        ...(props.targetSwitcher.session && session ? { session: { ...props.targetSwitcher.session, title: getSessionName(session) } } : {}),
+        ...(props.applyTargetSwitcherToView ? { selectedTarget: shownTarget ?? props.targetSwitcher.selectedTarget,
+            onSelectTarget: selectBrowserTarget } : {}) } : null;
 
     const onOpenTarget = props.onOpenTarget ?? navigateCurrentTabInPlace;
     const resolveContributedAction = React.useMemo(
@@ -1085,6 +1100,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
                 browserProfile={productModels?.browserProfile}
                 navigationEffect={surfaceState.navigationEffect}
                 supplementalDiagnostics={policy.diagnosticsEnabled ? productModels?.supplementalDiagnostics : null}
+                onOpenPageInBrowser={selectBrowserTarget}
                 headerAccessory={targetSwitcher ? <BrowserTargetSwitcher {...targetSwitcher} /> : null}
                 panels={(
                     <BrowserPluginSurfacePlacements

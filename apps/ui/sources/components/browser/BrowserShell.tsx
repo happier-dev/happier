@@ -63,6 +63,7 @@ import type {
 } from '@/sync/domains/plugins/browser/actions';
 import type { PluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/policy';
 import {
+    resolveBrowserViewPageTarget,
     resolveExternalUrlTargetFromInput,
     selectActiveBrowserView,
     selectBrowserToolbarModel,
@@ -108,6 +109,8 @@ import type { BrowserOpenExternalAvailability } from '@/sync/domains/browser/act
 import type { BrowserStreamedPageRect, BrowserStreamedSurfaceRuntime } from './adapters/BrowserStreamedTarget';
 import { BrowserPluginActionPlacements } from './BrowserPluginActionPlacements';
 import { BrowserShellPresence, type BrowserShellAgentPresence } from './copresence/BrowserShellPresence';
+import { presentChromeTabEnd } from './copresence/chromeTabEndPresentation';
+import { readChromeTabEnd } from '@/sync/domains/browser/control/chromeTabEnd';
 import { RemoteViewerHandBackScope } from '@/components/stream/RemoteViewerControlBar';
 import { BrowserFirstUseConnecting } from './streamed/BrowserFirstUseConnecting';
 import type { BrowserSandboxInstallOutcome } from '@/sync/domains/browser/firstUse/browserFirstUse';
@@ -404,6 +407,8 @@ export function BrowserShell(props: Readonly<{
      * top of the pane when available; omitted when null/undefined so ordinary panes stay unchanged.
      */
     headerAccessory?: React.ReactNode;
+    /** Opens the shown page in the person's own Chrome or the managed browser, in this same tab. */
+    onOpenPageInBrowser?: (browser: 'userBrowser' | 'managed') => Promise<unknown>;
     /**
      * Panels that belong to this column (the host's plugin `browserPanel` placements). They render
      * beneath the diagnostics drawer and above the status and bottom bars, and share the column's
@@ -592,16 +597,10 @@ export function BrowserShell(props: Readonly<{
         : null), [openableUrl, neverOpensHere, activeView?.browserSessionId, activeView?.viewId, props.onOpenInSystemBrowser]);
 
     const [toolbarOverflowOpen, setToolbarOverflowOpen] = React.useState(false);
-    const switchUrl = activeView && activeView.target.kind !== 'simulatorPreview'
-        && activeView.target.kind !== 'hostedPluginWeb'
-        ? activeView.currentUrl ?? activeView.pendingUrl
-            ?? (activeView.target.kind === 'externalUrl' ? activeView.target.url : null)
-        : null;
     const engineSwitch = React.useMemo(() => {
-        if (!activeView || !switchUrl || !props.onNavigateInPlace) return null;
+        const target = resolveBrowserViewPageTarget(activeView);
+        if (!activeView || !target || !props.onNavigateInPlace) return null;
         const destination = isDaemonAuthoritativeBrowserView(activeView) ? 'embedded' : 'managed';
-        const target = resolveExternalUrlTargetFromInput(switchUrl);
-        if (!target) return null;
         // Offered only where the engine owner would honour the switch for this page.
         const selection = selectBrowserTargetAdapter({ target, platform: props.platform, engineOverride: destination,
             managedBrowserAvailable: props.managedBrowserAvailable === true,
@@ -612,7 +611,7 @@ export function BrowserShell(props: Readonly<{
         return { destination, onPress: () => {
             void props.onNavigateInPlace?.(target, { platform: props.platform, engineOverride: destination });
         } } as const;
-    }, [activeView, switchUrl, props.platform, props.onNavigateInPlace, props.managedBrowserAvailable,
+    }, [activeView, props.platform, props.onNavigateInPlace, props.managedBrowserAvailable,
         props.desktopWebViewAvailability, props.browserProfile?.profile, props.browserFeatureDecision, props.allowExternalUrlBrowsing]);
     // Lab Q: idle Diagnostics live in ⋯ at every width; the drawer appears only once opened from there.
     const diagnosticsDrawerRef = React.useRef<BrowserDiagnosticsDrawerHandle>(null);
@@ -775,8 +774,7 @@ export function BrowserShell(props: Readonly<{
         onCommand: dispatchViewCommand,
     });
     // Recovery opens the last page through the current-tab owner, not the stopped daemon view.
-    const recoveredUrl = activeView?.target.kind === 'externalUrl' ? activeView.currentUrl ?? activeView.target.url : null;
-    const recoveredPage = React.useMemo(() => recoveredUrl ? resolveExternalUrlTargetFromInput(recoveredUrl) : null, [recoveredUrl]);
+    const recoveredPage = React.useMemo(() => resolveBrowserViewPageTarget(activeView), [activeView]);
     const openStreamedPageHere = React.useCallback(() => {
         if (recoveredPage) props.onNavigateInPlace?.(recoveredPage, { platform: props.platform });
     }, [props.onNavigateInPlace, props.platform, recoveredPage]);
@@ -785,6 +783,19 @@ export function BrowserShell(props: Readonly<{
     // at the top, and the page controls move to a bottom bar in thumb reach. The launchpad is its own
     // page there (lab W): it brings its own address entry, so no browser chrome surrounds it.
     const phone = chromeDensity.density === 'phone';
+    const chromeEnd = readChromeTabEnd(activeView);
+    const [openingPage, setOpeningPage] = React.useState(false);
+    const onOpenPageInBrowser = props.onOpenPageInBrowser;
+    const chromeTabEnd = React.useMemo(() => chromeEnd ? { end: chromeEnd, ...presentChromeTabEnd({
+        end: chromeEnd, machineName: streamedChrome?.machineName ?? null, phone, opening: openingPage,
+        openPageIn: recoveredPage && onOpenPageInBrowser ? browser => {
+            setOpeningPage(true);
+            void onOpenPageInBrowser(browser).finally(() => setOpeningPage(false));
+        } : undefined,
+    }) } : null, [chromeEnd, onOpenPageInBrowser, openingPage, phone, recoveredPage, streamedChrome?.machineName]);
+    // The floating Session viewer draws no footer, so the picture itself says what happened and carries the way back there.
+    const chromeTabEndOverPicture = React.useMemo(() => chromeTabEnd && !inViewer ? { end: chromeTabEnd.end } : chromeTabEnd,
+        [chromeTabEnd, inViewer]);
     const showPhoneChrome = phone && (!showLaunchpad || firstUseConnecting !== null) && !inViewer;
     const touchPrimaryPointer = useHappierTouchPrimaryPointer(Platform.OS);
     const controlMetrics = resolveBrowserChromeControlMetrics(chromeDensity.density, { touch: touchPrimaryPointer });
@@ -1022,6 +1033,7 @@ export function BrowserShell(props: Readonly<{
                         onStreamedPageRectChange={setStreamedPageRect}
                         onOpenStreamedPageHere={recoveredPage && props.onNavigateInPlace ? openStreamedPageHere : undefined}
                         onClosePage={closePage}
+                        chromeTabEnd={chromeTabEndOverPicture}
                         recovery={frameRecovery}
                         agent={props.agent ?? null}
                         nowMs={props.nowMs}
@@ -1046,6 +1058,7 @@ export function BrowserShell(props: Readonly<{
                             ? undefined : props.onCommand}
                         onCheckAgain={props.onCheckAgain}
                         agent={props.agent ?? null}
+                        ended={chromeTabEnd ?? undefined}
                         pageRect={streamedPageRect}
                         viewerControlling={streamedChrome?.viewerControlling ?? null}
                         compact={chromeDensity.collapsed}

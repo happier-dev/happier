@@ -210,7 +210,9 @@ export default function BrowserWorkflowsDevScreen() {
                             selectedTarget={selectedTarget}
                             extensionConnected={true}
                             bridgeStatus="connected"
-                            groupLabel="happier · Auth refactor · 3 tabs"
+                            group={{ title: 'happier · Auth refactor', tabCount: 3, color: 'blue' }}
+                            session={{ id: 'session_auth', title: 'Auth refactor' }}
+                            machineName="MacBook Pro"
                             onSelectTarget={setSelectedTarget}
                             testID="dev-browser-switcher-connected"
                         />

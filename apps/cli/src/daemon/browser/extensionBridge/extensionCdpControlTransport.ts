@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { BrowserBridgeTabGroupSummaryV1Schema, type BrowserBridgeTabReferenceV1 } from '@happier-dev/protocol/actions/browserBridgeActions';
+import { BrowserBridgeTabGroupSummaryV1Schema, type BrowserBridgeTabGroupSummaryV1, type BrowserBridgeTabReferenceV1 } from '@happier-dev/protocol/actions/browserBridgeActions';
 
 import { createPendingCdpRequests } from '../pendingCdpRequests';
 import { BrowserSidecarCdpTransportError } from '../sidecar/cdpTransport';
@@ -116,8 +116,6 @@ export type ExtensionBridgeAttachedTabInventoryItem = Readonly<{
   mine?: boolean;
 }>;
 
-type ExtensionBridgeTabGroupMembership = ReturnType<typeof BrowserBridgeTabGroupSummaryV1Schema.parse>;
-
 export type ExtensionBridgeConnectionEvent =
   | Readonly<{ connected: false }>
   | Readonly<{ connected: true; attachedTabs?: readonly ExtensionBridgeAttachedTabInventoryItem[] }>;
@@ -144,7 +142,8 @@ type BridgeEventStream = Readonly<{
 type BridgeConnection = {
   write(frame: Record<string, unknown>): void;
   readonly stream?: BridgeEventStream;
-  readonly attachedTabs: Map<string, ExtensionBridgeTabGroupMembership | undefined>;
+  readonly attachedTabs: Set<string>;
+  tabGroups: readonly BrowserBridgeTabGroupSummaryV1[];
   browserName?: 'Chromium' | 'Firefox';
 };
 
@@ -152,8 +151,8 @@ export type ExtensionCdpControlTransport = Omit<BrowserSidecarCdpEventCapableTra
   isConnected(): boolean;
   readMachineLabel(): string | undefined;
   readBrowserName(): BridgeConnection['browserName'];
-  readAttachedTabs(): ReadonlyMap<string, ExtensionBridgeTabGroupMembership | undefined> | undefined;
-  waitForConnection(timeoutMs?: number): Promise<void>;
+  readAttachedTabCount(): number;
+  readTabGroups(): readonly BrowserBridgeTabGroupSummaryV1[];
   openPage(input: Parameters<BrowserSidecarCdpEventCapableTransport['openPage']>[0] & Readonly<{
     browserSessionId?: string;
     viewId?: string;
@@ -189,10 +188,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
-function parseTabGroup(value: unknown): ExtensionBridgeTabGroupMembership | undefined {
-  if (!isRecord(value)) return;
-  const parsed = BrowserBridgeTabGroupSummaryV1Schema.safeParse({ ...value, tabCount: 1 });
-  if (parsed.success) return parsed.data;
+function parseTabGroups(value: unknown): readonly BrowserBridgeTabGroupSummaryV1[] {
+  return (Array.isArray(value) ? value : []).flatMap((group) => {
+    const parsed = BrowserBridgeTabGroupSummaryV1Schema.safeParse(group);
+    return parsed.success ? [parsed.data] : [];
+  });
 }
 
 export function createExtensionCdpControlTransport(options?: Readonly<{
@@ -204,7 +204,6 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
   const lifecycleListeners = new Set<(event: ExtensionBridgeTabLifecycleEvent) => void>();
   const connectionListeners = new Set<(event: ExtensionBridgeConnectionEvent) => void>();
   const captureListeners = new Set<(capture: ExtensionBridgeCapturePayload) => Promise<void> | void>();
-  const connectionWaiters = new Set<() => void>();
 
   function emitConnection(event: ExtensionBridgeConnectionEvent): void {
     for (const listener of [...connectionListeners]) {
@@ -366,10 +365,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       if (activeConnection) {
         activeConnection.browserName = message.browser === 'chromium' ? 'Chromium'
           : message.browser === 'firefox' ? 'Firefox' : undefined;
-      }
-      for (const resolve of [...connectionWaiters]) {
-        connectionWaiters.delete(resolve);
-        resolve();
+        activeConnection.tabGroups = parseTabGroups(message.tabGroups);
       }
       const rawTabs = Array.isArray(message.attachedTabs) ? message.attachedTabs : undefined;
       let attachedTabs: ExtensionBridgeAttachedTabInventoryItem[] | undefined;
@@ -380,7 +376,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         for (const entry of rawTabs) {
           if (!isRecord(entry) || typeof entry.targetId !== 'string') continue;
           const targetId = qualifyTargetId(entry.targetId);
-          inventory?.set(targetId, parseTabGroup(entry.group));
+          inventory?.add(targetId);
           attachedTabs.push({
             targetId,
             ...(typeof entry.sessionId === 'string' ? { sessionId: entry.sessionId } : {}),
@@ -392,6 +388,11 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         }
       }
       emitConnection({ connected: true, ...(attachedTabs ? { attachedTabs } : {}) });
+      return;
+    }
+
+    if (kind === 'tab_groups') {
+      if (activeConnection) activeConnection.tabGroups = parseTabGroups(message.groups);
       return;
     }
 
@@ -444,7 +445,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       }
 
       const targetId = qualifyTargetId(message.targetId);
-      if (event === 'attached') activeConnection?.attachedTabs.set(targetId, parseTabGroup(message.group));
+      if (event === 'attached') activeConnection?.attachedTabs.add(targetId);
       else activeConnection?.attachedTabs.delete(targetId);
       const lifecycleEvent: ExtensionBridgeTabLifecycleEvent = {
         event,
@@ -501,21 +502,8 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     isConnected: () => !disposed && activeConnection !== null,
     readMachineLabel: () => options?.readMachineLabel?.()?.trim() || undefined,
     readBrowserName: () => activeConnection?.browserName,
-    readAttachedTabs: () => activeConnection?.attachedTabs,
-    async waitForConnection(timeoutMs = 5_000): Promise<void> {
-      if (activeConnection) return;
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          connectionWaiters.delete(onConnect);
-          reject(new ExtensionBridgeTransportError('adapter_unavailable', 'Timed out waiting for browser extension connection.'));
-        }, timeoutMs);
-        const onConnect = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-        connectionWaiters.add(onConnect);
-      });
-    },
+    readAttachedTabCount: () => activeConnection?.attachedTabs.size ?? 0,
+    readTabGroups: () => activeConnection?.tabGroups ?? [],
     async openPage(input) {
       assertCustody(input);
       assertAllowedExtensionNavigationUrl(input.url);
@@ -537,7 +525,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         throw new ExtensionBridgeTransportError('bridge_command_failed', 'Extension open_tab returned malformed targetId.');
       }
       const targetId = qualifyTargetId(result.targetId);
-      inventory?.set(targetId, parseTabGroup(result.group));
+      inventory?.add(targetId);
       return {
         targetId,
         ...(typeof result.sessionId === 'string' ? { sessionId: result.sessionId } : {}),
@@ -562,8 +550,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         throw new ExtensionBridgeTransportError('bridge_command_failed', 'Extension attach_tab returned malformed targetId.');
       }
       const targetId = qualifyTargetId(result.targetId);
-      // Older extensions may only return a reply for an explicit Attach tab.
-      if (!inventory?.has(targetId)) inventory?.set(targetId, undefined);
+      inventory?.add(targetId);
       return {
         targetId,
         ...(typeof result.sessionId === 'string' ? { sessionId: result.sessionId } : {}),
@@ -644,12 +631,8 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     },
     attachBridgeWriter(write, stream) {
       if (activeConnection) retireConnection(activeConnection);
-      const connection: BridgeConnection = { write, stream, attachedTabs: new Map() };
+      const connection: BridgeConnection = { write, stream, attachedTabs: new Set(), tabGroups: [] };
       activeConnection = connection;
-      for (const resolve of [...connectionWaiters]) {
-        connectionWaiters.delete(resolve);
-        resolve();
-      }
       return () => retireConnection(connection);
     },
     ownsBridgeConnection: (id) => !disposed && typeof id === 'string' && activeConnection?.stream?.id === id,

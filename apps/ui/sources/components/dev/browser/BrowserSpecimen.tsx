@@ -5,7 +5,11 @@ import { DEFAULT_BROWSER_CONTEXT_TEXT_CAPABILITIES, type BrowserContextCapabilit
 import type { BrowserEventV1} from '@happier-dev/protocol/browser/events/v1';
 import type { BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
 
+import type { BrowserBridgeTabGroupSummaryV1 } from '@happier-dev/protocol/actions/browserBridgeActions';
 import { BrowserShell } from '@/components/browser/BrowserShell';
+import { BrowserTargetSwitcher } from '@/components/browser/surfaces/BrowserTargetSwitcher';
+import { BrowserTabGroupsView, TabGroupCardView } from '@/components/browser/tabGroups/BrowserTabGroupsView';
+import { ItemList } from '@/components/ui/lists/ItemList';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { Text } from '@/components/ui/text/Text';
@@ -15,7 +19,7 @@ import { createBrowserAutomationControlService } from '@/sync/domains/browser/au
 import type { BrowserLaunchpadRow } from '@/sync/domains/browser/targets';
 import { createBrowserContextState } from '@/sync/domains/browser/context';
 import { applyBrowserControlEvent, createBrowserControlState, type BrowserControlState } from '@/sync/domains/browser/control';
-import { createBrowserRecordingState } from '@/sync/domains/browser/recording';
+import { applyBrowserRecordingSessionSnapshot, createBrowserRecordingState } from '@/sync/domains/browser/recording';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { useStorage } from '@/sync/domains/state/storage';
 import type { BrowserShellAgentPresence } from '@/components/browser/copresence/BrowserShellPresence';
@@ -47,6 +51,23 @@ h4{margin:0;font-size:20px;font-weight:660}p{margin:0 0 6px;opacity:.6}.l{font-s
 .g{height:36px;border-radius:8px;background:#5B3DF5;color:#fff;display:grid;place-items:center;font-weight:620;margin-top:4px}.a{text-align:center;opacity:.55;font-size:11.5px}
 </style></head><body><main><div class="c"><div class="b"><i></i>Lumen</div><h4>Sign in</h4><p>Welcome back. Use your work email.</p><span class="l">Email</span><div class="f">you@company.com</div><span class="l">Password</span><div class="f"></div><div class="g">Sign in</div><div class="a">No account? Create one</div></div></main></body></html>`;
 const LUMEN_URL = `data:text/html;charset=utf-8,${encodeURIComponent(LUMEN_HTML)}`;
+
+/** Public reference content for the recording fixture, without a sign-in form or account data. */
+function domainReferenceFrame(dark: boolean): string {
+    const page = dark ? '#1c1a19' : '#fbfaf7';
+    const text = dark ? '#ece9e6' : '#1d1b1a';
+    const muted = dark ? '#b2aaa5' : '#625e59';
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="720" height="450" viewBox="0 0 720 450">
+<rect width="720" height="450" fill="${page}"/><g font-family="system-ui, sans-serif" fill="${text}">
+<text x="48" y="65" font-size="20" font-weight="600">Internet Assigned Numbers Authority</text>
+<path d="M48 91H672M48 196H672M48 274H672M48 352H672" stroke="${muted}" opacity=".26"/>
+<text x="48" y="146" font-size="38" font-weight="650">Domain Names</text>
+<text x="48" y="177" font-size="17" fill="${muted}">Reference information about the Domain Name System</text>
+<text x="48" y="239" font-size="21">Root Zone Database</text>
+<text x="48" y="317" font-size="21">Top-Level Domains</text>
+<text x="48" y="395" font-size="21">Special-Use Domain Names</text></g></svg>`;
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
 
 const CONTEXT_CAPABILITIES = {
     enabled: true,
@@ -103,16 +124,16 @@ function controllerState(controller: Controller, target: 'signIn' | 'email' = 's
     }
 }
 
-function buildState(kind: 'external' | 'streamed' | 'none', controller: Controller = 'idle', target: 'signIn' | 'email' = 'signIn'): BrowserControlState {
+function buildState(kind: 'external' | 'streamed' | 'none', controller: Controller = 'idle', target: 'signIn' | 'email' = 'signIn', recording = false, chrome?: ChromeFixture): BrowserControlState {
     if (kind === 'none') return createBrowserControlState();
-    const pageUrl = kind === 'external' ? LUMEN_URL : 'http://localhost:5173/login';
+    const pageUrl = kind === 'external' ? LUMEN_URL : recording ? 'https://www.iana.org/' : 'http://localhost:5173/login';
     const viewTarget: BrowserViewTargetV1 = {
         kind: 'externalUrl',
         targetId: 'lumen',
         url: pageUrl,
-        display: { title: 'Lumen · Sign in', addressLabel: 'localhost:5173' },
+        display: { title: recording ? 'Domain Names' : 'Lumen · Sign in', addressLabel: recording ? 'iana.org' : 'localhost:5173' },
     } as BrowserViewTargetV1;
-    const adapterKind = kind === 'external' ? 'externalUrl' : 'chromiumSidecar';
+    const adapterKind = kind === 'external' ? 'externalUrl' : chrome ? 'userBrowserExtension' : 'chromiumSidecar';
     const engineKind = kind === 'external' ? 'webIframe' : 'streamedSurface';
     const controlled = kind === 'streamed' ? controllerState(controller, target) : null;
     const events: readonly BrowserEventV1[] = [
@@ -148,8 +169,38 @@ function buildState(kind: 'external' | 'streamed' | 'none', controller: Controll
             occurredAt: 4,
         },
         ...(controlled ? [{ kind: 'controllerChanged', eventId: 'e5', browserSessionId: SESSION, viewId: 'view_1', state: controlled, occurredAt: 5 }] : []),
+        ...(chrome && chrome !== 'live' ? [{ kind: 'adapterUnavailable', eventId: 'e6', browserSessionId: SESSION, viewId: 'view_1', adapterKind, reasonCode: chrome, occurredAt: 6 }] : []),
     ] as unknown as readonly BrowserEventV1[];
     return events.reduce((state, event) => applyBrowserControlEvent(state, event), createBrowserControlState());
+}
+
+/** The person's Chrome: live, or ended for the reason its adapter gave. */
+type ChromeFixture = 'live' | 'extension_disconnected' | 'tab_closed' | 'user_revoked';
+
+const TAB_GROUPS: readonly BrowserBridgeTabGroupSummaryV1[] = [
+    { browserSessionId: SESSION, groupId: 1, sessionId: SESSION, title: 'happier · Auth refactor', tabCount: 3, color: 'blue' },
+    { browserSessionId: 'session_billing', groupId: 2, sessionId: 'session_billing', title: 'happier · Billing QA', tabCount: 2, color: 'orange' },
+];
+
+/** The phone's Tab groups page in each of its states, drawn through the page's own view and cards. */
+function TabGroupsSpecimen(props: Readonly<{ state: 'working' | 'paused' | 'skipped' | 'empty' | 'offline' | 'coldOffline' }>) {
+    const { theme } = useUnistyles();
+    const frameUrl = theme.dark ? LUMEN_LOGIN_FRAME_DARK : LUMEN_LOGIN_FRAME_LIGHT;
+    const [nowMs] = React.useState(Date.now);
+    const offline = props.state === 'offline' || props.state === 'coldOffline';
+    const [auth, billing] = TAB_GROUPS;
+    const groups = props.state === 'empty' || props.state === 'coldOffline' ? [] : [
+        { ...auth!, lastStep: { kind: 'click' as const, target: 'Sign in', at: nowMs },
+            ...(props.state === 'paused' ? { pausedTabCount: 1 } : {}),
+            ...(props.state === 'skipped' ? { skippedTabs: [{ tabId: 9, title: 'Settings', reason: 'browser_page' as const }] } : {}) },
+        { ...billing!, lastStep: { kind: 'scroll' as const, at: nowMs - 8 * 60_000 } },
+    ];
+    return <ItemList>
+        <BrowserTabGroupsView phase="ready" machineName="MacBook Pro" groups={groups} onRetry={NOOP} onConnect={NOOP}
+            bridge={{ status: offline ? 'disconnected' : 'connected', attachedTabCount: groups.length }}
+            renderGroup={group => <TabGroupCardView group={group} seenAtMs={offline ? nowMs - 12 * 60_000 : null}
+                pictureUrl={group.browserSessionId === SESSION ? frameUrl : domainReferenceFrame(theme.dark)} onOpen={NOOP} />} />
+    </ItemList>;
 }
 
 /** The phone Browser tab's launchpad (lab W): Running previews and Recent pages. */
@@ -203,9 +254,9 @@ function humanInput(fixture: HumanInputFixture): NonNullable<BrowserStreamedSurf
     };
 }
 
-function streamRuntime(fixture: StreamFixture, frameUrl: string) {
+function streamRuntime(fixture: StreamFixture, frameUrl: string, lastFrameAtMs?: number) {
     if (fixture === 'unavailable') return { machineName: 'MacBook Pro', playerState: null };
-    const base = { selectedCodec: 'image.frame.v1', activeRenderer: 'mjpeg', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 } as const;
+    const base = { selectedCodec: 'image.frame.v1', activeRenderer: 'mjpeg', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0, ...(lastFrameAtMs ? { lastFrameAtMs } : {}) } as const;
     switch (fixture) {
         case 'connecting':
             return { machineName: 'MacBook Pro', playerState: { ...base, phase: 'opening' as const } };
@@ -246,10 +297,25 @@ function SpecimenShell(props: Readonly<{
     human?: HumanInputFixture;
     /** Diagnostics for this view (open the drawer from ⋯). */
     diagnostics?: 'enabled' | 'disabled';
+    recording?: boolean;
+    /** The page is a tab of the person's Chrome, named by the target switcher above it. */
+    chrome?: ChromeFixture;
 }>) {
     const { theme } = useUnistyles();
-    const frameUrl = theme.dark ? LUMEN_LOGIN_FRAME_DARK : LUMEN_LOGIN_FRAME_LIGHT;
-    const state = React.useMemo(() => buildState(props.kind, props.controller, props.target), [props.controller, props.kind, props.target]);
+    const frameUrl = props.recording ? domainReferenceFrame(theme.dark)
+        : theme.dark ? LUMEN_LOGIN_FRAME_DARK : LUMEN_LOGIN_FRAME_LIGHT;
+    const state = React.useMemo(() => buildState(props.kind, props.controller, props.target, props.recording, props.chrome), [props.chrome, props.controller, props.kind, props.target, props.recording]);
+    const recordingState = React.useMemo(() => {
+        const state = createBrowserRecordingState();
+        return props.recording ? applyBrowserRecordingSessionSnapshot(state, {
+            v: 1, recordingId: 'lumen-recording', browserSessionId: SESSION, viewId: 'view_1', profileId: 'profile_1',
+            targetKind: 'externalUrl', adapterKind: 'chromiumSidecar', renderEngineKind: 'streamedSurface',
+            captureKind: 'streamFrameCapture', fidelity: 'streamFrame', startedAtMs: Date.now() - 42_000,
+            navigationGenerationStart: 0, status: 'recording', durationMs: 42_000, byteSize: 0, frameCount: 0,
+            fps: RECORDING_CAPABILITIES.maxFps, mimeType: 'video/webm', retentionClass: 'preSend',
+            redactionLevel: 'metadataOnly', policyState: 'allowed', actionChapters: [], relatedReferences: [],
+        }) : state;
+    }, [props.recording]);
     const controlService = React.useMemo(() => createBrowserAutomationControlService({ nowMs: () => 10_000 }), []);
     const [contextState, setContextState] = React.useState(createBrowserContextState);
     const agent = useSpecimenAgent();
@@ -275,8 +341,12 @@ function SpecimenShell(props: Readonly<{
             allowExternalUrlBrowsing
             onOpenTarget={NOOP}
             onNavigateInPlace={NOOP}
+            onOpenPageInBrowser={props.chrome ? async () => undefined : undefined}
+            headerAccessory={props.chrome ? <BrowserTargetSwitcher selectedTarget="userBrowser" extensionConnected={props.chrome !== 'extension_disconnected'}
+                group={TAB_GROUPS[0]} machineName="MacBook Pro" session={{ id: SESSION, title: 'Auth refactor' }}
+                onSelectTarget={NOOP} onInstallHost={NOOP} /> : null}
             browserRecording={{
-                state: createBrowserRecordingState(),
+                state: recordingState,
                 recordingCapabilities: RECORDING_CAPABILITIES,
                 enabled: true,
                 onStartRecording: NOOP,
@@ -292,7 +362,7 @@ function SpecimenShell(props: Readonly<{
                     ...(props.firstUse === 'preparing' || props.firstUse === 'opening' ? { firstUseTargetUrl: 'http://localhost:5173/login' } : {}) }
                 : props.prerequisite
                 ? { machineName: 'MacBook Pro', playerState: null, unavailableReason: 'managed_package_missing' as const, onRetry: NOOP }
-                : props.kind === 'streamed' ? { ...streamRuntime(props.stream ?? 'live', frameUrl),
+                : props.kind === 'streamed' ? { ...streamRuntime(props.stream ?? 'live', frameUrl, props.chrome && props.chrome !== 'live' ? Date.now() - 12 * 60_000 : undefined),
                     ...(props.human ? { input: humanInput(props.human) } : {}) } : null}
             testID={`browser-specimen-shell`}
         />
@@ -381,6 +451,7 @@ const FRAMES: readonly Frame[] = [
     // Q draws the page as the stream fixture so the address reads like the lab's (an iframe of a
     // data: URL would show `data:` in the field); the chrome is the same shell either way.
     { id: 'Q', title: 'Q · quiet chrome', render: () => <SpecimenShell kind="streamed" controller="idle" /> },
+    { id: 'R', title: 'Recording a Browser view', render: () => <SpecimenShell kind="streamed" controller="idle" recording /> },
     { id: 'QD', title: 'Q · Diagnostics, tools allowed', render: () => <SpecimenShell kind="streamed" controller="idle" diagnostics="enabled" /> },
     { id: 'QDo', title: 'Q · Diagnostics, tools off', render: () => <SpecimenShell kind="streamed" controller="idle" diagnostics="disabled" /> },
     { id: 'A', title: 'A · the agent is browsing', render: () => <SpecimenShell kind="streamed" controller="agent" /> },
@@ -400,6 +471,18 @@ const FRAMES: readonly Frame[] = [
     { id: 'STs', title: 'ST · stalled', render: () => <SpecimenShell kind="streamed" controller="agent" stream="stalled" /> },
     { id: 'STe', title: 'ST · ended', render: () => <SpecimenShell kind="streamed" controller="idle" stream="ended" /> },
     { id: 'STu', title: 'ST · unavailable', render: () => <SpecimenShell kind="streamed" controller="agent" stream="unavailable" /> },
+    { id: 'CG', title: 'Chrome · the agent has control', render: () => <SpecimenShell kind="streamed" controller="agent" chrome="live" /> },
+    { id: 'CGh', title: 'Chrome · you have control', render: () => <SpecimenShell kind="streamed" controller="human" chrome="live" human={{ controlling: true }} /> },
+    { id: 'CGo', title: 'Chrome · not connected', render: () => <SpecimenShell kind="streamed" controller="agent" chrome="extension_disconnected" /> },
+    { id: 'CGc', title: 'Chrome · tab closed', render: () => <SpecimenShell kind="streamed" controller="agent" chrome="tab_closed" /> },
+    { id: 'CGt', title: 'Chrome · taken back in Chrome', render: () => <SpecimenShell kind="streamed" controller="agent" chrome="user_revoked" /> },
+    { id: 'CGn', title: 'Chrome · not connected, no picture', render: () => <SpecimenShell kind="streamed" controller="agent" stream="unavailable" chrome="extension_disconnected" /> },
+    { id: 'TG', title: 'Tab groups', render: () => <TabGroupsSpecimen state="working" /> },
+    { id: 'TGp', title: 'Tab groups · paused', render: () => <TabGroupsSpecimen state="paused" /> },
+    { id: 'TGs', title: 'Tab groups · a tab skipped', render: () => <TabGroupsSpecimen state="skipped" /> },
+    { id: 'TGe', title: 'Tab groups · none yet', render: () => <TabGroupsSpecimen state="empty" /> },
+    { id: 'TGo', title: 'Tab groups · Chrome away, last pictures', render: () => <TabGroupsSpecimen state="offline" /> },
+    { id: 'TGx', title: 'Tab groups · Chrome away', render: () => <TabGroupsSpecimen state="coldOffline" /> },
     { id: 'M', title: 'M · motion (takeover, stream)', render: () => <MotionSpecimen /> },
     { id: 'Ha', title: 'Human input · page alert', render: () => <SpecimenShell kind="streamed" controller="agent" human={{ controlling: false,
         interaction: { ...NO_INTERACTION, dialog: { dialogId: 'd1', type: 'alert', message: 'Your session expired. Sign in again to keep your changes.' } } }} /> },
@@ -422,12 +505,12 @@ const FRAMES: readonly Frame[] = [
     { id: 'Hk', title: 'Human input · phone keyboard', render: () => <SpecimenShell kind="streamed" controller="human" human={{ controlling: true, editable: true }} /> },
 ];
 
-export function BrowserSpecimen(props: Readonly<{ only: string | null; phone: boolean }>) {
+export function BrowserSpecimen(props: Readonly<{ only: string | null; phone: boolean; fill?: boolean }>) {
     const frames = props.only ? FRAMES.filter((frame) => frame.id === props.only) : FRAMES;
     const grid = (
-        <View style={styles.grid}>
+        <View style={[styles.grid, props.fill && styles.gridFill]}>
             {frames.map((frame) => (
-                <View key={frame.id} testID={`browser-specimen-${frame.id}`} style={props.phone ? styles.framePhone : styles.frame}>
+                <View key={frame.id} testID={`browser-specimen-${frame.id}`} style={props.phone ? styles.framePhone : [styles.frame, props.fill && styles.frameFill]}>
                     {props.only ? null : <Text style={styles.caption}>{frame.title}</Text>}
                     <View style={styles.frameBody}>{frame.render()}</View>
                 </View>
@@ -448,6 +531,7 @@ const styles = StyleSheet.create((theme) => ({
     root: { flex: 1, backgroundColor: theme.colors.surface.inset },
     content: { padding: theme.space.s16, gap: theme.space.s24 },
     grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 22 },
+    gridFill: { flex: 1, flexWrap: 'nowrap' },
     caption: {  ...Typography.variant('meta', 'semiBold'), color: theme.colors.text.secondary, padding: theme.space.s8 },
     frame: {
         // The lab's Details body is 600 wide inside its hairlines; the frame's border sits outside it.
@@ -465,6 +549,7 @@ const styles = StyleSheet.create((theme) => ({
         backgroundColor: theme.colors.surface.base,
     },
     frameBody: { flex: 1, minHeight: 0 },
+    frameFill: { height: '100%' },
     motion: { flex: 1, minHeight: 0 },
     motionControls: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s6, padding: theme.space.s8 },
 }));

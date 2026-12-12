@@ -215,8 +215,7 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     );
 
     // Wait briefly for connected status
-    await bridge.waitForConnection(2000);
-    expect(bridge.isConnected()).toBe(true);
+    await vi.waitFor(() => expect(bridge.isConnected()).toBe(true));
     await vi.waitFor(() => expect(receivedFromDaemon).toContainEqual({ kind: 'bridge_ready', machineLabel: 'Studio Mac' }));
 
     // 1. Open sandbox tab (mine = true)

@@ -1,0 +1,176 @@
+import type { BrowserBridgeTabGroupSummaryV1 } from '@happier-dev/protocol/actions/browserBridgeActions';
+import * as React from 'react';
+import { Image, Pressable, View, type LayoutChangeEvent } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+
+import { useFirstFrameSize } from '@/components/browser/adapters/BrowserStreamedTarget';
+import { useRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
+import { GlassSurface } from '@/components/ui/glass/GlassSurface';
+import { Icon } from '@/components/ui/icons/Icon';
+import { PageHeader, type PageHeaderMetaFact } from '@/components/ui/layout/PageHeader';
+import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { StatusDot } from '@/components/ui/status/StatusDot';
+import { StatusPill } from '@/components/ui/status/StatusPill';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
+import { t } from '@/text';
+
+import { TabGroupSwatch } from './TabGroupSwatch';
+import {
+    presentBrowserTabGroupActivity,
+    presentBrowserTabGroupName,
+    readBrowserTabGroupStatus,
+    type BrowserTabGroupStatus,
+} from './tabGroupPresentation';
+import type { BrowserBridgeStatus } from './useBrowserBridgeStatus';
+
+/** The page's one column (lab 1208): which Chrome this is, what needs the person, then a card for each tab group. */
+export function BrowserTabGroupsView(props: Readonly<{
+    bridge: BrowserBridgeStatus | null;
+    phase: 'loading' | 'ready' | 'failed';
+    machineName: string;
+    /** The groups Chrome has, or while it is away the last ones it had. */
+    groups: readonly BrowserBridgeTabGroupSummaryV1[];
+    renderGroup: (group: BrowserBridgeTabGroupSummaryV1) => React.ReactNode;
+    /** Why the Machine could not say, when it gave a reason. */
+    failureReason?: string | null;
+    onRetry: () => void;
+    onConnect: () => void;
+}>): React.ReactElement {
+    const { theme } = useUnistyles();
+    const { bridge, groups, machineName: machine } = props;
+    const offline = bridge?.status !== 'connected';
+    const skipped = offline ? undefined : groups.flatMap(group => group.skippedTabs ?? [])[0];
+    const retry = { label: t('common.retry'), onPress: props.onRetry };
+
+    let body: React.ReactNode;
+    if (groups.length > 0) {
+        body = <>
+            {offline ? <AttentionBanner testID="browser-tab-groups-offline" placement="inline" title={t('browserPresence.tabGroups.offlineTitle')}
+                description={t('browserPresence.tabGroups.offlineLastSeen', { machine })} action={retry} /> : null}
+            {skipped ? <AttentionBanner testID="browser-tab-groups-skipped" placement="inline" tone="danger"
+                title={t('browserPresence.tabGroups.skippedTitle', { tab: skipped.title })}
+                description={t(skipped.reason === 'browser_page'
+                    ? 'browserPresence.tabGroups.skippedPage' : 'browserPresence.tabGroups.skippedPolicy')} /> : null}
+            {groups.map(group => <React.Fragment key={group.browserSessionId}>{props.renderGroup(group)}</React.Fragment>)}
+            <View style={styles.note}>
+                <View style={styles.noteIcon}><Icon name="shield-check" size={14} color={theme.colors.text.tertiary} /></View>
+                <Text style={styles.noteText}>{t('browserPresence.tabGroups.note')}</Text>
+            </View>
+        </>;
+    } else if (props.phase === 'loading') {
+        body = <SurfaceStateCard testID="browser-tab-groups-loading" kind="loading" title={t('common.loading')} />;
+    } else if (bridge === null) {
+        body = <SurfaceStateCard testID="browser-tab-groups-failed" kind="error"
+            title={t('browserPresence.tabGroups.loadFailed')} reason={props.failureReason ?? undefined} action={retry} />;
+    } else if (offline) {
+        body = <SurfaceStateCard testID="browser-tab-groups-unavailable" kind="unavailable" iconName="browsers"
+            title={t('browserPresence.tabGroups.offlineTitle')} reason={t('browserPresence.tabGroups.offlineBody', { machine })}
+            // A Machine whose rules keep the person's browser out has nothing to connect.
+            action={bridge.status === 'policy_disabled' ? retry
+                : { label: t('browserSurface.targetSwitcher.installHostTitle'), onPress: props.onConnect, testID: 'browser-tab-groups-connect' }}
+            secondaryAction={bridge.status === 'policy_disabled' ? undefined : retry} />;
+    } else {
+        body = <SurfaceStateCard testID="browser-tab-groups-empty" kind="empty" iconName="browsers"
+            title={t('browserPresence.tabGroups.emptyTitle')} reason={t('browserPresence.tabGroups.emptyBody', { machine })} />;
+    }
+
+    const source: readonly PageHeaderMetaFact[] | undefined = bridge ? [{
+        key: 'source',
+        testID: 'browser-tab-groups-source',
+        mark: <StatusDot color={offline ? theme.colors.text.tertiary : theme.colors.state.success.foreground} />,
+        text: [
+            t('browserPresence.tabGroups.pageIn', { browser: bridge.browserName ?? 'Chrome', machine }),
+            offline ? t('browserSurface.targetSwitcher.extensionDisconnected') : null,
+        ].filter(Boolean).join(' · '),
+    }] : undefined;
+
+    return <>
+        <PageHeader title={t('browserPresence.tabGroups.title')} meta={source} alwaysShowBack />
+        <ItemGroup surface="none"><View style={styles.column}>{body}</View></ItemGroup>
+    </>;
+}
+
+/** One group: its live page, then the swatch, Session and state the person knows from Chrome's own strip. */
+export const TabGroupCardView = React.memo(function TabGroupCardView(props: Readonly<{
+    group: BrowserBridgeTabGroupSummaryV1;
+    /** When Chrome last described this group; null while it is connected. */
+    seenAtMs: number | null;
+    pictureUrl: string | null;
+    cardRef?: React.Ref<View>;
+    onLayout?: (event: LayoutChangeEvent) => void;
+    /** Opens the group's Session; absent for a group no Session owns. */
+    onOpen?: () => void;
+}>) {
+    const { theme } = useUnistyles();
+    const { group } = props;
+    const stale = props.seenAtMs !== null;
+    const page = useFirstFrameSize(props.pictureUrl, 'playing');
+    // The age's own clock re-renders this card at each minute, which is also when a step stops being the current one.
+    const age = useRelativeTime(props.seenAtMs ?? group.lastStep?.at ?? 0);
+    const status = readBrowserTabGroupStatus(group, Date.now());
+    const name = presentBrowserTabGroupName(group.title);
+    const activity = stale
+        ? [t('browserPresence.tabGroups.tabCount', { count: group.tabCount }), t('browserPresence.tabGroups.lastSeen', { time: age })].join(' · ')
+        : presentBrowserTabGroupActivity(group, status, age);
+    return <GlassSurface surfaceGroup="card" nested finishRole="card" style={styles.card}>
+        <Pressable
+            ref={props.cardRef}
+            accessibilityRole={props.onOpen ? 'button' : undefined}
+            accessibilityLabel={`${name}, ${activity}`}
+            disabled={!props.onOpen}
+            onLayout={props.onLayout}
+            onPress={props.onOpen}
+            style={({ pressed }) => [styles.cardBody, pressed ? styles.pressed : null]}
+            testID={`browser-tab-group:${group.browserSessionId}`}
+        >
+            <View style={styles.picture}>
+                {props.pictureUrl
+                    ? <Image accessibilityElementsHidden importantForAccessibility="no" source={{ uri: props.pictureUrl }} resizeMode="cover"
+                        style={[styles.frame, page ? { aspectRatio: page.width / page.height } : styles.wholeFrame, stale ? styles.staleFrame : null]} testID={`browser-tab-group-picture:${group.browserSessionId}`} />
+                    : <Icon name="browsers" size={24} color={theme.colors.text.tertiary} />}
+            </View>
+            <View style={styles.facts}>
+                <TabGroupSwatch color={group.color} stale={stale} />
+                <View style={styles.words}>
+                    <Text numberOfLines={1} style={styles.name}>{name}</Text>
+                    <Text numberOfLines={1} style={styles.activity}>{activity}</Text>
+                </View>
+                {stale ? null : <TabGroupStatusWord status={status} skippedCount={group.skippedTabs?.length ?? 0} />}
+            </View>
+        </Pressable>
+    </GlassSurface>;
+});
+
+function TabGroupStatusWord(props: Readonly<{ status: BrowserTabGroupStatus; skippedCount: number }>): React.ReactElement {
+    switch (props.status) {
+        case 'paused': return <StatusPill variant="attention" label={t('browserPresence.tabGroups.paused')} />;
+        case 'skipped': return <StatusPill variant="danger" label={t('browserPresence.tabGroups.skippedCount', { count: props.skippedCount })} />;
+        case 'working': return <StatusPill variant="success" chrome="plain" isPulsing label={t('browserPresence.tabGroups.working')} />;
+        case 'idle': return <StatusPill variant="neutral" chrome="plain" hideDot label={t('browserPresence.tabGroups.idle')} />;
+    }
+}
+
+const styles = StyleSheet.create((theme) => ({
+    column: { gap: theme.space.s12 },
+    card: { borderRadius: theme.borderRadius.xl, overflow: 'hidden', borderWidth: 1, borderColor: theme.colors.border.default },
+    cardBody: { gap: theme.space.s8, padding: theme.space.s10 },
+    pressed: { opacity: 0.8 },
+    picture: {
+        height: 150, alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
+        borderRadius: theme.borderRadius.lg, backgroundColor: theme.colors.surface.inset,
+    },
+    // A page reads from its top, so a tall one is cut at the bottom only.
+    frame: { position: 'absolute', top: 0, left: 0, right: 0, minHeight: '100%' },
+    wholeFrame: { bottom: 0 },
+    staleFrame: { opacity: 0.45 },
+    facts: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10, paddingHorizontal: theme.space.s4 },
+    words: { flex: 1, minWidth: 0 },
+    name: { ...Typography.variant('body', 'semiBold'), color: theme.colors.text.primary },
+    activity: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
+    note: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s8, paddingHorizontal: theme.space.s4 },
+    noteIcon: { marginTop: 2 },
+    noteText: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flex: 1 },
+}));

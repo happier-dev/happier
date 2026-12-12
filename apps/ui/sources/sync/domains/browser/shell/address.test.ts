@@ -6,6 +6,13 @@ describe('browser address normalization', () => {
         expect(resolveExternalUrlTargetFromInput('http://[::1]:5173/docs?tab=1#intro'))
             .toMatchObject({ kind: 'externalUrl', url: 'http://[::1]:5173/docs?tab=1#intro' });
     });
+    it('reads the page a streamed tab shows as the address another browser can open, and none for a surface with no page', async () => {
+        const { resolveBrowserViewPageTarget } = await import('./address');
+        const streamed = { target: { kind: 'streamedBrowser' as const, targetId: 's', streamId: 's' }, currentUrl: 'https://example.com/login', pendingUrl: null };
+        expect(resolveBrowserViewPageTarget(streamed)).toMatchObject({ kind: 'externalUrl', url: 'https://example.com/login' });
+        expect(resolveBrowserViewPageTarget({ ...streamed, currentUrl: null })).toBeNull();
+        expect(resolveBrowserViewPageTarget({ ...streamed, target: { kind: 'simulatorPreview', targetId: 'sim' } as never })).toBeNull();
+    });
     it('normalizes absolute URLs, localhost addresses, domain-like input, and configured search terms', async () => {
         const mod = await import('./address').catch(() => null);
 

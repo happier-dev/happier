@@ -57,6 +57,19 @@ export type HappierPresenceTakeControlResult = Readonly<{
   failure?: Readonly<{ reason: string; details?: HappierRowStatusAction }>;
 }>;
 
+/**
+ * The surface itself is gone (its tab was closed, its computer disconnected), so nobody controls it. The
+ * capsule says what happened, with the one way back, in the same place it said who was in control.
+ */
+export type HappierPresenceEnded = Readonly<{
+  /** "Stopped", or what is missing ("Chrome isn't connected"). */
+  title: string;
+  /** Why, and what the person can do elsewhere when there is no action here. */
+  detail: string;
+  /** The way back ("Reopen in group"). */
+  action?: Readonly<{ label: string; onPress: () => void; disabled?: boolean }>;
+}>;
+
 type TakeControlRequest = Readonly<{
   controlEpoch: number;
   status: 'pending' | 'failed' | 'unknown';
@@ -66,6 +79,8 @@ type TakeControlRequest = Readonly<{
 export type HappierPresenceCapsuleProps = Readonly<{
   presence: HappierPresence;
   copy: HappierPresenceCapsuleCopy;
+  /** The surface ended: shown instead of `presence` while it holds. */
+  ended?: HappierPresenceEnded;
   /** The agent's mark at the given size; omitted, a neutral sparkle stands in. */
   renderAgentMark?: (size: number) => ReactNode;
   /**
@@ -213,7 +228,7 @@ const styles = StyleSheet.create({
   },
 });
 
-type Shown = Readonly<{ presence: HappierPresence; copy: HappierPresenceCapsuleCopy }>;
+type Shown = Readonly<{ presence: HappierPresence; copy: HappierPresenceCapsuleCopy; ended?: HappierPresenceEnded }>;
 
 /**
  * Who is driving a surface an agent can act on, docked at its bottom edge.
@@ -258,11 +273,11 @@ export function HappierPresenceCapsule(props: HappierPresenceCapsuleProps): Reac
   const stacked = squeezed && props.placement === 'strip';
   const requestRef = useRef<TakeControlRequest | null>(null);
   const docked = props.placement === undefined || props.placement === 'dock';
-  const visible = props.presence.kind !== 'idle';
+  const visible = props.presence.kind !== 'idle' || props.ended !== undefined;
   // A docked capsule leaves as part of its motion: it keeps saying the last state it said while it
   // settles out, then the dock unmounts it.
-  const lastShownRef = useRef<Shown>({ presence: props.presence, copy: props.copy });
-  if (visible) lastShownRef.current = { presence: props.presence, copy: props.copy };
+  const lastShownRef = useRef<Shown>({ presence: props.presence, copy: props.copy, ended: props.ended });
+  if (visible) lastShownRef.current = { presence: props.presence, copy: props.copy, ended: props.ended };
 
   useEffect(() => {
     // The takeover landed (or the agent stopped on its own): the pending press is answered.
@@ -298,7 +313,8 @@ export function HappierPresenceCapsule(props: HappierPresenceCapsuleProps): Reac
   }, [onTakeControl, presenceForPress]);
 
   const renderCapsule = (leaving: boolean): ReactNode => {
-    const { presence, copy } = lastShownRef.current;
+    const { copy, ended } = lastShownRef.current;
+    const presence: HappierPresence = ended ? { kind: 'idle', controlEpoch: 0 } : lastShownRef.current.presence;
     const testID = leaving ? `${props.testID}-leaving` : props.testID;
     // Stopping is the owner's fact (an interrupted action still settling) or, for the instant between
     // the press and the owner's first answer, the press itself.
@@ -312,7 +328,9 @@ export function HappierPresenceCapsule(props: HappierPresenceCapsuleProps): Reac
     const unconfirmed = presence.kind === 'unconfirmed';
     const strip = props.placement === 'strip';
     const compact = props.compact === true;
-    const title = human
+    const title = ended
+      ? ended.title
+      : human
       ? copy.humanTitle
       : unconfirmed || recovery
         ? failure?.reason ?? copy.stopUnconfirmed
@@ -322,7 +340,9 @@ export function HappierPresenceCapsule(props: HappierPresenceCapsuleProps): Reac
     const mayHaveLanded = unconfirmed || (recovery && request.status === 'unknown')
       || (presence.kind === 'human' && presence.interruptedCompletion === 'unknown');
     const observationRecovery = unconfirmed || (human && mayHaveLanded && Boolean(props.onCheckAgain));
-    const detail = human
+    const detail = ended
+      ? ended.detail
+      : human
       ? mayHaveLanded
         ? copy.lastActionMayHaveLanded
         : copy.humanDetail ?? (props.onHandBack ? copy.pausedUntilHandBack : null)
@@ -332,9 +352,14 @@ export function HappierPresenceCapsule(props: HappierPresenceCapsuleProps): Reac
           ? copy.stoppingDetail
           : presence.kind === 'agent' ? copy.agentDetail : null;
     const detailColor = mayHaveLanded ? colors.warningText ?? colors.warning : colors.secondaryText;
-    const stateKey = human ? 'human' : unconfirmed ? 'unconfirmed' : recovery ? 'recovery' : stopping ? 'stopping' : 'agent';
+    const stateKey = ended ? 'ended' : human ? 'human' : unconfirmed ? 'unconfirmed' : recovery ? 'recovery' : stopping ? 'stopping' : 'agent';
 
-    const trailingControls = (
+    const trailingControls = ended ? (
+      ended.action ? (
+        <host.Button emphasis="secondary" title={ended.action.label} onPress={ended.action.onPress}
+          disabled={ended.action.disabled} testID={`${testID}-ended-action`} />
+      ) : null
+    ) : (
       <>
         {props.onWatch && !(compact && unconfirmed) ? (
           <host.Button emphasis="plain" title={copy.watch} onPress={props.onWatch}
@@ -401,7 +426,9 @@ export function HappierPresenceCapsule(props: HappierPresenceCapsuleProps): Reac
         testID={`${testID}-${stateKey}`}
       >
         <View style={strip ? styles.markStrip : styles.mark}>
-          {human
+          {ended
+            ? host.renderGlyph('warning', colors.warning, MARK_GLYPH_SIZE)
+            : human
             ? host.renderGlyph('hand', colors.text, MARK_GLYPH_SIZE)
             : unconfirmed || recovery
               ? host.renderGlyph('warning', colors.warning, MARK_GLYPH_SIZE)

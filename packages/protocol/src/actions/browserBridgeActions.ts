@@ -16,12 +16,37 @@ export const BrowserBridgeStatusInputV1Schema = lazyZodSchema(() => z.strictObje
   machineId: z.optional(Id),
 }));
 
+/** Chrome's own tab group colours. */
+export const BrowserBridgeTabGroupColorV1Schema = lazyZodSchema(() => z.enum([
+  'grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange',
+]));
+export type BrowserBridgeTabGroupColorV1 = z.infer<typeof BrowserBridgeTabGroupColorV1Schema>;
+
+/** One Chrome tab group as the extension last described it, beside Chrome's own events. */
 export const BrowserBridgeTabGroupSummaryV1Schema = lazyZodSchema(() => z.strictObject({
+  browserSessionId: Id,
   groupId: z.number().check(z.int()),
   title: z.string().check(z.trim(), z.minLength(1)),
   sessionId: z.optional(Id),
+  /** Every tab in the group, the paused and skipped ones included. */
   tabCount: z.number().check(z.int(), z.nonnegative()),
+  color: z.optional(BrowserBridgeTabGroupColorV1Schema),
+  /** Tabs the person took back with Chrome's Cancel; they wait for Hand back. */
+  pausedTabCount: z.optional(z.number().check(z.int(), z.positive())),
+  /** Tabs Happier leaves alone: Chrome's own pages, or a page the Session's policy keeps out. */
+  skippedTabs: z.optional(z.array(z.strictObject({
+    tabId: TabId,
+    title: z.string(),
+    reason: z.enum(['browser_page', 'policy']),
+  }))),
+  /** The latest act on a page of the group. Typed text is never part of it. */
+  lastStep: z.optional(z.strictObject({
+    kind: z.enum(['click', 'type', 'scroll', 'open']),
+    target: z.optional(z.string()),
+    at: z.number(),
+  })),
 }));
+export type BrowserBridgeTabGroupSummaryV1 = z.infer<typeof BrowserBridgeTabGroupSummaryV1Schema>;
 
 export const BrowserBridgeStatusResultV1Schema = lazyZodSchema(() => z.strictObject({
   status: z.enum(['connected', 'disconnected', 'not_installed', 'policy_disabled']),

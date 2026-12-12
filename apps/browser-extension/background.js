@@ -3,6 +3,7 @@ import { runActiveTabCapture } from './capture.js';
 export const NATIVE_HOST_NAME = 'dev.happier.browser';
 export const KEEPALIVE_ALARM_NAME = 'happier-debugger-keepalive';
 const STORAGE_SESSION_KEY = 'happierAttachedTabsV1';
+const AGENT_POINTER_STORAGE_KEY = 'happierShowAgentPointer';
 const CHUNK_THRESHOLD_BYTES = 900 * 1024;
 const CHUNK_DATA_CHARS = 600 * 1024;
 const MAX_CONSOLE_ERRORS_PER_TAB = 50;
@@ -59,17 +60,18 @@ export function isAllowedCdpCommand(method, params) {
 }
 
 /**
- * In-page closed-ShadowRoot "Happier" agent pointer & click ripple (CSP-safe via adoptedStyleSheets).
- * Executed on-demand only on actively controlled tabs; removed immediately on detach.
+ * In-page closed-ShadowRoot "Happier" agent pointer and click ripple (CSP-safe via adoptedStyleSheets).
+ * Executed on demand, only on tabs Happier controls. Returns what a click landed on, so the popup and the
+ * app can name the step. The pointer takes itself out of the page once the agent rests: after Chrome's own
+ * Cancel the extension has no access left to remove it with.
  */
 function renderHappierAgentPointerInPage(x, y, click) {
   try {
     const HOST_ATTR = 'data-happier-agent-pointer';
-    let host = document.querySelector(`[${HOST_ATTR}]`);
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     let state = window.__happierAgentPointerState;
-
-    if (!host || !state) {
-      host = document.createElement('div');
+    if (!state || !document.querySelector(`[${HOST_ATTR}]`)) {
+      const host = document.createElement('div');
       host.setAttribute(HOST_ATTR, '1');
       host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
       const shadow = host.attachShadow({ mode: 'closed' });
@@ -79,77 +81,85 @@ function renderHappierAgentPointerInPage(x, y, click) {
           position: fixed;
           top: 0;
           left: 0;
-          transform: translate3d(-100px, -100px, 0);
-          transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
-          display: inline-flex;
-          align-items: center;
-          gap: 6px;
-          pointer-events: none;
-          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+          transition: transform 140ms cubic-bezier(0.2, 0, 0, 1);
+          animation: rest 240ms cubic-bezier(0.2, 0, 0, 1) 4s forwards;
         }
-        .dot {
-          width: 12px;
-          height: 12px;
-          border-radius: 999px;
-          background: #d97706;
-          border: 2px solid #fff;
-          box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
-        }
-        .pill {
-          background: rgba(24, 24, 27, 0.92);
+        .arrow { position: absolute; left: -5px; top: -3px; width: 24px; height: 24px; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.3)); }
+        .arrow path { fill: #1c1c1e; stroke: #fff; stroke-width: 1.5; stroke-linejoin: round; }
+        .tag {
+          position: absolute;
+          left: 15px;
+          top: 17px;
+          height: 20px;
+          padding: 0 8px;
+          border-radius: 10px;
+          background: #1c1c1e;
           color: #fff;
-          font-size: 11px;
-          font-weight: 600;
-          padding: 2px 7px;
-          border-radius: 999px;
-          letter-spacing: 0.01em;
+          font: 600 11px/20px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+          white-space: nowrap;
           box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
         }
         .ripple {
           position: fixed;
           width: 28px;
           height: 28px;
-          margin-left: -14px;
-          margin-top: -14px;
-          border-radius: 999px;
-          border: 2px solid #d97706;
-          opacity: 0.9;
-          transform: scale(0.4);
-          transition: transform 320ms ease-out, opacity 320ms ease-out;
-          pointer-events: none;
+          margin: -14px 0 0 -14px;
+          border-radius: 50%;
+          background: rgba(28, 28, 30, 0.16);
+          box-shadow: 0 0 0 1.5px rgba(28, 28, 30, 0.35);
+          animation: ripple 420ms cubic-bezier(0.2, 0, 0, 1) forwards;
+        }
+        @keyframes rest { to { opacity: 0; } }
+        @keyframes ripple { from { transform: scale(0.3); } to { transform: scale(1.6); opacity: 0; } }
+        @media (prefers-reduced-motion: reduce) {
+          .pointer { transition: none; animation-duration: 1ms; }
         }
       `);
       shadow.adoptedStyleSheets = [sheet];
       const pointer = document.createElement('div');
       pointer.className = 'pointer';
-      const dot = document.createElement('span');
-      dot.className = 'dot';
-      const pill = document.createElement('span');
-      pill.className = 'pill';
-      pill.textContent = 'Happier';
-      pointer.appendChild(dot);
-      pointer.appendChild(pill);
+      const arrow = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      arrow.setAttribute('class', 'arrow');
+      arrow.setAttribute('viewBox', '0 0 24 24');
+      const shape = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      shape.setAttribute('d', 'M5 3 19 11.2l-6.4 1.6L9.4 19.6 5 3Z');
+      arrow.appendChild(shape);
+      const tag = document.createElement('span');
+      tag.className = 'tag';
+      tag.textContent = 'Happier';
+      pointer.append(arrow, tag);
       shadow.appendChild(pointer);
+      pointer.addEventListener('animationend', () => {
+        host.remove();
+        delete window.__happierAgentPointerState;
+      });
       (document.documentElement || document.body).appendChild(host);
       state = { host, shadow, pointer };
       window.__happierAgentPointerState = state;
     }
 
     state.pointer.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+    for (const animation of state.pointer.getAnimations()) {
+      if (animation.animationName === 'rest') animation.currentTime = 0;
+    }
 
-    if (click) {
+    if (!click) return { ok: true };
+    if (!reducedMotion) {
       const ripple = document.createElement('div');
       ripple.className = 'ripple';
       ripple.style.left = `${Math.round(x)}px`;
       ripple.style.top = `${Math.round(y)}px`;
+      ripple.addEventListener('animationend', () => ripple.remove());
       state.shadow.appendChild(ripple);
-      requestAnimationFrame(() => {
-        ripple.style.transform = 'scale(1.6)';
-        ripple.style.opacity = '0';
-      });
-      setTimeout(() => ripple.remove(), 350);
     }
-    return { ok: true };
+    const control = document.elementFromPoint(x, y)
+      ?.closest('a, button, label, summary, input, select, textarea, [role], [aria-label]');
+    // A field is named by its label, never by what it holds.
+    const isField = /^(INPUT|SELECT|TEXTAREA)$/.test(control?.tagName ?? '');
+    const name = control?.getAttribute('aria-label') || control?.getAttribute('placeholder')
+      || (isField ? control.labels?.[0]?.innerText : control?.innerText) || '';
+    const target = name.replace(/\s+/g, ' ').trim().slice(0, 80);
+    return { ok: true, ...(target ? { target } : {}) };
   } catch (err) {
     return {
       ok: false,
@@ -207,7 +217,12 @@ export function createExtensionController(chromeApi) {
   /** @type {Map<number, { tabId: number, targetId: string, sessionId: string, ownerSessionId: string, captureSessionId?: string, sessionLabel: string, groupId: number, mine: boolean }>} */
   const attachedTabs = new Map();
   const pausedTabs = new Map();
-  /** @type {Map<string, { groupId: number, sessionLabel: string, captureSessionId?: string }>} */
+  /**
+   * Everything the popup and the app show about a group is decided here, next to Chrome's own events.
+   * @type {Map<string, { groupId: number, sessionLabel: string, captureSessionId?: string, color?: string,
+   *   skippedTabs: Map<number, { tabId: number, title: string, reason: 'browser_page' | 'policy' }>,
+   *   lastStep?: { kind: 'click' | 'type' | 'scroll' | 'open', target?: string, at: number } }>}
+   */
   const sessionGroups = new Map();
   /** @type {Map<string, { total: number, parts: Array<string | undefined>, received: number }>} */
   const inboundChunks = new Map();
@@ -247,6 +262,9 @@ export function createExtensionController(chromeApi) {
   let machineLabel;
   let explicitlyConnected = false;
   let initialized = false;
+  let agentPointerVisible = true;
+  /** The tab the open popup belongs to: its console errors are the ones the popup can send. */
+  let popupTabId;
   const popupPorts = new Set();
 
   const supportsCdpAutomation = Boolean(chromeApi.debugger && chromeApi.tabGroups);
@@ -289,10 +307,20 @@ export function createExtensionController(chromeApi) {
             groupId: entry.groupId,
             sessionLabel: displayLabel,
             captureSessionId: entry.captureSessionId,
+            skippedTabs: new Map(),
           });
         }
       }
     }
+    await readGroupColors();
+    await Promise.all([...sessionGroups.values()].map(async (group) => {
+      const members = await chromeApi.tabs.query({ groupId: group.groupId }).catch(() => []);
+      for (const tab of members) {
+        if (tab.groupId === group.groupId && !attachedTabs.has(tab.id) && !isAllowedNavigationUrl(tab.url)) {
+          skipTab(group, tab, 'browser_page');
+        }
+      }
+    }));
     syncKeepaliveAlarm();
   }
 
@@ -346,6 +374,10 @@ export function createExtensionController(chromeApi) {
     connected = nextConnected;
     connectionErrorCode = errorCode;
     machineLabel = nextMachineLabel;
+    publishPopupStatus();
+  }
+
+  function publishPopupStatus() {
     if (popupPorts.size === 0) return;
     const status = readPopupStatus();
     for (const port of popupPorts) {
@@ -355,6 +387,74 @@ export function createExtensionController(chromeApi) {
         // The popup closed before the browser delivered onDisconnect.
       }
     }
+  }
+
+  function skipTab(group, tab, reason) {
+    const title = (typeof tab.title === 'string' && tab.title.trim()) || 'new';
+    group.skippedTabs.set(tab.id, { tabId: tab.id, title, reason });
+  }
+
+  function unskipTab(tabId) {
+    let removed = false;
+    for (const group of sessionGroups.values()) removed = group.skippedTabs.delete(tabId) || removed;
+    return removed;
+  }
+
+  function describeTabGroups() {
+    const groups = [];
+    for (const [browserSessionId, group] of sessionGroups) {
+      const inGroup = (record) => record.ownerSessionId === browserSessionId && record.groupId === group.groupId;
+      const attachedTabCount = [...attachedTabs.values()].filter(inGroup).length;
+      const pausedTabCount = [...pausedTabs.values()].filter(inGroup).length;
+      const tabCount = attachedTabCount + pausedTabCount + group.skippedTabs.size;
+      if (tabCount === 0) continue;
+      groups.push({
+        browserSessionId,
+        groupId: group.groupId,
+        title: formatGroupTitle(group.sessionLabel),
+        ...(group.captureSessionId ? { sessionId: group.captureSessionId } : {}),
+        tabCount,
+        ...(group.color ? { color: group.color } : {}),
+        ...(pausedTabCount ? { pausedTabCount } : {}),
+        ...(group.skippedTabs.size ? { skippedTabs: [...group.skippedTabs.values()] } : {}),
+        ...(group.lastStep ? { lastStep: group.lastStep } : {}),
+      });
+    }
+    return groups;
+  }
+
+  /** Chrome 145 changes a group's colour without sending `tabGroups.onUpdated`, so it is also read when the groups are looked at or used. */
+  async function readGroupColors() {
+    let changed = false;
+    await Promise.all([...sessionGroups.values()].map(async (group) => {
+      // The group may have closed meanwhile; its tabs then report their own removal.
+      const color = (await chromeApi.tabGroups?.get(group.groupId).catch(() => null))?.color;
+      if (!color || color === group.color) return;
+      group.color = color;
+      changed = true;
+    }));
+    return changed;
+  }
+
+  function followGroupColors() {
+    void readGroupColors().then((changed) => { if (changed) publishTabGroups(); });
+  }
+
+  function publishTabGroups() {
+    try {
+      postToNativeHost({ kind: 'tab_groups', groups: describeTabGroups() });
+    } catch {
+      // The port closed under this update; the next hello carries the current groups.
+    }
+    publishPopupStatus();
+  }
+
+  function recordStep(record, kind, target) {
+    const group = sessionGroups.get(record.ownerSessionId);
+    if (!group) return;
+    group.lastStep = { kind, ...(target ? { target } : {}), at: Date.now() };
+    followGroupColors();
+    publishTabGroups();
   }
 
   function disconnectNativePort(errorCode) {
@@ -405,6 +505,7 @@ export function createExtensionController(chromeApi) {
         activeTabCapture: true,
       },
       attachedTabs: [...attachedTabs.values()].map(describeAttachedTab),
+      tabGroups: describeTabGroups(),
       extensionVersion: chromeApi.runtime.getManifest?.().version ?? '0.1.0',
     });
 
@@ -475,13 +576,11 @@ export function createExtensionController(chromeApi) {
     } else {
       groupId = await chromeApi.tabs.group({ tabIds: [tabId] });
     }
-    sessionGroups.set(ownerSessionId, { groupId, sessionLabel: label, captureSessionId });
-    if (chromeApi.tabGroups?.update) {
-      await chromeApi.tabGroups.update(groupId, {
-        title: formatGroupTitle(label),
-        color: 'orange',
-      });
-    }
+    const group = { skippedTabs: new Map(), ...existing, groupId, sessionLabel: label, captureSessionId };
+    sessionGroups.set(ownerSessionId, group);
+    // Chrome picks the colour of a new group and the person may change it; Happier only names the group.
+    const native = await chromeApi.tabGroups?.update(groupId, { title: formatGroupTitle(label) });
+    group.color = native?.color;
     return groupId;
   }
 
@@ -510,7 +609,7 @@ export function createExtensionController(chromeApi) {
           error: typeof value.error === 'string' ? value.error : 'Pointer overlay skipped.',
         };
       }
-      return { ok: true };
+      return { ok: true, ...(typeof value?.target === 'string' ? { target: value.target } : {}) };
     } catch (error) {
       return {
         ok: false,
@@ -518,6 +617,13 @@ export function createExtensionController(chromeApi) {
         error: error instanceof Error ? error.message : String(error),
       };
     }
+  }
+
+  async function setAgentPointerVisible(visible) {
+    agentPointerVisible = visible;
+    await chromeApi.storage.local.set({ [AGENT_POINTER_STORAGE_KEY]: visible });
+    if (!visible) await Promise.all([...attachedTabs.keys()].map(clearPointerOverlay));
+    publishPopupStatus();
   }
 
   async function clearPointerOverlay(tabId) {
@@ -596,7 +702,11 @@ export function createExtensionController(chromeApi) {
         });
       throw error;
     }
-    if (attachedTabs.get(tabId) === record) pausedTabs.delete(tabId);
+    if (attachedTabs.get(tabId) === record) {
+      pausedTabs.delete(tabId);
+      unskipTab(tabId);
+      publishTabGroups();
+    }
     return record;
   }
 
@@ -609,18 +719,12 @@ export function createExtensionController(chromeApi) {
   }
 
   function describeAttachedTab(record) {
-    const group = sessionGroups.get(record.ownerSessionId);
     return {
       targetId: record.targetId,
       sessionId: record.sessionId,
       browserSessionId: record.ownerSessionId,
       ...(record.viewId ? { viewId: record.viewId } : {}),
       mine: record.mine,
-      ...(group && group.groupId === record.groupId ? { group: {
-        groupId: group.groupId,
-        title: formatGroupTitle(group.sessionLabel),
-        ...(group.captureSessionId ? { sessionId: group.captureSessionId } : {}),
-      } } : {}),
     };
   }
 
@@ -631,6 +735,10 @@ export function createExtensionController(chromeApi) {
       ...describeAttachedTab(record),
       ...(typeof url === 'string' ? { url } : {}),
     });
+  }
+
+  function readTabEnd(tabId, whileOpen) {
+    return chromeApi.tabs.get(tabId).then(() => whileOpen, () => 'tab_closed');
   }
 
   async function detachTabRecord(tabId, { reason, closeIfMine, debuggerEnded = false, skipSync = false, skipRelease = false }) {
@@ -654,6 +762,13 @@ export function createExtensionController(chromeApi) {
         console.warn('Happier could not publish the browser tab detachment to the native host.');
       }
     }
+    if (reason === 'debugger_detached') {
+      // An ordinary tab that opened one of Chrome's own pages stays in the group, out of reach.
+      const tab = await chromeApi.tabs.get(tabId).catch(() => null);
+      const group = sessionGroups.get(record.ownerSessionId);
+      if (tab && group && tab.groupId === group.groupId && !isAllowedNavigationUrl(tab.url)) skipTab(group, tab, 'browser_page');
+    }
+    publishTabGroups();
 
     if (!skipSync) {
       syncKeepaliveAlarm();
@@ -866,6 +981,7 @@ export function createExtensionController(chromeApi) {
 
       if (kind === 'detach_all') {
         pausedTabs.clear();
+        for (const group of sessionGroups.values()) group.skippedTabs.clear();
         const tabIds = [...attachedTabs.keys()];
         await Promise.all(
           tabIds.map((tabId) =>
@@ -900,12 +1016,12 @@ export function createExtensionController(chromeApi) {
           typeof message.params.x === 'number' &&
           typeof message.params.y === 'number'
         ) {
-          const overlayResult = await showPointerOverlay(
-            cdpTarget.tabId,
-            message.params.x,
-            message.params.y,
-            message.params.type === 'mousePressed',
-          );
+          const pressed = message.params.type === 'mousePressed';
+          const overlayResult = agentPointerVisible
+            ? await showPointerOverlay(cdpTarget.tabId, message.params.x, message.params.y, pressed)
+            : { ok: true };
+          if (pressed) recordStep(cdpTarget, 'click', overlayResult.target);
+          else if (message.params.type === 'mouseWheel') recordStep(cdpTarget, 'scroll');
           if (!overlayResult.ok) {
             if (isPendingDebuggerDetach(cdpTarget, overlayResult.error)) return;
             postToNativeHost({
@@ -918,6 +1034,9 @@ export function createExtensionController(chromeApi) {
             });
           }
         }
+        if (message.method === 'Input.insertText'
+          || (message.method === 'Input.dispatchKeyEvent' && message.params?.type !== 'keyUp')) recordStep(cdpTarget, 'type');
+        else if (message.method === 'Page.navigate') recordStep(cdpTarget, 'open', new URL(message.params.url).host);
         const result = await chromeApi.debugger.sendCommand(
           { tabId: cdpTarget.tabId },
           message.method,
@@ -1054,11 +1173,17 @@ export function createExtensionController(chromeApi) {
     return await ackPromise;
   }
 
-  async function handBackTab(targetId) {
-    const paused = [...pausedTabs.values()].find(record => record.targetId === targetId);
-    const tabUnavailable = { ok: false, errorCode: 'debugger_detached', error: 'That tab is no longer paused in a Happier group.' };
-    if (!paused) return tabUnavailable;
+  // Cancel stops Happier in the whole browser, so one Hand back returns every paused tab of a group.
+  async function handBackGroup(groupKey) {
+    const paused = [...pausedTabs.values()].filter((record) => record.ownerSessionId === groupKey);
+    const outcomes = [];
+    for (const record of paused) outcomes.push(await handBackTab(record));
+    return outcomes.find((outcome) => !outcome.ok) ?? outcomes[0]
+      ?? { ok: false, errorCode: 'debugger_detached', error: 'That group is no longer paused.' };
+  }
 
+  async function handBackTab(paused) {
+    const tabUnavailable = { ok: false, errorCode: 'debugger_detached', error: 'That tab is no longer paused in a Happier group.' };
     const tab = await chromeApi.tabs.get(paused.tabId).catch(() => null);
     if (!tab || tab.groupId !== paused.groupId || !isAllowedNavigationUrl(tab.url)) return tabUnavailable;
     const admission = await authorizeDragInWithDaemon({
@@ -1089,25 +1214,32 @@ export function createExtensionController(chromeApi) {
   async function init() {
     if (initialized) return;
     initialized = true;
-    await restoreAttachedTabs();
-    if (attachedTabs.size > 0) {
-      ensureNativeConnection();
-    }
+    let restored = false;
+    const restoring = (async () => {
+      agentPointerVisible = (await chromeApi.storage?.local?.get(AGENT_POINTER_STORAGE_KEY))?.[AGENT_POINTER_STORAGE_KEY] !== false;
+      await restoreAttachedTabs();
+      restored = true;
+    })();
+    // Chrome drops the event that woke the worker unless its listener is added in the script's first turn, so every
+    // listener is added now and answers once the stored tabs are back. `true` keeps a message's reply open meanwhile.
+    const onceRestored = (listener) => (...args) => {
+      if (restored) return listener(...args);
+      void restoring.then(() => listener(...args));
+      return true;
+    };
 
     if (chromeApi.debugger?.onDetach) {
-      chromeApi.debugger.onDetach.addListener((source, reason) => {
+      chromeApi.debugger.onDetach.addListener(onceRestored((source, reason) => {
         if (typeof source?.tabId !== 'number') return;
-        const normalizedReason = reason === 'canceled_by_user' ? 'user_revoked' : 'debugger_detached';
-        void detachTabRecord(source.tabId, {
-          reason: normalizedReason,
-          closeIfMine: false,
-          debuggerEnded: true,
-        });
-      });
+        const end = (detachReason) => detachTabRecord(source.tabId, { reason: detachReason, closeIfMine: false, debuggerEnded: true });
+        if (reason === 'canceled_by_user') void end('user_revoked');
+        // Chrome says the target closed both for a closed tab and for one that moved to a page it protects.
+        else void readTabEnd(source.tabId, 'debugger_detached').then(end);
+      }));
     }
 
     if (chromeApi.debugger?.onEvent) {
-      chromeApi.debugger.onEvent.addListener((source, method, params) => {
+      chromeApi.debugger.onEvent.addListener(onceRestored((source, method, params) => {
         if (typeof source?.tabId !== 'number') return;
         const record = attachedTabs.get(source.tabId);
         if (!record) return;
@@ -1146,6 +1278,7 @@ export function createExtensionController(chromeApi) {
         } else if (method === 'Page.frameNavigated' && !params?.frame?.parentId) {
           tabConsoleErrors.delete(source.tabId);
         }
+        if (source.tabId === popupTabId) publishPopupStatus();
 
         postToNativeHost({
           kind: 'cdp_event',
@@ -1153,27 +1286,31 @@ export function createExtensionController(chromeApi) {
           method,
           params,
         });
-      });
+      }));
     }
 
     if (chromeApi.tabs?.onUpdated) {
-      chromeApi.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+      chromeApi.tabs.onUpdated.addListener(onceRestored((tabId, changeInfo, tab) => {
         if (changeInfo.status === 'loading' || 'url' in changeInfo) {
           tabConsoleErrors.delete(tabId);
         }
-        if (!('groupId' in changeInfo)) return;
-        const newGroupId = changeInfo.groupId;
+        const wasSkipped = ('url' in changeInfo || 'groupId' in changeInfo) && unskipTab(tabId);
+        if (wasSkipped) publishTabGroups();
+        // A skipped tab that now shows an ordinary page joins its group like one dragged in.
+        if (!('groupId' in changeInfo) && !wasSkipped) return;
+        const newGroupId = 'groupId' in changeInfo ? changeInfo.groupId : tab?.groupId;
         const existing = attachedTabs.get(tabId);
         const paused = pausedTabs.get(tabId);
         if (paused && newGroupId === paused.groupId) return;
         if (paused) {
           pausedTabs.delete(tabId);
+          publishTabGroups();
           releaseIdleNativeConnection();
         }
 
-        // Drag-out: user dragged attached tab out of its happier · <session> group
+        // Drag-out: user dragged attached tab out of its happier · <session> group. A closing tab leaves its group first too.
         if (existing && newGroupId !== existing.groupId) {
-          void detachTabRecord(tabId, { reason: 'group_exit', closeIfMine: false });
+          void readTabEnd(tabId, 'group_exit').then((reason) => detachTabRecord(tabId, { reason, closeIfMine: false }));
           return;
         }
 
@@ -1181,6 +1318,11 @@ export function createExtensionController(chromeApi) {
         if (!existing && typeof newGroupId === 'number' && newGroupId >= 0) {
           for (const [ownerSessionId, groupInfo] of sessionGroups.entries()) {
             if (groupInfo.groupId === newGroupId) {
+              if (!isAllowedNavigationUrl(tab?.url)) {
+                skipTab(groupInfo, tab, 'browser_page');
+                publishTabGroups();
+                break;
+              }
               void (async () => {
                 ensureNativeConnection();
                 const admission = await authorizeDragInWithDaemon({
@@ -1188,7 +1330,15 @@ export function createExtensionController(chromeApi) {
                   ownerSessionId,
                   url: tab?.url,
                 });
-                if (!admission?.allowed || attachedTabs.has(tabId)) return;
+                if (attachedTabs.has(tabId)) return;
+                if (!admission?.allowed) {
+                  // Without a daemon answer nothing was decided, so nothing is said.
+                  if (admission && tab?.groupId === newGroupId) {
+                    skipTab(groupInfo, tab, 'policy');
+                    publishTabGroups();
+                  }
+                  return;
+                }
                 const currentTab = await chromeApi.tabs.get(tabId);
                 const activeGroup = sessionGroups.get(ownerSessionId);
                 if (!currentTab || currentTab.groupId !== newGroupId || activeGroup?.groupId !== newGroupId) {
@@ -1203,49 +1353,71 @@ export function createExtensionController(chromeApi) {
                   mine: false,
                 });
                 publishAttachedTab(record, currentTab.url ?? tab?.url);
-              })().catch(() => {
-                // Non-fatal: tab may be restricted (e.g. chrome://) or closed before attach completes.
+              })().catch(async () => {
+                // Chrome refuses some ordinary-looking pages too (its Web Store), or the tab closed meanwhile.
+                const current = await chromeApi.tabs.get(tabId).catch(() => null);
+                if (current?.groupId !== groupInfo.groupId) return;
+                skipTab(groupInfo, current, 'browser_page');
+                publishTabGroups();
               });
               break;
             }
           }
         }
-      });
+      }));
     }
 
     if (chromeApi.tabs?.onRemoved) {
-      chromeApi.tabs.onRemoved.addListener((tabId) => {
+      chromeApi.tabs.onRemoved.addListener(onceRestored((tabId) => {
         tabConsoleErrors.delete(tabId);
-        if (pausedTabs.delete(tabId)) releaseIdleNativeConnection();
+        if (unskipTab(tabId)) publishTabGroups();
+        if (pausedTabs.delete(tabId)) {
+          publishTabGroups();
+          releaseIdleNativeConnection();
+        }
         if (attachedTabs.has(tabId)) {
           void detachTabRecord(tabId, { reason: 'tab_closed', closeIfMine: false, debuggerEnded: true });
         }
-      });
+      }));
     }
 
+    chromeApi.tabGroups?.onUpdated.addListener(onceRestored((native) => {
+      for (const group of sessionGroups.values()) {
+        if (group.groupId !== native.id || group.color === native.color) continue;
+        group.color = native.color;
+        publishTabGroups();
+      }
+    }));
+
     if (chromeApi.alarms?.onAlarm) {
-      chromeApi.alarms.onAlarm.addListener((alarm) => {
+      chromeApi.alarms.onAlarm.addListener(onceRestored((alarm) => {
         if (alarm?.name === KEEPALIVE_ALARM_NAME && attachedTabs.size === 0) {
           void chromeApi.alarms.clear(KEEPALIVE_ALARM_NAME);
           releaseIdleNativeConnection();
         }
-      });
+      }));
     }
 
     if (chromeApi.runtime?.onConnect) {
-      chromeApi.runtime.onConnect.addListener((port) => {
+      chromeApi.runtime.onConnect.addListener(onceRestored((port) => {
         if (port?.name !== 'happier-popup') return;
         popupPorts.add(port);
         connectFromPopup();
+        followGroupColors();
+        void chromeApi.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
+          popupTabId = tab?.id;
+          publishPopupStatus();
+        });
         port.onDisconnect?.addListener(() => {
           popupPorts.delete(port);
+          if (popupPorts.size === 0) popupTabId = undefined;
           releaseIdleNativeConnection();
         });
-      });
+      }));
     }
 
     if (chromeApi.runtime?.onMessage) {
-      chromeApi.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+      chromeApi.runtime.onMessage.addListener(onceRestored((msg, _sender, sendResponse) => {
         if (!msg || typeof msg !== 'object') return false;
         if (msg.kind === 'popup_status') {
           sendResponse(readPopupStatus());
@@ -1256,7 +1428,12 @@ export function createExtensionController(chromeApi) {
           return false;
         }
         if (msg.kind === 'popup_handback') {
-          void handBackTab(msg.targetId).then(sendResponse);
+          void handBackGroup(msg.groupKey).then(sendResponse);
+          return true;
+        }
+        if (msg.kind === 'popup_set_agent_pointer') {
+          void setAgentPointerVisible(msg.visible === true).then(() => sendResponse({ ok: true }),
+            () => sendResponse({ ok: false, error: 'Could not save that on this device.' }));
           return true;
         }
         if (msg.kind === 'popup_disconnect') {
@@ -1283,31 +1460,23 @@ export function createExtensionController(chromeApi) {
           return true;
         }
         return false;
-      });
+      }));
     }
+
+    await restoring;
+    if (attachedTabs.size > 0) ensureNativeConnection();
   }
 
   function readPopupStatus() {
-    const paused = pausedTabs.values().next().value;
     return {
       connected,
       ...(machineLabel ? { machineLabel } : {}),
       ...(connectionErrorCode ? { errorCode: connectionErrorCode } : {}),
       supportsCdpAutomation,
       attachedCount: attachedTabs.size,
-      ...(paused ? {
-        pausedNotice: {
-          targetId: paused.targetId,
-          body: `Control of the tab in ${paused.sessionLabel} is paused.`,
-        },
-      } : {}),
-      attachedTabs: [...attachedTabs.values()].map((tab) => ({
-        targetId: tab.targetId,
-        ...(tab.captureSessionId ? { sessionId: tab.captureSessionId } : {}),
-        groupKey: tab.ownerSessionId,
-        sessionLabel: tab.sessionLabel,
-        mine: tab.mine,
-      })),
+      groups: describeTabGroups(),
+      consoleErrorCount: tabConsoleErrors.get(popupTabId)?.length ?? 0,
+      agentPointerVisible,
     };
   }
 

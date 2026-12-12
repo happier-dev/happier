@@ -39,7 +39,7 @@ describe('daemon browser view discovery', () => {
       },
     };
     const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: 'session', sidecarId: 'sidecar', transport,
-      resolveInputControl: () => control });
+      resolveInputControl: owners.getInputControl });
     const contextCapture = { transport, resolvePageHandle: adapter.resolvePageHandle,
       getNavigationState: adapter.getNavigationState, subscribeBrowserEvents: adapter.subscribeBrowserEvents,
       subscribeCdpEvents: transport.subscribeCdpEvents, subscribeViewLifecycle: adapter.subscribeViewLifecycle };

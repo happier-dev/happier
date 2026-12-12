@@ -13,7 +13,6 @@ export type {
 } from './BrowserTargetSwitcher';
 export { useBrowserTargetSwitcherProps } from './useBrowserTargetSwitcherProps';
 export type {
-    BrowserTargetSwitcherActionExecutor,
     UseBrowserTargetSwitcherPropsInput,
 } from './useBrowserTargetSwitcherProps';
 export {

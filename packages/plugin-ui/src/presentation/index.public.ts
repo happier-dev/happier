@@ -940,6 +940,7 @@ export {
   HappierPresenceCapsule,
   type HappierPresence,
   type HappierPresenceCapsuleCopy,
+  type HappierPresenceEnded,
   type HappierPresenceCapsulePlacement,
   type HappierPresenceCapsuleProps,
   type HappierPresenceTakeControlResult,

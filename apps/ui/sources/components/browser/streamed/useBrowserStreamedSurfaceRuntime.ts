@@ -28,6 +28,7 @@ import { useMachineLiveStreamId } from '@/components/stream/useMachineLiveStream
 import { isDaemonAuthoritativeBrowserView } from '@/sync/domains/browser/control/commands';
 import { listBrowserDaemonViewsViaMachineRpc, watchBrowserDaemonViewsViaMachineRpc, type BrowserDaemonControlDispatchClientResult } from '@/sync/domains/browser/control/machineRpc';
 import type { BrowserControlViewState } from '@/sync/domains/browser/control';
+import { readChromeTabEnd } from '@/sync/domains/browser/control/chromeTabEnd';
 import { resolveBrowserDaemonStreamTarget } from '@/sync/domains/browser/store';
 import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import type { BrowserOpenFirstUse } from '@/sync/domains/browser/firstUse/browserFirstUse';
@@ -285,7 +286,14 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
         });
     }, [captureSource?.inputMode, input.interactionEnabled, socket, sourceId, streamId, viewerSocketId]);
 
-    const playerState = sourceId ? ingestion.playerStatesBySimulatorId[sourceId] ?? null : null;
+    const streamPlayerState = sourceId ? ingestion.playerStatesBySimulatorId[sourceId] ?? null : null;
+    // A Chrome tab that closes or disconnects retires its stream, while the person still wants to see where the
+    // agent was. The last picture stays with its view until that view streams again or this surface closes.
+    const chromeTabEnded = readChromeTabEnd(view) !== null;
+    const lastPicture = React.useRef<Readonly<{ viewId: string; playerState: NonNullable<typeof streamPlayerState> }> | null>(null);
+    if (viewId && streamPlayerState?.lastFrameUrl) lastPicture.current = { viewId, playerState: streamPlayerState };
+    const playerState = streamPlayerState
+        ?? (chromeTabEnded && lastPicture.current?.viewId === viewId ? lastPicture.current?.playerState ?? null : null);
     const metadata = viewerMetadata?.sourceId === sourceId && viewerMetadata.streamId === streamId ? viewerMetadata.value : null;
     // Human interactions (dialog answers, chosen files, download ranges, viewport) carry the epoch the
     // daemon last projected to this stream; it refuses a stale one, so no epoch means nothing to send.

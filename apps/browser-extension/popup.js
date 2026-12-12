@@ -1,7 +1,4 @@
 const DESTINATION_STORAGE_KEY = 'happierDefaultCaptureDestination';
-const SWATCH_ORDER = ['blue', 'orange', 'green', 'purple', 'cyan', 'pink', 'yellow', 'red', 'grey'];
-const VALID_COLORS = new Set(SWATCH_ORDER);
-
 function normalizeLabel(value, fallback = 'session') {
   if (typeof value === 'string' && value.trim()) {
     return value.trim();
@@ -9,75 +6,85 @@ function normalizeLabel(value, fallback = 'session') {
   return fallback;
 }
 
-function resolveColorVar(color, fallbackIndex) {
-  const key = typeof color === 'string' && VALID_COLORS.has(color)
-    ? color
-    : SWATCH_ORDER[fallbackIndex % SWATCH_ORDER.length];
-  return `var(--g-${key})`;
+const MINUTE_MS = 60_000;
+
+function formatMinutes(minutes) {
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${hours} h` : `${Math.floor(hours / 24)} d`;
+}
+
+function describeStep({ kind, target }) {
+  if (kind === 'click') return target ? `clicking “${target}”` : 'clicking';
+  if (kind === 'open') return target ? `opening ${target}` : 'opening a page';
+  return kind === 'type' ? 'typing' : 'scrolling';
 }
 
 /**
- * Group attached tabs by their Browser group key in insertion order.
- * The admitted Session ID is only a capture destination.
+ * One row per tab group, from the facts the extension worker publishes. What needs the person leads, then a
+ * skipped tab, then the agent's current step; a step older than this minute is only how long ago it was.
  */
-export function groupAttachedTabs(attachedTabs) {
-  if (!Array.isArray(attachedTabs) || attachedTabs.length === 0) {
-    return [];
+export function presentTabGroups(groups, now = Date.now()) {
+  return (Array.isArray(groups) ? groups : []).map((group) => {
+    const skipped = group.skippedTabs ?? [];
+    const minutes = group.lastStep ? Math.max(0, Math.floor((now - group.lastStep.at) / MINUTE_MS)) : null;
+    let status = 'idle';
+    let activity = minutes ? `last step ${formatMinutes(minutes)} ago` : '';
+    if (group.pausedTabCount) {
+      status = 'paused';
+      activity = 'waiting for you';
+    } else if (skipped.length > 0) {
+      status = 'skipped';
+      activity = skipped.length === 1 ? `skipped ${skipped[0].title}` : `skipped ${skipped.length} tabs`;
+    } else if (minutes === 0) {
+      status = 'working';
+      activity = describeStep(group.lastStep);
+    }
+    return {
+      key: group.browserSessionId,
+      sessionId: group.sessionId ?? null,
+      label: normalizeLabel(group.title?.replace(/^happier · /, '')),
+      count: group.tabCount,
+      color: group.color ?? 'grey',
+      status,
+      activity,
+      skippedCount: skipped.length,
+    };
+  });
+}
+
+/** What needs the person, most urgent first: a paused group to hand back, then a tab the agent had to skip. */
+function presentNotices(status, groups) {
+  const notices = [];
+  const paused = groups.find((group) => group.status === 'paused');
+  if (paused) {
+    notices.push({
+      tone: 'amber',
+      title: 'You took back control',
+      body: `The agent paused in ${paused.label} and waits for you.`,
+      actionLabel: 'Hand back',
+      groupKey: paused.key,
+    });
   }
-  const byKey = new Map();
-  for (const tab of attachedTabs) {
-    if (!tab || typeof tab !== 'object') continue;
-    const label = normalizeLabel(tab.sessionLabel, 'session');
-    const canonicalSessionId =
-      typeof tab.sessionId === 'string' && tab.sessionId.trim()
-        ? tab.sessionId.trim()
-        : null;
-    const key =
-      (typeof tab.groupKey === 'string' && tab.groupKey.trim() ? tab.groupKey.trim() : null) ||
-      (typeof tab.targetId === 'string' && tab.targetId.trim() ? tab.targetId.trim() : null);
-    if (!key) continue;
-    let entry = byKey.get(key);
-    if (!entry) {
-      const idx = byKey.size;
-      const rawColor = typeof tab.color === 'string' && VALID_COLORS.has(tab.color)
-        ? tab.color
-        : SWATCH_ORDER[idx % SWATCH_ORDER.length];
-      entry = {
-        key,
-        sessionId: canonicalSessionId,
-        label,
-        count: 0,
-        color: rawColor,
-        status: 'idle',
-        activity: '',
-        skippedCount: 0,
-      };
-      byKey.set(key, entry);
-    }
-    entry.count += 1;
-
-    const tabSkipped = Number(tab.skippedCount || 0);
-    if (tabSkipped > entry.skippedCount) {
-      entry.skippedCount = tabSkipped;
-    }
-
-    const tabStatus = typeof tab.status === 'string' ? tab.status : '';
-    if (tabStatus === 'skipped' || entry.skippedCount > 0) {
-      entry.status = 'skipped';
-    } else if (tabStatus === 'paused' && entry.status !== 'skipped') {
-      entry.status = 'paused';
-    } else if (tabStatus === 'working' && entry.status !== 'skipped' && entry.status !== 'paused') {
-      entry.status = 'working';
-    } else if (!tabStatus && tab.mine === true && entry.status === 'idle') {
-      entry.status = 'working';
-    }
-
-    if (typeof tab.activity === 'string' && tab.activity.trim() && !entry.activity) {
-      entry.activity = tab.activity.trim();
-    }
+  const skipped = (status.groups ?? []).flatMap((group) => group.skippedTabs ?? [])[0];
+  if (skipped) {
+    const ownPage = skipped.reason === 'browser_page';
+    notices.push({
+      tone: 'error',
+      title: ownPage ? `Can’t control the ${skipped.title} tab` : `Happier left the ${skipped.title} tab alone`,
+      body: ownPage
+        ? 'Chrome keeps its own pages off-limits to extensions. The agent skipped it.'
+        : 'This session isn’t allowed to control your tabs. The agent skipped it.',
+      actionLabel: 'Show tab',
+      tabId: skipped.tabId,
+    });
   }
+  return notices;
+}
 
-  return [...byKey.values()];
+/** The existing CLI verb, with this copy of the extension named so the helper accepts it. */
+export function setupCommand(extensionId) {
+  return `happier browser bridge install --extension-ids ${extensionId}`;
 }
 
 /**
@@ -90,7 +97,7 @@ export function derivePopupViewModel(status, ui = {}) {
   const machineLabel = typeof status?.machineLabel === 'string' && status.machineLabel.trim()
     ? status.machineLabel.trim()
     : '';
-  const groups = connected && supportsCdpAutomation ? groupAttachedTabs(status?.attachedTabs) : [];
+  const groups = connected && supportsCdpAutomation ? presentTabGroups(status?.groups, ui?.now) : [];
   const attachedCount = Number(status?.attachedCount ?? groups.reduce((acc, g) => acc + g.count, 0));
   const consoleErrorCount = Math.max(0, Number(status?.consoleErrorCount || 0));
   const destination = ui?.destination === 'side_chat' ? 'side_chat' : 'active_session';
@@ -122,26 +129,7 @@ export function derivePopupViewModel(status, ui = {}) {
     privacyText = 'Capture only · Happier sees only what you send.';
   }
 
-  let notice = null;
-  if (connected && status?.policyNotice && typeof status.policyNotice === 'object') {
-    notice = {
-      tone: status.policyNotice.tone === 'amber' ? 'amber' : 'error',
-      title: String(status.policyNotice.title || ''),
-      body: String(status.policyNotice.body || ''),
-      actionLabel: typeof status.policyNotice.actionLabel === 'string' ? status.policyNotice.actionLabel : '',
-      tabId: typeof status.policyNotice.tabId === 'number' ? status.policyNotice.tabId : null,
-    };
-  } else if (connected && status?.pausedNotice && typeof status.pausedNotice === 'object') {
-    const targetId = typeof status.pausedNotice.targetId === 'string' ? status.pausedNotice.targetId : null;
-    notice = {
-      tone: 'amber',
-      title: String(status.pausedNotice.title || 'You took back control'),
-      body: String(status.pausedNotice.body || ''),
-      actionLabel: targetId ? 'Hand back' : '',
-      targetId,
-      tabId: null,
-    };
-  }
+  const notices = connected ? presentNotices(status, groups) : [];
 
   const activeSessionLabel =
     (typeof status?.activeSessionLabel === 'string' && status.activeSessionLabel.trim()) ||
@@ -154,10 +142,11 @@ export function derivePopupViewModel(status, ui = {}) {
     connectionText,
     captureDisabled: !connected,
     privacyText,
-    notice,
+    notices,
     groups,
     attachedCount,
     consoleErrorCount,
+    agentPointerVisible: status?.agentPointerVisible !== false,
     destination,
     activeSessionLabel,
   };
@@ -177,15 +166,20 @@ export function resolveDestinationOptions(vm) {
   return options;
 }
 
-function buildGroupRow(group, index, onClick) {
-  const row = document.createElement('button');
-  row.type = 'button';
+function buildGroupRow(group) {
+  // The row opens its Session in Happier. A group no Session owns has nowhere to go and is only a fact.
+  const row = document.createElement(group.sessionId ? 'a' : 'div');
+  if (group.sessionId) {
+    row.href = `happier:///session/${encodeURIComponent(group.sessionId)}`;
+    row.target = '_blank';
+    row.rel = 'noopener';
+  }
   row.className = 'xp-g';
   row.dataset.groupKey = group.key;
 
   const swatch = document.createElement('i');
   swatch.className = 'bx-gsw';
-  swatch.style.setProperty('--g', resolveColorVar(group.color, index));
+  swatch.style.setProperty('--g', `var(--g-${group.color})`);
   swatch.setAttribute('aria-hidden', 'true');
 
   const textWrap = document.createElement('div');
@@ -227,7 +221,6 @@ function buildGroupRow(group, index, onClick) {
   row.appendChild(swatch);
   row.appendChild(textWrap);
   row.appendChild(badge);
-  row.addEventListener('click', () => onClick(group));
   return row;
 }
 
@@ -277,6 +270,7 @@ async function initPopup() {
   const moreMenu = document.getElementById('moreMenu');
   const detachAllBtn = document.getElementById('detachAllBtn');
   const disconnectBtn = document.getElementById('disconnectBtn');
+  const agentPointerBtn = document.getElementById('agentPointerBtn');
   const refreshStatusBtn = document.getElementById('refreshStatusBtn');
 
   const connectSection = document.getElementById('connectSection');
@@ -287,7 +281,8 @@ async function initPopup() {
   const dragHint = document.getElementById('dragHint');
   const groupsEmpty = document.getElementById('groupsEmpty');
   const newGroupBtn = document.getElementById('newGroupBtn');
-  const installHelperBtn = document.getElementById('installHelperBtn');
+  const copySetupBtn = document.getElementById('copySetupBtn');
+  const setupHint = document.getElementById('setupHint');
 
   const captureSection = document.getElementById('captureSection');
   const captureDisabledHint = document.getElementById('captureDisabledHint');
@@ -387,6 +382,8 @@ async function initPopup() {
 
     detachAllBtn.hidden = !(vm.connected && vm.supportsCdpAutomation && vm.attachedCount > 0);
     disconnectBtn.hidden = !vm.connected;
+    agentPointerBtn.hidden = !vm.supportsCdpAutomation;
+    agentPointerBtn.setAttribute('aria-checked', String(vm.agentPointerVisible));
     refreshStatusBtn.textContent = vm.connected ? 'Refresh status' : 'Reconnect';
 
     if (vm.mode === 'offline') {
@@ -399,9 +396,10 @@ async function initPopup() {
       connectSection.hidden = true;
       groupsSection.hidden = false;
 
-      if (vm.notice) {
-        noticeStripHost.replaceChildren(
-          buildNoticeStrip(vm.notice, async (n) => {
+      noticeStripHost.hidden = vm.notices.length === 0;
+      noticeStripHost.replaceChildren(
+        ...vm.notices.map((notice) =>
+          buildNoticeStrip(notice, async (n) => {
             if (typeof n.tabId === 'number' && chrome.tabs?.update) {
               try {
                 await chrome.tabs.update(n.tabId, { active: true });
@@ -409,9 +407,9 @@ async function initPopup() {
               } catch {
                 setFeedback('Could not focus that tab.', true);
               }
-            } else if (n.targetId) {
+            } else if (n.groupKey) {
               try {
-                const outcome = await chrome.runtime.sendMessage({ kind: 'popup_handback', targetId: n.targetId });
+                const outcome = await chrome.runtime.sendMessage({ kind: 'popup_handback', groupKey: n.groupKey });
                 setFeedback(
                   outcome?.ok ? 'Handed back to Happier.' : outcome?.error || 'Could not hand back control.',
                   !outcome?.ok,
@@ -422,12 +420,8 @@ async function initPopup() {
               }
             }
           }),
-        );
-        noticeStripHost.hidden = false;
-      } else {
-        noticeStripHost.replaceChildren();
-        noticeStripHost.hidden = true;
-      }
+        ),
+      );
 
       if (vm.mode === 'empty') {
         groupsCount.hidden = true;
@@ -441,16 +435,7 @@ async function initPopup() {
         groupsEmpty.hidden = true;
         groupsList.hidden = false;
         dragHint.hidden = false;
-        groupsList.replaceChildren(
-          ...vm.groups.map((g, i) =>
-            buildGroupRow(g, i, (group) => {
-              uiState.selectedGroupKey = group.key;
-              uiState.selectedSessionId = group.sessionId || '';
-              syncDestinationControls(vm);
-              setFeedback(`Selected ${group.label}.`);
-            }),
-          ),
-        );
+        groupsList.replaceChildren(...vm.groups.map(buildGroupRow));
       }
     }
 
@@ -482,9 +467,9 @@ async function initPopup() {
   async function refreshStatus() {
     try {
       const status = await chrome.runtime.sendMessage({ kind: 'popup_status' });
-      render(status || { connected: false, supportsCdpAutomation: true, attachedTabs: [] });
+      render(status || { connected: false, supportsCdpAutomation: true });
     } catch {
-      render({ connected: false, supportsCdpAutomation: true, attachedTabs: [] });
+      render({ connected: false, supportsCdpAutomation: true });
     }
   }
 
@@ -556,8 +541,24 @@ async function initPopup() {
     }
   });
 
-  installHelperBtn?.addEventListener('click', () => {
-    setFeedback('In Happier Desktop, open the Browser target menu and choose Install native host.');
+  copySetupBtn?.addEventListener('click', async () => {
+    const command = setupCommand(chrome.runtime.id);
+    try {
+      await navigator.clipboard.writeText(command);
+      copySetupBtn.textContent = 'Copied';
+      setupHint.textContent = 'Now paste it in a terminal on this computer.';
+    } catch {
+      // The command itself is the way forward when the clipboard is closed to the popup.
+      setupHint.textContent = command;
+    }
+  });
+
+  agentPointerBtn?.addEventListener('click', async () => {
+    const visible = agentPointerBtn.getAttribute('aria-checked') !== 'true';
+    setMenuOpen(false);
+    const outcome = await chrome.runtime.sendMessage({ kind: 'popup_set_agent_pointer', visible }).catch(() => null);
+    if (!outcome?.ok) setFeedback(outcome?.error || 'Could not save that.', true);
+    await refreshStatus();
   });
 
   moreMenuBtn?.addEventListener('click', (e) => {

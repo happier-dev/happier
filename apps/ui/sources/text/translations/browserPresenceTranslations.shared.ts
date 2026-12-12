@@ -68,6 +68,8 @@ export type BrowserPresenceTranslations = Readonly<{
         endedBody: string;
         stoppedTitle: string;
         openPageHere: string;
+        lastFrame: (params: Readonly<{ time: string }>) => string;
+        tabClosedLastFrame: (params: Readonly<{ time: string }>) => string;
         setupTitle: (params: AgentParams) => string;
         unavailableTitle: (params: AgentParams) => string;
         unavailableBody: (params: AgentParams) => string;
@@ -78,6 +80,46 @@ export type BrowserPresenceTranslations = Readonly<{
         directMode: string;
         trackpadMode: string;
         resetZoom: string;
+    }>;
+    /** A Chrome tab the agent worked in ended: what happened and the way back. */
+    chromeEnd: Readonly<{
+        reopen: string;
+        useManaged: string;
+        useManagedShort: string;
+        offlineTitle: string;
+        offlineDetail: (params: Readonly<{ machine: string }>) => string;
+        offlineDetailUnnamed: string;
+        tabClosed: string;
+        tabClosedDetail: string;
+        takenBackTitle: string;
+        takenBackDetail: string;
+        stoppedTitle: string;
+        stoppedDetail: string;
+        openFailed: string;
+    }>;
+    /** The person's Chrome tab groups, by Session. */
+    tabGroups: Readonly<{
+        title: string;
+        pageIn: (params: Readonly<{ browser: string; machine: string }>) => string;
+        emptyTitle: string;
+        emptyBody: (params: Readonly<{ machine: string }>) => string;
+        offlineTitle: string;
+        offlineBody: (params: Readonly<{ machine: string }>) => string;
+        offlineLastSeen: (params: Readonly<{ machine: string }>) => string;
+        skippedTitle: (params: Readonly<{ tab: string }>) => string;
+        skippedPage: string;
+        skippedPolicy: string;
+        working: string;
+        paused: string;
+        idle: string;
+        waiting: string;
+        skipped: (params: Readonly<{ tab: string }>) => string;
+        lastStep: (params: Readonly<{ time: string }>) => string;
+        lastSeen: (params: Readonly<{ time: string }>) => string;
+        note: string;
+        loadFailed: string;
+        tabCount: (params: Readonly<{ count: number }>) => string;
+        skippedCount: (params: Readonly<{ count: number }>) => string;
     }>;
     recording: Readonly<{
         elapsedA11y: (params: Readonly<{ elapsed: string }>) => string;
@@ -176,6 +218,8 @@ export const browserPresenceTranslationsEnglish = { en: {
             endedBody: 'The page is no longer being shown here.',
             stoppedTitle: 'This browser stopped',
             openPageHere: "Open page here",
+            lastFrame: ({ time }) => `Last frame · ${time}`,
+            tabClosedLastFrame: ({ time }) => `Tab closed in Chrome · last frame ${time}`,
             setupTitle: ({ agent }) => `${agent}’s browser isn’t set up yet`,
             unavailableTitle: ({ agent }) => `Can’t show ${agent}’s browser here`,
             unavailableBody: ({ agent }) => `${agent} keeps browsing; its actions still appear in the chat.`,
@@ -186,6 +230,44 @@ export const browserPresenceTranslationsEnglish = { en: {
             trackpadMode: 'Trackpad',
             resetZoom: 'Fit picture',
             inputA11y: 'The page. Tap, scroll or type to take control.',
+        },
+        chromeEnd: {
+            reopen: 'Reopen in group',
+            useManaged: 'Use managed browser',
+            useManagedShort: 'Use managed',
+            offlineTitle: 'Chrome isn’t connected',
+            offlineDetail: ({ machine }) => `Open Chrome on ${machine}`,
+            offlineDetailUnnamed: 'Open Chrome',
+            tabClosed: 'Tab closed in Chrome',
+            tabClosedDetail: 'The agent can’t use this page until you reopen it',
+            takenBackTitle: 'You took this tab back in Chrome',
+            takenBackDetail: 'Hand it back from the Happier extension',
+            stoppedTitle: 'Happier no longer controls this tab',
+            stoppedDetail: 'It left the tab group, or Chrome let go of it',
+            openFailed: 'Couldn’t open the page there.',
+        },
+        tabGroups: {
+            title: 'Tab groups',
+            pageIn: ({ browser, machine }) => `${browser} on ${machine}`,
+            emptyTitle: 'No tab groups yet',
+            emptyBody: ({ machine }) => `When a session needs your signed-in browser on ${machine}, its tab group shows up here.`,
+            offlineTitle: 'Chrome isn’t connected',
+            offlineBody: ({ machine }) => `Open Chrome on ${machine}, with the Happier extension, to see its tab groups.`,
+            offlineLastSeen: ({ machine }) => `Open Chrome on ${machine}. These are the last pictures it sent.`,
+            skippedTitle: ({ tab }) => `Can’t control the ${tab} tab`,
+            skippedPage: 'Chrome keeps its own pages off-limits. The agent skipped it.',
+            skippedPolicy: 'This session’s rules keep the page out. The agent skipped it.',
+            working: 'Working',
+            paused: 'Paused',
+            idle: 'Idle',
+            waiting: 'waiting for you',
+            skipped: ({ tab }) => `skipped ${tab}`,
+            lastStep: ({ time }) => `last step ${time}`,
+            lastSeen: ({ time }) => `last seen ${time}`,
+            note: 'Happier sees only the tabs in these groups. Add or remove tabs from Chrome on your computer.',
+            loadFailed: 'Couldn’t load tab groups',
+            tabCount: ({ count }) => `${count} ${count === 1 ? 'tab' : 'tabs'}`,
+            skippedCount: ({ count }) => count === 1 ? '1 tab skipped' : `${count} tabs skipped`,
         },
         recording: {
             elapsedA11y: ({ elapsed }) => `Recording, ${elapsed}`,

@@ -1,22 +1,24 @@
 :root {
   color-scheme: light dark;
+  /* The app's own light and dark roles (DESIGN.md "Color and theme"; values from apps/ui/sources/theme). */
+  --focus: #007AFF;
   --base: #FFFFFF;
-  --elevated: #F0F0F0;
-  --text: #222222;
-  --text2: #6C6C70;
-  --text3: #99999D;
-  --border-strong: #D6D6D6;
+  --elevated: #EEEEED;
+  --text: #1E1E1E;
+  --text2: #5C5C5C;
+  --text3: #676767;
+  --border-strong: rgba(0, 0, 0, 0.1);
   --p-divider: rgba(0, 0, 0, 0.06);
-  --p-sheet-border: rgba(0, 0, 0, 0.07);
+  --p-sheet-border: rgba(0, 0, 0, 0.08);
   --p-hover: rgba(0, 0, 0, 0.035);
   --p-sel: rgba(0, 0, 0, 0.055);
-  --seg-track: #F0F0F0;
+  --seg-track: #EEEEED;
   --seg-active: #FFFFFF;
   --btn: #000000;
   --btn-text: #FFFFFF;
   --green: #34C759;
-  --id-amber: #C77700;
-  --id-rose: #FF3B30;
+  --id-amber: #915600;
+  --id-rose: #BB2424;
   --bx-tint: rgba(34, 34, 34, 0.04);
   --bx-tint-hover: rgba(34, 34, 34, 0.08);
   --bx-amb-tint: rgba(199, 119, 0, 0.11);
@@ -38,29 +40,30 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --base: #191717;
-    --elevated: #221C1C;
-    --text: #EFEFEF;
-    --text2: #8A817C;
-    --text3: #6C625D;
+    --focus: #9EB9FF;
+    --base: #212120;
+    --elevated: #30302F;
+    --text: #ECECEC;
+    --text2: #A6A6A6;
+    --text3: #9E9E9E;
     --border-strong: rgba(255, 255, 255, 0.09);
     --p-divider: rgba(255, 255, 255, 0.055);
     --p-sheet-border: rgba(255, 255, 255, 0.065);
     --p-hover: rgba(255, 255, 255, 0.04);
     --p-sel: rgba(255, 255, 255, 0.065);
-    --seg-track: #201A1A;
-    --seg-active: #2E2626;
-    --btn: #EFEFEF;
-    --btn-text: #191717;
+    --seg-track: #1A1A19;
+    --seg-active: #30302F;
+    --btn: #ECECEC;
+    --btn-text: #1A1A19;
     --green: #66DC7E;
     --id-amber: #E0B65A;
-    --id-rose: #EE6E6C;
+    --id-rose: #F58B89;
     --bx-tint: rgba(239, 239, 239, 0.05);
     --bx-tint-hover: rgba(239, 239, 239, 0.09);
     --bx-amb-tint: rgba(224, 182, 90, 0.14);
     --bx-rose-tint: rgba(238, 110, 108, 0.14);
     --hatch: rgba(239, 239, 239, 0.03);
-    --float-bg: #221F1E;
+    --float-bg: #30302F;
     --float-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 12px 32px rgba(0, 0, 0, 0.5);
     --g-blue: #7CACF8;
     --g-orange: #EEA06A;
@@ -112,7 +115,7 @@ button {
 
 button:focus-visible,
 select:focus-visible {
-  outline: 2px solid #007AFF;
+  outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
 
@@ -264,10 +267,12 @@ select:focus-visible {
 .xp-menu-item {
   display: flex;
   align-items: center;
+  gap: 12px;
   width: 100%;
   height: 32px;
   padding: 0 10px;
   border-radius: 6px;
+  white-space: nowrap;
   text-align: left;
   font-size: 13px;
   line-height: 18px;
@@ -277,6 +282,18 @@ select:focus-visible {
 
 .xp-menu-item:hover {
   background: var(--p-hover);
+}
+
+.xp-menu-item svg {
+  width: 14px;
+  height: 14px;
+  margin-left: auto;
+  flex: none;
+  color: var(--text2);
+}
+
+.xp-menu-item[aria-checked="false"] svg {
+  visibility: hidden;
 }
 
 .xp-menu-item.danger {
@@ -317,6 +334,9 @@ select:focus-visible {
 
 /* ── Alert strips (amber paused / rose policy-denied) ── */
 .xp-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   margin: 4px 0;
 }
 
@@ -393,11 +413,18 @@ select:focus-visible {
   padding: 0 8px;
   border-radius: 8px;
   text-align: left;
+  text-decoration: none;
+  color: inherit;
   width: 100%;
   transition: background-color 120ms var(--ease);
 }
 
-.xp-g:hover {
+a.xp-g:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+a.xp-g:hover {
   background: var(--p-hover);
 }
 

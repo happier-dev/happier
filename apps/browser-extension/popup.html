@@ -40,6 +40,12 @@
             <button id="detachAllBtn" class="xp-menu-item danger" type="button" role="menuitem" hidden>
               Detach all tabs
             </button>
+            <button id="agentPointerBtn" class="xp-menu-item" type="button" role="menuitemcheckbox" aria-checked="true">
+              Show agent pointer
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m5 12.5 4.5 4.5L19 7.5" />
+              </svg>
+            </button>
             <button id="disconnectBtn" class="xp-menu-item" type="button" role="menuitem" hidden>
               Disconnect
             </button>
@@ -58,9 +64,9 @@
             <span class="n" aria-hidden="true">1</span>
             <div class="t">
               <b>Install the helper</b>
-              <span>Once per computer · no admin rights</span>
+              <span id="setupHint" role="status">Once per computer · no admin rights</span>
             </div>
-            <button id="installHelperBtn" class="btn primary sm" type="button">Install</button>
+            <button id="copySetupBtn" class="btn primary sm" type="button">Copy command</button>
           </div>
           <div class="xp-stp">
             <span class="n" aria-hidden="true">2</span>
@@ -191,7 +197,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M12 3 5 6v5c0 4.5 3 8.3 7 10 4-1.7 7-5.5 7-10V6l-7-3Z" />
         </svg>
-        <span id="privacyFooterText">Happier sees only the tabs in its groups.</span>
+        <span id="privacyFooterText">Happier sees grouped tabs and what you send.</span>
         <a id="openHappierBtn" class="xp-ft-link" href="happier:///" target="_blank" rel="noopener">Open Happier</a>
       </footer>
     </main>

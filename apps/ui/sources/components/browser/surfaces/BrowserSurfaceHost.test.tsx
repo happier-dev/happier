@@ -30,6 +30,7 @@ import {
 } from '@happier-dev/protocol/plugins/ui';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters/capabilities';
 
 import { createPluginReactNativeBundleCache } from '@/components/plugins/reactNative/bundleCache';
 import {
@@ -2580,6 +2581,43 @@ describe('BrowserSurfaceHost', () => {
         }), expect.any(Function)));
         expect(onViewTargetChange).not.toHaveBeenCalled();
         expect(screen.findByTestId('browser-surface-address')?.props.value).toBe('first.test');
+    });
+
+    it('reopens a closed Chrome tab in its group, moves it to the managed browser, and says when neither opened', async () => {
+        const { BrowserSurfaceHost } = await import('./BrowserSurfaceHost');
+        const { readRegisteredBrowserRuntimeControlAdapter } = await import('@/sync/domains/browser/actions/runtimeControlRegistry');
+        const { Modal } = await import('@/modal');
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const capabilities = buildBrowserAdapterCapabilities({ adapterKind: 'userBrowserExtension',
+            supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'] });
+        const target = { kind: 'streamedBrowser' as const, targetId: 'chrome-source', streamId: 'chrome-source' };
+        const identity = { browserSessionId: 'session_1', viewId: 'chrome-tab' };
+        const initialBrowserState = openBrowserTarget(createBrowserViewState(), target, { ...identity, platform: 'web', currentUrl: 'https://app.test/login' });
+        const sendDaemonCommand = vi.fn(async () => ({ ok: false as const, reason: 'request_failed' as const }));
+        const screen = await renderScreen(<BrowserSurfaceHost
+            browserSessionId="browser_surface:launchpad" platform="web" initialBrowserState={initialBrowserState}
+            pluginBrowserActionContext={{ sessionId: 'session_1' }}
+            policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: false, contextEnabled: false }}
+            productModels={{ browserProfile: { profile: sessionBrowserProfile, activePermissionGrantCount: 0 } }}
+            browserFeatureDecision={enabledBrowserDecision} sendDaemonCommand={sendDaemonCommand} testID="browser-surface"
+        />);
+        try {
+            const control = readRegisteredBrowserRuntimeControlAdapter('session_1', 'chrome-tab');
+            const end = async (reasonCode: string) => act(async () => { await control?.applyDaemonEvents?.([
+                { kind: 'viewOpened', eventId: `open-${reasonCode}`, occurredAt: 1, ...identity, platform: 'web', target,
+                    currentUrl: 'https://app.test/login', adapterKind: 'userBrowserExtension', engineKind: 'streamedSurface', adapterCapabilities: capabilities },
+                { kind: 'adapterUnavailable', eventId: `end-${reasonCode}`, occurredAt: 2, ...identity, adapterKind: 'userBrowserExtension', reasonCode },
+            ]); });
+            const opens = () => sendDaemonCommand.mock.calls.map(call => (call as readonly unknown[])[0]);
+            await end('tab_closed');
+            await screen.pressByTestIdAsync('browser-surface-presence-ended-action');
+            await vi.waitFor(() => expect(opens()).toContainEqual(expect.objectContaining({ kind: 'openView', ...identity,
+                engineOverride: 'userBrowser', target: expect.objectContaining({ url: 'https://app.test/login' }) })));
+            await vi.waitFor(() => expect(alert).toHaveBeenCalled());
+            await end('extension_disconnected');
+            await screen.pressByTestIdAsync('browser-surface-presence-ended-action');
+            await vi.waitFor(() => expect(opens()).toContainEqual(expect.objectContaining({ kind: 'openView', ...identity, engineOverride: 'managed' })));
+        } finally { await screen.unmount(); alert.mockRestore(); }
     });
 
     it('retains ready navigation when a later event arrives between commit effects', async () => {

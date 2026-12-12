@@ -281,13 +281,14 @@ function StreamedBrowserView(props: Readonly<{
     onClosePage?: () => void;
     pageHost: string | null;
     humanInControl: boolean;
+    chromeTabEnd?: React.ComponentProps<typeof BrowserStreamedTarget>['chromeTabEnd'];
     testID: string;
 }>): React.ReactElement {
     const identity = useBrowserSessionAgentIdentity(props.agent);
     const runtime = useBrowserStreamedPicture(props.runtime);
     return <BrowserStreamedTarget runtime={runtime} agentName={identity.name} agentless={identity.agentless} onPageRectChange={props.onPageRectChange}
         onOpenPageHere={props.onOpenPageHere} onClosePage={props.onClosePage} pageHost={props.pageHost}
-        humanInControl={props.humanInControl} testID={props.testID} />;
+        humanInControl={props.humanInControl} chromeTabEnd={props.chromeTabEnd} testID={props.testID} />;
 }
 
 function useViewLifecycleEmitter(input: Readonly<{
@@ -428,6 +429,8 @@ export function BrowserViewHost(props: Readonly<{
     /** Where a streamed view's page is drawn inside this host, for the agent cursor. */
     onStreamedPageRectChange?: (rect: BrowserStreamedPageRect | null) => void;
     onOpenStreamedPageHere?: () => void;
+    /** The shown Chrome tab ended: what it says, over its last picture. */
+    chromeTabEnd?: React.ComponentProps<typeof BrowserStreamedTarget>['chromeTabEnd'];
     onClosePage?: () => void;
     /** The ended relay preview's recovery, resolved by the shell (see `BrowserFrameRecovery`). */
     recovery?: BrowserFrameRecovery;
@@ -535,6 +538,7 @@ export function BrowserViewHost(props: Readonly<{
                     onClosePage={props.onClosePage}
                     pageHost={readBrowserPageHost(view?.currentUrl ?? null)}
                     humanInControl={view?.automationController?.controller === 'human'}
+                    chromeTabEnd={props.chromeTabEnd}
                     testID={`${testID}-streamed`}
                 />
             </View>

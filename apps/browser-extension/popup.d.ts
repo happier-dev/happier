@@ -15,7 +15,8 @@ type PopupNotice = {
   title: string;
   body: string;
   actionLabel: string;
-  tabId: number | null;
+  tabId?: number;
+  groupKey?: string;
 };
 
 type PopupViewModel = {
@@ -25,19 +26,22 @@ type PopupViewModel = {
   connectionText: string;
   captureDisabled: boolean;
   privacyText: string;
-  notice: PopupNotice | null;
+  notices: PopupNotice[];
   groups: PopupTabGroup[];
   attachedCount: number;
   consoleErrorCount: number;
+  agentPointerVisible: boolean;
   destination: 'side_chat' | 'active_session';
   activeSessionLabel: string;
 };
 
-export function groupAttachedTabs(attachedTabs: unknown): PopupTabGroup[];
+export function presentTabGroups(groups: unknown, now?: number): PopupTabGroup[];
+
+export function setupCommand(extensionId: string): string;
 
 export function derivePopupViewModel(
   status: unknown,
-  ui?: { destination?: unknown } | null,
+  ui?: { destination?: unknown; now?: number } | null,
 ): PopupViewModel;
 
 export function resolveDestinationOptions(

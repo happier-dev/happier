@@ -101,6 +101,17 @@ export function resolveExternalUrlTargetFromInput(value: string): BrowserViewTar
     return parsedTarget.success ? parsedTarget.data : null;
 }
 
+/**
+ * The page a view shows, as a target another browser can open. A streamed view (managed Chromium, a Chrome
+ * tab) names its stream, not its page, so the page is read from its address. Null where the page belongs to
+ * its host (a plugin page, a simulator) or the view has none yet.
+ */
+export function resolveBrowserViewPageTarget(view: Pick<BrowserControlViewState, 'target' | 'currentUrl' | 'pendingUrl'> | null | undefined): BrowserViewTargetV1 | null {
+    if (!view || view.target.kind === 'simulatorPreview' || view.target.kind === 'hostedPluginWeb') return null;
+    const url = view.currentUrl ?? view.pendingUrl ?? (view.target.kind === 'externalUrl' ? view.target.url : null);
+    return url ? resolveExternalUrlTargetFromInput(url) : null;
+}
+
 export function normalizeBrowserAddressInput(
     value: string,
     options: BrowserAddressNormalizationOptions = {},

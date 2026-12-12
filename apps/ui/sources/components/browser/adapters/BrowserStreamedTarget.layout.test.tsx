@@ -53,6 +53,31 @@ function watchedRuntime(viewport = { width: 1280, height: 800, deviceScaleFactor
   };
 }
 
+describe('BrowserStreamedTarget of a Chrome tab that ended', () => {
+  const end = { end: 'tabClosed' as const, title: 'Tab closed in Chrome', detail: 'Reopen it to continue' };
+
+  it('keeps the last picture and says how old it is; without one it says what happened in its place', async () => {
+    const screen = await renderScreen(<BrowserStreamedTarget runtime={{ ...watchedRuntime(), terminal: true }} chromeTabEnd={end} agentName="Agent" testID="stream" />);
+    expect(screen.findByTestId('stream-player')).not.toBeNull();
+    expect(screen.findByTestId('stream-last-picture-note')).not.toBeNull();
+    expect(screen.findByTestId('stream-chrome-ended')).toBeNull();
+    await screen.update(<BrowserStreamedTarget runtime={{ machineName: 'NLDW4', playerState: null, terminal: true }} chromeTabEnd={end} agentName="Agent" testID="stream" />);
+    expect(screen.findByTestId('stream-chrome-ended')).not.toBeNull();
+    expect(screen.getTextContent()).toContain(end.title);
+    await screen.unmount();
+  });
+
+  it('rings the page only while this viewer is the person in control of it', async () => {
+    const controlled = (controlling: boolean) => { const runtime = watchedRuntime(); return <BrowserStreamedTarget agentName="Agent" testID="stream" humanInControl
+      runtime={{ ...runtime, input: { ...runtime.input!, viewerInput: { controlling, controlEpoch: 2 } } }} />; };
+    const screen = await renderScreen(controlled(true));
+    expect(screen.findByTestId('stream-control-ring')).not.toBeNull();
+    await screen.update(controlled(false));
+    expect(screen.findByTestId('stream-control-ring')).toBeNull();
+    await screen.unmount();
+  });
+});
+
 describe('BrowserStreamedTarget page placement', () => {
   it.each([undefined, 'phone'] as const)('offers a soft keyboard only on phone surfaces (size=%s)', async size => {
     pointer.coarse = true;

@@ -1,0 +1,120 @@
+import { describe, expect, it } from 'vitest';
+
+import { createBrowserDaemonControlBroker } from '../control/broker';
+import { createExtensionCdpControlTransport } from './extensionCdpControlTransport';
+import { createExtensionBridgeControlAdapter } from './extensionBridgeBrokerAdapter';
+
+const alice = { requester: { actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' } };
+const bob = { requester: { actorAccountId: 'acct-bob', custodianAccountId: 'acct-alice' } };
+const view = { browserSessionId: 'sess-1', viewId: 'view-1' };
+const openCommand = {
+  kind: 'openView' as const, commandId: 'open-1', ...view, platform: 'desktop' as const, focus: true,
+  engineOverride: 'userBrowser' as const,
+  target: { kind: 'externalUrl' as const, targetId: 'page', url: 'https://example.test/login' },
+};
+
+/** The real bridge, adapter and broker; only the extension's side of the port is played here. */
+async function openTab() {
+  const bridge = createExtensionCdpControlTransport({ custodianAccountId: 'acct-alice' });
+  let tabs = 0;
+  const connect = () => bridge.attachBridgeWriter((frame) => {
+    if (frame.kind === 'open_tab') bridge.handleIncomingBridgeMessage({ kind: 'bridge_reply', requestId: frame.requestId, ok: true,
+      result: { targetId: `tab-${++tabs}`, sessionId: `ext-tab-${tabs}`, mine: true } });
+    if (frame.kind === 'close_tab') bridge.handleIncomingBridgeMessage({ kind: 'bridge_reply', requestId: frame.requestId, ok: true, result: { closed: true } });
+  });
+  let disconnect = connect();
+  const broker = createBrowserDaemonControlBroker();
+  const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: 'acct-alice', ownsView: broker.ownsView });
+  broker.registerAdapter(adapter);
+  await broker.dispatchCommand(openCommand, alice);
+  return {
+    bridge, broker, adapter,
+    views: (scope: typeof alice | typeof bob = alice) => broker.listViews('sess-1', scope),
+    detached: (reason: string) => bridge.handleIncomingBridgeMessage({ kind: 'tab_lifecycle', event: 'detached', targetId: `tab-${tabs}`, reason }),
+    disconnect: () => disconnect(),
+    reconnect: (attachedTabs: readonly unknown[]) => {
+      disconnect = connect();
+      bridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'chrome', attachedTabs });
+    },
+    dispose: () => { adapter.dispose(); bridge.dispose(); },
+  };
+}
+
+describe('a Chrome tab that ended', () => {
+  it.each(['tab_closed', 'user_revoked', 'group_exit', 'debugger_detached'])('keeps its view with the reason %s until it opens again', async (reason) => {
+    const tab = await openTab();
+    try {
+      const known = tab.broker.watchViews({ browserSessionId: 'sess-1', knownViewIds: ['view-1'], scope: alice });
+      tab.detached(reason);
+      await known;
+      expect(tab.views()).toEqual([expect.objectContaining({ ...view, adapterKind: 'userBrowserExtension',
+        target: expect.objectContaining({ url: 'https://example.test/login' }),
+        events: [expect.objectContaining({ kind: 'adapterUnavailable', reasonCode: reason })] })]);
+      expect(tab.broker.ownsView(view)).toBe(false);
+      expect(tab.views(bob)).toEqual([]);
+
+      // Reopen in group is the same open again, under the same view.
+      await expect(tab.broker.dispatchCommand({ ...openCommand, commandId: 'open-2' }, alice)).resolves.toMatchObject({ status: 'dispatched' });
+      expect(tab.views()).toEqual([expect.objectContaining({ ...view, events: [expect.objectContaining({ kind: 'viewOpened' })] })]);
+    } finally { tab.dispose(); }
+  });
+
+  it('waits with its view while Chrome is away and takes it up again when Chrome returns', async () => {
+    const tab = await openTab();
+    try {
+      tab.disconnect();
+      expect(tab.views()[0]?.events).toEqual([expect.objectContaining({ kind: 'adapterUnavailable', reasonCode: 'extension_disconnected' })]);
+      tab.reconnect([{ targetId: 'tab-1', sessionId: 'ext-tab-1', ...view, url: 'https://example.test/login' }]);
+      expect(tab.views()).toEqual([expect.objectContaining({ ...view, events: [expect.objectContaining({ kind: 'viewOpened' })] })]);
+
+      tab.disconnect();
+      tab.reconnect([]);
+      expect(tab.views()[0]?.events).toEqual([expect.objectContaining({ kind: 'adapterUnavailable', reasonCode: 'debugger_detached' })]);
+    } finally { tab.dispose(); }
+  });
+
+  it('leaves the view to the managed browser that took it over, and comes back beside it', async () => {
+    const tab = await openTab();
+    const managed = new Set<string>();
+    tab.broker.registerAdapter({
+      adapterKind: 'chromiumSidecar', ownsView: owned => managed.has(owned.viewId),
+      listViews: () => [...managed].map(viewId => ({ browserSessionId: 'sess-1', viewId, sourceId: `managed:${viewId}`,
+        target: openCommand.target, platform: 'desktop' as const, adapterKind: 'chromiumSidecar' as const, events: [] })),
+      supportsOpenView: command => command.engineOverride === 'managed',
+      dispatchCommand: command => {
+        managed.add('viewId' in command ? command.viewId : '');
+        return { v: 1, commandId: command.commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] };
+      },
+    });
+    try {
+      tab.disconnect();
+      await tab.broker.dispatchCommand({ ...openCommand, commandId: 'fallback', engineOverride: 'managed' }, alice);
+      expect(tab.views().map(listed => [listed.viewId, listed.adapterKind])).toEqual([['view-1', 'chromiumSidecar']]);
+
+      tab.reconnect([{ targetId: 'tab-1', sessionId: 'ext-tab-1', ...view, url: 'https://example.test/login' }]);
+      expect(tab.views().map(listed => [listed.viewId, listed.adapterKind])).toEqual([
+        ['ext-view-tab-1', 'userBrowserExtension'], ['view-1', 'chromiumSidecar'],
+      ]);
+    } finally { tab.dispose(); }
+  });
+
+  it('keeps the person’s Chrome tab when a live view moves to the managed browser', async () => {
+    const tab = await openTab();
+    try {
+      tab.adapter.releaseView?.(view);
+      expect(tab.broker.ownsView(view)).toBe(false);
+      expect(tab.views().map(listed => listed.viewId)).toEqual(['ext-view-tab-1']);
+    } finally { tab.dispose(); }
+  });
+
+  it.each([['live', false], ['ended', true]])('closes a %s view with the receipt that closes its tab in Happier', async (_name, ended) => {
+    const tab = await openTab();
+    try {
+      if (ended) tab.detached('tab_closed');
+      await expect(tab.broker.dispatchCommand({ kind: 'closeView', commandId: 'close-1', ...view }, alice)).resolves.toMatchObject({
+        status: 'dispatched', events: [expect.objectContaining({ kind: 'viewClosed', ...view })],
+      });
+      expect(tab.views()).toEqual([]);
+    } finally { tab.dispose(); }
+  });
+});

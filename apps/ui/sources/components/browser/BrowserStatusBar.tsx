@@ -3,6 +3,7 @@ import * as React from 'react';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import type { BrowserControlViewState } from '@/sync/domains/browser/control';
 import { isBrowserPreviewRefusalReasonCode } from '@/sync/domains/browser/adapters/targets/localPreview';
+import { readChromeTabEnd } from '@/sync/domains/browser/control/chromeTabEnd';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { t } from '@/text';
 
@@ -22,7 +23,8 @@ export function BrowserStatusBar(props: Readonly<{
 }>): React.ReactElement | null {
     const lastError = props.view?.lastError;
     // A relay preview's refusal replaced the page: the frame's own state card says it, once.
-    if (!lastError || isBrowserPreviewRefusalReasonCode(lastError)) {
+    // A Chrome tab that ended is said by the presence footer, with the way back.
+    if (!lastError || isBrowserPreviewRefusalReasonCode(lastError) || readChromeTabEnd(props.view)) {
         return null;
     }
     const copy = resolveReasonCopy({ reasonCode: lastError, kind: 'browserStatus' });

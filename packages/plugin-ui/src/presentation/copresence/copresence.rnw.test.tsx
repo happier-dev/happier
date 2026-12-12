@@ -394,6 +394,21 @@ describe('HappierPresenceCapsule', () => {
     }
   });
 
+  it('says a browser that ended instead of who controlled it, with the way back and no Take control', async () => {
+    const { host } = createHost();
+    const onPress = vi.fn();
+    const view = mountThroughReactNativeWeb(<HappierPresenceCapsule presence={{ kind: 'agent', controlEpoch: 1 } as HappierPresence}
+      copy={COPY} colors={COLORS} host={host} onTakeControl={vi.fn()} testID="capsule"
+      ended={{ title: 'Tab closed in Chrome', detail: 'Reopen it to continue', action: { label: 'Reopen in group', onPress } }} />);
+    try {
+      expect(view.container.textContent).toContain('Tab closed in Chrome');
+      expect(view.container.textContent).not.toContain('Claude is browsing');
+      expect(view.container.textContent).not.toContain('Take control');
+      await click(byTestId(view.container, 'capsule-ended-action'));
+      expect(onPress).toHaveBeenCalledOnce();
+    } finally { view.unmount(); }
+  });
+
   it('offers no control it cannot honour', () => {
     const { host } = createHost();
     const mounted = mountThroughReactNativeWeb(

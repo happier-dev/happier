@@ -1,3 +1,4 @@
+import type { BrowserBridgeTabGroupSummaryV1 } from '@happier-dev/protocol/actions/browserBridgeActions';
 import * as React from 'react';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -5,9 +6,14 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon } from '@/components/ui/icons/Icon';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
+import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
+
+import { TabGroupSwatch } from '../tabGroups/TabGroupSwatch';
 
 export type BrowserTargetChoice = 'userBrowser' | 'managed';
 export type BrowserBridgeConnectionStatus = 'connected' | 'disconnected' | 'not_installed' | 'policy_disabled';
@@ -17,7 +23,11 @@ export type BrowserTargetSwitcherProps = Readonly<{
     extensionConnected: boolean;
     bridgeStatus?: BrowserBridgeConnectionStatus;
     browserName?: string;
-    groupLabel?: string | null;
+    /** The Session's own group in Chrome; null when the agent has not used the person's browser yet. */
+    group?: Pick<BrowserBridgeTabGroupSummaryV1, 'title' | 'tabCount' | 'color'> | null;
+    /** The Session this browser belongs to, which is also where a phone's list of every tab group is pushed. */
+    session?: Readonly<{ id: string; serverId?: string | null; title?: string | null }> | null;
+    machineName?: string | null;
     onSelectTarget: (target: BrowserTargetChoice) => void;
     onInstallHost?: () => void;
     testID?: string;
@@ -27,17 +37,47 @@ const MENU_MAX_WIDTH_PX = 380;
 const MENU_MIN_WIDTH_PX = 300;
 const MENU_MAX_HEIGHT_PX = 420;
 
-function getTargetCopy(choice: BrowserTargetChoice): Readonly<{ title: string; consequence: string }> {
-    if (choice === 'userBrowser') {
-        return {
-            title: t('browserSurface.targetSwitcher.userBrowserTitle'),
-            consequence: t('browserSurface.targetSwitcher.userBrowserConsequence'),
-        };
-    }
-    return {
+/** What each browser is, in the words beside its name: whose sign-ins the agent has there. */
+function getTargetCopy(choice: BrowserTargetChoice, connected: boolean): Readonly<{ title: string; tag: string }> {
+    return choice === 'userBrowser' ? {
+        title: t('browserSurface.targetSwitcher.userBrowserTitle'),
+        tag: t(connected ? 'browserSurface.targetSwitcher.signedIn' : 'browserSurface.targetSwitcher.extensionDisconnected'),
+    } : {
         title: t('browserSurface.targetSwitcher.managedTitle'),
-        consequence: t('browserSurface.targetSwitcher.managedConsequence'),
+        tag: t('browserSurface.targetSwitcher.cleanProfile'),
     };
+}
+
+/** Where choosing it takes the agent: the Session's group in Chrome, or a clean profile, and on which Machine. */
+function describeTarget(choice: BrowserTargetChoice, props: BrowserTargetSwitcherProps): string | null {
+    const machine = props.machineName?.trim();
+    if (choice === 'managed') return machine
+        ? t('browserSurface.targetSwitcher.managedOn', { machine }) : t('browserSurface.targetSwitcher.managedConsequence');
+    if (!props.extensionConnected) return null;
+    return [...(props.group
+        ? [props.group.title, t('browserPresence.tabGroups.tabCount', { count: props.group.tabCount })]
+        : [t('browserSurface.targetSwitcher.noGroupYet')]), props.browserName, machine].filter(Boolean).join(' · ');
+}
+
+/** A phone has no extension popup: every tab group the Machine's Chrome holds is a page of the app (lab 1208). */
+function AllTabGroupsRow(props: Readonly<{ session: NonNullable<BrowserTargetSwitcherProps['session']>; onOpen: () => void }>): React.ReactElement {
+    const { theme } = useUnistyles();
+    const navigateToSession = useNavigateToSession();
+    return <Pressable
+        accessibilityRole="menuitem"
+        onPress={() => {
+            props.onOpen();
+            void navigateToSession(props.session.id, { serverId: props.session.serverId, suffix: '/tab-groups' });
+        }}
+        style={({ pressed }) => [stylesheet.option, stylesheet.optionDivider, pressed ? stylesheet.pressed : null]}
+        testID="browser-target-all-groups"
+    >
+        <View style={stylesheet.optionIcon}><Icon name="browsers" size={16} color={theme.colors.text.secondary} /></View>
+        <View style={stylesheet.optionBody}>
+            <Text style={stylesheet.optionTitle}>{t('browserSurface.targetSwitcher.allGroups')}</Text>
+        </View>
+        <View style={stylesheet.optionCheck}><Icon name="caret-right" size={14} color={theme.colors.text.tertiary} /></View>
+    </Pressable>;
 }
 
 export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
@@ -48,7 +88,8 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
     const anchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
     const [menuOpen, setMenuOpen] = React.useState(false);
 
-    const activeCopy = getTargetCopy(props.selectedTarget);
+    const phone = useDeviceType() === 'phone';
+    const activeCopy = getTargetCopy(props.selectedTarget, props.extensionConnected);
     const toggleMenu = React.useCallback(() => {
         setMenuOpen((prev) => !prev);
     }, []);
@@ -80,24 +121,14 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                         testID={`${rootTestId}-trigger`}
                     >
                         {isUserBrowser ? (
-                            <View
-                                style={[
-                                    styles.groupSwatch,
-                                    {
-                                        // The extension colours Happier's Chrome tab group orange (background.js), so the swatch
-                                        // shows that group; disconnected it falls back to quiet ink.
-                                        backgroundColor: props.extensionConnected
-                                            ? theme.colors.accent.orange
-                                            : theme.colors.text.tertiary,
-                                    },
-                                ]}
-                            />
+                            <TabGroupSwatch color={props.group?.color} stale={!props.extensionConnected} />
                         ) : (
                             <Icon name="globe" size={15} color={theme.colors.text.secondary} />
                         )}
                         <Text numberOfLines={1} style={styles.triggerLabel}>
                             {activeCopy.title}
                         </Text>
+                        <Text numberOfLines={1} style={styles.triggerTag}>{activeCopy.tag}</Text>
                         <Icon name="caret-down" size={12} color={theme.colors.text.tertiary} />
                     </Pressable>
                 </View>
@@ -108,6 +139,9 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                 anchorRef={anchorRef}
                 onRequestClose={() => setMenuOpen(false)}
                 placement="bottom"
+                phonePresentation="sheet"
+                accessibilityLabel={t('browserSurface.targetSwitcher.menuTitle')}
+                sheetSubtitle={[props.session?.title, props.machineName].filter(Boolean).join(' · ') || undefined}
                 gap={6}
                 minWidth={MENU_MIN_WIDTH_PX}
                 maxWidthCap={MENU_MAX_WIDTH_PX}
@@ -122,23 +156,19 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                 {({ maxHeight }) => (
                     <FloatingOverlay maxHeight={maxHeight}>
                         <View style={styles.menu} testID={`${rootTestId}-menu`}>
-                            <Text style={styles.menuCategory}>{t('browserSurface.targetSwitcher.menuTitle')}</Text>
+                            {phone ? null : <Text style={styles.menuCategory}>{t('browserSurface.targetSwitcher.menuTitle')}</Text>}
 
                             {(['userBrowser', 'managed'] as const).map((choice) => {
-                                const copy = getTargetCopy(choice);
+                                const copy = getTargetCopy(choice, props.extensionConnected);
                                 const isSelected = props.selectedTarget === choice;
-                                const connectionLabel = choice === 'userBrowser'
-                                    ? (props.extensionConnected ? props.browserName : t('browserSurface.targetSwitcher.extensionDisconnected'))
-                                    : undefined;
-                                const consequenceLine =
-                                    choice === 'userBrowser' && props.extensionConnected && props.groupLabel
-                                        ? props.groupLabel
-                                        : copy.consequence;
+                                const unavailable = choice === 'userBrowser' && !props.extensionConnected;
+                                const detail = describeTarget(choice, props);
                                 return (
                                     <Pressable
                                         key={choice}
                                         accessibilityRole="menuitem"
-                                        accessibilityState={{ selected: isSelected }}
+                                        accessibilityState={{ selected: isSelected, disabled: unavailable }}
+                                        disabled={unavailable}
                                         onPress={() => handleSelect(choice)}
                                         style={({ pressed }) => [
                                             styles.option,
@@ -149,19 +179,17 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                                     >
                                         <View style={styles.optionIcon}>
                                             <Icon
-                                                name={choice === 'userBrowser' ? 'folder' : 'globe'}
+                                                name={choice === 'userBrowser' ? 'browsers' : 'globe'}
                                                 size={16}
-                                                color={theme.colors.text.secondary}
+                                                color={unavailable ? theme.colors.text.tertiary : theme.colors.text.secondary}
                                             />
                                         </View>
                                         <View style={styles.optionBody}>
-                                            <Text style={styles.optionTitle}>
-                                                {copy.title}
-                                                {connectionLabel ? ` · ${connectionLabel}` : null}
-                                            </Text>
-                                            <Text style={styles.optionConsequence}>
-                                                {consequenceLine}
-                                            </Text>
+                                            <View style={styles.optionTitleRow}>
+                                                <Text style={[styles.optionTitle, unavailable ? styles.optionUnavailable : null]}>{copy.title}</Text>
+                                                {choice === 'userBrowser' ? <StatusPill variant="neutral" size="compact" hideDot label={copy.tag} /> : null}
+                                            </View>
+                                            {detail ? <Text style={styles.optionConsequence}>{detail}</Text> : null}
                                         </View>
                                         {isSelected ? (
                                             <View
@@ -200,6 +228,8 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                                     </View>
                                 </Pressable>
                             ) : null}
+
+                            {phone && props.session ? <AllTabGroupsRow session={props.session} onOpen={() => setMenuOpen(false)} /> : null}
 
                             <View style={styles.footer} testID={`${rootTestId}-privacy-footer`}>
                                 <View style={styles.footerIcon}>
@@ -251,16 +281,15 @@ const stylesheet = StyleSheet.create((theme) => ({
     pressed: {
         opacity: 0.8,
     },
-    groupSwatch: {
-        width: 10,
-        height: 10,
-        borderRadius: 3,
-        flexShrink: 0,
-    },
     triggerLabel: {
         ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.text.primary,
         flexShrink: 1,
+    },
+    triggerTag: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.tertiary,
+        flexShrink: 0,
     },
     menu: {
         padding: theme.space.s6,
@@ -306,6 +335,15 @@ const stylesheet = StyleSheet.create((theme) => ({
     optionTitle: {
         ...Typography.variant('body', 'semiBold'),
         color: theme.colors.text.primary,
+    },
+    optionTitleRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        flexWrap: 'wrap',
+        gap: theme.space.s6,
+    },
+    optionUnavailable: {
+        color: theme.colors.text.tertiary,
     },
     optionConsequence: {
         ...Typography.variant('meta'),

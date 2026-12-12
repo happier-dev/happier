@@ -1,5 +1,5 @@
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
-import type { HappierPresenceTakeControlResult } from '@happier-dev/plugin-ui/presentation';
+import type { HappierPresenceEnded, HappierPresenceTakeControlResult } from '@happier-dev/plugin-ui/presentation';
 import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { type ActionExecuteResult} from '@happier-dev/protocol/actions/actionExecutionResult';
 import { type BrowserCommandV1 } from '@happier-dev/protocol/browser/control/v1';
@@ -103,6 +103,8 @@ export function BrowserShellPresence(props: Readonly<{
     onCommand?: (command: BrowserCommandV1) => void | Promise<ActionExecuteResult>;
     onCheckAgain?: (view: Readonly<{ browserSessionId: string; viewId: string }>) => Promise<ActionExecuteResult>;
     agent: BrowserShellAgentPresence | null;
+    /** The page's browser ended; the footer says so, with the way back, instead of who controls it. */
+    ended?: HappierPresenceEnded;
     /** Where the page is drawn when it does not fill the frame (a fitted stream). */
     pageRect?: BrowserStreamedPageRect | null;
     compact?: boolean;
@@ -225,8 +227,8 @@ export function BrowserShellPresence(props: Readonly<{
         <>
             <BrowserAgentCursor
                 testID={`${props.testID}-cursor`}
-                target={presence.kind === 'agent' ? presence.target : null}
-                point={agentPoint}
+                target={presence.kind === 'agent' && !props.ended ? presence.target : null}
+                point={props.ended ? null : agentPoint}
                 pageRect={props.pageRect}
                 agentId={agent.agentId}
             />
@@ -242,6 +244,7 @@ export function BrowserShellPresence(props: Readonly<{
                     frameTestID={`${props.testID}-frame`}
                     testID={props.testID}
                     presence={presence}
+                    ended={props.ended}
                     agent={agent}
                     compact={props.compact}
                     // A person drives the page, but from another screen: this viewer watches, and the

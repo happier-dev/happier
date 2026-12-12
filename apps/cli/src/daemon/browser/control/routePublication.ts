@@ -13,7 +13,7 @@ import { createBrowserDiagnosticsInteractionTransport } from "@/daemon/browser/d
 import { createBrowserDiagnosticsDaemonStore } from "@/daemon/browser/diagnostics/store";
 import { createBrowserDaemonControlBroker } from "@/daemon/browser/control/broker";
 import { createBrowserDaemonControlRoutes, type BrowserDaemonControlRoutes } from "@/daemon/browser/control/routes";
-import type { BrowserCommandScope, BrowserDaemonControlAdapter } from "@/daemon/browser/control/types";
+import type { BrowserCommandScope, BrowserDaemonControlAdapter, BrowserDaemonControlViewIdentity } from "@/daemon/browser/control/types";
 import { createExtensionBridgeControlAdapter } from "@/daemon/browser/extensionBridge/extensionBridgeBrokerAdapter";
 import { createExtensionTabHandoff } from '@/daemon/browser/extensionBridge/extensionTabHandoff';
 import { createExtensionBridgeActionHandler, type CreateExtensionBridgeActionHandlerInput } from "@/daemon/browser/extensionBridge/extensionBridgeActionHandler";
@@ -223,6 +223,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
           ? { custodianAccountId: params.extensionBridgeCustodianAccountId }
           : {}),
         readSessionBrowserPolicy: readExtensionBridgeSessionPolicy,
+        ownsView: (view) => browserControlBroker.ownsView(view),
       })
     : null;
   const extensionBridgeClientActionDispatch = createClientActionReverseDispatcher(
@@ -472,6 +473,11 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
       }
       return surfaces;
     };
+  // A view shown in the person's Chrome reads from there, as its commands already do.
+  const getViewContextCaptureSurfaces = (view: BrowserDaemonControlViewIdentity) =>
+    extensionBridgeControlAdapter?.ownsView(view)
+      ? [extensionBridgeControlAdapter.contextCapture]
+      : getActiveContextCaptureSurfaces();
   const contextCaptureTargetOwners = new Map<
     string,
     BrowserSidecarContextCaptureSurface
@@ -554,7 +560,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
       },
     },
     resolvePageHandle: (view) => {
-      for (const surface of getActiveContextCaptureSurfaces()) {
+      for (const surface of getViewContextCaptureSurfaces(view)) {
         const handle = surface.resolvePageHandle(view);
         if (handle) {
           contextCaptureTargetOwners.set(handle.targetId, surface);
@@ -564,35 +570,35 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
       return null;
     },
     resolveProfile: (view) => {
-      for (const surface of getActiveContextCaptureSurfaces()) {
+      for (const surface of getViewContextCaptureSurfaces(view)) {
         const profile = surface.resolveProfile?.(view);
         if (profile) return profile;
       }
       return null;
     },
     resolveViewportOwner: (view) => {
-      for (const surface of getActiveContextCaptureSurfaces()) {
+      for (const surface of getViewContextCaptureSurfaces(view)) {
         const owner = surface.resolveViewportOwner?.(view);
         if (owner) return owner;
       }
       return undefined;
     },
     resolveNativeObservation: (view) => {
-      for (const surface of getActiveContextCaptureSurfaces()) {
+      for (const surface of getViewContextCaptureSurfaces(view)) {
         const observation = surface.resolveNativeObservation?.(view);
         if (observation) return observation;
       }
       return undefined;
     },
     getNavigationEvent: (view) => {
-      for (const surface of getActiveContextCaptureSurfaces()) {
+      for (const surface of getViewContextCaptureSurfaces(view)) {
         const event = surface.getNavigationEvent?.(view);
         if (event) return event;
       }
       return null;
     },
     getNavigationState: (view) => {
-      for (const surface of getActiveContextCaptureSurfaces()) {
+      for (const surface of getViewContextCaptureSurfaces(view)) {
         const state = surface.getNavigationState?.(view);
         if (state) return state;
       }

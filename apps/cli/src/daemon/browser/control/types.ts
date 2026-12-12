@@ -95,6 +95,8 @@ export type BrowserDaemonControlAdapter = Readonly<{
   isCaptureView?(view: BrowserDaemonControlViewIdentity): boolean;
   /** Terminal discovery facts, separate from executable/capturable view inventory. */
   listTerminalViews?(browserSessionId: string, scope?: BrowserCommandScope): readonly BrowserDaemonViewV1[];
+  /** Another browser is about to show this view: let go of its identity and keep whatever page it had. */
+  releaseView?(view: BrowserDaemonControlViewIdentity): void;
   /** Profile custody also governs controller effects executed outside native dispatch. */
   getCommandAccessFailure?(command: BrowserCommandAccessTarget, scope?: BrowserCommandScope): Extract<BrowserCommandDispatchResultV1, { status: 'failed' }> | undefined;
   subscribeViewLifecycle?(listener: (event: BrowserDaemonViewLifecycleEvent) => void): () => void;
