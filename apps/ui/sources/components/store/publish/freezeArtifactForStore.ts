@@ -15,7 +15,6 @@ import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/wo
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1,
   type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
-import { randomUUID } from '@/platform/randomUUID';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { listWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerActions';
@@ -48,7 +47,8 @@ async function freezeWorkflow(account: LazyActionAccountContext, artifact: Decry
       if (visited.has(ref.artifactId)) continue;
       const child = readOwnedWorkflow(await account.readArtifact(ref.artifactId, { fresh: true, ownerOnly: true, signal }));
       if (!child) return false;
-      const key = randomUUID();
+      // The public key is bundle-local. Traversal order keeps a retried freeze byte-identical.
+      const key = `00000000-0000-8000-8000-${visited.size.toString(16).padStart(12, '0')}`;
       if (!await visit(ref.artifactId, child, key)) return false;
       members.push({ sourceRef: ref.artifactId, key, title: child.metadata.title, definition: child.definition });
     }

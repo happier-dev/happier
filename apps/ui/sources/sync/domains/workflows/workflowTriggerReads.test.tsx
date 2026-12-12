@@ -83,6 +83,32 @@ function listed(row: ReturnType<typeof automation>) {
 }
 
 describe('Account trigger reads through real Action and Automation owners', () => {
+    it('freezes the same Store Workflow bundle after reopening publication confirmation', async () => {
+        const { freezeArtifactForStore } = await import('@/components/store/publish/freezeArtifactForStore');
+        const root = '3268c335-afd9-4ad3-985f-bff21d3c635e';
+        const child = '562b1fdb-5d81-4a47-828d-6a9c4258d797';
+        const rootDefinition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'workflow', id: 'run-member', workflowRef: child }] });
+        const childDefinition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'review',
+            document: { text: 'Review', references: [], attachments: [] } }] });
+        for (const [definitionId, definition] of [[root, rootDefinition], [child, childDefinition]] as const) {
+            const created = await home.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
+                id: definitionId, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                header: encodePlainArtifactStoredContent(WorkflowDefinitionArtifactHeaderV1Schema.parse({ kind: 'workflow-definition.v1',
+                    definitionId, revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: definitionId === root ? 'Bundle' : 'Review member' } })),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(WorkflowDefinitionArtifactBodyV1Schema.parse({
+                    kind: 'workflow-definition.v1', definition })) }),
+            }) });
+            expect(created?.ok).toBe(true);
+        }
+        home.answer(serverId, 'POST /v3/automations/query', { body: { automations: [], nextCursor: null } });
+        const scope = { serverId, accountId: 'account-one' };
+        const first = await freezeArtifactForStore(scope, root, new AbortController().signal);
+        const retry = await freezeArtifactForStore(scope, root, new AbortController().signal);
+        expect(first?.publication.payload).toMatchObject({ kind: 'workflow', members: [{ title: 'Review member' }] });
+        expect(JSON.stringify(retry?.publication.payload)).toEqual(JSON.stringify(first?.publication.payload));
+        expect(JSON.stringify(first?.publication.payload)).not.toContain(child);
+    });
+
     it('lists Definitions trigger summaries without opening 79 private Automation labels', async () => {
         const definitionId = '00000000-0000-4000-8000-000000000079';
         const definition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'review',
