@@ -133,13 +133,15 @@ type BridgeEventStream = Readonly<{
   close(): void;
 }>;
 
-type BridgeConnection = Readonly<{
+type BridgeConnection = {
   write(frame: Record<string, unknown>): void;
-  stream?: BridgeEventStream;
-}>;
+  readonly stream?: BridgeEventStream;
+  browserName?: 'Chromium' | 'Firefox';
+};
 
 export type ExtensionCdpControlTransport = Omit<BrowserSidecarCdpEventCapableTransport, 'openPage'> & Readonly<{
   isConnected(): boolean;
+  readBrowserName(): BridgeConnection['browserName'];
   waitForConnection(timeoutMs?: number): Promise<void>;
   openPage(input: Parameters<BrowserSidecarCdpEventCapableTransport['openPage']>[0] & Readonly<{
     browserSessionId?: string;
@@ -336,6 +338,10 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     const kind = message.kind;
 
     if (kind === 'hello') {
+      if (activeConnection) {
+        activeConnection.browserName = message.browser === 'chromium' ? 'Chromium'
+          : message.browser === 'firefox' ? 'Firefox' : undefined;
+      }
       for (const resolve of [...connectionWaiters]) {
         connectionWaiters.delete(resolve);
         resolve();
@@ -458,6 +464,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
   return {
     closed,
     isConnected: () => !disposed && activeConnection !== null,
+    readBrowserName: () => activeConnection?.browserName,
     async waitForConnection(timeoutMs = 5_000): Promise<void> {
       if (activeConnection) return;
       await new Promise<void>((resolve, reject) => {

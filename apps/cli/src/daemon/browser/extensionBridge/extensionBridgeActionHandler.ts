@@ -146,8 +146,10 @@ export function createExtensionBridgeActionHandler(
         const policy = scope.sessionBrowserPolicy?.userBrowserExtension;
         const status = policy === 'deny' ? 'policy_disabled' : connected ? 'connected'
           : hasNativeHostManifest({ platform: options.platform, homeDir: options.homeDir }) ? 'disconnected' : 'not_installed';
+        const browserName = status === 'connected' ? options.bridge.readBrowserName() : undefined;
         return BrowserBridgeStatusResultV1Schema.parse({
           status,
+          ...(browserName ? { browserName } : {}),
           attachedTabCount: connected ? attachedTargetIds.size : 0,
         });
       }

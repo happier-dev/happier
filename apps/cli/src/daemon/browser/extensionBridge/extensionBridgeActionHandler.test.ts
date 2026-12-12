@@ -269,6 +269,11 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
         }
       });
       await bridgeReady;
+      expect((await fetch(`${baseUrl}${EXTENSION_BRIDGE_REPLY_PATH}`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ kind: 'hello', browser: 'chromium', attachedTabs: [] }),
+      })).status).toBe(200);
 
       // 3. browser.bridge.attachTab — refuses guest, succeeds for custodian and updates status
       const guestAttach = await execute({
@@ -301,6 +306,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
         }),
       ).toEqual({
         status: 'connected',
+        browserName: 'Chromium',
         attachedTabCount: 1,
       });
 
@@ -333,6 +339,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
         }),
       ).toEqual({
         status: 'connected',
+        browserName: 'Chromium',
         attachedTabCount: 0,
       });
 
