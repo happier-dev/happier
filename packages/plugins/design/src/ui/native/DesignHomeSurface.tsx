@@ -36,6 +36,7 @@ import {
   useHappierCollection,
   useSurfaceContext,
   type CollectionAnatomy,
+  type CollectionRowActions,
   type IconName,
   type MenuGroup,
   type TreeItem,
@@ -49,6 +50,7 @@ import type { PluginUiHostApi, RenderSurface } from '@happier-dev/plugin-sdk/ui'
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { listDesignArtifacts } from '../designArtifactReads.js';
+import { duplicateDesignArtifact } from '../designArtifactWrites.js';
 import { designProjectLabel, listDesignProjects } from '../designProjects.js';
 import {
   DESIGN_STUDIO_IMPORT_PATH,
@@ -812,18 +814,33 @@ export function DesignHomePage({
         ),
       'Design could not be opened.',
     );
+  const openDesign = (kind: DesignCatalogKind, artifactId: string) =>
+    openDesignStudio(hostApi, kind === 'work' ? designStudioWorkPath(artifactId) : designStudioSystemPath(artifactId), studioLaunch());
   const openRow = (row: DesignCatalogRow) =>
-    void run(
-      () =>
-        openDesignStudio(
-          hostApi,
-          row.kind === 'work'
-            ? designStudioWorkPath(row.id)
-            : designStudioSystemPath(row.id),
-          studioLaunch(),
-        ),
-      'Design could not be opened.',
-    );
+    void run(() => openDesign(row.kind, row.id), 'Design could not be opened.');
+  const rowActions = (row: DesignCatalogRow): CollectionRowActions => ({
+    secondaryActions: [
+      { id: 'open', label: 'Open in Studio', disabled: busy },
+      ...(serverId ? [{ id: 'duplicate', label: 'Duplicate', disabled: busy }] : []),
+    ],
+    secondaryActionAccessibilityLabel: `${row.title} actions`,
+    onSecondaryAction(id) {
+      if (id === 'open') openRow(row);
+      if (id === 'duplicate' && serverId) {
+        void run(async () => {
+          const outcome = await duplicateDesignArtifact(designExecute(hostApi), {
+            ref: { serverId, artifactId: row.id },
+            title: `${row.title} copy`,
+          }, { signal: new AbortController().signal });
+          if (outcome.kind === 'approval') {
+            setNotice({ tone: 'info', text: 'Approve the request to finish duplicating this design.' });
+            return;
+          }
+          await openDesign(row.kind, outcome.artifactId);
+        }, 'Design could not be duplicated.');
+      }
+    },
+  });
   const redesign = (source: RedesignSource) => handOffDesignRedesign(hostApi, source);
 
   const selectStarter = (starterId: DesignHomeStarterId) => {
@@ -1055,6 +1072,7 @@ export function DesignHomePage({
       accessibilityLabel="Design works and systems"
       model={model}
       anatomy={anatomy}
+      useRowActions={rowActions}
       presentation={view}
       detail="none"
       minListWidth={320}

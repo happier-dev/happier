@@ -13,6 +13,7 @@ import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
 import { watchDesignAppearance } from './designAppearance.js';
 import { listDesignArtifacts, readDesignWorkDocument } from './designArtifactReads.js';
+import { duplicateDesignArtifact } from './designArtifactWrites.js';
 import { createDesignExpressionHost } from './designExpressionHost.js';
 import { designEditorChrome, mountDesignEditor, type DesignArtifactEditorOpened, type DesignEditorMountInput } from './mountDesignEditor.js';
 import { DESIGN_DETAILS_ID, DESIGN_HOME_ID, DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID } from './designPage.js';
@@ -305,15 +306,14 @@ export async function mountDesignPage(context: RenderContext) {
     async function duplicateSavedDesign(source: { artifactId: string; revision: ArtifactRevisionV1; title: string }, copySignal: AbortSignal) {
         const { artifactId, revision, title } = source;
         const copyOptions = { signal: copySignal };
-        const result = await executeAction(DESIGN_ACTION_IDS.duplicate, {
+        const result = await duplicateDesignArtifact(executeAction, {
             ref: { serverId, artifactId }, revision, title: title ? `${title} copy` : 'Design copy', destination: 'personal',
         }, copyOptions);
         if (copySignal.aborted) return;
-        if (isPluginActionApprovalRequestCreated(result)) {
+        if (result.kind === 'approval') {
             showStatus('Approve the request to finish duplicating this design.');
             return;
         }
-        if (!isRecord(result) || typeof result.artifactId !== 'string' || !result.artifactId) throw new Error('The copy could not be opened.');
         await hostApi.openResource({ kind: 'artifact', artifactId: result.artifactId }, copyOptions);
     }
 

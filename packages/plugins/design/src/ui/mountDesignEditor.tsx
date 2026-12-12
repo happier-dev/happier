@@ -97,7 +97,7 @@ import {
 import { DesignMixDraftObserver } from './editor/designEditorParts.js';
 import { designMixApplyInput, type DesignMixPart } from './editor/designNavigation.js';
 import { prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
-import { createHostedDesignWork } from './designArtifactWrites.js';
+import { createHostedDesignWork, duplicateDesignArtifact } from './designArtifactWrites.js';
 import { CopyToRepoForm, mergeCheckoutDraft, readRepoDesignEditor, RepoDesignEditorNotice, type CopyRepoCheckout, type DesignRepoEditorOpened } from './repoDesignEditor.js';
 import { designHandoffOutcome, errorMessage } from './designMessages.js';
 import {
@@ -1868,12 +1868,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   /** Duplicate Work: one `work/duplicate` after this Work's pending writes, then the copy opens. */
   async function duplicateWork() {
     await pending;
-    const result = await input.executeAction(DESIGN_ACTION_IDS.duplicate, { ref: artifactBasis().ref, title: `${title} copy` }, options);
-    if (isPluginActionApprovalRequestCreated(result)) {
+    const result = await duplicateDesignArtifact(input.executeAction, { ref: artifactBasis().ref, title: `${title} copy` }, options);
+    if (result.kind === 'approval') {
       input.onStatus('Approve the request to finish duplicating this design.');
       return;
     }
-    if (!isRecord(result) || typeof result.artifactId !== 'string') throw new Error('The copy could not be opened.');
     if (input.openWork) await input.openWork(result.artifactId);
     else input.onStatus(`Duplicated as ${title} copy.`);
   }

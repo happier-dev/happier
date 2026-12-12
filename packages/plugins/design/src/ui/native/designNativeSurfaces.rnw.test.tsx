@@ -420,6 +420,24 @@ describe('Design Home (native)', () => {
     ]);
   });
 
+  it('opens copies of a Work and a System from their Home row actions', async () => {
+    const view = await mount(renderHome, (id, input) => {
+      if (id === DESIGN_ACTION_IDS.duplicate) {
+        return { artifactId: input.title === 'Pricing copy' ? 'pricing-copy' : 'northstar-copy' };
+      }
+      return catalog(id, input);
+    });
+    await view.press('Pricing actions');
+    await view.pressStarting('Duplicate', 'menuitem');
+    await view.press('Northstar actions');
+    await view.pressStarting('Duplicate', 'menuitem');
+    expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.duplicate).map((call) => call.input)).toEqual([
+      { ref: { serverId: 'home', artifactId: 'pricing' }, title: 'Pricing copy' },
+      { ref: { serverId: 'home', artifactId: 'northstar' }, title: 'Northstar copy' },
+    ]);
+    expect(view.opened).toEqual([studio('work/pricing-copy'), studio('system/northstar-copy')]);
+  });
+
   it('carries the post text from Social’s Design visual into the Studio, whichever design it opens', async () => {
     const draft = { socialDraft: { text: 'Lumen 1.43 ships today.' } };
     const view = await mount(renderHome, catalog, {}, draft);
