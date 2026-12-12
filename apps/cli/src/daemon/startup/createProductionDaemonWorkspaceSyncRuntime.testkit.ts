@@ -501,7 +501,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
   try {
   if (options.gitWorktreeSeed || options.remoteSeed || options.resolutionTransfer) {
     const { createDirectTransferServerLifecycle } = await import('@/machines/transfer/directTransferServerLifecycle');
-    seedTransferLifecycle = createDirectTransferServerLifecycle({ bindHost: '127.0.0.1', bindPort: 0,
+    seedTransferLifecycle = createDirectTransferServerLifecycle({ bindPort: 0,
       listenerClasses: ['loopback_http'] });
   }
   if (options.withScmRuntime || options.gitWorktreeSeed) {

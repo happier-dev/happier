@@ -96,7 +96,6 @@ if (sub === 'start') {
   append('direct_peer_bind_port=' + String(process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT || ''));
   append('iroh_relay_policy=' + String(process.env.HAPPIER_IROH_RELAY_POLICY || ''));
   append('iroh_relay_urls=' + String(process.env.HAPPIER_IROH_RELAY_URLS || ''));
-  append('direct_peer_advertised_hosts=' + String(process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_ADVERTISED_HOSTS || ''));
   append('direct_peer_feature_enabled=' + String(process.env.HAPPIER_FEATURE_MACHINES_TRANSFER_DIRECT_PEER__ENABLED || ''));
   append('direct_peer_server_enabled=' + String(process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED || ''));
   spawnDaemonLikeProcess({

@@ -13,6 +13,8 @@ import { runNodeCapture as runNode } from './testkit/core/run_node_capture.mjs';
 import { spawnTestProcess } from './testkit/core/spawn_test_process.mjs';
 import { createTempFixture } from './testkit/core/temp_fixture.mjs';
 import { createStackHappierCliCommandFixture } from './testkit/stack_happier_cli_command_testkit.mjs';
+import { createStartableRuntimeSnapshotFixture } from './testkit/runtime_snapshot_start_testkit.mjs';
+import { checkDaemonStatePingAware } from './daemon.mjs';
 import { buildStubHappierServerSetSource } from './testkit/core/stub_happier_cli_server_set.mjs';
 import { recordStackRuntimeStart } from './utils/stack/runtime_state.mjs';
 import { recordStackRuntimeDaemonDesiredState } from './utils/stack/runtime_daemon_state.mjs';
@@ -248,7 +250,6 @@ if (sub === 'start') {
   append('server_url=' + String(process.env.HAPPIER_SERVER_URL || ''));
   append('webapp_url=' + String(process.env.HAPPIER_WEBAPP_URL || ''));
   append('direct_peer_bind_port=' + String(process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT || ''));
-  append('direct_peer_advertised_hosts=' + String(process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_ADVERTISED_HOSTS || ''));
   append('direct_peer_feature_enabled=' + String(process.env.HAPPIER_FEATURE_MACHINES_TRANSFER_DIRECT_PEER__ENABLED || ''));
   append('direct_peer_server_enabled=' + String(process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED || ''));
   spawnDaemonLikeProcess({
@@ -959,19 +960,10 @@ test('hstack stack daemon <name> start uses explicit HAPPIER_SERVER_URL when env
 });
 
 test('hstack stack daemon <name> restart reuses persisted direct-peer topology env', async (t) => {
-  const fixture = await createDaemonFixture(t, {
-    prefix: 'happy-stacks-stack-daemon-direct-peer-env-',
-    stackName: 'exp-test',
-    serverPort: 4101,
-  });
-
-  await writeDummyAuth({ cliHomeDir: fixture.stackCliHome });
-  await fixture.writeStackEnv();
-  registerDaemonCleanup(t, { env: fixture.baseEnv, stackName: fixture.stackName });
+  const fixture = await createStartableRuntimeSnapshotFixture(t, { stackName: 'daemon-direct-peer' });
 
   const topologyEnv = {
-    ...fixture.baseEnv,
-    HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_ADVERTISED_HOSTS: 'host.lima.internal',
+    ...fixture.env,
     HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT: '13378',
     HAPPIER_FEATURE_MACHINES_TRANSFER_DIRECT_PEER__ENABLED: 'true',
     HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED: 'true',
@@ -980,31 +972,30 @@ test('hstack stack daemon <name> restart reuses persisted direct-peer topology e
   const startRes = await runHstack(['stack', 'daemon', fixture.stackName, 'start', '--json'], { env: topologyEnv });
   assertExitOk(startRes, 'stack daemon start with direct-peer topology env');
 
-  const envPath = join(fixture.storageDir, fixture.stackName, 'env');
+  const envPath = join(fixture.stackDir, 'env');
   const envTextAfterStart = await readFile(envPath, 'utf-8');
-  assert.match(envTextAfterStart, /HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_ADVERTISED_HOSTS=host\.lima\.internal/);
   assert.match(envTextAfterStart, /HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT=13378/);
   assert.match(envTextAfterStart, /HAPPIER_FEATURE_MACHINES_TRANSFER_DIRECT_PEER__ENABLED=true/);
   assert.match(envTextAfterStart, /HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED=true/);
 
-  const logPath = join(fixture.stackCliHome, 'stub-daemon.log');
+  const logPath = join(fixture.cliHomeDir, 'runtime-daemon.log');
   const logTextAfterStart = await readLogText(logPath);
   assert.match(logTextAfterStart, /direct_peer_bind_port=13378/);
-  assert.match(logTextAfterStart, /direct_peer_advertised_hosts=host\.lima\.internal/);
   assert.match(logTextAfterStart, /direct_peer_feature_enabled=true/);
   assert.match(logTextAfterStart, /direct_peer_server_enabled=true/);
 
-  const statePath = join(fixture.stackCliHome, 'daemon.state.json');
-  const initialState = JSON.parse(await readFile(statePath, 'utf-8'));
-  const restartRes = await runHstack(['stack', 'daemon', fixture.stackName, 'restart', '--json'], { env: fixture.baseEnv });
+  const readDaemonState = () => checkDaemonStatePingAware(fixture.cliHomeDir, { serverUrl: fixture.baseUrl, env: fixture.env });
+  const initialState = await readDaemonState();
+  assert.equal(initialState.status, 'running');
+  const restartRes = await runHstack(['stack', 'daemon', fixture.stackName, 'restart', '--json'], { env: fixture.env });
   assertExitOk(restartRes, 'stack daemon restart with persisted direct-peer topology env');
 
-  const restartedState = JSON.parse(await readFile(statePath, 'utf-8'));
+  const restartedState = await readDaemonState();
+  assert.equal(restartedState.status, 'running');
   assert.notEqual(restartedState.pid, initialState.pid, `expected a successor daemon process\n${restartRes.stdout}\n${restartRes.stderr}`);
   const restartLogText = await readLogText(logPath);
   const appendedLog = restartLogText.slice(logTextAfterStart.length);
   assert.match(appendedLog, /direct_peer_bind_port=13378/);
-  assert.match(appendedLog, /direct_peer_advertised_hosts=host\.lima\.internal/);
   assert.match(appendedLog, /direct_peer_feature_enabled=true/);
   assert.match(appendedLog, /direct_peer_server_enabled=true/);
 });

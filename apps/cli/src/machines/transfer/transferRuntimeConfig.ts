@@ -14,7 +14,8 @@ const DEFAULT_DIRECT_PEER_IDLE_STOP_MS = 30_000;
 const DIRECT_PEER_IDLE_STOP_HARD_MAX_MS = 10 * 60_000;
 const DEFAULT_DIRECT_PEER_OPEN_BODY_MAX_BYTES = 64 * 1024;
 const DIRECT_PEER_OPEN_BODY_HARD_MAX_BYTES = 1024 * 1024;
-const DEFAULT_DIRECT_PEER_BIND_HOST = '127.0.0.1';
+// Plain HTTP and the Tailscale Serve upstream use the same local listener.
+export const DIRECT_PEER_LOOPBACK_HOST = '127.0.0.1';
 // Separate daemons/stacks coexist on one host; the listener publishes its actual bound port.
 const DEFAULT_DIRECT_PEER_BIND_PORT = 0;
 const DEFAULT_DIRECT_PEER_EXPIRY_SKEW_MS = 2_000;
@@ -60,11 +61,6 @@ export function resolveDirectPeerFeatureEnabled(): boolean {
 export function resolveDirectPeerServerEnabled(): boolean {
   return resolveDirectPeerFeatureEnabled()
     && parseBooleanEnv(process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED, true);
-}
-
-export function resolveDirectPeerAdvertisedHosts(): string[] {
-  // Plain HTTP transfer is loopback-only, including legacy LAN advertisement configuration.
-  return [DEFAULT_DIRECT_PEER_BIND_HOST];
 }
 
 export function resolveDirectPeerTransferTtlMs(): number {
@@ -130,11 +126,6 @@ export function resolveDirectPeerTransferPublishedTransferRegistryMaxEntries(): 
   );
 }
 
-export function resolveDirectPeerTransferBindHost(_configuredHost?: string): string {
-  // Keep one exact loopback upstream so Tailscale Serve and the HTTP listener cannot diverge.
-  return DEFAULT_DIRECT_PEER_BIND_HOST;
-}
-
 export function resolveTransferTailscaleServeEnabled(): boolean {
   return parseBooleanEnv(
     process.env.HAPPIER_MACHINE_TRANSFER_TAILSCALE_SERVE_ENABLED,
@@ -187,7 +178,6 @@ export function resolveServerRoutedTransferOpenPayloadMaxBytes(): number {
 
 export function resolveMachineTransferRuntimeConfig(): Readonly<{
   directPeer: Readonly<{
-    advertisedHosts: string[];
     ttlMs: number;
     requestTimeoutMs: number;
     bindPort: number;
@@ -196,7 +186,6 @@ export function resolveMachineTransferRuntimeConfig(): Readonly<{
     expirySkewMs: number;
     openBodyMaxBytes: number;
     publishedTransferRegistryMaxEntries: number;
-    bindHost: string;
     featureEnabled: boolean;
     serverEnabled: boolean;
   }>;
@@ -214,7 +203,6 @@ export function resolveMachineTransferRuntimeConfig(): Readonly<{
 }> {
   return {
     directPeer: {
-      advertisedHosts: resolveDirectPeerAdvertisedHosts(),
       ttlMs: resolveDirectPeerTransferTtlMs(),
       requestTimeoutMs: resolveDirectPeerTransferRequestTimeoutMs(),
       bindPort: resolveDirectPeerTransferBindPort(),
@@ -223,7 +211,6 @@ export function resolveMachineTransferRuntimeConfig(): Readonly<{
       expirySkewMs: resolveDirectPeerTransferExpirySkewMs(),
       openBodyMaxBytes: resolveDirectPeerTransferOpenBodyMaxBytes(),
       publishedTransferRegistryMaxEntries: resolveDirectPeerTransferPublishedTransferRegistryMaxEntries(),
-      bindHost: resolveDirectPeerTransferBindHost(),
       featureEnabled: resolveDirectPeerFeatureEnabled(),
       serverEnabled: resolveDirectPeerServerEnabled(),
     },

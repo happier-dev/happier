@@ -283,7 +283,6 @@ export async function startDaemonRuntimeBootstrap(
     ...directPeerLocalListenerClasses,
     ...(tailscaleServeEnabled ? ['tailscale_serve_https' as const] : []),
   ] as const;
-  const directPeerAdvertisedHosts = ['127.0.0.1'];
 
   let tailscaleTransferServeLifecycle: ReturnType<typeof createTailscaleTransferServeLifecycle> | null = null;
   let transferRuntimeStatePublisher: ReturnType<typeof createDaemonTransferRuntimeStatePublisher> | null = null;
@@ -297,9 +296,7 @@ export async function startDaemonRuntimeBootstrap(
       }),
     },
     bindPort: directPeerRuntimeConfig.directPeer.bindPort,
-    bindHost: directPeerRuntimeConfig.directPeer.bindHost,
     listenerClasses: directPeerTransferListenerClasses,
-    advertisedHosts: directPeerAdvertisedHosts,
     idleStopMs: directPeerRuntimeConfig.directPeer.idleStopMs,
     accessPolicy: params.filesystemAccessPolicy,
     composerMediaStage: {

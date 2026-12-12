@@ -477,7 +477,6 @@ test('hstack stack start --runtime --restart reuses persisted direct-peer topolo
   };
   const topologyEnv = {
     ...baseEnv,
-    HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_ADVERTISED_HOSTS: 'host.lima.internal',
     HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT: '13378',
     HAPPIER_FEATURE_MACHINES_TRANSFER_DIRECT_PEER__ENABLED: 'true',
     HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED: 'true',
@@ -494,7 +493,6 @@ test('hstack stack start --runtime --restart reuses persisted direct-peer topolo
     const daemonBeforeRestart = await waitForStackDaemonRunning({ rootDir, fixture, env: topologyEnv });
 
     const envTextAfterStart = await readFile(join(fixture.stackDir, 'env'), 'utf8');
-    assert.match(envTextAfterStart, /HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_ADVERTISED_HOSTS=host\.lima\.internal/);
     assert.match(envTextAfterStart, /HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT=13378/);
     assert.match(envTextAfterStart, /HAPPIER_FEATURE_MACHINES_TRANSFER_DIRECT_PEER__ENABLED=true/);
     assert.match(envTextAfterStart, /HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED=true/);
@@ -502,7 +500,6 @@ test('hstack stack start --runtime --restart reuses persisted direct-peer topolo
     const daemonLogPath = join(fixture.cliHomeDir, 'runtime-daemon.log');
     const daemonLogAfterStart = await readFile(daemonLogPath, 'utf8');
     assert.match(daemonLogAfterStart, /direct_peer_bind_port=13378/);
-    assert.match(daemonLogAfterStart, /direct_peer_advertised_hosts=host\.lima\.internal/);
     assert.match(daemonLogAfterStart, /direct_peer_feature_enabled=true/);
     assert.match(daemonLogAfterStart, /direct_peer_server_enabled=true/);
 
@@ -519,7 +516,6 @@ test('hstack stack start --runtime --restart reuses persisted direct-peer topolo
     const restartedDaemonLog = await readFile(daemonLogPath, 'utf8');
     const appendedLog = restartedDaemonLog.slice(daemonLogAfterStart.length);
     assert.match(appendedLog, /direct_peer_bind_port=13378/);
-    assert.match(appendedLog, /direct_peer_advertised_hosts=host\.lima\.internal/);
     assert.match(appendedLog, /direct_peer_feature_enabled=true/);
     assert.match(appendedLog, /direct_peer_server_enabled=true/);
   } finally {

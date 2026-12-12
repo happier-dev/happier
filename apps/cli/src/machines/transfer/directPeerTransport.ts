@@ -24,8 +24,7 @@ import {
 import { bindTransferEnvelope, FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, isFiniteTransferRecipientPublicKeyBase64,
   selectTransferEnvelopeFormat, type FiniteCarrierAdmission, type TransferEnvelope, type TransferEnvelopeFormat } from '@happier-dev/transfers';
 import {
-  resolveDirectPeerAdvertisedHosts,
-  resolveDirectPeerTransferBindHost,
+  DIRECT_PEER_LOOPBACK_HOST,
   resolveDirectPeerTransferBindPort,
   resolveDirectPeerTransferChunkBytes,
   resolveDirectPeerTransferOpenBodyMaxBytes,
@@ -183,7 +182,7 @@ export function buildDirectTransferImportOpenEndpointCandidates(params: Readonly
 }>): readonly TransferEndpointCandidate[] {
   const resolvedHosts = params.advertisedHosts && params.advertisedHosts.length > 0
     ? [...params.advertisedHosts]
-    : readAdvertisedHosts(networkInterfaces);
+    : [DIRECT_PEER_LOOPBACK_HOST];
 
   return filterDirectTransferEndpointCandidatesForAdvertisement(resolvedHosts
     .map((host) => ({
@@ -210,7 +209,7 @@ export function buildDirectTransferImportSessionEndpointCandidates(params: Reado
 }>): readonly TransferEndpointCandidate[] {
   const resolvedHosts = params.advertisedHosts && params.advertisedHosts.length > 0
     ? [...params.advertisedHosts]
-    : readAdvertisedHosts(networkInterfaces);
+    : [DIRECT_PEER_LOOPBACK_HOST];
   const endpointPath = buildDirectTransferImportSessionEndpointPath(params.uploadId);
 
   return filterDirectTransferEndpointCandidatesForAdvertisement(resolvedHosts
@@ -399,24 +398,15 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
     const transferToken = randomBytes(24).toString('base64url');
     const expiresAt = now() + readDirectPeerTtlMs();
     const endpointPath = buildDirectPeerTransferEndpointPath(input.transferId);
-    const httpEndpointCandidates = filterDirectTransferEndpointCandidatesForAdvertisement(resolveDirectPeerAdvertisedHosts()
-      .map((host) => ({
-        kind: 'http' as const,
-        url: `http://${formatCandidateHost(host)}:${params.advertisedPort}${endpointPath}`,
-        authorizationToken: transferToken,
-        expiresAt,
-      }))
-      .filter(
-        (candidate, index, all) =>
-          all.findIndex(
-            (entry) =>
-              entry.url === candidate.url
-              && entry.authorizationToken === candidate.authorizationToken,
-          ) === index,
-      ));
-    const endpointCandidates: TransferEndpointCandidate[] = input.finiteCarrierGrantId === undefined
-      ? [...httpEndpointCandidates]
-      : [{ kind: 'http', url: `http://127.0.0.1:${params.advertisedPort}${endpointPath}`, authorizationToken: transferToken, expiresAt }];
+    const endpoint: TransferEndpointCandidate = {
+      kind: 'http',
+      url: `http://${DIRECT_PEER_LOOPBACK_HOST}:${params.advertisedPort}${endpointPath}`,
+      authorizationToken: transferToken,
+      expiresAt,
+    };
+    const endpointCandidates = input.finiteCarrierGrantId === undefined
+      ? [endpoint].filter(isSafeDirectTransferEndpointCandidate)
+      : [endpoint];
 
     let settleFilesystemExport!: (result: PreparedFilesystemExportSettlement) => void;
     const filesystemSettlement = input.filesystemScope
@@ -798,11 +788,9 @@ export function createDirectPeerTransferApp(params: Readonly<{
 }>): FastifyInstance {
   const OPEN_METADATA_CACHE_MAX_ENTRIES = 256;
   const OPEN_FILE_HANDLE_CACHE_MAX_ENTRIES = 64;
-  const OPEN_TRANSFER_TOKEN_DIGEST_CACHE_MAX_ENTRIES = 256;
   const openSizeBytesCache = new Map<string, Promise<number>>();
   const openManifestHashCache = new Map<string, Promise<string>>();
   const openFileHandleCache = new Map<string, Promise<FileHandle>>();
-  const openTransferTokenDigestCache = new Map<string, Buffer>();
   const importSessionManager = params.importSessionManager ?? createDirectTransferImportSessionManager({ admissionDrain: params.admissionDrain });
 
   const readOpenCacheKeyFromDigest = (transferId: string, transferTokenDigest: Buffer): string =>
@@ -834,24 +822,6 @@ export function createDirectPeerTransferApp(params: Readonly<{
     }
 
     return created;
-  };
-
-  const resolveOpenTransferTokenDigest = (transferToken: string): Buffer => {
-    const cached = openTransferTokenDigestCache.get(transferToken);
-    if (cached) {
-      return cached;
-    }
-
-    const digest = hashTransferToken(transferToken);
-    openTransferTokenDigestCache.set(transferToken, digest);
-
-    while (openTransferTokenDigestCache.size > OPEN_TRANSFER_TOKEN_DIGEST_CACHE_MAX_ENTRIES) {
-      const oldestKey = openTransferTokenDigestCache.keys().next().value as string | undefined;
-      if (!oldestKey) break;
-      openTransferTokenDigestCache.delete(oldestKey);
-    }
-
-    return digest;
   };
 
   const validateRecipientPublicKey = (recipientPublicKeyBase64: string): void => {
@@ -1159,7 +1129,7 @@ export function createDirectPeerTransferApp(params: Readonly<{
       reply.code(400);
       return { ok: false as const, error: 'Invalid direct peer transfer request' };
     }
-    const transferTokenDigest = resolveOpenTransferTokenDigest(transferToken);
+    const transferTokenDigest = hashTransferToken(transferToken);
     const finiteCarrierGrantId = admission?.grantId ?? params.readFiniteCarrierGrantId?.(request.raw.socket);
     const lookup = {
       transferId,
@@ -1311,7 +1281,7 @@ export function createDirectPeerTransferApp(params: Readonly<{
       reply.code(400);
       return { ok: false as const, error: 'Invalid direct peer transfer request' };
     }
-    const transferTokenDigest = resolveOpenTransferTokenDigest(transferToken);
+    const transferTokenDigest = hashTransferToken(transferToken);
     const finiteCarrierGrantId = admission?.grantId ?? params.readFiniteCarrierGrantId?.(request.raw.socket);
     const publication = params.readPublishedTransfer({
       transferId,
@@ -1385,7 +1355,6 @@ export async function startDirectPeerTransferServer(params: Readonly<{
   completeFilesystemExport?: Parameters<typeof createDirectPeerTransferApp>[0]['completeFilesystemExport'];
   accessPolicy?: FilesystemAccessPolicy;
   bindPort?: number;
-  bindHost?: string;
   onImportSessionCountChanged?: (count: number) => void;
   onImportSessionActivity?: () => void;
   composerMediaStage?: ComposerMediaStageUploadTargetDeps;
@@ -1429,11 +1398,9 @@ export async function startDirectPeerTransferServer(params: Readonly<{
     onPublishedTransferCacheReady: release => { releasePublishedTransferHandles = release; },
   });
   await app.ready();
-  // bindHost is local listener configuration. Clamp it independently from any advertised remote
-  // candidates so a direct caller cannot restore plaintext nonloopback exposure.
   const address = await app.listen({
     port: typeof params.bindPort === 'number' && params.bindPort >= 0 ? Math.floor(params.bindPort) : readDirectPeerBindPort(),
-    host: resolveDirectPeerTransferBindHost(params.bindHost),
+    host: DIRECT_PEER_LOOPBACK_HOST,
   });
   const port = Number.parseInt(String(address).split(':').pop() ?? '', 10);
   if (!Number.isFinite(port) || port <= 0) {

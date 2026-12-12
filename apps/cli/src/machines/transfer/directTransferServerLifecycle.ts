@@ -17,7 +17,7 @@ import {
 import type { DirectTransferImportOpenRequest, PreparedImportTransferSettlement } from './directTransferImportSession';
 import type { PreparedFilesystemTransferScope } from './preparedFilesystemTransferScope';
 import type { TransferPayloadFileResult } from './transferPayloadFileSink';
-import { resolveDirectPeerTransferBindHost } from './transferRuntimeConfig';
+import { DIRECT_PEER_LOOPBACK_HOST } from './transferRuntimeConfig';
 import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import type { ComposerMediaStageUploadTargetDeps } from '@/transfers/targets/resolveComposerMediaStageUploadTarget';
 import type { TransferUploadInitAttachmentDeps } from '@/transfers/targets/resolveTransferUploadInitTarget';
@@ -154,7 +154,6 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
   admissionDrain?: Parameters<StartDirectPeerTransferServer>[0]['admissionDrain'];
   attachmentUpload?: TransferUploadInitAttachmentDeps;
   bindPort: number;
-  bindHost?: string;
   accessPolicy?: FilesystemAccessPolicy;
   listenerClasses: readonly DirectTransferListenerClass[];
   advertisedHosts?: readonly string[];
@@ -170,13 +169,12 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
   const idleStopMs = Math.max(0, Math.floor(params.idleStopMs ?? 30_000));
   const startServer = params.startServer ?? startDirectPeerTransferServer;
   const requestPayloadFile = params.requestPayloadFile ?? requestDirectPeerTransferToFile;
-  const bindHost = resolveDirectPeerTransferBindHost(params.bindHost);
   // These hosts are endpoint-candidate inputs, not listener-bind configuration. Preserve an
   // explicit list so the candidate safety owner rejects nonloopback HTTP instead of silently
   // rewriting a remote candidate to this process's loopback listener.
   const advertisedHosts = params.advertisedHosts && params.advertisedHosts.length > 0
     ? params.advertisedHosts
-    : [bindHost];
+    : [DIRECT_PEER_LOOPBACK_HOST];
   const listenerClasses: readonly DirectTransferListenerClass[] = [
     'loopback_http',
     ...(params.listenerClasses.includes('tailscale_serve_https')
@@ -380,7 +378,6 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
         ...(typeof params.bindPort === 'number' && params.bindPort >= 0
           ? { bindPort: params.bindPort }
           : {}),
-        bindHost,
         resolveOnDemandTransfer: async (input) => registry?.resolveOnDemandTransferOnOpen(input) ?? null,
         accessPolicy: params.accessPolicy,
         ...(params.composerMediaStage ? { composerMediaStage: params.composerMediaStage } : {}),

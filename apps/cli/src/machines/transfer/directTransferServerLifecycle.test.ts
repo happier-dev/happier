@@ -701,7 +701,7 @@ describe('createDirectTransferServerLifecycle', () => {
     }));
   });
 
-  it('clamps a legacy nonloopback local bind/listener request to the loopback HTTP listener', async () => {
+  it('publishes the local loopback endpoint alongside the configured relay listener', async () => {
     const onStateChange = vi.fn();
     const startServer = vi.fn(async () => ({
       port: 46001,
@@ -720,21 +720,18 @@ describe('createDirectTransferServerLifecycle', () => {
     }));
     const lifecycle = createDirectTransferServerLifecycle({
       bindPort: 46001,
-      bindHost: '0.0.0.0',
       listenerClasses: ['tailscale_serve_https'],
       advertisedHosts: ['192.168.1.20'],
       startServer,
       onStateChange,
     });
 
-    await lifecycle.publishTransferWhenReady({
+    const published = await lifecycle.publishTransferWhenReady({
       transferId: 'loopback_only',
       payload: Buffer.from('payload', 'utf8'),
     });
 
-    expect(startServer).toHaveBeenCalledWith(expect.objectContaining({
-      bindHost: '127.0.0.1',
-    }));
+    expect(published.endpointCandidates.map(candidate => new URL(candidate.url).hostname)).toEqual(['127.0.0.1']);
     expect(lifecycle.getState().listenerClasses).toEqual([
       'loopback_http',
       'tailscale_serve_https',
