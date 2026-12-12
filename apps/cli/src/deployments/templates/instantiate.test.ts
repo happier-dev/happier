@@ -68,10 +68,11 @@ const unreachedReviewedChild: HostReviewedChildPortV1 = {
     invoke: async request => { throw new Error(`Reviewed child ${String(request.action)} is not reached`); },
 };
 
-it.each([false, true, 'metadata-unavailable'] as const)('persists independent generated credentials from a bundled database (reviewed mapping=%s)', async scenario => {
+it.each([false, true, 'metadata-unavailable', 'metadata-transaction-rolled-back'] as const)('persists independent generated credentials from a bundled database (reviewed mapping=%s)', async scenario => {
     const reviewedMapping = scenario === true;
     const diagnosticLog = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
     let metadataUnavailable = false;
+    let metadataStorageRefused = false;
     const fixture = await createSavedSecretsCliHttpFixture();
     try {
         const credentials = await fixture.deps.readCredentialsFn?.();
@@ -126,6 +127,8 @@ it.each([false, true, 'metadata-unavailable'] as const)('persists independent ge
                 source: { id: 'project', revision: 1, name: 'Project', createdByAccountId: 'account-cli-fixture', audience: [] } } };
             if (request.method === 'POST' && path.endsWith('/template')) {
                 if (metadataUnavailable) throw new TypeError('PRIVATE-TEMPLATE-METADATA');
+                if (metadataStorageRefused) return { status: 503,
+                    data: { error: 'database_transaction_timeout', statusCode: 503, transactionOutcome: 'rolled_back' } };
                 return { status: 200, data: persist(request.data) };
             }
             return originalRequest(request);
@@ -213,6 +216,7 @@ it.each([false, true, 'metadata-unavailable'] as const)('persists independent ge
                 return { ok: true, result: { ok: true, environmentId: current.environment.id, revision: current.environment.revision } };
             } };
             metadataUnavailable = scenario === 'metadata-unavailable' && ordinal === 2;
+            metadataStorageRefused = scenario === 'metadata-transaction-rolled-back' && ordinal === 2;
             const result = await fixture.inHome(() => templates.instantiate(input, { runtimeAccountId: 'account-cli-fixture',
                 hostReviewedChild: bindingsChild }));
             if (metadataUnavailable) {
@@ -221,6 +225,13 @@ it.each([false, true, 'metadata-unavailable'] as const)('persists independent ge
                     phase: 'deployment.template.metadata', errorCode: null, httpStatus: null, errorClass: 'TypeError',
                 } });
                 expect(JSON.stringify({ result, diagnostics: diagnosticLog.mock.calls })).not.toContain('PRIVATE-TEMPLATE-METADATA');
+                return;
+            }
+            if (metadataStorageRefused) {
+                expect(result).toMatchObject({ ok: false, errorCode: 'database_transaction_timeout', effectAttempted: true,
+                    details: { kind: 'partial', phase: 'metadata', environmentId: current.environment.id,
+                        revision: current.environment.revision, savedSecrets: [{ name: 'DB_PASSWORD_2' }] } });
+                expect(current.content.template?.data).toHaveLength(1);
                 return;
             }
             expect(result).toMatchObject({ kind: 'applied', savedSecrets: [{ name: ordinal === 1 ? 'DB_PASSWORD' : 'DB_PASSWORD_2' }] });

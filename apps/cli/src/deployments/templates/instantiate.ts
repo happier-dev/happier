@@ -14,7 +14,7 @@ import type { ActionExecutorContext, ActionExecutorDeps, DeploymentTemplateInsta
 import type { ActionExecuteResult, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { actionInputIssueFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
-import { DeploymentDomainMutationResultV1Schema, DeploymentEnvironmentCreateResultV1Schema,
+import { DeploymentDomainMutationResultV1Schema, DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentUpdateResultV1Schema,
     DeploymentBindingsSetResultV1Schema, DeploymentTargetLinkResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentTemplateInstantiateInputV1Schema, areDeploymentTemplateReviewFactsEqualV1,
     readDeploymentTemplateDeployIntentV1, buildCatalogAppTemplateBindings } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
@@ -41,7 +41,7 @@ import { withDeploymentTemplateGeneratedSecretsForHost, validateDeploymentTempla
 import type { DeploymentCreationDefaultRequestForHost, DeploymentCreationDefaultInputsForHost } from '../readCreationDefaultsForHost';
 import { createPublishCatalogPreparation } from '@/workspaces/publishProject';
 import { readDeploymentAuthorizationFailure } from '../deploymentAuthorizationFailure';
-import { deploymentUnavailableError, projectDeploymentFailure } from '../deploymentFailure';
+import { deploymentUnavailableError, projectDeploymentFailure, readHomeStorageRefusal } from '../deploymentFailure';
 import { readPinnedDeploymentTemplateForHost } from './readPinnedTemplateForHost';
 import { activeDomainMembersDetails } from '../targets/ownServer/domainRouteSelection';
 import type { CliAdmittedProjectRowsReader } from '@/session/actions/cliActionDeps/projectAdmission';
@@ -442,7 +442,9 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
             const commit = async (actionId: 'deployments.environments.create' | 'deployments.environments.update', input: Parameters<Host['storage']>[1]) => {
                 const result = await host.storage(actionId, input, context, storagePreparation);
                 if ('ok' in result && !result.ok && 'errorCode' in result) return refuse(result);
-                const parsedOutput = DeploymentEnvironmentCreateResultV1Schema.safeParse(result);
+                const resultSchema = actionId === 'deployments.environments.update'
+                    ? DeploymentEnvironmentUpdateResultV1Schema : DeploymentEnvironmentCreateResultV1Schema;
+                const parsedOutput = resultSchema.safeParse(result);
                 if (!parsedOutput.success) return refuse(deploymentOutputValidationFailure('deployments.environments.commit', undefined, parsedOutput.error));
                 const parsed = parsedOutput.data;
                 if (!parsed.ok) return refuseActionFailure(parsed);
@@ -631,7 +633,9 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
                 return refuse(classifyHomeDomainHttpMutationFailureV1({
                     error, issued: true, aborted: context.signal?.aborted === true }));
             });
-        const result = DeploymentEnvironmentCreateResultV1Schema.safeParse(response.data);
+        const storageRefusal = readHomeStorageRefusal(response);
+        if (storageRefusal) return refuse(storageRefusal);
+        const result = DeploymentEnvironmentUpdateResultV1Schema.safeParse(response.data);
         if (!result.success) return refuse('outcome_unknown');
         if (!result.data.ok) return refuseActionFailure(result.data);
         return result.data;
