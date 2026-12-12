@@ -86,7 +86,9 @@ describe("Voice Pack verified Polar ingestion", () => {
             order.refunded_amount = 0;
             for (let delivery = 0; delivery < 2; delivery++) {
                 expect((await deliver("refund.updated", { ...refund, status: "failed", modified_at: new Date().toISOString() })).statusCode).toBe(200);
-                expect(await readBalance()).toEqual({ balance: 10800, nextExpiry: { at: originalExpiry, amount: 10800 } });
+                expect(await readBalance()).toEqual({
+                    balance: 10800, hasPackCreditHistory: true, nextExpiry: { at: originalExpiry, amount: 10800 },
+                });
             }
             delete env.HAPPIER_VOICE_PACKS__CONFIG;
             disputeStatus = "lost";

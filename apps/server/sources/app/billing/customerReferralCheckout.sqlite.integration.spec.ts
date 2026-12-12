@@ -183,7 +183,8 @@ describe('customer referral admission and first-month checkout', () => {
                 duration: 'once', amounts: { usd: 1000 }, products: [teamProductId], max_redemptions: 1,
             })]);
             expect(checkouts).toEqual([expect.objectContaining({
-                products: [teamProductId], units: 2, discount_id: discountId, metadata: { team_id: team.id },
+                products: [teamProductId], units: 2, discount_id: discountId,
+                metadata: { team_id: team.id, billing_account_id: owner.id },
             })]);
             const personal = await post(owner.id, '/v1/billing/checkout', {
                 product: 'plan:plus:month', returnUrl: 'https://app.happier.dev/settings/plan',

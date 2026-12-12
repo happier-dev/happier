@@ -33,7 +33,7 @@ const cloudEnv = {
 const realAuth = { authentication: "real" } as const;
 
 async function createSupporterAccount() {
-    const { id } = await db.account.create({ data: { publicKey: randomUUID() } });
+    const { id } = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
     const token = await auth.createToken(id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
     return { id, headers: { authorization: `Bearer ${token}` } };
 }
@@ -213,18 +213,28 @@ describe("Cloud supporter perks on SQLite", () => {
             kind: "supporter_once", publicName: "Supporter Seven", publicLink: "https://example.test", githubLogin: "supporter-seven",
             discordUserId: "123456789012345678",
         } });
-        await withAuthenticatedTestApp(registerCloudRoutes, async (app) => {
-            expect((await app.inject({ url: "/v1/supporters/public" })).json()).toMatchObject({
-                total: 1, entries: [{ number: 7, name: "Supporter Seven" }], githubLabels: ["supporter-seven"],
-            });
-            await expect(deleteAccountForErasure({ accountId: supporter.id })).resolves.toEqual({ status: "deleted" });
-            expect(await db.supporterRecord.findUniqueOrThrow({ where: { id } })).toMatchObject({
-                accountId: null, number: 7, publicName: null, publicLink: null, githubLogin: null, discordUserId: null,
-            });
-            expect((await app.inject({ url: "/v1/supporters/public" })).json()).toEqual({
-                total: 1, entries: [], githubLabels: [],
-            });
-        }, realAuth);
+        const polar = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+            const url = new URL(String(input));
+            expect(url.pathname).toBe("/v1/subscriptions/");
+            expect(url.searchParams.get("metadata[reference_id]")).toBe(supporter.id);
+            return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
+        });
+        try {
+            await withAuthenticatedTestApp(registerCloudRoutes, async (app) => {
+                expect((await app.inject({ url: "/v1/supporters/public" })).json()).toMatchObject({
+                    total: 1, entries: [{ number: 7, name: "Supporter Seven" }], githubLabels: ["supporter-seven"],
+                });
+                await expect(deleteAccountForErasure({ accountId: supporter.id })).resolves.toEqual({ status: "deleted" });
+                expect(await db.supporterRecord.findUniqueOrThrow({ where: { id } })).toMatchObject({
+                    accountId: null, number: 7, publicName: null, publicLink: null, githubLogin: null, discordUserId: null,
+                });
+                expect((await app.inject({ url: "/v1/supporters/public" })).json()).toEqual({
+                    total: 1, entries: [], githubLabels: [],
+                });
+            }, realAuth);
+        } finally {
+            polar.mockRestore();
+        }
     });
 
     it("keeps perk routes absent on a self-hosted server using GitHub sign-in", async () => {
