@@ -104,15 +104,21 @@ function runnerDraftStatusKey(status: TemporaryComputerLaunchStatus): Parameters
 }
 
 
+/**
+ * A Machine is unavailable once the inventory is current and the Presence owner has settled it as not
+ * selectable. A Machine whose presence is not answered yet is unknown, never unavailable.
+ */
 export function resolveNewSessionDraftMachineUnavailable(input: Readonly<{
     machineId: unknown;
     inventoryCurrent: boolean;
-    onlineMachineIds: ReadonlySet<string>;
+    selectableMachineIds: ReadonlySet<string>;
+    unknownMachineIds: ReadonlySet<string>;
 }>): boolean {
     const machineId = typeof input.machineId === 'string' ? input.machineId.trim() : '';
     return input.inventoryCurrent
         && machineId.length > 0
-        && !input.onlineMachineIds.has(machineId);
+        && !input.selectableMachineIds.has(machineId)
+        && !input.unknownMachineIds.has(machineId);
 }
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -483,7 +489,8 @@ const ServerScopedNewSessionDraftsSection = React.memo(function ServerScopedNewS
         });
         return launchState ? [[draft.draftId, launchState] as const] : [];
     })), [actionOperations, drafts, props.scope.accountId]);
-    const onlineMachineIds = React.useMemo(() => new Set(machineMembership.selectableMachineIds), [machineMembership.selectableMachineIds]);
+    const selectableMachineIds = React.useMemo(() => new Set(machineMembership.selectableMachineIds), [machineMembership.selectableMachineIds]);
+    const unknownMachineIds = React.useMemo(() => new Set(machineMembership.unknownMachineIds), [machineMembership.unknownMachineIds]);
     const availabilityByDraftId = React.useMemo(() => {
         const attachments = pluginInputs?.phase === 'current' ? pluginInputs.attachments : undefined;
         const installedPluginIds = new Set(installedIds);
@@ -500,7 +507,8 @@ const ServerScopedNewSessionDraftsSection = React.memo(function ServerScopedNewS
                 machineUnavailable: resolveNewSessionDraftMachineUnavailable({
                     machineId,
                     inventoryCurrent: machineListStatusByServerId[props.scope.serverId] === 'idle',
-                    onlineMachineIds,
+                    selectableMachineIds,
+                    unknownMachineIds,
                 }),
                 ...attachmentSummary,
             } satisfies NewSessionDraftAvailabilitySummary];
@@ -508,7 +516,8 @@ const ServerScopedNewSessionDraftsSection = React.memo(function ServerScopedNewS
     }, [
         drafts,
         machineListStatusByServerId,
-        onlineMachineIds,
+        selectableMachineIds,
+        unknownMachineIds,
         pluginInputs,
         installedIds,
         props.scope.serverId,

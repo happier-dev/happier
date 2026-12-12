@@ -494,21 +494,32 @@ describe('NewSessionDraftsSection', () => {
         expect(resolveNewSessionDraftMachineId(temporaryComputerDraft({ serverId: 'home-a' }))).toBeNull();
     });
 
-    it('marks a selected visible-but-offline machine unavailable only from a current inventory', () => {
+    it('marks a selected visible-but-offline machine unavailable only from a current inventory and never while its presence is unknown', () => {
+        const none = new Set<string>();
         expect(resolveNewSessionDraftMachineUnavailable({
             machineId: 'machine-a',
             inventoryCurrent: true,
-            onlineMachineIds: new Set(),
+            selectableMachineIds: none,
+            unknownMachineIds: none,
         })).toBe(true);
         expect(resolveNewSessionDraftMachineUnavailable({
             machineId: '  machine-a  ',
             inventoryCurrent: true,
-            onlineMachineIds: new Set(['machine-a']),
+            selectableMachineIds: new Set(['machine-a']),
+            unknownMachineIds: none,
         })).toBe(false);
         expect(resolveNewSessionDraftMachineUnavailable({
             machineId: 'machine-a',
             inventoryCurrent: false,
-            onlineMachineIds: new Set(),
+            selectableMachineIds: none,
+            unknownMachineIds: none,
+        })).toBe(false);
+        // Unanswered presence (or a Home whose Account scope is still resolving) is not an unavailable Machine.
+        expect(resolveNewSessionDraftMachineUnavailable({
+            machineId: 'machine-a',
+            inventoryCurrent: true,
+            selectableMachineIds: none,
+            unknownMachineIds: new Set(['machine-a']),
         })).toBe(false);
     });
 

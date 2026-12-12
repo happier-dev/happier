@@ -693,7 +693,8 @@ vi.mock('@/sync/ops/teams/teamActionClient', () => ({
     runTeamAction: runTeamActionMock,
 }));
 
-vi.mock('@/scm/scmRepositoryService', () => ({
+vi.mock('@/scm/scmRepositoryService', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/scm/scmRepositoryService')>()),
     scmRepositoryService: {
         readCachedSnapshotForMachinePath: readCachedSnapshotForMachinePathMock,
         fetchSnapshotForMachinePath: fetchSnapshotForMachinePathMock,
@@ -786,6 +787,8 @@ vi.mock('@/components/sessions/new/hooks/useCreateNewSession', () => ({
         useCreateNewSessionArgsRef.current = args;
         return {
             handleCreateSession: vi.fn(),
+            // No managed Machine is mounted here, so a failed creation has nothing to release.
+            releaseFailedCreationThen: async (apply: () => void) => apply(),
         };
     },
 }));
@@ -1521,7 +1524,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         expect(machineContributionRegistryProjectionDescribeMock).toHaveBeenCalled();
 
         const initialLabels = (model?.simpleProps?.agentPickerOptions ?? []).map((o: any) => o?.label);
-        expect(initialLabels).toContain('agentInput.agent.codex');
+        expect(initialLabels).toContain('Codex');
         expect(initialLabels).not.toContain('Codex (Projected)');
 
         await act(async () => {
@@ -1996,7 +1999,9 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         await settleNewSessionScreenModel({ cycles: 2, turns: 2 });
         standardCleanup();
 
-        expect(projectAuthoringMemory(authoringMemoryState).currentRememberedEngineSelectionsByScopeV1[scopeKey]?.modelSelection).toEqual(selection);
+        // The remembered selection is stamped when it is remembered, not when it was authored.
+        expect(projectAuthoringMemory(authoringMemoryState).currentRememberedEngineSelectionsByScopeV1[scopeKey]?.modelSelection)
+            .toEqual({ ...selection, updatedAt: expect.any(Number) });
     });
 
     it('does not remember stale engine state when route params select a different backend', async () => {

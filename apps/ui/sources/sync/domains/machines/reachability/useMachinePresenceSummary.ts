@@ -381,6 +381,8 @@ export function useMachineCliUpdateFacts(
 export type MachinePresenceMembership = Readonly<{
     onlineMachineIds: readonly string[];
     selectableMachineIds: readonly string[];
+    /** Fleet members whose presence is unanswered (or whose Account scope is unbound): neither online nor offline. */
+    unknownMachineIds: readonly string[];
     counts: MachinePresenceCounts;
 }>;
 
@@ -404,7 +406,7 @@ function useMachinePresenceScope(
             ? suppliedLifetime.scope : null;
 }
 
-const EMPTY_MEMBERSHIP: MachinePresenceMembership = { onlineMachineIds: [], selectableMachineIds: [], counts: { online: 0, offline: 0, unknown: 0 } };
+const EMPTY_MEMBERSHIP: MachinePresenceMembership = { onlineMachineIds: [], selectableMachineIds: [], unknownMachineIds: [], counts: { online: 0, offline: 0, unknown: 0 } };
 const subscribeToNoMembership = () => () => {};
 
 function updateMembership(ids: Set<string>, id: string, member: boolean): boolean {
@@ -423,30 +425,37 @@ function createMachinePresenceMembershipSource(store: ReturnType<typeof getStora
     const tally = createMachineFleetPresenceCounts<string>();
     let online = new Set<string>();
     let selectable = new Set<string>();
+    let unknown = new Set<string>();
     const readSnapshot = (nowMs: number, changedActivity?: ChangedActivityRows<Machine>) => {
         const resolveScopeId = captureServerProfileScopeResolver();
         const nextOnline = changedActivity ? online : new Set<string>();
         const nextSelectable = changedActivity ? selectable : new Set<string>();
+        const nextUnknown = changedActivity ? unknown : new Set<string>();
         if (!changedActivity) tally.reset();
         let onlineChanged = false;
         let selectableChanged = false;
+        let unknownChanged = false;
         for (const machine of changedActivity ?? readMachines(resolveScopeId)) {
             const { presence, executionEligible } = readConnection(machine, nowMs, resolveScopeId, changedActivity);
             tally.update(machine.id, presence);
             onlineChanged = updateMembership(nextOnline, machine.id, presence.online === true) || onlineChanged;
             selectableChanged = updateMembership(nextSelectable, machine.id, executionEligible) || selectableChanged;
+            unknownChanged = updateMembership(nextUnknown, machine.id, presence.member && presence.online === null) || unknownChanged;
         }
         if (!changedActivity) {
             onlineChanged = nextOnline.size !== online.size || cached.onlineMachineIds.some(id => !nextOnline.has(id));
             selectableChanged = nextSelectable.size !== selectable.size || cached.selectableMachineIds.some(id => !nextSelectable.has(id));
+            unknownChanged = nextUnknown.size !== unknown.size || cached.unknownMachineIds.some(id => !nextUnknown.has(id));
             online = nextOnline;
             selectable = nextSelectable;
+            unknown = nextUnknown;
         }
         const counts = retainShallow(cached.counts, tally.read());
-        if (onlineChanged || selectableChanged || counts !== cached.counts) {
+        if (onlineChanged || selectableChanged || unknownChanged || counts !== cached.counts) {
             cached = {
                 onlineMachineIds: onlineChanged ? [...online].sort((left, right) => left.localeCompare(right)) : cached.onlineMachineIds,
                 selectableMachineIds: selectableChanged ? [...selectable].sort((left, right) => left.localeCompare(right)) : cached.selectableMachineIds,
+                unknownMachineIds: unknownChanged ? [...unknown].sort((left, right) => left.localeCompare(right)) : cached.unknownMachineIds,
                 counts,
             };
         }

@@ -10,7 +10,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import type { NewSessionDraftProjection } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
-import { setPreferredLanguageFromSettings } from '@/text/i18n';
+import { preloadTranslations, setPreferredLanguageFromSettings } from '@/text/i18n';
 
 const rpc = vi.hoisted(() => vi.fn());
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -77,6 +77,13 @@ describe('draft identity projection fan-out', () => {
                 },
             } satisfies NewSessionDraftProjection;
         });
+        // A built-in Agent's artwork is admitted once per app lifetime, off the render path, so the first
+        // mount of a cold brand settles in one further shared commit. Admit it first: the count below is
+        // then the cohort's own, and a remounted mark never repaints.
+        const warm = await renderScreen(<NewSessionDraftsSectionView drafts={drafts.slice(0, 1)} density="minimal" serverId={serverId}
+            onContinue={() => undefined} onDelete={async () => false} />);
+        await flushHookEffects({ cycles: 3, turns: 2 });
+        await warm.unmount();
         let commits = 0;
         const screen = await renderScreen(<React.Profiler id="draft-cohort" onRender={() => { commits += 1; }}>
             <NewSessionDraftsSectionView drafts={drafts} density="minimal" serverId={serverId}
@@ -109,11 +116,19 @@ describe('draft identity projection fan-out', () => {
         });
         expect(marks().every(mark => mark.props.current === true)).toBe(true);
         expect(commits).toBe(3);
+        // The cached projection's authority is the Account's, held by every reader: one reader's binding
+        // owner unmounting does not withdraw it, and costs the cohort no commit.
         await act(async () => owner.unmount());
+        expect(marks().every(mark => mark.props.current === true)).toBe(true);
+        expect(commits).toBe(3);
+        // Retiring the Account itself withdraws it, once, across the whole cohort.
+        await act(async () => homes.switchAccount(profileId, 'draft-account-successor'));
         expect(marks().every(mark => mark.props.current === false)).toBe(true);
         expect(commits).toBe(4);
         expect(credentialReads.mock.calls.filter(([, options]) => options?.serverId === serverId)).toHaveLength(1);
         // A memoized, otherwise unchanged row must not retain the previous UI locale.
+        // A web locale commits only once its chunk is loaded.
+        await preloadTranslations('fr');
         await act(async () => setPreferredLanguageFromSettings('fr'));
         expect(screen.findByTestId('session-draft-delete:new-session:draft-0')?.props.accessibilityLabel).toBe('Supprimer le brouillon');
         await act(async () => setPreferredLanguageFromSettings('en'));
