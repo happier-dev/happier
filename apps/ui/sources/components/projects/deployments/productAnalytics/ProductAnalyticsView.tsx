@@ -653,22 +653,24 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
               diagnosticCode={props.receiptFailure}
               action={props.onRetry ? { label: t('common.retry'), onPress: props.onRetry } : undefined} />
           ) : null}
-          <ProductTrendChart
-            metric={metric}
-            trend={ready.trend}
-            markers={ready.markers}
-            form={form}
-            onFormChange={setForm}
-            vsPrevious={vsPrevious}
-            onVsPreviousChange={setVsPrevious}
-            impact={impact?.trend.length ? impact : null}
-            onPressCluster={onPressCluster}
-            onCloseImpact={closeImpact}
-            offlineSince={ready.offlineSince}
-            locale={locale}
-            phone={phone}
-            testID={`${testID}.trend`}
-          />
+          {!impact || impact.trend.length > 0 ? (
+            <ProductTrendChart
+              metric={metric}
+              trend={ready.trend}
+              markers={ready.markers}
+              form={form}
+              onFormChange={setForm}
+              vsPrevious={vsPrevious}
+              onVsPreviousChange={setVsPrevious}
+              impact={impact}
+              onPressCluster={onPressCluster}
+              onCloseImpact={closeImpact}
+              offlineSince={ready.offlineSince}
+              locale={locale}
+              phone={phone}
+              testID={`${testID}.trend`}
+            />
+          ) : null}
           {impact && diffOpen && props.renderCommitDiff ? (
             <View testID={`${testID}.commit-diff`}>
               {props.renderCommitDiff(impact)}

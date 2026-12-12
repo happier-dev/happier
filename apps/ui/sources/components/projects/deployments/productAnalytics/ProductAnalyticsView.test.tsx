@@ -599,9 +599,10 @@ describe('ProductAnalyticsView', () => {
     ).toEqual([]);
   });
 
-  it('turns the page into the live deploy comparison from its tag, and Esc reverses it', async () => {
+  it.each([true, false])('opens the live deploy comparison and returns to the trend (comparison series: %s)', async (hasSeries) => {
+    const fixture = createProductImpactFixture();
     const readImpact = vi.fn(() =>
-      Promise.resolve(createProductImpactFixture()),
+      Promise.resolve({ ...fixture, trend: hasSeries ? fixture.trend : [] }),
     );
     const screen = await renderScreen(view({ readImpact }));
     await layOutTrend(screen);
@@ -621,6 +622,7 @@ describe('ProductAnalyticsView', () => {
       screen.findByTestId(`${TEST_ID}.kpi.impact.conversionRate`),
     ).not.toBeNull();
     expect(screen.findByTestId(`${TEST_ID}.impact-line`)).not.toBeNull();
+    expect(screen.findByTestId(`${TEST_ID}.trend`) !== null).toBe(hasSeries);
     expect(
       screen.findByTestId(`${TEST_ID}.pages.row./checkout`),
     ).not.toBeNull();
@@ -635,6 +637,7 @@ describe('ProductAnalyticsView', () => {
       screen.findByTestId(`${TEST_ID}.kpi.impact.conversionRate`),
     ).toBeNull();
     expect(screen.findByTestId(`${TEST_ID}.filter-line`)).not.toBeNull();
+    expect(screen.findByTestId(`${TEST_ID}.trend.vs-previous`)).not.toBeNull();
   });
 
   it('renders the owner’s typed inconclusive reason instead of a comparison', async () => {
