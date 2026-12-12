@@ -479,7 +479,14 @@ const checkFirstSentryRegression = createCheckFirstStarterWorkflowV1({
     { kind: 'trigger_event', event: sentryIssueTransition.eventRef, path: ['phase'] },
     { kind: 'trigger_event', event: sentryIssueTransition.eventRef, path: ['issueRef'] },
   ],
-  checkCode: 'const phase = (Array.isArray(input) ? input[0] : undefined) ?? trigger?.phase ?? ""; const issueRef = (Array.isArray(input) ? input[1] : undefined) ?? trigger?.issueRef ?? null; if (!phase) throw new Error("Sentry issue transition phase is required"); if (phase !== "open" || !issueRef) return { outcome: "no_work", fingerprint: "sentry-clear", summary: "No new Sentry regressions", issue: "" }; const issueId = typeof issueRef === "string" ? issueRef : String(issueRef.id ?? issueRef.shortId ?? JSON.stringify(issueRef)); return { outcome: "continue", fingerprint: `sentry:${issueId}:${phase}`, summary: `Open Sentry regression ${issueId}`, issue: JSON.stringify(issueRef) };',
+  checkCode: `
+const phase = (Array.isArray(input) ? input[0] : undefined) ?? trigger?.phase ?? "";
+const issueRef = (Array.isArray(input) ? input[1] : undefined) ?? trigger?.issueRef ?? null;
+if (!phase || (phase === "open" && !issueRef)) throw Object.assign(new Error("Sentry issue transition facts are required"), { code: "source_unavailable" });
+if (phase !== "open") return { outcome: "no_work", fingerprint: "sentry-clear", summary: "No new Sentry regressions", issue: "" };
+const issueId = typeof issueRef === "string" ? issueRef : String(issueRef.id ?? issueRef.shortId ?? JSON.stringify(issueRef));
+return { outcome: "continue", fingerprint: \`sentry:\${issueId}:\${phase}\`, summary: \`Open Sentry regression \${issueId}\`, issue: JSON.stringify(issueRef) };
+`,
   dataField: 'issue',
   agentId: 'investigate-sentry',
   agentName: 'Triage Sentry regression',
@@ -494,8 +501,8 @@ const deploymentHealthCheck = createCheckFirstStarterWorkflowV1({
   checkInput: [result(deploymentReadiness.id), result(deploymentBackupSchedules.id)],
   checkCode: `
 const [report, schedules] = Array.isArray(input) ? input : [];
-if (!Array.isArray(report?.facts)) throw new Error('Project readiness facts are required');
-if (!Array.isArray(schedules)) throw new Error('Backup schedule results are required');
+if (!Array.isArray(report?.facts)) throw Object.assign(new Error('Project readiness facts are required'), { code: 'source_unavailable' });
+if (!Array.isArray(schedules)) throw Object.assign(new Error('Backup schedule results are required'), { code: 'source_unavailable' });
 const health = report.facts.filter(fact => fact.kind === 'health' || fact.kind === 'backups');
 const missed = [];
 let schedulesUnavailable = false;
@@ -519,7 +526,7 @@ if (findings.length) {
 const checks = health.filter(fact => fact.kind === 'health');
 if (schedulesUnavailable || !checks.length || health.some(fact => fact.status === 'unavailable') ||
     checks.some(fact => fact.status !== 'ready' || fact.reason !== ${JSON.stringify(PROJECT_READINESS_HEALTH_CHECKS_OBSERVED_REASON_V1)})) {
-  throw new Error('Deployment health and backup observations are unavailable');
+  throw Object.assign(new Error('Deployment health and backup observations are unavailable'), { code: 'source_unavailable' });
 }
 return { outcome: 'no_work', fingerprint: 'deploy-healthy', summary: 'Deployment healthy', findings: '' };
 `,
@@ -537,7 +544,14 @@ const checkFirstDependencyAdvisory = createCheckFirstStarterWorkflowV1({
   inputs: [{ name: 'advisories', valueType: 'json', required: true }],
   checkName: 'Check dependency advisories',
   checkInput: [input('advisories')],
-  checkCode: 'const source = trigger?.advisories ?? input ?? null; if (source === null || source === undefined || (!Array.isArray(source) && !Array.isArray(source.items))) throw new Error("Dependency advisories payload is required"); const advisories = Array.isArray(source) ? source : source.items; if (advisories.length === 0) return { outcome: "no_work", fingerprint: "advisories-clear", summary: "No new actionable advisories", advisories: "" }; const ids = advisories.map((a) => String(a?.id ?? a?.ghsaId ?? a?.package ?? a)).sort(); return { outcome: "continue", fingerprint: `advisories:${ids.join(",")}`, summary: `${advisories.length} dependency advisories found`, advisories: JSON.stringify(advisories) };',
+  checkCode: `
+const source = trigger?.advisories ?? input ?? null;
+if (source === null || source === undefined || (!Array.isArray(source) && !Array.isArray(source.items))) throw Object.assign(new Error("Dependency advisories payload is required"), { code: "source_unavailable" });
+const advisories = Array.isArray(source) ? source : source.items;
+if (advisories.length === 0) return { outcome: "no_work", fingerprint: "advisories-clear", summary: "No new actionable advisories", advisories: "" };
+const ids = advisories.map((a) => String(a?.id ?? a?.ghsaId ?? a?.package ?? a)).sort();
+return { outcome: "continue", fingerprint: \`advisories:\${ids.join(",")}\`, summary: \`\${advisories.length} dependency advisories found\`, advisories: JSON.stringify(advisories) };
+`,
   dataField: 'advisories',
   agentId: 'assess-advisories',
   agentName: 'Assess dependency advisories',
@@ -548,7 +562,14 @@ const checkFirstFlakyTestEvidence = createCheckFirstStarterWorkflowV1({
   inputs: [{ name: 'flakes', valueType: 'json', required: true }],
   checkName: 'Check flaky test runs',
   checkInput: [input('flakes')],
-  checkCode: 'const source = trigger?.flakes ?? trigger?.testRuns ?? input ?? null; if (source === null || source === undefined || (!Array.isArray(source) && !Array.isArray(source.flakes))) throw new Error("Flaky test runs payload is required"); const flakes = Array.isArray(source) ? source : source.flakes; if (flakes.length === 0) return { outcome: "no_work", fingerprint: "tests-stable", summary: "No repeated flaky tests", flakes: "" }; const names = flakes.map((f) => String(f?.name ?? f?.testId ?? f)).sort(); return { outcome: "continue", fingerprint: `flakes:${names.join(",")}`, summary: `${flakes.length} flaky test(s) detected`, flakes: JSON.stringify(flakes) };',
+  checkCode: `
+const source = trigger?.flakes ?? trigger?.testRuns ?? input ?? null;
+if (source === null || source === undefined || (!Array.isArray(source) && !Array.isArray(source.flakes))) throw Object.assign(new Error("Flaky test runs payload is required"), { code: "source_unavailable" });
+const flakes = Array.isArray(source) ? source : source.flakes;
+if (flakes.length === 0) return { outcome: "no_work", fingerprint: "tests-stable", summary: "No repeated flaky tests", flakes: "" };
+const names = flakes.map((f) => String(f?.name ?? f?.testId ?? f)).sort();
+return { outcome: "continue", fingerprint: \`flakes:\${names.join(",")}\`, summary: \`\${flakes.length} flaky test(s) detected\`, flakes: JSON.stringify(flakes) };
+`,
   dataField: 'flakes',
   agentId: 'collect-flake-evidence',
   agentName: 'Collect flaky-test evidence',

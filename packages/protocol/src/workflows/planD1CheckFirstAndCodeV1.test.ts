@@ -486,12 +486,12 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
     const unverifiedRun = await run([{ ...project, status: 'actionNeeded', facts: [healthy, backup] }, []], {}, null);
     expect(unverifiedRun).toMatchObject({ outcome: 'continue', findings: JSON.stringify([backup]) });
     expect(new Set([healthyRun.fingerprint, unhealthyRun.fingerprint, unverifiedRun.fingerprint]).size).toBe(3);
-    await expect(run([], {}, { health: { status: 'healthy' } })).rejects.toThrow(/required/i);
+    await expect(run([], {}, { health: { status: 'healthy' } })).rejects.toMatchObject({ code: 'source_unavailable' });
     await expect(run([{ ...project, status: 'ready', facts: [{ ...healthy, reason: 'health_checks_configured',
       healthCoverage: { sourceRevision: 'current', observerMachineId: 'controller', checkCount: 1, domains: [] },
-    }] }, []], {}, null)).rejects.toThrow(/unavailable/i);
+    }] }, []], {}, null)).rejects.toMatchObject({ code: 'source_unavailable' });
     await expect(run([{ ...project, status: 'unavailable', facts: [{ ...healthy, status: 'unavailable' }] }, []], {}, null))
-      .rejects.toThrow(/unavailable/i);
+      .rejects.toMatchObject({ code: 'source_unavailable' });
   });
 
   it('checks missed occurrences from explicitly selected Backup Automations despite healthy receipts', async () => {
@@ -546,9 +546,14 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
       expect(checkBlock?.kind, `${key} first block must be code`).toBe('code');
       if (checkBlock?.kind !== 'code') continue;
       const runCheck = new AsyncFunction('input', 'steps', 'trigger', '"use strict";\n' + checkBlock.code);
-      await expect(runCheck(key === 'check-first-sentry-regression' ? [] : undefined, {}, null), `${key} missing source data`).rejects.toThrow(/required/i);
+      await expect(runCheck(key === 'check-first-sentry-regression' ? [] : undefined, {}, null), `${key} missing source data`)
+        .rejects.toMatchObject({ code: 'source_unavailable' });
       if (key === 'check-first-ci-failure') {
-        await expect(runCheck(['acme/widgets', 42, 'old', 'new', 'required', 'failed', true], {}, null)).rejects.toThrow(/required/i);
+        await expect(runCheck(['acme/widgets', 42, 'old', 'new', 'required', 'failed', true], {}, null))
+          .rejects.toMatchObject({ code: 'source_unavailable' });
+      }
+      if (key === 'check-first-sentry-regression') {
+        await expect(runCheck(['open', null], {}, null)).rejects.toMatchObject({ code: 'source_unavailable' });
       }
       if (!template!.eventSeed) {
         expect(template!.definition.inputs.some((inp) => inp.required === true), `${key} required input`).toBe(true);
