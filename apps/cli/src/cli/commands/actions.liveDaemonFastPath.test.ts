@@ -424,11 +424,9 @@ describe('P2a CLI cold Action live-daemon fast-path & parity', () => {
     const output = await runSourceRuntimeProbe(script);
     const r = JSON.parse(output);
 
-    expect(r.legacyOrdinary.exitCode).toBe(0);
-    expect(r.legacyOrdinary.envelope).toMatchObject({ ok: true, kind: 'actions_invoke', data: { plugins: [] } });
-    expect(r.legacyOrdinary.pingCount).toBe(1);
-    expect(r.legacyOrdinary.featuresCount).toBe(1);
-    expect(r.legacyOrdinary.daemonRootCalls).toBe(1);
+    // This injected credential cannot be issued by the interactive CLI reader.
+    // Even at this boundary, a root Action must stay off an unattributed daemon.
+    expect(r.legacyOrdinary.daemonRootCalls).toBe(0);
 
     expect(r.legacyTerminal.exitCode).toBe(0);
     expect(r.legacyTerminal.envelope).toMatchObject({ ok: true, kind: 'actions_invoke', data: { items: [] } });
@@ -440,9 +438,7 @@ describe('P2a CLI cold Action live-daemon fast-path & parity', () => {
     expect(r.foreignTerminal.pingCount).toBe(1);
     expect(r.foreignTerminal.daemonRootCalls).toBe(0);
 
-    expect(r.foreignOrdinary.exitCode).toBe(0);
-    expect(r.foreignOrdinary.envelope).toMatchObject({ ok: true, kind: 'actions_invoke', data: { plugins: [] } });
-    expect(r.foreignOrdinary.pingCount).toBe(1);
+    expect(r.foreignOrdinary.daemonRootCalls).toBe(0);
 
     expect(r.healthyOwn.exitCode).toBe(0);
     expect(r.healthyOwn.envelope).toMatchObject({ ok: true, kind: 'actions_invoke', data: { plugins: [] } });

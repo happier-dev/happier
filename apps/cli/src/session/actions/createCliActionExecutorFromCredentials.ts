@@ -2054,7 +2054,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       const originalFiniteProjectAction = Object.hasOwn(PROJECT_FINITE_ACTION_RPC_METHODS_V1, actionId) && originalCliCaller;
       if (usesDaemonIngress && hasStoredSessionCredentialProvenance(credentials)
         && originalCliCaller && (!settingsAction || clientAction && (ownDaemon || originalMachineTarget))
-        && (ordinary || pairedSessionCreation?.success || (pairedTerminal && ownDaemon) || originalMachineTarget)
+        && (((ordinary || pairedTerminal) && ownDaemon) || pairedSessionCreation?.success || originalMachineTarget)
         && !mountedFilesystemCopy && !originalFiniteProjectAction) {
         const parsedSignedRootId = await parseSignedRootActionId(actionId);
         if (!parsedSignedRootId) return { context: originalContext,
