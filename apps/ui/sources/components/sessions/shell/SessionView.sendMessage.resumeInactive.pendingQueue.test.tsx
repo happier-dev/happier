@@ -16,6 +16,7 @@ import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers'
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
+const testAccountScope = vi.hoisted(() => ({ serverId: 'server-1', accountId: 'account-cache' }));
 const previousDev = (globalThis as { __DEV__?: boolean }).__DEV__;
 const enqueuePendingMessageSpy = vi.hoisted(() => vi.fn(async (..._args: any[]) => {}));
 const sendMessageSpy = vi.hoisted(() => vi.fn(async (..._args: any[]) => {}));
@@ -30,10 +31,6 @@ const resumeSessionSpy = vi.hoisted(() =>
     })),
 );
 const routerPushSpy = vi.hoisted(() => vi.fn());
-vi.mock('@/sync/domains/scope/activeServerAccountScope', async (importOriginal) => ({
-    ...await importOriginal<typeof import('@/sync/domains/scope/activeServerAccountScope')>(),
-    getActiveServerAccountScope: () => ({ serverId: 'server-cache', accountId: 'account-cache' }),
-}));
 const canResumeSessionWithOptionsSpy = vi.hoisted(() =>
     vi.fn((_metadata: unknown, options: { machineId?: string | null } | null | undefined) => options?.machineId === 'm-target'),
 );
@@ -71,6 +68,9 @@ const publishLiveSessionState = vi.hoisted(() => ({
 }));
 const resetLiveSessionState = vi.hoisted(() => ({
     current: null as (() => void) | null,
+}));
+const publishProfileScope = vi.hoisted(() => ({
+    current: null as ((scope: StorageState['profileScope']) => void) | null,
 }));
 const machineEncryptionAvailable = vi.hoisted(() => ({
     current: false,
@@ -312,6 +312,7 @@ installSessionShellCommonModuleMocks({
             for (const listener of sessionSubscriptionListeners) listener();
         };
         const baseStorage = createStorageStoreMock({
+                    profileScope: testAccountScope,
                     sessions: { s1: session },
                     machines: {
                         'm-target': {
@@ -377,11 +378,16 @@ installSessionShellCommonModuleMocks({
         resetLiveSessionState.current = () => {
             storageSnapshot = {
                 ...storageSnapshot,
+                profileScope: testAccountScope,
                 sessions: {
                     ...storageSnapshot.sessions,
                     ...(baselineSession ? { s1: baselineSession } : {}),
                 },
             };
+            publishSessionSnapshot();
+        };
+        publishProfileScope.current = (profileScope) => {
+            storageSnapshot = { ...storageSnapshot, profileScope };
             publishSessionSnapshot();
         };
         publishLiveSessionState.current = (patch) => {
@@ -434,7 +440,7 @@ installSessionShellCommonModuleMocks({
             useSessionReviewCommentsDrafts: () => [],
             useSessionUsage: () => null,
             useProfile: () => null,
-            useActiveServerAccountScope: () => ({ serverId: 'server-cache', accountId: 'account-cache' }),
+            useActiveServerAccountScope: () => storage((state) => state.profileScope ?? null),
             useLocalSetting: (key: keyof LocalSettings) => (localSettingsFixture as any)[key],
             useLocalSettingMutable: (key: keyof LocalSettings) => [(localSettingsFixture as any)[key], vi.fn()],
             useSetting: (key: keyof Settings) => ((settingsState.current as any)[key] ?? (settingsFixture as any)[key]),
@@ -587,9 +593,9 @@ vi.mock('@/components/sessions/model/useSessionMachineTarget', () => ({
     }),
 }));
 vi.mock('@/sync/domains/server/serverRuntime', () => ({
-    getActiveServerSnapshot: () => ({ serverId: 'server-1' }),
+    getActiveServerSnapshot: () => ({ serverId: testAccountScope.serverId }),
     subscribeActiveServer: (listener: any) => {
-        listener({ serverId: 'server-1' });
+        listener({ serverId: testAccountScope.serverId });
         return () => {};
     },
 }));
@@ -761,6 +767,8 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         sessionResumingAt.current = null;
         sessionMachineReachability.current = { machineReachable: true, machineOnline: true, machineRpcTargetAvailable: true };
         const { storage } = await import('@/sync/domains/state/storage');
+        const { registerStorageStateReader } = await import('@/sync/domains/state/storageStateReaderBridge');
+        registerStorageStateReader(() => storage.getState());
         storage.getState().clearSessionResuming('s1');
         inactiveSessionUiState.current = { noticeKind: 'none', inactiveStatusTextKey: null, shouldShowInput: true };
         canResumeSessionWithOptionsSpy.mockReset();
@@ -776,6 +784,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         routerPushSpy.mockReset();
         ensureAgentInstallablesBackgroundSpy.mockClear();
         modalMockState.current?.spies.alert.mockReset();
+        modalMockState.current?.spies.show.mockClear();
         modalMockState.current?.spies.confirm.mockReset();
         modalMockState.current?.spies.confirm.mockResolvedValue(true);
         resolveSessionComposerSendMock.mockReset();
@@ -1426,16 +1435,16 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         await screen.unmount();
     });
 
-    it.each([true, false])('retries explicit Resume in the chosen directory when still available: %s', async (directoryStillExists) => {
+    it.each(['available', 'missing', 'account changed'] as const)('handles explicit Resume after choosing a directory: %s', async (outcome) => {
         const selectedDirectory = '/mnt/c/Users/me/project ';
         resumeSessionSpy.mockResolvedValueOnce({
             type: 'error',
             errorCode: 'DIRECTORY_CREATE_FAILED',
             errorMessage: 'Choose a working directory on this machine.',
             errorDetail: { kind: 'workspace_path_platform_mismatch' },
-        } as ResumeSessionResult).mockResolvedValueOnce(directoryStillExists
-            ? { type: 'success', sessionId: 's1' }
-            : { type: 'requestToApproveDirectoryCreation', directory: selectedDirectory });
+        } as ResumeSessionResult).mockResolvedValueOnce(outcome === 'missing'
+            ? { type: 'requestToApproveDirectoryCreation', directory: selectedDirectory }
+            : { type: 'success', sessionId: 's1' });
         const screen = await renderSessionView();
 
         let resumePromise: Promise<boolean> | undefined;
@@ -1448,20 +1457,27 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         expect(resumeSessionSpy).toHaveBeenCalledTimes(1);
         let resumed: boolean | undefined;
         await act(async () => {
+            if (outcome === 'account changed') {
+                publishProfileScope.current?.({ ...testAccountScope, accountId: 'another-account' });
+            }
             shown?.props?.onResolve(selectedDirectory);
             resumed = await resumePromise;
         });
 
-        expect(resumeSessionSpy.mock.lastCall?.[0]).toMatchObject({
-            sessionId: 's1',
-            machineId: 'm-target',
-            directory: selectedDirectory,
-            preferRequestedMachineTarget: true,
-            approvedNewDirectoryCreation: false,
-            attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
-        });
-        expect(resumed).toBe(directoryStillExists);
-        expect(modalMockState.current?.spies.alert).toHaveBeenCalledTimes(directoryStillExists ? 0 : 1);
+        if (outcome === 'account changed') {
+            expect(resumeSessionSpy).toHaveBeenCalledTimes(1);
+        } else {
+            expect(resumeSessionSpy).toHaveBeenNthCalledWith(2, expect.objectContaining({
+                sessionId: 's1',
+                machineId: 'm-target',
+                directory: selectedDirectory,
+                preferRequestedMachineTarget: true,
+                approvedNewDirectoryCreation: false,
+                attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
+            }));
+        }
+        expect(resumed).toBe(outcome === 'available');
+        expect(modalMockState.current?.spies.alert).toHaveBeenCalledTimes(outcome === 'missing' ? 1 : 0);
         await screen.unmount();
     });
 
