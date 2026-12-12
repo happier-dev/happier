@@ -595,7 +595,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
                 const checkout = JSON.parse(String(init.body));
                 expect(checkout).toMatchObject({ products: [productId], units: 2, external_customer_id: `team:${team.id}` });
                 checkoutMetadata.push(checkout.metadata);
-                return Response.json({ url: "https://buy.polar.sh/team-fixture" });
+                return Response.json({ id: randomUUID(), url: "https://buy.polar.sh/team-fixture" });
             }
             if (url.pathname === "/v1/subscriptions/" && url.searchParams.get("metadata[team_id]") === team.id) {
                 const items = units === 0 ? [] : [{

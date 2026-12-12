@@ -396,7 +396,7 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
                     ...(discountId || affonsoReferral ? { allow_discount_codes: false } : {}) },
             }));
             if (!parsed.success) throw new PolarRequestError("Invalid Polar Team checkout response", null);
-            return parsed.data;
+            return { url: parsed.data.url };
         },
         changeTeamSubscriptionUnits: changeSubscriptionUnits,
         async changeSubscriptionProduct(subscriptionId, productId, effectiveAt = 'now') {
