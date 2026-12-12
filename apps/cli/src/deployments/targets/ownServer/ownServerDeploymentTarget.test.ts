@@ -49,6 +49,8 @@ import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testki
 import { logger } from '@/ui/logger';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
+import type { ChangeEntry } from '@happier-dev/protocol/changes';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { PushNotificationClient } from '@/api/pushNotifications';
@@ -748,8 +750,15 @@ describe('own-server target at the Action host boundary', () => {
                 repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                     repository: { nameWithOwner: 'owner/app', cloneUrl: 'https://github.com/owner/app.git' }, protocol: 'https' } } } };
         });
+        let settlementChanges: ChangeEntry[] = [];
         vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
-            const path = new URL(url).pathname;
+            const location = new URL(url);
+            const path = location.pathname;
+            if (scenario === 'retained_health_first_deploy' && path === '/v2/changes') {
+                const after = Number(location.searchParams.get('after') ?? 0);
+                const changes = settlementChanges.filter(change => change.cursor > after);
+                return { status: 200, data: { changes, nextCursor: changes.at(-1)?.cursor ?? after } };
+            }
             if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
             if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
             if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
@@ -1061,6 +1070,13 @@ describe('own-server target at the Action host boundary', () => {
                     environment.targetLinks[0].targetLink.activeDeploymentId = receipt.deployment.id;
                     if (scenario === 'retained_health_first_deploy') {
                         environment.targetLinks[0].targetLink.members[0].state = 'active';
+                        const { id: environmentId, projectSourceId, revision } = environment.environment;
+                        // Home publishes the Environment activation and the settled receipt together.
+                        settlementChanges = [
+                            { ...buildDeploymentAccountChangeV1({ environmentId, projectSourceId, revision }), cursor: 1, changedAt: 1 },
+                            { ...buildDeploymentAccountChangeV1({ environmentId, projectSourceId,
+                                deploymentId: receipt.deployment.id, revision: receipt.deployment.revision }), cursor: 2, changedAt: 2 },
+                        ];
                     }
                 }
                 return { ok: true, environmentId: input.environmentId,
@@ -5432,6 +5448,7 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                 return;
             }
             if (scenario === 'retained_health_first_deploy') {
+                await channel.hintAccountChange(2);
                 await waitForNativeRead(() => expect(retainedReads, 'joining first deploy admits on settlement').toBeGreaterThanOrEqual(1));
                 const readHeader = (id: string) => {
                     const storedHeader = stored.get(id)?.header;

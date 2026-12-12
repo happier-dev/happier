@@ -28,21 +28,6 @@ type ServiceHealthNoticeSubject = Parameters<typeof healthAlertIdentityTupleV1>[
 const serviceHealthSubjectKey = (subject: ServiceHealthNoticeSubject) =>
     JSON.stringify(healthAlertIdentityTupleV1(subject));
 
-const pendingServingAdmissions = new Map<string, Set<() => void>>();
-
-const servingAdmissionKey = (environmentId: string, deploymentId: string) =>
-    JSON.stringify([environmentId, deploymentId]);
-
-/** Wakes any joining deployment health observer on this daemon after rollout settlement confirms serving state. */
-export function notifyDeploymentServiceHealthNoticesSettled(scope: Readonly<{
-    environmentId: string;
-    deploymentId: string;
-}>): void {
-    const callbacks = pendingServingAdmissions.get(servingAdmissionKey(scope.environmentId, scope.deploymentId));
-    if (!callbacks) return;
-    for (const recheck of [...callbacks]) recheck();
-}
-
 export type ConfiguredHealthCheckNoticeHost = Readonly<{
     credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string; machineId: string;
     readService(subject: Readonly<{ machineId: string; serviceId: string }>, signal: AbortSignal): Promise<MachineServiceRowV1 | null>;
@@ -305,54 +290,15 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
     const isRetained = (handle: (typeof retainedHandles)[number]) => !handle.retirementSignal.aborted && handle.isCurrent();
     let pending = Promise.resolve();
     let releaseServingSubscription: (() => void) | undefined;
-    const settlementKeys = [...new Set(retainedHandles.map(handle => servingAdmissionKey(environmentId, handle.deploymentId)))];
-    let releaseSettlementRegistration: (() => void) | undefined;
 
     const reportAdmissionFailure = (error: unknown) => {
         if (!controller.signal.aborted) logger.warnLocalFile('[deploymentHealth] Notice admission failed', {
             failureCause: projectActionFailureCauseV1(error, 'deployment.notice.admission', { allowUnknownErrorCode: false }),
         });
     };
-    const unregisterSettlementWake = () => {
-        releaseSettlementRegistration?.();
-        releaseSettlementRegistration = undefined;
-    };
     const stopWaitingForServing = () => {
-        unregisterSettlementWake();
         releaseServingSubscription?.();
         releaseServingSubscription = undefined;
-    };
-    const registerSettlementWake = () => {
-        if (releaseSettlementRegistration || settlementKeys.length === 0) return;
-        const onSettled = () => {
-            if (controller.signal.aborted || admittedEnvironment || !retainedHandles.some(isRetained)) {
-                stopWaitingForServing();
-                return;
-            }
-            pending = pending.catch(() => {}).then(async () => {
-                if (!controller.signal.aborted && !admittedEnvironment && retainedHandles.some(isRetained)) await admit();
-            });
-            void pending.catch(reportAdmissionFailure);
-        };
-        for (const key of settlementKeys) {
-            let listeners = pendingServingAdmissions.get(key);
-            if (!listeners) {
-                listeners = new Set();
-                pendingServingAdmissions.set(key, listeners);
-            }
-            listeners.add(onSettled);
-        }
-        const retire = () => { if (!retainedHandles.some(isRetained)) stopWaitingForServing(); };
-        for (const handle of retainedHandles) handle.retirementSignal.addEventListener('abort', retire, { once: true });
-        releaseSettlementRegistration = () => {
-            for (const key of settlementKeys) {
-                const listeners = pendingServingAdmissions.get(key);
-                if (!listeners) continue;
-                listeners.delete(onSettled);
-                if (listeners.size === 0) pendingServingAdmissions.delete(key);
-            }
-            for (const handle of retainedHandles) handle.retirementSignal.removeEventListener('abort', retire);
-        };
     };
     function waitForServing() {
         if (releaseServingSubscription || !retainedHandles.some(isRetained)) return;
@@ -616,7 +562,6 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
         cleanups.push(() => { observation.dispose(); handle.retirementSignal.removeEventListener('abort', retire); });
     }
     if (services.length > 0 || currentHealth() || input.nativeWorkload) {
-        registerSettlementWake();
         pending = admit();
         void pending.catch(reportAdmissionFailure);
     }

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from '@/api/client/credentialAxios';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
+import type { ChangeEntry } from '@happier-dev/protocol/changes';
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
@@ -9,7 +11,7 @@ import { readDeploymentNoticeMachineLabels } from '@/deployments/deploymentNotic
 import type { MachineServiceRowV1 } from '@happier-dev/protocol/actions/specs/machine/services';
 import { createManagedServicesOwner, type ProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
-import { attachDeploymentServiceHealthNotices, attachInfrastructureServiceHealthNotices, notifyDeploymentServiceHealthNoticesSettled } from '@/deployments/deploymentServiceHealthNotices';
+import { attachDeploymentServiceHealthNotices, attachInfrastructureServiceHealthNotices } from '@/deployments/deploymentServiceHealthNotices';
 import { readArtifactMutationKind, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -108,7 +110,7 @@ function createServiceHarness(params: Readonly<{
     return { handles, serviceRows, setHealth };
 }
 
-function createHttpHarness(accountId: string) {
+function createHttpHarness(accountId: string, readChanges?: (after: number) => readonly ChangeEntry[]) {
     const stored = new Map<string, { id: string } & Record<string, unknown>>();
     const counts = {
         artifactListGets: 0,
@@ -140,7 +142,12 @@ function createHttpHarness(accountId: string) {
     });
 
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
-        const path = new URL(url).pathname;
+        const { pathname: path, searchParams } = new URL(url);
+        if (path === '/v2/changes' && readChanges) {
+            const after = Number(searchParams.get('after'));
+            const changes = readChanges(after);
+            return { status: 200, data: { changes, nextCursor: changes.at(-1)?.cursor ?? after } };
+        }
         if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
         if (path === '/v1/account/encryption/currentness') {
             return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
@@ -494,8 +501,11 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
         }
     });
 
-    it('admits a joining first-deploy observer upon settlement and writes open/recovered notices on up -> down (stopped) -> up without a saved alert rule', async () => {
-        const http = createHttpHarness(accountId);
+    it('admits a first-deploy local-profile observer from the Home settlement feed', async () => {
+        let changes: ChangeEntry[] = [];
+        const readChanges = vi.fn((after: number) => changes.filter(change => change.cursor > after));
+        const http = createHttpHarness(accountId, readChanges);
+        const channel = await createRequesterCurrentnessSocketHarness();
         const environment = createDeploymentEnvironmentDetailV1();
         const targetLink = environment.targetLinks[0]!.targetLink;
         const member = targetLink.members[0]!;
@@ -511,7 +521,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
         });
         const attachment = attachDeploymentServiceHealthNotices({
             credentials: { token, encryption: null },
-            serverId: environment.environment.serverId,
+            serverId: 'local-profile-id',
             homeServerIdentityId: environment.environment.serverId,
             serverHttpBaseUrl,
             machineId: 'machine-a',
@@ -524,18 +534,23 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
 
         try {
             await attachment.settled();
+            await vi.waitFor(() => expect(readChanges).toHaveBeenCalled());
+            await attachment.settled();
             expect(http.stored.size, 'joining member must not write notices before settlement').toBe(0);
 
             // Rollout settles: member becomes active and activeDeploymentId points to this generation.
             member.state = 'active';
             targetLink.activeDeploymentId = harness.handles[0]!.deploymentId;
-            notifyDeploymentServiceHealthNoticesSettled({
-                environmentId: environment.environment.id,
-                deploymentId: harness.handles[0]!.deploymentId,
+            changes = [
+                { ...buildDeploymentAccountChangeV1({ environmentId: 'another-environment', revision: 1 }), cursor: 1, changedAt: 1 },
+                { ...buildDeploymentAccountChangeV1({ environmentId: environment.environment.id, revision: 2 }), cursor: 2, changedAt: 2 },
+            ];
+            await channel.hintAccountChange(2);
+            await vi.waitFor(async () => {
+                await attachment.settled();
+                expect(http.counts.artifactReadBatchPosts).toBe(1);
             });
-            await attachment.settled();
 
-            // Native Compose worker stops unexpectedly (up -> down, reason: stopped, no saved alert rule).
             harness.setHealth(harness.handles[0]!, 'down');
             await attachment.settled();
 
@@ -574,6 +589,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             });
         } finally {
             attachment.dispose();
+            await channel.close();
             http.restore();
         }
     });

@@ -24,7 +24,7 @@ import { usesCapturedPromotionSource } from '../../storedPromotionCandidate';
 import { readProjectManifest } from '@/workspaces/projectSetup/projectManifestFile';
 import { createDeploymentExecEnvPortForHost, createDeploymentBackupEnvironmentForHost } from '@/deployments/secrets/deploymentExecEnvPort';
 import { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
-import { attachDeploymentServiceHealthNotices, notifyDeploymentServiceHealthNoticesSettled } from '@/deployments/deploymentServiceHealthNotices';
+import { attachDeploymentServiceHealthNotices } from '@/deployments/deploymentServiceHealthNotices';
 import { createDeploymentSettlementNotices, createBackupSettlementNotices, readEnvironmentAlertDeliveryForHost } from '@/deployments/deploymentSettlementNotices';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1,
     DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -1974,12 +1974,6 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     ]);
                     settled = { environment, receipt };
                     const link = environment.targetLinks.find(value => value.targetLink.id === request.input.targetLinkId)?.targetLink;
-                    if (result.ok && link?.activeDeploymentId) {
-                        notifyDeploymentServiceHealthNoticesSettled({
-                            environmentId: environment.environment.id,
-                            deploymentId: link.activeDeploymentId,
-                        });
-                    }
                     if (result.ok && link?.activeDeploymentId && readDeploymentUniformTargetLinkRevisionV1({ deploymentId: link.activeDeploymentId, targetLink: link, content: receipt.content }) !== null) {
                         const placements = new Map(link.members.map(member => [member.machineId, member]));
                         const builder = receipt.deployment.acceptedExecution?.builder;

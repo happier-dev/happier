@@ -21,7 +21,6 @@ import { resolveContainedWorkspaceMaterializationPath } from '@/scm/workspace/wo
 import { createDeploymentManifestInputReader, resolveDeploymentSourcePathForHost } from './exactCommitRelease';
 import { resolveRetainedDeploymentStageLogRootForHost, type OwnServerStageLogProvenance } from './stageLog';
 import { logger } from '@/ui/logger';
-import { notifyDeploymentServiceHealthNoticesSettled } from '@/deployments/deploymentServiceHealthNotices';
 import type { OwnServerDeploymentTargetHostInput, OwnServerDeploymentRetentionRequest } from './ownServerDeploymentTarget';
 import { resolveOwnServerDeploymentEnvironmentInstanceIdForHost, resolveOwnServerDeploymentIdentityForHost } from './paths';
 import { configuration } from '@/configuration';
@@ -311,10 +310,6 @@ export function createOwnServerSourceRetention(host: OwnServerDeploymentTargetHo
     return { async retain(input: OwnServerDeploymentRetentionRequest) {
         if (input.machineId !== host.machineId || !host.runtime.acquireRetention || !host.readBuildHistory || !host.readRetentionHeaders) return refuse('unsupported_action');
         const snapshot = await read(input);
-        notifyDeploymentServiceHealthNoticesSettled({
-            environmentId: snapshot.environment.environment.id,
-            deploymentId: input.activeDeploymentId,
-        });
         const { environmentInstanceId, homeServerIdentityId, projectName } = await resolveOwnServerDeploymentIdentityForHost({
             happierHomeDir: configuration.happyHomeDir, serverId: host.serverId, environmentId: snapshot.environment.environment.id });
         const recheck = async () => {
