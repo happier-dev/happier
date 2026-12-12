@@ -9,7 +9,7 @@ import { changeTextTestInstance, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { createPlainV2SessionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -67,9 +67,10 @@ it('retains partial results and question states through an unavailable refresh, 
     request: createSessionReadBatchFetchBoundary(async url => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/reviews/comments') return Response.json({ items: [storePlainReviewCommentFixture(root)], cursor: null });
-      if (path === `/v2/sessions/${sessionId}`) return Response.json({ session: createPlainV2SessionRecordFixture({
-        id: sessionId, metadata: { path: '/repo', host: 'test', machineId: 'm1' },
-      }) });
+      // The current Home serves the Session projection by id, and its turn projection beside it.
+      if (path === `/v2/sessions/${sessionId}`) return Response.json(createPlainSessionByIdResponseFixture(
+        createSessionFixture({ id: sessionId, metadata: { path: '/repo', host: 'test', machineId: 'm1' } })));
+      if (path === `/v1/sessions/${sessionId}/turns`) return Response.json({ v: 1, sessionId, updatedAt: 1, turns: [] });
       return Response.json({}, { status: 404 });
     }),
   });
