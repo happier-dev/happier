@@ -50,12 +50,11 @@ export async function assertTeamCanGrowInTx(
         teamPlan?: Readonly<{ paidSeats: number; planEndsAt: Date | null }>;
     }>,
 ): Promise<TeamGrowthRefusal | null> {
-    const { teamsMaxMembers: max, plansEnabled } = readPlansFeatureEnv(input.env);
+    const { teamsMaxMembers: max } = readPlansFeatureEnv(input.env);
     // The free Team limit comes from the Hosted offer even before an operator
-    // configures the Polar product ID needed to sell paid seats.
+    // configures Polar or when they hide plan offers.
     const config = readPlansConfig(input.env);
-    const free = plansEnabled && config.ok
-        ? config.config?.teams?.freeSeats ?? null : null;
+    const free = config.ok ? config.config?.teams?.freeSeats ?? null : null;
     if (max === null && free === null && input.role !== TeamRole.guest) return null;
 
     const team = free === null && input.role !== TeamRole.guest ? null : input.teamPlan ?? await tx.team.findUnique({

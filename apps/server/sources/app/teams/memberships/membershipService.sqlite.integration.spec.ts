@@ -65,9 +65,13 @@ describe("Team member admission (SQLite integration)", () => {
         expect(result.membership.sessionAccessStartsAt).not.toBeNull();
     });
 
-    it.each(["test-token", undefined])("counts guests in the three-person Team Free total (Polar token: %s)", async (polarToken) => {
+    it.each([
+        { setup: "with Polar", plansEnabled: "true", polarToken: "test-token" },
+        { setup: "without Polar", plansEnabled: "true", polarToken: undefined },
+        { setup: "with Plans hidden", plansEnabled: "false", polarToken: undefined },
+    ])("counts guests in the three-person Team Free total $setup", async ({ plansEnabled, polarToken }) => {
         const team = await db.team.create({ data: { name: "Free guest total" } });
-        const env = { ...process.env, HAPPIER_FEATURE_PLANS__ENABLED: "true", HAPPIER_PLANS__CONFIG: "cloud", POLAR_ACCESS_TOKEN: polarToken };
+        const env = { ...process.env, HAPPIER_FEATURE_PLANS__ENABLED: plansEnabled, HAPPIER_PLANS__CONFIG: "cloud", POLAR_ACCESS_TOKEN: polarToken };
         for (const role of ["owner", "guest", "guest"] as const) {
             const person = await account();
             const admitted = await inTx(tx => admitTeamMemberInTx(tx, {
