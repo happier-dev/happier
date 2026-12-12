@@ -99,6 +99,7 @@ function paintCapacity(body) {
   const plans = Array.isArray(body?.plans) ? body.plans : null;
   // A plan without a capacity limit carries no `full` fact (PlanDefinitionV1 `full` is optional): only `true` is full.
   if (!plans || !plans.every((plan) => typeof plan?.id === 'string' && (plan.full === undefined || typeof plan.full === 'boolean'))) return;
+  if (!plans.some((plan) => typeof plan.full === 'boolean') && typeof body.teams?.full !== 'boolean') return;
   const cta = (id) => $$('[data-plan-cta]').find((cell) => cell.dataset.planCta === id);
   for (const plan of plans) {
     if (plan.full !== true) continue;

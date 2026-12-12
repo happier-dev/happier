@@ -97,3 +97,15 @@ it('keeps every plan offered and the static capacity note when the live read fai
   }
   expect(capacityNote()).not.toBeNull();
 });
+
+it('keeps the capacity note when a successful Plans response contains no availability facts', async () => {
+  await openPlansPage(async () => Response.json({
+    v: 1,
+    plans: [{ id: 'lite' }, { id: 'plus' }, { id: 'pro' }],
+  }));
+
+  for (const id of ['lite', 'plus', 'pro', 'team']) {
+    expect(cta(id).querySelector('a')).not.toBeNull();
+  }
+  expect(capacityNote()).not.toBeNull();
+});
