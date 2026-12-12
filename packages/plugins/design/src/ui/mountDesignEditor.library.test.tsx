@@ -145,6 +145,45 @@ describe('Studio component library', () => {
     expect(create).toHaveBeenCalledOnce();
   });
 
+  it('inserts a categorized Library block in the Work through the block writer', async () => {
+    const work = createPricingWork();
+    const nodeId = layerIdByName(work, frameId, 'Hero');
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const placedWork = placed(work, nodeId, 3, 2);
+    const systems = [
+      { artifactId: 'personal', header: { title: 'Personal library' } },
+      { artifactId: 'acme', header: { title: 'Acme' } },
+    ];
+    const insert = vi.fn(async (_input: unknown) => ({
+      artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 2 },
+      frameRevision: 2, insertedRootIds: [nodeId], inverse: [{ op: 'delete', nodeId }],
+    }));
+    const { host } = await mount(work, async (id, value) => {
+      if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+      if (id === 'artifact.list') return { items: systems, nextCursor: null };
+      if (id === DESIGN_BLOCK_ACTION_IDS.list) return { revision, blocks: [{ id: 'cta', title: 'Hero CTA', revision: 3, category: 'Marketing' }] };
+      if (id === DESIGN_BLOCK_ACTION_IDS.insert) return insert(value);
+      throw new Error(id);
+    }, {
+      readProjectLibrary: async () => 'acme',
+      reopen: async () => ({
+        artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 2 }, title: 'Pricing', work: placedWork,
+      }),
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Insert"]')!.click());
+    const library = button(host, 'Library…');
+    expect(library).toBeDefined();
+    await act(async () => library!.click());
+    const dialog = host.querySelector('[role=dialog][aria-label=Library]')!;
+    expect(dialog.textContent).toContain('Marketing');
+    await act(async () => button(dialog, 'Hero CTA')!.click());
+    expect(insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      ref: home('work'), expectedRevision: revision, frameId, systemRef: home('acme'), blockId: 'cta',
+    }));
+    expect(host.querySelector('[role=dialog][aria-label=Library]')).toBeNull();
+    expect(host.querySelector<HTMLButtonElement>('button[aria-label="Undo"]')?.disabled).toBe(false);
+  });
+
   it('reads each placed library once, then updates a placement behind it as one undoable edit', async () => {
     const base = createPricingWork();
     const nodeId = layerIdByName(base, frameId, 'Start a Team');

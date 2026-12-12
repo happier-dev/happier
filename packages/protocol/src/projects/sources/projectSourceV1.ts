@@ -89,6 +89,10 @@ export const ProjectSourceV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type ProjectSourceV1 = z.infer<typeof ProjectSourceV1Schema>;
 
+export function readProjectDesignSystemAttachmentV1(source: ProjectSourceV1 | undefined): ProjectDesignSystemAttachmentV1 | undefined {
+  return source?.attachments?.find(attachment => attachment.purpose === 'design_system');
+}
+
 /** Only the saved repository selector supplies the logical Source's hosting identity. */
 export function readProjectSourceRepositoryIdentityV1(selector: ProjectSourceRepositorySelectorV1 | null | undefined) {
   return selector ? readScmHostingRepositoryIdentity({ ...selector.provider, nameWithOwner: selector.repository.nameWithOwner }) : null;

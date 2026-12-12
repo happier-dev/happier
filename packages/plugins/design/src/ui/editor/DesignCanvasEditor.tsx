@@ -83,7 +83,7 @@ import { resolveDesignRenderScene, resolveDesignSceneTokens } from '../../render
 import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistory.js';
 import { errorMessage } from '../designMessages.js';
 import { DesignMenu } from './DesignMenu.js';
-import { DESIGN_LIBRARY_CSS, DesignLibraryBlockSection, DesignLibraryUpdates, DesignSaveToLibrary, type DesignLibraryControls } from './DesignLibrary.js';
+import { DESIGN_LIBRARY_CSS, DesignInsertFromLibrary, DesignLibraryBlockSection, DesignLibraryUpdates, DesignSaveToLibrary, type DesignLibraryControls } from './DesignLibrary.js';
 import { DesignColorWell, DesignTokenPicker, swatchOf, tokenOf } from './designColorControls.js';
 import { Field } from './designField.js';
 import { paintDesignLayerPreview, restoreDesignLayerPreview, type DesignLayerPreviewOriginals } from '../../render/designLayerPreview.js';
@@ -358,7 +358,7 @@ const INSERT_SHAPES: ReadonlyArray<readonly [DesignShapeKind, DesignIconName, st
 ];
 const INSERT_IMAGE_TYPES = DESIGN_IMAGE_MIME_TYPES.join(',');
 /** What the tool pill's Insert offers; absent when the viewer cannot edit. */
-type CanvasInsert = Readonly<{ shape: (kind: DesignShapeKind) => void; image?: () => void }>;
+type CanvasInsert = Readonly<{ shape: (kind: DesignShapeKind) => void; image?: () => void; library?: () => void }>;
 /** A selection command from the keyboard or the align bar; each writes one `layers/edit` batch. */
 type DesignLayerCommand = Readonly<
   | { kind: 'arrange'; arrange: DesignArrange }
@@ -571,6 +571,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const [mix, setMix] = useState<{ parts: readonly DesignMixPart[]; prompt: string } | null>(props.initialMix ?? null);
   const [sheet, setSheet] = useState<DesignTouchSheet>(props.initialSheet === 'layers' ? 'layers' : props.initialSheet ? 'inspector' : null);
   // The layer being saved to a library while the Save to library sheet is open.
+  const [libraryTarget, setLibraryTarget] = useState<DesignLayerInsertTarget | null>();
   const [librarySource, setLibrarySource] = useState<Readonly<{ frameId: string; nodeId: string; name: string }> | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const importInput = useRef<HTMLInputElement>(null);
@@ -932,6 +933,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const canvasInsert: CanvasInsert | undefined = editable ? {
     shape: insertShape,
     ...(props.onInsertImage ? { image: () => imageInput.current?.click() } : {}),
+    ...(props.library?.insert ? { library: () => {
+      setLibraryTarget(currentInsertionTarget() ?? null);
+    } } : {}),
   } : undefined;
   const imageChooser = canvasInsert?.image ? (
     <input ref={imageInput} type="file" aria-label="Insert image" hidden accept={INSERT_IMAGE_TYPES} onChange={(event) => {
@@ -1431,19 +1435,28 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     event.currentTarget.value = '';
     if (file) props.onImportFigma?.(file);
   }} /> : null;
+  const librarySheet = (label: string, close: () => void, body: ReactNode) => chrome === 'touch'
+    ? <DesignSheet label={label} detent="large" onClose={close}>{body}</DesignSheet>
+    : <div className="dce-libmodal" role="dialog" aria-modal="true" aria-label={label}
+        onKeyDown={event => { if (event.key === 'Escape') close(); }}
+        onClick={event => { if (event.target === event.currentTarget) close(); }}>
+        {body}
+      </div>;
   const closeLibrarySave = () => setLibrarySource(null);
+  const closeLibraryInsert = () => setLibraryTarget(undefined);
   const librarySave = librarySource && props.library?.save ? (
     <DesignSaveToLibrary save={props.library.save} work={work} source={librarySource} onClose={closeLibrarySave}
-      sheet={body => chrome === 'touch'
-        ? <DesignSheet label="Save to library" detent="large" onClose={closeLibrarySave}>{body}</DesignSheet>
-        : (
-          <div className="dce-libmodal" role="dialog" aria-modal="true" aria-label="Save to library"
-            onKeyDown={event => { if (event.key === 'Escape') closeLibrarySave(); }}
-            onClick={event => { if (event.target === event.currentTarget) closeLibrarySave(); }}>
-            {body}
-          </div>
-        )} />
+      sheet={body => librarySheet('Save to library', closeLibrarySave, body)} />
   ) : null;
+  const libraryPicker = props.library?.insert;
+  const libraryInsert = libraryTarget !== undefined && libraryPicker
+    ? librarySheet('Library', closeLibraryInsert,
+        <DesignInsertFromLibrary insert={libraryPicker} close={closeLibraryInsert} onInsert={async block => {
+          const frameId = libraryTarget?.frameId ?? await props.onCreateFrame?.(framePage);
+          if (!frameId) throw new Error('Create a frame to place a library block.');
+          await libraryPicker.onInsert(libraryTarget ?? { frameId, parentId: null }, block);
+        }} />)
+    : null;
   const libraryBehind = props.library?.behind.length ? props.library.behind : undefined;
 
   if (chrome === 'touch' && filling) {
@@ -1559,6 +1572,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         {sheet === 'layers' ? <DesignSheet label="Layers" detent="large" onClose={() => setSheet(null)}>{layersBody}</DesignSheet> : null}
         {sheet === 'inspector' ? <DesignSheet label="Inspector" detent="large" onClose={() => setSheet(null)}>{inspectorBody}</DesignSheet> : null}
         {librarySave}
+        {libraryInsert}
       </div>
     );
   }
@@ -1949,6 +1963,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       )}
       {chrome === 'details' ? detailsFoot : null}
       {librarySave}
+        {libraryInsert}
     </div>
   );
 }
@@ -2179,6 +2194,11 @@ function DesignInsertMenu({ insert, onOpen }: { insert: CanvasInsert; onOpen: ()
               {key ? <span className="dce-kbd">{key}</span> : null}
             </button>
           ))}
+          {insert.library ? (
+            <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); insert.library?.(); }}>
+              <DesignIcon name="component" /><span className="t">Library…</span>
+            </button>
+          ) : null}
           {insert.image ? (
             <>
               <i className="dce-hr" />

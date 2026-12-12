@@ -7,7 +7,7 @@ import { PromptArtifactRefV1Schema, type PromptArtifactRefV1 } from '../prompts/
 import { getArtifactUseTargetV1 } from '../artifacts/artifactSharingV1.js';
 import { resolveProjectContextSourceV1 } from './projectListProjectionV1.js';
 import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
-import { ProjectSourcesReadOutputV1Schema,
+import { ProjectSourcesReadOutputV1Schema, readProjectDesignSystemAttachmentV1,
   type ProjectSourcesReadInputV1, type ProjectSourcesUpdateInputV1, type ProjectSourceV1 } from './sources/projectSourceV1.js';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1 } from '../actions/actionExecutionResult.js';
 
@@ -158,7 +158,7 @@ const qualifyContextEntries = (entries: readonly PromptStackEntryV1[], serverId:
 /** Source attachment addresses are qualified here and confer no separate Artifact access. */
 export function projectSourceContextV1(source: ProjectSourceV1, serverId: string) {
   const attachments = source.attachments ?? [];
-  const design = attachments.find(attachment => attachment.purpose === 'design_system');
+  const design = readProjectDesignSystemAttachmentV1(source);
   return {
     entries: qualifyContextEntries(attachments.flatMap(attachment => attachment.purpose === 'context' ? [attachment.entry] : []), serverId),
     designSystem: design && { ...design, ref: { ...design.ref, serverId: design.ref.serverId ?? serverId } },

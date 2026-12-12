@@ -27,6 +27,7 @@ import {
 import {
   PROJECT_SOURCE_READ_ACTION_ID_V1,
   PROJECT_SOURCE_UPDATE_ACTION_ID_V1,
+  readProjectDesignSystemAttachmentV1,
   type ProjectSourceV1,
 } from '@happier-dev/plugin-sdk/actions';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
@@ -603,9 +604,7 @@ export function ProjectDesignPage({
 
   const loadSystem = useCallback(
     async (current: ProjectSourceV1 | undefined) => {
-      const attachment = current?.attachments?.find(
-        (entry) => entry.purpose === 'design_system',
-      );
+      const attachment = readProjectDesignSystemAttachmentV1(current);
       if (!current || !attachment) {
         setSystem({ state: 'none' });
         return;
@@ -682,6 +681,7 @@ export function ProjectDesignPage({
     try {
       const result = (await hostApi.executeAction(
         PROJECT_SOURCE_UPDATE_ACTION_ID_V1,
+  readProjectDesignSystemAttachmentV1,
         {
           serverId: serverId ?? '',
           sourceId: source.id,

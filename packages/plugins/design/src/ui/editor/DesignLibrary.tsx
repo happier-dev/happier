@@ -7,6 +7,7 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 
 import type { DesignParameterV1 } from '../../artifacts/designParameterSchema.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import type { DesignLayerInsertTarget } from './designLayerCommands.js';
 import { DesignIcon, type DesignIconName } from './designIcons.js';
 import { DesignMenu } from './DesignMenu.js';
 import type { DesignLibraryPlacement } from './designLibraryPlacements.js';
@@ -36,7 +37,14 @@ export type DesignLibraryBlockActionResult = Readonly<{
   localChangesKept?: number;
 }>;
 
+type LibraryBlock = Readonly<{ id: string; title: string; category?: string }>;
+
 export type DesignLibraryControls = Readonly<{
+  insert?: Readonly<{
+    destinations(signal: AbortSignal): Promise<readonly DesignLibraryDestination[]>;
+    blocks(destination: DesignLibraryDestination): Promise<readonly LibraryBlock[]>;
+    onInsert(target: DesignLayerInsertTarget, block: Readonly<{ systemId: string; blockId: string }>): Promise<void>;
+  }>;
   behind: readonly DesignLibraryPlacement[];
   /** Every placed block instance in the Work (current and behind). */
   placements?: readonly DesignLibraryPlacement[];
@@ -187,6 +195,88 @@ const PARAMETER_GLYPH = {
   boolean: 'check',
   mode: 'sun',
 } as const satisfies Record<DesignParameterV1['kind'], DesignIconName>;
+
+export function DesignInsertFromLibrary({
+  insert, onInsert, close,
+}: {
+  insert: NonNullable<DesignLibraryControls['insert']>;
+  onInsert(block: Readonly<{ systemId: string; blockId: string }>): Promise<void>;
+  close(): void;
+}) {
+  const [choices, setChoices] = useState<readonly DesignLibraryDestination[]>();
+  const [source, setSource] = useState<DesignLibraryDestination>();
+  const [blocks, setBlocks] = useState<readonly LibraryBlock[]>();
+  const [failed, setFailed] = useState<string>();
+  const [inserting, setInserting] = useState(false);
+  useEffect(() => {
+    const request = new AbortController();
+    void insert.destinations(request.signal).then(rows => {
+      if (request.signal.aborted) return;
+      setChoices(rows);
+      setSource(rows[0]);
+    }, (error: unknown) => {
+      if (!request.signal.aborted) setFailed(error instanceof Error ? error.message : 'Libraries could not be listed.');
+    });
+    return () => request.abort();
+  }, [insert]);
+  useEffect(() => {
+    if (!source) return;
+    let active = true;
+    setBlocks(undefined);
+    setFailed(undefined);
+    void insert.blocks(source).then(rows => {
+      if (active) setBlocks(rows);
+    }, (error: unknown) => {
+      if (active) setFailed(error instanceof Error ? error.message : 'The library could not be opened.');
+    });
+    return () => { active = false; };
+  }, [insert, source]);
+  const categories = new Map<string, LibraryBlock[]>();
+  for (const block of blocks ?? []) {
+    const name = block.category ?? 'Components';
+    const group = categories.get(name) ?? [];
+    group.push(block);
+    categories.set(name, group);
+  }
+  return (
+    <div className="dce-libsave">
+      <div className="dce-libsave-head">
+        <h2>Library</h2>
+        <button type="button" className="dce-ib" aria-label="Close" onClick={close}><DesignIcon name="x" /></button>
+      </div>
+      <div className="dce-libsave-body">
+        {choices?.length ? (
+          <label className="dce-fld">
+            <span className="dce-lbl">Library source</span>
+            <select className="dce-fbox" value={source?.artifactId ?? ''} disabled={inserting}
+              onChange={event => setSource(choices.find(row => row.artifactId === event.target.value))}>
+              {choices.map(row => <option key={row.artifactId} value={row.artifactId}>{row.title}{row.context ? ` · ${row.context}` : ''}</option>)}
+            </select>
+          </label>
+        ) : null}
+        {failed ? <p role="alert">{failed}</p> : choices === undefined || source && blocks === undefined
+          ? <p role="status">Reading library…</p> : !categories.size ? <p>No reusable blocks yet.</p> : null}
+        {[...categories].map(([category, entries]) => (
+          <section key={category} aria-label={category}>
+            <h3>{category}</h3>
+            {entries.map(block => (
+              <button key={block.id} type="button" className="dce-fbox" disabled={inserting}
+                onClick={() => {
+                  if (!source?.artifactId) return;
+                  setInserting(true);
+                  setFailed(undefined);
+                  void onInsert({ systemId: source.artifactId, blockId: block.id }).then(close, (error: unknown) => {
+                    setInserting(false);
+                    setFailed(error instanceof Error ? error.message : 'The block could not be inserted.');
+                  });
+                }}>{block.title}</button>
+            ))}
+          </section>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 /** Save to library: the selected layer becomes a reusable block in a Design system; the source stays unlinked. */
 export function DesignSaveToLibrary({

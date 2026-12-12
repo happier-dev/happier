@@ -35,6 +35,7 @@ export type { DiscussionOpenedMessageV1, DiscussionReadInputV1 } from './discuss
 export {
     ProjectDesignBreakpointsV1Schema,
     ProjectDesignSystemAttachmentV1Schema,
+    readProjectDesignSystemAttachmentV1,
     ProjectSourceV1Schema,
     ProjectsListOutputV1Schema,
     WorkspaceAddressV1Schema,

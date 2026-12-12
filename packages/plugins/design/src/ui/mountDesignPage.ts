@@ -7,8 +7,7 @@ import { buildQualifiedPluginContributionKey, isPluginError, isRecord, PluginErr
 import { DiscussionListResultV1Schema, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { PluginUiActionOperationHostReadResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
-import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
-import { ProjectSourceV1Schema } from '@happier-dev/plugin-sdk/actions';
+import { PROJECT_SOURCE_READ_ACTION_ID_V1, ProjectSourceV1Schema, readProjectDesignSystemAttachmentV1 } from '@happier-dev/plugin-sdk/actions';
 import { DesignPreferencesSchema } from '../actions/designWorkBreakpoints.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
@@ -213,25 +212,31 @@ export async function mountDesignPage(context: RenderContext) {
                 return useFallback(error, {});
             }
         }
-        async function projectBreakpoints(sourceId: string) {
+        async function readProjectSource(sourceId: string) {
             const response = await executeAction(PROJECT_SOURCE_READ_ACTION_ID_V1, { serverId, sourceId }, readOptions);
             // Work granted directly can be visible even when its Project is private to the owner.
             if (isRecord(response) && response.ok === false) return undefined;
             const current = ProjectSourceV1Schema.parse(isRecord(response) ? response.source : undefined);
             if (current.id !== sourceId) throw new Error('The Design Project Source could not be opened.');
-            return current.designBreakpoints;
+            return current;
         }
         let account: ReturnType<typeof preferences> | undefined;
-        const projects = new Map<string, ReturnType<typeof projectBreakpoints>>();
+        const projects = new Map<string, ReturnType<typeof readProjectSource>>();
+        function projectSource(sourceId: string) {
+            let read = projects.get(sourceId);
+            if (!read) {
+                read = readProjectSource(sourceId).catch(error => useFallback(error, undefined));
+                projects.set(sourceId, read);
+            }
+            return read;
+        }
         return {
             readPreferences: () => account ??= preferences(),
-            readProjectBreakpoints(sourceId: string) {
-                let read = projects.get(sourceId);
-                if (!read) {
-                    read = projectBreakpoints(sourceId).catch(error => useFallback(error, undefined));
-                    projects.set(sourceId, read);
-                }
-                return read;
+            async readProjectBreakpoints(sourceId: string) {
+                return (await projectSource(sourceId))?.designBreakpoints;
+            },
+            async readProjectLibrary(sourceId: string) {
+                return readProjectDesignSystemAttachmentV1(await projectSource(sourceId))?.ref.artifactId;
             },
         };
     }
@@ -448,10 +453,13 @@ export async function mountDesignPage(context: RenderContext) {
         importDiagnostics = undefined;
         selected.replaceChildren();
         retryOpen = recover;
+        const sourceId = typeof basis.artifact.header.projectSourceId === 'string'
+            ? basis.artifact.header.projectSourceId : projectSource.projectSourceId;
         try {
             detachEditor = mountWorkEditor({
                 element: selected,
                 opened: opened(),
+                ...(sourceId ? { readProjectLibrary: () => breakpointReadsForOpen.readProjectLibrary(sourceId) } : {}),
                 ...(basis.breakpointProjection ? {
                     initialBreakpointProjection: basis.breakpointProjection,
                 } : {}),

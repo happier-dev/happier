@@ -2,6 +2,7 @@ export { ProjectsListOutputV1Schema } from '@happier-dev/protocol/projects/proje
 export {
     ProjectDesignBreakpointsV1Schema,
     ProjectDesignSystemAttachmentV1Schema,
+    readProjectDesignSystemAttachmentV1,
     ProjectSourceV1Schema,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 export { WorkspaceAddressV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';

@@ -140,6 +140,7 @@ export type DesignEditorMountInput = Readonly<{
   serverId: string;
   opened: DesignArtifactEditorOpened | DesignRepoEditorOpened;
   initialBreakpointProjection?: Promise<DesignBreakpointProjection>;
+  readProjectLibrary?(signal: AbortSignal): Promise<string | undefined>;
   reopen?(): Promise<DesignArtifactEditorOpened>;
   chrome: DesignEditorChrome;
   mountedRender?: NonNullable<ReturnType<typeof connectMountedDesignRender>>;
@@ -893,7 +894,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
    * shows on the next open.
    */
   const libraries = new Map<string, DesignLibrarySnapshot>();
-  const libraryReads = new Set<string>();
+  const libraryReads = new Map<string, Promise<DesignLibrarySnapshot>>();
   let libraryBasis: DesignWorkV1 | undefined;
   let libraryPlacements: readonly DesignLibraryPlacement[] = [];
   let libraryBehind: readonly DesignLibraryPlacement[] = [];
@@ -975,21 +976,31 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (unread.length) void readLibraries(unread);
   }
 
+  function readLibrary(artifactId: string): Promise<DesignLibrarySnapshot> {
+    const pending = libraryReads.get(artifactId);
+    if (pending) return pending;
+    const read = input.executeAction(DESIGN_BLOCK_ACTION_IDS.list, {
+      ref: { serverId: input.serverId, artifactId }, includeLayerTrees: false,
+    }, options).then(result => {
+      if (!isRecord(result) || !Array.isArray(result.blocks)) throw new Error('The library could not be opened.');
+      const snapshot: DesignLibrarySnapshot = { blocks: result.blocks.flatMap((block: unknown) =>
+        isRecord(block) && typeof block.id === 'string' && typeof block.title === 'string' && typeof block.revision === 'number'
+          ? [{ id: block.id, title: block.title, revision: block.revision, ...(typeof block.category === 'string' ? { category: block.category } : {}) }]
+          : []) };
+      libraries.set(artifactId, snapshot);
+      return snapshot;
+    });
+    libraryReads.set(artifactId, read);
+    return read;
+  }
+
   async function readLibraries(systemIds: readonly string[]) {
-    for (const id of systemIds) libraryReads.add(id);
-    // A library that cannot be read leaves its placements current; reopening the Work reads it again.
-    const read = await Promise.all(systemIds.map(artifactId => input.executeAction(DESIGN_BLOCK_ACTION_IDS.list,
-      { ref: { serverId: input.serverId, artifactId }, includeLayerTrees: false }, options).then(result => [artifactId, result] as const, () => undefined)));
+    await Promise.allSettled(systemIds.map(readLibrary));
     if (!root || input.signal.aborted) return;
-    for (const entry of read) {
-      if (!entry || !isRecord(entry[1]) || !Array.isArray(entry[1].blocks)) continue;
-      libraries.set(entry[0], { blocks: entry[1].blocks.flatMap((block: unknown) => isRecord(block) && typeof block.id === 'string'
-        && typeof block.title === 'string' && typeof block.revision === 'number'
-        ? [{ id: block.id, title: block.title, revision: block.revision, ...(typeof block.category === 'string' ? { category: block.category } : {}) }] : []) });
-    }
     libraryBasis = undefined;
     if (writes === 0) render();
   }
+
 
   function readLayerHistorySteps(result: unknown) {
     if (!isRecord(result) || !Array.isArray(result.frames)) throw new Error('The Design edit could not be read.');
@@ -1036,6 +1047,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       rows.push(...page.rows.map(row => ({ artifactId: row.id, title: row.title })));
       cursor = page.cursor;
     } while (cursor);
+    const projectSystemId = await input.readProjectLibrary?.(signal);
+    const attached = rows.find(row => row.artifactId === projectSystemId);
+    if (attached) return [{ ...attached, context: 'Project library' }, ...rows.filter(row => row !== attached)];
     return rows.length ? rows : [{ title: 'Personal library' }];
   }
 
@@ -1058,6 +1072,31 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     input.onStatus(`Saved ${request.title} to ${request.destination.title}.`);
   }
 
+  const libraryInsert = {
+    async destinations(signal: AbortSignal) {
+      return (await libraryDestinations(signal)).filter(row => row.artifactId !== undefined);
+    },
+    async blocks(destination: DesignLibraryDestination) {
+      return destination.artifactId ? (await readLibrary(destination.artifactId)).blocks : [];
+    },
+    async onInsert(target: DesignLayerInsertTarget, block: Readonly<{ systemId: string; blockId: string }>) {
+      await enqueue(async () => {
+        const result = await input.executeAction(DESIGN_BLOCK_ACTION_IDS.insert, {
+          ...mutationBasis(), frameId: target.frameId, parentId: target.parentId ?? null, blockId: block.blockId,
+          systemRef: { serverId: input.serverId, artifactId: block.systemId },
+        }, options);
+        if (awaitingApproval(result, 'library block')) return;
+        if (!isRecord(result) || typeof result.frameRevision !== 'number') throw new Error('The library block could not be inserted.');
+        acceptMutation(result);
+        const inverse = DesignLayerEditV1Schema.array().parse(result.inverse);
+        await reopen();
+        if (committed?.frames[target.frameId]?.frameRevision === result.frameRevision) {
+          layerHistory.record({ frameId: target.frameId, inverse });
+          render();
+        }
+      });
+    },
+  };
   const librarySave = { destinations: libraryDestinations, onSave: saveToLibrary };
 
   /** Fill's Create: one `template/apply` makes a new Artifact Work or updates a repo Work in place. */
@@ -1371,6 +1410,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
                   refreshLibraryPlacement(placement, 'swap', target),
                 swapTargets: swapTargetsForSystem,
                 save: librarySave,
+                insert: libraryInsert,
               },
             } : {})}
             {...(editable() ? {
