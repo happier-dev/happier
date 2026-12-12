@@ -670,7 +670,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     if (finalizedRelease) await finalizedRelease();
     else releaseResolvedTransport();
   };
-  const cleanUpFailedStartup = async (stage: 'launch' | 'session' | 'stream', dispose: () => void | Promise<void>): Promise<void> => {
+  const cleanUpFailedStartup = async (stage: 'launch' | 'session' | 'stream', dispose: () => void | Promise<unknown>): Promise<void> => {
     try {
       await dispose();
     } catch {
