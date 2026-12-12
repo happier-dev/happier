@@ -11,7 +11,7 @@ import { useProjectRouteActions } from './useProjectRouteActions';
 import { ProjectPageBackProvider } from './projectPageBack';
 import { useProjectRouteHeaderOptions } from './useProjectRouteHeaderOptions';
 import { PROJECT_ROUTE_ROOT_SENTINEL, readProjectAttachedDashboardSelection, readProjectRouteStringParam, readProjectRouteWorktreeSelection, readProjectSelectedRouteResource, replaceProjectRouteSelection } from './projectRouteState';
-import { useWorkspaceRefResolutionById } from './useWorkspaceRefById';
+import { useAddressedWorkspaceRefResolutionById } from './useWorkspaceRefById';
 import { resolveProjectCockpitRouteFromPathname } from '@/components/workspaceCockpit/project/projectCockpitState';
 import { useProjectRouteRouterRef } from './useProjectRouteRouterRef';
 import { useResolvedRepoWorktreeSelection } from '@/components/workspaces/scm/worktrees/useResolvedRepoWorktreeSelection';
@@ -33,7 +33,7 @@ export const ProjectDestinationBody = React.memo(() => {
     const params = useLocalSearchParams<Record<string, string | string[]>>();
     const workspaceRefId = readProjectRouteStringParam(params.workspaceRefId) ?? '';
     const serverId = readProjectRouteStringParam(params.serverId);
-    const workspaceResolution = useWorkspaceRefResolutionById(workspaceRefId, serverId);
+    const workspaceResolution = useAddressedWorkspaceRefResolutionById(workspaceRefId, serverId);
     const workspaceRef = workspaceResolution.kind === 'resolved' ? workspaceResolution.ref : null;
     const workspaceRefs = useWorkspaceRefs();
     const preferenceKeys = React.useMemo(() => workspaceRef
