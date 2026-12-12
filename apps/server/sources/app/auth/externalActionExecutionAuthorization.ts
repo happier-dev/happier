@@ -1607,6 +1607,8 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
     nativeCredentialSpawnChildAdmission?: Readonly<{ machineId: string; installationId: string; custodianAccountId: string }>;
     /** Exact snapshot operands passed the captured grant and this root's read-purpose admission. */
     sessionSnapshotBatchAdmitted?: true;
+    /** The verifier admitted this private Connected Account Save promotion on the requester's installed Machine. */
+    ownedPrivateCredentialPromotionAdmitted?: true;
     /** The receiver spends the exact controller-signed packet, retaining the original credential. */
     deploymentChildRouting?: DeploymentChildRoutingV1;
     /** Actual finite byte requester; the original deployment principal remains separate. */
@@ -6397,7 +6399,10 @@ export async function verifyExternalActionDomainExecutionRequest(
             codecAdmission: { ...codecAdmission, role: verified.binding.admittedMachineRole ?? admitted.role } };
     }
     const { signedChildPurpose: _signedChildPurpose, ...publicVerified } = verified;
+    const ownedPrivateCredentialPromotionAdmitted = verified.signedChildPurpose.sibling.connectedCredentialPromotion
+        && 'grant' in verified.binding && isRequesterOwnMachineRequest(verified);
     const result = { ...publicVerified, ...(isAdmittedRootRelay ? { admittedRootRelay: true as const } : {}),
+        ...(ownedPrivateCredentialPromotionAdmitted ? { ownedPrivateCredentialPromotionAdmitted: true as const } : {}),
         ...(deploymentChildMachineRead ? { deploymentChildMachineRead } : {}),
         ...(registryAppUpdateRead ? { registryAppUpdateRead } : {}),
         ...(deploymentChildArtifactRead ? { deploymentChildArtifactRead } : {}), ...backupHttpPurpose };

@@ -414,6 +414,7 @@ export function enableAuthentication(app: Fastify) {
             }
             request.externalActionExecutionAuthorized = true;
             request.externalActionCurrentnessResponse = verified.currentnessResponse;
+            request.externalActionOwnedPrivateCredentialPromotionAdmitted = verified.ownedPrivateCredentialPromotionAdmitted;
             if (proof.sessionRouteTarget || verified.sessionSnapshotBatchAdmitted) request.externalActionSessionAccessAdmitted = true;
             request.externalActionExecutionAuthorizationBinding = verified.binding;
             request.externalActionManagedGuestActivity = verified.managedGuestActivity;

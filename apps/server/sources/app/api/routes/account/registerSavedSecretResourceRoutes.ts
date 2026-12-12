@@ -317,7 +317,10 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
     });
 
     routes.post(homeDomainActionPathForMethod("secrets.shared.promote", "POST"), {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, async (request, reply) => {
+            if (request.externalActionOwnedPrivateCredentialPromotionAdmitted === true) return;
+            return requirePresentUser(request, reply);
+        }],
         schema: {
             body: SharedSavedSecretPromoteInputV1Schema,
             response: {

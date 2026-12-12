@@ -410,7 +410,12 @@ const restrictedGrantWriter = vi.hoisted(() => ({ enabled: false }));
 describe("external Action execution authorization", () => {
     let harness: LightSqliteHarness;
 
-    it.each(['owned', 'shared'] as const)('persists a direct Connected Account Save through its signed private promotion only on a %s Machine', async (machineScope) => {
+    it.each([
+        { machineScope: 'owned', credential: 'account' },
+        { machineScope: 'shared', credential: 'account' },
+        { machineScope: 'owned', credential: 'scoped PAT' },
+        { machineScope: 'shared', credential: 'scoped PAT' },
+    ] as const)('admits a direct Connected Account Save by credential and Machine ownership ($machineScope Machine, $credential)', async ({ machineScope, credential }) => {
         const fixture = await createFixture({ qualifiedPat: false });
         const foreign = await createFixture({ qualifiedPat: false });
         const carrier = machineScope === 'shared' ? foreign : fixture;
@@ -424,10 +429,16 @@ describe("external Action execution authorization", () => {
         const { listQualifiedConnectedAccounts } = await import('@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository');
         const { formatSharedSavedSecretRefV1 } = await import('@happier-dev/protocol/account/settings/savedSecretReferenceV1');
         const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, registerSavedSecretResourceRoutes);
-        const token = await auth.createToken(fixture.account.id, undefined,
-            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
         const actionId = 'connectedServices.accounts.credentials.save';
         const promotion = 'secrets.shared.promote';
+        const token = credential === 'scoped PAT'
+            ? (await auth.createApiToken({ accountId: fixture.account.id, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(fixture.account.id, 'private credential Save'), grant: {
+                    ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] }, approve: false,
+                    targets: { sessions: [], machines: [carrier.machine.id] },
+                } })).token
+            : await auth.createToken(fixture.account.id, undefined,
+                { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
         const ref = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'direct-signed-save' };
         const value = 'synthetic-signed-save-key';
         const resourceId = 'direct-signed-save-key';
@@ -443,6 +454,12 @@ describe("external Action execution authorization", () => {
             const root = await mint(app, carrier, actionId, { ...carrier.envelope,
                 input: { account: ref, modeId: 'api-key', fields: { token: value } } }, token);
             expect(root.binding).toMatchObject({ accountId: fixture.account.id, custodianAccountId: carrier.account.id });
+            if (credential === 'scoped PAT') {
+                const raw = await app.inject({ method: 'POST', url: '/v1/account/saved-secrets/resources/promote',
+                    payload: body, headers: { authorization: `Bearer ${token}` } });
+                expect(raw.statusCode).toBe(403);
+                expect(raw.json()).toEqual({ error: 'present_user_required' });
+            }
             const post = (payload: unknown, effectActionId = promotion, privateKey = carrier.keyPair.secretKey) => {
                 const path = '/v1/account/saved-secrets/resources/promote';
                 return app.inject({ method: 'POST', url: path, payload, headers: machineHeaders({ authorizationToken: root.token,
@@ -461,9 +478,17 @@ describe("external Action execution authorization", () => {
             expect(await db.savedSecretResource.count({ where: { ownerAccountId: fixture.account.id } })).toBe(0);
 
             const saved = await post(body);
+            const listAccounts = (accountId: string) => listQualifiedConnectedAccounts({ accountId, service: ref.service });
+            if (credential === 'scoped PAT' && machineScope === 'shared') {
+                expect(saved.statusCode, saved.body).toBe(403);
+                expect(saved.json()).toEqual({ error: 'present_user_required' });
+                await expect(listAccounts(fixture.account.id)).resolves.toEqual([]);
+                await expect(listAccounts(foreign.account.id)).resolves.toEqual([]);
+                expect(await db.savedSecretResource.count({ where: { ownerAccountId: fixture.account.id } })).toBe(0);
+                return;
+            }
             expect(saved.statusCode, saved.body).toBe(200);
             expect(saved.json()).toMatchObject({ resourceId, connectedAccountCredential: { credentialRevision: expect.any(String) } });
-            const listAccounts = (accountId: string) => listQualifiedConnectedAccounts({ accountId, service: ref.service });
             await expect(listAccounts(fixture.account.id)).resolves.toMatchObject([{ ref, savedSecretResourceIds: [resourceId] }]);
             await expect(listAccounts(foreign.account.id)).resolves.toEqual([]);
         } finally { await app.close(); }
