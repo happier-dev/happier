@@ -386,6 +386,14 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         return atHome(() => artifacts.read(id, { signal: context.signal, prepareRecipients: false,
             includeSharedAudience: false, authorizationHeaders }));
     };
+    const pendingDeploymentContent = (context: ActionExecutorContext) => ({
+        // The Environment resource carries the sealed pending intent. Its
+        // receipt candidate belongs to the reviewed Deploy effect.
+        readResource: (artifactId: string) => atHome(() => artifacts.readForUpdate(artifactId, { signal: context.signal,
+            prepareRecipients: false, includeSharedAudience: false, authorizationHeaders: artifactAuthorization(context) })),
+        open: (artifactId: string) => open(artifactId, context, candidateArtifactAuthorization(context)),
+        assertCurrent: () => assertCurrent(context),
+    });
     // Signed deployment purposes admit exact Artifact GETs. The installed Account
     // can use the same Account Artifact owner for selected reads in one request.
     const openMany = async (ids: readonly string[], context: ActionExecutorContext) => {
@@ -2623,9 +2631,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 if (parsed.data.serverId !== host.serverId) return failure('server_scope_mismatch');
                 const prepared = await preparePendingDeploymentForHost({ input: parsed.data, context }, {
                     readEnvironment: () => readEnvironmentMetadata({ environmentId: parsed.data.environmentId, context }),
-                    readResource: artifactId => atHome(() => artifacts.readForUpdate(artifactId, { signal: context.signal,
-                        prepareRecipients: false, includeSharedAudience: false, authorizationHeaders: artifactAuthorization(context) })),
-                    open: artifactId => open(artifactId, context), assertCurrent: () => assertCurrent(context),
+                    ...pendingDeploymentContent(context),
                 });
                 const reviewedPreview = readHostAdmittedReviewedChildV1(context)?.role === 'preview.deploy';
                 // Carry the pending owner's sealed operand in the same reviewed proof.
@@ -2766,11 +2772,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 custody: { serverId: host.serverId, installationId: identity.installationId },
                 read: () => readEnvironmentMetadata({ environmentId: parsed.data.environmentId, context }),
                 async validate(currentInput, current, operationId) {
-                    await validatePendingDeploymentInputForHost({ input: currentInput, current, operationId }, {
-                        readResource: artifactId => atHome(() => artifacts.readForUpdate(artifactId, { signal: context.signal,
-                            prepareRecipients: false, includeSharedAudience: false, authorizationHeaders: artifactAuthorization(context) })),
-                        open: artifactId => open(artifactId, context), assertCurrent: () => assertCurrent(context),
-                    });
+                    await validatePendingDeploymentInputForHost({ input: currentInput, current, operationId }, pendingDeploymentContent(context));
                 },
             });
         },
@@ -2883,11 +2885,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                                 // This is observation, not a new receipt claim. The original
                                 // runner input intentionally retains its pre-pending CAS.
                                 await validatePendingDeploymentInputForHost({ input: { ...original, pendingDeploy: current.pendingDeploy },
-                                    current: current.current, operationId: pending.admission.actionOperationId }, {
-                                    readResource: artifactId => atHome(() => artifacts.readForUpdate(artifactId, { signal: context.signal,
-                                        prepareRecipients: false, includeSharedAudience: false, authorizationHeaders: artifactAuthorization(context) })),
-                                    open: artifactId => open(artifactId, context), assertCurrent: () => assertCurrent(context),
-                                });
+                                    current: current.current, operationId: pending.admission.actionOperationId }, pendingDeploymentContent(context));
                             },
                         });
                         if (observe) return { observePendingOperation: async context => {
