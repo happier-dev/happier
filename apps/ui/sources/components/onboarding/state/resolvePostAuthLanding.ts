@@ -3,7 +3,6 @@ import type { Href } from 'expo-router';
 import { resolveTerminalConnectPostAuthResume } from '@/auth/terminal/terminalConnectContinuation';
 import { cancelFirstArrivalStep, runStepMove } from '@/components/ui/motion/stepMotion/StepMotionStage';
 import { readHomeArrival, setHomeArrivalMotionPending } from '@/components/hub/homeArrival';
-import { getDeviceType } from '@/utils/platform/responsive';
 import { tryAdmitInternalRouteHref } from '@/utils/path/routeUtils';
 
 /** A sign-in route that Home replaces hands over through the step stage. Welcome stays in front instead (`homeArrival`). */
@@ -29,7 +28,7 @@ export function resolvePostAuthLanding(input: Readonly<{
     continuation?: Href;
     returnTo?: string | null;
     resumePendingTerminal?: boolean;
-    revealHome?: (href: '/' | '/home') => void;
+    revealHome?: (href: '/') => void;
 }>): void {
     let target: Href | null = null;
     if (input.teamContinuation) target = tryAdmitInternalRouteHref(input.teamContinuation);
@@ -49,6 +48,5 @@ export function resolvePostAuthLanding(input: Readonly<{
             return;
         }
     }
-    const home = getDeviceType() === 'phone' ? '/home' : '/';
-    revealFirstArrivalHome('workflow', () => (input.revealHome ?? input.replace)(home));
+    revealFirstArrivalHome('workflow', () => (input.revealHome ?? input.replace)('/'));
 }

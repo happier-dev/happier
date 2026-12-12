@@ -6,7 +6,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { useRouter, useLocalSearchParams, useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { MainView } from '@/components/navigation/shell/MainView';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
-import { WorkspacePhoneHomeArrivalContext, WorkspaceShellWillHostRoutesContext } from '@/components/appShell/workspace/WorkspaceRouteHostingContext';
+import { WorkspaceShellWillHostRoutesContext } from '@/components/appShell/workspace/WorkspaceRouteHostingContext';
 import { clearPendingSetupIntent } from '@/sync/domains/pending/pendingSetupIntent';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { HostedSignedOutRouteContext } from '@/components/onboarding/preAuth/SignedOutRecoveryWorkflow';
@@ -51,7 +51,6 @@ export function Home() {
     const destinationInstance = useDestinationInstanceKey();
     const signedOutHosted = React.useContext(HostedSignedOutRouteContext) === '/';
     const workspaceWillHostHome = React.useContext(WorkspaceShellWillHostRoutesContext);
-    const phoneHomeArrival = React.useContext(WorkspacePhoneHomeArrivalContext);
     const params = useLocalSearchParams<{
         id?: string | string[];
         messageId?: string | string[];
@@ -103,25 +102,14 @@ export function Home() {
         }
         if (applying.current) return;
         if (mcpConsentPending) return;
-        const admittedHome = phoneHomeArrival?.take();
-        if (admittedHome) {
-            applying.current = true;
-            router.replace(admittedHome);
-            return;
-        }
-
         const apply = (continuation?: Parameters<typeof resolvePostAuthLanding>[0]['continuation'], afterReveal?: () => void) => {
             applying.current = true;
             resolvePostAuthLanding({
                 replace: router.replace, continuation,
-                revealHome: (href) => {
+                revealHome: () => {
                     interactive.current = false;
-                    if (href === '/home') {
-                        if (!phoneHomeArrival?.defer(href)) router.replace(href);
-                    } else {
-                        applying.current = false;
-                        setHomeVisible(true);
-                    }
+                    applying.current = false;
+                    setHomeVisible(true);
                     afterReveal?.();
                 },
             });
@@ -166,7 +154,7 @@ export function Home() {
             else setHomeVisible(true);
         }
     }, [askHappierReady, firstRun, focused, homeVisible, isAuthenticated, keepBootstrapShell, mcpConsentPending, params, pendingSetup,
-        phoneHomeArrival, router, scope, serverId, startAskHappier]);
+        router, scope, serverId, startAskHappier]);
 
     if (signedOutHosted) return null;
     if (firstRun) {

@@ -187,6 +187,7 @@ it.each(['cold', 'compact arrival'] as const)('admits the first Account workspac
     const { AppPaneModalProvider } = await import('../providers/AppPaneModalProvider');
     const { DefaultTheme, ThemeProvider } = await import('expo-router/build/react-navigation/native/index');
     const { SessionCockpitChromeRegistryProvider } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+    const { CommandPaletteProvider } = await import('../commandPalette/CommandPaletteProvider');
     registerWorkspaceRouteContext(Object.assign(() => import('@/app/(app)/index'), { keys: () => ['./(app)/index.tsx'] }));
     const compact = arrival === 'compact arrival';
     const accountId = compact ? 'first-phone-restore' : 'first-shell-restore';
@@ -229,8 +230,10 @@ it.each(['cold', 'compact arrival'] as const)('admits the first Account workspac
     }
     const shell = <ThemeProvider value={DefaultTheme}><AppPaneModalProvider><SessionCockpitChromeRegistryProvider>
         <AppShellPluginUiProjectionProvider><WorkspaceAppShellProvider><MainAppTabStateProvider>
+        <CommandPaletteProvider>
         {compact ? <WorkspaceRouteEntry Body={Home} /> : null}
         <WorkspaceRead />
+        </CommandPaletteProvider>
     </MainAppTabStateProvider></WorkspaceAppShellProvider></AppShellPluginUiProjectionProvider>
     </SessionCockpitChromeRegistryProvider></AppPaneModalProvider></ThemeProvider>;
     const inlineApp = (published: typeof credentials | null) => <InjectedAuthProvider credentials={published}>{shell}</InjectedAuthProvider>;
@@ -271,7 +274,8 @@ it.each(['cold', 'compact arrival'] as const)('admits the first Account workspac
                 const groupId = screen.root.findByType('AdmittedWorkspace').props.groupId;
                 invokeTestInstanceHandler(screen.findByTestId(`split-canvas-content-slot-${groupId}`), 'onLayout', layoutEvent);
             });
-            await vi.waitFor(() => expect(replace.mock.calls.map(([href]) => href)).toEqual(['/home']));
+            await act(async () => { await new Promise<void>(resolve => requestAnimationFrame(() => resolve())); });
+            expect(replace.mock.calls.map(([href]) => href)).toEqual([]);
         }
         expect(storage.getState().settingsVersion).toBe(0);
         expect(requests).toContain('/v1/account/profile');

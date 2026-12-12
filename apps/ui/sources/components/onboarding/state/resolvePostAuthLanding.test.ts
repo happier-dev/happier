@@ -23,11 +23,11 @@ describe('post-authentication landing', () => {
         expect(isHomeArrivalMotionPending()).toBe(false);
     });
 
-    it('lands a phone directly on Home with one navigation', () => {
+    it('lands a phone on the root tab shell rather than the pushed Home detail', () => {
         vi.mocked(Dimensions.get).mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
         const replace = vi.fn();
         resolvePostAuthLanding({ replace });
-        expect(replace.mock.calls).toEqual([['/home']]);
+        expect(replace.mock.calls).toEqual([['/']]);
     });
 
     it('preserves the admitted destination and its opaque query bytes', () => {

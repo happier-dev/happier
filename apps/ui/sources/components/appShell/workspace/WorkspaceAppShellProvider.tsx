@@ -4,7 +4,7 @@ import {
     readWorkspacePluginAppPageAddress, resolveDestinationRefFromHref, useCompactAppDestinationCatalog, type CompactAppDestination,
 } from '../destinations/compactAppDestinationCatalog';
 import { WorkspaceProvider } from './WorkspaceProvider';
-import { WorkspaceLocalChromeContext, WorkspacePhoneHomeArrivalContext, WorkspaceShellWillHostRoutesContext } from './WorkspaceRouteHostingContext';
+import { WorkspaceLocalChromeContext, WorkspaceShellWillHostRoutesContext } from './WorkspaceRouteHostingContext';
 import { useWorkspacePresentation } from './useWorkspaceShellEnabled';
 import { useStorage, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useIsDataReady } from '@/sync/domains/state/storage';
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
@@ -142,8 +142,11 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     const pendingFirstAccount = coldAuthRefusal || (firstWorkspace
         && ((!displayScope && !reconcilingPrepaint && (!accountScope || (!dataReady && !restoreRetainedHome))) || pendingPhonePluginHref !== null));
     React.useLayoutEffect(() => {
-        if (!displayScope && !pendingFirstAccount && ready && (!accountLifetime || accountLifetime.isCurrent())) admittedLifetime.current = accountLifetime;
-    }, [accountLifetime, displayScope, pendingFirstAccount, ready]);
+        // A public route's descriptive catalog has not admitted an Account. Marking it here
+        // would skip the first workspace's restoring state after inline authentication.
+        if (presentation !== null && presentation !== 'entry' && !displayScope && !pendingFirstAccount
+            && ready && accountLifetime?.isCurrent()) admittedLifetime.current = accountLifetime;
+    }, [accountLifetime, displayScope, pendingFirstAccount, presentation, ready]);
     // The first URL and restored tabs must see this exact source before their state initializes.
     // Once admitted, a current Account keeps its workspace and editors through source refreshes.
     // A mounted unscoped catalog has no previous Account content to withdraw. Keep its navigator
@@ -155,27 +158,8 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     // Native's stack owns recovery navigation before the workspace can restore private tabs.
     // Web retains its initial navigator gate so a transient first scope cannot consume its deep link.
     // While it waits, the person sees the startup state, or the Home's Retry once it is unreachable.
-    const [pendingPhoneHome, setPendingPhoneHome] = React.useState<'/home' | null>(null);
-    // A descriptive catalog can be ready before Sync publishes the new Account. An Expo-only leaf
-    // can replace its route once the Account is ready and its navigator will stay mounted.
-    const restoring = Platform.OS === 'web' && (pendingFirstAccount || (pendingPhoneHome !== null && (!ready || !dataReady)));
+    const restoring = Platform.OS === 'web' && pendingFirstAccount;
     const inputPending = displayScope !== null;
-    const canNavigate = presentation !== null && !inputPending && !restoring && ready && dataReady;
-    React.useLayoutEffect(() => {
-        if (!hasWorkspace) setPendingPhoneHome(null);
-    }, [hasWorkspace]);
-    const phoneHomeArrival = React.useMemo(() => ({
-        defer(href: '/home') {
-            if (canNavigate || requestedPresentation !== 'phone') return false;
-            setPendingPhoneHome(href);
-            return true;
-        },
-        take() {
-            if (!canNavigate || !pendingPhoneHome) return null;
-            setPendingPhoneHome(null);
-            return pendingPhoneHome;
-        },
-    }), [canNavigate, pendingPhoneHome, requestedPresentation]);
     if (!restoring && !inputPending && (presentation !== 'entry' && ((accountLifetime && !accountLifetime.isCurrent())
         || (!ready && admittedLifetime.current !== null && admittedLifetime.current !== accountLifetime)))) return null;
     if (!restoring && resolveDesktopWindowContext().role === 'secondary') {
@@ -193,16 +177,14 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
                 <AppLaunchState testID="workspace-account-restoring" />
             </HomeReachabilityGate>
             : <WorkspaceShellWillHostRoutesContext.Provider value={Platform.OS === 'web' && requestedPresentation === 'shell'}>
-                <WorkspacePhoneHomeArrivalContext.Provider value={Platform.OS === 'web' ? phoneHomeArrival : null}>
-                    {inputPending ? <HomeReachabilityGate variant="line" accountRestoring={{ returnTo: pathname }}
-                        onUnavailable={revealHomeRetryAfterPaint}>{null}</HomeReachabilityGate> : null}
-                    <View style={workspacePresentationStyle} pointerEvents={inputPending ? 'none' : 'auto'}
-                        accessibilityElementsHidden={inputPending}
-                        importantForAccessibility={inputPending ? 'no-hide-descendants' : 'auto'}
-                        {...(Platform.OS === 'web' && inputPending ? { inert: true } : {})}>
-                        <WorkspaceLocalChromeContext.Provider value={localChrome}>{props.children}</WorkspaceLocalChromeContext.Provider>
-                    </View>
-                </WorkspacePhoneHomeArrivalContext.Provider>
+                {inputPending ? <HomeReachabilityGate variant="line" accountRestoring={{ returnTo: pathname }}
+                    onUnavailable={revealHomeRetryAfterPaint}>{null}</HomeReachabilityGate> : null}
+                <View style={workspacePresentationStyle} pointerEvents={inputPending ? 'none' : 'auto'}
+                    accessibilityElementsHidden={inputPending}
+                    importantForAccessibility={inputPending ? 'no-hide-descendants' : 'auto'}
+                    {...(Platform.OS === 'web' && inputPending ? { inert: true } : {})}>
+                    <WorkspaceLocalChromeContext.Provider value={localChrome}>{props.children}</WorkspaceLocalChromeContext.Provider>
+                </View>
             </WorkspaceShellWillHostRoutesContext.Provider>}
     </WorkspaceProvider>;
 }
