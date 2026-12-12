@@ -1443,7 +1443,7 @@ export const USE_CASES: UseCaseRecord[] = [
         steps: [
             {
                 title: 'Shape the page with your design system',
-                detail: 'Open the launch page in Studio. It uses the Northwind design system: select a layer and the inspector shows its shared style values, and changing one updates every layer that uses it, at desktop and phone width.',
+                detail: 'Open the launch page in Studio and use the Northwind design system to keep styles consistent at desktop and phone widths. For the campaign graphics, use Fill to preview one headline across formats, or Bulk to preview a slide for each row in a CSV or JSON file.',
                 featureSlug: '/features/design',
                 featureLabel: 'Design',
                 shot: {
