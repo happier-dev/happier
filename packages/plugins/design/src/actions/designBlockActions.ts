@@ -4,9 +4,10 @@ import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import { collectDesignBlockLayer, designBlockParameters, detachDesignBlockInstance, placeDesignBlock, readDesignBlockProvenance, refreshDesignBlockInstance } from '../artifacts/designBlocks.js';
+import { collectDesignBlockLayer, designBlockParameters, detachDesignBlockInstance, placeDesignBlock, readDesignBlockProvenance, refreshDesignBlockInstance, selectDesignBlockParameters } from '../artifacts/designBlocks.js';
 import { collectDesignFontFaces } from '../artifacts/designFontClosure.js';
 import { designId, DesignLayerTreeV1Schema, type DesignLayerTreeV1 } from '../artifacts/designMarkup.js';
+import { DesignParameterKeyV1Schema } from '../artifacts/designParameterSchema.js';
 import { DESIGN_IMAGE_MIME_TYPES } from '../artifacts/designMediaImport.js';
 import { encodeDesignPackageV1, mergeDesignPackageMedia, prepareDesignWorkMedia, type DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
 import { designBlockAssetIds, designLibraryCreationHeader, DesignBlockV1Schema, DesignSystemV1Schema, type DesignBlockV1 } from '../artifacts/designSystemV1.js';
@@ -30,7 +31,7 @@ const metadata = {
     category: DesignBlockV1Schema.shape.category,
     description: DesignBlockV1Schema.shape.description,
 };
-const fromWork = z.strictObject({ ref, frameId: designId, nodeId: designId });
+const fromWork = z.strictObject({ ref, frameId: designId, nodeId: designId, editableParameterKeys: DesignParameterKeyV1Schema.array().optional() });
 const putInput = z.union([
     z.strictObject({ ...blockMutation, ...metadata, parameters: DesignBlockV1Schema.shape.parameters, layerTree: DesignLayerTreeV1Schema }),
     z.strictObject({ ...blockMutation, ...metadata, fromWork }),
@@ -279,6 +280,7 @@ export const designBlockActions = {
             const source = await openWork(context, input.fromWork.ref);
             const frame = workFrame(source.work, input.fromWork.frameId);
             tree = collectDesignBlockLayer(frame.layerTree, input.fromWork.nodeId);
+            if (input.fromWork.editableParameterKeys !== undefined) tree = selectDesignBlockParameters(tree, input.fromWork.editableParameterKeys);
             parameters = designBlockParameters(tree, source.work.parameters);
             const faces = collectDesignFontFaces(source.media?.fontFaces, [{ layerTree: tree }]);
             const ids = new Set([...designBlockAssetIds(tree, parameters), ...faces.map(face => face.assetId)]);

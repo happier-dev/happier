@@ -7,7 +7,7 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 
 import { collectDesignBlockLayer, designBlockParameters } from '../../artifacts/designBlocks.js';
 import type { DesignParameterV1 } from '../../artifacts/designParameterSchema.js';
-import { projectDesignPlacementParameters } from '../../artifacts/designParameters.js';
+import { designParameterDefaultValue, projectDesignPlacementParameters } from '../../artifacts/designParameters.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DESIGN_PARAMETER_FIELD_CSS, DesignParameterField } from './DesignFill.js';
@@ -29,6 +29,7 @@ export type DesignLibrarySaveRequest = Readonly<{
   nodeId: string;
   title: string;
   category?: string;
+  editableParameterKeys?: readonly string[];
 }>;
 
 export type DesignLibrarySwapTarget = Readonly<{
@@ -294,6 +295,7 @@ export function DesignSaveToLibrary({
   const [destination, setDestination] = useState<DesignLibraryDestination>();
   const [title, setTitle] = useState(source.name);
   const [category, setCategory] = useState('');
+  const [excludedParameters, setExcludedParameters] = useState<ReadonlySet<string>>(() => new Set());
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     const request = new AbortController();
@@ -318,6 +320,7 @@ export function DesignSaveToLibrary({
     () => boundParameters(work, source),
     [work, source],
   );
+  const editableParameters = parameters.filter(({ key }) => !excludedParameters.has(key));
   const name = title.trim();
   const submit = () => {
     if (!destination || !name || saving) return;
@@ -330,6 +333,9 @@ export function DesignSaveToLibrary({
         nodeId: source.nodeId,
         title: name,
         ...(category.trim() ? { category: category.trim() } : {}),
+        ...(editableParameters.length === parameters.length
+          ? {}
+          : { editableParameterKeys: editableParameters.map(({ key }) => key) }),
       })
       .then(onClose, (error: unknown) => {
         setSaving(false);
@@ -444,22 +450,36 @@ export function DesignSaveToLibrary({
         {parameters.length ? (
           <div className="dce-fld">
             <span className="dce-lbl dce-libcount">
-              Editable parameters<span>{parameters.length}</span>
+              Editable parameters<span>{editableParameters.length}</span>
             </span>
             <div className="dce-libparams" role="list">
-              {parameters.map((parameter) => (
-                <div
-                  key={parameter.key}
-                  className="dce-libparam"
-                  role="listitem"
-                >
-                  <DesignIcon name={PARAMETER_GLYPH[parameter.kind]} size={14} />
-                  <span className="x">
-                    <b>{parameter.label}</b>
-                    <span>{parameter.kind}</span>
-                  </span>
-                </div>
-              ))}
+              {parameters.map((parameter) => {
+                const value = designParameterDefaultValue(parameter);
+                return (
+                  <div key={parameter.key} className="dce-libparam" role="listitem">
+                    <DesignIcon name={PARAMETER_GLYPH[parameter.kind]} size={14} />
+                    <span className="x">
+                      <b>{parameter.label}</b>
+                      <span>{parameter.kind}{value === undefined ? '' : ` · ${typeof value === 'object' ? 'Saved image' : String(value)}`}</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      aria-label={parameter.label}
+                      checked={!excludedParameters.has(parameter.key)}
+                      disabled={saving}
+                      onChange={(event) => {
+                        const checked = event.currentTarget.checked;
+                        setExcludedParameters((current) => {
+                          const next = new Set(current);
+                          if (checked) next.delete(parameter.key);
+                          else next.add(parameter.key);
+                          return next;
+                        });
+                      }}
+                    />
+                  </div>
+                );
+              })}
             </div>
             <span className="dce-hint">
               Each design keeps its own values when the library updates.

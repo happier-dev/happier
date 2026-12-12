@@ -80,6 +80,20 @@ export function designBlockParameters(tree: DesignLayerTreeV1, parameters?: read
     return parameters?.filter(field => keys.has(field.key));
 }
 
+export function selectDesignBlockParameters(tree: DesignLayerTreeV1, selectedKeys: readonly string[]): DesignLayerTreeV1 {
+    const selected = new Set(selectedKeys);
+    const nodes = { ...tree.nodes };
+    for (const [id, layer] of Object.entries(nodes)) {
+        if (layer.kind !== 'element') continue;
+        const key = designBlockParameterKey(layer);
+        if (!key || selected.has(key)) continue;
+        const attributes = { ...layer.attributes };
+        delete attributes[parameterAttribute];
+        nodes[id] = { ...layer, attributes };
+    }
+    return { ...tree, nodes };
+}
+
 const baseSchema = z.strictObject({ tree: DesignLayerTreeV1Schema, sourceIds: z.record(z.string(), z.string()) });
 
 /** Keep the placed revision locally so refresh can distinguish overrides from library defaults in one read. */

@@ -1298,7 +1298,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const result = await input.executeAction(DESIGN_BLOCK_ACTION_IDS.put, {
       ...destination, blockId: globalThis.crypto.randomUUID(), title: request.title,
       ...(request.category ? { category: request.category } : {}),
-      fromWork: { ref: artifactBasis().ref, frameId: request.frameId, nodeId: request.nodeId },
+      fromWork: {
+        ref: artifactBasis().ref, frameId: request.frameId, nodeId: request.nodeId,
+        ...(request.editableParameterKeys === undefined ? {} : { editableParameterKeys: [...request.editableParameterKeys] }),
+      },
     }, options);
     if (awaitingApproval(result, 'library block')) return;
     if (isRecord(result)) {

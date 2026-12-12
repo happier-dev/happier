@@ -106,11 +106,15 @@ describe('Studio component library', () => {
     const hero = frame.layerTree.nodes[nodeId];
     if (hero?.kind !== 'element') throw new Error('Hero fixture must be an element');
     const parameter = { kind: 'text', label: 'Hero title', key: 'headline' } as const;
+    const subheadId = layerIdByName(pricing, frameId, 'Subhead');
+    const subhead = frame.layerTree.nodes[subheadId];
+    if (subhead?.kind !== 'element') throw new Error('Subhead fixture must be an element');
     const linkedHero = { ...hero, attributes: { ...hero.attributes, 'data-design-param': ' headline ' } };
-    const linkedTree = { ...frame.layerTree, nodes: { ...frame.layerTree.nodes, [nodeId]: linkedHero } };
+    const linkedSubhead = { ...subhead, attributes: { ...subhead.attributes, 'data-design-param': 'subheading' } };
+    const linkedTree = { ...frame.layerTree, nodes: { ...frame.layerTree.nodes, [nodeId]: linkedHero, [subheadId]: linkedSubhead } };
     const work: DesignWorkV1 = {
       ...pricing,
-      parameters: [parameter],
+      parameters: [parameter, { kind: 'text', label: 'Hero subtitle', key: 'subheading' }],
       frames: { ...pricing.frames, [frameId]: { ...frame, layerTree: linkedTree } },
     };
     const revision = { headerVersion: 1, bodyVersion: 1 };
@@ -118,7 +122,9 @@ describe('Studio component library', () => {
     const create = vi.fn((value: unknown) => {
       const { header, body } = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
       expect(header).toMatchObject({ kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Personal library' });
-      expect(JSON.parse(body as string).blocks).toMatchObject([{ title: 'Hero', parameters: [parameter] }]);
+      const [saved] = JSON.parse(body as string).blocks;
+      expect(saved).toMatchObject({ title: 'Hero', parameters: [parameter] });
+      expect(saved.layerTree.nodes[subheadId]).toEqual(subhead);
       personalHeader = { ...header, title: 'My saved components' };
       return { artifactId: 'personal', revision };
     });
@@ -157,7 +163,9 @@ describe('Studio component library', () => {
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
     await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
     const dialog = host.querySelector('[role=dialog][aria-label="Save to library"]')!;
-    expect(dialog.querySelector('[role=list]')?.textContent ?? '').toContain(parameter.label);
+    const exclude = dialog.querySelector<HTMLInputElement>('input[aria-label="Hero subtitle"]');
+    expect(exclude?.checked).toBe(true);
+    await act(async () => exclude!.click());
     const save = button(dialog, 'Save to library')!;
     expect(create).not.toHaveBeenCalled();
     expect(dialog.querySelector('button[aria-label="Save to: Personal library"]')).not.toBeNull();
