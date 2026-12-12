@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { View } from 'react-native';
 import { router, useLocalSearchParams, type Href } from 'expo-router';
 import { TeamInvitationPostAuthContinuationV1Schema } from '@happier-dev/protocol/teams';
 
@@ -8,16 +7,16 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useAuth } from '@/auth/context/AuthContext';
 import { createAuthenticationFailure } from '@/auth/flows/authenticationFailure';
 import { authenticationErrorMessage } from '@/auth/flows/authenticationErrorMessage';
-import { createServerFetchAtEndpoint } from '@/sync/http/client';
+import { createServerFetchAtEndpoint, readHomeTransportFailure } from '@/sync/http/client';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { formatOperationFailedDebugMessage } from '@/utils/errors/formatOperationFailedDebugMessage';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createAccountServiceReturn } from '@/auth/accountDirectory/accountDirectoryNavigation';
 import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { ExactHomeDestinationNotice } from '@/components/account/auth/ExactHomeDestinationNotice';
 import { useExactHomeDestination } from '@/components/account/auth/useExactHomeDestination';
-import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { AuthRouteStepFrame } from '@/components/onboarding/ui/AuthRouteStepFrame';
 import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
 import {
@@ -27,10 +26,18 @@ import { teamSignInReturnPath } from '@/components/teams/entry/teamSignInHome';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 import { admitInternalRouteHref, tryAdmitInternalRouteHref } from '@/utils/path/routeUtils';
 
+type CertificateFailure = Readonly<{
+    returnTo: string;
+} & (
+    | { kind: 'refused'; cause: ReturnType<typeof createAuthenticationFailure>; serverUrl: string }
+    | { kind: 'unavailable'; code: NonNullable<ReturnType<typeof readHomeTransportFailure>> }
+    | { kind: 'failed' }
+)>;
+
 export default function MtlsCallbackScreen() {
     const { loginWithCredentials, refreshFromActiveServer } = useAuth();
     const params = useLocalSearchParams();
-    const [failure, setFailure] = React.useState<Readonly<{ message: string; returnTo: string }> | null>(null);
+    const [failure, setFailure] = React.useState<CertificateFailure | null>(null);
     const destinationRouter = useRouter();
     const replaceAdmitted = useEventCallback((href: Href) => destinationRouter.replaceAdmitted(href));
     const { continueToHome, state: homeDestination } = useExactHomeDestination({ refreshAuth: refreshFromActiveServer });
@@ -51,8 +58,9 @@ export default function MtlsCallbackScreen() {
                         && await TokenStorage.isPendingExternalAuthContinuationCurrent(pending)) {
                         if (!mounted) return;
                         setFailure({
-                            message: authenticationErrorMessage(createAuthenticationFailure(403, { error }), pending.serverUrl)
-                                ?? t('errors.operationFailed'),
+                            kind: 'refused',
+                            cause: createAuthenticationFailure(403, { error }),
+                            serverUrl: pending.serverUrl,
                             returnTo: '/',
                         });
                         return;
@@ -156,11 +164,10 @@ export default function MtlsCallbackScreen() {
                         await TokenStorage.clearPendingExternalAuth(target);
                         if (!mounted) return;
                         const denial = createAuthenticationFailure(res.status, json);
-                        const message = authenticationErrorMessage(denial, serverUrl) ?? t('errors.operationFailed');
                         if (denial.code) {
-                            setFailure({ message, returnTo: failureReturnTo });
+                            setFailure({ kind: 'refused', cause: denial, serverUrl, returnTo: failureReturnTo });
                         } else {
-                            await Modal.alert(t('common.error'), message);
+                            await Modal.alert(t('common.error'), authenticationErrorMessage(denial, serverUrl) ?? t('errors.operationFailed'));
                             router.replace(admitInternalRouteHref(failureReturnTo));
                         }
                         return;
@@ -247,13 +254,12 @@ export default function MtlsCallbackScreen() {
                 }
             } catch (error) {
                 if (!mounted) return;
-                const message = process.env.EXPO_PUBLIC_DEBUG
-                    ? formatOperationFailedDebugMessage(t('errors.operationFailed'), error)
-                    : t('errors.operationFailed');
-                await Modal.alert(t('common.error'), message);
-                router.replace(admitInternalRouteHref(failureReturnTo));
+                const code = readHomeTransportFailure(error);
+                setFailure(code
+                    ? { kind: 'unavailable', code, returnTo: failureReturnTo }
+                    : { kind: 'failed', returnTo: failureReturnTo });
             } finally {
-                await closeTransport();
+                fireAndForget(closeTransport(), { tag: 'mtls.closeTransport' });
             }
         })();
         return () => {
@@ -262,14 +268,26 @@ export default function MtlsCallbackScreen() {
         };
     }, [continueToHome, loginWithCredentials, params.admissionReference, params.code, params.error, replaceAdmitted]);
 
-    if (failure) return <AuthRouteStepFrame
-        testID="mtls-callback-outcome"
-        title={t('welcome.signInWithCertificate')}
-        subtitle={failure.message}
-        onBack={() => router.replace(admitInternalRouteHref(failure.returnTo))}
-        mark={<StepMark iconName="shield-check" />}
-        status
-    />;
+    if (failure) {
+        const leave = () => router.replace(admitInternalRouteHref(failure.returnTo));
+        return (
+            <AuthRouteStepFrame testID="mtls-callback-outcome" bodyOwnsHeading title={t('welcome.signInWithCertificate')} onBack={leave}>
+                <SurfaceStateCard
+                    testID="mtls-callback-problem"
+                    kind={failure.kind === 'unavailable' ? 'unavailable' : 'error'}
+                    layout="inline"
+                    title={t(failure.kind === 'unavailable'
+                        ? 'welcome.serverUnavailableTitle'
+                        : failure.kind === 'refused' ? 'welcome.certificateRejectedTitle' : 'common.error')}
+                    reason={failure.kind === 'refused'
+                        ? authenticationErrorMessage(failure.cause, failure.serverUrl) ?? t('welcome.certificateRejectedBody')
+                        : failure.kind === 'failed' ? t('errors.operationFailed') : undefined}
+                    diagnosticCode={failure.kind === 'refused' ? failure.cause.code : failure.kind === 'unavailable' ? failure.code : undefined}
+                    accessibilitySemantics="status"
+                />
+            </AuthRouteStepFrame>
+        );
+    }
 
     if (homeDestination.kind === 'blocked') return (
         <AuthRouteStepFrame
@@ -282,8 +300,8 @@ export default function MtlsCallbackScreen() {
     );
 
     return (
-        <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
-            <ActivitySpinner />
-        </View>
+        <AuthRouteStepFrame testID="mtls-callback-pending" bodyOwnsHeading title={t('welcome.signInWithCertificate')}>
+            <SurfaceStateCard kind="loading" layout="inline" title={t('welcome.signInWithCertificate')} accessibilitySemantics="status" />
+        </AuthRouteStepFrame>
     );
 }

@@ -27,7 +27,7 @@ import { SessionTranscriptSourceProvider } from '@/components/sessions/transcrip
 import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
 import { PaneHeaderScrollScope } from '@/components/appShell/panes/paneHeaderScroll';
 import type { Message } from "@happier-dev/session-core/messages";
-import { serverFetch } from '@/sync/http/client';
+import { readHomeTransportFailure, serverFetch } from '@/sync/http/client';
 import type { TranscriptOlderPageLoadResult } from "@happier-dev/session-core/messages";
 import type { Metadata } from '@happier-dev/session-core/state';
 import type { AgentState } from '@happier-dev/session-core/state';
@@ -43,6 +43,7 @@ import { useHeaderHeight } from '@/utils/platform/responsive';
 import { Icon } from '@/components/ui/icons/Icon';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { readSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 
 const SHARE_SCREEN_OPTIONS = { headerShown: false } as const;
 
@@ -111,6 +112,10 @@ type PublicShareDataset = Readonly<{
     loadGeneration: number;
     tokenParam: string;
 }>;
+
+type PublicShareProblem =
+    | Readonly<{ kind: 'error' | 'gone' | 'transcript_unavailable' | 'metadata_privacy_upgrade_required'; reason: string }>
+    | Readonly<{ kind: 'unavailable'; code: NonNullable<ReturnType<typeof readHomeTransportFailure>> }>;
 
 const PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER = 'x-public-share-messages-access-token';
 
@@ -286,8 +291,7 @@ export default memo(function PublicShareViewerScreen() {
     );
 
     const [isLoading, setIsLoading] = useState(true);
-    const [error, setError] = useState<string | null>(null);
-    const [errorKind, setErrorKind] = useState<'generic' | 'transcript_unavailable' | 'metadata_privacy_upgrade_required'>('generic');
+    const [problem, setProblem] = useState<PublicShareProblem | null>(null);
     const [consentInfo, setConsentInfo] = useState<PublicShareConsentResponse | null>(null);
     const [dataset, setDataset] = useState<PublicShareDataset | null>(null);
     const loadGenerationRef = useRef(0);
@@ -306,18 +310,17 @@ export default memo(function PublicShareViewerScreen() {
         const requestedTokenParam = tokenParam;
         const isCurrentLoad = () => loadGenerationRef.current === loadGeneration;
         consentedRef.current = withConsent;
+        setProblem(null);
 
         if (!requestedTokenParam) {
             setConsentInfo(null);
             setDataset(null);
-            setError(t('errors.invalidShareLink'));
+            setProblem({ kind: 'error', reason: t('errors.invalidShareLink') });
             setIsLoading(false);
             return;
         }
 
         setIsLoading(true);
-        setError(null);
-        setErrorKind('generic');
         setConsentInfo(null);
         setDataset(null);
 
@@ -334,17 +337,18 @@ export default memo(function PublicShareViewerScreen() {
             const response = await serverFetch(path, { method: 'GET', headers }, { includeAuth: false, retry: 'none' });
             if (!isCurrentLoad()) return;
             if (!response.ok) {
-                const data = await response.json().catch(() => null);
+                const data = await response.json().catch((cause: unknown) => {
+                    if (cause instanceof SyntaxError) return null;
+                    throw cause;
+                });
                 if (!isCurrentLoad()) return;
                 if (response.status === 409 && data?.code === 'metadata_privacy_upgrade_required') {
-                    setErrorKind('metadata_privacy_upgrade_required');
-                    setError(t('shareSheet.publicLink.ownerUpdateRequiredDescription'));
+                    setProblem({ kind: 'metadata_privacy_upgrade_required', reason: t('shareSheet.publicLink.ownerUpdateRequiredDescription') });
                     setIsLoading(false);
                     return;
                 }
                 if (data?.code === 'session_transcript_unavailable') {
-                    setErrorKind('transcript_unavailable');
-                    setError(t('externalSessions.sharingTranscriptUnavailable'));
+                    setProblem({ kind: 'transcript_unavailable', reason: t('externalSessions.sharingTranscriptUnavailable') });
                     setIsLoading(false);
                     return;
                 }
@@ -357,7 +361,7 @@ export default memo(function PublicShareViewerScreen() {
                         return;
                     }
                 }
-                setError(t('session.sharing.shareNotFound'));
+                setProblem({ kind: 'gone', reason: t('session.sharing.shareNotFound') });
                 setIsLoading(false);
                 return;
             }
@@ -377,7 +381,7 @@ export default memo(function PublicShareViewerScreen() {
             const messagesResponse = await serverFetch(messagesPath, { method: 'GET', headers: messagesHeaders }, { includeAuth: false, retry: 'none' });
             if (!isCurrentLoad()) return;
             if (!messagesResponse.ok) {
-                setError(t('errors.operationFailed'));
+                setProblem({ kind: 'error', reason: t('errors.operationFailed') });
                 setIsLoading(false);
                 return;
             }
@@ -385,7 +389,7 @@ export default memo(function PublicShareViewerScreen() {
             if (!isCurrentLoad()) return;
             const shareMessages = Array.isArray(messagesData.messages) ? messagesData.messages : null;
             if (!shareMessages) {
-                setError(t('errors.operationFailed'));
+                setProblem({ kind: 'error', reason: t('errors.operationFailed') });
                 setIsLoading(false);
                 return;
             }
@@ -427,7 +431,7 @@ export default memo(function PublicShareViewerScreen() {
                 return;
             } else {
                 if (!data.encryptedDataKey) {
-                    setError(t('session.sharing.failedToDecrypt'));
+                    setProblem({ kind: 'error', reason: t('session.sharing.failedToDecrypt') });
                     setIsLoading(false);
                     return;
                 }
@@ -435,7 +439,7 @@ export default memo(function PublicShareViewerScreen() {
                 const decryptedKey = await decryptDataKeyFromPublicShare(data.encryptedDataKey, requestedTokenParam);
                 if (!isCurrentLoad()) return;
                 if (!decryptedKey) {
-                    setError(t('session.sharing.failedToDecrypt'));
+                    setProblem({ kind: 'error', reason: t('session.sharing.failedToDecrypt') });
                     setIsLoading(false);
                     return;
                 }
@@ -453,7 +457,7 @@ export default memo(function PublicShareViewerScreen() {
                 );
                 if (!isCurrentLoad()) return;
                 if (!e2eeMetadata) {
-                    setError(t('session.sharing.failedToDecrypt'));
+                    setProblem({ kind: 'error', reason: t('session.sharing.failedToDecrypt') });
                     setIsLoading(false);
                     return;
                 }
@@ -469,7 +473,7 @@ export default memo(function PublicShareViewerScreen() {
                 );
                 if (!isCurrentLoad()) return;
                 if (!normalized) {
-                    setError(t('session.sharing.failedToDecrypt'));
+                    setProblem({ kind: 'error', reason: t('session.sharing.failedToDecrypt') });
                     setIsLoading(false);
                     return;
                 }
@@ -489,9 +493,12 @@ export default memo(function PublicShareViewerScreen() {
                 setIsLoading(false);
                 return;
             }
-        } catch {
+        } catch (cause) {
             if (!isCurrentLoad()) return;
-            setError(t('errors.operationFailed'));
+            const failure = readHomeTransportFailure(cause);
+            setProblem(failure
+                ? { kind: 'unavailable', code: failure }
+                : { kind: 'error', reason: t('errors.operationFailed') });
             setIsLoading(false);
         }
     }, [authHeader, tokenParam]);
@@ -601,28 +608,38 @@ export default memo(function PublicShareViewerScreen() {
         );
     }
 
-    if (error) {
-        return (
-            <View style={styles.center}>
-                <Icon
-                    name={errorKind === 'metadata_privacy_upgrade_required' ? 'clock' : 'warning-circle'}
-                    size={64}
-                    color={errorKind === 'metadata_privacy_upgrade_required' ? theme.colors.text.secondary : theme.colors.state.danger.foreground}
+    if (problem) {
+        const goHome = { label: t('teams.entry.returnToHappier'), onPress: () => router.replace('/') };
+        if (problem.kind === 'unavailable') {
+            return (
+                <SurfaceStateCard
+                    testID="public-share-home-unavailable"
+                    kind="unavailable"
+                    title={t('welcome.serverUnavailableTitle')}
+                    diagnosticCode={problem.code}
+                    accessibilitySemantics="status"
+                    action={{
+                        testID: 'public-share-retry',
+                        label: t('common.retry'),
+                        onPress: () => { void load(consentedRef.current); },
+                    }}
+                    secondaryAction={goHome}
                 />
-                <ItemList presentation="grouped">
-                    <ItemGroup>
-                        <Item
-                            title={errorKind === 'metadata_privacy_upgrade_required'
-                                ? t('shareSheet.publicLink.ownerUpdateRequired')
-                                : errorKind === 'transcript_unavailable'
-                                ? t('externalSessions.sharingTranscriptUnavailableTitle')
-                                : t('common.error')}
-                            subtitle={error}
-                            showChevron={false}
-                        />
-                    </ItemGroup>
-                </ItemList>
-            </View>
+            );
+        }
+        const title = problem.kind === 'metadata_privacy_upgrade_required'
+            ? t('shareSheet.publicLink.ownerUpdateRequired')
+            : problem.kind === 'transcript_unavailable'
+                ? t('externalSessions.sharingTranscriptUnavailableTitle')
+                : problem.kind === 'gone' ? problem.reason : t('common.error');
+        return (
+            <SurfaceStateCard
+                kind={problem.kind === 'metadata_privacy_upgrade_required' ? 'warning' : 'error'}
+                title={title}
+                reason={problem.kind === 'gone' ? undefined : problem.reason}
+                accessibilitySemantics="status"
+                action={goHome}
+            />
         );
     }
 

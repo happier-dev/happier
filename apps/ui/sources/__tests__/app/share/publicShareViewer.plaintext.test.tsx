@@ -67,8 +67,9 @@ vi.mock('@/sync/encryption/publicShareEncryption', () => ({
     decryptDataKeyFromPublicShare: decryptDataKeyFromPublicShareSpy,
 }));
 
+let authCredentials: { token: string } | null;
 vi.mock('@/auth/context/AuthContext', () => ({
-    useAuth: () => ({ credentials: { token: 'auth-token' } }),
+    useAuth: () => ({ credentials: authCredentials }),
 }));
 
 
@@ -116,6 +117,7 @@ describe('PublicShareViewerScreen (plaintext)', () => {
         PublicShareViewerScreen = (await import('@/app/(app)/share/[token]')).default;
     }, 180_000);
     beforeEach(() => {
+        authCredentials = { token: 'auth-token' };
         routeState.reset();
         serverFetchSpy.mockReset();
         decryptDataKeyFromPublicShareSpy.mockReset();
@@ -132,6 +134,26 @@ describe('PublicShareViewerScreen (plaintext)', () => {
         expect(transcriptListSpy).not.toHaveBeenCalled();
         expect(decryptDataKeyFromPublicShareSpy).not.toHaveBeenCalled();
         expect(serverFetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('offers Retry for an unavailable Home and replays the share read', async () => {
+        authCredentials = null;
+        serverFetchSpy
+            .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+            .mockResolvedValueOnce(Response.json({ error: 'gone' }, { status: 404 }));
+        const screen = await renderScreen(React.createElement(PublicShareViewerScreen));
+        try {
+            await flushHookEffects();
+            expect(screen.findByTestId('public-share-home-unavailable')).not.toBeNull();
+            await screen.pressByTestIdAsync('public-share-retry');
+            expect(screen.getTextContent()).toContain('session.sharing.shareNotFound');
+            expect(screen.findByTestId('public-share-home-unavailable')).toBeNull();
+            for (const [, init] of serverFetchSpy.mock.calls) {
+                expect(new Headers(init?.headers).has('Authorization')).toBe(false);
+            }
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('resolves the concrete web path token when Expo exposes its static route placeholder', async () => {

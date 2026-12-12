@@ -67,6 +67,7 @@ let restoreLocks: (() => void) | undefined;
 let home: Readonly<{ id: string; serverUrl: string }>;
 let token: string;
 let claimResponse: unknown;
+let claimStatus: number;
 let failRecovery = false;
 let request: ReturnType<typeof vi.fn<typeof import('@/utils/system/runtimeFetch')['runtimeFetch']>>;
 let clearCustody: MockInstance<typeof import('@/auth/storage/tokenStorage')['TokenStorage']['clearPendingExternalAuth']>;
@@ -85,12 +86,13 @@ beforeEach(async () => {
     const fixture = createDirectoryHttpFixture();
     token = fixture.token;
     claimResponse = { token };
+    claimStatus = 200;
     request = vi.fn(async (input, init) => {
         const url = new URL(String(input));
         if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return json({});
         if (url.pathname === '/v1/auth/mtls/claim') {
             expect(url.origin).toBe(home.serverUrl);
-            return json(claimResponse);
+            return json(claimResponse, claimStatus);
         }
         if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
             const requestedHome = homes.find((candidate) => candidate.serverUrl === url.origin);
@@ -200,6 +202,30 @@ describe('MtlsCallbackScreen', () => {
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
         expect(getActiveServerUrl()).toBe('https://other.example.test');
     });
+    it('carries the Home’s certificate refusal to the shared problem state', async () => {
+        claimResponse = { error: 'account-disabled' };
+        claimStatus = 403;
+        await mountRoute();
+        await vi.waitFor(() => expect(screen?.findByTestId('mtls-callback-problem') ?? null).not.toBeNull());
+        expect(screen?.getTextContent()).toContain('errors.accountDisabled');
+        expect(login).not.toHaveBeenCalled();
+        expect(boundary.replace).not.toHaveBeenCalled();
+        expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
+    });
+    it('shows an unreachable Home after a failed certificate claim without resending the code', async () => {
+        const answer = request.getMockImplementation();
+        request.mockImplementation(async (input, init) => {
+            if (new URL(String(input)).pathname === '/v1/auth/mtls/claim') throw new TypeError('Failed to fetch');
+            if (!answer) throw new Error('Missing fixture Home');
+            return answer(input, init);
+        });
+        await mountRoute();
+        await vi.waitFor(() => expect(screen?.getTextContent()).toContain('welcome.serverUnavailableTitle'));
+        expect(claimCalls()).toHaveLength(1);
+        expect(boundary.replace).not.toHaveBeenCalled();
+        expect(login).not.toHaveBeenCalled();
+    });
+
     it('rejects an unexpected Team admission reference on an ordinary Home callback', async () => {
         boundary.params.admissionReference = 'mtls-admission-1';
         await mountRoute();

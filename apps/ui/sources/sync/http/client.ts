@@ -14,6 +14,7 @@ import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { classifyEndpointResponse } from '@/sync/runtime/connectivity/classifyEndpointResponse';
 import { sanitizeEndpointErrorMessage } from '@/sync/runtime/connectivity/sanitizeEndpointErrorMessage';
+import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import {
     peekServerReachabilityScope,
     reportServerReachabilityProbeResult,
@@ -30,7 +31,7 @@ import {
 } from './accountStoredContentCompatibility';
 import { resolveActiveServerRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { getActiveServerHomeCarrier } from '@/sync/domains/server/serverRuntime';
-import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
+import { ServerScopedTransportUnavailableError, type HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { normalizeRequestBodyHeaders } from './requestBodyHeaders';
 import { bindAccountEncryptionObservation, bindCurrentAccountEncryptionObservation, captureAccountEncryptionObservationForHome, matchesAccountEncryptionObservationCredentials, type AccountEncryptionObservationBinding } from './accountEncryptionObservationBinding';
 import { bindHttpConditionalTransportScope } from '@/sync/api/httpConditionalCache';
@@ -225,6 +226,12 @@ export class ServerFetchReadTimeoutError extends Error {
         super('Server recovery read made no progress within the peer-liveness window');
         this.name = 'ServerFetchReadTimeoutError';
     }
+}
+
+export function readHomeTransportFailure(error: unknown) {
+    if (error instanceof ServerScopedTransportUnavailableError) return 'transport_unavailable';
+    if (error instanceof ServerFetchReadTimeoutError) return 'read_timeout';
+    return readServerUnreachableFetchCode(error);
 }
 
 export class ServerFetchReadSupersededError extends Error {
