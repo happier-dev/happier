@@ -6,12 +6,16 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { LayoutChangeEvent } from 'react-native';
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Message } from '@happier-dev/session-core/messages';
+import type { Message, ToolCallMessage } from '@happier-dev/session-core/messages';
+import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installWebLockManagerMock, type WebLockManagerMockHandle } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { TRANSCRIPT_WEB_TOOL_CALL_PREPEND_ANCHOR_TEST_ID_PREFIX } from './viewport/prepend/webTranscriptPrependAnchor';
 
 // The DOM integration lane needs the actual web adapter, as the other real-Legend suites do.
 vi.mock('react-native', async () => ({
@@ -37,6 +41,8 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { createSessionFixture, createSessionMessagesFixture, createPendingMessageFixture, standardCleanup } = await import('@/dev/testkit');
 const { ChatList } = await import('./ChatList');
 const { AppSessionTranscriptSourceProvider } = await import('./source/appSessionTranscriptSource');
+const { listTranscriptApprovalArtifactsForSession } = await import('@/sync/domains/artifacts/approvalArtifacts');
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
 const { RetainedPanelSurface } = await import('@/components/ui/panels/RetainedPanelSurface');
 const { router } = await import('expo-router');
@@ -44,6 +50,7 @@ const { useNewSessionPromptAutomationState } = await import('@/components/sessio
 const { useNewSessionPromptValue } = await import('@/components/sessions/new/hooks/screenModel/newSessionPromptStore');
 const { useNewSessionDraftAutoPersist } = await import('@/components/sessions/new/hooks/useNewSessionDraftAutoPersist');
 const { getSessionDraftSnapshot, writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
 const { useNewSessionBackendTargetState } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionBackendTargetState');
 const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
 const { resolveBackendTargetKeyV2 } = await import('@/agents/backendCatalog/backendTargetKeyV2');
@@ -138,6 +145,7 @@ function RetainedDraftTranscript(props: Readonly<{ session: Session; serverId: s
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 const originalScrollToDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTo');
+const originalScrollByDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollBy');
 type ResizeObserverRecord = Readonly<{ callback: ResizeObserverCallback; elements: Set<Element> }>;
 const resizeObservers = new Set<ResizeObserverRecord>();
 let webLocks: WebLockManagerMockHandle | null = null;
@@ -197,6 +205,69 @@ function readCommittedTranscriptScrollCallbacks(element: Element) {
     throw new Error('The retained transcript renderer is not mounted');
 }
 
+function installTranscriptGeometry(capturedGeometry: boolean, viewportHeight: () => number): void {
+    vi.useFakeTimers();
+    resizeObservers.clear();
+    vi.stubGlobal('ResizeObserver', class {
+        private readonly record: ResizeObserverRecord;
+        constructor(callback: ResizeObserverCallback) {
+            this.record = { callback, elements: new Set() };
+            resizeObservers.add(this.record);
+        }
+        observe(target: Element) {
+            resizeObservers.add(this.record);
+            this.record.elements.add(target);
+        }
+        unobserve(target: Element) { this.record.elements.delete(target); }
+        disconnect() { this.record.elements.clear(); resizeObservers.delete(this.record); }
+    });
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => Number(setTimeout(() => callback(Date.now()), 16)));
+    vi.stubGlobal('cancelAnimationFrame', (handle: number) => clearTimeout(handle));
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this.closest('[data-retained-hidden="true"]')) {
+            return { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, toJSON: () => ({}) };
+        }
+        if (this.matches('[data-testid="plugin-message-actions-overflow-menu"]')) {
+            return new DOMRect(48, 100, 28, 28);
+        }
+        const style = window.getComputedStyle(this);
+        const viewport = ['auto', 'scroll'].includes(style.overflowY) || ['auto', 'scroll'].includes(style.overflow);
+        const capturedRowHeights = {
+            'df33-prompt': 122, 'df33-reply': 62, 'df33-followup': 46, 'df33-empty': 1,
+        };
+        const message = this.matches('[data-testid^="transcript-message-"]')
+            ? this : this.querySelector('[data-testid^="transcript-message-"]');
+        const messageId = message?.getAttribute('data-testid')?.replace('transcript-message-', '');
+        const rowHeight = capturedGeometry
+            ? capturedRowHeights[messageId as keyof typeof capturedRowHeights] ?? 0
+            : message ? 96.375 : 0;
+        const height = viewport ? viewportHeight() : rowHeight;
+        const width = capturedGeometry ? 1170 : 800;
+        return { x: 0, y: 0, width, height, top: 0, left: 0, right: width, bottom: height, toJSON: () => ({}) };
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.closest('[data-retained-hidden="true"]') ? 0 : viewportHeight();
+    });
+    // RN Web's UIManager.measure reads border-box offsets; Legend's DOM
+    // artifact instead reads getBoundingClientRect directly.
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.getBoundingClientRect().height;
+    });
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.getBoundingClientRect().width;
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.closest('[data-retained-hidden="true"]') ? 0 : capturedGeometry ? 1170 : 800;
+    });
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.closest('[data-retained-hidden="true"]') ? 0 : capturedGeometry ? 280 : 600;
+    });
+    Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, writable: true, value: () => undefined });
+    Object.defineProperty(HTMLElement.prototype, 'scrollBy', { configurable: true, writable: true,
+        value(this: HTMLElement, options: ScrollToOptions) { this.scrollTop += options.top ?? 0; },
+    });
+}
+
 afterEach(async () => {
     await act(async () => root?.unmount());
     root = null;
@@ -211,9 +282,162 @@ afterEach(async () => {
     webLocks = null;
     if (originalScrollToDescriptor) Object.defineProperty(HTMLElement.prototype, 'scrollTo', originalScrollToDescriptor);
     else Reflect.deleteProperty(HTMLElement.prototype, 'scrollTo');
+    if (originalScrollByDescriptor) Object.defineProperty(HTMLElement.prototype, 'scrollBy', originalScrollByDescriptor);
+    else Reflect.deleteProperty(HTMLElement.prototype, 'scrollBy');
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+});
+
+describe('Work tool visibility in the mounted Session transcript', () => {
+    async function openTranscript(toolCalls: 'shown' | 'hidden', withCredentialAsk = false) {
+        const serverId = await homes.addHome({
+            name: 'Work preference', serverUrl: 'https://work-visibility.test', accountId: 'work-account',
+        });
+        homes.answer(serverId, '/v2/cursor', { body: { cursor: '0' } });
+        const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+        await restoreConnectionToActiveServer({ token: homes.findByServerUrl('https://work-visibility.test')!.token! });
+        installTranscriptGeometry(false, () => 1_000);
+
+        const createTool = (id: string, createdAt: number, tool: Partial<ToolCallMessage['tool']>): ToolCallMessage => ({
+            kind: 'tool-call', id, seq: createdAt, localId: null, createdAt, children: [],
+            tool: {
+                id, name: 'Read', state: 'completed', input: { file_path: '/repo/ordinary.ts' },
+                createdAt, startedAt: createdAt, completedAt: createdAt + 1, description: null, ...tool,
+            },
+        });
+        const messages: Message[] = [
+            { kind: 'user-text', id: 'work-start', seq: 1, localId: null, createdAt: 1, text: 'Prepare the release.' },
+            createTool('ordinary-read', 2, {}),
+            createTool('needs-approval', 3, {
+                name: 'Write', state: 'running', input: { file_path: '/repo/release.md', content: 'ready' },
+                permission: { id: 'write-approval', status: 'pending' }, completedAt: null,
+            }),
+            createTool('needs-answer', 4, {
+                name: 'AskUserQuestion', state: 'running', completedAt: null,
+                input: { questions: [{ question: 'Where should this ship?', header: 'Destination', multiSelect: false,
+                    options: [{ label: 'Preview', description: 'Use Preview' }, { label: 'Stable', description: 'Use Stable' }] }] },
+                permission: { id: 'destination-question', kind: 'user_action', status: 'pending' },
+            }),
+            { kind: 'agent-text', id: 'work-answer', seq: 5, localId: null, createdAt: 5, text: 'The release draft is ready.' },
+            { kind: 'user-text', id: 'next-turn', seq: 6, localId: null, createdAt: 6, text: 'Check the release date.' },
+            createTool('next-read', 7, {}),
+        ];
+        const base = createSessionFixture({ id: 'work-visibility', serverId, active: true });
+        const credentialMessage = 'work-credential-tool';
+        const credentialArgs = { purpose: 'Read the release log', delivery: { kind: 'session_commands', variable: 'RELEASE_TOKEN' } };
+        const credentialToolName = 'mcp__happier__action_execute';
+        const credentialToolInput = { actionId: SECRET_REQUEST_ACTION_ID_V1, input: credentialArgs };
+        const approvalRequests = withCredentialAsk ? (() => {
+            messages.push(createTool(credentialMessage, 8, {
+                name: credentialToolName, input: credentialToolInput, state: 'running', completedAt: null,
+            }));
+            const approval = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 8, updatedAtMs: 8,
+                createdBy: { surface: 'agent', sessionId: base.id }, requestedSurface: 'agent',
+                actionId: SECRET_REQUEST_ACTION_ID_V1, actionArgs: credentialArgs, summary: 'Provide the release token',
+                preview: { actionId: SECRET_REQUEST_ACTION_ID_V1, actionArgs: credentialArgs,
+                    confidentialInputs: { kind: 'action_inputs', paths: ['value'] } },
+                origin: { kind: 'transcript_tool_call', sessionId: base.id, messageId: credentialMessage,
+                    toolCallId: credentialMessage, toolName: credentialToolName, toolInput: credentialToolInput },
+                executionOriginV1: { v: 1, authority: 'present_user', surface: 'agent', caller: { kind: 'host' },
+                    serverId, serverIdentityId: serverId, sessionId: base.id, machineId: 'work-machine',
+                    target: { kind: 'session', sessionId: base.id }, actionId: SECRET_REQUEST_ACTION_ID_V1,
+                    requestId: 'work-credential-request' } });
+            return listTranscriptApprovalArtifactsForSession([{
+                id: 'work-credential-approval', title: approval.summary, isDecrypted: true,
+                header: buildApprovalRequestArtifactHeaderV1(approval), body: JSON.stringify(approval),
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 8, updatedAt: 8,
+            }], { serverId, sessionId: base.id });
+        })() : [];
+        if (withCredentialAsk) expect(approvalRequests).toHaveLength(1);
+        const session = createSessionFixture({ ...base,
+            metadata: { ...base.metadata!, work: { viewPreferences: { toolCalls } } },
+        });
+        storage.setState({
+            sessions: { [session.id]: session },
+            sessionMessages: { [session.id]: createSessionMessagesFixture({
+                messageIdsOldestFirst: messages.map(message => message.id),
+                messagesById: Object.fromEntries(messages.map(message => [message.id, message])),
+                isLoaded: true,
+            }) },
+            profileScope: { serverId, accountId: 'work-account' },
+            settings: { ...storage.getState().settings, transcriptGroupingMode: 'turns', transcriptGroupToolCalls: false,
+                ...(withCredentialAsk ? { permissionPromptSurface: 'composer' as const } : {}) },
+        });
+        const transcript = document.createElement('div');
+        container = transcript;
+        document.body.appendChild(transcript);
+        root = createRoot(transcript);
+        await act(async () => {
+            root?.render(<AppSessionTranscriptSourceProvider sessionId={session.id} serverId={serverId}>
+                <ChatList session={session} sessionSurfaceKey="work-visibility" approvalRequests={approvalRequests}
+                    onEditPendingMessage={() => {}} />
+            </AppSessionTranscriptSourceProvider>);
+        });
+        for (let pass = 0; pass < 8; pass++) {
+            await act(async () => { flushResizeObservers(); await vi.runOnlyPendingTimersAsync(); });
+        }
+        const hasRow = (id: string) => transcript.querySelector(
+            `[data-testid="transcript-message-${id}"],[data-testid="${TRANSCRIPT_WEB_TOOL_CALL_PREPEND_ANCHOR_TEST_ID_PREFIX}${id}"]`,
+        ) !== null;
+        expect(hasRow('work-start')).toBe(true);
+        expect(hasRow('work-answer')).toBe(true);
+        return { hasRow, transcript };
+    }
+
+    it('renders the ordinary step and actionable rows in a Shown transcript', async () => {
+        const { hasRow } = await openTranscript('shown');
+        expect(hasRow('ordinary-read')).toBe(true);
+        expect(hasRow('next-read')).toBe(true);
+        expect(hasRow('needs-approval')).toBe(true);
+        expect(hasRow('needs-answer')).toBe(true);
+    });
+
+    it('keeps actionable rows visible when Work hides ordinary tool steps', async () => {
+        const { hasRow } = await openTranscript('hidden');
+        expect(hasRow('needs-approval')).toBe(true);
+        expect(hasRow('needs-answer')).toBe(true);
+        expect(hasRow('ordinary-read')).toBe(false);
+    });
+
+    it('keeps the confidential approval pointer attached to its tool in Shown', async () => {
+        const { hasRow, transcript } = await openTranscript('shown', true);
+        expect(hasRow('work-credential-tool')).toBe(true);
+        expect(transcript.querySelector('[data-testid="approval-pending-pointer"]')).not.toBeNull();
+    });
+
+    it.fails('keeps the confidential approval pointer visible in Hidden (Presets and Crews U10, F2)', async () => {
+        const { hasRow, transcript } = await openTranscript('hidden', true);
+        expect(hasRow('ordinary-read')).toBe(false);
+        expect(hasRow('work-credential-tool')).toBe(true);
+        expect(transcript.querySelector('[data-testid="approval-pending-pointer"]')).not.toBeNull();
+    });
+
+    it('reveals only the selected turn through its menu without persisting the disclosure', async () => {
+        const { hasRow, transcript } = await openTranscript('hidden');
+        expect(hasRow('ordinary-read')).toBe(false);
+        const find = (testId: string) => {
+            const element = document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+            if (!element) throw new Error(`The transcript did not render ${testId}`);
+            return element;
+        };
+        const getMutations = () => homes.requests.filter(({ method, path }) =>
+            method !== 'GET' && /\/sessions?\//.test(path));
+        const existingMutations = getMutations();
+        await act(async () => find('transcript-message-actions-opener:work-start').focus());
+        const row = find('transcript-message-actions:work-start');
+        const overflow = row.querySelector<HTMLElement>('[data-testid="plugin-message-actions-overflow"]');
+        if (!overflow) throw new Error('The transcript did not render the message overflow menu');
+        await act(async () => overflow.click());
+        await act(async () => { flushResizeObservers(); await vi.runOnlyPendingTimersAsync(); });
+        await act(async () => find('transcript-message-showSteps:work-start').click());
+        await act(async () => { flushResizeObservers(); await vi.runOnlyPendingTimersAsync(); });
+        expect(transcript.textContent).toContain('The release draft is ready.');
+        const group = transcript.querySelector<HTMLElement>('[data-testid="transcript-item-toolCalls:turn:work-start:ordinary-read#header"]');
+        expect(group).not.toBeNull();
+        expect(hasRow('next-read')).toBe(false);
+        expect(getMutations()).toEqual(existingMutations);
+    });
 });
 
 describe('completed connected-Agent transcript', () => {
@@ -228,62 +452,11 @@ describe('completed connected-Agent transcript', () => {
         const serverId = await homes.addHome({ name: 'DF33', serverUrl: 'https://df33.test', accountId: 'df33-account' });
         homes.answer(serverId, '/v2/cursor', { body: { cursor: '0' } });
         const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
-        await restoreConnectionToActiveServer({ token: homes.findByServerUrl('https://df33.test')!.token! });
-        vi.useFakeTimers();
-        resizeObservers.clear();
-        vi.stubGlobal('ResizeObserver', class {
-            private readonly record: ResizeObserverRecord;
-            constructor(callback: ResizeObserverCallback) {
-                this.record = { callback, elements: new Set() };
-                resizeObservers.add(this.record);
-            }
-            observe(target: Element) {
-                resizeObservers.add(this.record);
-                this.record.elements.add(target);
-            }
-            unobserve(target: Element) { this.record.elements.delete(target); }
-            disconnect() { this.record.elements.clear(); resizeObservers.delete(this.record); }
-        });
-        vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => Number(setTimeout(() => callback(Date.now()), 16)));
-        vi.stubGlobal('cancelAnimationFrame', (handle: number) => clearTimeout(handle));
+        const credentials = { token: homes.findByServerUrl('https://df33.test')!.token! };
+        await restoreConnectionToActiveServer(credentials);
+        await prepareSessionDraftPersistenceStorage();
         let viewportHeight = capturedGeometry ? 280 : 600;
-        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-            if (this.closest('[data-retained-hidden="true"]')) {
-                return { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, toJSON: () => ({}) };
-            }
-            const style = window.getComputedStyle(this);
-            const viewport = ['auto', 'scroll'].includes(style.overflowY) || ['auto', 'scroll'].includes(style.overflow);
-            const capturedRowHeights = {
-                'df33-prompt': 122, 'df33-reply': 62, 'df33-followup': 46, 'df33-empty': 1,
-            };
-            const message = this.matches('[data-testid^="transcript-message-"]')
-                ? this : this.querySelector('[data-testid^="transcript-message-"]');
-            const messageId = message?.getAttribute('data-testid')?.replace('transcript-message-', '');
-            const rowHeight = capturedGeometry
-                ? capturedRowHeights[messageId as keyof typeof capturedRowHeights] ?? 0
-                : message ? 96.375 : 0;
-            const height = viewport ? viewportHeight : rowHeight;
-            const width = capturedGeometry ? 1170 : 800;
-            return { x: 0, y: 0, width, height, top: 0, left: 0, right: width, bottom: height, toJSON: () => ({}) };
-        });
-        vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
-            return this.closest('[data-retained-hidden="true"]') ? 0 : viewportHeight;
-        });
-        // RN Web's UIManager.measure reads border-box offsets; Legend's DOM
-        // artifact instead reads getBoundingClientRect directly.
-        vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
-            return this.getBoundingClientRect().height;
-        });
-        vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
-            return this.getBoundingClientRect().width;
-        });
-        vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
-            return this.closest('[data-retained-hidden="true"]') ? 0 : capturedGeometry ? 1170 : 800;
-        });
-        vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
-            return this.closest('[data-retained-hidden="true"]') ? 0 : capturedGeometry ? 280 : 600;
-        });
-        Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, writable: true, value: () => undefined });
+        installTranscriptGeometry(capturedGeometry, () => viewportHeight);
         const messages: readonly Message[] = [
             { kind: 'user-text', id: 'df33-prompt', seq: 1, localId: null, createdAt: 1,
                 text: 'Please reply with exactly: Ready to talk. Do not use tools or change any files.' },
@@ -305,9 +478,10 @@ describe('completed connected-Agent transcript', () => {
         document.body.appendChild(container);
         root = createRoot(container);
         const commits = { current: 0 };
-        await act(async () => {
-            root?.render(<RetainedDraftTranscript session={session} serverId={serverId} commits={commits} />);
-        });
+        const renderRetainedTranscript = () => root?.render(<InjectedAuthProvider credentials={credentials}>
+            <RetainedDraftTranscript session={session} serverId={serverId} commits={commits} />
+        </InjectedAuthProvider>);
+        await act(async () => { renderRetainedTranscript(); });
         for (let pass = 0; pass < 8; pass++) {
             await act(async () => { flushResizeObservers(); await vi.runOnlyPendingTimersAsync(); });
         }
@@ -384,7 +558,7 @@ describe('completed connected-Agent transcript', () => {
                     // R56's SessionView also publishes a fresh edit closure as
                     // its composer state changes. Keep that real parent→row-host
                     // path alongside the child measurement-driven renders.
-                    root?.render(<RetainedDraftTranscript session={session} serverId={serverId} commits={commits} />);
+                    renderRetainedTranscript();
                 });
                 for (let pass = 0; pass < 8; pass++) {
                     await act(async () => { flushResizeObservers(); await vi.runOnlyPendingTimersAsync(); });
