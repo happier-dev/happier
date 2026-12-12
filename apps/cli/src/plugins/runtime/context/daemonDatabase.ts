@@ -1040,7 +1040,11 @@ function createTransactionDeadline(params: Readonly<{
     });
 }
 
-type ReadDatabaseGrowthAllowance = (committedBytes?: number) => Promise<number | null>;
+type DatabaseGrowthAllowance = Readonly<{
+    availableBytes: number;
+    limitedBy: 'machineDiskReserve' | 'pluginQuota';
+}>;
+type ReadDatabaseGrowthAllowance = (committedBytes?: number) => Promise<DatabaseGrowthAllowance | null>;
 type HostDatabaseAccess = Readonly<{
     entry: DatabaseEntry;
     limits: PluginDaemonDatabaseLimits;
@@ -1425,11 +1429,12 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
         try {
             const census = await readCensus(signal);
             let maximumPluginDatabaseBytes = limits.maximumDatabaseBytes;
+            let growthAllowance: DatabaseGrowthAllowance | null | undefined;
             if (readGrowthAllowance) {
                 // Charge peers that reserve growth while the capacity sample is pending.
                 const committedBytes = aggregatePluginDatabaseBytes(entries.values(), census);
-                const growthBytes = await raceWithAbort(readGrowthAllowance(committedBytes), signal) ?? 0;
-                maximumPluginDatabaseBytes = committedBytes + growthBytes;
+                growthAllowance = await raceWithAbort(readGrowthAllowance(committedBytes), signal);
+                maximumPluginDatabaseBytes = committedBytes + (growthAllowance?.availableBytes ?? 0);
             }
             // A concurrent writer may have grown a different database. Count its
             // pages while it remains active, without accounting after each statement.
@@ -1444,6 +1449,12 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
                 totalBytes += Math.max(0, captured.pageBytes - (captured.peer.pageBytes ?? 0));
             }
             if (totalBytes > maximumPluginDatabaseBytes) {
+                if (growthAllowance?.limitedBy === 'machineDiskReserve') {
+                    fail('daemon_database_quota_exceeded', 'There is not enough free space above the Machine disk reserve. Free up space on the database volume or adjust the reserve in Machine storage settings, then retry.');
+                }
+                if (growthAllowance === null) {
+                    fail('daemon_database_quota_exceeded', 'The Machine could not check available space on the database volume. Check that the volume is available, then retry.');
+                }
                 fail('daemon_database_quota_exceeded', 'Plugin daemon databases exceed the aggregate byte budget');
             }
             // Publish growth before yielding. Reclaim it after observed rollback

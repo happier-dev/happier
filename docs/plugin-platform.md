@@ -3766,7 +3766,9 @@ fixed-byte or percentage reserve. It checks the resulting headroom against
 growth across the plugin's databases before SQLite writes dirty pages to the
 WAL. Transactions that reuse existing pages skip the capacity read. At or below
 reserve, prepared stores serve reads and
-non-growth deletion. Growth reports `daemon_database_quota_exceeded`. If initial
+non-growth deletion. Growth reports `daemon_database_quota_exceeded`. If the
+Machine reserve limits a write, the error explains how to free space on the
+database volume or adjust the reserve in Machine storage settings. If initial
 schema creation for an empty declaration needs unavailable growth, preparation
 defers that schema until the database is opened. Existing migration histories
 and incumbent checks still apply. Unknown policy or capacity at preparation

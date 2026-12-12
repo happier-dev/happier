@@ -160,12 +160,12 @@ describe('plugin daemon database owner', () => {
         }
     }, sequentialWorkerTestTimeoutMs);
 
-    it('reserves percentage disk headroom and enforces growth at the byte budget', async () => {
+    it('reports the Machine reserve on a large and nearly full disk and preserves recovery', async () => {
         const { createMachinePluginDaemonDatabaseLimitsPolicy } = await import('./daemonDatabaseLimitsPolicy');
         const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
         const home = await makeHappyHome();
         let reads = 0;
-        const totalBytes = 1_000 * 1024 * 1024;
+        const totalBytes = 1_888_429_338_624;
         const reservedBytes = Math.floor(0.1 * totalBytes);
         let freeBytes = reservedBytes + 144 * 1024 * 1024;
         const expectedBudget = freeBytes - reservedBytes;
@@ -192,8 +192,8 @@ describe('plugin daemon database owner', () => {
             const readsBeforeWrites = reads;
             await database.execute('INSERT INTO events VALUES (0, zeroblob(136314880))');
             // A new sample includes the space consumed by the first commit.
-            freeBytes = reservedBytes + 8 * 1024 * 1024;
-            await expect(database.execute('INSERT INTO events VALUES (1, zeroblob(16777216))')).rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
+            freeBytes = 103_355_351_040;
+            await expect(database.execute('INSERT INTO events VALUES (1, zeroblob(16777216))')).rejects.toMatchObject({ code: 'daemon_database_quota_exceeded', message: expect.stringMatching(/disk reserve.*free up space.*Machine storage settings/i) });
             expect(await database.query('SELECT COUNT(*) AS count FROM events')).toEqual([{ count: 1 }]);
             expect(reads - readsBeforeWrites).toBe(2);
             freeBytes = reservedBytes + 64 * 1024 * 1024;
@@ -209,11 +209,11 @@ describe('plugin daemon database owner', () => {
             expect.soft(controlReplies).toHaveLength(20); // BEGIN and COMMIT only.
             const readsBeforeReopen = reads;
             await host.close();
-            freeBytes = Math.floor(reservedBytes / 2);
+            freeBytes = 1024 * 1024;
             host = createStablePluginDaemonDatabaseHost({ paths, daemonDatabaseLimits: policy });
             await host.prepare(input);
             const reopened = await host.bind(input).database('main', definition);
-            await expect(reopened.execute('INSERT INTO events VALUES (1, zeroblob(1048576))')).rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
+            await expect(reopened.execute('INSERT INTO events VALUES (1, zeroblob(1048576))')).rejects.toMatchObject({ code: 'daemon_database_quota_exceeded', message: expect.stringMatching(/disk reserve.*free up space.*Machine storage settings/i) });
             await reopened.execute('DELETE FROM events');
             expect(await reopened.query('SELECT COUNT(*) AS count FROM events')).toEqual([{ count: 0 }]);
             expect(reads - readsBeforeReopen).toBe(2);
@@ -938,7 +938,7 @@ describe('plugin daemon database owner', () => {
             isOccurrenceCurrent: () => true,
             limits,
             ...(peerState === 'committed peer' ? {
-                readGrowthAllowance: async () => growthAllowance,
+                readGrowthAllowance: async () => ({ availableBytes: growthAllowance, limitedBy: 'pluginQuota' }),
             } : {}),
             declarations: [
                 { id: 'alpha', migrations: [{ version: 1, id: 'create-alpha' }], incumbentQueryFixtureId: 'alpha-v1' },

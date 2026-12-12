@@ -102,7 +102,7 @@ describe('Machine retained database allocation', () => {
         const resolved = await policy.resolvePluginLimits('happier.telemetry', context);
         expect(resolved?.maximumDatabaseBytes).toBe(512 * 1024 * 1024);
         expect(resolved?.protocolMaximumDatabaseBytes).toBe(512 * 1024 * 1024);
-        expect(await resolved?.readGrowthAllowance?.(400 * 1024 * 1024)).toBe(112 * 1024 * 1024);
-        expect(await resolved?.readGrowthAllowance?.(512 * 1024 * 1024)).toBe(0);
+        expect(await resolved?.readGrowthAllowance?.(400 * 1024 * 1024)).toEqual({ availableBytes: 112 * 1024 * 1024, limitedBy: 'pluginQuota' });
+        expect(await resolved?.readGrowthAllowance?.(512 * 1024 * 1024)).toEqual({ availableBytes: 0, limitedBy: 'pluginQuota' });
     });
 });

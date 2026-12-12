@@ -56,11 +56,14 @@ export function createMachinePluginDaemonDatabaseLimitsPolicy(dependencies: Read
                     ...limits,
                     maximumDatabaseBytes,
                     protocolMaximumDatabaseBytes: maximumDatabaseBytes,
-                    readGrowthAllowance: (committedBytes = context.retainedBytes) => allocate(0).then(growth => growth === null
-                        ? null
-                        : analyticsCap === undefined
-                            ? growth
-                            : Math.min(growth, Math.max(0, analyticsCap - committedBytes))),
+                    readGrowthAllowance: async (committedBytes = context.retainedBytes) => {
+                        const diskHeadroom = await allocate(0);
+                        if (diskHeadroom === null) return null;
+                        const analyticsHeadroom = analyticsCap === undefined ? Infinity : Math.max(0, analyticsCap - committedBytes);
+                        return analyticsHeadroom < diskHeadroom
+                            ? { availableBytes: analyticsHeadroom, limitedBy: 'pluginQuota' }
+                            : { availableBytes: diskHeadroom, limitedBy: 'machineDiskReserve' };
+                    },
                 };
             });
         },
