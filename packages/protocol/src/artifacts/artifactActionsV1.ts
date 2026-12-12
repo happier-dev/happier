@@ -42,7 +42,7 @@ const subject = z.strictObject({ artifactId: z.string().check(z.minLength(1)) })
 const linkAudience = { audience: z.optional(z.enum(['anonymous', 'signed_in'])) };
 const cloudSelection = { cloudDestination: z.optional(z.lazy(() => CloudDesignPreviewDestinationV1Schema)) };
 const publicLinkScope = z.strictObject({ ...subject.shape, ...linkAudience, ...cloudSelection });
-const anonymousCloudLink = z.refine((value: z.infer<typeof publicLinkScope>) =>
+const anonymousCloudLink = z.refine<z.infer<typeof publicLinkScope>>(value =>
   value.audience !== 'signed_in' || value.cloudDestination === undefined, { message: 'Cloud publication requires an anonymous link' });
 export const ArtifactPublicLinkListInputV1Schema = publicLinkScope.check(anonymousCloudLink);
 const acknowledgement = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { revision: ArtifactRevisionV1Schema }));

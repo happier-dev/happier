@@ -334,6 +334,7 @@ export type ArtifactsActionResultById = {
     };
     readonly "artifact.public_link.list": {
         publicShares: ActionDtoShape_3f3a2f548ec84c5e[];
+        unsplashPhotoDelivery?: 'embedded' | 'linked_unsplash' | undefined;
     };
     readonly "artifact.public_link.revoke": {
         artifactId: string;
