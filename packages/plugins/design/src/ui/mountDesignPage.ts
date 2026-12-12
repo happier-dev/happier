@@ -61,17 +61,17 @@ export async function mountDesignPage(context: RenderContext) {
     let retryAction: (() => void) | undefined;
     let retryOpen: (() => void) | undefined;
     let presentation: AbortController | undefined;
-    retry.textContent = 'Retry';
     retry.addEventListener('click', () => retryAction?.());
 
     /** The one page status line; the hosted shell's stylesheet places it (centred first paint, or a toast over a page). */
-    function showStatus(message: string, recovery?: () => void, busy = false) {
+    function showStatus(message: string, recovery?: () => void, busy = false, actionLabel?: string) {
         presentation?.abort();
         presentation = undefined;
-        status.setAttribute('role', recovery ? 'alert' : 'status');
+        status.setAttribute('role', recovery && !actionLabel ? 'alert' : 'status');
         status.setAttribute('aria-busy', String(busy));
         status.textContent = message;
         retryAction = recovery;
+        retry.textContent = actionLabel ?? 'Retry';
         retry.hidden = !recovery;
     }
 
@@ -169,14 +169,17 @@ export async function mountDesignPage(context: RenderContext) {
         expressionHost, fetchPublicReviewDiscussions,
         socialDraftText: readDesignSocialDraft(launchInput)?.text,
         ...(binary ? { binary } : {}),
-        selfAccountId: accountId, onStatus: (message: string) => {
+        selfAccountId: accountId, onStatus: ((message, action) => {
             if (signal.aborted) return;
             if (message && !readableDesignMessage(message)) {
                 unavailable(new PluginError({ code: message }), retryOpen, 'Could not load a Design feature.');
-            } else {
-                showStatus(message);
+                return;
             }
-        },
+            const run = action ? () => {
+                void action.run().catch(error => unavailable(error, run, 'The copy could not be opened.'));
+            } : undefined;
+            showStatus(message, run, false, action?.label);
+        }) satisfies DesignEditorMountInput['onStatus'],
     };
     function mountWorkEditor(input: Omit<DesignEditorMountInput, keyof typeof baseEditor>) {
         const isArtifact = 'artifactId' in input.opened;
@@ -350,6 +353,7 @@ export async function mountDesignPage(context: RenderContext) {
             detachEditor = mountWorkEditor({
                 element: selected,
                 opened,
+                openWork: artifactId => hostApi.openResource({ kind: 'artifact', artifactId }, options),
                 openRepoShare: source => hostApi.openResource({ kind: 'design_repo_work', presentation: 'share', ...source }, options),
                 openSourceControl: () => hostApi.openResource({
                     kind: 'workspace_source_control', workspaceId: ref.workspaceId, machineId: ref.machineId,

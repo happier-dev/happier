@@ -156,7 +156,7 @@ export type DesignEditorMountInput = Readonly<{
   readHistoricalWork?(revision: ArtifactRevisionV1): Promise<DesignArtifactEditorOpened>;
   chrome: DesignEditorChrome;
   mountedRender?: NonNullable<ReturnType<typeof connectMountedDesignRender>>;
-  onStatus: (message: string) => void;
+  onStatus: (message: string, action?: Readonly<{ label: string; run(): Promise<void> }>) => void;
   presentFailure?(error: PluginError, signal: AbortSignal): Promise<string | undefined>;
   openRepoShare?(source: { ref: DesignRepoRef; name: string; repoSaveBasis: DesignRepoEditorOpened['repoSaveBasis'] }): Promise<void>;
   /** Open another Work in this Studio (the copy Duplicate Work made). */
@@ -911,7 +911,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!isRecord(ref) || typeof ref.artifactId !== 'string') {
         throw new Error('The copy could not be saved to Happier Home.');
       }
-      if (root && !input.signal.aborted) input.onStatus('Copy saved to Happier Home.');
+      const { artifactId } = ref;
+      const openWork = input.openWork;
+      if (root && !input.signal.aborted) {
+        input.onStatus('Copy saved to Happier Home.', openWork ? { label: 'Open', run: () => openWork(artifactId) } : undefined);
+      }
     } finally {
       copyingToHome = false;
       if (root && !input.signal.aborted) render();

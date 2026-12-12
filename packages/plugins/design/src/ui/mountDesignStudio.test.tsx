@@ -584,6 +584,11 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
   expect(Array.from(stagedDrafts[0]!.assets.get(image.assetId)!.bytes)).toEqual(Array.from(image.bytes));
   expect(Object.values(copied.frames[FRAME]!.layerTree.nodes)).toContainEqual({ kind: 'text', text: 'Edit four' });
   expect(repoHeadline(studio.root).textContent).toBe('Edit four');
+  const openCopy = button(studio.root, 'Open');
+  expect(openCopy.hidden).toBe(false);
+  await act(async () => openCopy.click());
+  expect(studio.openResource).toHaveBeenCalledWith({ kind: 'artifact', artifactId: 'draft-copy' }, expect.anything());
+  expect(repoHeadline(studio.root).textContent).toBe('Edit four');
   await act(async () => button(studio.root, 'Refresh').click());
   expect(reads).toBe(2);
   expect(writes).toHaveLength(3);
