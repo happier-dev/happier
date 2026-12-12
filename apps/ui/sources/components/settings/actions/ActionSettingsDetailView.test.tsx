@@ -13,7 +13,6 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -230,6 +229,9 @@ describe('ActionSettingsDetailView', () => {
         };
         administrationTargetSelection.controller.select('machine-a');
         const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+        const { Modal } = await import('@/modal');
+        const confirmation = vi.mocked(Modal.confirm).mockClear();
+        const waived = () => account.persistedSettings.actionsSettingsV1.pluginHostCaptureApprovalWaived;
         account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: {
             v: 1, actions: { 'actions.policy.set': { disabledSurfaces: ['ui'] } },
             pluginHostCaptureApprovalWaived: ['acme.retained'],
@@ -245,6 +247,7 @@ describe('ActionSettingsDetailView', () => {
         expect(storage.getState().settings.actionsSettingsV1.approvalWaivedSurfaces?.['actions.policy.set']).toBeUndefined();
         await React.act(async () => { choose('allowed'); });
         expect(account.settingsWrites).toEqual([]);
+        expect(confirmation).not.toHaveBeenCalled();
         const setAdmission = async (ask: boolean) => {
             await React.act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { ...account.persistedSettings.actionsSettingsV1,
@@ -254,18 +257,22 @@ describe('ActionSettingsDetailView', () => {
             })); });
         };
         await setAdmission(true);
+        confirmation.mockResolvedValueOnce(false);
         await React.act(async () => { choose('allowed'); });
-        await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
-        expect(account.persistedSettings.actionsSettingsV1.pluginHostCaptureApprovalWaived).toEqual(['acme.retained']);
-        await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'reject');
-        expect(account.persistedSettings.actionsSettingsV1.pluginHostCaptureApprovalWaived).toEqual(['acme.retained']);
+        await vi.waitFor(() => expect(confirmation).toHaveBeenCalledTimes(1));
+        expect(account.settingsWrites).toEqual([]);
+        expect(waived()).toEqual(['acme.retained']);
+
+        confirmation.mockResolvedValueOnce(true);
         await React.act(async () => { choose('allowed'); });
-        await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(2));
-        await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[1]!.id, 'approve');
-        await vi.waitFor(() => expect(account.persistedSettings.actionsSettingsV1.pluginHostCaptureApprovalWaived).toEqual(['acme.retained', 'acme.viewer']));
+        await vi.waitFor(() => expect(waived()).toEqual(['acme.retained', 'acme.viewer']));
+        expect(confirmation).toHaveBeenCalledTimes(2);
+        expect(account.artifacts.list()).toEqual([]);
+
         await setAdmission(false);
         await React.act(async () => { choose('ask_first'); });
-        await vi.waitFor(() => expect(account.persistedSettings.actionsSettingsV1.pluginHostCaptureApprovalWaived).toEqual(['acme.retained']));
+        await vi.waitFor(() => expect(waived()).toEqual(['acme.retained']));
+        expect(confirmation).toHaveBeenCalledTimes(2);
     });
 
     // QA-B E9: before the profile's own row is read, the page must not show the Account's values as the profile's.
