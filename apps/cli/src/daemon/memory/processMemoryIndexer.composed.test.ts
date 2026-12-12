@@ -1505,7 +1505,7 @@ describe('Memory process placement composition', () => {
     expect(boundary.children[0]?.closed).toBe(true);
   });
 
-  it('resolves built-in packs through the daemon on first use and after the child exits', async () => {
+  it('uses the same installed embedding pack for indexed transcripts and queries after license recovery and child exit', async () => {
     const localPath = join(home, 'installed-embedding-pack');
     const runtimePath = join(home, 'installed-runtime.mjs');
     await mkdir(localPath);
@@ -1529,8 +1529,26 @@ describe('Memory process placement composition', () => {
       async () => ({ ok: false, code: 'model_pack_license_acceptance_required' }),
     );
     const { DEFAULT_MEMORY_SETTINGS } = await import('@/settings/memorySettings');
+    const { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
+    const { createTestMetadata } = await import('@/testkit/backends/sessionMetadata');
+    const session = createSessionRecordFixture({ id: 'embedded-session', seq: 1, createdAt: 1, updatedAt: 2,
+      encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'machine_1' })) });
+    const axios = (await import('axios')).default;
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (path === `/v2/sessions/${session.id}`) return { status: 200, data: { session } };
+      if (path === `/v1/sessions/${session.id}/messages`) return { status: 200, data: {
+        messages: [{ id: 'embedded-message', seq: 1, createdAt: 1000, updatedAt: 1000, messageRole: 'user',
+          content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Installed pack transcript marker' } } } }],
+        hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+      } };
+      throw new Error(`Unexpected embedding transcript HTTP path: ${path}`);
+    });
     const { connection, boundary } = await setup({ acquireEmbeddingPack }, {
-      enabled: true, indexMode: 'deep', embeddings: { ...DEFAULT_MEMORY_SETTINGS.embeddings, mode: 'preset', presetId: 'balanced' },
+      enabled: true, indexMode: 'deep', backfillPolicy: 'all_history', coveragePolicy: { type: 'full' },
+      deep: { ...DEFAULT_MEMORY_SETTINGS.deep, minChunkMessages: 1 },
+      embeddings: { ...DEFAULT_MEMORY_SETTINGS.embeddings, enabled: true, mode: 'preset', presetId: 'balanced' },
     });
     await connection.removeSessions(['absent']);
     expect(acquireEmbeddingPack).not.toHaveBeenCalled();
@@ -1543,13 +1561,26 @@ describe('Memory process placement composition', () => {
     await expect(connection.embedQuery('recovered')).resolves.toEqual({
       vector: [0.25, 0.5, 0.75], providerKind: 'local_transformers', modelId: installed.modelIdentity,
     });
+    await connection.refresh(session.id);
     expect(acquireEmbeddingPack).toHaveBeenCalledTimes(2);
     await expireChildGrace();
     expect(boundary.children[0]?.closed).toBe(true);
 
     acquireEmbeddingPack.mockResolvedValueOnce(installed);
-    await expect(connection.embedQuery('new child')).resolves.toMatchObject({ modelId: installed.modelIdentity });
+    const queryEmbedding = await connection.embedQuery('new child');
+    if (!queryEmbedding) throw new Error('Expected the new child to reopen the installed pack');
+    expect(queryEmbedding.modelId).toBe(installed.modelIdentity);
     expect(acquireEmbeddingPack).toHaveBeenCalledTimes(3);
+
+    const { openDeepIndexReader } = await import('./deepIndex/deepIndexDb');
+    const { resolveMemoryIndexPaths } = await import('./memoryIndexPaths');
+    const reader = openDeepIndexReader({ dbPath: resolveMemoryIndexPaths().deepDbPath });
+    try {
+      const indexed = reader.search({ query: 'transcript marker', scope: { type: 'global' }, maxResults: 10 });
+      expect(indexed).toMatchObject([{ sessionId: session.id, seqFrom: 1, seqTo: 1 }]);
+      const stored = reader.loadEmbeddings({ provider: queryEmbedding.providerKind, modelId: queryEmbedding.modelId, keys: indexed });
+      expect([...stored.values()].map(vector => Array.from(vector))).toEqual([queryEmbedding.vector]);
+    } finally { reader.close(); }
   });
 
   it('preserves native query ordinals and windows against the same in-process traversal', async () => {
