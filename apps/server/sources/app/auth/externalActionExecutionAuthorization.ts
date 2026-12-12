@@ -1655,6 +1655,8 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
     setupReceiverMachineId?: string;
     /** The bound Machine's own (or custody) key signed this request, not a captured Session or handoff source. */
     boundMachineSigned?: true;
+    /** Current recorded sign-in of the exact bound Machine that signed this own-Account request. */
+    boundMachineSignInId?: string;
     /** The verified root is a foreign spawn on a Restricted Machine. */
     restrictedMachineSpawn?: true;
     /** A physically Restricted installation must also present its scoped sign-in. */
@@ -2613,6 +2615,7 @@ async function verifyCommon(
         where: { id: binding.machineId, accountId: binding.custodianAccountId, installationId: binding.installationId },
         select: {
             accountId: true,
+            signInId: true,
             kind: true,
             accessClass: true,
             revokedAt: true,
@@ -2961,6 +2964,8 @@ async function verifyCommon(
         ...reviewedAdmission,
         ...(setupReceiver ? { setupReceiverMachineId: setupReceiver } : {}),
         ...(boundMachineSigned ? { boundMachineSigned: true as const } : {}),
+        ...(boundMachineSigned && binding.accountId === binding.custodianAccountId && machine.signInId
+            ? { boundMachineSignInId: machine.signInId } : {}),
         ...((binding.restrictedTarget || machine.accessClass === 'restricted') && binding.actionId === 'session.spawn_new'
             && binding.accountId !== binding.custodianAccountId ? { restrictedMachineSpawn: true as const,
             ...(machine.accessClass === 'restricted' ? { restrictedMachineSpawnPhysical: true as const } : {}) } : {}) };
