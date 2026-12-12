@@ -1332,7 +1332,7 @@ describe('Action Spec Registry', () => {
   });
 
   it('exposes user Account mutations as human-decided requests and keeps live secret inputs on their host', () => {
-    for (const actionId of ['account.sessions.signOutEverywhere', 'account.apiTokens.create', 'account.apiTokens.update',
+    for (const actionId of ['account.apiTokens.create', 'account.apiTokens.update',
       'account.apiTokens.revoke', 'account.apiTokens.revokeAll'] as const) {
       const spec = getActionSpec(actionId);
       expect(spec.requiredAuthority, actionId).toBe('present_user');

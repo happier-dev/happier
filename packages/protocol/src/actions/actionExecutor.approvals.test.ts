@@ -2434,7 +2434,6 @@ describe('createActionExecutor (approvals)', () => {
       label: { content: { t: 'plain', v: 'Updated embed' }, recipients: [] } }],
     ['account.apiTokens.revoke', { tokenId: 'dd03e74b-4aae-4a0a-81ee-1c23ddc4525d' }],
     ['account.apiTokens.revokeAll', {}],
-    ['account.sessions.signOutEverywhere', {}],
   ] as const)('asks by default for an agent request for %s, runs a waived one, then executes the approved request once', async (actionId, input) => {
     let request: ApprovalRequest | null = null;
     const effects: string[] = [];
@@ -2448,7 +2447,6 @@ describe('createActionExecutor (approvals)', () => {
       } }; },
       accountApiTokensRevokeAction: async () => { effects.push(actionId); return { revoked: true }; },
       accountApiTokensRevokeAllAction: async () => { effects.push(actionId); return { revokedCount: 1 }; },
-      accountSessionsSignOutEverywhereAction: async () => { effects.push(actionId); return { status: 'signed_out' }; },
       readActionsSettings: () => settings,
       approvalsCreate: async ({ request: value }) => { request = value; return { artifactId: 'security-request' }; },
       approvalsGet: async () => request,
@@ -4526,22 +4524,14 @@ describe('createActionExecutor (approvals)', () => {
     });
 
   it.each(['throws', 'refuses'] as const)('preserves a known signed-out outcome when that effect retires its approval Account authority (%s)', async (settlement) => {
-    let storedRequest: ApprovalRequest | null = null;
+    let storedRequest = createApprovalRequest('open', { actionId: 'account.sessions.signOutEverywhere', actionArgs: {} });
     let authorityRetired = false;
     const signOut = vi.fn(async () => {
       authorityRetired = true;
       return { status: 'signed_out' };
     });
-    const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
-      'account.sessions.signOutEverywhere': { approvalRequiredSurfaces: ['agent'] },
-    } });
     const executor = createExecutor({
       isApprovalExecutionOriginCurrent: async () => !authorityRetired,
-      readActionsSettings: () => settings,
-      approvalsCreate: async ({ request }) => {
-        storedRequest = ApprovalRequestV2Schema.parse(request);
-        return { artifactId: 'leaving' };
-      },
       approvalsGet: async () => storedRequest,
       approvalsUpdate: async ({ request }) => {
         // The authenticated Artifact HTTP boundary rejects the just-revoked bearer.
@@ -4554,10 +4544,6 @@ describe('createActionExecutor (approvals)', () => {
       },
       accountSessionsSignOutEverywhereAction: signOut,
     });
-    const proposed = await executor.execute('account.sessions.signOutEverywhere', {}, {
-      surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' }, actionsSettings: settings,
-    });
-    expect(proposed).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'leaving' } });
     expect(authorityRetired).toBe(false);
     const outcome = await executor.execute('approval.request.decide', { artifactId: 'leaving', decision: 'approve' });
     expect(authorityRetired).toBe(true);

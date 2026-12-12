@@ -3,10 +3,12 @@ import { describe, expect, it } from 'vitest';
 import {
   ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1,
   ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1,
+  ACTION_ID_FAMILIES_V1,
   type ActionId,
 } from './actionIds.js';
 import { getActionSpec } from './actionSpecs.js';
 import { resolveActionSurfaceAvailability } from './actionSurfaceAvailability.js';
+import { isActionDiscoverableOnToolSurface } from './actionToolExposure.js';
 import { resolveCredentialActionAdmissionV1 } from './decisionAuthority.js';
 
 const operations = [
@@ -18,8 +20,16 @@ const operations = [
 ] as const;
 
 describe('Account Security Action admission', () => {
+  it.each(ACTION_ID_FAMILIES_V1.account_sessions)('publishes %s to the person without exposing it through agent tools', (id) => {
+    const spec = getActionSpec(id);
+    expect(resolveActionSurfaceAvailability({ actionId: id, surface: 'ui' }).available).toBe(true);
+    for (const surface of ['agent', 'mcp'] as const) {
+      expect(isActionDiscoverableOnToolSurface(spec, surface)).toBe(false);
+    }
+  });
+
   it.each([ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1])(
-    'keeps scoped credentials out of %s while a person or Session approval can reach it',
+    'keeps scoped credentials out of %s while a person can reach it from the CLI',
     (id) => {
       const spec = getActionSpec(id);
       expect(resolveCredentialActionAdmissionV1({
@@ -27,9 +37,6 @@ describe('Account Security Action admission', () => {
       })).toEqual({ ok: false, errorCode: 'present_user_required' });
       expect(resolveCredentialActionAdmissionV1({
         spec, authority: 'present_user', grant: null, surface: 'cli',
-      })).toEqual({ ok: true });
-      expect(resolveCredentialActionAdmissionV1({
-        spec, authority: 'account_automation', grant: null, surface: 'agent',
       })).toEqual({ ok: true });
     },
   );

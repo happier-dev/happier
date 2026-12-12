@@ -80,21 +80,19 @@ async function withActionHome(
   }
 }
 
-it('signs out the selected device only after a person approves the Session MCP request', async () => {
+it('keeps device sign-out on the person’s CLI when MCP is bound to a Session', async () => {
   const signInId = 'another-device-sign-in';
   const signedInDevices = new Set([signInId, 'current-device-sign-in']);
-  await withActionHome(async ({ cli, invokeMcp, artifacts }) => {
+  await withActionHome(async ({ cli, invokeMcp }) => {
     const requested = await invokeMcp(ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, { signInId });
-    expect(requested.isError, JSON.stringify(requested)).toBe(false);
-    const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(requested.result);
-    expect(artifacts.read(artifactId)).toBeDefined();
+    expect(requested).toMatchObject({ isError: true, result: { errorCode: 'action_disabled', details: { reason: 'unsupported_surface' } } });
     expect(signedInDevices.has(signInId)).toBe(true);
 
-    const decided = await cli.execute(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId, decision: 'approve' },
-      { surface: 'cli', authority: 'present_user', runtimeAccountId: accountId });
-    expect(decided, JSON.stringify(decided)).toMatchObject({
-      ok: true, result: { status: 'executed', execution: { ok: true } },
+    const signedOut = await cli.execute(ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, { signInId }, {
+      surface: 'cli', authority: 'present_user', runtimeAccountId: accountId,
+      presentUserConfirmation: { actionId: ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 },
     });
+    expect(signedOut).toEqual({ ok: true, result: { status: 'signed_out' } });
     expect([...signedInDevices]).toEqual(['current-device-sign-in']);
   }, {
     configureHome(app) {

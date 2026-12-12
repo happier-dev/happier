@@ -240,6 +240,8 @@ export function normalizeActionPublicExposure(spec: PreNormalizedActionSpec): No
         retainClientActionInput(input, await bind(input, context)) } : {}),
     };
   };
+  // ADS-09 reserves signed-in device administration for Account controls.
+  const canExposeAgentTools = !ACTION_ID_FAMILIES_V1.account_sessions.some(actionId => actionId === spec.id);
   // Automation proposes human-owned effects through the ordinary approval owner.
   const presentUserRequestable = !isInternal
     && !Object.hasOwn(AGENT_ACTION_EXCLUSION_REASONS, spec.id)
@@ -283,10 +285,10 @@ export function normalizeActionPublicExposure(spec: PreNormalizedActionSpec): No
       // Explicit client commands use the mounted answering-owner transport;
       // undeclared client-owned Actions remain unavailable as CLI commands.
       cli: canExposeCli && spec.surfaces.cli,
-      mcp: spec.surfaces.mcp || presentUserRequestable
-        || spec.id === 'account.security.get',
-      agent: spec.surfaces.agent || presentUserRequestable
-        || spec.id === 'account.security.get',
+      mcp: canExposeAgentTools && (spec.surfaces.mcp || presentUserRequestable
+        || spec.id === 'account.security.get'),
+      agent: canExposeAgentTools && (spec.surfaces.agent || presentUserRequestable
+        || spec.id === 'account.security.get'),
       api: runtimeBacked && spec.surfaces.api !== false && !isInternal
         && !isPluginProvenanceOnly
         && !isHumanSecretApiExcluded
