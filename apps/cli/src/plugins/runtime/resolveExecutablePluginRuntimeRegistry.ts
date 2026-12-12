@@ -5283,15 +5283,36 @@ export async function resolveExecutablePluginRuntimeRegistry(
             const worktreeEnvironment = bindWorktreeEnvironment(seed, binding);
             const localInference = params?.localInference;
             const accountExecution = params?.accountExecution;
-            return invocationServiceOwners.createServices({ ...seed, databaseEngines, worktreeEnvironment,
-                ...(accountExecution ? { growthPlacementAccount: {
-                    credentials: accountExecution.credentials,
-                    serverHttpBaseUrl: accountExecution.serverUrl,
-                    isCurrent: async signal => {
+            const approval = seed.approvalContext;
+            const authorization = approval?.externalActionExecutionAuthorization ?? seed.externalActionContext?.externalActionExecutionAuthorization;
+            const carriedGrowthAccount = readRequesterAccountActionTransportContext(authorization);
+            const requestedHome = approval?.serverIdentityId ?? approval?.serverId;
+            const installedHome = sessionCredentialsHomeServerIdentityId ?? sessionCredentialsServerId;
+            const sameHome = requestedHome && (areServerProfileIdentifiersEquivalent(installedHome, requestedHome)
+                || (!approval?.serverIdentityId && areServerProfileIdentifiersEquivalent(sessionCredentialsServerId, requestedHome)));
+            const accountGrowthPlacement: PluginInvocationServicesSeed['growthPlacementAccount'] = accountExecution ? {
+                credentials: accountExecution.credentials,
+                serverHttpBaseUrl: accountExecution.serverUrl,
+                isCurrent: async signal => {
+                    signal?.throwIfAborted();
+                    return await accountExecution.isCredentialCurrent?.() !== false && accountExecution.isCurrent();
+                },
+            } : undefined;
+            const installedGrowthAccount: PluginInvocationServicesSeed['growthPlacementAccount'] = sessionCredentials
+                && notificationAccountId && seed.admittedRequesterAccountId === notificationAccountId && approval && sameHome
+                ? {
+                    credentials: sessionCredentials,
+                    serverHttpBaseUrl: notificationServerHttpBaseUrl,
+                    async isCurrent(signal) {
                         signal?.throwIfAborted();
-                        return await accountExecution.isCredentialCurrent?.() !== false && accountExecution.isCurrent();
+                        return configuration.activeServerId === sessionCredentialsServerId
+                            && await canUseLocalRuntimeAccount({ ...approval, externalActionExecutionAuthorization: authorization, signal },
+                                notificationAccountId, sessionCredentialsServerId)
+                            && (await readSessionCredentials())?.token === sessionCredentials.token;
                     },
-                } } : {}),
+                } : undefined;
+            return invocationServiceOwners.createServices({ ...seed, databaseEngines, worktreeEnvironment,
+                growthPlacementAccount: carriedGrowthAccount ?? accountGrowthPlacement ?? installedGrowthAccount,
                 localInference: localInference ? {
                     status: localInference.status,
                     run: (input, options) => {

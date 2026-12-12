@@ -29,6 +29,59 @@ import * as persistence from '@/persistence';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 
+it('reads Growth placement on the Machine for its admitted Account and refuses missing guest custody', async () => {
+    const accountId = 'growth-machine-owner';
+    const origin = 'http://growth-placement.test';
+    const credentials = { token: 'e30.' + Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url') + '.signature', encryption: null };
+    const app = fastify();
+    const requests: (string | undefined)[] = [];
+    registerAccountHomeHttp(app, { accountId, serverId: 'growth-home' });
+    app.get('/v1/growth/sites/site-one/placement', async request => {
+        requests.push(request.headers.authorization);
+        return { placement: null };
+    });
+    await app.ready();
+    const restore = installAxiosFastifyAdapter({ app, origin });
+    const plugin = definePlugin({ id: 'acme.growth-placement', version: '1.0.0', entrypoints: { daemon: './daemon.mjs' }, actions: {
+        read: { title: 'Read Growth placement', surfaces: ['cli'], dangerLevel: 'safe', readOnly: true, run: async () => null },
+    } });
+    let runtime: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | undefined;
+    try {
+        runtime = await runWithServerHttpBaseUrl(origin, () => createAuthoredAdmittedPluginRuntimeFixture({
+            runtimeOptions: { scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider() },
+                externalActionHomeBinding: { serverId: 'growth-home', serverIdentityId: 'growth-home' } },
+            plugins: [{ manifest: plugin.manifest, files: { 'daemon.mjs': `export function activate(api) {
+                api.actions.register('read', async (_input, context) => ({
+                    available: !!context.services.growthPlacement,
+                    placement: (await context.services.growthPlacement?.read('site-one')) ?? null,
+                }));
+            }` } }],
+        }));
+        const invoke = (approvalContext: NonNullable<Parameters<typeof executeContributedAction>[0]['approvalContext']>) =>
+            runWithServerHttpBaseUrl(origin, () => executeContributedAction({
+                runtimeRegistry: runtime!.registry,
+                actionId: buildQualifiedPluginContributionKey({ pluginId: plugin.manifest.id, localId: 'read' }),
+                input: {}, context: { surface: 'cli' }, approvalContext,
+            }));
+        const own = await invoke({ serverId: 'growth-home', runtimeAccountId: accountId });
+        expect(own).toEqual({ matched: true, result: { ok: true, result: { available: true, placement: null } } });
+
+        const guest = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-root', binding: {
+            serverIdentityId: 'growth-home', accountId: 'growth-guest', custodianAccountId: accountId,
+            authentication: { kind: 'account', tokenEpoch: 1 }, machineId: 'growth-machine', installationId: 'installation',
+            actionId: 'action.invoke', requestId: 'guest-growth-read', requestEnvelopeDigest: 'A'.repeat(43),
+            target: { kind: 'machine', machineId: 'growth-machine' },
+        } });
+        const refused = await invoke({ serverId: 'growth-home', externalActionExecutionAuthorization: guest });
+        expect(refused).toMatchObject({ matched: true, result: { ok: true, result: { available: false, placement: null } } });
+        expect(requests).toEqual([`Bearer ${credentials.token}`]);
+    } finally {
+        await runtime?.dispose();
+        restore();
+        await app.close();
+    }
+});
+
 it.each([false, true])('retains local Account custody through Machine Actions and Resource reads (restoring: %s)', async (restoring) => {
     const accountId = 'local-placement-owner';
     const origin = 'http://local-placement.test';
