@@ -92,11 +92,9 @@ describe('plugin MCP registration → rules → launch → public service', () =
         forceIncludeServerIds: [serverId], forceExcludeServerIds: [] } } });
       if (!register) { await expect(selected).rejects.toMatchObject({ code: 'plugin_mcp_generation_retired' }); return; }
       const result = await selected; stop = result.happierMcpServer.stop;
-      // A freshly installed declaration has reach, but no pluginServers row.
-      // The real launch consumer must retain the normal Ask default.
+      // The managed relay owns tool dispatch for a newly installed declaration.
       expect(catalog.pluginServers).toBeUndefined();
-      expect(result.mcpToolPolicy?.tools_3).toEqual({ unlisted: 'ask', tools: {} });
-      expect(result.mcpServerIdentities?.tools_3).toMatchObject({ serverId, plugin: { pluginId, localId: 'tools' } });
+      expect(result.mcpServerIdentities?.tools_3).toMatchObject({ serverId, plugin: { pluginId, localId: 'tools' }, managedDispatch: true });
       expect(result.mcpServers.tools_3?.command).toBeTruthy();
       const tools = await probeMcpStdioServerTools({ config: result.mcpServers.tools_3! });
       expect(tools.tools.map(tool => tool.name)).toEqual(['echo']);

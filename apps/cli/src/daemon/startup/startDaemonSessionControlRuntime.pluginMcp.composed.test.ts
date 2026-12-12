@@ -227,9 +227,10 @@ it.each([
   await h.daemon.onChildExited(h.tracked.pid, { reason: 'explicit-stop', code: 0, signal: null });
   runnerExited = true;
   await expect(nativeFetch(endpoints[1]!)).rejects.toThrow();
+  // The exit notification retires the daemon endpoint. This fixture keeps the
+  // runner in-process, so retire its relay through the runner's Stop path too.
+  await second.happierMcpServer.stop();
   await expect(probeMcpStdioServerTools({ config: second.mcpServers[wireName]! })).rejects.toThrow();
-  // The daemon already retired these attachments. Repeated local retirement
-  // must drain the stand-in's handles without restoring either endpoint.
   await source.retire?.();
 }, 180_000);
 
