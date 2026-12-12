@@ -909,6 +909,8 @@ function createChannelsHostApi(input: Readonly<{
   readResource: (resource: Readonly<{ pluginId: string; localId: string }>) => Promise<ReturnType<typeof connectionResourceContent>>;
   readBindingsResource?: () => Promise<ReturnType<typeof bindingResourceContent>>;
   executeAction?: (actionId: string, payload: unknown) => Promise<unknown>;
+  /** The host's present-user confirmation: `{ admitted: false }` is the person declining. */
+  admitAction?: (actionId: string) => Promise<Readonly<{ admitted: boolean }>>;
   selectActionInput?: (request: SelectActionInputRequest) => Promise<SelectActionInputResult>;
   methods?: readonly ChannelsHostMethod[];
 }>) {
@@ -928,8 +930,8 @@ function createChannelsHostApi(input: Readonly<{
   // Supply the daemon and policy responses at the host boundary. The mounted
   // transport, public SDK adapter, Resource subscription lifecycle and author hooks remain real.
   if (methods.includes('admitAction')) handlers.admitAction = async (request) => {
-    PluginUiExecuteActionRequestV1Schema.parse(request.payload);
-    return { admitted: true };
+    const payload = PluginUiExecuteActionRequestV1Schema.parse(request.payload);
+    return await input.admitAction?.(String(payload.action)) ?? { admitted: true };
   };
   if (methods.includes('readResource')) handlers.readResource = async (request) => {
     const payload = request.payload;
@@ -1685,6 +1687,61 @@ describe('Channels settings surface (real source, mounted)', () => {
       }),
     ], expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(findByTestId(renderer, 'channels-binding-saved-pending-machine-reconciliation').length).toBeGreaterThan(0);
+  });
+
+  it.each(['declined', 'failed'] as const)('keeps the edit and sends it when the offline Save is pressed again after it was %s', async (outcome) => {
+    const connection = offlineConnectionStateRow();
+    let declineConfirmation = outcome === 'declined';
+    let batchFailure: unknown = outcome === 'failed'
+      ? Object.assign(new Error('The Account is temporarily unavailable.'), { code: 'plugin_collection_unavailable' })
+      : undefined;
+    const data = createOfflineChannelsDataClient({ rows: [connection], batchFailure: () => batchFailure });
+    const host = createChannelsHostApi({
+      methods: ['admitAction', 'executeAction', 'watchContext'],
+      readResource: async () => {
+        throw new Error('Offline Save uses the Account Collection.');
+      },
+      admitAction: async () => ({ admitted: !declineConfirmation }),
+    });
+
+    renderer = await renderChannelsSurface(host.hostApi, undefined, undefined, data.client);
+    await act(async () => {
+      findPressableByTestId(renderer!, 'channels-connection-connection-offline-1').props.onPress();
+    });
+    await act(async () => {
+      findPressableByTestId(renderer!, 'channels-connection-enabled').props.onPress();
+    });
+    expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.checked).toBe(false);
+
+    await act(async () => {
+      await findPressableByTestId(renderer!, 'channels-connection-save').props.onPress();
+    });
+    await flushHookEffects();
+
+    // The person got an outcome and lost nothing: the toggled value is still in the form and Save is offered again.
+    expect(data.rows.get(connection.rowId)).toEqual(connection);
+    expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.checked).toBe(false);
+    expect(findPressableByTestId(renderer, 'channels-connection-save').props.disabled).toBe(false);
+    expect(findPressableByTestId(renderer, 'channels-connection-save').props.busy).not.toBe(true);
+
+    declineConfirmation = false;
+    batchFailure = undefined;
+    await act(async () => {
+      await findPressableByTestId(renderer!, 'channels-connection-save').props.onPress();
+    });
+    await flushHookEffects();
+
+    expect(data.batch).toHaveBeenLastCalledWith([
+      expect.objectContaining({
+        kind: 'put',
+        expectedRevision: connection.revision,
+        value: expect.objectContaining({
+          id: connection.rowId,
+          payload: expect.objectContaining({ enabled: false }),
+        }),
+      }),
+    ], expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(data.rows.get(connection.rowId)?.revision).toBe(connection.revision + 1);
   });
 
   it('offers Reload when a newer Account policy wins before the offline Save', async () => {
