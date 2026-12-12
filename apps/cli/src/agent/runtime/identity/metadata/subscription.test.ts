@@ -519,6 +519,65 @@ describe('subscribeSessionRuntimePublicationToMetadata', () => {
     expect(harness.session.updateMetadata).not.toHaveBeenCalled();
   });
 
+  it('does not attempt a second owner write for the opening descriptor admitted by the daemon', () => {
+    const harness = createHarness();
+    const descriptor = { v: 1, agentId: 'codex', agent: { backendMode: 'appServer' } } as const;
+    const update = vi.fn(async () => ({ ok: false as const, reason: 'forbidden' as const }));
+    const state = createCliRuntimeSessionStateBridge({
+      session: harness.session,
+      credentials: { token: 'test-home', encryption: null },
+      metadataPort: { update },
+    });
+    const params = {
+      session: harness.session,
+      sessionState: state.engine,
+      runtime: harness.runtime as never,
+      publishOwnerMetadata: false,
+      admittedOpeningDescriptor: descriptor,
+    };
+    const unsubscribe = subscribeSessionRuntimePublicationToMetadata(params);
+    try {
+      harness.publish({ fact: 'runtimeDescriptor', value: descriptor });
+      harness.publish({ fact: 'runtimeCapabilities', value: { v: 1 } });
+      expect(update).not.toHaveBeenCalled();
+      expect(harness.session.updateMetadata).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('leaves protected Create identity publication to the daemon on open and runtime events', async () => {
+    const harness = createHarness({ providerSessionId: 'native-open' });
+    const update = vi.fn(async () => ({ ok: false as const, reason: 'forbidden' as const }));
+    const state = createCliRuntimeSessionStateBridge({
+      session: harness.session,
+      credentials: { token: 'test-home', encryption: null },
+      metadataPort: { update },
+    });
+    const params = {
+      session: harness.session,
+      sessionState: state.engine,
+      runtime: harness.runtime,
+      publishOwnerMetadata: false,
+      daemonOwnsProviderSessionId: true,
+    };
+    const publication = subscribeSessionRuntimePublicationToMetadata(params);
+    try {
+      await publication.observeRuntimeEvent({
+        kind: 'provider-session-id',
+        providerSessionId: 'native-event',
+        sequence: 1,
+        sessionId: harness.session.sessionId,
+        emittedAtMs: 1,
+      });
+      expect(update).not.toHaveBeenCalled();
+      await expect(publication.waitForProviderSessionIdPublication('native-open', new AbortController().signal))
+        .rejects.toMatchObject({ code: 'native_agent_identity_publication_unavailable' });
+    } finally {
+      publication();
+    }
+  });
+
   it('retries an unchanged runtime descriptor after a failed session-state write', async () => {
     const harness = createHarness();
     harness.sessionState.writeHappierField

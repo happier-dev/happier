@@ -6287,6 +6287,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 && launchCredentials.encryption?.type === 'dataKey'
                 && !launchCredentials.encryption.contentRoot;
             const protectedCreate = protectedRunner && openRequest.kind === 'create';
+            const daemonOwnsProviderSessionId = protectedCreate && Boolean(params.attestSessionOpen);
             const admittedOpenedDescriptor = protectedRunner && params.attestSessionOpen
                 ? readRuntimeDescriptorV1ForAgent(session.runtimeDescriptorV1, identity.agentId)
                 : null;
@@ -6298,7 +6299,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 await attestOpenOutcome('commit', null, openedRuntimeDescriptor);
                 recordOpenPhase('open_attestation');
             };
-            if (protectedCreate) {
+            if (daemonOwnsProviderSessionId) {
                 const observeExternalIdentity = observeProviderSessionId;
                 const attestProviderIdentity = async (providerSessionId: string) => {
                     assertGenerationCurrent();
@@ -6697,6 +6698,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 ...(openedRuntimeDescriptor
                     ? { openedRuntimeDescriptorPublication: 'daemon-open-attestation' as const }
                     : {}),
+                ...(daemonOwnsProviderSessionId ? { daemonOwnsProviderSessionId } : {}),
                 ...(session.runtimeCapabilities || rollbackControl || sessionCapabilities.conversationRollback === true
                     ? { runtimeCapabilities: {
                         ...session.runtimeCapabilities,

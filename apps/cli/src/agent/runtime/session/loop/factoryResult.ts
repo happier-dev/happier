@@ -24,6 +24,7 @@ export type HostSessionRuntimeFactoryResult<TNativeRuntime extends RuntimeTurnOp
   /** Bounded Agent-owned identity resolved during Session open. */
   runtimeDescriptorV1?: RuntimeDescriptorV1 | null;
   openedRuntimeDescriptorPublication?: 'daemon-open-attestation';
+  daemonOwnsProviderSessionId?: boolean;
   /** Live capability facts supplied by the concrete Agent Session runtime. */
   runtimeCapabilities?: AgentAuthoredSessionRuntimeCapabilities | null;
   /** Per-open fact supplied by the Agent's concrete launch path. */
@@ -41,6 +42,7 @@ export function resolveHostSessionRuntimeFactoryResult<TNativeRuntime extends Ru
   configuration: AgentSessionConfigurationSnapshot | null;
   runtimeDescriptorV1: RuntimeDescriptorV1 | null;
   openedRuntimeDescriptorPublication: 'daemon-open-attestation' | undefined;
+  daemonOwnsProviderSessionId: boolean | undefined;
   runtimeCapabilities: AgentAuthoredSessionRuntimeCapabilities | null;
   skillsDelivered: boolean | undefined;
   admittedProviderBindingHandoff: ProviderBindingLaunchHandoffV1 | null;
@@ -58,6 +60,7 @@ export function resolveHostSessionRuntimeFactoryResult<TNativeRuntime extends Ru
     configuration: createdRuntime.configuration ?? null,
     runtimeDescriptorV1: createdRuntime.runtimeDescriptorV1 ?? null,
     openedRuntimeDescriptorPublication: createdRuntime.openedRuntimeDescriptorPublication,
+    daemonOwnsProviderSessionId: createdRuntime.daemonOwnsProviderSessionId,
     runtimeCapabilities: createdRuntime.runtimeCapabilities ?? null,
     skillsDelivered: createdRuntime.skillsDelivered,
     admittedProviderBindingHandoff:

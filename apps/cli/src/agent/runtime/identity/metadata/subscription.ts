@@ -39,8 +39,12 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   sessionState: Pick<SessionStateSyncEngine, 'writeHappierField'>;
   runtime: Pick<RuntimeTurnOperations, 'readSessionIdentity' | 'describeExternalTranscriptSource' | 'subscribeRuntimeIdentityPublication'>;
   providerSessionMetadataKey?: string | null;
-  /** Shared-editor runtimes retain runtime-local publications but cannot write owner metadata. */
+  /** Whether the host can open and update the Account-owner tuple. */
   publishOwnerMetadata?: boolean;
+  /** The daemon owns publication of this descriptor from the accepted open. */
+  admittedOpeningDescriptor?: RuntimeDescriptorV1;
+  /** The protected Create attestation owns native identity publication. */
+  daemonOwnsProviderSessionId?: boolean;
   capabilitySelection?: CapabilityApplyTimingInputV1['agent'];
   resolveCapabilitySelectionForDescriptor?: (descriptor: RuntimeDescriptorV1) => Promise<CapabilityApplyTimingInputV1['agent']>;
 }>): (() => void) & Readonly<{
@@ -92,6 +96,7 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
     rawProviderSessionId: unknown,
     rawNativeSessionLogPath?: unknown,
   ): void => {
+    if (params.daemonOwnsProviderSessionId) return;
     // An Agent with no catalog-declared flat `<vendor>SessionId` slot — every
     // external, manifest-contributed Agent — still publishes its native id
     // through the documented `provider-session-id` channel. Dropping the write
@@ -160,6 +165,7 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
     (publication) => {
       if (publication.fact === 'runtimeDescriptor') {
         const nextDescriptor = publication.value;
+        if (isDeepStrictEqual(params.admittedOpeningDescriptor, nextDescriptor)) return;
         if (isDeepStrictEqual(lastPublishedDescriptor, nextDescriptor)) {
           return;
         }
@@ -246,7 +252,7 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
     async waitForProviderSessionIdPublication(providerSessionId: string | null, signal: AbortSignal): Promise<void> {
       signal.throwIfAborted();
       const unavailable = () => createNativeSessionIdentityPublicationError('Native Session identity publication is unavailable');
-      if (disposed) throw unavailable();
+      if (disposed || params.daemonOwnsProviderSessionId) throw unavailable();
       if (providerSessionId === null) {
         if (runtimeEnded) throw unavailable();
         openingPublicationLifetime ??= new AbortController();

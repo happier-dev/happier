@@ -1263,10 +1263,13 @@ unchanged MCP capability notices after a restart.
 When a protected Session opens its native runtime, the daemon can use the
 accepted open attestation from the exact Session runner and bound Agent to
 publish the Agent's opened runtime descriptor and native conversation identity.
-The daemon writes through the Account-owned metadata writer. The Session
-marker records the open outcome without the private descriptor. Readiness
-does not depend on the metadata write. An immediate Stop observes the in-flight
-write before retiring the runner.
+The daemon writes through the Account-owned metadata writer. The host skips
+publication of the descriptor admitted by that attestation. On a protected
+Create, the daemon also owns native conversation identity publication for the
+opening snapshot and later identity events. The Session marker records the
+open outcome without the private descriptor. Readiness does not depend on the
+metadata write. An immediate Stop observes the in-flight write before retiring
+the runner.
 
 A finite CLI requester Account admission takes one fresh observation for the
 binding's requester Account. Concurrent admissions each issue their own fresh

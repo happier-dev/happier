@@ -95,6 +95,8 @@ type NativeAgentSessionOpenIntent =
 type NativeAgentSessionRuntimeCreation = Readonly<{
     operations: PluginRuntimeHookOperations;
     runtimeDescriptorV1?: HostSessionRuntimeFactoryResult<PluginRuntimeHookOperations>['runtimeDescriptorV1'];
+    openedRuntimeDescriptorPublication?: HostSessionRuntimeFactoryResult<PluginRuntimeHookOperations>['openedRuntimeDescriptorPublication'];
+    daemonOwnsProviderSessionId?: HostSessionRuntimeFactoryResult<PluginRuntimeHookOperations>['daemonOwnsProviderSessionId'];
     configuration?: AgentSessionConfigurationSnapshot | null;
     runtimeCapabilities?: HostSessionRuntimeFactoryResult<PluginRuntimeHookOperations>['runtimeCapabilities'];
     skillsDelivered?: boolean;
@@ -1195,6 +1197,12 @@ export async function createNativeAgentHostSessionRuntimePlan(params: Readonly<{
                         nativeRuntime: operations,
                         ...(initialRuntime.runtimeDescriptorV1
                             ? { runtimeDescriptorV1: initialRuntime.runtimeDescriptorV1 }
+                            : {}),
+                        ...(initialRuntime.openedRuntimeDescriptorPublication
+                            ? { openedRuntimeDescriptorPublication: initialRuntime.openedRuntimeDescriptorPublication }
+                            : {}),
+                        ...(initialRuntime.daemonOwnsProviderSessionId
+                            ? { daemonOwnsProviderSessionId: true }
                             : {}),
                         ...(initialRuntime.configuration
                             ? { configuration: initialRuntime.configuration }

@@ -198,6 +198,7 @@ export function withHostSessionRuntimeIdentityPublication(params: Readonly<{
           configuration,
           runtimeDescriptorV1,
           openedRuntimeDescriptorPublication,
+          daemonOwnsProviderSessionId,
           runtimeCapabilities,
           skillsDelivered,
           admittedProviderBindingHandoff,
@@ -241,6 +242,10 @@ export function withHostSessionRuntimeIdentityPublication(params: Readonly<{
           ...(configuration ? { configuration } : {}),
           ...(skillsDelivered !== undefined ? { skillsDelivered } : {}),
           ...(openedRuntimeDescriptor ? { runtimeDescriptorV1: openedRuntimeDescriptor } : {}),
+          ...(openedRuntimeDescriptor && openedRuntimeDescriptorPublication
+            ? { openedRuntimeDescriptorPublication }
+            : {}),
+          ...(daemonOwnsProviderSessionId ? { daemonOwnsProviderSessionId } : {}),
           ...(runtimeCapabilities ? { runtimeCapabilities } : {}),
           ...(admittedProviderBindingHandoff
             ? { admittedProviderBindingHandoff }

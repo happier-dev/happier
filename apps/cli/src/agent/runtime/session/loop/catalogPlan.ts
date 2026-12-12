@@ -132,6 +132,12 @@ export function createCatalogHostSessionRuntimePlan<
             ...(createdNativeRuntime.runtimeDescriptorV1
               ? { runtimeDescriptorV1: createdNativeRuntime.runtimeDescriptorV1 }
               : {}),
+            ...(createdNativeRuntime.openedRuntimeDescriptorPublication
+              ? { openedRuntimeDescriptorPublication: createdNativeRuntime.openedRuntimeDescriptorPublication }
+              : {}),
+            ...(createdNativeRuntime.daemonOwnsProviderSessionId
+              ? { daemonOwnsProviderSessionId: true }
+              : {}),
             ...(createdNativeRuntime.runtimeCapabilities
               ? { runtimeCapabilities: createdNativeRuntime.runtimeCapabilities }
               : {}),

@@ -3471,6 +3471,8 @@ async function runHostedSessionRuntime(
     runtime,
     nativeRuntime,
     runtimeDescriptorV1: openedRuntimeDescriptor,
+    openedRuntimeDescriptorPublication,
+    daemonOwnsProviderSessionId,
     terminalRemoteModeLoop: initialTerminalRemoteModeLoop,
     admittedProviderBindingHandoff,
     skillsDelivered,
@@ -4112,12 +4114,18 @@ async function runHostedSessionRuntime(
     registry: config.pluginRuntimeRegistryLease?.registry,
     ...(admittedSessionAgent ? { catalogEntry: agentToolCapabilities } : {}),
     metadata: { runtimeDescriptorV1: openedRuntimeDescriptor ?? runtimeOpts.runtimeDescriptorV1 }, sessionRunning: true });
+  const daemonOwnsOpenedDescriptor = openedRuntimeDescriptorPublication === 'daemon-open-attestation';
   const unsubscribeRuntimePublication = subscribeSessionRuntimePublicationToMetadata({
     session: currentLifecycleSession,
     sessionState: sessionStateBridge.engine,
     runtime,
     providerSessionMetadataKey: config.providerSessionMetadataKey,
-    publishOwnerMetadata: currentLifecycleSession.hasOwnerMetadataAuthority(),
+    publishOwnerMetadata: !daemonOwnsOpenedDescriptor && !daemonOwnsProviderSessionId
+      && currentLifecycleSession.hasOwnerMetadataAuthority(),
+    ...(daemonOwnsProviderSessionId ? { daemonOwnsProviderSessionId } : {}),
+    ...(daemonOwnsOpenedDescriptor && openedRuntimeDescriptor
+      ? { admittedOpeningDescriptor: openedRuntimeDescriptor }
+      : {}),
     capabilitySelection: capabilitySelectionAgentFacts,
     resolveCapabilitySelectionForDescriptor: descriptor => resolveCapabilityApplyAgentFacts({ agentId: policyAgentId,
       registry: config.pluginRuntimeRegistryLease?.registry,
