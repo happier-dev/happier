@@ -1060,6 +1060,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       return withPostWriteFailure({ ...receipt, set: { ...triggerSetReceipt(row), health: 'source_unavailable', triggers: [] } },
         cause, 'workflow.trigger.projection');
     }
+    if (managedSep3415Webhook?.kind === 'unavailable') {
+      return withPostWriteFailure({ ...receipt, set },
+        { code: managedSep3415Webhook.code }, 'workflow.trigger.mcp_webhook');
+    }
     if (!includeEventDefinition || !triggerId) return { ...receipt, set };
     try {
       return { ...receipt, set, triggerDefinition: await eventDefinition(row, triggerId) };

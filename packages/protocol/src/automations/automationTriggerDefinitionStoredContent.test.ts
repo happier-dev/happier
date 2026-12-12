@@ -17,6 +17,7 @@ import {
 import { AutomationPluginEventDefinitionTriggerSchema, AutomationSessionLifecycleTriggerSchema } from './automationTriggerDefinition.js';
 import { AutomationEventTriggerDefinitionStoredPayloadV1Schema } from './automationEventV1.js';
 import { automationSubjectKeyV1 } from './automationSubjectV1.js';
+import { buildSep3415EventSourceInstanceIdV1, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '../mcp/protocol2026V1.js';
 
 const material: AccountScopedCryptoMaterial = {
   type: 'dataKey',
@@ -43,6 +44,32 @@ const definition = {
 } as const;
 
 describe('Automation trigger-definition stored content', () => {
+  it('only declares the opaque routing identity for an explicitly authored encrypted MCP webhook', () => {
+    const eventRef = { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: 'mcp/fixture/ready' };
+    const sourceConfig = { serverId: 'fixture', eventName: 'ready', input: { team: 'sensitive-test-team' } };
+    const sourceInstanceId = buildSep3415EventSourceInstanceIdV1(sourceConfig);
+    const webhookBinding = { ...binding, eventRef };
+    const seal = (delivery?: 'webhook') => sealAutomationPluginEventTriggerInputV1({
+      binding: webhookBinding,
+      trigger: { kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId, sourceContractVersion: 1,
+        sourceConfig: { ...sourceConfig, ...(delivery ? { delivery } : {}) }, displayLabel: 'Fixture ready',
+        observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+          machineId: 'observer-1', pluginId: eventRef.pluginId, materializationId: 'observer-materialization',
+        } }, filter: null, maximumObservationAgeMs: null },
+      seal: input => {
+        const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ ...input, mode: 'e2ee', material,
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+          randomBytes: length => new Uint8Array(length).fill(8) });
+        if (envelope.t !== 'encrypted') throw new Error('Expected encrypted Event definition');
+        return envelope;
+      },
+    });
+    const webhook = seal('webhook');
+    expect(webhook).toMatchObject({ managedSep3415Webhook: { sourceInstanceId }, triggerDefinitionEnvelope: { t: 'encrypted' } });
+    expect(JSON.stringify(webhook)).not.toContain('sensitive-test-team');
+    expect(seal()).not.toHaveProperty('managedSep3415Webhook');
+  });
+
   it.each(['plain', 'e2ee'] as const)('opens a private Session watch only at its bound %s trigger revision', mode => {
     const lifecycleBinding = AutomationTriggerDefinitionBindingV1Schema.parse({ v: 1, automationId: binding.automationId,
       triggerId: binding.triggerId, triggerRevision: 3, triggerKind: 'sessionLifecycle' });

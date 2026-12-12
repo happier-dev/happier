@@ -415,7 +415,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                 authenticatedCredentialVersionId: params.credentialVersionId,
                 now,
             });
-            if (!credentialStillAccepted || (endpoint.providerRepositoryHookId !== null
+            if (!credentialStillAccepted || (params.verifierKind === "github_hmac_sha256_v1" && endpoint.providerRepositoryHookId !== null
                 && endpoint.providerRepositoryHookId !== params.githubHookId)) {
                 return { kind: "endpointUnavailable" };
             }
@@ -688,7 +688,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                     },
                 },
             });
-            if (!endpoint || endpoint.accountId === null || (endpoint.providerRepositoryHookId !== null
+            if (!endpoint || endpoint.accountId === null || (params.verifierKind === "github_hmac_sha256_v1" && endpoint.providerRepositoryHookId !== null
                 && endpoint.providerRepositoryHookId !== params.githubHookId)) return null;
             if (!isPluginWebhookCredentialAcceptedAt({
                 verifierKind: params.verifierKind,

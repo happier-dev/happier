@@ -9,7 +9,7 @@ import { projectHomeIngressReachability } from '@/app/home/reachability/homeReac
 import { resolveInferredPublicServerAccess } from '@/app/integrations/publicUrl/publicServerUrlInference';
 
 import { registerManagedPluginWebhookForEndpoint } from './registerManagedPluginWebhookForEndpoint';
-import { readManagedSep3415WebhookRequest, registerManagedSep3415Webhook } from './registerManagedSep3415Webhook';
+import { readManagedSep3415WebhookRequest, registerManagedSep3415Webhook, requestsManagedSep3415Webhook } from './registerManagedSep3415Webhook';
 
 async function readWebhookAddress(request: object) {
     const access = await resolveInferredPublicServerAccess(await readRequestHomeEnv(request)).catch(() => null);
@@ -22,6 +22,7 @@ async function readWebhookAddress(request: object) {
 type ManagedRepositoryWebhookMutation = Readonly<{
     triggerId: string;
     managedGithubRepositoryId?: string;
+    enabled?: boolean;
     trigger?: AutomationTriggerDefinition;
 }>;
 
@@ -29,8 +30,12 @@ export async function admitManagedRepositoryWebhookSaves(
     request: object, mutations: readonly ManagedRepositoryWebhookMutation[],
 ): Promise<string | null> {
     const managed = mutations.filter(item => item.managedGithubRepositoryId !== undefined);
-    if (managed.length === 0) return null;
+    const managedSep3415 = mutations.some(({ trigger, enabled }) =>
+        enabled !== false && (!trigger || !('enabled' in trigger) || trigger.enabled !== false)
+        && requestsManagedSep3415Webhook(trigger));
+    if (managed.length === 0 && !managedSep3415) return null;
     const publicBaseUrl = await readWebhookAddress(request);
+    if (publicBaseUrl === null && managedSep3415) throw new AutomationValidationError('mcp_webhook_home_unreachable');
     if (publicBaseUrl === null && managed.some(({ trigger }) => trigger?.kind === 'pluginEvent'
         && trigger.observationTransport.kind === 'checkpointedPull'
         && readManagedGithubRepositoryEventV1(trigger.eventRef) === 'push')) {
@@ -44,6 +49,7 @@ export async function settleManagedWebhookSaves(params: Readonly<{
     request: object;
     publicBaseUrl: string | null;
     accountId: string;
+    accountMode: 'plain' | 'e2ee';
     automation: AutomationListItem;
     mutations: readonly ManagedRepositoryWebhookMutation[];
     forward: ForwardManagedPluginWebhookOperation;
@@ -56,7 +62,7 @@ export async function settleManagedWebhookSaves(params: Readonly<{
     });
     const github = saved.flatMap(({ trigger, repositoryId }) => repositoryId === undefined ? [] : [{ trigger, repositoryId }]);
     const sep3415 = saved.flatMap(({ trigger }) => {
-        const request = readManagedSep3415WebhookRequest(trigger);
+        const request = readManagedSep3415WebhookRequest(trigger, params.accountMode);
         return request ? [request] : [];
     });
     const publicBaseUrl = params.publicBaseUrl ?? (sep3415.length > 0 ? await readWebhookAddress(params.request) : null);

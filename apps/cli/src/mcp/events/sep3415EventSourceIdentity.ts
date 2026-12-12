@@ -41,6 +41,11 @@ export function buildMcpEventDedupeKey(sourceIdentity: string, eventId: string):
   return buildSep3415EventDedupeKeyV1(sourceIdentity, eventId);
 }
 
+export function readMcpEventOccurredAtMs(timestamp: string, receivedAtMs: number): number {
+  const parsed = Date.parse(timestamp);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : receivedAtMs;
+}
+
 /**
  * Wraps an inbound SEP-3415 event payload in the canonical untrusted external
  * event envelope while enforcing the Automation event UTF-8 payload byte cap.

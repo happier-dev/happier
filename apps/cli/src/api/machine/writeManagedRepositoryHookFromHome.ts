@@ -63,6 +63,10 @@ export function registerManagedRepositoryHookFromHome(input: Readonly<{
                         || binding.eventRef.localId !== buildMcpEventContributionLocalId(config.data.serverId, config.data.eventName)
                         || definition.data.sourceInstanceId !== buildSep3415EventSourceInstanceIdV1(config.data)
                         || !input.connectMcpEventServer) return unavailable;
+                    const encrypted = encryption.witness.mode === 'e2ee';
+                    if (encrypted && request.sourceInstanceId !== definition.data.sourceInstanceId) {
+                        return { kind: 'unavailable', code: 'mcp_webhook_source_identity_mismatch' };
+                    }
                     const lease = await acquireExecutableAuthoritativePluginRuntimeRegistryLease({ signal });
                     try {
                         const declaration = lease.registry.contributes.automationEligibleEvents?.find(({ event }) =>
@@ -88,8 +92,8 @@ export function registerManagedRepositoryHookFromHome(input: Readonly<{
                                 ttlMs: request.ttlMs,
                             }, signal);
                             return subscription ? { kind: 'subscribedSep3415', subscription,
-                                requiresMachineOnlySecret: connection.requiresMachineOnlySecret,
-                                ...(connection.homeRenewalUrl ? { homeRenewalUrl: connection.homeRenewalUrl } : {}) } : unavailable;
+                                requiresMachineOnlySecret: encrypted || connection.requiresMachineOnlySecret,
+                                ...(!encrypted && connection.homeRenewalUrl ? { homeRenewalUrl: connection.homeRenewalUrl } : {}) } : unavailable;
                         } finally {
                             await connection.close().catch(() => logger.debug('MCP webhook connection cleanup failed'));
                         }

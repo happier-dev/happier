@@ -78,6 +78,35 @@ const trigger = { kind: 'schedule' as const, enabled: true,
   schedule: { kind: 'interval' as const, scheduleExpr: null, everyMs: 60_000, timezone: null } };
 const project = { machineId: 'machine-one', directory: '/workspace' };
 
+it('retains the saved trigger identity when the Home refuses a webhook subscription', async () => {
+  const { deps } = fixture();
+  const pluginId = 'happier.mcp.events';
+  const event = {
+    kind: 'pluginEvent' as const, enabled: true, sourceContractVersion: 1,
+    eventRef: { pluginId, localId: 'mcp/fixture/ready' },
+    displayLabel: 'Fixture ready', sourceInstanceId: 'fixture-ready',
+    sourceConfig: { serverId: 'fixture', eventName: 'ready', delivery: 'webhook' }, filter: null, maximumObservationAgeMs: null,
+    observationTransport: { kind: 'checkpointedPull' as const, watcherMaterializationRef: {
+      pluginId, machineId: project.machineId, materializationId: 'events',
+    } },
+  };
+  const actions = createWorkflowTriggerActions({ ...deps, automations: {
+    ...deps.automations,
+    async create(...args) {
+      const saved = await deps.automations.create(...args);
+      return { ...saved, managedSep3415Webhooks: [{ triggerId: saved.triggers[0]!.id,
+        result: { kind: 'unavailable', code: 'mcp_webhook_subscription_forbidden' } }] };
+    },
+  } });
+  const saved = WorkflowTriggerWriteResultV1Schema.parse(await actions.add({
+    observationOnly: { kind: 'observationOnly' }, trigger: event,
+  }));
+  expect(saved).toMatchObject({
+    triggerId: saved.set.triggers[0]?.id,
+    postWriteFailure: { ok: false, errorCode: 'mcp_webhook_subscription_forbidden' },
+  });
+});
+
 it('accepts authored dispatch settings on trigger creation and clears the cap on update', () => {
   expect(WorkflowTriggerAddRequestV1Schema.parse({
     workflow, project, trigger, priority: 'high', maxActiveRuns: 1,

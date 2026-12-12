@@ -28,6 +28,7 @@ import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } fro
 import { isPluginWebhookSenderAllowedV1, requiresProviderInstallationIdV1 } from "./routingKind";
 import { admitVerifiedSep3415WebhookEndpointV1 } from "./sep3415WebhookIngress";
 import { isSep3415WebhookContributionV1 } from "./sep3415SubscriptionMetadata";
+import { buildSep3415EventDedupeKeyV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import type { PluginWebhookCommittedDeliveryWakeV1 } from "./wake";
 
 const PROVIDER_DELIVERY_ID_PATTERN_V1 = /^[A-Za-z0-9._:-]{1,128}$/u;
@@ -241,7 +242,7 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
     if (!signed && route.verifierKind !== "capabilityUrl_v1" && route.verifierKind !== DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1) {
         return { kind: "rejected", statusCode: 404, code: "not_found" };
     }
-    const providerDeliveryId = params.verification.providerDeliveryId;
+    let providerDeliveryId = params.verification.providerDeliveryId;
     const credentialVersionId = params.verification.credentialVersionId;
 
     const installation = requiresProviderInstallationIdV1(route.routingKind)
@@ -297,12 +298,16 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
             });
             const afterSep3415 = unavailableIfAborted();
             if (afterSep3415) return afterSep3415;
-            return sep3415Result;
+            if (sep3415Result.kind !== "sealForMachine") return sep3415Result;
+            // A provider can sign the same MCP event with a different HTTP delivery ID.
+            providerDeliveryId = buildSep3415EventDedupeKeyV1(endpoint.sourceInstanceId, sep3415Result.eventId);
         }
         const recipient = await dependencies.readSealRecipient(endpoint.accountId);
         const afterAccount = unavailableIfAborted();
         if (afterAccount) return afterAccount;
-        if (recipient.kind === "unavailable") return { kind: "rejected", statusCode: 503, code: "unavailable" };
+        if (recipient.kind === "unavailable" || (endpoint.sep3415EncryptedAccount && recipient.kind === "plain")) {
+            return { kind: "rejected", statusCode: 503, code: "unavailable" };
+        }
         const eventHeader = signed?.eventHeader ? PluginWebhookSelectedHeaderV1Schema.safeParse({
             name: signed.eventHeader, value: readSingleHeader(params.headers, signed.eventHeader),
         }) : null;

@@ -1,6 +1,7 @@
 import { definePlugin, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import {
+    admitDurablePushPluginEventObservationForSourcesV1,
     createPluginEventAutomationSetupResultV1JsonSchema,
     PluginEventAutomationHistoryGapResetActionInputV1JsonSchema,
     PluginEventAutomationHistoryGapResetActionInputV1Schema,
@@ -8,10 +9,11 @@ import {
     type PluginEventAutomationHistoryGapResetActionInputV1,
     type PluginEventAutomationHistoryGapResetActionResultV1,
 } from '@happier-dev/plugin-sdk/events';
+import { decodePluginWebhookActionRawBody, PluginWebhookActionInputSchema, type PluginWebhookActionResult } from '@happier-dev/plugin-sdk/webhooks';
 import type { AutomationEventSourceDefinitionV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/event-setup-result';
-import { buildSep3415EventSourceInstanceIdV1, McpSep3415AutomationEventSourceConfigV1Schema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
-    SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { buildSep3415EventSourceInstanceIdV1, McpEventEnvelopeV1Schema, McpSep3415AutomationEventSourceConfigV1Schema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
+    SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1, SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { readMcpServersFromCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import { readMachineMcpServerEventsObservationV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -26,9 +28,10 @@ import {
     DEFAULT_MCP_EVENTS_HISTORY_GAP_RESET_ACTION_LOCAL_ID,
     projectMcpEventsToAutomationCatalog,
 } from './projectMcpEventsToAutomationCatalog';
+import { buildMcpEventDedupeKey, buildMcpEventSourceIdentity, readMcpEventOccurredAtMs, wrapMcpUntrustedExternalEvent } from './sep3415EventSourceIdentity';
 
 const pluginId = SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
-const webhookHandlerLocalId = 'receive-sep3415-webhook';
+const webhookHandlerLocalId = SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1;
 
 export function readDeclaringMachineMcpEventSources(snapshot: ActiveAccountSettingsSnapshot | null, machineId: string) {
     if (!snapshot?.mcpServerCatalog) return [];
@@ -65,7 +68,10 @@ export function declareMachineMcpEvents(input: Readonly<{
         const source = entry.event.automation.source;
         const webhook = source.supportedObservationTransports.includes('durablePush');
         const hasWatcherAlternative = webhook && source.supportedObservationTransports.length > 1;
-        const delivery: PluginJsonSchemaV2 = { type: 'string', enum: ['webhook'], title: 'Deliver through Home webhook' };
+        const delivery: PluginJsonSchemaV2 = {
+            type: 'string', title: 'Delivery',
+            enum: source.supportedObservationTransports.includes('checkpointedPull') ? ['poll', 'webhook'] : ['webhook'],
+        };
         const sourceConfigSchema: PluginJsonSchemaV2 = { ...source.sourceConfigSchema, properties: {
             ...source.sourceConfigSchema.properties,
             ...(hasWatcherAlternative ? { delivery } : {}),
@@ -135,7 +141,39 @@ export function declareMachineMcpEvents(input: Readonly<{
             } } : {}),
             ...(hasWebhook ? { [webhookHandlerLocalId]: {
                 title: 'Receive an MCP webhook', execution: { target: 'daemon' }, surfaces: ['plugin'], dangerLevel: 'safe',
-                async run() { throw new PluginError({ code: 'target_unavailable', message: 'The Home admits signed MCP deliveries.' }); },
+                async run(raw: unknown, context: PluginInvocationContext): Promise<PluginWebhookActionResult> {
+                    const input = PluginWebhookActionInputSchema.parse(raw);
+                    const endpointId = input.endpoint.webhookEndpointId;
+                    if (context.caller?.kind !== 'host' || context.caller.domain !== 'ingress'
+                        || context.caller.originSurface !== 'webhook' || !endpointId
+                        || input.verified.verifier !== 'standard_webhooks_v1'
+                        || input.endpoint.webhookContribution.pluginId !== pluginId
+                        || input.endpoint.webhookContribution.localId !== SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1) {
+                        return { kind: 'deadLetter', code: 'mcp_webhook_caller_invalid' };
+                    }
+                    const event = McpEventEnvelopeV1Schema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(decodePluginWebhookActionRawBody(input))));
+                    const observationReceivedAt = input.delivery.receivedAtMs;
+                    for (const { entry, name, webhook } of events.values()) {
+                        if (!webhook || name !== event.name) continue;
+                        const disposition = await admitDurablePushPluginEventObservationForSourcesV1({
+                            eventRef: entry.event.identity,
+                            sourceContractVersion: entry.event.automation.source.sourceContractVersion,
+                            sourceInstanceIds: [input.endpoint.sourceInstanceId],
+                            buildObservation: ([definition]) => {
+                                const source = McpSep3415AutomationEventSourceConfigV1Schema.parse(definition?.sourceConfig);
+                                const sourceIdentity = buildMcpEventSourceIdentity(source);
+                                return {
+                                    occurrenceId: buildMcpEventDedupeKey(sourceIdentity, event.eventId),
+                                    occurredAt: readMcpEventOccurredAtMs(event.timestamp, observationReceivedAt),
+                                    observationReceivedAt, observedDelta: input.delivery.attempt === 1 ? 1 : 0,
+                                    payload: wrapMcpUntrustedExternalEvent({ sourceIdentity, event, receivedAtMs: observationReceivedAt, eventAlreadyValidated: true }),
+                                };
+                            },
+                        }, context, endpointId);
+                        if (disposition.kind !== 'checkpointSafe') return { kind: 'retry', code: 'mcp_webhook_admission_unavailable' };
+                    }
+                    return { kind: 'settled', disposition: 'accepted' };
+                },
             } } : {}),
         },
         ...(hasWebhook ? { webhooks: { [SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1]: {

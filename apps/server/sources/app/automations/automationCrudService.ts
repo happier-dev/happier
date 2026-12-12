@@ -21,8 +21,8 @@ import { publishQueuedAutomationRuleMachineWakesInTx } from '@/app/workflows/wor
 import { encodeScheduleTriggerPolicyEnvelopeV1 } from '@/app/workflows/workflowPreflightAndDedupe';
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import type { DeletedManagedWebhookConsumer } from "@/app/plugins/webhooks/removeUnusedManagedRepositoryWebhook";
-import { fingerprintManagedSep3415WebhookWatcher, readManagedSep3415WebhookSaveFingerprintsTx } from '@/app/plugins/webhooks/endpointStore';
-import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { fingerprintManagedSep3415WebhookWatcher, readManagedSep3415WebhookSaveFingerprintsTx, stageManagedSep3415WebhookEndpointTx } from '@/app/plugins/webhooks/endpointStore';
+import { buildSep3415EventSourceInstanceIdV1, readSep3415ManagedWebhookSourceV1, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { db } from "@/storage/db";
 import { getDbProviderFromEnv, isPrismaErrorCode } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
@@ -622,6 +622,8 @@ async function admitAutomationEventWatcherTx(params: Readonly<{
 async function normalizeAutomationPluginEventWriteTx(params: Readonly<{
     tx: Tx;
     accountId: string;
+    triggerId: string;
+    triggerRevision: number;
     serverIdentityId: string | null;
     accountCurrentness?: AutomationAccountCurrentnessWitnessV1;
     input: AutomationPlainPluginEventWriteInput;
@@ -693,6 +695,24 @@ async function normalizeAutomationPluginEventWriteTx(params: Readonly<{
         definition: createAutomationPluginEventTriggerDefinitionV1(params.input),
     } as const;
     if (transport.kind === "checkpointedPull" || transport.kind === "socket") {
+        const managedSource = readSep3415ManagedWebhookSourceV1(params.input.eventRef, params.input.sourceConfig);
+        if (managedSource) {
+            if (!readCurrentAutomationEventDurablePushWebhookContributionV1(contribution)) {
+                throw new AutomationValidationError("Automation Event declaration does not support durable push");
+            }
+            const sourceInstanceId = buildSep3415EventSourceInstanceIdV1(managedSource);
+            if (sourceInstanceId !== params.input.sourceInstanceId) {
+                throw new AutomationValidationError("mcp_webhook_source_identity_mismatch");
+            }
+            const { endpointId } = await stageManagedSep3415WebhookEndpointTx(params.tx, {
+                accountId: params.accountId, triggerId: params.triggerId, triggerRevision: params.triggerRevision,
+                sourceInstanceId, saveFingerprint: fingerprintManagedSep3415WebhookWatcher(transport),
+                target: { machineId: watcher.machineId, installationId: machine.installationId,
+                    materializationId: watcher.materializationId, pluginVersion: materialization.version },
+            });
+            return { ...base, observationTransport: "durablePush", webhookEndpointId: endpointId,
+                webhookRoutingSourceInstanceId: sourceInstanceId };
+        }
         return {
             ...base,
             observationTransport: transport.kind,
@@ -809,6 +829,34 @@ async function normalizeEncryptedAutomationPluginEventWriteTx(params: Readonly<{
         throw new AutomationValidationError('Automation Event declaration does not support the selected subject kind');
     }
     if (transport.kind === "checkpointedPull" || transport.kind === "socket") {
+        const managedSource = params.input.managedSep3415Webhook;
+        if (managedSource) {
+            if (params.input.eventRef.pluginId !== SEP3415_MCP_EVENTS_PLUGIN_ID_V1
+                || !readCurrentAutomationEventDurablePushWebhookContributionV1(contribution)) {
+                throw new AutomationValidationError("Automation Event declaration does not support durable push");
+            }
+            const { endpointId } = await stageManagedSep3415WebhookEndpointTx(params.tx, {
+                accountId: params.accountId, triggerId: params.triggerId, triggerRevision: params.triggerRevision,
+                sourceInstanceId: managedSource.sourceInstanceId,
+                saveFingerprint: fingerprintManagedSep3415WebhookWatcher(transport, managedSource.sourceInstanceId),
+                target: { machineId: watcher.machineId, installationId: machine.installationId,
+                    materializationId: watcher.materializationId, pluginVersion: materialization.version },
+            });
+            return {
+                sourceSelectorId: params.input.sourceSelectorId,
+                sourceContractVersion: params.input.sourceContractVersion,
+                subjectKind: params.input.subjectKind ?? null,
+                subjectKey: params.input.subjectKey ?? null,
+                observationTransport: "durablePush",
+                webhookEndpointId: endpointId,
+                observationStartsAt: params.now,
+                watcherMachineId: null,
+                watcherMachineInstallationId: null,
+                watcherPluginId: null,
+                watcherMaterializationId: null,
+                definitionEnvelope,
+            };
+        }
         return {
             sourceSelectorId: params.input.sourceSelectorId,
             sourceContractVersion: params.input.sourceContractVersion,
@@ -994,7 +1042,10 @@ function automationPluginEventCreateTransportMatches(
     const transport = requested.observationTransport;
     if (transport.kind === "checkpointedPull" || transport.kind === "socket") {
         if (existing.observationTransport === "durablePush" && existing.webhookEndpointId) {
-            return settledWebhookFingerprints.get(existing.webhookEndpointId) === fingerprintManagedSep3415WebhookWatcher(transport);
+            if ('triggerDefinitionEnvelope' in requested && !requested.managedSep3415Webhook) return false;
+            return settledWebhookFingerprints.get(existing.webhookEndpointId) === fingerprintManagedSep3415WebhookWatcher(
+                transport, 'triggerDefinitionEnvelope' in requested ? requested.managedSep3415Webhook?.sourceInstanceId : undefined,
+            );
         }
         return existing.observationTransport === transport.kind
             && existing.webhookEndpointId === null
@@ -4912,6 +4963,8 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
     const event = await normalizeAutomationPluginEventWriteTx({
         tx: params.tx,
         accountId: params.accountId,
+        triggerId: params.triggerId,
+        triggerRevision: params.triggerRevision,
         serverIdentityId: params.serverIdentityId,
         accountCurrentness: params.accountCurrentness,
         input: params.input,

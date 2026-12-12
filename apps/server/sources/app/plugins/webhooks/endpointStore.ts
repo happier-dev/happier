@@ -1,9 +1,9 @@
-import { randomBytes as nodeRandomBytes } from "node:crypto";
+import { randomBytes as nodeRandomBytes, randomUUID } from "node:crypto";
 
 import { PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookEndpointIdV1Schema, PluginWebhookEndpointReadResultV1Schema, PluginWebhookEndpointRetargetResultV1Schema, PluginWebhookEndpointRevokeResultV1Schema, PluginWebhookPublicUrlV1Schema, PluginWebhookRoutingPolicyV1Schema, formatPluginWebhookEndpointIdV1, type PluginWebhookEndpointEnsureInputV1, type PluginWebhookEndpointEnsureResultV1, type PluginWebhookEndpointReadResultV1, type PluginWebhookEndpointRetargetResultV1, type PluginWebhookEndpointRevokeResultV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { ExecutionTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import type { AutomationPluginEventObservationTransportInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
-import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1, SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1, SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { createPluginWebhookCheckIdDigestV1, createPluginWebhookIdentityFingerprintV1 as fingerprint } from './checkIdDigest';
 export { createPluginWebhookCheckIdDigestV1 } from './checkIdDigest';
 
@@ -16,6 +16,7 @@ import { TELEGRAM_CHANNEL_PLUGIN_ID, TELEGRAM_UPDATES_WEBHOOK_ID, TELEGRAM_UPDAT
 
 import { encryptPluginWebhookCredentialSecretV1 } from "./credentialCipher";
 import { createGeneratedPluginWebhookCredentialMaterialV1 } from "./credentialMaterial";
+import { createInitialPluginWebhookCredentialTxV1 } from "./credentialStore";
 import { readPublicWebhookRoutingPolicyV1 } from "./sep3415SubscriptionMetadata";
 import { isContributionSetupCompatibleWithRoutingKindV1, isPluginWebhookRoutingPolicyCompatibleV1, readPluginWebhookEndpointRoutingPolicyV1, readProviderInstallationSetupV1 } from "./routingKind";
 import { readPluginWebhookSenderPolicyKindV1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
@@ -46,8 +47,49 @@ export function isManagedSep3415EndpointKey(key: string | null): boolean {
 
 export function fingerprintManagedSep3415WebhookWatcher(
     transport: Exclude<AutomationPluginEventObservationTransportInput, { kind: 'durablePush' }>,
+    encryptedSourceInstanceId?: string,
 ): string {
-    return fingerprint(transport);
+    return fingerprint(encryptedSourceInstanceId === undefined ? transport : { transport, encryptedSourceInstanceId });
+}
+
+/** Owns the verification-only endpoint enrolled by the Automation transaction. */
+export async function stageManagedSep3415WebhookEndpointTx(tx: Tx, params: Readonly<{
+    accountId: string;
+    triggerId: string;
+    triggerRevision: number;
+    sourceInstanceId: string;
+    saveFingerprint?: string;
+    target?: Readonly<{ machineId: string; installationId: string; materializationId: string; pluginVersion?: string }>;
+}>) {
+    const opaqueRouteId = `opaque_sep3415_${randomUUID()}`;
+    const endpointId = formatPluginWebhookEndpointIdV1(nodeRandomBytes(16));
+    const route = await tx.pluginWebhookRoute.create({
+        data: { opaqueRouteId, routingKind: "accountEndpoint", verifierKind: "standard_webhooks_v1", policyVersion: 1 },
+        select: { id: true },
+    });
+    await tx.pluginWebhookEndpoint.create({
+        data: {
+            id: endpointId, accountId: params.accountId, pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
+            webhookContributionId: SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1,
+            handlerActionId: SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1,
+            sourceInstanceId: params.sourceInstanceId,
+            checkIdDigest: `${params.triggerId}:${params.triggerRevision}`,
+            ensureIdempotencyKey: managedSep3415EndpointKey(params.triggerId, params.triggerRevision),
+            ensureRequestFingerprint: params.saveFingerprint,
+            setupKind: "accountEndpointV1", routeId: route.id, routingKind: "accountEndpoint",
+            ...(params.target ? {
+                targetMachineId: params.target.machineId,
+                targetMachineInstallationId: params.target.installationId,
+                targetMaterializationId: params.target.materializationId,
+                targetPluginVersion: params.target.pluginVersion,
+            } : {}),
+        },
+        select: { id: true },
+    });
+    await tx.pluginWebhookRoute.update({ where: { id: route.id }, data: { accountEndpointId: endpointId }, select: { id: true } });
+    const credential = createGeneratedPluginWebhookCredentialMaterialV1({ verifierKind: "standard_webhooks_v1" });
+    await createInitialPluginWebhookCredentialTxV1(tx, { routeId: route.id, ...credential });
+    return { endpointId, routeId: route.id, opaqueRouteId, signingSecret: credential.secret };
 }
 
 export async function readManagedSep3415WebhookSaveFingerprintsTx(

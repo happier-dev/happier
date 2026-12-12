@@ -263,7 +263,11 @@ Use `happier mcp servers --help` and subcommand help for current arguments and t
 In **unreleased 0.3 development**, an MCP server configured on a Machine can provide events for Workflow triggers. Test the server on the Machine that declares its configuration to discover the events it supports, then choose the event when you set up the trigger.
 
 - **Stream or poll** uses the declaring Machine and its configured credentials. Observation runs while an enabled trigger needs the event and the Machine is online.
-- **Webhook delivery** is available for Plain Accounts when the selected event advertises it and Home has a public HTTPS address. Keep the declaring Machine online while saving the trigger. Home verifies signed deliveries and can start the Workflow after every Machine goes offline. On renewal, Home asks the MCP server to resume from the latest replay watermark it recorded. Home can renew subscriptions on public MCP 2026 HTTP endpoints that need no Machine credentials. Trigger History tells you when a subscription is expiring and needs its Machine to come online for renewal.
+- **Webhook delivery** requires a public HTTPS Home and an event that advertises webhooks. Keep the declaring Machine online while saving so it can subscribe. If the subscription cannot be set up, the editor shows the reason. You can choose polling when the event supports it.
+
+Home verifies signed webhook deliveries and drops duplicates. For a Plain Account, Home evaluates the filter before waking a Machine or starting the Workflow. For an encrypted Account, Home keeps the delivery sealed. The enrolled Machine opens it and checks the private filter before starting the Workflow. If the Machine is offline, the sealed delivery can wait for it to return, subject to Home's delivery retention.
+
+Home can renew Plain Account subscriptions on public MCP 2026 HTTP endpoints that need no Machine credentials. Encrypted subscriptions renew through their declaring Machine. Trigger History shows when a subscription is expiring and needs its Machine to come online.
 
 Happier negotiates `2025-11-25` and `2026-07-28`, including legacy resource watches alongside 2026 discovery and events.
 

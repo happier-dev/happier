@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { admitCheckpointedPluginEventObservationV1 } from '@happier-dev/plugin-sdk/events';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { AutomationEventAdmitInputV1Schema } from '@happier-dev/protocol/automations/event';
+import { buildSep3415EventSourceInstanceIdV1, SEP3415_MCP_EVENTS_PLUGIN_ID_V1, SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1, SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import type { AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
@@ -55,6 +59,9 @@ import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accou
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import type { AutomationSubjectContextV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import { declareMachineMcpEvents } from '@/mcp/events/declaredMachineMcpEvents';
+import { buildMcpEventContributionLocalId } from '@/mcp/events/projectMcpEventsToAutomationCatalog';
+import { runWithPluginWebhookInvocationReferenceV1 } from '../webhooks/pluginWebhookInvocationReference';
 
 const credentials = {
   token: 'token_test',
@@ -223,6 +230,104 @@ async function collectPreparedAdmissionRequests(
 }
 
 describe('Automation Event adopted-definition host factory', () => {
+  it('prepares matched and rejected encrypted admissions for the declared MCP webhook handler', async () => {
+    const pluginId = SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
+    const sourceConfig = { serverId: 'linear', eventName: 'issues.opened', delivery: 'webhook' };
+    const sourceInstanceId = buildSep3415EventSourceInstanceIdV1(sourceConfig);
+    const eventRef = { pluginId, localId: buildMcpEventContributionLocalId(sourceConfig.serverId, sourceConfig.eventName) };
+    const declared = declareMachineMcpEvents({
+      sources: [{ id: sourceConfig.serverId, title: 'Linear', descriptors: [{ name: sourceConfig.eventName, delivery: ['webhook', 'poll'] }] }],
+      cliRoot: '/test/cli', version: '1.0.0', readHistoryGapTransport: () => null,
+      acknowledgeHistoryGap: async () => { throw new Error('No history gap in webhook delivery'); },
+    });
+    if (!declared) throw new Error('Expected MCP declarations');
+    const endpoint = { ...durableWebhookInvocationReference.endpoint, sourceInstanceId,
+      webhookContribution: { pluginId, localId: SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1 },
+      handlerActionLocalId: SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1 };
+    const materialization = { ...caller, pluginId };
+    const reference = { ...durableWebhookInvocationReference, endpoint,
+      target: { ...durableWebhookInvocationReference.target, materialization } };
+    const ownerCaller = { ...actionCaller, pluginId, materialization };
+    const selected = durablePushStoredDefinition();
+    const selector = { automationId: selected.automationId, triggerId, triggerRevision, sourceSelectorId };
+    const snapshot = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      material: { type: 'legacy', secret: credentials.encryption.secret } });
+    const privateValue = 'private-issue-team';
+    const definition = { ...selected, eventRef,
+      observationTransport: { kind: 'durablePush' as const, webhookEndpointId: endpoint.webhookEndpointId,
+        endpointMaterializationRef: materialization, observationStartsAt: 1 },
+      storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
+        mode: 'e2ee', material: snapshot.material, randomBytes: length => new Uint8Array(length).fill(4),
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        binding: { v: 1, ...selector, triggerKind: 'pluginEvent', eventRef },
+        definition: { v: 1, sourceInstanceId, sourceConfig, displayLabel: 'MCP Issues', maximumObservationAgeMs: null,
+          filter: { v: 1, all: [{ op: 'eq', field: '/data/team', value: privateValue }] } },
+      }),
+    };
+    const release = { ...eventDeclarationRelease, release: { pluginId, version: '1.0.0' } };
+    const owner = createAutomationEventAdoptedDefinitionSetHostV1({ credentials, caller: materialization, occurrenceId, sourceCustody,
+      transport: { kind: 'durablePush' }, occurrenceSignal: new AbortController().signal,
+      isOccurrenceCurrent: () => true, revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
+      readStoredDefinitions: async ({ input }) => input.knownRevision === '9'
+        ? { kind: 'unchanged', revision: '9', scope: durableScopeCurrent, eventDeclarationRelease: release }
+        : { kind: 'page', revision: '9', scope: durableScopeCurrent, eventDeclarationRelease: release,
+          definitions: [definition], nextCursor: null },
+      resolveAccountEncryptionCurrentness: async () => ({ mode: 'e2ee', version: 8,
+        signingKeyFingerprint: 'aemk1_signing', contentKeyFingerprint:
+          convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint),
+        updatedAt: 9, recipientEnvelopeReadiness: { status: 'available' } }),
+      resolveAccountEncryptionMaterial: async () => snapshot,
+    });
+    const kit = await createPluginTestkit({ manifest: declared.module.manifest, module: declared.module });
+    const sent: AutomationEventAdmitHttpRequestV1[] = [];
+    try {
+      const handle = kit.registration('actions', SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1);
+      if (!handle) throw new Error('Expected the subscribed MCP handler');
+      const context = {
+        signal: new AbortController().signal, caller: { kind: 'host', domain: 'ingress', originSurface: 'webhook' },
+        services: { actions: { execute: async (actionId: string, input: unknown) => {
+          if (actionId === 'automation.event.sources.list') return owner.listPublicProjection({
+            accountId: 'account-1', input: AutomationEventSourcesListInputV1Schema.parse(input), webhookInvocationReference: reference,
+          });
+          if (actionId === 'automation.event.admit') {
+            const requests = await collectPreparedAdmissionRequests(await owner.prepareAdmission({
+              accountId: 'account-1', caller: ownerCaller, input: AutomationEventAdmitInputV1Schema.parse(input),
+              randomBytes: length => new Uint8Array(length).fill(5),
+            }));
+            sent.push(...requests);
+            return { results: requests.flatMap(request => request.hostEvidence.t === 'encrypted'
+              ? request.hostEvidence.definitions.map(({ outcome }) => outcome.kind === 'matched'
+                ? { kind: 'admitted', runId: 'run-1', checkpointSafe: true }
+                : { kind: 'skipped', reason: outcome.reason, checkpointSafe: true })
+              : []) };
+          }
+          return {};
+        } } },
+      } as unknown as PluginInvocationContext;
+      for (const [eventId, team] of [['delivery-rejected', 'other'], ['delivery-matched', privateValue]]) {
+        const body = new TextEncoder().encode(JSON.stringify({ eventId, name: sourceConfig.eventName,
+          timestamp: new Date(15).toISOString(), data: { team } }));
+        const { lease, ...referenceWithoutLease } = reference;
+        await expect(runWithPluginWebhookInvocationReferenceV1({
+          referenceWithoutLease: { ...referenceWithoutLease, deliveryId: eventId },
+          readLease: () => lease,
+          signal: context.signal,
+        }, () => handle({ v: 1, endpoint: { webhookEndpointId: endpoint.webhookEndpointId, sourceInstanceId,
+          webhookContribution: endpoint.webhookContribution },
+          delivery: { deliveryId: eventId, attempt: 1, replay: 0, receivedAtMs: 16, providerDeliveryId: eventId },
+          request: { contentType: 'application/json', headers: [], rawBodyBytes: body.byteLength, rawBodyBase64: encodeBase64(body, 'base64') },
+          verified: { verifier: 'standard_webhooks_v1' } }, context))).resolves.toEqual({ kind: 'settled', disposition: 'accepted' });
+      }
+      expect(sent.map(request => request.hostEvidence)).toMatchObject([
+        { t: 'encrypted', webhookInvocationReference: { ...reference, deliveryId: 'delivery-rejected' },
+          definitions: [{ outcome: { kind: 'skipped', reason: 'filtered' } }] },
+        { t: 'encrypted', webhookInvocationReference: { ...reference, deliveryId: 'delivery-matched' },
+          definitions: [{ outcome: { kind: 'matched' } }] },
+      ]);
+      expect(JSON.stringify(sent)).not.toContain(privateValue);
+    } finally { await kit.dispose(); }
+  });
+
   it.each([
     { observedMachineId: 'private-source-machine', observedHome: 'home-1', matched: true },
     { observedMachineId: 'different-machine', observedHome: 'home-1', matched: false },

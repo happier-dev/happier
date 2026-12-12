@@ -64,7 +64,7 @@ export type Sep3415StoredSubscriptionMetadataV1 = Readonly<{
     v: 1;
     subscriptionId: string;
     serverId?: string;
-    eventName: string;
+    eventName?: string;
     callbackUrl: string;
     mcpEndpointUrl?: string;
     inputArgs?: Readonly<Record<string, unknown>>;
@@ -87,9 +87,9 @@ export function readStoredSep3415SubscriptionMetadata(routingPolicy: unknown): S
     if (
         record.v !== 1
         || typeof record.subscriptionId !== "string"
-        || typeof record.eventName !== "string"
         || typeof record.callbackUrl !== "string"
         || typeof record.requiresMachineOnlySecret !== "boolean"
+        || (typeof record.eventName !== "string" && record.requiresMachineOnlySecret !== true)
     ) {
         return null;
     }
@@ -101,7 +101,7 @@ export function readStoredSep3415SubscriptionMetadata(routingPolicy: unknown): S
         v: 1,
         subscriptionId: record.subscriptionId,
         ...(typeof record.serverId === "string" && record.serverId.trim() ? { serverId: record.serverId } : {}),
-        eventName: record.eventName,
+        ...(typeof record.eventName === "string" ? { eventName: record.eventName } : {}),
         callbackUrl: record.callbackUrl,
         ...(typeof record.mcpEndpointUrl === "string" ? { mcpEndpointUrl: record.mcpEndpointUrl } : {}),
         ...(inputArgs ? { inputArgs } : {}),

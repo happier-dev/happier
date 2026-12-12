@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { Sep3415ManagedWebhookSourceInstanceIdV1Schema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '../mcp/protocol2026V1.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 export {
   resolveDefaultSessionApprovalProfileIdForSource,
@@ -223,8 +224,14 @@ export const AutomationPluginEventEncryptedDefinitionTriggerSchema = lazyZodSche
   sourceSelectorId: AutomationSourceSelectorIdV1Schema,
   sourceContractVersion: AutomationEventPositiveSafeIntegerV1Schema,
   observationTransport: AutomationPluginEventObservationTransportInputSchema,
+  managedSep3415Webhook: z.optional(z.strictObject({ sourceInstanceId: Sep3415ManagedWebhookSourceInstanceIdV1Schema })),
   triggerDefinitionEnvelope: AutomationEncryptedTriggerDefinitionEnvelopeV1Schema,
-}).check(z.superRefine(checkAutomationSubjectStructuralV1)));
+}).check(z.superRefine(checkAutomationSubjectStructuralV1), z.superRefine((value, ctx) => {
+  if (value.managedSep3415Webhook && (value.eventRef.pluginId !== SEP3415_MCP_EVENTS_PLUGIN_ID_V1
+    || value.observationTransport.kind === 'durablePush')) {
+    ctx.addIssue({ code: 'custom', path: ['managedSep3415Webhook'], message: 'Managed MCP webhook requires a declaring Machine' });
+  }
+})));
 export type AutomationPluginEventEncryptedDefinitionTrigger = z.infer<
   typeof AutomationPluginEventEncryptedDefinitionTriggerSchema
 >;

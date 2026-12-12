@@ -425,7 +425,7 @@ export function registerAutomationV3Routes(
                 },
             });
             const settled = await settleManagedWebhookSaves({
-                request, publicBaseUrl, accountId: request.userId, automation, mutations: body.triggers,
+                request, publicBaseUrl, accountId: request.userId, accountMode: accountCurrentness.mode, automation, mutations: body.triggers,
                 forward: app.forwardManagedPluginWebhookToMachine,
             });
             const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(settled.automation, accountCurrentness);
@@ -534,7 +534,7 @@ export function registerAutomationV3Routes(
             });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
             const settled = await settleManagedWebhookSaves({
-                request, publicBaseUrl, accountId: request.userId, automation, mutations: body.triggers,
+                request, publicBaseUrl, accountId: request.userId, accountMode: accountCurrentness.mode, automation, mutations: body.triggers,
                 forward: app.forwardManagedPluginWebhookToMachine,
             });
             const managedGithubRepositoryHookRemovalError = await hookRemoval.finish();
@@ -589,7 +589,7 @@ export function registerAutomationV3Routes(
             });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
             const settled = await settleManagedWebhookSaves({
-                request, publicBaseUrl, accountId: request.userId, automation, mutations: [body],
+                request, publicBaseUrl, accountId: request.userId, accountMode: accountCurrentness.mode, automation, mutations: [body],
                 forward: app.forwardManagedPluginWebhookToMachine,
             });
             const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(settled.automation, accountCurrentness);
@@ -625,6 +625,7 @@ export function registerAutomationV3Routes(
                 && accountCurrentness.mode !== "plain") {
                 return sendStoredContentFailure(reply);
             }
+            const publicBaseUrl = await admitManagedRepositoryWebhookSaves(request, [body]);
             const hookRemoval = collectManagedWebhookRemovals(app, request.userId);
             const automation = await updateAutomationTrigger({
                 onDeletedWebhookConsumer: hookRemoval.onDeletedWebhookConsumer,
@@ -642,7 +643,7 @@ export function registerAutomationV3Routes(
             });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
             const settled = await settleManagedWebhookSaves({
-                request, publicBaseUrl: null, accountId: request.userId, automation, mutations: [body],
+                request, publicBaseUrl, accountId: request.userId, accountMode: accountCurrentness.mode, automation, mutations: [body],
                 forward: app.forwardManagedPluginWebhookToMachine,
             });
             const removalError = await hookRemoval.finish();

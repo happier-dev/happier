@@ -31,6 +31,7 @@ import {
 } from './projectMcpEventsToAutomationCatalog';
 import {
   buildMcpEventDedupeKey,
+  readMcpEventOccurredAtMs,
   buildMcpEventSourceIdentity,
   McpEventPayloadTooLargeError,
   wrapMcpUntrustedExternalEvent,
@@ -616,11 +617,6 @@ function createBoundedInMemoryDedupeStore(): Sep3415DedupeStore {
   };
 }
 
-function parseOccurredAtMs(timestamp: string, fallbackMs: number): number {
-  const parsed = Date.parse(timestamp);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallbackMs;
-}
-
 function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.resolve();
   return new Promise<void>((resolve) => {
@@ -874,7 +870,7 @@ export function createSep3415EventObserverManager(
           sourceIdentity,
           eventId: event.eventId,
           occurrenceId,
-          occurredAt: parseOccurredAtMs(event.timestamp, receivedAtMs),
+          occurredAt: readMcpEventOccurredAtMs(event.timestamp, receivedAtMs),
           observationReceivedAt: receivedAtMs,
           payload: wrapped,
         });

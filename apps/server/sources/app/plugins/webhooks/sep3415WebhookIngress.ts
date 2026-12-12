@@ -1,7 +1,6 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { AutomationEventFilterV1 } from "@happier-dev/protocol/automations/event";
 import type { AutomationOccurrenceKeyV1 } from "@happier-dev/protocol/automations/automationOccurrenceV1";
-import { formatPluginWebhookEndpointIdV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
 import {
     buildSep3415EventSourceIdentityV1 as buildCanonicalSep3415EventSourceIdentityV1,
     buildSep3415EventSourceInstanceIdV1,
@@ -40,12 +39,10 @@ import { inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { log } from "@/utils/logging/log";
 import {
-    createInitialPluginWebhookCredentialTxV1,
     readPluginWebhookVerificationCredentialsV1,
     readPluginWebhookVerificationCredentialsBatchV1,
 } from "./credentialStore";
-import { createGeneratedPluginWebhookCredentialMaterialV1 } from "./credentialMaterial";
-import { fingerprintManagedSep3415WebhookWatcher, formatPluginWebhookEndpointPublicUrlV1, managedSep3415EndpointKey } from "./endpointStore";
+import { fingerprintManagedSep3415WebhookWatcher, formatPluginWebhookEndpointPublicUrlV1, stageManagedSep3415WebhookEndpointTx } from "./endpointStore";
 import type { ActivePluginWebhookEndpointV1 } from "./routeStore";
 import {
     readStoredSep3415ReplayCursor,
@@ -218,6 +215,9 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
     if (!parsedEvent) {
         return { kind: "rejected", statusCode: 400, code: "invalid_payload" };
     }
+    if (params.endpoint.sep3415EncryptedAccount) {
+        return { kind: "sealForMachine", eventId: parsedEvent.eventId };
+    }
 
     const untrustedEvent = wrapSep3415UntrustedExternalEventV1({
         sourceIdentity: params.endpoint.sep3415SourceIdentity ?? params.endpoint.sourceInstanceId,
@@ -251,6 +251,7 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
 
 type Sep3415WebhookEndpointResult =
     | Readonly<{ kind: "challenge"; challenge: string }>
+    | Readonly<{ kind: "sealForMachine"; eventId: string }>
     | Readonly<{ kind: "accepted"; deliveryId: string; duplicate: boolean }>
     | Readonly<{ kind: "rejected"; statusCode: 400 | 404 | 503; code: "invalid_payload" | "not_found" | "unavailable" }>
     | Readonly<{ kind: "rejected"; statusCode: 429; code: "quotaExceeded" }>;
@@ -512,7 +513,7 @@ export async function renewManagedSep3415WebhooksOnMachineOnline(params: Readonl
             targetMachineId: machineId, targetMachineInstallationId: installationId,
             enabled: true, revokedAt: null, releasedAt: null, providerRepositoryHookId: { not: null },
         },
-        select: { id: true, routeId: true, targetMaterializationId: true, routingPolicy: true },
+        select: { id: true, routeId: true, targetMaterializationId: true, routingPolicy: true, sourceInstanceId: true },
     });
     const due = endpoints.flatMap(endpoint => {
         const metadata = readStoredSep3415SubscriptionMetadata(endpoint.routingPolicy);
@@ -525,17 +526,19 @@ export async function renewManagedSep3415WebhooksOnMachineOnline(params: Readonl
     const triggerByEndpoint = new Map<string, {
         binding: NonNullable<ReturnType<typeof readAutomationTriggerDefinitionBinding>>;
         storedDefinitionEnvelope: Extract<ReturnType<typeof validateAutomationTriggerDefinitionEnvelopeOuterForMode>, { kind: "available" }>["envelope"];
+        mode: "plain" | "e2ee";
     }>();
     for (const ids of portableQueryChunks({ values: due.map(({ endpoint }) => endpoint.id), bindingsPerValue: 1, fixedBindings: 8 })) {
         const triggers = await db.automationTrigger.findMany({
             where: {
                 webhookEndpointId: { in: [...ids] }, kind: "pluginEvent", eventPluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
                 enabled: true, deletedAt: null, observationTransport: "durablePush",
-                automation: { accountId, enabled: true, deletedAt: null, account: { encryptionMode: "plain" } },
+                automation: { accountId, enabled: true, deletedAt: null },
             },
             select: {
                 id: true, automationId: true, revision: true, kind: true, eventPluginId: true, eventLocalId: true,
                 sourceSelectorId: true, webhookEndpointId: true, definitionEnvelope: true,
+                automation: { select: { account: { select: { encryptionMode: true } } } },
             },
         });
         for (const trigger of triggers) {
@@ -546,8 +549,10 @@ export async function renewManagedSep3415WebhooksOnMachineOnline(params: Readonl
                 triggerEventLocalId: trigger.eventLocalId, triggerSourceSelectorId: trigger.sourceSelectorId,
             });
             if (!binding) continue;
-            const definition = validateAutomationTriggerDefinitionEnvelopeOuterForMode({ raw: trigger.definitionEnvelope, mode: "plain", binding });
-            if (definition.kind === "available") triggerByEndpoint.set(trigger.webhookEndpointId, { binding, storedDefinitionEnvelope: definition.envelope });
+            const mode = trigger.automation.account.encryptionMode;
+            if (mode !== "plain" && mode !== "e2ee") continue;
+            const definition = validateAutomationTriggerDefinitionEnvelopeOuterForMode({ raw: trigger.definitionEnvelope, mode, binding });
+            if (definition.kind === "available") triggerByEndpoint.set(trigger.webhookEndpointId, { mode, binding, storedDefinitionEnvelope: definition.envelope });
         }
     }
     const renewable = due.flatMap(item => {
@@ -558,12 +563,14 @@ export async function renewManagedSep3415WebhooksOnMachineOnline(params: Readonl
     const refreshes: Sep3415SubscriptionPolicyUpdate[] = [];
     for (const { endpoint, metadata, decision, materializationId, trigger } of renewable) {
         const signingSecret = credentials.get(endpoint.routeId)?.[0]?.secret;
-        if (!signingSecret) continue;
+        if (!signingSecret || (trigger.mode === "e2ee" && !endpoint.sourceInstanceId)) continue;
         const result = await params.forward({
             target: params.target,
             operation: {
                 kind: "subscribeSep3415", endpointId: endpoint.id, operationId: `${endpoint.id}:renew:${decision.expiresAt}`,
-                materializationId, ...trigger, publicUrl: metadata.callbackUrl, signingSecret,
+                materializationId, binding: trigger.binding, storedDefinitionEnvelope: trigger.storedDefinitionEnvelope,
+                ...(trigger.mode === "e2ee" && endpoint.sourceInstanceId ? { sourceInstanceId: endpoint.sourceInstanceId } : {}),
+                publicUrl: metadata.callbackUrl, signingSecret,
                 cursor: readStoredSep3415ReplayCursor(endpoint.routingPolicy),
                 ttlMs: metadata.ttlMs,
             },
@@ -691,23 +698,22 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
     automationId: string;
     triggerId: string;
     triggerRevision: number;
-    serverId: string;
-    eventName: string;
-    inputArgs?: Readonly<Record<string, unknown>>;
     publicBaseUrl: string;
     ttlMs?: number;
     target?: Sep3415WebhookTarget;
-    existingEndpointId?: string;
     subscribe: (request: Readonly<{
         endpointId: string;
-        name: string;
+        sourceInstanceId: string;
+        name?: string;
         arguments?: Readonly<Record<string, unknown>>;
         callbackUrl: string;
         signingSecret: string;
         target?: Sep3415WebhookTarget;
         ttlMs?: number;
     }>) => Promise<Readonly<{ subscription: McpEventsSubscribeResult; requiresMachineOnlySecret: boolean; homeRenewalUrl?: string }>>;
-}>): Promise<Readonly<{
+}> & (Readonly<{ mode?: 'plain'; serverId: string; eventName: string;
+    inputArgs?: Readonly<Record<string, unknown>>; existingEndpointId?: string }>
+    | Readonly<{ mode: 'e2ee'; existingEndpointId: string }>)): Promise<Readonly<{
     endpointId: string;
     opaqueRouteId: string;
     callbackUrl: string;
@@ -716,17 +722,20 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
     sourceIdentity: string;
     observation: ReturnType<typeof beginSep3415WebhookObservation>;
 }>> {
-    const sourceIdentity = buildSep3415EventSourceIdentityV1({
+    const plainSource = params.mode !== 'e2ee' ? {
         serverId: params.serverId,
         eventName: params.eventName,
         inputArgs: params.inputArgs,
-    });
-    const sourceInstanceId = buildSep3415EventSourceInstanceIdV1({ serverId: params.serverId, eventName: params.eventName, input: params.inputArgs });
+    } : undefined;
+    const plainSourceIdentity = plainSource ? buildSep3415EventSourceIdentityV1(plainSource) : undefined;
+    const plainSourceInstanceId = plainSource ? buildSep3415EventSourceInstanceIdV1({
+        serverId: plainSource.serverId, eventName: plainSource.eventName, input: plainSource.inputArgs,
+    }) : undefined;
 
     const triggerWhere = {
         id: params.triggerId, automationId: params.automationId, revision: params.triggerRevision,
         deletedAt: null, enabled: true, kind: "pluginEvent", eventPluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
-        automation: { accountId: params.accountId, deletedAt: null, account: { encryptionMode: "plain" } },
+        automation: { accountId: params.accountId, deletedAt: null, account: { encryptionMode: params.mode ?? "plain" } },
     };
     const staged = await inTx(async tx => {
         const trigger = await tx.automationTrigger.findFirst({ where: triggerWhere, select: {
@@ -740,25 +749,27 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
             }
             const endpoint = await tx.pluginWebhookEndpoint.findFirst({
                 where: {
-                    id: params.existingEndpointId, accountId: params.accountId, sourceInstanceId,
+                    id: params.existingEndpointId, accountId: params.accountId,
+                    ...(plainSourceInstanceId ? { sourceInstanceId: plainSourceInstanceId } : {}),
                     pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, webhookContributionId: SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1,
                     enabled: true, revokedAt: null, releasedAt: null,
                     route: { enabled: true, revokedAt: null, routingKind: "accountEndpoint", verifierKind: "standard_webhooks_v1" },
                 },
-                select: { id: true, routeId: true, providerRepositoryHookId: true, routingPolicy: true,
+                select: { id: true, routeId: true, sourceInstanceId: true, providerRepositoryHookId: true, routingPolicy: true,
                     targetMachineId: true, targetMachineInstallationId: true, targetMaterializationId: true,
                     route: { select: { opaqueRouteId: true, currentCredential: { select: { credentialVersionId: true } } } },
                 },
             });
-            if (!endpoint) throw new Sep3415WebhookSetupError("endpoint_unavailable");
-            const { id: endpointId, routeId, route: { opaqueRouteId, currentCredential } } = endpoint;
+            if (!endpoint?.sourceInstanceId) throw new Sep3415WebhookSetupError("endpoint_unavailable");
+            const { id: endpointId, routeId, sourceInstanceId, route: { opaqueRouteId, currentCredential } } = endpoint;
             if (endpoint.providerRepositoryHookId !== null) {
                 const metadata = readStoredSep3415SubscriptionMetadata(endpoint.routingPolicy);
                 if (!metadata || metadata.subscriptionId !== endpoint.providerRepositoryHookId) {
                     throw new Sep3415WebhookSetupError("mcp_webhook_subscription_invalid");
                 }
                 return { kind: "settled", result: { endpointId, opaqueRouteId, callbackUrl: metadata.callbackUrl,
-                    subscriptionId: metadata.subscriptionId, ...(metadata.expiresAt ? { expiresAt: metadata.expiresAt } : {}), sourceIdentity,
+                    subscriptionId: metadata.subscriptionId, ...(metadata.expiresAt ? { expiresAt: metadata.expiresAt } : {}),
+                    sourceIdentity: plainSourceIdentity ?? sourceInstanceId,
                     observation: beginSep3415WebhookObservation(endpointId, trigger.observationStartsAt ?? trigger.updatedAt, trigger.updatedAt),
                 } } as const;
             }
@@ -766,47 +777,25 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
             if (!machineId || !installationId || !materializationId || !currentCredential) {
                 throw new Sep3415WebhookSetupError("target_unavailable");
             }
-            return { kind: "existing", endpointId, routeId, opaqueRouteId, target: { machineId, installationId, materializationId },
+            return { kind: "existing", endpointId, routeId, opaqueRouteId, sourceInstanceId, target: { machineId, installationId, materializationId },
                 credentialVersionId: currentCredential.credentialVersionId } as const;
         }
+        if (!plainSourceInstanceId) throw new Sep3415WebhookSetupError("endpoint_unavailable");
         const { observationTransport, watcherMachineId, watcherPluginId, watcherMaterializationId } = trigger;
         const saveFingerprint = (observationTransport === "checkpointedPull" || observationTransport === "socket")
             && watcherMachineId && watcherPluginId && watcherMaterializationId
             ? fingerprintManagedSep3415WebhookWatcher({ kind: observationTransport, watcherMaterializationRef: {
                 machineId: watcherMachineId, pluginId: watcherPluginId, materializationId: watcherMaterializationId,
             } }) : undefined;
-        const opaqueRouteId = `opaque_sep3415_${randomUUID()}`;
-        const endpointId = formatPluginWebhookEndpointIdV1(randomBytes(16));
-        const route = await tx.pluginWebhookRoute.create({
-            data: { opaqueRouteId, routingKind: "accountEndpoint", verifierKind: "standard_webhooks_v1", policyVersion: 1 },
-            select: { id: true },
+        const endpoint = await stageManagedSep3415WebhookEndpointTx(tx, {
+            accountId: params.accountId, triggerId: params.triggerId, triggerRevision: params.triggerRevision,
+            sourceInstanceId: plainSourceInstanceId, saveFingerprint, target: params.target,
         });
-        await tx.pluginWebhookEndpoint.create({
-            data: {
-                id: endpointId, accountId: params.accountId, pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
-                webhookContributionId: SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1,
-                handlerActionId: `${SEP3415_MCP_EVENTS_PLUGIN_ID_V1}/ingest`,
-                sourceInstanceId,
-                checkIdDigest: `${params.triggerId}:${params.triggerRevision}`,
-                ensureIdempotencyKey: managedSep3415EndpointKey(params.triggerId, params.triggerRevision),
-                ensureRequestFingerprint: saveFingerprint,
-                setupKind: "accountEndpointV1", routeId: route.id, routingKind: "accountEndpoint",
-                ...(params.target ? {
-                    targetMachineId: params.target.machineId,
-                    targetMachineInstallationId: params.target.installationId,
-                    targetMaterializationId: params.target.materializationId,
-                } : {}),
-            },
-            select: { id: true },
-        });
-        await tx.pluginWebhookRoute.update({ where: { id: route.id }, data: { accountEndpointId: endpointId }, select: { id: true } });
-        const credential = createGeneratedPluginWebhookCredentialMaterialV1({ verifierKind: "standard_webhooks_v1" });
-        await createInitialPluginWebhookCredentialTxV1(tx, { routeId: route.id, ...credential });
-        return { kind: "created", endpointId, routeId: route.id, opaqueRouteId, target: params.target, signingSecret: credential.secret } as const;
+        return { kind: "created", ...endpoint, sourceInstanceId: plainSourceInstanceId, target: params.target } as const;
     });
 
     if (staged.kind === "settled") return staged.result;
-    const { endpointId, routeId, opaqueRouteId, target } = staged;
+    const { endpointId, routeId, opaqueRouteId, sourceInstanceId, target } = staged;
     try {
         const signingSecret = staged.kind === "created" ? staged.signingSecret
             : (await readPluginWebhookVerificationCredentialsV1({ routeId }))
@@ -814,22 +803,24 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
         if (!signingSecret) throw new Sep3415WebhookSetupError("endpoint_unavailable");
         const callbackUrl = formatPluginWebhookEndpointPublicUrlV1(params.publicBaseUrl, opaqueRouteId);
         const { subscription, requiresMachineOnlySecret, homeRenewalUrl } = await params.subscribe({
-            endpointId, name: params.eventName,
-            ...(params.inputArgs ? { arguments: params.inputArgs } : {}),
+            endpointId, sourceInstanceId, ...(plainSource ? { name: plainSource.eventName } : {}),
+            ...(plainSource?.inputArgs ? { arguments: plainSource.inputArgs } : {}),
             callbackUrl, signingSecret, ...(target ? { target } : {}),
             ...(params.ttlMs !== undefined ? { ttlMs: params.ttlMs } : {}),
         });
         const subscriptionId = subscription.id ?? subscription.subscriptionId;
         if (!subscriptionId) throw new Sep3415WebhookSetupError("mcp_webhook_subscription_invalid");
         const expiresAt = subscription.refreshBefore ?? subscription.expiresAt;
-        const mcpEndpointUrl = !requiresMachineOnlySecret ? readSep3415HomeRenewalUrlV1(homeRenewalUrl) : undefined;
+        const requiresMachine = params.mode === 'e2ee' || requiresMachineOnlySecret;
+        const mcpEndpointUrl = !requiresMachine ? readSep3415HomeRenewalUrlV1(homeRenewalUrl) : undefined;
         const storedMetadata: Sep3415StoredSubscriptionMetadataV1 = {
-            v: 1, subscriptionId, serverId: params.serverId, eventName: params.eventName, callbackUrl,
+            v: 1, subscriptionId, callbackUrl,
+            ...(plainSource ? { serverId: plainSource.serverId, eventName: plainSource.eventName } : {}),
             ...(mcpEndpointUrl ? { mcpEndpointUrl } : {}),
-            ...(params.inputArgs ? { inputArgs: params.inputArgs } : {}),
+            ...(plainSource?.inputArgs ? { inputArgs: plainSource.inputArgs } : {}),
             ...(params.ttlMs !== undefined ? { ttlMs: params.ttlMs } : {}),
             ...(expiresAt ? { expiresAt } : {}),
-            requiresMachineOnlySecret,
+            requiresMachineOnlySecret: requiresMachine,
         };
         const observation = beginSep3415WebhookObservation(endpointId);
         await inTx(async tx => {
@@ -851,7 +842,8 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
             });
             await ensureAutomationEventCatalogStateTx({ tx, accountId: params.accountId, projectionChanged: true });
         });
-        return { endpointId, opaqueRouteId, callbackUrl, subscriptionId, ...(expiresAt ? { expiresAt } : {}), sourceIdentity, observation };
+        return { endpointId, opaqueRouteId, callbackUrl, subscriptionId, ...(expiresAt ? { expiresAt } : {}),
+            sourceIdentity: plainSourceIdentity ?? sourceInstanceId, observation };
     } catch (error) {
         if (staged.kind !== "created") throw error;
         try {
@@ -961,6 +953,7 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
                     nextIndex += 1;
                     if (index >= renewableItems.length) return;
                     const { endpoint, accountId, meta, decision } = renewableItems[index]!;
+                    if (!meta.eventName) continue;
                     const verificationCredentials = credentialsByRouteId.get(endpoint.routeId) ?? [];
                     const activeSigningSecret = verificationCredentials[0]?.secret;
                     let renewedResult: Sep3415WebhookRenewalResultV1;

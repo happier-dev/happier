@@ -4,6 +4,7 @@ import {
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ActionApprovalRequestCreatedResult, ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkflowActionFailureV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowTriggerWriteResult } from './workflowTriggerActions';
 
 /**
  * An owner-reported failure from the shared Action front door.
@@ -49,4 +50,14 @@ export function isWorkflowOperationErrorCode(
     value: string | null,
 ): value is WorkflowOperationErrorCodeV1 {
     return value !== null && (WORKFLOW_OPERATION_ERROR_CODES_V1 as readonly string[]).includes(value);
+}
+
+/** A refused subscription carries the committed trigger identity for the next edit. */
+export function readWorkflowTriggerWebhookRefusal(result: WorkflowTriggerWriteResult): WorkflowActionError | null {
+    const subscription = result.managedSep3415Webhook;
+    if (subscription?.kind !== 'unavailable') return null;
+    return new WorkflowActionError({
+        rawCode: subscription.code,
+        message: result.postWriteFailure?.error ?? subscription.code,
+    });
 }

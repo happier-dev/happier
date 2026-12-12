@@ -375,12 +375,20 @@ export type McpEventsSubscribeResult = z.infer<typeof McpEventsSubscribeResultSc
 
 export const SEP3415_MCP_EVENTS_PLUGIN_ID_V1 = 'happier.mcp.events' as const;
 export const SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1 = 'sep3415-standard-webhook' as const;
+export const SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1 = 'receive-sep3415-webhook' as const;
+export const Sep3415ManagedWebhookSourceInstanceIdV1Schema = z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u));
 export const McpSep3415AutomationEventSourceConfigV1Schema = z.strictObject({
   serverId: z.string().check(z.trim(), z.minLength(1)),
   eventName: z.string().check(z.trim(), z.minLength(1)),
   input: z.optional(z.record(z.string(), z.unknown())),
-  delivery: z.optional(z.literal('webhook')),
+  delivery: z.optional(z.enum(['poll', 'webhook'])),
 });
+
+export function readSep3415ManagedWebhookSourceV1(eventRef: Readonly<{ pluginId: string }>, sourceConfig: unknown) {
+  if (eventRef.pluginId !== SEP3415_MCP_EVENTS_PLUGIN_ID_V1) return null;
+  const parsed = McpSep3415AutomationEventSourceConfigV1Schema.safeParse(sourceConfig);
+  return parsed.success && parsed.data.delivery === 'webhook' ? parsed.data : null;
+}
 
 export const McpEventsUnsubscribeRequestSchema = z.object({
   method: mcpMethodLiteral('events/unsubscribe'),

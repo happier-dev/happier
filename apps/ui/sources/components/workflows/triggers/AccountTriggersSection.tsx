@@ -38,8 +38,9 @@ import {
     reviewWorkflowTriggerSet,
     updateWorkflowTrigger,
     writeAccountTriggerEnabled,
+    type WorkflowTriggerWriteResult,
 } from '@/sync/domains/workflows/workflowTriggerActions';
-import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { readWorkflowTriggerWebhookRefusal, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { newHostedDataViewAutomationDraft, saveHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
@@ -316,6 +317,7 @@ function AccountTriggerPopover(props: Readonly<{
     const runNow = useAutomationRunNowController(props.accountLifetime);
     const form = readWorkflowTriggerSetForm(props.set, props.triggerId);
     const { set } = props;
+    const refusedWebhookWrite = React.useRef<WorkflowTriggerWriteResult | null>(null);
     const needsReview = set.legacy?.lockedReason === 'review_required';
     const placements = set.placements ?? [];
     const placementMachineIds = React.useMemo(() => placements.map((placement) => placement.machineId), [placements]);
@@ -392,12 +394,21 @@ function AccountTriggerPopover(props: Readonly<{
             subtitle={props.subtitle}
             onSaveAsWorkflow={needsReview ? undefined : props.onSaveAsWorkflow}
             onSubmit={async (value, write) => {
+                const expectedRevision = refusedWebhookWrite.current?.set.revision ?? set.revision;
+                const finish = (saved: WorkflowTriggerWriteResult) => {
+                    const error = readWorkflowTriggerWebhookRefusal(saved);
+                    if (error) {
+                        refusedWebhookWrite.current = saved;
+                        throw error;
+                    }
+                    props.onWritten(saved.set);
+                };
                 if (write.observationOnly && write.trigger !== null && triggerId !== null) {
                     const { enabled: _enabled, ...definition } = write.trigger;
-                    const saved = await updateWorkflowTrigger({ automationId: set.automationId, triggerId, expectedRevision: set.revision,
+                    const saved = await updateWorkflowTrigger({ automationId: set.automationId, triggerId, expectedRevision,
                         patch: { trigger: definition, enabled: value.enabled } },
                         props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime });
-                    props.onWritten(saved.set);
+                    finish(saved);
                     return;
                 }
                 const target = write.target ?? (deploymentTrigger ? set.target : null);
@@ -407,7 +418,7 @@ function AccountTriggerPopover(props: Readonly<{
                 const saved = await updateWorkflowTrigger({
                     automationId: set.automationId,
                     ...(triggerId === null ? {} : { triggerId }),
-                    expectedRevision: set.revision,
+                    expectedRevision,
                     ...(needsReview ? { confirmLegacyConversion: true } : {}),
                     patch: {
                         ...(set.context ? (({ workspace: _workspace, inlineDefinition: _inlineDefinition, onComplete: _onComplete,
@@ -425,7 +436,7 @@ function AccountTriggerPopover(props: Readonly<{
                     },
                 }, props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime });
                 if (deploymentTrigger) showDeploymentPushDeliveryResult(saved?.managedGithubRepositoryHook);
-                props.onWritten(saved.set);
+                finish(saved);
             }}
             onDelete={async () => {
                 await removeWorkflowTrigger(accountTriggerRemoval(set, triggerId),
@@ -525,6 +536,15 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
     const [cloud, setCloud] = React.useState(false);
     const [view, setView] = React.useState<HostedDataViewSelection | null>(null);
     const cloudDraft = React.useRef<ReturnType<typeof newHostedDataViewAutomationDraft> | null>(null);
+    const refusedWebhookWrite = React.useRef<WorkflowTriggerWriteResult | null>(null);
+    const finish = (saved: WorkflowTriggerWriteResult) => {
+        const error = readWorkflowTriggerWebhookRefusal(saved);
+        if (error) {
+            refusedWebhookWrite.current = saved;
+            throw error;
+        }
+        fireAndForget(sync.refreshAutomations());
+    };
     return (
         <TriggerPopover
             testID="workflows-column-new-trigger-popover"
@@ -575,25 +595,37 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     props.onAddWorkflowSchedule(value.when, project);
                     return;
                 }
+                const refused = refusedWebhookWrite.current;
+                if (refused?.triggerId && write.trigger !== null) {
+                    const { enabled, ...trigger } = write.trigger;
+                    finish(await updateWorkflowTrigger({
+                        automationId: refused.set.automationId,
+                        triggerId: refused.triggerId,
+                        expectedRevision: refused.set.revision,
+                        patch: { enabled, trigger, ...(write.target && project ? {
+                            target: write.target, project, inputs: write.inputs,
+                            executionTarget: buildTriggerExecutionTarget(value.then, refused.set.context?.executionTarget),
+                        } : {}) },
+                    }, props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }));
+                    return;
+                }
                 if (write.observationOnly && write.trigger !== null) {
-                    await addWorkflowTrigger({
+                    finish(await addWorkflowTrigger({
                         trigger: write.trigger,
                         observationOnly: props.deploymentEnvironment
                             ? { ...write.observationOnly, deploymentEnvironment: props.deploymentEnvironment }
                             : write.observationOnly,
-                    }, props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime });
-                    fireAndForget(sync.refreshAutomations());
+                    }, props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }));
                     return;
                 }
                 if (write.target === null || write.trigger === null || project === null) return;
-                await addWorkflowTrigger({
+                finish(await addWorkflowTrigger({
                     target: write.target,
                     project,
                     trigger: write.trigger,
                     executionTarget: buildTriggerExecutionTarget(value.then, props.initialActionTargets ? { kind: 'detached_run' } : undefined),
                     inputs: write.inputs,
-                }, props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime });
-                fireAndForget(sync.refreshAutomations());
+                }, props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }));
             }}
         />
     );

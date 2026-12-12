@@ -3,7 +3,7 @@ import { AutomationTriggerDefinitionBindingV1Schema } from '../../automations/au
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '../../rpc/socket.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { McpEventsSubscribeResultSchema } from '../../mcp/protocol2026V1.js';
+import { McpEventsSubscribeResultSchema, Sep3415ManagedWebhookSourceInstanceIdV1Schema } from '../../mcp/protocol2026V1.js';
 import { PluginWebhookEndpointIdV1Schema, PluginWebhookPublicUrlV1Schema } from './endpointV1.js';
 
 /** Reserved authenticated Home socket. The private operation is not part of the Action interface. */
@@ -38,6 +38,7 @@ const githubWebhookId = () => z.string().check(z.regex(/^[1-9][0-9]*$/u));
 export const ManagedPluginWebhookRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('register'), ...githubWebhookOperands(), ...webhookCallback() }),
   z.strictObject({ kind: z.literal('subscribeSep3415'), ...boundWebhookOperands(), ...webhookCallback(),
+    sourceInstanceId: z.optional(Sep3415ManagedWebhookSourceInstanceIdV1Schema),
     cursor: z.optional(z.string()), ttlMs: z.optional(z.number()) }),
   z.strictObject({ kind: z.literal('subscribePullRequests'), ...githubWebhookOperands(), hookId: githubWebhookId() }),
   z.strictObject({ kind: z.literal('unsubscribePullRequests'), ...githubWebhookOperands(), hookId: githubWebhookId() }),

@@ -43,6 +43,7 @@ export type ActivePluginWebhookEndpointV1 = Readonly<{
     targetMachineInstallationId: string;
     targetPluginVersion: string;
     sep3415SetupPending?: true;
+    sep3415EncryptedAccount?: true;
     sep3415SourceIdentity?: string;
 }>;
 
@@ -69,6 +70,7 @@ const ENDPOINT_ROUTE_SELECT_V1 = {
     targetMachineInstallationId: true,
     targetMaterializationId: true,
     targetPluginVersion: true,
+    account: { select: { encryptionMode: true } },
 } as const;
 
 const activeEndpointV1 = { enabled: true, revokedAt: null, releasedAt: null } as const;
@@ -218,7 +220,7 @@ function projectActiveEndpointV1(
         : PluginWebhookRoutingPolicyV1Schema.safeParse(endpoint.routingPolicy);
     if (storedPolicy && !storedPolicy.success) return null;
     const routingPolicy = storedPolicy?.data;
-    const sep3415SourceIdentity = subscription?.serverId ? buildSep3415EventSourceIdentityV1({
+    const sep3415SourceIdentity = subscription?.serverId && subscription.eventName ? buildSep3415EventSourceIdentityV1({
         serverId: subscription.serverId, eventName: subscription.eventName, input: subscription.inputArgs,
     }) : undefined;
     const storedTarget = endpoint.executionTarget == null ? undefined : ExecutionTargetV1Schema.safeParse(endpoint.executionTarget);
@@ -241,6 +243,7 @@ function projectActiveEndpointV1(
         providerInstallationId: endpoint.providerInstallationId,
         ...(routingPolicy ? { routingPolicy } : {}),
         ...(sep3415SourceIdentity ? { sep3415SourceIdentity } : {}),
+        ...(isSep3415McpEndpoint && endpoint.account?.encryptionMode === 'e2ee' ? { sep3415EncryptedAccount: true as const } : {}),
         targetMaterialization: {
             machineId: endpoint.targetMachineId ?? "",
             materializationId: endpoint.targetMaterializationId ?? "",

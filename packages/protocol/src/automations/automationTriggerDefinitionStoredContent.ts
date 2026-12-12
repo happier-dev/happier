@@ -5,6 +5,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { buildSep3415EventSourceInstanceIdV1, readSep3415ManagedWebhookSourceV1 } from '../mcp/protocol2026V1.js';
 
 import {
   isAccountScopedBlobCiphertextForKind,
@@ -105,6 +106,8 @@ export function sealAutomationPluginEventTriggerInputV1(params: Readonly<{
 }>): AutomationPluginEventEncryptedDefinitionTrigger & Readonly<{ enabled: boolean }> {
   const definition = params.trigger;
   const storedDefinition = createAutomationPluginEventTriggerDefinitionV1(definition);
+  const managedSource = definition.observationTransport.kind === 'durablePush'
+    ? null : readSep3415ManagedWebhookSourceV1(definition.eventRef, definition.sourceConfig);
   return {
     kind: 'pluginEvent',
     enabled: definition.enabled,
@@ -113,6 +116,7 @@ export function sealAutomationPluginEventTriggerInputV1(params: Readonly<{
     sourceSelectorId: params.binding.sourceSelectorId,
     sourceContractVersion: definition.sourceContractVersion,
     observationTransport: definition.observationTransport,
+    ...(managedSource ? { managedSep3415Webhook: { sourceInstanceId: buildSep3415EventSourceInstanceIdV1(managedSource) } } : {}),
     triggerDefinitionEnvelope: params.seal({ binding: params.binding, definition: storedDefinition }),
   };
 }

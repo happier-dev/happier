@@ -3,6 +3,7 @@ import axios from '@/api/client/credentialAxios';
 import { isPluginAutomationEventSubjectV1, readPluginAutomationSubjectV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { buildSep3415EventSourceInstanceIdV1, readSep3415ManagedWebhookSourceV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 
 import { AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, AutomationEventStoredDefinitionsReadHttpRequestV1Schema, AutomationEventStoredDefinitionsReadResultV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema } from '@happier-dev/protocol/automations/event';
 import { AutomationEventSourceDefinitionV1Schema, type AutomationEventAdmitDefinitionSelectorV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
@@ -207,8 +208,12 @@ async function projectStoredDefinition(params: Readonly<{
   });
   if (!projected.success) return null;
   if (projected.data.observationTransport.kind === 'durablePush') {
+    const managedSep3415Source = accountEncryption.witness.mode === 'e2ee' && readSep3415ManagedWebhookSourceV1(
+      params.storedDefinition.eventRef, payload.data.sourceConfig,
+    );
     const routingSource = payload.data.webhookRoutingSourceInstanceId ?? (
-      params.storedDefinition.managedRepositoryHook ? payload.data.sourceInstanceId : undefined
+      managedSep3415Source ? buildSep3415EventSourceInstanceIdV1(managedSep3415Source)
+        : params.storedDefinition.managedRepositoryHook ? payload.data.sourceInstanceId : undefined
     );
     if (routingSource === undefined) return null;
     return {
