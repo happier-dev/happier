@@ -34,7 +34,11 @@ export type MachineMetadataPublicationContext = Readonly<{
   retireAndRefreshContent: () => Promise<void>;
   notifyMetadataChanged: (change: MachineMetadataChange) => void;
 }>;
-export function readOpenedMachineMetadataSnapshot(machine: Machine, contentReady: boolean): MachineMetadataFieldReadV1 {
+type OpenedMachineMetadataSnapshot =
+  | Exclude<MachineMetadataFieldReadV1, { status: 'ready' }>
+  | Readonly<{ status: 'ready'; metadata: MachineMetadata; metadataVersion: number }>;
+
+export function readOpenedMachineMetadataSnapshot(machine: Machine, contentReady: boolean): OpenedMachineMetadataSnapshot {
   if (!contentReady) return { status: 'locked' };
   if (machine.metadata === null) return { status: 'unavailable' };
   if (!Number.isSafeInteger(machine.metadataVersion) || machine.metadataVersion < 0) return { status: 'invalid' };

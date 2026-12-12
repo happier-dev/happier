@@ -6289,7 +6289,7 @@ export class ApiMachineClient {
         });
     }
 
-    getMachineMetadataSnapshot(): MachineMetadataFieldReadV1 {
+    getMachineMetadataSnapshot(): ReturnType<typeof readOpenedMachineMetadataSnapshot> {
         return readOpenedMachineMetadataSnapshot(this.machine, this.machineContentReady);
     }
 
