@@ -6,6 +6,8 @@ export type WelcomeHeadlineProps = Readonly<{
   headline: WelcomeHeadline;
   /** The live Welcome (it may rotate); the opening's replica and other inert presentations stay on the first phrase. */
   interactive: boolean;
+  /** The live door's tactile press is in progress. */
+  pressed?: boolean;
   /** The first and second lines' art-directed looks, owned by the Welcome. */
   lineStyle: StyleProp<TextStyle>;
   line2Style: StyleProp<TextStyle>;

@@ -63,6 +63,8 @@ export const WelcomeActionCard = React.memo(function WelcomeActionCard(props: Re
     disabled?: boolean;
     /** The work this action started is still running on its owner (a Home's retry), after the press itself returned. */
     busy?: boolean;
+    /** Observe the same press lifecycle as the card's tactile response. */
+    onPressedChange?: (pressed: boolean) => void;
     controlRef?: React.ComponentProps<typeof HappierPressable>['controlRef'];
 }> & Readonly<
     | { unavailable?: Readonly<{ accessory?: React.ReactNode }>; onPress: () => Promise<void> | void }
@@ -133,8 +135,14 @@ export const WelcomeActionCard = React.memo(function WelcomeActionCard(props: Re
             busy={pending}
             // The admission holds the run. A control waiting for it too would refuse the press that tries again.
             onPress={escape ? onPress : () => { void admission.run(actionId, onPress); }}
-            onPressIn={pressFeedback.onPressIn}
-            onPressOut={pressFeedback.onPressOut}
+            onPressIn={() => {
+                pressFeedback.onPressIn();
+                props.onPressedChange?.(true);
+            }}
+            onPressOut={() => {
+                pressFeedback.onPressOut();
+                props.onPressedChange?.(false);
+            }}
             // The ring belongs to the card frame inside the hit area; a pill's hit area is its own width.
             style={pill ? [HAPPIER_FOCUS_RING_DELEGATED_STYLE, stylesheet.pillHit] : HAPPIER_FOCUS_RING_DELEGATED_STYLE}
         >

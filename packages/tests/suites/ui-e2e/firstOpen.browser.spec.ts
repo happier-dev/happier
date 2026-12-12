@@ -281,12 +281,31 @@ test('firstOpen.F1.newHere | firstOpen.03.F1 provisions one Account and reaches 
     await openApp(page);
     const start = page.getByTestId('welcome-primary-start');
     const provision = countRequests(page, '/v1/auth', 'POST');
+    const sidebarDuringArrival = await page.evaluateHandle(() => {
+        const state = { moving: false, showedLoading: false };
+        const observer = new MutationObserver(() => {
+            if (!document.querySelector('[data-testid="welcome-host"][inert]')) return;
+            state.moving = true;
+            state.showedLoading ||= Boolean(document.querySelector(
+                '[data-testid="navigation-sidebar"] [data-testid="session-getting-started-kind-loading"]',
+            ));
+        });
+        observer.observe(document.body, {
+            subtree: true, childList: true, attributes: true, attributeFilter: ['inert'],
+        });
+        return { state, observer };
+    });
     try {
         await expect(page.getByTestId('welcome-decision-panel')).toBeVisible({ timeout: 60_000 });
         await start.click();
         await expectHome(page);
+        expect(await sidebarDuringArrival.evaluate(probe => probe.state)).toEqual({
+            moving: true, showedLoading: false,
+        });
         expect(provision.value()).toBe(1);
     } finally {
+        await sidebarDuringArrival.evaluate(probe => probe.observer.disconnect());
+        await sidebarDuringArrival.dispose();
         provision.stop();
     }
 

@@ -305,9 +305,16 @@ describe('PreAuthOnboardingWizardEntry', () => {
 
     it('stays the same mounted Welcome in front of the app from sign-in until Home is ready, then leaves once', async () => {
         const { WelcomeHost, WelcomeRoute } = await import('./WelcomeHost');
-        const { finishHomeArrival, presentReadyHome, readHomeArrival } = await import('@/components/hub/homeArrival');
+        const { presentReadyHome, readHomeArrival } = await import('@/components/hub/homeArrival');
+        const compositor = { onfinish: null as (() => void) | null, cancel: () => {} };
+        class WelcomeElement {
+            animate() { return compositor; }
+        }
+        vi.stubGlobal('HTMLElement', WelcomeElement);
         const app = (signedIn: boolean) => <WelcomeHost>{signedIn ? <>{'Home'}</> : <WelcomeRoute />}</WelcomeHost>;
-        const screen = await renderScreen(app(false));
+        const screen = await renderScreen(app(false), {
+            createNodeMock: (element) => element.props.testID === 'welcome-host' ? new WelcomeElement() : null,
+        });
         await vi.waitFor(() => expect(screen.findByType('UnauthenticatedSplitShell' as never)).toBeTruthy());
         const mounted = screen.findByType('UnauthenticatedSplitShell' as never);
         const welcome = screen.findByTestId('welcome-host');
@@ -325,7 +332,8 @@ describe('PreAuthOnboardingWizardEntry', () => {
         expect(readHomeArrival().phase).toBe('moving');
         // Home takes presses from the first moment it is ready.
         expect(screen.findByTestId('welcome-host')?.props.pointerEvents).toBe('none');
-        await act(async () => finishHomeArrival());
+        expect(compositor.onfinish).toEqual(expect.any(Function));
+        await act(async () => compositor.onfinish?.());
         expect(screen.findByTestId('welcome-host')).toBeNull();
         withdraw();
     });

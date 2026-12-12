@@ -160,7 +160,8 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
     const noteOverflow = props.isWelcomeStep && cornerNote && noteBelowFooter ? noteHeight + noteGap : 0;
     const pane = React.useRef<View>(null);
     const arrival = useHomeArrival();
-    const wordsOpacity = useArrivalFade(arrival.phase === 'moving' && arrival.epoch !== null && !arrival.reduced ? HOME_ARRIVAL_WORDS_LEAVE : null);
+    const moving = arrival.phase === 'moving' ? arrival : null;
+    const wordsOpacity = useArrivalFade(pane, moving && !moving.reduced ? HOME_ARRIVAL_WORDS_LEAVE : null, moving?.epoch);
     const readWebChrome = React.useCallback((scope?: 'shell') => {
         const root = pane.current;
         if (typeof HTMLElement === 'undefined' || !(root instanceof HTMLElement)) return [];

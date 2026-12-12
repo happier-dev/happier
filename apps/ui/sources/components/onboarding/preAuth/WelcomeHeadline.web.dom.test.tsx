@@ -213,7 +213,38 @@ describe('the first Welcome headline', () => {
     expect(shownPhrase()).toBe('Run Codex.');
   });
 
-  it('holds still from the press on, settling a swap under way on its new words', async () => {
+  it('holds a swap on its new words while a door is pressed, before sign-in begins', async () => {
+    const live = (pressed: boolean) => (
+      <WelcomeHeadline
+        headline={HEADLINE}
+        interactive
+        pressed={pressed}
+        lineStyle={null}
+        line2Style={null}
+      />
+    );
+    await mount(live(false));
+    await wait(WELCOME_HEADLINE_SWAP_INTERVAL_MS + 100);
+    expect(shownPhrase()).not.toBe('Orchestrate teams of agents.');
+    expect(shownPhrase()).not.toBe('Run Codex.');
+    await act(async () => {
+      root!.render(live(true));
+    });
+    expect(shownPhrase()).toBe('Run Codex.');
+    // Letting transition-property fall back to "all" leaves a running transform and clip in flight.
+    const lead = document.querySelector('[data-testid="welcome-headline-lead"]')!;
+    expect(getComputedStyle(lead).transitionProperty).toBe('none');
+    await wait(SETTLED_MS);
+    expect(shownPhrase()).toBe('Run Codex.');
+    // A cancelled press leaves Welcome live again.
+    await act(async () => {
+      root!.render(live(false));
+    });
+    await wait(SETTLED_MS);
+    expect(shownPhrase()).toBe('Review every diff.');
+  });
+
+  it('holds still through sign-in, settling a swap under way on its new words', async () => {
     await mount(
       <WelcomeHeadline
         headline={HEADLINE}

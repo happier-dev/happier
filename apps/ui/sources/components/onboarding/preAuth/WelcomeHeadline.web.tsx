@@ -66,13 +66,14 @@ function textNodeOf(node: HTMLElement | null): ChildNode | null {
  * swap lays nothing out; the letters resolve left to right in the headline's own face. One size for the whole headline,
  * fitted from the widest phrase in this language. The second line never changes. It rotates only on the live Welcome
  * once the opening has handed off, while the window can be seen, and never under reduced motion: the opening's
- * replica, a held headline and reduced motion all show the visit's first phrase, still. Seen, not focused: macOS
+ * replica and reduced motion show the visit's first phrase; a press holds the current phrase. Seen, not focused: macOS
  * orders a main window revealed during launch activation on screen without making it key, so focus would hold the
  * line still until the person clicks (owner, 2026-11-27).
  */
 export const WelcomeHeadline = React.memo(function WelcomeHeadline({
   headline,
   interactive,
+  pressed,
   lineStyle,
   line2Style,
 }: WelcomeHeadlineProps) {
@@ -102,6 +103,7 @@ export const WelcomeHeadline = React.memo(function WelcomeHeadline({
   const signingIn = useHomeArrivalPhase((phase) => phase !== 'none');
   const rotates =
     interactive &&
+    !pressed &&
     !signingIn &&
     !openingPlays &&
     !openingPaints &&
@@ -253,13 +255,13 @@ export const WelcomeHeadline = React.memo(function WelcomeHeadline({
     ...({
       transform: `translate3d(${(x - pad).toFixed(2)}px, 0, 0)`,
       clipPath: `inset(0 ${Math.max(0, box - own - 2).toFixed(2)}px 0 0)`,
-      ...(glide
+      ...(glide && rotates
         ? {
             transitionProperty: 'transform, clip-path',
             transitionDuration: WELCOME_HEADLINE_MOVE_CSS.duration,
             transitionTimingFunction: WELCOME_HEADLINE_MOVE_CSS.easing,
           }
-        : null),
+        : { transitionProperty: 'none' }),
       willChange: 'transform, clip-path',
       whiteSpace: 'pre',
       textAlign: 'left',

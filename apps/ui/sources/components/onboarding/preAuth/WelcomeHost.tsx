@@ -26,6 +26,11 @@ const LazyPreAuthOnboardingWizardEntry = retryableLazy<React.ComponentProps<type
 );
 
 const STILL_DISSOLVE = { delayMs: 0, durationMs: HOME_ARRIVAL_STILL_MS } as const;
+// Keep the full-motion arrival live while the planet finishes gliding after Welcome has vanished.
+const PAGE_DISSOLVE = {
+    ...HOME_ARRIVAL_PAGE_DISSOLVE,
+    holdMs: HOME_ARRIVAL_MOVE_MS - HOME_ARRIVAL_PAGE_DISSOLVE.delayMs - HOME_ARRIVAL_PAGE_DISSOLVE.durationMs,
+};
 const HOME_PATHNAMES: ReadonlySet<string> = new Set(['/', '/home']);
 
 type Welcome = Readonly<{
@@ -93,17 +98,16 @@ export function WelcomeHost({ children }: React.PropsWithChildren) {
     React.useEffect(() => {
         if (arrival.phase === 'waiting' && elsewhere) moveHomeArrival(null);
     }, [arrival.phase, elsewhere]);
-    React.useEffect(() => {
-        if (!moving || moving.epoch === null) return;
-        const length = moving.reduced ? HOME_ARRIVAL_STILL_MS : HOME_ARRIVAL_MOVE_MS;
-        const timer = setTimeout(finishHomeArrival, Math.max(0, moving.epoch + length - performance.now()));
-        return () => clearTimeout(timer);
-    }, [moving]);
-
     const visible = arriving || page?.shown === true;
     // A phone slides the next screen in beneath: Welcome cross-fades into it instead of leaving a bare page there.
     const leavesUnderPush = Platform.OS !== 'web' && page !== null && !visible;
-    const opacity = useArrivalFade(moving ? moving.epoch === null ? null : (moving.reduced ? STILL_DISSOLVE : HOME_ARRIVAL_PAGE_DISSOLVE) : leavesUnderPush ? STILL_DISSOLVE : null);
+    const host = React.useRef<View>(null);
+    const opacity = useArrivalFade(
+        host,
+        moving ? (moving.reduced ? STILL_DISSOLVE : PAGE_DISSOLVE) : leavesUnderPush ? STILL_DISSOLVE : null,
+        moving?.epoch,
+        moving ? finishHomeArrival : undefined,
+    );
     const covered = arriving && !moving;
     const inert = moving !== null || !visible;
     return (
@@ -116,7 +120,7 @@ export function WelcomeHost({ children }: React.PropsWithChildren) {
                 {children}
             </View>
             {page ? (
-                <Animated.View testID="welcome-host" pointerEvents={inert ? 'none' : 'auto'}
+                <Animated.View ref={host} testID="welcome-host" pointerEvents={inert ? 'none' : 'auto'}
                     accessibilityElementsHidden={inert} importantForAccessibility={inert ? 'no-hide-descendants' : 'auto'}
                     {...(Platform.OS === 'web' && inert ? { inert: true } : {})}
                     style={[StyleSheet.absoluteFill, styles.welcome, visible || leavesUnderPush ? null : styles.hidden, { opacity }]}>

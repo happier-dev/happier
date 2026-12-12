@@ -126,10 +126,13 @@ function WelcomeDoors({
     waysLeading?: React.ReactNode;
 }>) {
     const styles = stylesheet;
+    const [doorPressed, setDoorPressed] = React.useState(false);
+    const onDoorPressedChange = model.heading?.rotation && Platform.OS === 'web' ? setDoorPressed : undefined;
     const actionIdAt = (index: number) => interaction?.getActionId(index) ?? `welcome-action-${index}`;
     const renderAction = ({ index, display }: WelcomeEntryViewModel['doors'][number]) => {
         const actionId = actionIdAt(index);
         return <WelcomeActionCard key={actionId} {...display} actionId={actionId}
+            onPressedChange={onDoorPressedChange}
             disabled={!interaction} onPress={interaction ? () => interaction.onAction(index) : noAction} />;
     };
     const renderWay = ({ index, display }: WelcomeEntryViewModel['quietWays'][number]) => {
@@ -190,6 +193,7 @@ function WelcomeDoors({
                     </View> : null}
                     {model.heading.rotation && !(compact && model.heading.compact) ? (
                         <WelcomeHeadline headline={model.heading.rotation} interactive={interaction != null}
+                            pressed={doorPressed || interaction?.admission.pendingActionId != null}
                             lineStyle={[styles.title, compact ? styles.headlineCompact : null]}
                             line2Style={[styles.subtitleTitle, compact ? styles.headlineCompact : null]} />
                     ) : <>
@@ -227,6 +231,7 @@ function WelcomeDoors({
                                 {loneWay ? (
                                     <WelcomeActionCard {...loneWay.display} presentation="pill" primary={false}
                                         actionId={actionIdAt(loneWay.index)} disabled={!interaction}
+                                        onPressedChange={onDoorPressedChange}
                                         onPress={interaction ? () => interaction.onAction(loneWay.index) : noAction} />
                                 ) : (
                                     <View role="group" aria-label={model.quietWaysTitle} style={[styles.waysRow, compact ? styles.waysRowCompact : null]}>

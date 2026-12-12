@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Platform, Pressable, ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
+import { useHomeArrivalPhase } from '@/components/hub/homeArrival';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { t } from '@/text';
@@ -340,7 +341,11 @@ function SessionGettingStartedGuidanceViewImpl(props: SessionGettingStartedGuida
     // An unreachable Home never blocks: the reachability owner settles "Loading…" into
     // "Can't reach {Home} · Retry" (a line in the sidebar list, a pane elsewhere).
     const loadingGateVariant = props.variant === 'sidebar' || props.variant === 'phone' ? 'line' : 'pane';
-    const content = (
+    // The sidebar settles independently of Home. During the move, defer only its initial loading message.
+    const deferSidebarLoading = useHomeArrivalPhase(phase => (
+        phase === 'moving' && props.variant === 'sidebar' && model.kind === 'loading'
+    ));
+    const content = deferSidebarLoading ? null : (
         <ScrollView
             testID="session-getting-started-scroll"
             style={styles.scrollContainer}

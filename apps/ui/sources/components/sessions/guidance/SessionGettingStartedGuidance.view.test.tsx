@@ -2,6 +2,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { collectUnexpectedRawTextNodes, renderScreen, standardCleanup } from '@/dev/testkit';
+import { beginHomeArrival, finishHomeArrival, moveHomeArrival } from '@/components/hub/homeArrival';
 import { installSessionGuidanceCommonModuleMocks } from './sessionGuidanceTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -99,9 +100,36 @@ describe('SessionGettingStartedGuidanceView', () => {
   });
   afterEach(async () => {
     standardCleanup();
+    finishHomeArrival();
     await homes.reset();
     publishAppliedActiveServerRuntimeAvailability(false);
     storage.setState(initialStorage, true);
+  });
+
+  it('lets the sidebar arrive without loading guidance, then reports loading if the inventory is still pending', async () => {
+    const { SessionGettingStartedGuidanceView } = await import('./SessionGettingStartedGuidance');
+    const screen = await renderScreen(
+      <SessionGettingStartedGuidanceView
+        variant="sidebar"
+        model={{
+          kind: 'loading',
+          targetLabel: 'Company',
+          serverUrl: 'https://company.example.test',
+          serverName: 'Company',
+          showServerSetup: false,
+        }}
+      />,
+    );
+    expect(screen.findByTestId('session-getting-started-kind-loading')).not.toBeNull();
+    await act(async () => {
+      beginHomeArrival({ onButton: true });
+      moveHomeArrival(null);
+    });
+    expect(screen.findByTestId('session-getting-started-kind-loading')).toBeNull();
+    await act(async () => {
+      finishHomeArrival();
+    });
+    expect(screen.findByTestId('session-getting-started-kind-loading')).not.toBeNull();
   });
   // An unreachable Home never blocks: the "Loading… Fetching your machines and sessions" state
   // settles into the reachability owner's "Can't reach {Home} · Retry" on every surface.
