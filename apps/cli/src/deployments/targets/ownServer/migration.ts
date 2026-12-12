@@ -1,4 +1,5 @@
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { logger } from '@/ui/logger';
 import type { OwnServerEnvironmentConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import { executeAdmittedServiceCommand, type NativeComposeEnvironmentProject, type NativeComposeProjectRender } from '@/daemon/local/services/launch/nativeComposeLifecycle';
 import type { MachineNativeEffectContext } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
@@ -77,17 +78,16 @@ export async function executeOwnServerMigration(input: Readonly<{
     if (input.configuration.backupBeforeMigration !== false) {
         if (!input.prepareBackup) return refuse('backup_required');
         const backup = await input.prepareBackup();
-        let failed = false;
         try {
             await runOwnServerNativePreMigrationBackup(backup.input, backup.capture);
-        } catch (error) {
-            failed = true;
-            throw error;
         } finally {
             try {
                 await backup.dispose();
             } catch (disposeError) {
-                if (!failed) throw disposeError;
+                logger.warnLocalFile(
+                    '[Deployment] Pre-migration backup cleanup failed; temporary backup credentials or staging files may remain on disk for manual removal',
+                    { failureCause: projectActionFailureCauseV1(disposeError, 'deployment.migration.backup_cleanup') },
+                );
             }
         }
     }

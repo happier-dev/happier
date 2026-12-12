@@ -151,6 +151,17 @@ const backupFailureOutcome = (error: unknown, code = codeOf(error)): Parameters<
     return code === 'outcome_unknown' || isProjectNativeProcessUncertain(error) ? 'outcome_unknown'
         : code === 'cancelled' ? 'cancelled' : 'failed';
 };
+async function settleCleanup(step: string, dispose: (() => unknown) | undefined): Promise<void> {
+    if (!dispose) return;
+    try {
+        await dispose();
+    } catch (error) {
+        logger.warnLocalFile(
+            '[Deployment] Native cleanup failed; temporary deployment credentials or staging files may remain on disk for manual removal',
+            { step, failureCause: projectActionFailureCauseV1(error, 'deployment.cleanup') },
+        );
+    }
+}
 
 /** The sole own-server effect executor, called by the existing Action dependency. */
 export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTargetHostInput): OwnServerDeploymentTargetForHost {
@@ -516,8 +527,15 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     get deliveredTelemetry() { return deliveredTelemetry; },
                     get telemetrySampling() { return telemetrySampling; },
                     homeServerIdentityId: expectedIdentity.homeServerIdentityId };
-            } catch (error) { await source.abort(); throw error; }
-        } catch (error) { try { await runtime.release(); } finally { await stageOutput?.close(); } throw error; }
+            } catch (error) {
+                await settleCleanup('Deployment prepare source abort', () => source.abort());
+                throw error;
+            }
+        } catch (error) {
+            await settleCleanup('Deployment prepare runtime release', () => runtime.release());
+            await settleCleanup('Deployment prepare stage output close', () => stageOutput?.close());
+            throw error;
+        }
     }
 
     /** Rollback and standalone restore borrow the same serving generation and
@@ -653,15 +671,14 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             return await machineNativeEffectAdmission.run({ operation: { operationId, kind: input.operationKind ?? 'deployments.backups.restore',
                 signal: input.snapshot.signal }, keys, settleNative: project.settleNative }, run);
         } finally {
-            try { await copySecrets?.release?.(); }
-            finally {
-                try { await activation?.dispose(); }
-                finally {
-                    try { if (project !== recovery.project) await project.dispose(); }
-                    finally { try { await recovery.project.dispose(); }
-                        finally { try { await recovery.source.abort(); } finally { await recovery.runtime.release(); } } }
-                }
+            await settleCleanup('Restore copy-source secret release', () => copySecrets?.release?.());
+            await settleCleanup('Restore activation dispose', () => activation?.dispose());
+            if (project !== recovery.project) {
+                await settleCleanup('Restore candidate project dispose', () => project.dispose());
             }
+            await settleCleanup('Restore recovery project dispose', () => recovery.project.dispose());
+            await settleCleanup('Restore recovery source abort', () => recovery.source.abort());
+            await settleCleanup('Restore recovery runtime release', () => recovery.runtime.release());
         }
     }
 
@@ -782,7 +799,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     { configuration: capture?.configuration ?? configuration },
                     operationId,
                 ));
-            } finally { await runtime.release(); }
+            } finally { await settleCleanup('Repository backup runtime release', () => runtime.release()); }
         };
         const execute = async () => {
             if (isRepoOnlyBackup) {
@@ -808,7 +825,11 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     if (resticOutcome.status === 'rejected') throw resticOutcome.reason;
                     return await executeOwnServerBackupForHost(admitted,
                         await createBackupInput(operands, Promise.resolve(resticOutcome.value)), operands, operationId);
-                } finally { if (hasOwnServerBackupDataOperands(operands)) await operands.dispose(); }
+                } finally {
+                    if (hasOwnServerBackupDataOperands(operands)) {
+                        await settleCleanup('Backup operands dispose', () => operands.dispose());
+                    }
+                }
             });
         };
         const check: 'run' | 'verify' | 'prune' | null = request.actionId === DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 ? 'run'
@@ -910,7 +931,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         prefix: launch.nativeExecutablePrefix ?? launch.args.slice(0, launch.args.length - native.activation.composeArgs.length),
                         env: launch.env,
                     } });
-                } finally { await launch.release(); }
+                } finally { await settleCleanup('Restore snapshot observer release', () => launch.release()); }
             };
             const retained = request.prepared;
             if (upload) {
@@ -947,7 +968,11 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     // Native preparation retains the selected destination adapter.
                     return { kind: 'prepared', prepared: { ...projectRestorePreparationForHost(prepared) as NonMysqlRestorePreparation,
                         source: prepared.source, sourceFormat: prepared.sourceFormat } };
-                } finally { if (safety && hasOwnServerBackupDataOperands(safety)) await safety.dispose(); }
+                } finally {
+                    if (safety && hasOwnServerBackupDataOperands(safety)) {
+                        await settleCleanup('Upload restore safety backup dispose', () => safety.dispose());
+                    }
+                }
             }
             if (!repositorySource) refuse('unsupported_action');
             const wantsFreshMysql = input.mode === 'prepare' ? input.destination?.kind === 'freshDatabase'
@@ -1065,8 +1090,12 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     beforeActivation: recordActivation }, { prepare: prepared, source: prepared.source,
                     sourceFormat: prepared.sourceFormat, destination }));
             } finally {
-                try { if (safetyOperands && hasOwnServerBackupDataOperands(safetyOperands)) await safetyOperands.dispose(); }
-                finally { if (operands) await operands.dispose(); }
+                if (safetyOperands && hasOwnServerBackupDataOperands(safetyOperands)) {
+                    await settleCleanup('Restore safety backup operands dispose', () => safetyOperands!.dispose());
+                }
+                if (operands) {
+                    await settleCleanup('Restore backup operands dispose', () => operands.dispose());
+                }
             }
         });
         const delivery = await readEnvironmentAlertDeliveryForHost(host, snapshot.environment.environment.id, snapshot.signal);
@@ -1151,7 +1180,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 target: { engine: native.engine.kind, ...presentMachineAuthorityV1({ engine: native.engine.kind }).deployment },
             })) };
         } finally {
-            try { await prepared.project.dispose(); } finally { try { await prepared.source.abort(); } finally { await prepared.runtime.release(); } }
+            await settleCleanup('Deployment review project dispose', () => prepared.project.dispose());
+            await settleCleanup('Deployment review source abort', () => prepared.source.abort());
+            await settleCleanup('Deployment review runtime release', () => prepared.runtime.release());
         }
     }
 
@@ -1304,7 +1335,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 } catch (error) {
                     return projectOwnServerCandidateCleanupFailure(failure(failureCode(error, snapshot.signal.aborted), error),
                         message => stageOutput?.appendRedacted('stderr', Buffer.from(`${message}\n`)));
-                } finally { try { await runtime.release(); } finally { await stageOutput?.close(); } }
+                } finally {
+                    await settleCleanup('Deployment candidate cleanup runtime release', () => runtime.release());
+                    await settleCleanup('Deployment candidate cleanup stage output close', () => stageOutput?.close());
+                }
             }
             const restored = input.phase !== 'activate';
             if (!restored && input.selectedDeploymentId !== receipt.deployment.id
@@ -1474,7 +1508,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         await host.settlePrivateWorkloadFirewall(request, { environment: publicationEnvironment,
                             render: activationRender, docker, installationId: input.installationId,
                             context, signal: snapshot.signal });
-                    } finally { await docker.dispose(); }
+                    } finally { await settleCleanup('Private workload firewall docker dispose', () => docker.dispose()); }
                 };
                 if (restored) {
                     if (rendered.servicePlatforms.some(value => !selected.content.images.some(image => image.service === value.service
@@ -1676,7 +1710,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                                 deployment: { ...receipt.deployment, revision: written.deploymentRevision } };
                                             return written;
                                         } }, dispose: operands.dispose };
-                            } catch (error) { await operands.dispose(); throw error; }
+                            } catch (error) {
+                                await settleCleanup('Pre-migration backup operands dispose', () => operands.dispose());
+                                throw error;
+                            }
                         },
                         async writeStep(step) {
                             if (step.state === 'running') await prepared.stageOutput?.beginStep({ stepId: step.id });
@@ -1744,11 +1781,11 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                 const result = await activationProject.activateStartFirst({ render: activationRender, context, incumbent,
                                     ...(target ? { target } : {}), ...(onPhase ? { onPhase } : {}), routes, signal: snapshot.signal });
                                 if (result.kind !== 'activated') {
-                                    await result.activation.dispose();
+                                    await settleCleanup('Start-first failed activation dispose', () => result.activation.dispose());
                                     return refuse('outcome_unknown');
                                 }
                                 return result.activation;
-                            } finally { await launch.release(); }
+                            } finally { await settleCleanup('Start-first activation launch release', () => launch.release()); }
                         }
                         const activateReplacement = () => {
                             activated = true;
@@ -1770,10 +1807,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                 if (route.kind !== 'switched') return refuse('outcome_unknown');
                                 return replacement;
                             } catch (error) {
-                                await replacement.dispose();
+                                await settleCleanup('Replacement activation dispose', () => replacement.dispose());
                                 throw error;
                             }
-                        } finally { await docker.dispose(); }
+                        } finally { await settleCleanup('Route switch docker dispose', () => docker.dispose()); }
                     };
                     const project = await activate().then(async project => {
                         if (currentPhase) writePhase(currentPhase,
@@ -1802,7 +1839,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                     run: async args => ({ ...await docker.run(args, snapshot.signal), stderr: '' }) });
                                 if (previewCleanup && receipt.content.ownServer) await publishContent({ ...receipt.content,
                                     ownServer: { ...receipt.content.ownServer, previewCleanup } });
-                            } finally { await docker.dispose(); }
+                            } finally { await settleCleanup('Preview cleanup docker dispose', () => docker.dispose()); }
                         }
                         const handles = await produceEnvironmentProjectServices({ owner: prepared.runtime.projectManagedServices,
                             serverId: prepared.homeServerIdentityId, release: prepared.source, specIdentity: selected.deployment.id,
@@ -1822,7 +1859,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         observeServices({ environment: snapshot.environment, receipt, deploymentId: selected.deployment.id, runtime: prepared.runtime,
                             homeServerIdentityId: prepared.homeServerIdentityId, handles, installationId: input.installationId });
                         return staged;
-                    } finally { await project.dispose(); }
+                    } finally { await settleCleanup('Activated project dispose', () => project.dispose()); }
                 });
             } catch (error) {
                 const native = error instanceof PluginError && isJsonObject(error.details) ? error.details : undefined;
@@ -1891,25 +1928,20 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     },
                 } };
             } finally {
-                try {
-                    try { await incumbent?.dispose(); }
-                    finally {
-                        try { if (retainedProject !== retained?.project) await retainedProject?.dispose(); }
-                        finally {
-                            try { await retained?.project.dispose(); }
-                            finally { try { await retained?.source.abort(); } finally { await retained?.runtime.release(); } }
-                        }
-                    }
-                } finally {
-                    try { await candidate?.dispose(); }
-                    finally {
-                        try { await prepared.project.dispose(); }
-                        finally {
-                            try { if (abortSourceOnExit) await prepared.source.abort(); }
-                            finally { try { await prepared.runtime.release(); } finally { await prepared.stageOutput?.close(); } }
-                        }
-                    }
+                await settleCleanup('Incumbent activation dispose', () => incumbent?.dispose());
+                if (retainedProject !== retained?.project) {
+                    await settleCleanup('Retained candidate project dispose', () => retainedProject?.dispose());
                 }
+                await settleCleanup('Retained project dispose', () => retained?.project.dispose());
+                await settleCleanup('Retained source abort', () => retained?.source.abort());
+                await settleCleanup('Retained runtime release', () => retained?.runtime.release());
+                await settleCleanup('Candidate project dispose', () => candidate?.dispose());
+                await settleCleanup('Prepared project dispose', () => prepared.project.dispose());
+                if (abortSourceOnExit) {
+                    await settleCleanup('Prepared source abort', () => prepared.source.abort());
+                }
+                await settleCleanup('Prepared runtime release', () => prepared.runtime.release());
+                await settleCleanup('Prepared stage output close', () => prepared.stageOutput?.close());
             }
         } catch (error) { return failure(failureCode(error, request.context.signal?.aborted === true), error); }
     }

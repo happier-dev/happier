@@ -1,5 +1,6 @@
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { logger } from '@/ui/logger';
 import { access, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -21,7 +22,7 @@ import { createOwnServerDatabaseUsernameReaderForHost } from './backupDestinatio
 import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 describe('own-server migration native backup consumer', () => {
-    it.each(['backup', 'zero', 'pending', 'pendingWithoutBackup', 'postgresCheckFailure', 'ambiguousPrismaStatus', 'unknown', 'cancel', 'dumpFailure', 'dumpFailureDisposeFailure', 'unconfigured'] as const)(
+    it.each(['backup', 'backupDisposeFailure', 'zero', 'pending', 'pendingWithoutBackup', 'postgresCheckFailure', 'ambiguousPrismaStatus', 'unknown', 'cancel', 'dumpFailure', 'dumpFailureDisposeFailure', 'unconfigured'] as const)(
         'settles migration with native recovery custody: %s', async mode => {
             await withFiniteComposeFixture(async ({ project, docker, source, root, exec, io, envPort }) => {
                 await docker.registerRecordedImage('restic', RESTIC_RUNTIME_V1.image, nativeRestic0191);
@@ -75,6 +76,8 @@ describe('own-server migration native backup consumer', () => {
                 const controller = new AbortController();
                 let passwordPath: string | undefined;
                 let preparationDisposed = false;
+                const disposeFailed = mode === 'backupDisposeFailure' || mode === 'dumpFailureDisposeFailure';
+                const warnSpy = vi.spyOn(logger, 'warnLocalFile');
                 const checkFailed = mode === 'postgresCheckFailure' || mode === 'ambiguousPrismaStatus';
                 const pendingCheck = checkFailed || ['zero', 'pending', 'pendingWithoutBackup', 'unknown'].includes(mode);
                 if (mode === 'pending' || mode === 'pendingWithoutBackup') await docker.setCommandOutcome({ exitCode: 7 });
@@ -123,7 +126,7 @@ describe('own-server migration native backup consumer', () => {
                                                 environmentId: source.environmentId, revision: 2, state: request.state };
                                         } }, async dispose() {
                                             preparationDisposed = true;
-                                            if (mode === 'dumpFailureDisposeFailure') throw new Error('backup_disposal_failed');
+                                            if (disposeFailed) throw new Error('backup_disposal_failed');
                                         } };
                             } }) });
                         if (checkFailed) await expect(execute).rejects.toMatchObject({ code: 'deployment_failed' });
@@ -133,12 +136,12 @@ describe('own-server migration native backup consumer', () => {
                         else if (mode === 'cancel') await expect(execute).rejects.toBeDefined();
                         else await execute;
                     });
-                    const migrated = ['backup', 'pending', 'pendingWithoutBackup'].includes(mode);
+                    const migrated = ['backup', 'backupDisposeFailure', 'pending', 'pendingWithoutBackup'].includes(mode);
                     expect(await docker.readCompletedCommand(['migrate'])).toBe(migrated ? 0 : null);
                     if (checkFailed) expect(receipt.content.steps).toEqual([
                         expect.objectContaining({ id: MIGRATION_PENDING_CHECK_STEP, state: 'failed' }),
                     ]);
-                    const captured = mode === 'backup' || mode === 'pending';
+                    const captured = mode === 'backup' || mode === 'backupDisposeFailure' || mode === 'pending';
                     expect(receipt.content.ownServer?.preMigrationBackup?.source.snapshot.snapshotId).toBe(captured ? 'd'.repeat(64) : undefined);
                     const events = (await readFile(boundary.eventsFile, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
                     expect(events.filter(row => row.kind === 'safetyBytes')).toEqual(captured ? [{ kind: 'safetyBytes', bytes: archive.length }] : []);
@@ -147,6 +150,13 @@ describe('own-server migration native backup consumer', () => {
                         expect(receipt.content.ownServer?.preMigrationBackup?.repository.repository).toBe('s3:https://fixture.invalid/backup');
                     }
                     expect(preparationDisposed).toBe(captured || mode === 'cancel' || dumpFailed);
+                    if (disposeFailed) {
+                        expect(warnSpy).toHaveBeenCalledWith(
+                            expect.stringContaining('temporary backup credentials or staging files'),
+                            expect.objectContaining({ failureCause: expect.objectContaining({ phase: 'deployment.migration.backup_cleanup' }) }),
+                        );
+                    }
+                    warnSpy.mockRestore();
                     if (mode === 'zero') expect(receipt.content.steps).toEqual(expect.arrayContaining([
                         expect.objectContaining({ id: MIGRATION_PENDING_CHECK_STEP, state: 'succeeded' }),
                         expect.objectContaining({ id: MIGRATION_STEP, state: 'skipped' })]));
