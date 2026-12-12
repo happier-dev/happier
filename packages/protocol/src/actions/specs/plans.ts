@@ -747,7 +747,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     placements: [],
     executionPlacement: 'client',
     requiredAuthority: 'account_automation',
-    surfaces: { ...UI_SURFACES, agent: true, mcp: true, cli: true },
+    surfaces: { ui: true, agent: true, mcp: true, cli: true, voice: false, rpc: false },
     bindings: { mcpToolName: 'session_retention_summary_get' },
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'retention', 'summary', 'get'], visibility: 'canonical' }] },
     outputSchema: z.object({ rule: z.nullable(NoticedRetentionRuleSchema), windowDays: natural, sessions: natural, ticks: z.array(RetentionTickSchema), pinnedOlderThanCutoff: natural }),
