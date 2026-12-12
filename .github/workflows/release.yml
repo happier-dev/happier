@@ -460,23 +460,14 @@ jobs:
       shared_prepared_server_version: ${{ needs[format('prepare_server_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].outputs.version }}
       shared_prepared_ui_web_version: ${{ needs[format('prepare_ui_web_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].outputs.version }}
       validation_profile: ${{ matrix.channel == 'dev' && 'integrated' || needs.release_preflight.outputs.validation_profile }}
-      hotfix_base_ref: ${{ inputs.hotfix_base_ref }}
-      planning_base_sha: ${{ needs.release_preflight.outputs.base_sha }}
       dry_run: ${{ !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'dev')) && inputs.dry_run }}
       environment: ${{ matrix.channel }}
-      deploy_targets: ${{ needs.release_preflight.outputs.deploy_targets }}
       force_deploy: ${{ !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'dev')) && inputs.force_deploy }}
       ui_expo_action: ${{ matrix.channel == 'dev' && 'none' || needs.release_preflight.outputs.ui_expo_action }}
-      desktop_mode: ${{ matrix.channel == 'dev' && 'none' || needs.release_preflight.outputs.desktop_mode }}
-      publish_ui_web: ${{ needs.release_preflight.outputs.publish_ui_web == 'true' }}
       waive_ci: ${{ !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'dev')) && inputs.waive_ci }}
       include_validation_suites: ${{ inputs.include_validation_suites }}
       waive_validation_suites: ${{ inputs.waive_validation_suites }}
-      override_reason: ${{ inputs.override_reason }}
       authorized_promotion_source_sha: ${{ needs.prepare_release_candidate.outputs.source_sha || needs.release_preflight.outputs.source_sha }}
-      workflow_control_sha: ${{ inputs.workflow_control_sha }}
-      ci_run_id: ${{ needs.prepare_release_candidate.outputs.ci_run_id || inputs.ci_run_id }}
-      resume_run_id: ${{ inputs.resume_run_id }}
       hmaint_operation_id: ${{ inputs.hmaint_operation_id }}
       hmaint_attempt_id: ${{ inputs.hmaint_attempt_id }}
       release_notes_id: ${{ inputs.release_notes_id }}

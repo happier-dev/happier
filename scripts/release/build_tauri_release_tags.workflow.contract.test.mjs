@@ -31,7 +31,6 @@ test('desktop publication survives intentionally skipped resume/build ancestors 
     ['finalize', ['resolve_source']],
     ['prepare_assets', ['resolve_source', 'finalize']],
     ['desktop_setup', ['resolve_source', 'finalize']],
-    ['publish_preview', ['resolve_source', 'prepare_assets']],
     ['publish_dev', ['resolve_source', 'prepare_assets']],
     ['publish_stable_release', ['resolve_source', 'prepare_assets', 'desktop_setup']],
     ['promote_stable_feed', ['resolve_source']],
@@ -95,7 +94,6 @@ test('desktop finalized recovery restores digest-bound assets without entering s
 test('build-tauri publishes desktop releases under ui-desktop-* tags', async () => {
   const raw = await loadWorkflow('build-tauri.yml');
 
-  assert.match(raw, /tag:\s*ui-desktop-preview\b/);
   assert.match(raw, /tag:\s*ui-desktop-dev\b/);
   assert.match(raw, /tag:\s*ui-desktop-v\$\{\{\s*needs\.prepare_assets\.outputs\.ui_version\s*\}\}/);
   assert.match(raw, /--rolling-tag\s+ui-desktop-stable\b/);
@@ -108,8 +106,9 @@ test('build-tauri publishes desktop releases under ui-desktop-* tags', async () 
 test('build-tauri keeps the public manual workflow surface on dev while retaining internal dev release tags', async () => {
   const raw = await loadWorkflow('build-tauri.yml');
 
-  assert.match(raw, /Environment — Controls config \(preview\|dev\|production\)/);
-  assert.match(raw, /options:\s*\n(?:\s+- .*\n)*\s+- dev\b/);
+  const { on } = YAML.parse(raw);
+  assert.deepEqual(on.workflow_dispatch.inputs.environment.options, ['dev', 'production'], 'retired Preview has no desktop publication path');
+  assert.equal(on.workflow_dispatch.inputs.environment.default, 'dev');
   assert.doesNotMatch(raw, /Environment — Controls config \(preview\|publicdev\|production\)/);
   assert.doesNotMatch(raw, /^\s+- publicdev$/m);
 
@@ -151,7 +150,6 @@ test('build-tauri latest.json generator uses ui-desktop-* release tags and publi
   assert.doesNotMatch(raw, /dist\/tauri\/publish\/ui-v\b/);
   assert.doesNotMatch(raw, /dist\/tauri\/publish\/ui-stable\b/);
 
-  assert.match(raw, /assets_dir:\s*dist\/ui-desktop-assets\/ui-desktop-preview/);
   assert.match(raw, /assets_dir:\s*dist\/ui-desktop-assets\/ui-desktop-dev/);
   assert.match(raw, /assets_dir:\s*dist\/ui-desktop-assets\/ui-desktop-v/);
   assert.doesNotMatch(raw, /assets_dir:\s*dist\/ui-desktop-assets\/ui-desktop-stable/);
@@ -180,7 +178,6 @@ test('build-tauri uses approved candidate notes instead of generated GitHub note
 
   assert.match(raw, /release_message:/);
   assert.match(raw, /release_notes_github_markdown/);
-  assert.match(raw, /publish_preview:[\s\S]*?needs:\s*\[prepare_assets,\s*resolve_source\]/);
   assert.match(raw, /publish_dev:[\s\S]*?needs:\s*\[prepare_assets,\s*resolve_source\]/);
   assert.match(raw, /publish_stable_release:[\s\S]*?generate_notes:\s*false/);
   assert.match(raw, /publish_stable_release:[\s\S]*?notes:\s*\$\{\{\s*needs\.resolve_source\.outputs\.release_notes_github_markdown\s*\}\}/);

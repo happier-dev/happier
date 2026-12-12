@@ -23,8 +23,6 @@ test('release workflow verifies immutable candidates before promoting preview or
   const raw = await readFile(join(repoRoot, '.github', 'workflows', 'release-channel.yml'), 'utf8');
 
   const workflow = YAML.parse(raw);
-  assert.equal(workflow.on.workflow_call.inputs.ci_run_id.type, 'string');
-  assert.equal(workflow.on.workflow_call.inputs.ci_run_id.default, '');
   const sourceRaw = await readFile(join(repoRoot, '.github/workflows/release-source-validation.yml'), 'utf8');
   assert.match(sourceRaw, /CI_RUN_ID:\s*\$\{\{ inputs\.ci_run_id \}\}/);
   assert.match(sourceRaw, /--run-id "\$CI_RUN_ID"/);

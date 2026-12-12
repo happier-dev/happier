@@ -111,7 +111,7 @@ test('two-phase desktop preparation uses the existing same-run candidate without
   const desktop = workflow('build-tauri');
   for (const input of ['preparation_only', 'use_prepared']) assert.equal(desktop.on.workflow_call.inputs[input]?.default, false);
   assert.match(desktop.jobs.build.if, /!inputs.use_prepared/);
-  for (const job of ['finalize', 'reuse_finalized', 'prepare_assets', 'desktop_setup', 'publish_preview', 'publish_dev', 'publish_stable_release', 'promote_stable_feed']) assert.match(desktop.jobs[job].if, /!inputs.preparation_only/);
+  for (const job of ['finalize', 'reuse_finalized', 'prepare_assets', 'desktop_setup', 'publish_dev', 'publish_stable_release', 'promote_stable_feed']) assert.match(desktop.jobs[job].if, /!inputs.preparation_only/);
   assert.equal(desktop.jobs.build.permissions.contents, 'read');
   assert.equal(desktop.jobs.build.environment, undefined);
   assert.doesNotMatch(JSON.stringify(desktop.jobs.build), /secrets\./);

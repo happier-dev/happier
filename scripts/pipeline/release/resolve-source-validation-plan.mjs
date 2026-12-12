@@ -111,6 +111,6 @@ export function resolvePreReleaseCheckPlan({ eventName, changedPaths }) {
     run_packaged_cli: common || changedPaths.some((path) =>
       /^(?:apps\/cli\/|packages\/|scripts\/pipeline\/release\/|scripts\/install\/)/.test(path)),
     run_mobile_native: common || changedPaths.some((path) =>
-      /^(?:apps\/ui\/|packages\/|scripts\/pipeline\/expo\/|scripts\/mobile\/)/.test(path)),
+      /^(?:apps\/ui\/(?!src-tauri\/)|packages\/|scripts\/pipeline\/expo\/|scripts\/mobile\/)/.test(path)),
   };
 }

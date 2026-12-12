@@ -57,35 +57,16 @@ on:
       validation_profile:
         required: true
         type: string
-      planning_base_sha:
-        required: false
-        default: ""
-        type: string
-      hotfix_base_ref:
-        description: "Hotfix — immutable stable release tag used by the approved analysis"
-        required: false
-        default: ""
-        type: string
       dry_run:
         required: true
         type: boolean
       environment:
         required: true
         type: string
-      deploy_targets:
-        required: true
-        type: string
-      publish_ui_web:
-        required: false
-        default: true
-        type: boolean
       force_deploy:
         required: true
         type: boolean
       ui_expo_action:
-        required: true
-        type: string
-      desktop_mode:
         required: true
         type: string
       waive_ci:
@@ -99,23 +80,7 @@ on:
         required: false
         default: ""
         type: string
-      override_reason:
-        required: false
-        default: ""
-        type: string
       authorized_promotion_source_sha:
-        required: false
-        default: ""
-        type: string
-      workflow_control_sha:
-        required: false
-        default: ""
-        type: string
-      ci_run_id:
-        required: false
-        default: ""
-        type: string
-      resume_run_id:
         required: false
         default: ""
         type: string
