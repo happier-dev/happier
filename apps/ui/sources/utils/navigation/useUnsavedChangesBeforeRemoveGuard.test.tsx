@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { clearActiveUnsavedChangesGuard, runGuardedNavigation, runGuardedTabNavigation } from './runGuardedNavigation';
 
@@ -42,7 +43,9 @@ describe('useUnsavedChangesBeforeRemoveGuard', () => {
         standardCleanup();
     });
 
-    beforeEach(() => {
+    beforeEach(async () => {
+        // A hosted Session destination reads the Session's record observation from the sync singleton.
+        await loadSyncSingletonForTests();
         clearActiveUnsavedChangesGuard();
         preventRemove.enabled = false;
         preventRemove.callback = null;
