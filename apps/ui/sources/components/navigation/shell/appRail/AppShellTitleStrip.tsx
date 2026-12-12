@@ -14,6 +14,7 @@ import { ChromeGlyph } from '@/components/ui/icons/chromeGlyphInk';
 import { HeaderLogo } from '@/components/ui/navigation/HeaderLogo';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
+import { desktopHostPlatform } from '@/utils/platform/desktopHost';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { DesktopShellWindowControlsHost } from '../desktopChrome/DesktopShellWindowControlsHost';
@@ -89,6 +90,8 @@ export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: 
     const dragProps = useDesktopWindowDragMouseProps();
     const history = useDesktopSidebarHistoryNavigationAvailability();
     const windowControls = useResolvedDesktopWindowControls({ variant: 'expanded', desktopWindowControls: undefined, hasDesktopWindowControlsOverride: false });
+    const controlsAtEnd = desktopHostPlatform() === 'windows';
+    const hasTrailingChrome = Boolean(props.trailing || (controlsAtEnd && windowControls));
     const home = React.useCallback(() => {
         if (props.navigation) { props.navigation.openHref('/'); return; }
         const result = runGuardedNavigation(() => router.push('/'));
@@ -145,7 +148,7 @@ export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: 
         <View {...dragProps} testID="app-shell-title-strip" dataSet={themeSurfaceDataSet('sidebar', 'header', 'default')}
             style={[styles.strip, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'sidebar', part: 'header' } : undefined)]} onLayout={onStripLayout}>
             <View style={[styles.leading, columnEndPx === null ? null : { width: columnEndPx }]}>
-                <DesktopShellWindowControlsHost>{windowControls}</DesktopShellWindowControlsHost>
+                <DesktopShellWindowControlsHost>{controlsAtEnd ? null : windowControls}</DesktopShellWindowControlsHost>
                 {mac ? null : <View style={leading === 'rail' ? styles.logoSlotRail : styles.logoSlotColumn}>
                     <HappierPressable
                         testID="app-shell-logo"
@@ -218,13 +221,14 @@ export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: 
                     catalog={props.workspaceCatalog}
                     clusterEndPx={clusterEndPx}
                     stripHeightPx={APP_SHELL_TITLE_STRIP_HEIGHT_PX}
-                    trailingStartPx={props.trailing ? trailingStartPx : undefined}
+                    trailingStartPx={hasTrailingChrome ? trailingStartPx : undefined}
                 />
             ) : null}
-            {props.trailing ? (
+            {hasTrailingChrome ? (
                 <View testID="app-shell-title-strip-trailing" style={styles.trailing} onLayout={onTrailingLayout}
                     {...(Platform.OS === 'web' ? { dataSet: { desktopWindowNoDrag: 'true' } } : {})}>
                     {props.trailing}
+                    <DesktopShellWindowControlsHost>{controlsAtEnd ? windowControls : null}</DesktopShellWindowControlsHost>
                 </View>
             ) : null}
         </View>
@@ -322,7 +326,9 @@ const stylesheet = StyleSheet.create(() => ({
         marginLeft: 'auto',
         flexShrink: 1,
         minWidth: 0,
+        flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
+        gap: TITLE_STRIP_GAP_PX,
     },
 }));
