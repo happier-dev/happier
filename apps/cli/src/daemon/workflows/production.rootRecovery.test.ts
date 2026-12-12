@@ -341,14 +341,14 @@ describe('Workflow root recovery', () => {
       .toEqual([['0', 'completed'], ['1', 'waiting_for_review']]);
   });
 
-  it.each(['onlyWhen', 'runWhen'] as const)('preserves a false %s after storage loses the skip fact', async condition => {
+  it.each(['onlyWhen', 'runWhen'] as const)('preserves a false %s after storage refuses the skip', async condition => {
     const h = await interruptedRoot('pending', 'direct', condition);
     const failure = new Error('skip_fact_not_written');
     let skipFault = true;
     // Fault only the persistent storage boundary; replay the real durable
     // coordinator and reject an incorrectly opened human review immediately.
     const storage = { ...h.storage, execute: async (operation: Parameters<typeof h.storage.execute>[0]) => {
-      if (operation.operation === 'invocations.fact' && operation.lifecycle === 'skipped' && skipFault) {
+      if (operation.operation === 'invocations.admit' && operation.invocations.some(row => row.lifecycle === 'skipped') && skipFault) {
         skipFault = false;
         throw failure;
       }
