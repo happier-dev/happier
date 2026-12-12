@@ -193,50 +193,18 @@ test('rolling verification receives retained versions solely from the admitted r
   }
 });
 
-test('desktop finalization overlaps verification and a resumed dev release forwards one source of evidence', () => {
+// Dev desktop now dispatches a separate run; its recovery gates are covered by dev_desktop_optional.contract.test.mjs.
+test('standard desktop finalization preserves preparation and trusted decision requirements', () => {
   const source = workflow();
   const state = context(source);
-  const { finalize_ui: finalize, publish_ui_desktop: publish } = source.jobs;
-  Object.assign(state.inputs, { environment: 'dev', resume_run_id: '37', shared_desktop_prepared: true });
-  Object.assign(state.needs.plan.outputs, { resume_ui_desktop_complete: 'false', publish_cli_binaries_needed: 'true' });
-  state.needs.prepare_ui.result = 'skipped';
-  state.needs.verify_candidates.result = 'pending';
-  assert.equal(evaluate(finalize.if, state), true, 'dev signs and notarizes while its candidates verify');
-  assert.ok(!finalize.needs.includes('verify_candidates'));
-  for (const [label, change, undo] of [
-    ['unsigned preparation failed', () => state.inputs.shared_desktop_prepared = false, () => state.inputs.shared_desktop_prepared = true],
-    ['CLI publication failed', () => state.needs.publish_cli_binaries.result = 'failure', () => state.needs.publish_cli_binaries.result = 'success'],
-    ['source admission failed', () => state.needs.plan.result = 'failure', () => state.needs.plan.result = 'success'],
-    ['trusted decisions failed', () => state.needs.trusted_decisions.result = 'failure', () => state.needs.trusted_decisions.result = 'success'],
-    ['dry run', () => state.inputs.dry_run = true, () => state.inputs.dry_run = false],
-    ['desktop already published', () => state.needs.plan.outputs.resume_ui_desktop_complete = 'true', () => state.needs.plan.outputs.resume_ui_desktop_complete = 'false'],
-    ['alpha has no desktop', () => state.inputs.environment = 'alpha', () => state.inputs.environment = 'dev'],
-  ]) {
-    change(); assert.equal(evaluate(finalize.if, state), false, label); undo();
-  }
-  for (const job of Object.values(source.jobs).filter(job => job.uses === './.github/workflows/build-tauri.yml')) {
-    assert.ok(!(job.with.resume_run_id && job.with.resume_source_sha), 'build-tauri refuses a resume that names both a run and its forwarded evidence');
-  }
-
-  state.needs.verify_candidates.outputs.cli_verified = 'true';
-  assert.equal(evaluate(publish.if, state), true);
-  assert.equal(publish.with.publication_only, true, 'publication consumes the finalized bytes instead of signing them again');
-  state.needs.verify_candidates.outputs.cli_verified = 'false';
-  assert.equal(evaluate(publish.if, state), false, 'CLI identity or signature failed');
-  state.needs.verify_candidates.outputs.cli_verified = 'true';
-  for (const result of ['failure', 'skipped', 'cancelled']) {
-    state.needs.finalize_ui.result = result;
-    assert.equal(evaluate(publish.if, state), false, `finalization ${result}`);
-  }
-
-  state.needs.publish_ui_desktop.result = 'success';
-  const projection = source.jobs.release_status.steps.find(step => step.name === 'Project release status facts');
-  assert.equal(String(evaluate(projection.env.DESKTOP_ORIGIN_RUN_ID, state)), '42');
-
+  const finalize = source.jobs.finalize_ui;
   state.inputs.environment = 'production';
-  Object.assign(state.needs.plan.outputs, { deploy_ui_desktop_mode: 'build_and_publish' });
+  Object.assign(state.needs.plan.outputs, { deploy_ui_desktop_mode: 'build_and_publish', publish_cli_binaries_needed: 'true' });
   state.needs.prepare_ui.result = 'success';
   assert.equal(evaluate(finalize.if, state), true);
   state.needs.prepare_ui.result = 'failure';
   assert.equal(evaluate(finalize.if, state), false, 'standard preparation still required');
+  state.needs.prepare_ui.result = 'success';
+  state.needs.trusted_decisions.result = 'failure';
+  assert.equal(evaluate(finalize.if, state), false, 'trusted admission remains required');
 });

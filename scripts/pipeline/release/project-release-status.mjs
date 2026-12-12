@@ -217,14 +217,14 @@ export function projectReleaseStatus(mode, env) {
       accepted('npm', 'NPM_RESULT', 'NPM_RESUME_COMPLETE', { job: 'publish_npm' }),
       ...(devDelivery ? [
         accepted('ui_mobile', 'MOBILE_RESULT', 'UI_MOBILE_RESUME_COMPLETE', { job: 'ui_mobile' }),
-        accepted('ui_desktop', 'DESKTOP_RESULT', 'UI_DESKTOP_RESUME_COMPLETE', { job: 'ui_desktop' }, { candidateOriginRunId: desktopOriginRunId }),
+        accepted('ui_desktop', 'DESKTOP_RESULT', 'UI_DESKTOP_RESUME_COMPLETE', { job: 'ui_desktop', action: 'Rerun the separate BUILD — Desktop workflow if it failed; or resume the exact-source release.' }, { candidateOriginRunId: desktopOriginRunId }),
       ] : []),
       observed('post_promotion_identity', 'RELEASE_VERIFY_RESULT', exact('RELEASE_VERIFY_RESULT'), { job: 'release_verify' }),
       npmPackage('npm_plugin_sdk', '@happier-dev/plugin-sdk', request.pluginSdk, 'NPM_PLUGIN_SDK_RESULT', 'NPM_PLUGIN_SDK_VERSION', 'NPM_PLUGIN_SDK_INTEGRITY', { job: 'publish_plugin_sdk_pair' }),
       npmPackage('npm_plugin_ui', '@happier-dev/plugin-ui', request.pluginSdk, 'NPM_PLUGIN_UI_RESULT', 'NPM_PLUGIN_UI_VERSION', 'NPM_PLUGIN_UI_INTEGRITY', { job: 'publish_plugin_sdk_pair' }),
       npmPackage('npm_sdk', '@happier-dev/sdk', request.sdk, 'NPM_SDK_RESULT', 'NPM_SDK_VERSION', 'NPM_SDK_INTEGRITY', { job: 'publish_sdk' }),
     ],
-  });
+  }, { nonBlockingSurfaceIds: devDelivery ? ['ui_desktop'] : [] });
 }
 
 /** @param {ReturnType<typeof projectReleaseStatus>} status @param {'nightly'|'standard'} mode */
@@ -242,6 +242,10 @@ export function renderReleaseStatusMarkdown(status, mode) {
   ];
   for (const surface of status.surfaces) {
     lines.push(`| ${surface.id}${mode === 'standard' ? ` | ${surface.requested}` : ''} | ${surface.state} | ${surface.result ?? '-'} | ${surface.identity?.verified === true ? 'yes' : 'no'} |`);
+  }
+  const desktop = status.surfaces.find((surface) => surface.id === 'ui_desktop');
+  if (desktop?.requested && desktop.state !== 'published' && desktop.recoveryHint?.action) {
+    lines.push('', `Desktop **not delivered (optional)**: ${desktop.recoveryHint.action}`);
   }
   lines.push('', '<details><summary>Exact status JSON</summary>', '', '```json', JSON.stringify(status, null, 2), '```', '</details>', '');
   return `${lines.join('\n')}\n`;

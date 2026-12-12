@@ -615,7 +615,7 @@ jobs:
       release_notes_id: ${{ inputs.release_notes_id }}
   finalize_ui:
     name: Finalize and validate prepared desktop candidates
-    if: ${{ needs.trusted_decisions.result == 'success' && !cancelled() && inputs.dry_run != true && needs.plan.result == 'success' && ((inputs.environment == 'dev' && inputs.shared_desktop_prepared && needs.plan.outputs.resume_ui_desktop_complete != 'true') || (inputs.environment != 'dev' && inputs.environment != 'alpha' && needs.prepare_ui.result == 'success' && needs.plan.outputs.deploy_ui_desktop_mode != 'none')) && (needs.publish_cli_binaries.result == 'success' || needs.plan.outputs.publish_cli_binaries_needed != 'true') }}
+    if: ${{ needs.trusted_decisions.result == 'success' && !cancelled() && inputs.dry_run != true && needs.plan.result == 'success' && ((inputs.environment != 'dev' && inputs.environment != 'alpha' && needs.prepare_ui.result == 'success' && needs.plan.outputs.deploy_ui_desktop_mode != 'none')) && (needs.publish_cli_binaries.result == 'success' || needs.plan.outputs.publish_cli_binaries_needed != 'true') }}
     needs:
       - plan
       - trusted_decisions
@@ -1508,7 +1508,7 @@ jobs:
           UI_DESKTOP_RESUME_COMPLETE: ${{ needs.plan.outputs.resume_ui_desktop_complete }}
           DESKTOP_ORIGIN_RUN_ID: ${{ needs.plan.outputs.resume_ui_desktop_complete == 'true' && (needs.plan.outputs.resume_desktop_origin_run_id || inputs.resume_run_id) || github.run_id }}
           MOBILE_RESULT: ${{ needs.publish_ui_mobile.result }}
-          DESKTOP_RESULT: ${{ needs.publish_ui_desktop.result }}
+          DESKTOP_RESULT: ${{ needs.publish_ui_desktop.result == 'success' && 'pending' || needs.publish_ui_desktop.result }}
         run: |
           set -euo pipefail
           node "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/release/project-release-status.mjs" \
@@ -1584,22 +1584,23 @@ jobs:
             -f release_message="$RELEASE_MESSAGE"
           echo "Started the iOS build for $SOURCE_SHA; follow it in the BUILD — UI Mobile workflow." >> "$GITHUB_STEP_SUMMARY"
   publish_ui_desktop:
-    name: Publish verified dev desktop candidates
-    if: ${{ needs.trusted_decisions.result == 'success' && !cancelled() && inputs.environment == 'dev' && needs.finalize_ui.result == 'success' && needs.verify_candidates.outputs.cli_verified == 'true' }}
-    needs:
-      - plan
-      - finalize_ui
-      - verify_candidates
-      - trusted_decisions
+    name: Start desktop build and publication (separate run)
+    if: ${{ needs.trusted_decisions.result == 'success' && !cancelled() && inputs.environment == 'dev' && inputs.dry_run != true && needs.plan.result == 'success' && needs.verify_candidates.outputs.cli_verified == 'true' && needs.plan.outputs.resume_ui_desktop_complete != 'true' }}
+    needs: [plan, verify_candidates, publish_cli_binaries, trusted_decisions]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
-      contents: write
-      actions: read
-    uses: ./.github/workflows/build-tauri.yml
-    secrets: inherit
-    with:
-      environment: dev
-      source_ref: ${{ needs.plan.outputs.source_sha }}
-      use_prepared: true
-      publication_only: true
-      publish_release: true
-      release_message: ${{ needs.trusted_decisions.outputs.release_notes_github_markdown }}
+      actions: write
+    steps:
+      - name: Dispatch the exact-source desktop build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
+          CLI_VERSION: ${{ needs.publish_cli_binaries.outputs.version || needs.plan.outputs.resume_cli_version }}
+          RELEASE_MESSAGE: ${{ needs.trusted_decisions.outputs.release_notes_github_markdown }}
+        run: |
+          set -euo pipefail
+          gh workflow run build-tauri.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
+            -f source_ref="$SOURCE_SHA" -f environment=dev -f publish_release=true \
+            -f candidate_cli_version="$CLI_VERSION" -f release_message="$RELEASE_MESSAGE"
+          echo "Desktop not delivered yet: started a separate BUILD — Desktop run for $SOURCE_SHA. Rerun that build if runners are unavailable." >> "$GITHUB_STEP_SUMMARY"
