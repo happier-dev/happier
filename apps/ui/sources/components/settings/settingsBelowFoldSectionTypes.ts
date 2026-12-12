@@ -15,6 +15,4 @@ export type SettingsBelowFoldSectionsProps = Readonly<{
     showAutomations: boolean;
     showChangelog: boolean;
     stage: number;
-    /** The unfinished "Support us" entry, shown only in developer mode. */
-    supportUs: Readonly<{ subtitle: string; onPress: () => void }> | null;
 }>;

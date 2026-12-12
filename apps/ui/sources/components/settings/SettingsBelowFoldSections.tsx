@@ -122,7 +122,6 @@ export const SettingsBelowFoldSections = React.memo(function SettingsBelowFoldSe
                     handleVersionClick={props.handleVersionClick}
                     router={props.router}
                     showChangelog={props.showChangelog}
-                    supportUs={props.supportUs}
                 />
             ) : null}
         </>

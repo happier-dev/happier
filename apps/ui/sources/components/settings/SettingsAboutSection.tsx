@@ -21,7 +21,6 @@ type SettingsAboutSectionProps = Readonly<Pick<SettingsBelowFoldSectionsProps,
     | 'handleVersionClick'
     | 'router'
     | 'showChangelog'
-    | 'supportUs'
 >>;
 
 const ABOUT = OVERVIEW_SETTINGS.settings;
@@ -31,7 +30,6 @@ export const SettingsAboutSection = React.memo(function SettingsAboutSection({
     handleGitHub,
     handleVersionClick,
     showChangelog,
-    supportUs,
 }: SettingsAboutSectionProps) {
     const { openWhatsNew } = useReleaseNotesLauncher();
     const [showRateUs, setShowRateUs] = React.useState(false);
@@ -83,14 +81,6 @@ export const SettingsAboutSection = React.memo(function SettingsAboutSection({
                     onPress={() => {
                         void requestReview();
                     }}
-                />
-            ) : null}
-            {supportUs ? (
-                <SettingRow
-                    setting={ABOUT.supportUs}
-                    subtitle={supportUs.subtitle}
-                    showChevron={false}
-                    onPress={supportUs.onPress}
                 />
             ) : null}
             <SettingRow

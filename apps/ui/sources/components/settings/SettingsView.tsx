@@ -8,7 +8,6 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { readCurrentAppRuntimeInfo } from '@/sync/runtime/readCurrentAppRuntimeInfo';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { useLocalSetting } from '@/sync/domains/state/storage';
-import { trackPaywallButtonClicked } from '@/track';
 import { Modal } from '@/modal';
 import { useMultiClick } from '@/hooks/ui/useMultiClick';
 import { t } from '@/text';
@@ -57,7 +56,6 @@ export const SettingsView = React.memo(function SettingsView() {
         pushRoute(route as Parameters<typeof router.push>[0]);
     }, [pushRoute]);
 
-    const showHiddenSettingsButtons = devModeEnabled;
     const [belowFoldSettingsStage, setBelowFoldSettingsStage] = React.useState(0);
 
     // Above-the-fold content paints first; the rest arrives in one deferred commit.
@@ -68,11 +66,6 @@ export const SettingsView = React.memo(function SettingsView() {
     const [, handleGitHub] = useOpenExternalUrl(HAPPIER_GITHUB_URL);
 
     const [, handleReportIssue] = useReportIssueAction(() => pushRoute(SETTINGS_ROUTES.reportIssue));
-
-    const handleSubscribe = async () => {
-        trackPaywallButtonClicked();
-        navigateCatalogRoute(SETTINGS_ROUTES.plan);
-    };
 
     // Use the multi-click hook for version clicks
     const handleVersionClick = useMultiClick(async () => {
@@ -89,12 +82,6 @@ export const SettingsView = React.memo(function SettingsView() {
         resetTimeout: 2000,
     });
 
-    // Unfinished entries stay behind developer mode.
-    const supportUs = showHiddenSettingsButtons ? {
-        subtitle: t('settings.supportUsSubtitle'),
-        onPress: () => { void handleSubscribe(); },
-    } : null;
-
     const belowFoldProps = {
         appVersion,
         automationsNeedLocalEnablement,
@@ -107,7 +94,6 @@ export const SettingsView = React.memo(function SettingsView() {
         showAutomations,
         showChangelog,
         stage: belowFoldSettingsStage,
-        supportUs,
     };
     const overview = (
         <>

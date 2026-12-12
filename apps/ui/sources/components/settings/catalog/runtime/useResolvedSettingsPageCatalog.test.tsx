@@ -1121,7 +1121,6 @@ describe('useResolvedSettingsPageCatalog', () => {
         for (const [query, anchor] of [
             ['whatsNew', 'settings.whatsNew'],
             ['rateUs', 'settings.rateUs'],
-            ['supportUs', 'settings.supportUs'],
         ] as const) {
             expect(hook.getCurrent().search(query)).toContainEqual(expect.objectContaining({
                 setting: expect.objectContaining({ anchor }),

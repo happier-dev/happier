@@ -23,7 +23,7 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 // Expo's native OTA/reload API is a platform boundary; the language and Settings owners stay real.
-vi.mock('expo-updates', () => ({ useUpdates: () => ({}), reloadAsync: vi.fn() }));
+vi.mock('expo-updates', async () => (await import('@/dev/testkit/mocks/expoUpdates')).createExpoUpdatesMock());
 
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
@@ -79,7 +79,7 @@ describe('remaining preference Action ingress', () => {
             await change();
             await vi.waitFor(() => expect(choice.read()).toBe(true));
             if (choice.anchor === 'settings.developerMode') expect(screen.tree.findAll(node =>
-                node.props.setting?.anchor === 'settings.supportUs').length).toBeGreaterThan(0);
+                node.props.setting?.anchor === 'settings.supportUs')).toHaveLength(0);
         } finally { standardCleanup(); await account.dispose(); }
     });
 

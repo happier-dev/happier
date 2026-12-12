@@ -99,7 +99,6 @@ async function renderSections(props: Readonly<{ catalog: boolean; stage: number 
             showAutomations={false}
             showChangelog={false}
             stage={props.stage}
-            supportUs={null}
         />,
     );
     const groupTitles = screen.findAllByType('ItemGroup' as never).map((group) => group.props.title);

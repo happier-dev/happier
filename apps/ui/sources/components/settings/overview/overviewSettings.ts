@@ -15,7 +15,6 @@ export const OVERVIEW_SETTINGS = defineSettingsPage({
                 whatsNew: {},
                 takeTour: {},
                 rateUs: {},
-                supportUs: {},
                 github: {},
                 privacyPolicy: {},
                 termsOfService: {},
