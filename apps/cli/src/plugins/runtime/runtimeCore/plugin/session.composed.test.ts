@@ -8,7 +8,10 @@ import { createCodexAppServerRuntime, startCodexAppServerRuntime } from '../../.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { RuntimeTurnOperations } from '@/agent/runtime/turns/runtimeTurnOperations';
+import type { RpcHandler } from '@/api/rpc/types';
 import type { Credentials, StoredCredentials } from '@/persistence';
+import { registerSessionControlHandlers } from '@/rpc/handlers/sessionControls';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { logger } from '@/ui/logger';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createCurrentSessionPresentationHost } from '@/session/presentation/currentSessionPresentationService';
@@ -16,7 +19,6 @@ import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/eng
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
 import { createSessionRuntimeModesPublisher } from '@/agent/runtime/controls/sessionRuntimeModesPublisher';
-import { computeSessionModePickerControl } from '../../../../../../ui/sources/sync/domains/sessionControl/sessionModeControl';
 import { MetadataSchema } from '@happier-dev/session-core/state';
 import { projectAgentPreflightSessionControlsCatalogEntry } from '@/plugins/projection/registry/agentCatalogEntryHooks';
 import { probeAgentModesBestEffort } from '@/capabilities/probes/agentModesProbe';
@@ -39,6 +41,7 @@ import {
     createNativeAgentHostSessionRuntimePlan as createPublicPluginSessionRuntimePlan,
 } from './session';
 import { buildPluginHostSessionRuntimeOptions, buildPluginSessionBindingInput } from './sessionLaunch';
+import type { PluginRuntimeHookOperations } from './sessionRuntimeHooks';
 import type {
   ResolvedAgentContribution,
   ResolvedAgentRuntimeContribution,
@@ -451,6 +454,7 @@ describe('plugin session runtime adapters', () => {
   });
 
   it.each([true, false])('retains native mode publication through the replaceable runtime into composer options (producer bound: %s)', async (bound) => {
+    const { computeSessionModePickerControl } = await import('../../../../../../ui/sources/sync/domains/sessionControl/sessionModeControl');
     const host = createHostFactoryParams();
     const agentId = 'acme.sample.provider';
     const sources: Array<{ publish(snapshot: AgentSessionModesSnapshot): void; stalePublish(snapshot: AgentSessionModesSnapshot): void }> = [];
@@ -1635,6 +1639,40 @@ describe('plugin session runtime adapters', () => {
       providerSessionId: 'provider-successor',
       importHistory: false,
     });
+  });
+
+  it('stops only the exact child of the current native Session runtime', async () => {
+    function nativeRuntimeFor(activeChild: string) {
+      const controlNativeSubagent: NonNullable<PluginRuntimeHookOperations['controlNativeSubagent']> = async (request) => (
+        { status: request.toolId === activeChild ? 'requested' : 'not_running' }
+      );
+      return { ...createRuntimeTurnOperations(), controlNativeSubagent };
+    }
+    const plan = await createPublicPluginSessionRuntimePlan({
+      backend: createBackendFixture(),
+      agent: createAgentFixture(),
+      createSessionRuntime: vi.fn()
+        .mockResolvedValueOnce(nativeRuntimeFor('first-child'))
+        .mockResolvedValueOnce(nativeRuntimeFor('successor-child')),
+      sessionInput: buildPluginSessionBindingInput({ credentials: tokenOnlyCredentials }),
+    });
+    const created = await plan.config.createSessionRuntime?.(createHostFactoryParams());
+    const { operations } = created as Readonly<{ operations: PluginRuntimeHookOperations }>;
+    const handlers = new Map<string, RpcHandler>();
+    registerSessionControlHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+      sessionRuntimeControls: operations,
+    });
+    const stop = handlers.get(SESSION_RPC_METHODS.SESSION_NATIVE_SUBAGENT_CONTROL);
+    const stopChild = (toolId: string) => stop?.({ toolId, command: { kind: 'stop' } });
+
+    await expect(stopChild('first-child')).resolves.toEqual({ status: 'requested' });
+    await operations.resetOrDisposeRuntime('runtime_recovery', {
+      kind: 'resume', providerSessionId: 'provider-successor', importHistory: false,
+    });
+    await expect(stopChild('first-child')).resolves.toEqual({ status: 'not_running' });
+    await expect(stopChild('successor-child')).resolves.toEqual({ status: 'requested' });
+    await operations.resetOrDisposeRuntime('session_closed');
+    await expect(stopChild('successor-child')).resolves.toEqual({ status: 'unavailable' });
   });
 
   it('does not bind an ordinary-update successor path into the retained native runtime', async () => {

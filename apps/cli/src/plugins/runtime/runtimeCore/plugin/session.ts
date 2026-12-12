@@ -367,6 +367,14 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
                 },
             } satisfies NonNullable<PluginRuntimeHookOperations['runtimeAuth']>,
         } : {}),
+        ...(currentOperations.controlNativeSubagent ? {
+            async controlNativeSubagent(
+                ...args: Parameters<NonNullable<PluginRuntimeHookOperations['controlNativeSubagent']>>
+            ) {
+                if (runtimeClosed) return { status: 'unavailable' as const };
+                return await currentOperations.controlNativeSubagent?.(...args) ?? { status: 'unsupported' as const };
+            },
+        } : {}),
         readSessionCompactionCapability: () => runtimeClosed
             ? null : currentOperations.readSessionCompactionCapability?.() ?? null,
         get compactContext() {
