@@ -199,6 +199,8 @@ describe('dispatchCli unknown command', () => {
     { args: ['--add-dir=src', 'presence'] },
     { args: ['--add-dir', 'src', 'presence'] },
     { args: ['--betas', 'first-beta', 'presence'] },
+    { args: ['--debug', 'presence'] },
+    { args: ['--worktree', 'presence'] },
     { args: ['--file', 'file_a:a.txt', 'presence'] },
     { args: ['--mcp-config', '/tmp/mcp.json', 'presence'] },
   ])('refuses a bare word even when removing flags could reclassify it in $args', async ({ args }) => {
@@ -208,7 +210,8 @@ describe('dispatchCli unknown command', () => {
   });
 
   it.each([
-    ['--debug', 'hooks,mcp'],
+    ['--debug=hooks,mcp'],
+    ['--worktree=feature'],
     ['--add-dir', 'src', '--add-dir', '-', '--add-dir', 'tests'],
   ].map((args) => ({ args })))('keeps native option values in noninteractive argv $args', async ({ args }) => {
     await dispatch(args);
