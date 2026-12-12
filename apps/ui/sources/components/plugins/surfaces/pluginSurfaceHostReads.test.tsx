@@ -623,10 +623,10 @@ describe('mounted native and hosted host reads', () => {
         const publish = (cursor: number, entityId = 'discussion-a', accountId = 'account-a', kind: 'discussion' | 'session' = 'discussion') =>
             publishMountedDiscussionChanges({ serverId: lifetime.scope.serverId, accountId,
                 changes: [{ cursor, kind, entityId, changedAt: cursor }] });
-        const invalidations = (subscriptionId = 'discussion-watch') => frame.pushes.flatMap(value => {
+        const invalidations = () => frame.pushes.flatMap(value => {
             if (!value || typeof value !== 'object' || !('payload' in value)) return [];
             const wire = PluginUiHostApiWireEnvelopeV1Schema.safeParse(value.payload);
-            if (!wire.success || wire.data.kind !== 'subscription' || wire.data.subscriptionId !== subscriptionId) return [];
+            if (!wire.success || wire.data.kind !== 'subscription' || wire.data.subscriptionId !== 'discussion-watch') return [];
             const event = PluginUiResourceSubscriptionEventV1Schema.parse(wire.data.event);
             return event.kind === 'invalidated' ? [event] : [];
         });
@@ -639,7 +639,7 @@ describe('mounted native and hosted host reads', () => {
             watch = await native.api.watchResource(resource, event => { events.push(event); });
             await frame.send({ kind: 'negotiate', apiRange: '*' });
             expect((await frame.send({ kind: 'subscribe', method: 'watchResource', requestId: 'discussion-watch',
-                subscriptionId: 'discussion-watch', payload: { resource, includeMessageSeqs: true } })).payload).toMatchObject({ kind: 'result' });
+                subscriptionId: 'discussion-watch', payload: { resource } })).payload).toMatchObject({ kind: 'result' });
             const readsBefore = home!.requests.filter(request => request.path.startsWith('/v1/discussions/')).length;
             for (let index = 1; index <= 1000; index++) publish(index, 'other-discussion');
             publish(1001, 'discussion-a', 'other-account');
@@ -657,20 +657,14 @@ describe('mounted native and hosted host reads', () => {
             expect(updated.digest).not.toBe(initial.digest);
             expect(JSON.stringify(frame.pushes)).not.toContain('Private title');
             expect(home!.requests.filter(request => request.path === '/v1/discussions/discussion-a')).toHaveLength(readsBefore + 1);
-            await frame.send({ kind: 'negotiate', apiRange: '1.7.0' });
-            expect((await frame.send({ kind: 'subscribe', method: 'watchResource', requestId: 'legacy-discussion-watch',
-                subscriptionId: 'legacy-discussion-watch', payload: { resource } })).payload).toMatchObject({ kind: 'result' });
             publishMountedDiscussionChanges({ serverId: lifetime.scope.serverId, accountId: 'account-a', afterCursor: 1003,
                 changes: [{ cursor: 1004, kind: 'discussion', entityId: 'discussion-a', changedAt: 1004, hint: {
                     v: 1, discussions: true, changes: { resource: true },
                     messageChanges: { latestSeq: 1, previousResourceCursor: 1003, previous: [] },
                 } }] });
             await expect.poll(() => events.length).toBe(2);
-            await expect.poll(() => invalidations('legacy-discussion-watch').length).toBe(1);
             await expect.poll(() => invalidations().length).toBe(2);
             expect(events[1]).toMatchObject({ kind: 'invalidated', messageSeqs: [1] });
-            expect(invalidations('legacy-discussion-watch')[0]).toEqual({ version: 1,
-                subscriptionId: 'legacy-discussion-watch', kind: 'invalidated', digest: updated.digest });
             expect(invalidations()[1]).toMatchObject({ messageSeqs: [1] });
             expect(home!.requests.filter(request => request.path.startsWith('/v1/discussions/'))).toHaveLength(readsBefore + 1);
             await expect(native.api.watchResource({ hostRead: 'discussion.get', input: { discussionId: 'outsider' } }, () => {})).rejects.toMatchObject({ code: 'plugin_resource_not_found' });
@@ -682,7 +676,6 @@ describe('mounted native and hosted host reads', () => {
             await expect.poll(() => events.length).toBe(3);
             expect(events[2]).toMatchObject({ kind: 'error' });
             expect(invalidations()).toHaveLength(2);
-            expect(invalidations('legacy-discussion-watch')).toHaveLength(1);
             controller.dispose();
             publish(1006);
             await expect(native.api.readResource(resource)).rejects.toMatchObject({ code: 'stale_surface' });

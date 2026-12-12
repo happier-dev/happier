@@ -9234,7 +9234,9 @@ The repository's mounted AccountChange observer supplies exact IDs and revisions
 to the incumbent Resource subscription owner, so unrelated Discussions and Accounts
 produce no read or publication. Closing a consumer releases its demand; the shared
 observer closes after the last consumer. No polling or content cache is added.
-Native and hostedWeb carry the same digest-only invalidation.
+Native and hostedWeb carry the same invalidation digest. When the repository
+knows which existing Discussion messages changed, the invalidation also carries
+their sequence numbers.
 
 Daemon plugins observe the same Account feed through the existing Host Event
 broker as `@happier/session/discussion-invalidated`, scoped to the invoking

@@ -1315,7 +1315,6 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
                 {
                     subscriptionId: randomUUID(),
                     resource: canonicalResourceReferencePayload(resource) as PluginUiResourceSubscriptionRequestV1['resource'],
-                    includeMessageSeqs: true,
                     ...(options?.input === undefined ? {} : { input: options.input }),
                 },
                 deliverDecodedResourceSubscriptionEvents(listener),
