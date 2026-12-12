@@ -392,6 +392,12 @@ function designTextLayer(at: Readonly<{ x: number; y: number }>): { layerId: str
 const TEXT_INSET = { x: 40, y: 40 } as const;
 
 const RAIL = { left: 248, right: 284, min: 200, max: 400 } as const;
+/** The canvas tool pill at rest (`.dce-tools`: seven tools, the divider and the zoom control): the canvas never gets narrower. */
+const CANVAS_TOOLS_PX = 416;
+const subscribeWindowWidth = (listener: () => void) => {
+  window.addEventListener('resize', listener);
+  return () => window.removeEventListener('resize', listener);
+};
 const TOOLS: ReadonlyArray<
   readonly [DesignCanvasTool, DesignIconName, string, string]
 > = [
@@ -480,6 +486,17 @@ function useStoreValue<T>(
       [store, channel],
     ),
     read,
+  );
+}
+
+/**
+ * Whether the Studio window holds its left panel, the Inspector and the canvas tool pill side by side. Re-renders only
+ * when the answer flips, not on every resized pixel.
+ */
+function useStudioRailsFit(leftPx: (windowWidth: number) => number, rightPx: number): boolean {
+  return useSyncExternalStore(
+    subscribeWindowWidth,
+    () => window.innerWidth >= leftPx(window.innerWidth) + rightPx + CANVAS_TOOLS_PX,
   );
 }
 
@@ -1178,11 +1195,15 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   // A proposal review takes the whole page (before, after and the change list), like a focused view.
   const showLeftRail = studio ? !focus && !reviewing && !playing && prefs.leftPinned : false;
   const wantsRightRail = studio && !reviewing && !playing && (inspectorTab === 'export' || (!focus && prefs.rightPinned));
-  const [inspectorExpandedOverDock, setInspectorExpandedOverDock] = useState(false);
+  // A docked Side Chat, or a window too narrow for both rails beside the canvas tools, folds the Inspector to its strip;
+  // the person can still expand it over that strip.
+  const railsFit = useStudioRailsFit(() => (showLeftRail ? prefs.left : 0), prefs.right);
+  const [inspectorExpandedOverStrip, setInspectorExpandedOverStrip] = useState(false);
   useEffect(() => {
-    if (!props.sideChatDocked) setInspectorExpandedOverDock(false);
-  }, [props.sideChatDocked]);
-  const compactRightStrip = Boolean(props.sideChatDocked && wantsRightRail && inspectorTab !== 'export' && !inspectorExpandedOverDock);
+    if (!props.sideChatDocked && railsFit) setInspectorExpandedOverStrip(false);
+  }, [props.sideChatDocked, railsFit]);
+  const compactRightStrip = Boolean((props.sideChatDocked || !railsFit) && wantsRightRail && inspectorTab !== 'export'
+    && !inspectorExpandedOverStrip);
   const showRightRail = wantsRightRail && !compactRightStrip;
   // Export targets the viewport the canvas shows: on a phone that is the centered phone-width one.
   const activeFramePlacements = placements.filter(placement => placement.frameId === activeFrameId);
@@ -1929,7 +1950,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
               title="Style"
               onClick={() => {
                 setInspectorTab('style');
-                setInspectorExpandedOverDock(true);
+                setInspectorExpandedOverStrip(true);
               }}
             >
               <DesignIcon name="sidebar" />
@@ -1941,7 +1962,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
               title="Code"
               onClick={() => {
                 setInspectorTab('export');
-                setInspectorExpandedOverDock(true);
+                setInspectorExpandedOverStrip(true);
               }}
             >
               <DesignIcon name="pages" />

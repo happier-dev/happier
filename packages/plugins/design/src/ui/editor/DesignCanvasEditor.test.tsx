@@ -1,6 +1,6 @@
 import { act, Profiler } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openZipEntriesV1 } from '@happier-dev/plugin-sdk/resources';
 
 import {
@@ -22,8 +22,14 @@ beforeAll(() => {
   ).IS_REACT_ACT_ENVIRONMENT = true;
 });
 const containers: HTMLElement[] = [];
+// A desktop Studio window: at jsdom's 1024 px the Inspector folds to its strip beside the Insert dock.
+const jsdomWidth = window.innerWidth;
+beforeEach(() => {
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+});
 afterEach(() => {
   for (const container of containers.splice(0)) container.remove();
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: jsdomWidth });
 });
 
 async function zoomToActualSize(container: HTMLElement) {
@@ -2085,6 +2091,28 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
       expect(editor.container.querySelector('[data-testid="design-inspector-strip"]')).toBeNull();
       expect(editor.container.querySelector('.dce-rail.r:not(.dce-rail-strip)')).not.toBeNull();
     } finally { await editor.unmount(); }
+  });
+
+  it('folds the Inspector to its strip while the Studio is too narrow for both rails beside the canvas tools', async () => {
+    const width = window.innerWidth;
+    const resize = async (next: number) => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: next });
+      await act(async () => { window.dispatchEvent(new Event('resize')); });
+    };
+    const editor = await mount({ work: createPricingWork(), chrome: 'studio' });
+    try {
+      await resize(1440);
+      expect(editor.container.querySelector('.dce-rail.r:not(.dce-rail-strip)')).not.toBeNull();
+      // A laptop window beside the app's own sidebar: Layers, the Inspector and the tool pill no longer fit.
+      await resize(860);
+      expect(editor.container.querySelector('[data-testid="design-inspector-strip"]')).not.toBeNull();
+      expect(editor.container.querySelector('.dce-rail.r:not(.dce-rail-strip)')).toBeNull();
+      await resize(1440);
+      expect(editor.container.querySelector('[data-testid="design-inspector-strip"]')).toBeNull();
+    } finally {
+      await editor.unmount();
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+    }
   });
 });
 
