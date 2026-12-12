@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
+import { PluginWebhookEndpointIdV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import type { AutomationTriggerOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { WorkflowRunOriginV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -127,6 +128,37 @@ describe('workflowEventFacts', () => {
     });
     expect(readWorkflowPluginEventDraftIntent({ ...fact, cause: { ...cause, triggerRevision: 6 as typeof cause.triggerRevision } }, seed)).toBeNull();
     expect(readWorkflowPluginEventDraftIntent({ ...fact, automationId: 'another-automation' }, seed)).toBeNull();
+  });
+
+  it('opens a webhook occurrence as a disabled draft pending its existing endpoint configuration', () => {
+    const eventRef = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-lifecycle-v1' };
+    const sourceSelectorId = 'c0569064-d4f5-4efb-9fee-8cc23c4036ff';
+    const triggerId = 'webhook-trigger';
+    const automationId = 'webhook-automation';
+    const occurredAt = 1234;
+    const evidence = { v: 1, kind: 'pluginEvent', eventRef, sourceSelectorId, occurredAt,
+      occurrenceId: 'pull-request-opened', payload: { number: 42 } } as const;
+    const cause = AutomationRunCauseSchema.parse({
+      kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 7, occurredAt,
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+      evidence: { eventRef, sourceSelectorId },
+    });
+    if (cause.kind !== 'trigger' || cause.triggerKind !== 'pluginEvent') throw new Error('Expected plugin Event cause');
+    const fact = { kind: 'pluginEvent', key: 'event-1', coverage: 'retained', runId: 'run-1',
+      occurredAt, automationId, sourceRevision: 1, cause } as const;
+    const source = { v: 1, sourceInstanceId: 'repository-42', sourceContractVersion: 1,
+      sourceConfig: { repositoryId: '42' }, displayLabel: 'acme/example' } as const;
+    const seed = { automationId, triggerId: cause.triggerId, expectedTriggerRevision: cause.triggerRevision,
+      sourceSelectorId: cause.evidence.sourceSelectorId, enabled: true, source, eventRef,
+      observation: { kind: 'durablePush', webhookEndpointId: PluginWebhookEndpointIdV1Schema.parse('wh_ep_AAECAwQFBgcICQoLDA0ODw'),
+        webhookRoutingSourceInstanceId: 'repository-42' }, filter: null, maximumObservationAgeMs: null } as const;
+
+    const draft = readWorkflowPluginEventDraftIntent(fact, seed);
+    expect(draft?.eventEditSeed).toMatchObject({
+      enabled: false, eventRef, source, observation: seed.observation,
+    });
+    expect(draft?.retainedEvent).toMatchObject({ runId: fact.runId, occurrenceKey: cause.occurrenceKey });
+    expect(draft?.trigger).toBeUndefined();
   });
 
   it('makes a workflow from a fact as a new editor draft that already starts on it', () => {

@@ -994,7 +994,10 @@ describe('canonical Run page occurrence target', () => {
         expect(harness.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(0);
     });
 
-    it('opens the ordinary editor from a selected Folder Event with its exact disabled source', async () => {
+    it.each(['Folder', 'Webhook'] as const)('opens the ordinary editor from a selected %s Event with its exact disabled source', async (transport) => {
+        const { AutomationTriggerCreateRequestSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        const { PluginWebhookEndpointIdV1Schema } = await import('@happier-dev/protocol/plugins/webhooks/endpointV1');
+        const { createWorkflowTriggerIncompleteSeed, projectWorkflowDraftIncompleteTriggers } = await import('../triggers/workflowTriggerStarts');
         const { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture } =
             await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -1004,28 +1007,39 @@ describe('canonical Run page occurrence target', () => {
         const scope = captureActiveServerAccountScopeLifetime()?.scope;
         if (!scope) throw new Error('Expected the active Event feed Account');
         const automationId = 'a1';
-        const triggerId = AutomationTriggerIdSchema.parse('folder-trigger');
-        const eventRef = { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' };
-        const sourceConfig = { v: 1, machineId: 'machine-1', directoryPath: '/files/inbox' };
-        const trigger = { kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: 'folder-1',
-            sourceContractVersion: 1, sourceConfig, displayLabel: '/files/inbox', filter: null, maximumObservationAgeMs: null,
-            observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+        const triggerId = AutomationTriggerIdSchema.parse('selected-trigger');
+        const eventRef = transport === 'Folder' ? { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' }
+            : { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-lifecycle-v1' };
+        const sourceInstanceId = transport === 'Folder' ? 'folder-1' : 'repository-42';
+        const sourceConfig = transport === 'Folder' ? { v: 1, machineId: 'machine-1', directoryPath: '/files/inbox' }
+            : { repositoryId: '42' };
+        const displayLabel = transport === 'Folder' ? '/files/inbox' : 'acme/example';
+        const observationTransport = transport === 'Folder'
+            ? { kind: 'checkpointedPull', watcherMaterializationRef: {
                 machineId: 'machine-1', pluginId: eventRef.pluginId, materializationId: 'materialization-1',
-            } } } as const;
-        const stored = createWorkflowAutomationTriggerDetailFixture(automationId, { triggerId, trigger }, 1);
-        if (stored.kind !== 'pluginEvent') throw new Error('Expected configured Folder source');
+            } } as const
+            : { kind: 'durablePush', webhookEndpointId: PluginWebhookEndpointIdV1Schema.parse('wh_ep_AAECAwQFBgcICQoLDA0ODw'),
+                webhookRoutingSourceInstanceId: sourceInstanceId, endpointMaterializationRef: {
+                    machineId: 'machine-1', pluginId: eventRef.pluginId, materializationId: 'materialization-1',
+                }, setup: { kind: 'accountEndpointV1', credential: 'serverGenerated' } } as const;
+        const trigger = { kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId, sourceConfig, displayLabel,
+            sourceContractVersion: 1, filter: null, maximumObservationAgeMs: null, observationTransport } as const;
+        const write = AutomationTriggerCreateRequestSchema.parse({ triggerId, trigger });
+        const stored = createWorkflowAutomationTriggerDetailFixture(automationId, write, 1);
+        if (stored.kind !== 'pluginEvent') throw new Error('Expected configured Event source');
         harness.answer(serverId, `/v3/automations/${automationId}`, { body: {
             ...createWorkflowAutomationDetailFixture({ id: automationId, revision: 1 }), triggers: [stored],
         } });
         const occurredAt = 1234;
         const evidence = { v: 1, kind: 'pluginEvent', eventRef, sourceSelectorId: stored.sourceSelectorId,
-            occurredAt, occurrenceId: 'receipt.pdf', payload: { relativePath: 'receipt.pdf', sizeBytes: 42 } } as const;
+            occurredAt, occurrenceId: 'observed-42', payload: transport === 'Folder' ? { relativePath: 'receipt.pdf', sizeBytes: 42 }
+                : { number: 42 } } as const;
         const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });
         const presentation = {
-            fact: { kind: 'pluginEvent', key: 'observed-folder-event', coverage: 'retained', runId: 'run-1', automationId,
+            fact: { kind: 'pluginEvent', key: 'observed-plugin-event', coverage: 'retained', runId: 'run-1', automationId,
                 occurredAt, sourceRevision: 1, cause: { kind: 'trigger', triggerKind: 'pluginEvent', triggerId,
                     triggerRevision: stored.revision, occurredAt, occurrenceKey, evidence: { eventRef, sourceSelectorId: stored.sourceSelectorId } } },
-            title: 'File arrived in folder', subtitle: null, glyph: 'lightning', agentId: null, rowTitle: null,
+            title: 'Selected Event', subtitle: null, glyph: 'lightning', agentId: null, rowTitle: null,
             needsYou: false, lines: [], open: null, runsStarted: [],
         } as const;
         function ObservedEvent() {
@@ -1039,9 +1053,20 @@ describe('canonical Run page occurrence target', () => {
         await waitForHomeGovernance(() => expect(routerPushSpy).toHaveBeenCalledTimes(1));
         const route = routerPushSpy.mock.calls[0]?.[0];
         expect(route).toMatchObject({ pathname: '/workflows/[id]', params: { id: 'new', serverId: scope.serverId } });
-        expect(readWorkflowDefinitionDraftSeed(route.params.definitionDraftSeedId, scope)).toMatchObject({
-            trigger: { ...trigger, enabled: false },
-        });
+        const seed = readWorkflowDefinitionDraftSeed(route.params.definitionDraftSeedId, scope);
+        if (observationTransport.kind === 'checkpointedPull') {
+            expect(seed).toMatchObject({ trigger: { ...trigger, enabled: false } });
+        } else {
+            expect(seed?.trigger).toBeUndefined();
+            const incomplete = createWorkflowTriggerIncompleteSeed(seed ?? undefined);
+            expect(incomplete?.pending).toMatchObject([{ enabled: false, when: { value: null, eventRef }, eventEditSeed: {
+                eventRef, source: { sourceInstanceId, sourceConfig }, observation: { kind: 'durablePush',
+                    webhookEndpointId: observationTransport.webhookEndpointId, webhookRoutingSourceInstanceId: sourceInstanceId },
+            } }]);
+            if (!incomplete) throw new Error('Expected the endpoint to require setup');
+            const publicDraft = projectWorkflowDraftIncompleteTriggers(incomplete);
+            expect(JSON.stringify(publicDraft)).not.toContain(observationTransport.webhookEndpointId);
+        }
         expect(harness.requestsFor(`/v3/automations/${automationId}`)).toHaveLength(1);
         expect(harness.requestsFor('/v3/automations').filter(request => request.method === 'POST')).toHaveLength(0);
         expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(0);

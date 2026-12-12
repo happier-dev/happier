@@ -41,6 +41,8 @@ export type WorkflowDefinitionDraftSeed = Readonly<{
     payloadSchema?: PluginJsonSchemaV2 | null;
     /** An unconfigured source stays with the ordinary When editor until enrollment completes. */
     eventSeed?: WorkflowTriggerDraftSeedIntent['eventSeed'];
+    /** A selected observation can reopen exact endpoint configuration through the existing Event editor. */
+    eventEditSeed?: WorkflowTriggerDraftSeedIntent['eventEditSeed'];
     /** Native source intent resolves after the author chooses a Runs-on controller. */
     nativeEvent?: WorkflowTriggerDraftSeedIntent['nativeEvent'];
     deploymentEvent?: WorkflowTriggerDraftSeedIntent['deploymentEvent'];

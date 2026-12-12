@@ -911,7 +911,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (definitionDraftSeed?.incompleteTriggers !== undefined) return definitionDraftSeed.incompleteTriggers;
         return createWorkflowTriggerIncompleteSeed(definitionDraftSeed
             ?? (catalogEventSeed === undefined ? undefined : { eventSeed: catalogEventSeed }));
-    }, [authoringSourceKey, catalogEventSeed, definitionDraftSeed?.eventSeed, definitionDraftSeed?.nativeEvent, definitionDraftSeed?.deploymentEvent,
+    }, [authoringSourceKey, catalogEventSeed, definitionDraftSeed?.eventSeed, definitionDraftSeed?.eventEditSeed, definitionDraftSeed?.nativeEvent, definitionDraftSeed?.deploymentEvent,
         definitionDraftSeed?.deploymentEnvironmentName, definitionDraftSeed?.incompleteTriggers]);
     const triggers = useWorkflowTriggerEditing({ definitionId: editableDefinitionId, sourceKey: authoringSourceKey, projectTarget,
         ...(definitionDraftSeed?.lifetimeSession === undefined ? {} : { lifetimeSession: definitionDraftSeed.lifetimeSession }),

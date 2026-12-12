@@ -71,7 +71,8 @@ export function TriggerPluginEventRows(props: Readonly<{
     const [retry, setRetry] = React.useState(0);
     const automationId = props.eventEdit?.automationId;
     const triggerId = props.eventEdit?.triggerId;
-    const needsSeed = editing && props.when.value === null && automationId !== undefined && triggerId !== undefined;
+    const needsSeed = editing && props.when.value === null
+        && (props.initialEventEditSeed !== undefined || (automationId !== undefined && triggerId !== undefined));
     React.useEffect(() => {
         if (!needsSeed || props.initialEventEditSeed || !automationId || !triggerId) return;
         const lifetime = captureActiveServerAccountScopeLifetime();
@@ -122,7 +123,7 @@ export function TriggerPluginEventRows(props: Readonly<{
                 onCancel={() => setEditing(false)} /> : props.renderEntry ? props.renderEntry({
                     detail: sourceLabel ?? (configured ? t('automations.form.trigger.sourceConfigured') : undefined), configured,
                     onPress: () => setEditing(true) }) : <Item testID={`${props.testID}-configure-event`}
-                title={t(props.when.value || props.eventEdit ? 'workflows.triggers.popover.editEvent' : 'workflows.triggers.popover.configureEvent')}
+                title={t(props.when.value || props.eventEdit || props.initialEventEditSeed ? 'workflows.triggers.popover.editEvent' : 'workflows.triggers.popover.configureEvent')}
                 subtitle={props.eventTitle}
                 detail={sourceLabel} onPress={() => setEditing(true)} />}
         {matchesRetained ? <TriggerEventDiagnostic testID={`${props.testID}-test`} kind="retained"

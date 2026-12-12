@@ -140,17 +140,27 @@ export function readWorkflowEventDraftIntent(
 export function readWorkflowPluginEventDraftIntent(
   fact: Extract<WorkflowActivityFact, { kind: 'pluginEvent' }>,
   seed: PluginEventAutomationEditSeed,
-): Pick<WorkflowDefinitionDraftSeed, 'trigger' | 'definition' | 'project' | 'retainedEvent'> | null {
+): Pick<WorkflowDefinitionDraftSeed, 'trigger' | 'definition' | 'project' | 'retainedEvent' | 'eventEditSeed'> | null {
   if (seed.automationId !== fact.automationId
     || seed.triggerId !== fact.cause.triggerId
     || seed.expectedTriggerRevision !== fact.cause.triggerRevision
     || seed.sourceSelectorId !== fact.cause.evidence.sourceSelectorId
-    || !arePluginContributionIdentitiesEqual(seed.eventRef, fact.cause.evidence.eventRef)
-    || seed.observation.kind === 'durablePush') return null;
-  const trigger = buildConfiguredPluginEventAutomationTriggerInput({ ...seed, enabled: false, observationTransport: seed.observation });
-  if (trigger === null) return null;
+    || !arePluginContributionIdentitiesEqual(seed.eventRef, fact.cause.evidence.eventRef)) return null;
   const starter = getWorkflowStarterExamplesV1().find(example => example.eventSeed !== undefined
     && arePluginContributionIdentitiesEqual(example.eventSeed.eventRef, seed.eventRef));
+  const retained = {
+    ...(starter ? { definition: starter.definition } : {}),
+    retainedEvent: {
+      automationId: fact.automationId, runId: fact.runId, occurrenceKey: fact.cause.occurrenceKey,
+      eventRef: seed.eventRef, sourceInstanceId: seed.source.sourceInstanceId, sourceContractVersion: seed.source.sourceContractVersion,
+    },
+  };
+  if (seed.observation.kind === 'durablePush') {
+    // Reopen the endpoint through its existing authoring owner; this read grants no writer input.
+    return { ...retained, eventEditSeed: { ...seed, enabled: false } };
+  }
+  const trigger = buildConfiguredPluginEventAutomationTriggerInput({ ...seed, enabled: false, observationTransport: seed.observation });
+  if (trigger === null) return null;
   // The folder starter reads a relative path in its Workflow workspace. Start it in the observed folder.
   const config = seed.source.sourceConfig;
   const project = starter?.key === 'summarize-arrived-file' ? WorkflowProjectTargetV1Schema.safeParse({
@@ -158,13 +168,9 @@ export function readWorkflowPluginEventDraftIntent(
     directory: config !== null && typeof config === 'object' && 'directoryPath' in config ? config.directoryPath : undefined,
   }) : null;
   return {
+    ...retained,
     trigger,
-    ...(starter ? { definition: starter.definition } : {}),
     ...(project?.success ? { project: project.data } : {}),
-    retainedEvent: {
-      automationId: fact.automationId, runId: fact.runId, occurrenceKey: fact.cause.occurrenceKey,
-      eventRef: seed.eventRef, sourceInstanceId: seed.source.sourceInstanceId, sourceContractVersion: seed.source.sourceContractVersion,
-    },
   };
 }
 

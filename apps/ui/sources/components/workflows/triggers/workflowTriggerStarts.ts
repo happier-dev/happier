@@ -12,6 +12,7 @@ import { AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1 } from '@happier-dev/proto
 import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol/plugins/ui';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import { arePluginContributionIdentitiesEqual } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
+import type { PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import type { WorkflowActivityLiveFact } from '@/sync/domains/workflows/workflowActivityTypes';
 
 import type { IconName } from '@/components/ui/icons/Icon';
@@ -334,6 +335,7 @@ export function createWorkflowTriggerStartWhen(id: string, previous?: TriggerWhe
  */
 export type WorkflowTriggerDraftSeedIntent = Readonly<{
     eventSeed?: PluginUiOpenAutomationEventRequestV1;
+    eventEditSeed?: PluginEventAutomationEditSeed;
     /** The watched resource is independent of the controller the author selects later. */
     nativeEvent?: Extract<WorkflowActivityLiveFact, { kind: 'machine' }>;
     deploymentEvent?: WorkflowDraftDeploymentEventSeedV1;
@@ -349,20 +351,22 @@ export const EMPTY_WORKFLOW_TRIGGER_INCOMPLETE: WorkflowTriggerIncomplete = Obje
 export function projectWorkflowDraftIncompleteTriggers(incomplete: WorkflowTriggerIncomplete) {
     if (incomplete.pending.length === 0 && Object.keys(incomplete.edits).length === 0) return undefined;
     return {
-        pending: incomplete.pending.map(({ clientId, when, enabled, nativeEvent, eventSeed, deploymentEvent }) => ({
+        pending: incomplete.pending.map(({ clientId, when, enabled, nativeEvent, eventSeed, eventEditSeed, deploymentEvent }) => ({
             clientId, when: projectNativeJsonValueForTransport(when), enabled: enabled ?? true, nativeEvent,
-            eventRef: eventSeed?.eventRef, initialFilter: eventSeed?.initialFilter, deploymentEvent,
+            eventRef: eventEditSeed?.eventRef ?? eventSeed?.eventRef, initialFilter: eventEditSeed?.filter ?? eventSeed?.initialFilter, deploymentEvent,
         })),
         edits: projectNativeJsonValueForTransport(incomplete.edits),
     };
 }
 
 export function createWorkflowTriggerIncompleteSeed(intent?: WorkflowTriggerDraftSeedIntent): WorkflowTriggerIncomplete | undefined {
-    const { eventSeed, nativeEvent, deploymentEvent, deploymentEnvironmentName } = intent ?? {};
-    if (eventSeed === undefined && nativeEvent === undefined && deploymentEvent === undefined) return undefined;
+    const { eventSeed, eventEditSeed, nativeEvent, deploymentEvent, deploymentEnvironmentName } = intent ?? {};
+    if (eventSeed === undefined && eventEditSeed === undefined && nativeEvent === undefined && deploymentEvent === undefined) return undefined;
+    const eventRef = eventEditSeed?.eventRef ?? eventSeed?.eventRef;
     return { pending: [{ clientId: createWorkflowTriggerClientId(), when: { kind: 'pluginEvent', value: null,
-        ...(eventSeed === undefined ? {} : { eventRef: eventSeed.eventRef }) },
+        ...(eventRef === undefined ? {} : { eventRef }) },
         ...(eventSeed === undefined ? {} : { eventSeed }),
+        ...(eventEditSeed === undefined ? {} : { eventEditSeed, enabled: eventEditSeed.enabled }),
         ...(nativeEvent === undefined ? {} : { nativeEvent }),
         ...(deploymentEvent === undefined ? {} : { deploymentEvent }),
         ...(deploymentEnvironmentName === undefined ? {} : { deploymentEnvironmentName }) }], edits: {} };

@@ -366,7 +366,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         setPending(current => next === null
             ? current.some(item => item.clientId === clientId)
                 ? current.map(item => item.clientId === clientId
-                    ? { ...item, when, ...(readWorkflowTriggerStartId(item.when) === readWorkflowTriggerStartId(when) ? {} : { eventSeed: undefined, nativeEvent: undefined, deploymentEvent: undefined, deploymentEnvironmentName: undefined }) }
+                    ? { ...item, when, ...(readWorkflowTriggerStartId(item.when) === readWorkflowTriggerStartId(when) ? {} : { eventSeed: undefined, eventEditSeed: undefined, nativeEvent: undefined, deploymentEvent: undefined, deploymentEnvironmentName: undefined }) }
                     : item) : [...current, { clientId, when }]
             : current.filter(item => item.clientId !== clientId));
         if (next !== null) change(next);
@@ -487,7 +487,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             <WorkflowTriggerBlock key={`new:${item.clientId}`} testID={`${props.testIDPrefix}-trigger:new:${item.clientId}`}
                 title={title} when={item.when} enabled={item.enabled ?? true} incomplete={incomplete}
                 startOptions={buildWorkflowTriggerStartOptions(catalog.events, { when: item.when, title }, props.startContext)}
-                initialEventSeed={item.eventSeed} nativeSourceName={nativeSourceName}
+                initialEventSeed={item.eventSeed} initialEventEditSeed={item.eventEditSeed} nativeSourceName={nativeSourceName}
                 {...(incomplete ? {} : { onToggleEnabled: () => setPending(current => current.map(candidate =>
                     candidate.clientId === item.clientId ? { ...candidate, enabled: !(candidate.enabled ?? true) } : candidate)) })}
                 onStartsOpenChange={demandCatalog}

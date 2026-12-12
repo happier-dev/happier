@@ -203,6 +203,7 @@ export function WorkflowTriggerBlock(
     eventEdit?: Readonly<{ automationId: string; triggerId: string }>;
     retainedEvent?: React.ComponentProps<typeof TriggerPluginEventRows>['retainedEvent'];
     initialEventSeed?: React.ComponentProps<typeof TriggerPluginEventRows>['initialEventSeed'];
+    initialEventEditSeed?: React.ComponentProps<typeof TriggerPluginEventRows>['initialEventEditSeed'];
     /** An exact native occurrence already owns its source. Save completes its enrollment. */
     nativeSourceName?: string;
     onEditSeedApplied?: React.ComponentProps<
@@ -271,6 +272,7 @@ export function WorkflowTriggerBlock(
       eventEdit={props.eventEdit}
       retainedEvent={props.retainedEvent}
       initialEventSeed={props.initialEventSeed}
+      initialEventEditSeed={props.initialEventEditSeed}
       onEditSeedApplied={props.onEditSeedApplied}
       editing={eventStep.editing}
       onEditingChange={eventStep.onEditingChange}
