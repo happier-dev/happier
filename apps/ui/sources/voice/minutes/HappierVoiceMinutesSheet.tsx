@@ -21,7 +21,6 @@ import type { CustomModalInjectedProps } from '@/modal';
 import { ModalCloseButton } from '@/modal/components/card/ModalCloseButton';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { refreshHostedVoiceBalance } from '@/sync/domains/voice/hostedVoiceBalanceResource';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { t } from '@/text';
 import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
@@ -139,14 +138,15 @@ export function HappierVoiceMinutesSheet(props: HappierVoiceMinutesSheetProps) {
     setBusy(true);
     setError(null);
     try {
-      const checked = await scopedHomeActionExecutor(account.scope)(BILLING_REFRESH_ACTION_ID_V1, {}, { surface: 'ui' });
+      const checked = await scopedHomeActionExecutor(account.scope)(
+        BILLING_REFRESH_ACTION_ID_V1, { includeVoiceBalance: true }, { surface: 'ui' },
+      );
       if (!account.isCurrent()) return;
       if (!checked.ok) {
         setError(t('planSurface.checkFailed'));
         return;
       }
-      await refreshHostedVoiceBalance(account);
-      if (account.isCurrent()) setChecked(true);
+      setChecked(true);
     } catch {
       if (account.isCurrent()) setError(t('planSurface.checkFailed'));
     } finally {

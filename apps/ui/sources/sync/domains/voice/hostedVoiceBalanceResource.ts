@@ -115,6 +115,17 @@ export function refreshHostedVoiceBalance(account?: ActiveServerAccountScopeLife
     return balance.demand > 0 ? load(balance) : Promise.resolve();
 }
 
+/** An explicit balance read also works without a mounted Voice surface. */
+export async function readRefreshedHostedVoiceBalance(account: ActiveServerAccountScopeLifetime): Promise<HostedVoiceBalanceEntry> {
+    const release = retain(account);
+    try {
+        await refreshHostedVoiceBalance(account);
+        return activeBalance?.account === account ? activeBalance.entry : UNAVAILABLE;
+    } finally {
+        release();
+    }
+}
+
 /** Settlement callers can pass the Account lifetime they captured when starting Voice. */
 export function invalidateHostedVoiceBalance(account?: ActiveServerAccountScopeLifetime | null): void {
     void refreshHostedVoiceBalance(account);

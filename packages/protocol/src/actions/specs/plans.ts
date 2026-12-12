@@ -36,6 +36,7 @@ import { GITHUB_STAR_ACTION_ID_V1, GITHUB_STAR_STATUS_ACTION_ID_V1, GithubStarRe
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
 import { SUPPORTER_GITHUB_LINK_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1 } from '../actionIds.js';
 import { TeamRefInputV1Schema } from '../../teams/team.js';
+import { hostedVoiceBalanceSchema } from '../../voice/hostedVoice.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 
 const EmptyObjectSchema = z.strictObject({});
@@ -445,9 +446,11 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     surfaces: { ...UI_SURFACES, agent: true, mcp: true, cli: true },
     bindings: { mcpToolName: 'billing_refresh' },
     cli: { acceptsServerId: true, commands: [{ path: ['billing', 'refresh'], visibility: 'canonical' }] },
-    outputSchema: AcknowledgedSchema,
-    inputSchema: EmptyObjectSchema,
-    inputHints: { title: 'Refresh billing', fields: [] },
+    outputSchema: z.strictObject({ ok: z.literal(true), voiceBalance: z.optional(hostedVoiceBalanceSchema) }),
+    inputSchema: z.strictObject({ includeVoiceBalance: z.optional(z.boolean()) }),
+    inputHints: { title: 'Refresh billing', fields: [
+      { path: 'includeVoiceBalance', title: 'Include Happier Voice balance', widget: 'boolean' },
+    ] },
   },
   {
     id: SUPPORTER_CODE_APPLY_ACTION_ID_V1,

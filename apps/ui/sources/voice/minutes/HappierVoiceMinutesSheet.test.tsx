@@ -108,6 +108,18 @@ describe('HappierVoiceMinutesSheet', () => {
     publishAppliedActiveServerSnapshot(initialApplied, initialAvailable);
   });
 
+  it('lets an agent recheck purchased minutes without a minutes sheet open', async () => {
+    const account = await seedCloudHome();
+    homes.answer(serverId, 'POST /v1/billing/refresh', { body: {} });
+    homes.answer(serverId, '/v1/voice/balance', { body: balance(75) });
+    const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+    const result = await scopedHomeActionExecutor(account.scope)(BILLING_REFRESH_ACTION_ID_V1, { includeVoiceBalance: true }, {
+      surface: 'agent',
+      authority: 'account_automation',
+    });
+    expect(result).toMatchObject({ ok: true, result: { voiceBalance: { remainingSeconds: 4500 } } });
+  });
+
   it.each(['browser', 'desktop'] as const)('buys the chosen pack on %s and shows the minutes the server added', async (host) => {
     if (host === 'desktop') {
       vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());

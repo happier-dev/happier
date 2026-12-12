@@ -26,6 +26,7 @@ import {
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { writeLeavingFootDismissal } from '@/sync/domains/session/retention/leavingFootDismissal';
+import { readRefreshedHostedVoiceBalance } from '@/sync/domains/voice/hostedVoiceBalanceResource';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { readSessionSnapshotsForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -147,7 +148,7 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
                 throw error;
             }
         },
-        [BILLING_REFRESH_ACTION_ID_V1]: ({ context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
+        [BILLING_REFRESH_ACTION_ID_V1]: ({ input, context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
             const active = captureFocusedAccount();
             if (!active || (!usesAccountBilling() && !await readFocusedPlan(active))) return refusal('plans_unavailable');
             try {
@@ -156,8 +157,14 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
                 if (error instanceof PlanSurfaceRequestError && error.code) return refusal(error.code);
                 throw error;
             }
+            const voice = input.includeVoiceBalance && !signal?.aborted
+                ? await readRefreshedHostedVoiceBalance(active) : undefined;
             account.assertCurrent();
             if (!active.isCurrent()) return refusal('action_account_scope_changed');
+            if (voice) {
+                if (voice.status === 'ready' && voice.data) return { ok: true, voiceBalance: voice.data };
+                return refusal(voice.status === 'unavailable' ? 'voice_unavailable' : 'voice_balance_read_failed');
+            }
             return { ok: true };
         }),
         [SUPPORTER_CODE_APPLY_ACTION_ID_V1]: async ({ input }) => {
