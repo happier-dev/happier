@@ -219,8 +219,7 @@ export function createMachineServicesRuntime(input: Readonly<{
         logger.warnLocalFile('[Machine service] Observation cleanup failed',
             projectActionFailureCauseV1(error, 'machine_service.observation.cleanup', { allowUnknownErrorCode: false }));
     }
-    async function projectServices(request: MachineServiceDisclosureRequest & { actionId?: string; signal?: AbortSignal;
-        context?: MachineServiceDisclosureRequest['context'] & { machineServicesListResource?: unknown } }, serviceId?: string, selection: ServiceSelection = {}): Promise<Readonly<{
+    async function projectServices(request: MachineServiceDisclosureRequest, serviceId?: string, selection: ServiceSelection = {}): Promise<Readonly<{
         rows: MachineServiceRowV1[]; handles: ServiceHandle[];
     }>> {
         const { environmentId } = selection;
@@ -262,22 +261,6 @@ export function createMachineServicesRuntime(input: Readonly<{
                 if ('row' in candidate) failedRows.push(candidate.row);
                 else handles.push(candidate);
             }
-            const sampleAccountingForHandles = async (handlesToSample: readonly ServiceHandle[]) => {
-                if (selection.preflight || request.actionId !== 'machines.services.list' || request.context?.machineServicesListResource) return;
-                const readable = handlesToSample.filter(handle => handle.readAccounting);
-                if (readable.length === 0) return;
-                const prepared = await Promise.allSettled(readable.map(handle => 'captureAccounting' in handle
-                    ? handle.captureAccounting?.(request.signal) : undefined));
-                const captures = prepared.flatMap(entry => entry.status === 'fulfilled' && entry.value ? [entry.value] : []);
-                const batches = captures.length
-                    ? (await import('./nativeComposeLifecycle')).readNativeComposeAccountingBatches(captures, request.signal)
-                    : undefined;
-                await Promise.all(readable.map(async (handle, index) => {
-                    const entry = prepared[index]!;
-                    const batch = entry.status === 'fulfilled' && entry.value ? batches?.get(entry.value) : undefined;
-                    await accounting(handle, request.signal, batch);
-                }));
-            };
             const projectRow = (handle: ServiceHandle) => {
                 const row = owner.machineServiceRows.read(handle);
                 return selection.preflight
@@ -285,7 +268,6 @@ export function createMachineServicesRuntime(input: Readonly<{
                     : row;
             };
             if (environmentId) {
-                await sampleAccountingForHandles(handles);
                 return { rows: [...handles.map(projectRow), ...failedRows], handles };
             }
             const current = readIntent();
@@ -305,8 +287,6 @@ export function createMachineServicesRuntime(input: Readonly<{
                 if (incumbent && incumbent.authority !== 'machine' && incumbent.handle !== null) continue;
                 watchEntries.push({ watch, handle, preflightRow });
             }
-            const watchHandles = watchEntries.flatMap(entry => entry.handle ? [entry.handle] : []);
-            await sampleAccountingForHandles([...handles, ...watchHandles]);
             const projectedRows = [...handles.map(projectRow), ...failedRows];
             for (const { watch, handle, preflightRow } of watchEntries) {
                 projectedRows.push(preflightRow ?? (handle ? projectRow(handle) : rows.unknown(watch, target.machineId)));
@@ -440,7 +420,6 @@ export function createMachineServicesRuntime(input: Readonly<{
                         let pushing = false;
                         let lastFallbackDigest = '';
                         const isClosed = () => disposed || lifetime.signal.aborted || released || observation.signal.aborted;
-                        const pushSignal = AbortSignal.any([observation.signal, lifetime.signal]);
                         const drainPush = async () => {
                             if (!pushActive || pushing || isClosed() || !observation.emit) return;
                             pushing = true;
@@ -448,7 +427,7 @@ export function createMachineServicesRuntime(input: Readonly<{
                                 while (pushDirty && !isClosed()) {
                                     pushDirty = false;
                                     if (isClosed()) return;
-                                    const next = await projectServices({ ...request, signal: pushSignal }, serviceId, selection);
+                                    const next = await projectServices(request, serviceId, selection);
                                     if (isClosed()) return;
                                     projection = next;
                                     await observation.emit(listSnapshot(next.rows), 'pages');

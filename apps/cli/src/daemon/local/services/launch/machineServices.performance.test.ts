@@ -298,8 +298,8 @@ describe('Machine Services exact demand cost', () => {
             expect.soft(accountingSamples, 'push projections do not sample unrelated native accounting').toBe(0);
             expect(await executor.execute('machines.services.list', listInput, context)).toMatchObject({ ok: true,
                 result: { kind: 'snapshot', services: expect.arrayContaining([expect.objectContaining({ serviceId: 'instance/web', state: 'running' })]) } });
-            expect(accountingSamples, 'explicit accounting demand still samples each visible handle').toBe(2);
-            expect(listReads(), 'accounting publication does not recursively reread Services').toBe(baseline + 2);
+            expect(accountingSamples, 'the one-shot Action uses the same passive List').toBe(0);
+            expect(listReads()).toBe(baseline + 2);
             metadata = { status: 'ready', metadataVersion: 2, metadata: { serviceWatchesV1: { v: 1, watches: [{
                 v: 1, watchId: 'unavailable-watch', name: 'Unavailable native service',
                 adapter: { pluginId: 'example.native', localId: 'systemd' }, nativeResourceId: 'example.service', lifecyclePurpose: 'infrastructure',
@@ -316,13 +316,13 @@ describe('Machine Services exact demand cost', () => {
                     expect.objectContaining({ serviceId: 'unavailable-watch', state: 'unknown' }),
                 ]) });
             expect(listReads()).toBe(baseline + 3);
-            expect(accountingSamples).toBe(2);
+            expect(accountingSamples).toBe(0);
             // History owns one accounting read per admitted service at its existing minute boundary.
             expect(await runtime.sampleUsage()).toEqual([
                 { serviceId: 'instance/web', cpuPercent: null, memoryBytes: 256 },
                 { serviceId: 'instance/worker', cpuPercent: null, memoryBytes: 256 },
             ]);
-            expect(accountingSamples).toBe(4);
+            expect(accountingSamples).toBe(2);
             expect(listReads()).toBe(baseline + 3);
             // These callbacks are the Account HTTP access-read boundary used by disclosure.
             expect(await runtime.canReadHistory('instance/web', { requesterAccountId: accountId,
@@ -330,7 +330,7 @@ describe('Machine Services exact demand cost', () => {
             expect(await runtime.canReadHistory('instance/web', { requesterAccountId: 'other',
                 canReadEnvironments: async () => new Set() })).toBe(false);
             expect(await runtime.canReadHistory('missing', { requesterAccountId: accountId })).toBe(false);
-            expect(accountingSamples).toBe(4);
+            expect(accountingSamples).toBe(2);
             const historyStore = await createMinuteHistoryStore({ directory: join(fixture.happyHomeDir, 'vitals') });
             const sampler = createMachineVitalsSampler({ historyStore, readers: createLinuxMachineVitalsReader({ root: fixture.happyHomeDir }) });
             const routes: RpcHandlerMap = new Map();
@@ -351,7 +351,7 @@ describe('Machine Services exact demand cost', () => {
             readable = false;
             await expect(readHistory({ ...target, range: '24h', serviceId: 'instance/web' }, historyIngress))
                 .rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });
-            expect(accountingSamples).toBe(4);
+            expect(accountingSamples).toBe(2);
         } finally {
             await close(request, ingress); await account.dispose(); await channel.close();
             actions.mockRestore(); accessHttp.mockRestore(); currentnessHttp.mockRestore(); releaseHome();
@@ -533,6 +533,7 @@ describe('Machine Services exact demand cost', () => {
         const canReadEnvironments = async (ids: readonly string[]) => new Set(ids.filter(id => id === 'environment'));
         let inspections = 0;
         let samples = 0;
+        let accountingUncertain = false;
         let facts: ProjectNativeRuntimeFacts = { configuration: {
             name: 'web', replicas: null, resources: { cpus: null, memory: null },
             restartPolicy: 'unless-stopped', healthcheck: 'absent',
@@ -571,6 +572,9 @@ describe('Machine Services exact demand cost', () => {
                     } : {}),
                     async readAccounting() {
                         samples++;
+                        if (accountingUncertain) {
+                            throw Object.assign(new Error('Native accounting cleanup is unconfirmed'), { code: 'plugin_exec_termination_incomplete' });
+                        }
                         facts = { ...facts, accounting: { ...facts.accounting, memoryBytes: 2097152 } };
                         return { kind: 'sample' as const, samples: [{ nativeResourceId: composeService, cpuPercent: null, memoryBytes: 2097152 }] };
                     },
@@ -635,10 +639,10 @@ describe('Machine Services exact demand cost', () => {
             }));
             const listed = await list();
             expect(listed).toMatchObject({ kind: 'snapshot', services: [
-                { serviceId: 'instance/web', accounting: { memoryBytes: 2097152, startedAtMs: 1700000000000 }, health: { observedAtMs: 41, freshness: 'current', since: 1700000001000 } },
-                { serviceId: 'instance/worker', accounting: { memoryBytes: 2097152, startedAtMs: 1700000000000 }, health: { observedAtMs: 41, freshness: 'current', since: 1700000001000 } },
+                { serviceId: 'instance/web', accounting: { startedAtMs: 1700000000000 }, health: { observedAtMs: 41, freshness: 'current', since: 1700000001000 } },
+                { serviceId: 'instance/worker', accounting: { startedAtMs: 1700000000000 }, health: { observedAtMs: 41, freshness: 'current', since: 1700000001000 } },
             ] });
-            expect(samples, 'one explicit list samples each visible service once').toBe(2);
+            expect(samples, 'one-shot List never samples the inventory').toBe(0);
             if (listed.kind === 'snapshot') for (const service of listed.services) {
                 const composeService = service.name;
                 expect(service.identity).toEqual({ kind: 'deployment', machineId: target.machineId,
@@ -651,12 +655,19 @@ describe('Machine Services exact demand cost', () => {
             if (listed.kind === 'snapshot') for (const service of listed.services) {
                 expect(service.configuration).toEqual({ ports: facts.configuration!.ports });
             }
-            expect(await detail()).toMatchObject({ kind: 'service', runtimeFacts: facts });
+            expect(await detail()).toMatchObject({ kind: 'service', runtimeFacts: facts,
+                accounting: { kind: 'sample', samples: [{ nativeResourceId: 'web', memoryBytes: 2097152 }] } });
+            expect(samples, 'Detail samples only the selected service').toBe(1);
+            accountingUncertain = true;
+            await expect(detail()).rejects.toMatchObject({ code: 'plugin_exec_termination_incomplete' });
+            accountingUncertain = false;
             facts = { ...facts, freshness: 'unavailable' };
             expect(await detail()).toMatchObject({ kind: 'service', runtimeFacts: facts });
             facts = { configuration: null, observedAt: null, freshness: 'unavailable' };
             expect(await detail()).toMatchObject({ kind: 'service', runtimeFacts: facts });
+            const detailSamples = samples;
             for (let index = 0; index < 10; index++) await list();
+            expect(samples).toBe(detailSamples);
             expect(inspections).toBe(nativeAtRest);
             // A retained Services read consumes the real Account observer, not a native-event ACL poll.
             const channel = await createRequesterCurrentnessSocketHarness();
