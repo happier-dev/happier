@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { USAGE_SOURCES_INVALIDATION_EVENT_V1 } from '@happier-dev/protocol/usage/usageSources';
 
 import { subscribeHomeAccountChange, type HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 import { applyUsageSocketUpdate } from './usageUpdates';
@@ -12,7 +13,7 @@ describe('applyUsageSocketUpdate (W8-FIN-02)', () => {
 
     it.each([
         { type: 'usage' as const, id: 'usage-1', timestamp: 1, key: 'k', tokens: {}, cost: {} },
-        { type: 'usage-sources-invalidated' as const, machineId: 'machine-1', timestamp: 2 },
+        { type: USAGE_SOURCES_INVALIDATION_EVENT_V1, machineId: 'machine-1', installationId: 'installation-1' },
     ])('does not invalidate workflow triggers, definitions, plugin sources, or automation runs on ephemeral $type updates', (update) => {
         const events: HomeAccountChangeEvent[] = [];
         unsubscribes.push(subscribeHomeAccountChange(event => { events.push(event); }));

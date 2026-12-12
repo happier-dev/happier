@@ -50,9 +50,10 @@ export function useUsageWidgetPageContext(input: UsageWidgetPageContextInput): U
     // Named-layout navigation belongs to the area and must not restart the page's period.
     const initialKey = JSON.stringify(input.initialFilters ? { ...input.initialFilters, layoutId: undefined } : null);
     const initialize = () => {
-        const { metric, ...query } = resolveUsageWidgetPageInitialQuery({ initialFilters: input.initialFilters, sessionId: input.sessionId,
+        const { metric, ...baseQuery } = resolveUsageWidgetPageInitialQuery({ initialFilters: input.initialFilters, sessionId: input.sessionId,
             nowMs: input.nowMs ?? Date.now(), timeZoneOffsetMinutes: input.timeZoneOffsetMinutes ?? -new Date().getTimezoneOffset() });
-        return { authority: input.authority, initialKey, sessionId: input.sessionId, query: { ...query, metric: 'tokens' as const },
+        const query: UsageQuery = { ...baseQuery, metric: 'tokens' };
+        return { authority: input.authority, initialKey, sessionId: input.sessionId, query,
             visitMetric: input.initialFilters?.metric === undefined ? undefined : metric,
             edited: false, retired: false, callerContext: undefined as ActionExecutorContext | undefined };
     };

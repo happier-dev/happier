@@ -48,7 +48,7 @@ describe('Provider usage presentation demand', () => {
         });
         const recordKey = { providerId: 'vercel-ai-gateway', accountSubjectId: 'credential-fingerprint', subjectKind: 'account', quotaScope: 'account' } as const;
         const amountFacts = { unit: 'usd', currency: 'USD', utilizationPct: null, resetsAt: null, limit: null,
-            status: 'ok', confidence: 'exact', limitScope: 'account' } as const;
+            status: 'ok', confidence: 'exact', limitScope: 'account', details: {} } as const;
         const now = Date.now();
         const method = RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH;
         rpc.setResponse(method, { status: 'success', sources: [{ status: 'ok', sourceId: 'credits', snapshot: {

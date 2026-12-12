@@ -9,7 +9,6 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import type { UsageWidgetBodyModel } from './useUsageWidgetResource';
 import { ConnectedPresentationRecordV1Schema, ConnectedPresentationRowMutationV1Schema } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
-import type { UsagePlanAccount } from './widgets/plans/usagePlansModel';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { buildUsageSourceDismissalsKvKey } from '@happier-dev/protocol/usage/usageSources';
@@ -260,7 +259,7 @@ describe('Usage settings UI Action admission', () => {
         harness.answer(serverId, 'POST /v2/pending/reset-starts/read', { body: { entries: [] } });
         const captured = await captureLazyActionAccountContext(serverId);
         const action = createUiConnectedServiceAction(captured);
-        const initial: UsagePlanAccount = { key: 'subscription', source, service: ref.service, accountId: ref.accountId,
+        const initial: React.ComponentProps<typeof UsageSubscriptionPriceEditor>['account'] = { key: 'subscription', source, service: ref.service, accountId: ref.accountId,
             groupId: null, planLabel: null, accountLabel: null, state: { source: 'quota', status: 'available' }, read: null,
             windows: [], headline: null, quotaExhausted: false, stale: false, observedAtMs: now, subscription: null,
             prices: { paid: null, list: null, entered: null }, recoveryCredits: undefined };
@@ -325,7 +324,7 @@ describe('Usage settings UI Action admission', () => {
             await (Reflect.get(sync, 'settingsSync') as import('@/utils/sessions/sync').InvalidateSync).awaitQueue();
             expect(storage.getState().settings.actionsSettingsV1.actions[actionId]).toMatchObject({ approvalRequiredSurfaces: ['ui'] });
         }
-        const account: UsagePlanAccount = { key: 'subscription', source: { ref, bindingKind: 'account' },
+        const account: React.ComponentProps<typeof UsageSubscriptionPriceEditor>['account'] = { key: 'subscription', source: { ref, bindingKind: 'account' },
             service: ref.service, accountId: ref.accountId, groupId: null, planLabel: null, accountLabel: null,
             state: { source: 'quota', status: 'available' }, read: null, windows: [], headline: null, quotaExhausted: false, stale: false,
             observedAtMs: null, subscription: { status: 'subscribed', renewal: 'unknown', observedAtMs: 1, staleAfterMs: 1000,

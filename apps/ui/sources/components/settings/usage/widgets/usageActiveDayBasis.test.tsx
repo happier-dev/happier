@@ -5,7 +5,7 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import type { UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageAnalyticsContributionSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { WidgetFrameBodyCaptionContext, WidgetFrameBodyIdentityContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
@@ -28,9 +28,9 @@ const query = normalizeUsageQuery({ period: { startMs, endMs: startMs + 7 * day 
 const tokens = { input: 10, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 };
 const cost = { reportedUsd: 1, estimatedUsd: 0, currency: 'USD' };
 const accounting: UsageAnalyticsQueryResponse = { v: 1, totals: { eventCount: 2, tokens, cost },
-  contributions: [0, 1].map(index => ({ id: `turn-${index}`, observedAtMs: startMs + index * day + 1000, sessionId: 's1', turnId: `turn-${index}`,
+  contributions: [0, 1].map(index => UsageAnalyticsContributionSchema.parse({ id: `turn-${index}`, observedAtMs: startMs + index * day + 1000, sessionId: 's1', turnId: `turn-${index}`,
     agentId: 'claude', modelId: null, machineId: null, projectKey: null, workspaceId: null, source: 'runtime',
-    sourceContext: { path: 'runtime' as const }, eventCount: 1, tokens, cost })),
+    sourceContext: { path: 'runtime', execution: 'happier' }, eventCount: 1, tokens, cost })),
   activity: { calendarDays: [{ date: '2026-11-02', eventCount: 1 }, { date: '2026-11-03', eventCount: 1 }],
     weekdayHourBuckets: [{ weekday: 1, hour: 0, eventCount: 2 }] } };
 const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, status: 'available', value: accounting }],
@@ -38,8 +38,7 @@ const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ que
     evidenceId: 'turn-0', agentId: 'claude', machineId: null, startMs: startMs + 1000, endMs: startMs + 3_601_000 }] } }],
 }, bundledUsageModelPriceCatalog).results[0]!;
 const props: UsageBodyProps = { id: 'usage_rhythm', serverId: 'home', testID: 'card', query, slice,
-  model: { requestedQuery: { query, authority: { serverId: 'home', accountId: 'a' } }, shownQuery: { query, authority: { serverId: 'home', accountId: 'a' } },
-    slice, pending: false, error: null, freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} } };
+  model: { refresh: async () => {} } };
 
 /** The card in its frame: the body lends its caption, and the frame draws it in the caption role. */
 function Card(card: Readonly<{ body: React.ReactNode }>) {
@@ -53,7 +52,7 @@ function Card(card: Readonly<{ body: React.ReactNode }>) {
 const noView = resolveUsagePageAggregation({ queries: [query],
   sources: [{ source: 'accounting', status: 'pending' }],
 }, bundledUsageModelPriceCatalog).results[0]!;
-const pendingProps = { ...props, slice: noView, model: { ...props.model, slice: noView, pending: true } };
+const pendingProps = { ...props, slice: noView };
 
 it.each([
   ['Crew pending', <UsageCrewBody {...pendingProps} id="usage_breakdowns" />],
@@ -90,7 +89,7 @@ describe('each day-figure card names what it counts as an active day', () => {
     ['Sky of days counts days with its measure', <UsageRhythmWidget {...props} query={{ ...query, metric: 'busy' }} presentation={{ style: 'sky' }} />, 'usage.board.charts.activeBasis_busy'],
     ['Personal records count days with recorded usage', <UsageRecordsStyleBody {...props} id="usage_recap" />, 'usage.board.charts.activeBasis_usage'],
     ['Rhythm counts days with recorded usage', <UsageRhythmWidget {...props} />, 'usage.board.charts.activeBasis_usage'],
-    ['Your planet counts days with recorded usage', <UsagePlanetBody {...props} id="usage_how_you_work" />, 'usage.board.charts.activeBasis_usage'],
+    ['Your planet counts days with recorded usage', <UsagePlanetBody {...props} id="usage_planet" />, 'usage.board.charts.activeBasis_usage'],
     ['a calendar Style counts days with recorded usage', <UsageRhythmWidget {...props} presentation={{ style: 'ninetyPlanets' }} />, 'usage.board.charts.activeBasis_usage'],
     ['Moons counts days with recorded usage', <UsageOrbitStyleBody {...props} id="usage_orbit" presentation={{ style: 'moons' }} />, 'usage.board.charts.activeBasis_usage'],
     ['Period summary names the basis of its active-days stat', <UsagePeriodSummaryWidget {...props} id="usage_period_summary" />, 'usage.board.charts.activeBasis_usage'],

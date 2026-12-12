@@ -13,7 +13,7 @@ import { UsageChartPending, UsageCrewBody } from './UsageChartStyleBodies';
 import { UsagePageDependencyNoticeContext } from './usageBodyKit';
 import { WidgetFrameBodyCaptionContext, WidgetFrameBodyIdentityContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
-import type { UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageAnalyticsContributionSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { usageChartMetricName } from './usageChartHost';
 import { usageCrewLabels } from './usageChartLabels';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -58,8 +58,8 @@ it('uses the same Crew day basis for each member and the period, with coverage i
   const query = normalizeUsageQuery({ period: { startMs, endMs }, includeActivity: true, includeSessionEvidence: false });
   const tokens = { input: 25, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 25 };
   const cost = { reportedUsd: null, estimatedUsd: null, currency: 'USD' };
-  const contributions = ['codex', 'claude'].map(agentId => ({
-    id: agentId, agentId, source: 'runtime', sourceContext: { path: 'runtime' as const },
+  const contributions = ['codex', 'claude'].map(agentId => UsageAnalyticsContributionSchema.parse({
+    id: agentId, agentId, source: 'runtime', sourceContext: { path: 'runtime', execution: 'happier' },
     machineId: agentId, sessionId: agentId, turnId: null, modelId: null, projectKey: null, workspaceId: null,
     observedAtMs: startMs + 1, eventCount: 0, tokens, cost,
   }));
@@ -70,7 +70,7 @@ it('uses the same Crew day basis for each member and the period, with coverage i
       coverage: { status: 'partial', reasons: ['incomplete_history'], missingDimensions: [], ranked: [],
         range: { startMs, endMs, complete: true },
         sources: contributions.map(row => ({
-          source: row.source, machineId: row.machineId, path: 'runtime', status: 'available',
+          source: 'runtime', machineId: row.id, path: 'runtime', status: 'available',
           eventCount: 1, historyComplete: mixed && row.agentId === 'claude',
         })),
       },

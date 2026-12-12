@@ -405,7 +405,8 @@ describe('Daily period chart', () => {
       });
       const scrub = screen.findByType(ScrubLens);
       const x = scrub.props.layout.centers[2];
-      const gesture = scrub.findByType(GestureDetector).props.gesture;
+      const gesture: { gestures: [unknown, { gestures: [unknown, { __handlers: { onEnd(event: { x: number }): void } }] }] } =
+        screen.findByType(GestureDetector).props.gesture;
       await act(async () => { gesture.gestures[1].gestures[1].__handlers.onEnd({ x }); });
       const lens = screen.findByTestId('daily.lens-lens');
       expect(lens).toBeTruthy();

@@ -931,8 +931,9 @@ it('edits the same monthly price draft through mounted commands and the visible 
   const read = quotaRead('work', now, []);
   const { projectUsagePlans } = await import('./usagePlansModel');
   const account = projectUsagePlans([read], now).accounts[0]!;
+  if (!account.source) throw new Error('Expected the projected Plan to have an account source');
   const { UsageSubscriptionPriceEditor } = await import('./UsagePlanActions');
-  const screen = await renderScreen(wrap(<UsageSubscriptionPriceEditor account={account} serverId={home.id} testID="price" onSettled={() => {}} />));
+  const screen = await renderScreen(wrap(<UsageSubscriptionPriceEditor account={{ ...account, source: account.source }} serverId={home.id} testID="price" onSettled={() => {}} />));
   await screen.pressByTestIdAsync('price-header');
   await invokePlanCommand(t('usage.board.plans.monthlyPriceAmount'), '24.50');
   await invokePlanCommand(t('usage.board.plans.monthlyPriceCurrency'), 'eur');
@@ -2578,7 +2579,9 @@ it.each([
         costBasis: { kind: 'value', value: 'auto' } },
     });
     const descriptor = readBuiltinWidgetDescriptorV1(instance.definition)!;
-    const binding = resolveWidgetBindingsV1({ instance, fields: descriptor.inputs!.fields, context: {}, viewerValues: {} });
+    const binding = resolveWidgetBindingsV1({ instance, fields: descriptor.inputs!.fields, context: {}, viewerValues: {},
+      validateValue: () => ({ status: 'valid' }),
+    });
     expect(binding.status).toBe('ready');
     if (binding.status !== 'ready') throw new Error('Saved Resets bindings were refused');
     const screen = await renderScreen(wrap(

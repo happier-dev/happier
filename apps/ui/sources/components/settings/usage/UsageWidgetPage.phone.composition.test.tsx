@@ -226,8 +226,8 @@ async function renderUsagePage(
       queryOverrides: privateEvidence ? { timeZoneOffsetMinutes: privateEvidence.timeZoneOffsetMinutes } : undefined,
     }}
   />);
-  const renderOptions = {
-    createNodeMock: (node: React.ReactElement<{ testID?: string }>) => node.props.testID === 'usage-page'
+  const renderOptions: NonNullable<Parameters<typeof renderScreen>[1]> = {
+    createNodeMock: (node) => node.props.testID === 'usage-page'
       ? { getInnerViewRef: () => visibleContentGeometry } : visibleContentGeometry,
   };
   if (failures) publishAppliedActiveServerRuntimeAvailability(true);
@@ -531,7 +531,10 @@ it.each([
 });
 
 it('J-B30 a host without a Usage header discloses a refusal and recovers a sibling', async () => {
-  home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-tile.test', accountId: 'account-a' }] });
+  home = await serveActionHomes({
+    homes: [{ key: 'a', serverUrl: 'https://usage-tile.test', accountId: 'account-a' }],
+    route: () => undefined,
+  });
   const server = home.homes.a!;
   publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
   publishAppliedActiveServerRuntimeAvailability(true);
@@ -595,7 +598,7 @@ it.each(['view', 'owner'] as const)('qualifies the scope of the Session Usage pa
   }, sessionId, undefined, undefined, {
     period: { relative: 'all' },
     timeZoneOffsetMinutes: 0,
-    read: body => {
+    read: async body => {
       const { requests } = UsageSessionEvidenceRequestSchema.parse(body);
       return Response.json({
         requests: requests.map(({ query }) => ({ query, sessionIds: [sessionId] })),

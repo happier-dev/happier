@@ -444,7 +444,7 @@ function EmbedOutput(
   const executionRef = React.useRef(props.execution);
   executionRef.current = props.execution;
   const { kind } = props;
-  const refresh = React.useCallback(async (origin = props.invocation.current, commandSignal?: AbortSignal) => {
+  const refresh = React.useCallback(async (origin = props.invocation.current, commandSignal?: AbortSignal): Promise<CurrentUiContextVoiceInvocationOutcome> => {
     const execution = executionRef.current;
     if (!execution.isCurrent()) return { ok: false as const, code: 'action_account_scope_changed', errorCode: 'action_account_scope_changed' };
     activeRead.current?.abort();

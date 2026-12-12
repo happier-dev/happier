@@ -144,7 +144,7 @@ describe('buildUsageRecapCardModels', () => {
                 cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } }, activity: { calendarDays: [] } }), filters, 0);
         expect(buildUsageRecapCardModels({ viewModel: empty, filters, query })).toEqual([]);
     });
-    it('discloses unavailable streak and rhythm measurements while retaining known zero and a witnessed window', () => {
+    it('discloses unavailable streak and rhythm measurements and displays witnessed figures', () => {
         const filters = { period: '7days', metric: 'tokens', focus: null, costMode: 'auto' } as const;
         const viewModel = buildUsageAnalyticsViewModel({ ...response, activity: undefined, insights: undefined }, filters);
         const cards = buildUsageRecapCardModels({ viewModel, filters });
@@ -153,7 +153,7 @@ describe('buildUsageRecapCardModels', () => {
         expect(cards.find(value => value.id === 'rhythm')?.value).toBe('—');
         expect(cards.find(value => value.id === 'usage')?.visual).toBeNull();
         const known = buildUsageAnalyticsViewModel({ ...response,
-            insights: { ...response.insights!, currentStreakDays: 0, longestStreakDays: 1 },
+            insights: { ...response.insights!, longestStreakDays: 1 },
             coverage: { status: 'complete', reasons: [], sources: [], missingDimensions: [], range: { complete: true }, ranked: [] },
             activity: {
             calendarDays: [{ date: '2026-04-01', eventCount: 4 }, { date: '2026-04-02', eventCount: 0 }],

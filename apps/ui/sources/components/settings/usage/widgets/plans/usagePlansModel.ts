@@ -429,9 +429,9 @@ export function projectUsageProjectionReading(accounts: readonly UsagePlanAccoun
   const measured = accounts.filter(account => account.observedAtMs !== null && account.windows.length > 0);
   const firstTime = measured[0]?.observedAtMs ?? null;
   const sharedObservedAtMs = measured.every(account => account.observedAtMs === firstTime) ? firstTime : null;
-  const staleByWindow = sharedObservedAtMs === null ? Object.fromEntries(measured.flatMap(account =>
-    account.observedAtMs === null ? [] : account.windows.filter(window => window.paceUnavailable === 'stale')
-      .map(window => [window.key, account.observedAtMs]),
+  const staleByWindow = sharedObservedAtMs === null ? Object.fromEntries(measured.flatMap(({ observedAtMs, windows }) =>
+    observedAtMs === null ? [] : windows.filter(window => window.paceUnavailable === 'stale')
+      .map(window => [window.key, observedAtMs]),
   )) : {};
   const status = accounts.some(isUsagePlanAccountFirstReading) ? 'reading'
     : selectUsagePacedWindows(accounts).some(({ window }) => (window.remainingFraction ?? 0) > 0)

@@ -96,7 +96,7 @@ export function readUsagePagePlansFold(slices: readonly UsageQueryResultSlice[],
  * Projections folds into Limits (82B B3). A group whose children all leave goes with them.
  */
 export function omitUsagePlanDependentPlacements(items: readonly WidgetLayoutItemV1[], fold: Exclude<UsagePagePlansFold, 'unknown'> = 'noPlans',
-  absent: readonly UsagePagePlacementAbsence[] = []): readonly WidgetLayoutItemV1[] {
+  absent: readonly UsagePagePlacementAbsence[] = []): WidgetLayoutItemV1[] {
   const ids = fold === 'noPlans' ? USAGE_PLAN_DEPENDENT_WIDGETS : fold === 'noProjection' ? USAGE_PROJECTION_WIDGETS : undefined;
   const absentIds = new Set(absent.map(entry => entry.card.id));
   const dependent = (item: Extract<WidgetLayoutItemV1, { kind: 'widget' }>) =>

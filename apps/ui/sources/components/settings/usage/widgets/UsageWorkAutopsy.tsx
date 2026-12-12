@@ -265,7 +265,7 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
         : `${usageCostKindPhrase(basis.kind)} · ${basis.currency}`;
   const timelineCost = (value: number) => autopsy?.costTimelineBasis
     ? formatUsageCost(value, autopsy.costTimelineBasis.currency) : t('usage.board.recap.money_unpriced');
-  const amountText = (value: number | null, basis: { kind: string; currency: string } | null = summary?.moneyBasis ?? null) =>
+  const amountText = (value: number | null, basis: UsageWorkMoneyBasis | null = summary?.moneyBasis ?? null) =>
     value !== null && saidOnce(basis) ? formatUsageCost(value, basis!.currency) : format(value, basis);
   const metricLabel = metric === 'cost' ? t('usage.cost') : t('usage.tokens');
   const costChip = cost && cost.unavailableReason === null && cost.selection && cost.amountUsd !== null

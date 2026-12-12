@@ -553,7 +553,7 @@ export function UsageBodyReadFailed(props: Readonly<{
   testID: string;
   onRetry: UsageRetryRead;
 }> & (Readonly<{ slice: UsageQueryResultSlice; sources: readonly string[] }>
-  | Readonly<{ errorCode: string }>)) {
+  | Readonly<{ errorCode: string | undefined }>)) {
   const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
   const resourceFailure = 'errorCode' in props;
   const gaps = resourceFailure ? [] : readUsageCoverageGaps(props.slice, props.sources);

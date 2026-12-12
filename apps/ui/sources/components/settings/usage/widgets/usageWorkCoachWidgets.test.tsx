@@ -271,7 +271,8 @@ describe('Work and Coach widget bodies', () => {
     const screen = await renderScreen(<Value />);
     const contextReader = reader.current!;
     const button = screen.findByTestId('value.open.s1');
-    const label = button.props.accessibilityLabel;
+    expect(button).not.toBeNull();
+    const label = button?.props.accessibilityLabel;
     const prefix = `${t('common.open')}: `;
     const command = contextReader.readCurrentUiContext()!.commands.find(row => row.title.startsWith(prefix)
       && label === t('usage.board.work.openSession', { title: row.title.slice(prefix.length) }));
@@ -373,8 +374,9 @@ describe('Work and Coach widget bodies', () => {
     const homeProps = { ...props, serverId };
     const original = createSessionListRenderableSessionFixture({ id: 's1', metadataVersion: 1,
       metadata: { name: 'Original Work Session', path: '/work', machineId: 'machine', host: 'original-work-host' } });
-    const publish = (...rows: (typeof original)[]) =>
+    const publish = (...rows: (typeof original)[]) => {
       storage.getState().applyServerScopedSessionListRows(serverId, rows, { source: 'rowOnly', mode: 'append' });
+    };
     storage.setState({ machineDisplayById: {}, machines: {} });
     publish(original);
     const commits = { ledger: 0, value: 0, outcomes: 0, autopsy: 0 };
@@ -389,7 +391,7 @@ describe('Work and Coach widget bodies', () => {
         <UsageOutcomesWidget {...homeProps} id="usage_outcomes" testID="quiet-outcomes" />
       </React.Profiler>
       <React.Profiler id="autopsy" onRender={() => { commits.autopsy++; }}>
-        <UsageWorkAutopsy {...homeProps} query={normalizeUsageQuery({ ...query, session: 's1' })} testID="quiet-autopsy" />
+        <UsageWorkAutopsy {...homeProps} id="usage_session_value" query={normalizeUsageQuery({ ...query, session: 's1' })} testID="quiet-autopsy" />
       </React.Profiler>
     </>);
     try {
@@ -432,8 +434,9 @@ describe('Work and Coach widget bodies', () => {
     const displayed = createSessionListRenderableSessionFixture({ id: 'demanded', metadataVersion: 1,
       metadata: { name: 'Original', path: '/work' } });
     const demand = [displayed.id, 'other-demand'];
-    const publish = (...rows: (typeof displayed)[]) =>
+    const publish = (...rows: (typeof displayed)[]) => {
       storage.getState().applyServerScopedSessionListRows(serverId, rows, { source: 'rowOnly', mode: 'append' });
+    };
     publish(displayed, createSessionListRenderableSessionFixture({ id: 'other-demand' }));
     let readCountForPublication = () => 0;
     // Measure the fresh bucket before the hook reads it. The producer's copy of the previous bucket
@@ -529,8 +532,9 @@ describe('Work and Coach widget bodies', () => {
     const row = createSessionListRenderableSessionFixture({ id: 's1', metadataVersion: 1, metadata: {
       name: 'Private parallel project', path: '/private-parallel', host: 'host', machineId: 'machine',
     } });
-    const publish = (...rows: (typeof row)[]) =>
+    const publish = (...rows: (typeof row)[]) => {
       storage.getState().applyServerScopedSessionListRows(server.id, rows, { source: 'rowOnly', mode: 'append' });
+    };
     publish(row);
     storage.getState().applySettingsLocal({ sessionListHiddenTagIdsWhileRecording: { [server.id]: ['private'] } });
     storage.getState().setSessionTagAssignmentsOptimistic(server.id, row.id, ['private']);
@@ -1011,7 +1015,7 @@ describe('Work and Coach widget bodies', () => {
             id: `checkout-${key}`, projectKey: key, serverId: scope.serverId, machineId: machine.id, label, rootPath, createdAtMs: 0,
           })), relationships: [], revisionsByPhysicalKey: {}, organizations: [] } });
       });
-      const { rows } = screen.findByType(HappierDataRows).props;
+      const rows: React.ComponentProps<typeof HappierDataRows>['rows'] = screen.findByType(HappierDataRows).props.rows;
       const places = new Map(rows.map(([title, , place]) => [title, place]));
       expect([...places.keys()]).toEqual(expect.arrayContaining([
         'Checkout on buildbox', 'Shared checkout · buildbox · /shared/a',
@@ -1443,8 +1447,10 @@ describe('Work and Coach widget bodies', () => {
         expect(storage.getState().projectAccountRows?.revisionsByPhysicalKey[checkoutKey]).toBe(9);
         expect.soft(filter).not.toHaveBeenCalled();
         expect.soft(renders - before).toBe(0);
-        await act(async () => publish({ ...rows, workspaceRefs: [{ ...checkout, projectKey: 'moved-project', machineId: 'moved-machine' }],
-          revisionsByPhysicalKey: { [checkoutKey]: 10 } }));
+        const moved = WorkspaceRefV1Schema.parse({ ...checkout, projectKey: 'moved-project', machineId: 'moved-machine' });
+        await act(async () => {
+          publish({ ...rows, workspaceRefs: [moved], revisionsByPhysicalKey: { [checkoutKey]: 10 } });
+        });
         expect(hook.getCurrent().anchor.resolve(checkout.id)).toBe('moved-project');
         expect(hook.getCurrent().options?.get('moved-project')?.machineIds).toEqual(['moved-machine']);
         expect(renders - before).toBe(1);
@@ -3197,7 +3203,7 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
       ? <UsageOutcomesWidget {...props} slice={partial} id="usage_outcomes" testID="w" />
       : widget === 'value' ? <UsageSessionValueWidget {...props} slice={partial} id="usage_session_value" testID="w" />
         // Without accounting the autopsy itself says why it has no Work facts (with accounting it shows the summary).
-        : <UsageWorkAutopsy {...props} query={sessionQuery} slice={{ ...partial, accounting: undefined, shownQuery: sessionQuery }} testID="w" />);
+        : <UsageWorkAutopsy {...props} id="usage_session_value" query={sessionQuery} slice={{ ...partial, accounting: undefined, shownQuery: sessionQuery }} testID="w" />);
     const text = screen.getTextContent();
     expect(text).toContain(t('usage.board.work.workPartialTitle'));
     expect(text).toContain(t('usage.board.work.workUnreadUnreachable', { count: 1011, formattedCount: (1011).toLocaleString(getPreferredLanguage()) }));

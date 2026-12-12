@@ -10,7 +10,7 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { storage } from '@/sync/domains/state/storage';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
-import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { resolveUsagePageAggregation, type UsageQueryBatchResult } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -306,7 +306,7 @@ it.each([
       const beforeRefresh = reads();
       const retained = hook.getCurrent().projection.accounts[0]?.read;
       holdAllowance = true;
-      let refreshing: Promise<void> | undefined;
+      let refreshing: ReturnType<ReturnType<typeof useUsagePlans>['refresh']> | undefined;
       await act(async () => { refreshing = hook.getCurrent().refresh(); });
       await expect.poll(reads).toBeGreaterThan(beforeRefresh);
       await expect.poll(() => hook.getCurrent().refreshing).toBe(true);
@@ -494,8 +494,8 @@ it('retains the answered pool order during refresh and failed reads, but not aft
     selection: { status: 'error' as const, machineId: 'machine', errorCode: 'MACHINE_RPC_TIMEOUT' } };
   // The hook projects the Resource's admitted slice; retaining an answered pool order across a
   // refresh, a failed read or a re-batch is the aggregation's (`previous`), so the slices come from it.
-  type Selection = NonNullable<ReturnType<typeof resolveUsagePageAggregation>['results'][number]['pools']>[number]['selection'];
-  let aggregation: ReturnType<typeof resolveUsagePageAggregation> | undefined;
+  type Selection = NonNullable<UsageQueryBatchResult['results'][number]['pools']>[number]['selection'];
+  let aggregation: UsageQueryBatchResult | undefined;
   const aggregate = (selection: Selection, members = ['work'], previous: typeof aggregation | null = aggregation) => {
     aggregation = resolveUsagePageAggregation({ queries: [query],
       pools: [{ query, value: [{ ...pool, memberAccountIds: members, selection }] }], previous: previous ?? undefined }, bundledUsageModelPriceCatalog);

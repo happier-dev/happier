@@ -13,9 +13,10 @@ import { buildProviderAccountUsagePageProjectionV1, ProviderAccountUsagePageProj
 import { ProviderAccountUsageDaySummaryBatchReadV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, type QualifiedConnectedServiceUsageSourceV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { UsageAnalyticsQueryBatchRequestSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { flattenWidgetLayoutWidgetsV1, WidgetLayoutItemsV1Schema, type UsageBuiltinWidgetIdV1 } from '@happier-dev/protocol/widgets';
+import { flattenWidgetLayoutWidgetsV1, USAGE_BUILTIN_WIDGET_IDS_V1, WidgetLayoutItemsV1Schema } from '@happier-dev/protocol/widgets';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { WidgetFrameDemandContext, WidgetFrameInstanceIdContext } from '@/components/widgets/frame/widgetFrameDemand';
@@ -237,6 +238,7 @@ it.each([
     const initial = resolveUsageWidgetPageInitialQuery({ initialFilters: { period: 'today', focus: null, costMode: 'auto', layoutId: 'plans' },
       nowMs, timeZoneOffsetMinutes: 0 });
     const pageScope = readUsageWidgetPageScope(initial);
+    const period = projectNativeJsonValueForTransport(pageScope.period);
     const clauses = readUsageWidgetQueryOverrides(initial);
     const inventoryQuery = buildUsageWidgetPageInventoryQuery(clauses, readUsageWidgetPageContext(pageScope));
     const widgets = flattenWidgetLayoutWidgetsV1(WidgetLayoutItemsV1Schema.parse(createUsageWidgetPresets().find(row => row.id === 'plans')!.items));
@@ -253,8 +255,11 @@ it.each([
         <Observe />
         {widgets.map(({ instance }) => {
           if (instance.definition.kind !== 'builtin') throw new Error('Expected builtin Plans preset');
+          const { id } = instance.definition;
+          const usageWidgetId = USAGE_BUILTIN_WIDGET_IDS_V1.find(widgetId => widgetId === id);
+          if (!usageWidgetId) throw new Error('Expected Usage builtin Plans preset');
           return <WidgetFrameInstanceIdContext.Provider key={instance.id} value={instance.id}>
-            <Body instanceId={instance.id} id={instance.definition.id as UsageBuiltinWidgetIdV1} input={{ ...pageScope,
+            <Body instanceId={instance.id} id={usageWidgetId} input={{ ...pageScope, period,
               ...Object.fromEntries(Object.entries(instance.bindings).flatMap(([key, value]) => value.kind === 'value' ? [[key, value.value]] : [])) }}
               serverId={server.id} testID={instance.id} />
           </WidgetFrameInstanceIdContext.Provider>;

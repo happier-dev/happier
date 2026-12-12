@@ -347,7 +347,7 @@ export function planWindowStatement(
 
 
 export function planExclusionText(
-  reason: string,
+  reason: Parameters<typeof connectedServicePoolExclusionText>[0],
   retryAtMs: number | null,
   nowMs: number,
 ): string {

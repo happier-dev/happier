@@ -1589,7 +1589,8 @@ describe('mounted Usage page scope commands', () => {
                 return;
             }
             const missingTurn = t('usage.board.work.reason_missing_turn');
-            expect(ledger()!.props.slice.work?.allocations.map(row => row.reason)).toContain('missing_turn');
+            const work: UsageQueryResultSlice['work'] = ledger()!.props.slice.work;
+            expect(work?.allocations.map(row => row.reason)).toContain('missing_turn');
             expect(total).toContain(t('usage.board.charts.coveragePartialShort'));
             expect(screen.getTextContent()).not.toContain(missingTurn);
             await openDetails();
@@ -1883,7 +1884,10 @@ describe('mounted Usage page scope commands', () => {
             </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
         </InjectedAuthProvider>);
         const coach = () => screen.findAllByType(UsageCoachWidget)[0]?.props;
-        const mcpEvaluation = () => coach()?.slice.coach?.evaluations.find(row => row.detectorId === 'mcp_overhead');
+        const mcpEvaluation = () => {
+            const detail: UsageQueryResultSlice['coach'] = coach()?.slice.coach;
+            return detail?.evaluations.find(row => row.detectorId === 'mcp_overhead');
+        };
         const finding = () => screen.findHostByTestId(`${coach()?.testID}.finding.mcp_overhead`);
         await waitForHomeGovernance(() => {
             expect(screen.findByType(UsagePeriodSummaryWidget).props.slice.howYouWork?.intervals?.agentTimeMs).toBe(300);
@@ -3129,7 +3133,7 @@ describe('mounted Usage page scope commands', () => {
                     .toMatchObject({ selected: ids.length, admitted: ids.length }));
                 expect(evidenceReads().map(input => ({
                     kinds: input.workFactKinds,
-                    demands: input.requests.map(demand => ({ ids: demand.sessionIds?.toSorted(), transcript: demand.query.includeTranscriptEvidence })),
+                    demands: input.requests.map(demand => ({ ids: demand.sessionIds?.slice().sort(), transcript: demand.query.includeTranscriptEvidence })),
                 }))).toEqual([
                     { kinds: ['work'], demands: [{ ids: undefined, transcript: false }] },
                     { kinds: ['coach'], demands: [{ ids: [...ids].sort(), transcript: false }] },

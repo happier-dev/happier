@@ -186,7 +186,7 @@ function Bar(
   const metricOptions = React.useMemo(() => usageTokensCostMetricOptions(), []);
   return (
     <UsageFilterBar
-      period="30days"
+      period={{ relative: '30days' }}
       costBasis="api_equivalent"
       coverageIncomplete={false}
       scopeFilters={props.filters}

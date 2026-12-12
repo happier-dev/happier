@@ -100,7 +100,7 @@ function PublicationContent(props: Readonly<{ selected: string }>) {
 function Publication(props: Readonly<{ retireOnSelection?: boolean; initialLayout?: string; visitMetric?: true;
     inventoryRetry?: Parameters<typeof usePublishUsageWidgetPageContext>[0]['retryLayouts'] }>) {
     const authority = captureActiveServerAccountScopeLifetime();
-    const page = useUsageWidgetPageContext({ authority, ...(props.visitMetric ? { initialFilters: { metric: 'tokens' } } : {}) });
+    const page = useUsageWidgetPageContext({ authority, ...(props.visitMetric ? { initialFilters: { metric: 'tokens', costMode: 'auto', focus: null } } : {}) });
     const [selected, setSelected] = React.useState(props.initialLayout ?? 'overview');
     const published = usePublishUsageWidgetPageContext({ authority, page, costBasisOptions: NO_COST_BASES,
         selectMetric: page.visitMetric === undefined ? undefined : page.setVisitMetric,
@@ -786,7 +786,7 @@ it('returns the agent’s saved-views Retry settlement after a newer inventory r
         </PluginSurfaceFocusEligibilityProvider>;
     }
     const { screen } = await mount(null, false, false, () => <InventoryPage />);
-    const state = () => screen.findByTestId('views-state').props.children;
+    const state = () => screen.findByTestId('views-state')?.props.children;
     const retryTitle = `${t('usage.board.page.viewsLabel')}: ${t('common.retry')}`;
     await vi.waitFor(() => expect(state()).toBe('invalid_cursor'));
     const retry = reader!.readCurrentUiContext()!.commands.find(command => command.title === retryTitle);

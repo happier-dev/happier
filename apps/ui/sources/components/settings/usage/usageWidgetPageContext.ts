@@ -23,7 +23,7 @@ export type UsageWidgetPageInitialFilters = Omit<UsageFilterState, 'period' | 'm
 export function resolveUsagePageDefaultPeriod(sessionId?: string): UsagePeriod {
     return resolveUsageScopeDefaultPeriod(sessionId);
 }
-export type UsageWidgetQueryOverrides = Omit<UsageQuery, keyof UsageWidgetPageScope | 'metric' | 'breakdown'>;
+export type UsageWidgetQueryOverrides = Partial<Omit<UsageQuery, keyof UsageWidgetPageScope | 'metric' | 'breakdown'>>;
 
 export { parseUsageWidgetPageScope } from './usageRouteParams';
 
