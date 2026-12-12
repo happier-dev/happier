@@ -1,3 +1,4 @@
+import { substitute } from '../../i18n/rich';
 // Round 11 · /plans. The markup, with every plan name, limit and price, is written at prerender from the Happier Cloud
 // catalog (pages/html/plans.ts via data/cloudPlans.ts). This script only paints and moves: plan marks, the history ribbon,
 // the team sum and "Compare every limit". It reads the numbers it needs from data attributes, never from its own copy.
@@ -6,6 +7,10 @@ import { paintBadge, paintPlanMark, prep, rand } from '../engines/badge-art.js';
 import { isDark } from '../engines/lab-shim.js';
 import { mountAlphaBar, wireR11Chrome, armAlphaControls } from '../engines/alpha-shim.js';
 
+const copy = JSON.parse(document.getElementById('main').dataset.pageCopy);
+const locale = document.documentElement.lang;
+const number = new Intl.NumberFormat(locale);
+const plurals = new Intl.PluralRules(locale);
 const world = boot({ current: 'plans' });
 wireR11Chrome();
 mountAlphaBar();
@@ -15,7 +20,7 @@ const sheet = $('[data-plansheet]'); const cmp = $('[data-compare]');
 cmp?.addEventListener('click', () => {
   const open = cmp.getAttribute('aria-expanded') !== 'true';
   cmp.setAttribute('aria-expanded', String(open)); sheet.classList.toggle('is-all', open);
-  $('[data-compare-label]').textContent = open ? 'Show fewer limits' : 'Compare every limit';
+  $('[data-compare-label]').textContent = open ? copy.hideComparison : copy.compareEveryLimit;
 });
 
 /* ── The ribbon: one made-up year of sessions, the same one on all three rows. Heights are message counts on a log scale. ── */
@@ -54,7 +59,7 @@ function paintRibbon(cv) {
     const ex = (1 - keep / YEAR) * W; c.fillStyle = `rgba(${on},.4)`;
     for (let y = 2; y < H; y += 6) c.fillRect(Math.round(ex), y, 1, 3);
     c.font = '400 12.5px Inter, sans-serif'; c.fillStyle = `rgba(${on},.62)`; c.textBaseline = 'top'; c.textAlign = 'right';
-    c.fillText(`${keep} days`, ex - 6, 1);
+    c.fillText(cv.dataset.retentionLabel, ex - 6, 1);
   }
 }
 
@@ -64,7 +69,12 @@ if (seats) {
   const SEATS = seats.dataset;
   const FREE_SEATS = Number(SEATS.freeMembers); const SEAT_MINOR = Number(SEATS.seatPriceMinor);
   const GUESTS_PER_SEAT = Number(SEATS.guestsPerSeat);
-  const usd = (minor) => `$${(minor / 100).toLocaleString('en-US', { minimumFractionDigits: minor % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
+  const usd = (minor) => new Intl.NumberFormat(locale, {
+    style: 'currency',
+    currency: SEATS.currency,
+    minimumFractionDigits: minor % 100 ? 2 : 0,
+    maximumFractionDigits: 2,
+  }).format(minor / 100);
   let people = FREE_SEATS + 2; let prevPeople = 0;
   function seatCanvas(i) { const c = document.createElement('canvas'); c.setAttribute('aria-hidden', 'true'); paintBadge(c, 'own', { size: 48, number: i * 11 + 2, pitch: 1.7 }); if (i >= prevPeople) c.classList.add('seat-in'); return c; }
   function renderSeats() {
@@ -72,14 +82,15 @@ if (seats) {
     const group = (from, to, label) => { const g = document.createElement('div'); g.className = 'bracket'; const p = document.createElement('div'); p.className = 'bracket__ppl'; for (let i = from; i < to; i++) p.append(seatCanvas(i)); g.append(p); const l = document.createElement('div'); l.className = 'bracket__label'; l.textContent = label; g.append(l); row.append(g); };
     const paid = people > FREE_SEATS ? people : 0;
     group(0, people, paid ? SEATS.seatLabel : 'Team Free');
-    $('[data-seat-count]').textContent = `${people} ${people === 1 ? 'active member' : 'active members'}`;
+    $('[data-seat-count]').textContent = substitute(plurals.select(people) === 'one' ? copy.activeOne : copy.activeOther, { count: number.format(people) });
     $('[data-seat-bill]').textContent = usd(paid * SEAT_MINOR);
     const note = $('[data-seat-note]'); note.replaceChildren();
-    if (paid) {
-      /* The plan's name stays on one line: "Pro · Always-On" never breaks at its hyphen. */
-      const plan = document.createElement('span'); plan.className = 'nw'; plan.textContent = SEATS.paidPlan;
-      note.append(`a month: ${paid} seats at ${usd(SEAT_MINOR)}, each with `, plan, `; up to ${paid * GUESTS_PER_SEAT} free guests`);
-    } else note.textContent = `a month on Team Free, up to ${FREE_SEATS} people including guests`;
+    note.textContent = paid
+      ? substitute(copy.paidSeats, {
+          count: number.format(paid), price: usd(SEAT_MINOR), plan: SEATS.paidPlan,
+          guests: number.format(paid * GUESTS_PER_SEAT),
+        })
+      : substitute(copy.freeSeats, { count: number.format(FREE_SEATS) });
     $('[data-seat-less]').disabled = people <= 1; $('[data-seat-more]').disabled = people >= 12;
     prevPeople = people;
   }
@@ -109,12 +120,12 @@ function paintCapacity(body) {
   for (const plan of plans) {
     if (plan.full !== true) continue;
     const cell = cta(plan.id); if (!cell) continue;
-    const full = document.createElement('p'); full.className = 'cc__full'; full.textContent = 'Beta full';
+    const full = document.createElement('p'); full.className = 'cc__full'; full.textContent = copy.betaFull;
     cell.replaceChildren(full);
   }
   const team = cta('team');
   if (body.teams?.full === true && team) {
-    const ask = document.createElement('p'); ask.className = 'cc__ask'; ask.textContent = 'Paid seats are Beta full. Team Free is open.';
+    const ask = document.createElement('p'); ask.className = 'cc__ask'; ask.textContent = copy.teamBetaFull;
     team.prepend(ask);
   }
   $('[data-plans-capacity-note]')?.remove();

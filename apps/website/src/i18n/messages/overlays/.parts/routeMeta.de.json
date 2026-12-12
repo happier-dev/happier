@@ -138,5 +138,19 @@
     "ogTitle": "Host das Happier-Relay hinter deinem eigenen SSO",
     "ogDescription": "Ein Relay, das du hostest, gebunden an deine GitHub-Org oder OIDC-Gruppen, mit Client-Zertifikaten, Offboarding-Prüfungen und einer Storage-Policy deiner Wahl. Alles MIT-lizenziert.",
     "ogImageAlt": "Der Happier-Schriftzug über den Worten: Ein Client für jeden KI-Coding-Agent."
+  },
+  "/plans": {
+    "title": "Pläne & Preise — Happier",
+    "description": "Alle Happier-Funktionen sind kostenlos und MIT-lizenziert. Zahle nur für optionales Happier Cloud Hosting: Plus, Pro · Always-On und Team.",
+    "ogTitle": "Happier Pläne — Alle Software kostenlos",
+    "ogDescription": "Selbst hosten mit eigenen Limits oder Happier Cloud nutzen. Monatliche Pläne für längeren Verlauf, Always-On, Server-Monitoring und Happier Voice.",
+    "ogImageAlt": "Happier-Wortmarke mit dem englischen Slogan über einen Client für jeden KI-Coding-Agenten."
+  },
+  "/open": {
+    "title": "Open-Source-Philosophie & Finanzen — Happier",
+    "description": "Warum Happier vollständig unter der MIT-Lizenz steht, wie sich das Projekt ohne Paywall finanziert und wohin das Geld jeden Monat fließt.",
+    "ogTitle": "Wie Happier kostenlos bleibt — Open Source",
+    "ogDescription": "Fünf Versprechen für offene Software ohne Enterprise-Paywall, monatlich offene Finanzen und drei Wege, Happier unabhängig zu unterstützen.",
+    "ogImageAlt": "Happier-Wortmarke mit dem englischen Slogan über einen Client für jeden KI-Coding-Agenten."
   }
 }

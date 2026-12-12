@@ -138,5 +138,19 @@
     "ogTitle": "把 Happier 中繼站架在你自己的 SSO 後面",
     "ogDescription": "一個你自己託管的中繼站，鎖在你的 GitHub 組織或 OIDC 群組上，有用戶端憑證、離職重新檢查，以及一份由你選擇的儲存政策。全部採 MIT 授權。",
     "ogImageAlt": "Happier 字標，下方寫著：一個用戶端，管每一個 AI 程式設計代理程式。"
+  },
+  "/plans": {
+    "title": "方案與定價 — Happier",
+    "description": "Happier 的全部軟體皆採用 MIT 授權且完全免費。你只需為由 Happier Cloud 代為運作的服務按月付費，包括 Plus、Pro · Always-On、Team 與 Supporter Pack。",
+    "ogTitle": "Happier 方案 — 全部軟體免費開源",
+    "ogDescription": "在自架伺服器上自由設定上限，或免費使用 Happier Cloud。按月方案涵蓋更長雲端歷史、Always-On、伺服器管理與監控以及 Happier Voice，隨時可匯出或自架。",
+    "ogImageAlt": "帶有關於「用一個用戶端連接所有 AI 程式設計代理」英文標語的 Happier 文字標誌。"
+  },
+  "/open": {
+    "title": "開源理念與財務透明 — Happier",
+    "description": "了解 Happier 為何全端採用 MIT 授權、如何在不設功能付費牆的前提下維持長期開發，以及我們每月公開收支明細的開源財務承諾與支持方式。",
+    "ogTitle": "Happier 如何保持免費 — 開源理念",
+    "ogDescription": "沒有企業版功能保留的五項開源承諾、每月公開的成本與收入帳目，以及透過託管服務、Supporter Pack 與 GitHub Sponsors 支持 Happier 的三種方式。",
+    "ogImageAlt": "帶有關於「用一個用戶端連接所有 AI 程式設計代理」英文標語的 Happier 文字標誌。"
   }
 }

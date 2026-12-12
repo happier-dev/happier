@@ -138,5 +138,19 @@
     "ogTitle": "自社の SSO の背後で Happier のリレーをセルフホスト",
     "ogDescription": "自分でホストするリレーを、自社の GitHub 組織や OIDC グループに限定し、クライアント証明書、オフボーディングの再確認、選べるストレージポリシーを添えて。すべて MIT ライセンスです。",
     "ogImageAlt": "Happier のワードマークと、その下の言葉：あらゆる AI コーディングエージェントに、1 つのクライアント。"
+  },
+  "/plans": {
+    "title": "プランと料金 — Happier",
+    "description": "HappierのすべてのソフトウェアはMITライセンスで無料です。Plus、Pro · Always-On、Team、Supporter Packなど、Happier Cloudが代行運用する分だけ月額でお支払いいただけます。",
+    "ogTitle": "Happier プラン — すべてのソフトウェアを無料で",
+    "ogDescription": "セルフホストで自由に上限を設定することも、Happier Cloudを無料で使うこともできます。長期履歴、Always-On、サーバー監視、Happier Voiceに対応したシンプルな月額プランです。",
+    "ogImageAlt": "すべてのAIコーディングエージェントを1つのクライアントで扱う英語タグライン付きのHappierワードマーク。"
+  },
+  "/open": {
+    "title": "オープンソース哲学と財務公開 — Happier",
+    "description": "Happierが全コードにMITライセンスを採用する理由、ペイウォールなしで開発を維持する仕組み、そして毎月の収支を透明に公開するオープンソース方針をご紹介します。",
+    "ogTitle": "Happierが無料であり続ける理由 — オープンソース",
+    "ogDescription": "Enterprise版の壁を作らない5つの約束、毎月のオープンな収支公開、そしてHappierの独立性と継続的な開発を支える3つの支援方法をご案内します。",
+    "ogImageAlt": "すべてのAIコーディングエージェントを1つのクライアントで扱う英語タグライン付きのHappierワードマーク。"
   }
 }

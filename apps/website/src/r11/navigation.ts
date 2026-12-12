@@ -54,6 +54,8 @@ const LOCALIZED_PREFIXES = [
     '/agents',
     '/enterprise',
     '/security',
+    '/plans',
+    '/open',
     '/features/terminal',
     '/features/usage-limits',
     '/vs/claude-code-remote-control',

@@ -26,6 +26,13 @@ describe('route table', () => {
         expect(store?.title).toContain(`${BUNDLED_PLUGIN_COUNT} built-in plugins`);
     });
 
+    it.each(['/plans', '/open'])('publishes %s in every site language', (path) => {
+        const entries = routeManifest().filter((entry) => LOCALES.some(
+            (locale) => entry.path === LOCALE_META[locale].pathPrefix + path,
+        ));
+        expect(entries.map((entry) => entry.locale).sort()).toEqual([...LOCALES].sort());
+    });
+
     it('gives every route a unique path', () => {
         const paths = ROUTES.map((route) => route.path);
         expect(new Set(paths).size).toBe(paths.length);

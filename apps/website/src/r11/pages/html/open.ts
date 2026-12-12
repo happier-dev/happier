@@ -1,4 +1,10 @@
-import { COMPANY_PASS, PLUS_PRICE, SUPPORTER_FROM } from '../../data/cloudPlans';
+import { OPEN_COPY } from '../../../data/openCopy';
+import { localePath, type Locale } from '../../../i18n/locales';
+import { substitute } from '../../../i18n/rich';
+import { resolveSiteLink } from '../../navigation';
+import { escapeHtml as esc } from '../../engines/publicWalls';
+
+import { CATALOG, money, planTeaserPrice } from '../../data/cloudPlans';
 import { LIMIT_CHANGES, type LimitChange } from '../../data/limitChanges';
 import { supporterPlanetHTML } from '../../engines/supporter-planet.js';
 
@@ -12,63 +18,73 @@ const PIN = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke=
 const CROSS = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
 const PLUS = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
 
-const FAQ: ReadonlyArray<readonly [string, string]> = [
-    ['Why MIT instead of AGPL or a source-available licence?', 'Because the goal is for Happier to be free and accessible to everyone: individuals, contributors and companies alike, without legal friction or compliance work. MIT lets anyone read, fork, embed and run the whole stack with no ambiguity. We would rather earn your trust and your support through the product and the hosted convenience than through a restrictive licence.'],
-    ['Will features ever move behind a paywall?', 'No. All Happier software is MIT-licensed and stays free for everyone to run on their own infrastructure. Paid plans on Happier Cloud cover only the infrastructure and services Happier operates for you, like longer cloud history, always-on connections and monitoring, or Happier Voice, and each one keeps an equal free path you can run yourself.'],
-    ['If I self-host Happier, am I on my own?', 'No. Self-hosting runs the same code as Happier Cloud, with the same documentation, the same releases and the same community on GitHub and Discord. Choosing Happier Cloud only means you would rather have us run the server, the uptime and the setup for you.'],
-    ['How does the Supporter Pack work if I self-host?', `The Supporter Pack works from any server, self-hosted ones included, monthly or one-time, from ${SUPPORTER_FROM}. A company, or a self-hosted server run for a team, can take the ${COMPANY_PASS} one-time Company / Self-Hosted Server Supporter Pass instead. Every amount gets the same thank-you: a permanent supporter number, your dot on the supporter planet, an optional badge in the app, and an optional listing on the supporters page, in the app’s credits and in the README.`],
-    ['What happens to my data if I stop paying or switch servers?', 'Your code never leaves your machines, your agents run on your own accounts, and your sessions sync end-to-end encrypted by default, with keys on your devices. Export any session as Markdown or JSON, free on every plan, move to your own server, or leave Happier Cloud whenever you want.'],
-    ['How can a company support Happier?', `Take the ${COMPANY_PASS} one-time Company / Self-Hosted Server Supporter Pass, use Happier Cloud for your team, sponsor development through GitHub Sponsors, or write to <a class="ul" href="mailto:hello@happier.dev">hello@happier.dev</a> about a direct sponsorship. Every contribution goes into infrastructure and engineering time that keep Happier independent and MIT-licensed.`],
-];
-
-// The five promises: [dot icon, promise, what it means].
-const PROMISES: ReadonlyArray<readonly [string, string, string]> = [
-  ['check', 'All Happier software is free for everyone.', 'We do not sell permission to use software. Every software capability in Happier is MIT-licensed and works without a paywall. When you choose Happier Cloud to run things for you (longer history, always-on connections and monitoring, or Happier Voice), you pay only for the infrastructure Happier operates. Every one has an equal free path you can run yourself.'],
-  ['apps', 'No “Enterprise” edition holding features back.', 'Teams, roles, policies, automations, end-to-end encryption and self-hosting all live in the same MIT-licensed codebase. There is no open-core split where the parts companies rely on wait behind a sales call.'],
-  ['homes', 'Self-hosting is a first-class path, not a second tier.', 'The same code, with limits you choose and no licence key. Whether you run Happier on your own server or let Happier Cloud run it for you, you use the same product, the same docs and the same community.'],
-  ['cloud', 'Happier Cloud stays free to start and use.', 'End-to-end encrypted sync between your machines and your phone works on Happier Cloud at no cost, so anyone can use Happier in minutes without setting up a server first.'],
-  ['key', 'End-to-end encrypted by default, with no lock-in.', 'Your code stays on your machines, your agents run on your own accounts, and your sessions sync with keys that live on your devices, unless you choose plaintext mode for an Account. The exceptions are Happier Voice and Always-On inbound payloads, which are processed in transit. Export any session as Markdown or JSON, free on every plan, move to your own server, or leave Happier Cloud whenever you want.'],
-];
-
-
-// What we won't do. Plan 06's ledger lists three; the lab's round 10 draws six, and every one is already a promise on this page.
-const NEVER = [
-  'Put a feature behind a plan',
-  'Change a limit without 30 days’ notice',
-  'Take a cut of your Claude or ChatGPT plan',
-  'Charge for export',
-  'Ship a separate “enterprise edition”',
-  'Show ads or sell your data',
-];
-
-const DAY = new Intl.DateTimeFormat('en-US', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-const day = (iso: string) => DAY.format(new Date(`${iso}T00:00:00Z`));
-
 /** The log under "Changes to Happier Cloud limits": its entries newest first, or the one honest line while there are none. */
-export function limitLogHTML(changes: readonly LimitChange[]): string {
+export function limitLogHTML(changes: readonly LimitChange[], copy: typeof OPEN_COPY = OPEN_COPY, locale: Locale = 'en'): string {
+  const formatDay = new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const day = (iso: string) => formatDay.format(new Date(`${iso}T00:00:00Z`));
   if (changes.length === 0) {
-    return '<div class="log sheet" data-reveal><p class="log__none">No limit has changed yet. The first entry goes up here the day we announce it.</p></div>';
+    return `<div class="log sheet" data-reveal><p class="log__none">${esc(copy.noLimitHasChangedYet)}</p></div>`;
   }
   return `<div class="log sheet" data-reveal>${changes.map((c) => `<div class="log__entry">
-          <div class="log__dates"><dl><div><dt>Announced</dt><dd><time datetime="${c.announced}">${day(c.announced)}</time></dd></div><div><dt>Effective</dt><dd><time datetime="${c.effective}">${day(c.effective)}</time></dd></div></dl></div>
-          <p>${c.text}</p>
+          <div class="log__dates"><dl><div><dt>${esc(copy.announced)}</dt><dd><time datetime="${c.announced}">${day(c.announced)}</time></dd></div><div><dt>${esc(copy.effective)}</dt><dd><time datetime="${c.effective}">${day(c.effective)}</time></dd></div></dl></div>
+          <p>${esc(c.text)}</p>
         </div>`).join('')}</div>`;
 }
 
 export const STYLE = '';
-export const HTML = `
+export function renderOpen(copy: typeof OPEN_COPY = OPEN_COPY, locale: Locale = 'en'): string {
+    const link = (path: string) => {
+        const { href, hrefLang } = resolveSiteLink(path, locale, (value) => localePath(locale, value));
+        return `href="${esc(href)}"${hrefLang ? ` hreflang="${hrefLang}"` : ''}`;
+    };
+    const supporterPrice = money(CATALOG.addOns.supporterPack.minimumAmountMinor, locale);
+    const companyPrice = money(CATALOG.addOns.companySupporterPass.amountMinor, locale);
+    const plusPrice = planTeaserPrice('plus', locale);
+    const FAQ: ReadonlyArray<readonly [string, string]> = [
+        [esc(copy.whyMitInsteadOfAgpl), esc(copy.becauseTheGoalIsFor)],
+        [esc(copy.willFeaturesEverMoveBehind), esc(copy.noAllHappierSoftwareIs)],
+        [esc(copy.ifISelfHostHappier), esc(copy.noSelfHostingRunsThe)],
+        [esc(copy.howDoesTheSupporterPack), esc(substitute(copy.theSupporterPackWorksFrom, { supporterPrice: supporterPrice, companyPrice: companyPrice }))],
+        [esc(copy.whatHappensToMyData), esc(copy.yourCodeNeverLeavesYour)],
+        [esc(copy.howCanACompanySupport), substitute(esc(copy.companySponsorship), {
+            companyPrice: esc(companyPrice), email: '<a class="ul" href="mailto:hello@happier.dev">hello@happier.dev</a>',
+        })],
+    ];
+
+    // The five promises: [dot icon, promise, what it means].
+    const PROMISES: ReadonlyArray<readonly [string, string, string]> = [
+      ['check', esc(copy.allHappierSoftwareIsFree), esc(copy.weDoNotSellPermission)],
+      ['apps', esc(copy.noEnterpriseEditionHoldingFeatures), esc(copy.teamsRolesPoliciesAutomationsEnd)],
+      ['homes', esc(copy.selfHostingIsAFirst), esc(copy.theSameCodeWithLimits)],
+      ['cloud', esc(copy.happierCloudStaysFreeTo), esc(copy.endToEndEncryptedSync)],
+      ['key', esc(copy.endToEndEncryptedBy), esc(copy.yourCodeStaysOnYour)],
+    ];
+
+
+    // What we won't do. Plan 06's ledger lists three; the lab's round 10 draws six, and every one is already a promise on this page.
+    const NEVER = [
+      esc(copy.putAFeatureBehindA),
+      esc(copy.changeALimitWithoutDays),
+      esc(copy.takeACutOfYour),
+      esc(copy.chargeForExport),
+      esc(copy.shipASeparateEnterpriseEdition),
+      esc(copy.showAdsOrSellYour),
+    ];
+
+
+    return `
   <section class="ohero" data-sky="ember" aria-labelledby="o-h">
     <div class="oframe">
       <div class="stage" data-hero-stage></div>
       <div class="oframe__copy" data-quiet>
-        <span class="eyebrow"><i></i>Open source philosophy</span>
-        <h1 id="o-h">Software should be free and accessible to everyone.</h1>
-        <p class="lede" data-hero-lede>Every part of Happier is MIT-licensed and free to use, on your own machines or on Happier Cloud. Building and running it still costs real money, so we fund it through optional hosted convenience, supporters and sponsors, never by locking features behind a paywall.</p>
+        <span class="eyebrow"><i></i>${esc(copy.openSourcePhilosophy)}</span>
+        <h1 id="o-h">${esc(copy.softwareShouldBeFreeAnd)}</h1>
+        <p class="lede" data-hero-lede>${esc(copy.everyPartOfHappierIs)}</p>
         <div class="actions">
-          <a class="btn btn--solid" href="/plans#any-server" data-purchase>Become a supporter</a>
-          <a class="btn btn--ghost" href="https://github.com/happier-dev/happier" target="_blank" rel="noopener">${GITHUB}Star on GitHub</a>
-          <a class="btn btn--ghost" href="/supporters">See the supporters</a>
-          <a class="btn btn--ghost" href="https://docs.happier.dev/deployment/self-host-runtime">Self-host Happier</a>
+          <a class="btn btn--solid" ${link('/plans#any-server')} data-purchase>${esc(copy.becomeASupporter)}</a>
+          <a class="btn btn--ghost" href="https://github.com/happier-dev/happier" target="_blank" rel="noopener">${GITHUB}${esc(copy.starOnGithub)}</a>
+          <a class="btn btn--ghost" ${link('/supporters')}>${esc(copy.seeTheSupporters)}</a>
+          <a class="btn btn--ghost" href="https://docs.happier.dev/deployment/self-host-runtime">${esc(copy.selfHostHappier)}</a>
         </div>
       </div>
     </div>
@@ -76,34 +92,34 @@ export const HTML = `
 
   <section class="s s--norule" id="why" data-sky="blue" aria-labelledby="why-h"><div class="page">
     <div class="manifesto">
-      <p class="manifesto__lead">Your agents work on your code, with your accounts, on your computers. The tool that connects you to them should be open to read, free to use, and open to run wherever you want, without asking for permission or a credit card.</p>
-      <h2 class="manifesto__line" id="why-h" data-lit>Free to use. Open to inspect. Built to last.</h2>
+      <p class="manifesto__lead">${esc(copy.yourAgentsWorkOnYour)}</p>
+      <h2 class="manifesto__line" id="why-h" data-lit>${esc(copy.freeToUseOpenTo)}</h2>
     </div>
     <figure class="mit" data-reveal>
-      <figcaption class="mit__brace"><span>All of Happier is MIT-licensed</span></figcaption>
+      <figcaption class="mit__brace"><span>${esc(copy.allOfHappierIsMit)}</span></figcaption>
       <ul class="mit__parts">
         <li><canvas data-dot-icon="terminal" data-size="40" aria-hidden="true"></canvas>CLI</li>
-        <li><canvas data-dot-icon="phone" data-size="40" aria-hidden="true"></canvas>Mobile apps</li>
-        <li><canvas data-dot-icon="devices" data-size="40" aria-hidden="true"></canvas>Desktop app</li>
-        <li><canvas data-dot-icon="browser" data-size="40" aria-hidden="true"></canvas>Web app</li>
-        <li><canvas data-dot-icon="server" data-size="40" aria-hidden="true"></canvas>Relay</li>
+        <li><canvas data-dot-icon="phone" data-size="40" aria-hidden="true"></canvas>${esc(copy.mobileApps)}</li>
+        <li><canvas data-dot-icon="devices" data-size="40" aria-hidden="true"></canvas>${esc(copy.desktopApp)}</li>
+        <li><canvas data-dot-icon="browser" data-size="40" aria-hidden="true"></canvas>${esc(copy.webApp)}</li>
+        <li><canvas data-dot-icon="server" data-size="40" aria-hidden="true"></canvas>${esc(copy.relay)}</li>
       </ul>
       <ul class="mit__facts">
-        <li>${CHECK}The same code</li>
-        <li>${CHECK}No separate edition</li>
-        <li>${CHECK}No licence key</li>
+        <li>${CHECK}${esc(copy.theSameCode)}</li>
+        <li>${CHECK}${esc(copy.noSeparateEdition)}</li>
+        <li>${CHECK}${esc(copy.noLicenceKey)}</li>
       </ul>
-      <p class="mit__origin"><span>${PIN}Built in Switzerland</span><span>Happier Cloud hosted in the EU</span></p>
+      <p class="mit__origin"><span>${PIN}${esc(copy.builtInSwitzerland)}</span><span>${esc(copy.happierCloudHostedInThe)}</span></p>
       <a class="quiet-link mit__repo" href="https://github.com/happier-dev/happier" target="_blank" rel="noopener">github.com/happier-dev/happier${OUT}</a>
     </figure>
-    <p class="manifesto__more">Free software does not mean free to build. Servers, cloud infrastructure and the AI tools used to build and test Happier cost real money every month, and for a long time I have paid for all of it myself. The goal is for Happier to cover its own costs first, then to fund full-time development for the long run.</p>
+    <p class="manifesto__more">${esc(copy.freeSoftwareDoesNotMean)}</p>
   </div></section>
 
   <section class="s" id="promises" data-sky="dawn" aria-labelledby="pr-h"><div class="page">
     <div class="read">
       <div class="read__head" data-quiet>
-        <h2 class="h2" id="pr-h">Five promises that keep Happier free.</h2>
-        <p class="lede">Everything else on this site follows from these.</p>
+        <h2 class="h2" id="pr-h">${esc(copy.fivePromisesThatKeepHappier)}</h2>
+        <p class="lede">${esc(copy.everythingElseOnThisSite)}</p>
       </div>
       <ol class="promises">${PROMISES.map(([icon, title, body], i) => `<li data-reveal style="--i:${i}"><canvas data-dot-icon="${icon}" data-size="36" data-accent=".7" aria-hidden="true"></canvas><h3>${title}</h3><p>${body}</p></li>`).join('')}</ol>
     </div>
@@ -111,72 +127,72 @@ export const HTML = `
 
   <section class="s" id="funding" data-sky="blue" aria-labelledby="fu-h"><div class="page">
     <div class="head" data-quiet>
-      <h2 class="h2" id="fu-h">How Happier pays for itself.</h2>
-      <p class="lede">Three ways to fund Happier, and none of them locks away what the software can do.</p>
+      <h2 class="h2" id="fu-h">${esc(copy.howHappierPaysForItself)}</h2>
+      <p class="lede">${esc(copy.threeWaysToFundHappier)}</p>
     </div>
     <ul class="funding" data-reveal>
       <li class="sheet">
         <h3>Happier Cloud</h3>
-        <p>If you would rather not keep a machine online, maintain a server or manage API keys, Happier Cloud runs those parts for you on monthly plans: longer session history with Plus (${PLUS_PRICE} a month), always-on connections and monitoring, and Happier Voice. You pay for what we operate, never to unlock software.</p>
-        <div class="actions"><a class="btn btn--ghost" href="/plans">See the plans</a></div>
+        <p>${esc(substitute(copy.ifYouWouldRatherNot, { plusPrice }))}</p>
+        <div class="actions"><a class="btn btn--ghost" ${link('/plans')}>${esc(copy.seeThePlans)}</a></div>
       </li>
       <li class="sheet">
-        <h3>The Supporter Pack</h3>
-        <p>For people who use Happier, self-hosters included, and want it to stay independent and keep improving. Every amount gets the same thank-you: a permanent supporter number, a dot on the supporter planet, an optional badge in the app, and an optional listing on the supporters page, in the app’s credits and in the README.</p>
-        <ul class="funding__prices"><li><span>Individuals, monthly or once</span><b>from ${SUPPORTER_FROM}</b></li><li><span>Company / Self-Hosted Server Supporter Pass</span><b>${COMPANY_PASS} once</b></li></ul>
-        <div class="actions"><a class="btn btn--ghost" href="/plans#any-server">Get the Supporter Pack</a></div>
+        <h3>${esc(copy.theSupporterPack)}</h3>
+        <p>${esc(copy.forPeopleWhoUseHappier)}</p>
+        <ul class="funding__prices"><li><span>${esc(copy.individualsMonthlyOrOnce)}</span><b>${esc(substitute(copy.from, { supporterPrice: supporterPrice }))}</b></li><li><span>${esc(copy.companySelfHostedServerSupporter)}</span><b>${esc(substitute(copy.once, { companyPrice: companyPrice }))}</b></li></ul>
+        <div class="actions"><a class="btn btn--ghost" ${link('/plans#any-server')}>${esc(copy.getTheSupporterPack)}</a></div>
       </li>
       <li class="sheet">
         <h3>GitHub Sponsors</h3>
-        <p>If your team relies on Happier every day, or you prefer to fund open source directly on GitHub, you can sponsor development there. Individual sponsors link their GitHub account in the app to claim the Supporter Pack; companies help fund full-time engineering and infrastructure.</p>
-        <div class="actions"><a class="btn btn--ghost" href="https://github.com/sponsors/happier-dev" target="_blank" rel="noopener">Sponsor on GitHub${OUT}</a></div>
+        <p>${esc(copy.ifYourTeamReliesOn)}</p>
+        <div class="actions"><a class="btn btn--ghost" href="https://github.com/sponsors/happier-dev" target="_blank" rel="noopener">${esc(copy.sponsorOnGithub)}${OUT}</a></div>
       </li>
     </ul>
-    <p class="funding__note">All paid plans are monthly only, with no annual lock-in. Export or self-host anytime.</p>
+    <p class="funding__note">${esc(copy.allPaidPlansAreMonthly)}</p>
   </div></section>
 
   <section class="s" id="money" data-sky="warm" aria-labelledby="mo-h"><div class="page">
     <div class="mo-head" data-quiet>
       <div>
-        <h2 class="h2" id="mo-h">Where the money goes.</h2>
-        <p class="lede" data-money-line>Costs and income, in US dollars, published each month once I have checked them.</p>
+        <h2 class="h2" id="mo-h">${esc(copy.whereTheMoneyGoes)}</h2>
+        <p class="lede" data-money-line>${esc(copy.costsAndIncomeInUs)}</p>
       </div>
     </div>
-    <div data-money><div class="sheet mempty"><canvas data-cover="0" data-size="148" aria-hidden="true"></canvas><div><p>The first monthly numbers go up once a month has been checked and approved.</p><small>Until then this planet stays at first light. Once a month is approved, its costs and income appear here, dated.</small></div></div></div>
+    <div data-money><div class="sheet mempty"><canvas data-cover="0" data-size="148" aria-hidden="true"></canvas><div><p>${esc(copy.theFirstMonthlyNumbersGo)}</p><small>${esc(copy.untilThenThisPlanetStays)}</small></div></div></div>
   </div></section>
 
   <section class="s" id="never" data-sky="rose" aria-labelledby="ne-h"><div class="page">
-    <div class="head" data-quiet><h2 class="h2" id="ne-h">What we won’t do. <span class="soft">Today or later.</span></h2></div>
+    <div class="head" data-quiet><h2 class="h2" id="ne-h">${esc(copy.whatWeWonTDo)} <span class="soft">${esc(copy.todayOrLater)}</span></h2></div>
     <ul class="never">${NEVER.map((t, i) => `<li data-reveal style="--i:${i % 2}">${CROSS}<span>${t}</span></li>`).join('')}</ul>
   </div></section>
 
   <section class="s" id="limits" data-sky="calm" aria-labelledby="li-h"><div class="page">
     <div class="read">
       <div class="read__head" data-quiet>
-        <h2 class="h2" id="li-h">Changes to Happier Cloud limits.</h2>
-        <p class="lede">Every change gets 30 days’ notice in the app and appears here.</p>
+        <h2 class="h2" id="li-h">${esc(copy.changesToHappierCloudLimits)}</h2>
+        <p class="lede">${esc(copy.everyChangeGetsDaysNotice)}</p>
       </div>
-      ${limitLogHTML(LIMIT_CHANGES)}
+      ${limitLogHTML(LIMIT_CHANGES, copy, locale)}
     </div>
   </div></section>
 
   <section class="s" id="supporters" data-sky="warm" aria-labelledby="su-h"><div class="page">
     <div class="oplanet">
       <div class="oplanet__copy" data-quiet>
-        <span class="eyebrow"><i></i>Supporters</span>
-        <h2 class="h2" id="su-h">Help us light up the planet.</h2>
-        <p class="lede">Every supporter lights one dot on this planet, starting from the edge. The goal is to fill it together and keep Happier free and sustainable.</p>
-        <div class="actions"><a class="btn btn--solid" href="/plans#any-server" data-purchase>Light your dot</a><a class="btn btn--ghost" href="/supporters">See every supporter${ARROW}</a></div>
+        <span class="eyebrow"><i></i>${esc(copy.supporters)}</span>
+        <h2 class="h2" id="su-h">${esc(copy.helpUsLightUpThe)}</h2>
+        <p class="lede">${esc(copy.everySupporterLightsOneDot)}</p>
+        <div class="actions"><a class="btn btn--solid" ${link('/plans#any-server')} data-purchase>${esc(copy.lightYourDot)}</a><a class="btn btn--ghost" ${link('/supporters')}>${esc(copy.seeEverySupporter)}${ARROW}</a></div>
       </div>
-      ${supporterPlanetHTML({ id: 'op-cap' })}
+      ${supporterPlanetHTML({ id: 'op-cap', label: copy.planetLabel })}
     </div>
   </div></section>
 
   <section class="s" id="faq" data-sky="calm" aria-labelledby="faq-h"><div class="page">
     <div class="read">
       <div class="read__head" data-quiet>
-        <h2 class="h2" id="faq-h">Questions.</h2>
-        <p class="lede">Something else? Write to <a class="ul" href="mailto:hello@happier.dev">hello@happier.dev</a> or ask on <a class="ul" href="https://discord.gg/W6Pb8KuHfg" target="_blank" rel="noopener">Discord</a>.</p>
+        <h2 class="h2" id="faq-h">${esc(copy.questions)}</h2>
+        <p class="lede">${esc(copy.somethingElseWriteTo)} <a class="ul" href="mailto:hello@happier.dev">hello@happier.dev</a> ${esc(copy.orAskOn)} <a class="ul" href="https://discord.gg/W6Pb8KuHfg" target="_blank" rel="noopener">Discord</a>.</p>
       </div>
       <div class="faq__list sheet">${FAQ.map(([q, a]) => `<details class="qa"><summary>${q}${PLUS}</summary><div class="qa__a"><p>${a}</p></div></details>`).join('')}</div>
     </div>
@@ -185,9 +201,12 @@ export const HTML = `
   <section class="dusk" id="close" data-sky="ember" aria-labelledby="cl-h">
     <div class="stage" data-stage></div>
     <div class="wrap dusk__inner" data-quiet>
-      <h2 class="dusk__thanks" id="cl-h">Thank you to everyone who supports this vision.</h2>
-      <p class="dusk__note">Whether you back Happier through the Supporter Pack, GitHub Sponsors or Happier Cloud, or simply by using it, sharing it, reporting bugs and contributing code, you make this work possible. I build Happier because I believe the tools we think and work with every day should stay open, private and accessible to everyone. If you have questions or ideas, or just want to say hello, <a class="ul" href="https://discord.gg/W6Pb8KuHfg" target="_blank" rel="noopener">join us on Discord</a> or write to <a class="ul" href="mailto:hello@happier.dev">hello@happier.dev</a>.</p>
+      <h2 class="dusk__thanks" id="cl-h">${esc(copy.thankYouToEveryoneWho)}</h2>
+      <p class="dusk__note">${esc(copy.whetherYouBackHappierThrough)} <a class="ul" href="https://discord.gg/W6Pb8KuHfg" target="_blank" rel="noopener">${esc(copy.joinUsOnDiscord)}</a> ${esc(copy.orWriteTo)} <a class="ul" href="mailto:hello@happier.dev">hello@happier.dev</a>.</p>
       <div class="sig"><span data-sig></span><b>— Leeroy Brun</b></div>
     </div>
   </section>
 `;
+}
+
+export const HTML = renderOpen();

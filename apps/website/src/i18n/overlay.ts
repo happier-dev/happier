@@ -107,6 +107,7 @@ function isCopy(id: string, field: string): boolean {
  * the strongest statement available here, so it wins outright.
  */
 function forcedCopy(id: string): boolean {
+    if (id.startsWith('plansCopy.PLANS_COPY.') || id.startsWith('openCopy.OPEN_COPY.')) return true;
     return PATH_OVERRIDES.get(shape(id)) === 'copy';
 }
 

@@ -1,3 +1,6 @@
+import { PLANS_COPY } from '../../data/plansCopy';
+import { substitute } from '../../i18n/rich';
+
 /**
  * The website's one reading of the Happier Cloud plans catalog (packages/protocol/src/plans/happierCloudPlansCatalog.ts).
  * Every plan name, limit and price the site prints comes through here, so the site cannot drift from the app and server.
@@ -161,9 +164,9 @@ const CURRENCY_NAME = { usd: 'US dollars' } as const;
 export const CURRENCY_NAME_PLURAL = CURRENCY_NAME[CATALOG.currency];
 
 /** 299 → "$2.99", 1900 → "$19", 100000 → "$1,000". */
-export function money(minor: number): string {
+export function money(minor: number, locale = 'en-US'): string {
   const whole = minor % 100 === 0;
-  return new Intl.NumberFormat('en-US', {
+  return new Intl.NumberFormat(locale, {
     style: 'currency',
     currency: CATALOG.currency.toUpperCase(),
     minimumFractionDigits: whole ? 0 : 2,
@@ -172,21 +175,19 @@ export function money(minor: number): string {
 }
 
 /** 365 → "1 year", 60 → "60 days". */
-export function retention(days: number | null): string {
-  if (days === null) return 'No limit';
-  return days % 365 === 0
-    ? days === 365
-      ? '1 year'
-      : `${days / 365} years`
-    : `${days} days`;
+export function retention(days: number | null, locale = 'en-US', noLimit = PLANS_COPY.noLimit): string {
+  if (days === null) return noLimit;
+  const years = days > 0 && days % 365 === 0;
+  return new Intl.NumberFormat(locale, { style: 'unit', unit: years ? 'year' : 'day', unitDisplay: 'long' })
+    .format(years ? days / 365 : days);
 }
 
-/** 500 MB, 1 GB, 5 GB (decimal units, as the catalog defines them). */
-export function storage(bytes: number | null): string {
-  if (bytes === null) return 'No limit';
-  return bytes >= 1_000_000_000
-    ? `${bytes / 1_000_000_000} GB`
-    : `${bytes / 1_000_000} MB`;
+/** Decimal units, as the catalog defines them. */
+export function storage(bytes: number | null, locale = 'en-US', noLimit = PLANS_COPY.noLimit): string {
+  if (bytes === null) return noLimit;
+  const gb = bytes >= 1_000_000_000;
+  return new Intl.NumberFormat(locale, { style: 'unit', unit: gb ? 'gigabyte' : 'megabyte' })
+    .format(bytes / (gb ? 1_000_000_000 : 1_000_000));
 }
 
 const count = (n: number) => new Intl.NumberFormat('en-US').format(n);
@@ -292,83 +293,93 @@ export type CloudAnalyticsAllowances = Record<Exclude<CloudPlanId, 'team'> | 'te
   team: { eventsPerMonthPooled: number; retentionDays: number } | null;
 };
 
-const selfHost = { value: 'Self-host' };
-const extraServer = money(CATALOG.addOns.extraManagedServer.amountMinor);
+const formatFacts = (analytics: CloudAnalyticsAllowances, copy: typeof PLANS_COPY, locale: string) => {
+  const formatCount = new Intl.NumberFormat(locale);
+  const count = (n: number) => formatCount.format(n);
+  const history = (days: number | null) => retention(days, locale, copy.noLimit);
+  const files = (bytes: number | null) => storage(bytes, locale, copy.noLimit);
+  const selfHost = { value: copy.selfHost };
+  const extraServer = money(CATALOG.addOns.extraManagedServer.amountMinor, locale);
 
-function analyticsFact(events: number, days: number, pooled = false): PlanFactValue {
-  if (events === 0) return selfHost;
+  function analyticsFact(events: number, days: number, pooled = false): PlanFactValue {
+    if (events === 0) return selfHost;
+    return {
+      value: substitute(pooled ? copy.analyticsPooledEvents : copy.analyticsEvents, { count: count(events) }),
+      sub: substitute(copy.retentionDetail, { retention: history(days) }),
+    };
+  }
+
+  /** The count a plan prints for a numeric capacity: the number, or "No limit" where the plan sets none. */
+  const capacity = (value: number | null | undefined): PlanFactValue => ({ value: typeof value === 'number' ? count(value) : copy.noLimit });
+  /** A hosted allowance: the number a plan runs for you, or "Self-host" where it runs none. */
+  const hosted = (value: number | null | undefined): PlanFactValue => (planFactAllowance(value) > 0 ? { value: count(value!) } : selfHost);
+  const perMonth = (value: number | null | undefined): PlanFactValue => (planFactAllowance(value) > 0 ? { value: substitute(copy.perMonth, { count: count(value!) }) } : selfHost);
+  const perMember = (c: CloudPlanColumn, fact: PlanFactValue): PlanFactValue => (c.perMember ? { ...fact, sub: copy.perMember } : fact);
+
+  /**
+   * How each fact reads. WHICH facts a set of plans carries, and their order, is the protocol's
+   * (`planFactIds.ts`, the same owner the app's ladder reads); this record only names and formats them, so a limit the
+   * protocol adds is a type error here until the site words it.
+   */
   return {
-    value: `${count(events)} ${pooled ? 'pooled events' : 'events'} / month`,
-    sub: `${retention(days)} retention`,
-  };
-}
-
-/** The count a plan prints for a numeric capacity: the number, or "No limit" where the plan sets none. */
-const capacity = (value: number | null | undefined): PlanFactValue => ({ value: typeof value === 'number' ? count(value) : 'No limit' });
-/** A hosted allowance: the number a plan runs for you, or "Self-host" where it runs none. */
-const hosted = (value: number | null | undefined): PlanFactValue => (planFactAllowance(value) > 0 ? { value: count(value!) } : selfHost);
-const perMonth = (value: number | null | undefined): PlanFactValue => (planFactAllowance(value) > 0 ? { value: `${count(value!)} / month` } : selfHost);
-const perMember = (c: CloudPlanColumn, fact: PlanFactValue): PlanFactValue => (c.perMember ? { ...fact, sub: 'Per member' } : fact);
-
-/**
- * How each fact reads. WHICH facts a set of plans carries, and their order, is the protocol's
- * (`planFactIds.ts`, the same owner the app's ladder reads); this record only names and formats them, so a limit the
- * protocol adds is a type error here until the site words it.
- */
-const FACTS = (analytics: CloudAnalyticsAllowances): Record<PlanFactId, Omit<PlanFact, 'id' | 'core'>> => ({
-  history: { label: 'Session history', sub: 'After last activity', value: (c) => ({ value: retention(c.limits.sessionRetentionDays) }) },
-  files: { label: 'Files', value: (c) => ({ value: storage(c.limits.artifactStorageBytes) }) },
-  pins: { label: 'Pins', value: (c) => ({ value: c.limits.pinnedSessions === null ? 'No limit' : count(c.limits.pinnedSessions) }) },
-  servers: {
-    label: 'Managed servers',
-    sub: 'Managed on your provider account',
-    value: (c) => (c.managedServers > 0 ? { value: `${c.managedServers} included`, sub: `+${extraServer} a month each` } : selfHost),
-  },
-  voice: {
-    label: 'Happier Voice',
-    sub: 'Dictation or your own Voice setup on any plan',
-    value: (c) =>
-      c.voiceIncluded
-        ? {
-            value: `${count(c.limits.voiceMinutesPerMonth!)} voice minutes / month`,
-            sub: c.perMember ? 'Per paid member' : undefined,
-          }
-        : { value: 'Dictation or own setup' },
-  },
-  subagents: { label: 'Subagent transcripts', value: (c) => ({ value: retention(c.limits.subagentRetentionDays) }) },
-  toolOutputs: { label: 'Tool outputs', value: (c) => ({ value: retention(c.limits.toolOutputRetentionDays ?? null) }) },
-  machines: { label: 'Connected machines', value: (c) => perMember(c, capacity(c.limits.registeredPersistentMachinesMax)) },
-  agents: { label: 'Agents working at once', value: (c) => perMember(c, capacity(c.limits.concurrentInteractiveRuns)) },
-  alwaysOnEvents: { label: 'Always-On events', value: (c) => perMember(c, perMonth(c.limits.hostedIngressEventsPerMonth)) },
-  monitors: { label: 'Server monitors', value: (c) => hosted(c.limits.includedServerMonitors) },
-  voiceSessions: { label: 'Voice sessions at once', value: (c) => c.voiceIncluded ? hosted(c.limits.voiceConcurrentSessions) : selfHost },
-  automationRuns: { label: 'Automation runs at once', value: (c) => hosted(c.limits.automationConcurrentRuns) },
-  analytics: {
-    label: 'Hosted product analytics',
-    value: (c) => {
-      const allowance = analytics[c.id];
-      if (!allowance) return selfHost;
-      if ('eventsPerMonth' in allowance) {
-        return analyticsFact(allowance.eventsPerMonth, allowance.retentionDays);
-      }
-      const paid = analyticsFact(allowance.eventsPerMonthPooled, allowance.retentionDays, true);
-      const free = analyticsFact(analytics.teamFree.eventsPerMonth, analytics.teamFree.retentionDays);
-      const freeDetail = free.sub ? `${free.value}, ${free.sub}` : free.value;
-      return { value: paid.value, sub: [paid.sub, free.value === selfHost.value ? '' : `Team Free ${freeDetail}`].filter(Boolean).join(' · ') };
+    history: { label: copy.sessionHistory, sub: copy.afterLastActivity, value: (c) => ({ value: history(c.limits.sessionRetentionDays) }) },
+    files: { label: copy.files, value: (c) => ({ value: files(c.limits.artifactStorageBytes) }) },
+    pins: { label: copy.pins, value: (c) => ({ value: c.limits.pinnedSessions === null ? copy.noLimit : count(c.limits.pinnedSessions) }) },
+    servers: {
+      label: copy.managedServers,
+      sub: copy.managedOnProvider,
+      value: (c) => (c.managedServers > 0 ? { value: substitute(copy.included, { count: count(c.managedServers) }), sub: substitute(copy.extraServerPrice, { price: extraServer }) } : selfHost),
     },
-  },
-  crawl: { label: 'Crawl pages', sub: 'Growth site audits', value: (c) => perMonth(c.limits.growthCrawlPagesPerMonth) },
-  searchConsole: { label: 'Search Console syncs', sub: 'Search performance imports', value: (c) => perMonth(c.limits.growthGscSyncsPerMonth) },
-  social: { label: 'Social jobs', sub: 'Scheduled posts', value: (c) => perMonth(c.limits.growthSocialJobsPerMonth) },
-});
+    voice: {
+      label: 'Happier Voice',
+      sub: copy.dictationAnyPlan,
+      value: (c) =>
+        c.voiceIncluded
+          ? {
+              value: substitute(copy.monthlyVoiceMinutes, { count: count(c.limits.voiceMinutesPerMonth!) }),
+              sub: c.perMember ? copy.perPaidMember : undefined,
+            }
+          : { value: copy.dictationOwn },
+    },
+    subagents: { label: copy.subagentTranscripts, value: (c) => ({ value: history(c.limits.subagentRetentionDays) }) },
+    toolOutputs: { label: copy.toolOutputs, value: (c) => ({ value: history(c.limits.toolOutputRetentionDays ?? null) }) },
+    machines: { label: copy.connectedMachines, value: (c) => perMember(c, capacity(c.limits.registeredPersistentMachinesMax)) },
+    agents: { label: copy.agentsAtOnce, value: (c) => perMember(c, capacity(c.limits.concurrentInteractiveRuns)) },
+    alwaysOnEvents: { label: copy.alwaysOnEvents, value: (c) => perMember(c, perMonth(c.limits.hostedIngressEventsPerMonth)) },
+    monitors: { label: copy.serverMonitors, value: (c) => hosted(c.limits.includedServerMonitors) },
+    voiceSessions: { label: copy.voiceAtOnce, value: (c) => c.voiceIncluded ? hosted(c.limits.voiceConcurrentSessions) : selfHost },
+    automationRuns: { label: copy.automationRunsAtOnce, value: (c) => hosted(c.limits.automationConcurrentRuns) },
+    analytics: {
+      label: copy.hostedProductAnalytics,
+      value: (c) => {
+        const allowance = analytics[c.id];
+        if (!allowance) return selfHost;
+        if ('eventsPerMonth' in allowance) {
+          return analyticsFact(allowance.eventsPerMonth, allowance.retentionDays);
+        }
+        const paid = analyticsFact(allowance.eventsPerMonthPooled, allowance.retentionDays, true);
+        const free = analyticsFact(analytics.teamFree.eventsPerMonth, analytics.teamFree.retentionDays);
+        const freeDetail = free.sub ? `${free.value}, ${free.sub}` : free.value;
+        return { value: paid.value, sub: [paid.sub, free.value === selfHost.value ? '' : substitute(copy.teamFreeDetail, { detail: freeDetail })].filter(Boolean).join(' · ') };
+      },
+    },
+    crawl: { label: copy.crawlPages, sub: copy.growthSiteAudits, value: (c) => perMonth(c.limits.growthCrawlPagesPerMonth) },
+    searchConsole: { label: copy.searchConsoleSyncs, sub: copy.searchPerformanceImports, value: (c) => perMonth(c.limits.growthGscSyncsPerMonth) },
+    social: { label: copy.socialJobs, sub: copy.scheduledPosts, value: (c) => perMonth(c.limits.growthSocialJobsPerMonth) },
+  } satisfies Record<PlanFactId, Omit<PlanFact, 'id' | 'core'>>;
+};
 
 /**
  * The rows every column prints: the facts all plans print the same way, then, behind "Compare every limit", every
  * other limit the catalog carries. Which rows, and their order, come from the protocol's plan fact owner.
  */
-export const planFacts = (analytics: CloudAnalyticsAllowances): readonly PlanFact[] => {
+export const planFacts = (
+  analytics: CloudAnalyticsAllowances,
+  copy: typeof PLANS_COPY = PLANS_COPY,
+  locale = 'en-US',
+): readonly PlanFact[] => {
   const all = CLOUD_PLAN_COLUMNS.map((c) => c.limits);
-  const describe = FACTS(analytics);
+  const describe = formatFacts(analytics, copy, locale);
   const printed = planPrintFactIds(all);
   const rest = planCompareFactIds(all).filter((id) => !printed.includes(id));
   return [...printed.map((id) => ({ id, core: true, ...describe[id] })), ...rest.map((id) => ({ id, core: false, ...describe[id] }))];
@@ -397,8 +408,8 @@ export const BACKUP_VAULT = CATALOG.addOns.backupVault.map((tier) => ({
 }));
 
 /** Monthly prices for page copy and the navigation island's props. */
-function planTeaserPrice(id: PaidCloudPlanId) {
-  return money(CLOUD_PLAN_COLUMNS.find(column => column.id === id)?.priceMinor ?? monthly(plan(id).prices));
+export function planTeaserPrice(id: PaidCloudPlanId, locale?: string) {
+  return money(CLOUD_PLAN_COLUMNS.find(column => column.id === id)?.priceMinor ?? monthly(plan(id).prices), locale);
 }
 
 export const PLUS_PRICE = planTeaserPrice('plus');

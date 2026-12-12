@@ -138,5 +138,19 @@
     "ogTitle": "Self-host the Happier relay behind your own SSO",
     "ogDescription": "A relay you host, locked to your GitHub org or OIDC groups, with client certificates, offboarding re-checks and a storage policy you choose. MIT-licensed, all of it.",
     "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
+  },
+  "/plans": {
+    "title": "Plans & Supporter",
+    "description": "Compare free self-hosting, Happier Cloud plans, and the Supporter Pack.",
+    "ogTitle": "Plans & Supporter",
+    "ogDescription": "Compare free self-hosting, Happier Cloud plans, and the Supporter Pack.",
+    "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
+  },
+  "/open": {
+    "title": "How Happier stays free",
+    "description": "Read what Happier promises, what it charges for and how it funds development, with monthly costs and income.",
+    "ogTitle": "How Happier stays free",
+    "ogDescription": "Read what Happier promises, what it charges for and how it funds development, with monthly costs and income.",
+    "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
   }
 }

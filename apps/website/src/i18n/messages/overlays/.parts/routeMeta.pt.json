@@ -138,5 +138,19 @@
     "ogTitle": "Aloje o relay do Happier você mesmo, atrás do seu próprio SSO",
     "ogDescription": "Um relay que você aloja, restrito à sua organização GitHub ou aos seus grupos OIDC, com certificados de cliente, reverificação de saídas e a política de armazenamento que escolher. Tudo com licença MIT.",
     "ogImageAlt": "A marca nominativa do Happier sobre as palavras: Um cliente para todos os agentes de programação com IA."
+  },
+  "/plans": {
+    "title": "Planos e preços — Happier",
+    "description": "Todo o software do Happier é gratuito sob licença MIT. Pague só pelo que o Happier Cloud opera por você: Plus, Pro · Always-On, Team e Supporter Pack.",
+    "ogTitle": "Planos do Happier — Todo o software, grátis",
+    "ogDescription": "Hospede no seu servidor com seus limites ou use o Happier Cloud grátis. Planos mensais para histórico longo, Always-On, servidores e Happier Voice.",
+    "ogImageAlt": "Logotipo tipográfico do Happier com o slogan em inglês sobre um único cliente para cada agente de código com IA."
+  },
+  "/open": {
+    "title": "Filosofia open source e finanças — Happier",
+    "description": "Por que todo o Happier usa licença MIT, como o projeto se financia sem paywall e para onde vai o dinheiro todos os meses de forma pública.",
+    "ogTitle": "Como o Happier continua gratuito — Open source",
+    "ogDescription": "Cinco promessas para manter o software aberto sem edição Enterprise, finanças abertas todo mês e três formas de apoiar o Happier.",
+    "ogImageAlt": "Logotipo tipográfico do Happier com o slogan em inglês sobre um único cliente para cada agente de código com IA."
   }
 }

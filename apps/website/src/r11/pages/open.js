@@ -1,3 +1,4 @@
+import { substitute } from '../../i18n/rich';
 // /open: how Happier stays free. Words from the R20 copy deck (owner 2026-12-04: free and accessible to everyone, and
 // honest that building it costs money); the money rules are the 0.2 site's (components/MoneySheet.tsx in the 0.2 tree).
 // The money sheet reads finances.json from stats.happier.dev with the same whole-document check; until an approved month
@@ -6,9 +7,15 @@
 import { boot, $, $$, q, stateBar, mountPlanetStage, avatar } from '../engines/support-shim.js';
 import { paintCoverMark, prep } from '../engines/badge-art.js';
 import { mountSupporterPlanet } from '../engines/supporter-planet.js';
+import { segmentWords } from '../../i18n/segmentWords';
 import { isDark, reduced } from '../engines/lab-shim.js';
 import { escapeHtml as esc, fetchPublicStat, parseSupporters } from '../engines/publicWalls.ts';
 
+const copy = JSON.parse(document.getElementById('main').dataset.pageCopy);
+const locale = document.documentElement.lang;
+const number = new Intl.NumberFormat(locale);
+const percent = new Intl.NumberFormat(locale, { style: 'percent' });
+const plurals = new Intl.PluralRules(locale);
 const world = boot();
 const purchasesLive = q.get('purchases') !== 'off';
 
@@ -58,31 +65,30 @@ function parseFinances(raw) {
 const COLUMNS = 12;
 const monthDate = (m) => new Date(`${m}-01T00:00:00Z`);
 const monthFmt = {
-  short: new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' }),
-  long: new Intl.DateTimeFormat('en-US', { month: 'long', timeZone: 'UTC' }),
+  short: new Intl.DateTimeFormat(locale, { month: 'short', timeZone: 'UTC' }),
+  long: new Intl.DateTimeFormat(locale, { month: 'long', timeZone: 'UTC' }),
 };
-const dayLongFmt = new Intl.DateTimeFormat('en-US', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+const dayLongFmt = new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 const moneyFmts = new Map();
 const currencyNames = new Map();
-const monthName = (m, month) => (monthFmt[month] ?? new Intl.DateTimeFormat('en-US', { month, timeZone: 'UTC' })).format(monthDate(m));
+const monthName = (m, month) => (monthFmt[month] ?? new Intl.DateTimeFormat(locale, { month, timeZone: 'UTC' })).format(monthDate(m));
 const dayLong = (d) => dayLongFmt.format(new Date(`${d}T00:00:00Z`));
 const nextMonth = (m) => { const d = monthDate(m); d.setUTCMonth(d.getUTCMonth() + 1); return d.toISOString().slice(0, 7); };
 const money = (v, cur) => {
   let fmt = moneyFmts.get(cur);
-  if (!fmt) { fmt = new Intl.NumberFormat('en-US', { style: 'currency', currency: cur, maximumFractionDigits: 0 }); moneyFmts.set(cur, fmt); }
+  if (!fmt) { fmt = new Intl.NumberFormat(locale, { style: 'currency', currency: cur, maximumFractionDigits: 0 }); moneyFmts.set(cur, fmt); }
   return fmt.format(v);
 };
 const currencyName = (cur) => {
   let name = currencyNames.get(cur);
   if (!name) {
-    name = new Intl.NumberFormat('en-US', { style: 'currency', currency: cur, currencyDisplay: 'name' }).formatToParts(2).find((p) => p.type === 'currency')?.value ?? cur;
+    name = new Intl.NumberFormat(locale, { style: 'currency', currency: cur, currencyDisplay: 'name' }).formatToParts(2).find((p) => p.type === 'currency')?.value ?? cur;
     currencyNames.set(cur, name);
   }
   return name;
 };
 const pos = (v) => Math.max(0, v);
-const GOAL_NAME = { servers: 'Servers', ai: 'AI tools', everything: 'Everything' };
-const LEAD = 'Costs are what it takes to build and run Happier. Income shows what reached the bank.';
+const GOAL_NAME = { servers: copy.servers, ai: copy.aiTools, everything: copy.everything };
 
 let finances = null;
 let chart = null; // { shown, future, scale } while figures are on the page
@@ -91,9 +97,9 @@ let chart = null; // { shown, future, scale } while figures are on the page
 function renderMoney() {
   const host = $('[data-money]'); const line = $('[data-money-line]');
   if (!finances) return;
-  $('[data-hero-lede]').textContent = 'Every part of Happier is MIT-licensed and free to use, on your own machines or on Happier Cloud. Building and running it still costs real money, so we fund it through optional hosted convenience, supporters and sponsors, never by locking features behind a paywall. We publish the numbers early each month.';
+  $('[data-hero-lede]').textContent = `${copy.everyPartOfHappierIs} ${copy.publishMonthly}`;
   const F = finances; const cur = F.currency;
-  line.textContent = `Up to ${dayLong(F.asOf)}, in ${currencyName(cur)}. ${F.scope}${/[.!?]$/.test(F.scope) ? '' : '.'} ${LEAD}`;
+  line.textContent = substitute(copy.financeScope, { date: dayLong(F.asOf), currency: currencyName(cur), scope: F.scope, lead: copy.financeLead });
   const shown = F.months.slice(-COLUMNS); const future = [];
   for (let cursor = shown[shown.length - 1].month; shown.length + future.length < COLUMNS;) { cursor = nextMonth(cursor); future.push(cursor); }
   const scale = Math.max(1, ...shown.map((m) => Math.max(m.costsTotal, pos(m.costs.ai) + pos(m.costs.servers), m.incomeReceived))) * 1.08;
@@ -101,25 +107,28 @@ function renderMoney() {
   const last = shown[shown.length - 1];
   const everything = F.goals.find((g) => g.id === 'everything');
   const srvN = F.goals.find((g) => g.id === 'servers')?.plusMembersToCover ?? null; const allN = everything?.plusMembersToCover ?? null;
-  const note = srvN !== null && allN !== null ? `Servers are covered at ${srvN} Plus members; everything at about ${allN}.` : srvN !== null ? `Servers are covered at ${srvN} Plus members.` : '';
+  const note = srvN !== null && allN !== null ? substitute(copy.covered, { servers: number.format(srvN), all: number.format(allN) }) : srvN !== null ? substitute(copy.serversCovered, { servers: number.format(srvN) }) : '';
   const p = last.people;
-  const people = p ? [`Supporter and sponsor contributions (${p.supporters})`, `${p.plus} Plus`, `${p.teamSeats} team seats`].join(' · ') : '';
-  const fx = F.fx ? `<p class="fx">Converted to ${esc(currencyName(cur))} at ${F.fx.sourceUrl ? `<a class="ul" href="${esc(F.fx.sourceUrl)}" rel="noopener">${esc(F.fx.source)}</a>` : esc(F.fx.source)}.</p>` : '';
+  const people = p ? [substitute(copy.contributions, { count: number.format(p.supporters) }), `${number.format(p.plus)} Plus`, substitute(copy.teamSeats, { count: number.format(p.teamSeats) })].join(' · ') : '';
+  const fxSource = F.fx?.sourceUrl
+    ? `<a class="ul" href="${esc(F.fx.sourceUrl)}" rel="noopener">${esc(F.fx.source)}</a>`
+    : esc(F.fx?.source ?? '');
+  const fx = F.fx ? `<p class="fx">${substitute(esc(copy.currencyConversion), { currency: esc(currencyName(cur)), source: fxSource })}</p>` : '';
   const rows = shown.map((m) => `<tr><th scope="row">${monthName(m.month, 'long')}</th><td>${money(m.costs.servers, cur)}</td><td>${money(m.costs.ai, cur)}</td><td>${money(m.costsTotal, cur)}</td><td>${money(m.incomeReceived, cur)}</td></tr>`).join('');
   host.innerHTML = `<div class="msheet sheet">
-    <section class="mcell mcell--gauge"><div class="wh"><b>Estimated coverage</b><span>income pays the servers first</span></div>
+    <section class="mcell mcell--gauge"><div class="wh"><b>${esc(copy.estimatedCoverage)}</b><span>${esc(copy.incomePaysServers)}</span></div>
       <div class="gauge"><canvas data-cover="${(everything?.coveredPercent ?? 0) / 100}" data-size="148" aria-hidden="true"></canvas>
-        <div class="lim">${F.goals.map((g) => `<div><span>${GOAL_NAME[g.id]}</span><span class="track" role="meter" aria-label="${GOAL_NAME[g.id]}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(g.coveredPercent)}"><b style="--v:${g.coveredPercent}%"></b></span><span class="pc">${Math.round(g.coveredPercent)}%</span></div>`).join('')}</div>
-      </div>${note ? `<p class="lim-note">${note}</p>` : ''}</section>
-    <section class="mcell mcell--paid"><div class="wh"><b>Provider earnings</b><span>${monthName(last.month, 'long')}</span></div>
-      <div class="big">${money(last.earned, cur)}<small>estimated</small></div>
-      ${people ? `<p class="lim-note">${people}</p>` : ''}</section>
-    <section class="mcell mcell--full"><div class="wh"><b>Operating and development costs</b><span>monthly${shown.length < COLUMNS ? ' · the months ahead fill in as they happen' : ''}</span></div>
-      <div class="chart" data-chart role="img" aria-label="Operating and development costs, ${shown.length} months, in ${esc(currencyName(cur))}">${[...shown, ...future].map(() => '<canvas></canvas>').join('')}</div>
+        <div class="lim">${F.goals.map((g) => `<div><span>${esc(GOAL_NAME[g.id])}</span><span class="track" role="meter" aria-label="${esc(GOAL_NAME[g.id])}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(g.coveredPercent)}"><b style="--v:${g.coveredPercent}%"></b></span><span class="pc">${percent.format(g.coveredPercent / 100)}</span></div>`).join('')}</div>
+      </div>${note ? `<p class="lim-note">${esc(note)}</p>` : ''}</section>
+    <section class="mcell mcell--paid"><div class="wh"><b>${esc(copy.providerEarnings)}</b><span>${monthName(last.month, 'long')}</span></div>
+      <div class="big">${money(last.earned, cur)}<small>${esc(copy.estimated)}</small></div>
+      ${people ? `<p class="lim-note">${esc(people)}</p>` : ''}</section>
+    <section class="mcell mcell--full"><div class="wh"><b>${esc(copy.operatingCosts)}</b><span>${esc(copy.monthly)}${shown.length < COLUMNS ? ' · ' + esc(copy.monthsAhead) : ''}</span></div>
+      <div class="chart" data-chart role="img" aria-label="${esc(substitute(copy.chartLabel, { months: number.format(shown.length), currency: currencyName(cur) }))}">${[...shown, ...future].map(() => '<canvas></canvas>').join('')}</div>
       <div class="xl" aria-hidden="true">${[...shown.map((m) => m.month), ...future].map((m) => `<span>${monthName(m, 'short')}</span>`).join('')}</div>
-      <div class="lg"><span><i style="--c:var(--azure)"></i>Servers</span><span><i style="--c:var(--fg-3)"></i>AI tools Happier is built with</span><span><i style="--c:var(--fg-4)"></i>Everything else</span><span><i style="--c:var(--gold)"></i>What people paid, to scale</span></div>
+      <div class="lg"><span><i style="--c:var(--azure)"></i>${esc(copy.servers)}</span><span><i style="--c:var(--fg-3)"></i>${esc(copy.aiToolsBuild)}</span><span><i style="--c:var(--fg-4)"></i>${esc(copy.everythingElse)}</span><span><i style="--c:var(--gold)"></i>${esc(copy.paidToScale)}</span></div>
       ${fx}
-      <div class="sr"><table><caption>Operating and development costs</caption><thead><tr><th scope="col">Month</th><th scope="col">Servers</th><th scope="col">AI tools Happier is built with</th><th scope="col">Total costs</th><th scope="col">Income</th></tr></thead><tbody>${rows}</tbody></table></div></section>
+      <div class="sr"><table><caption>${esc(copy.operatingCosts)}</caption><thead><tr><th scope="col">${esc(copy.month)}</th><th scope="col">${esc(copy.servers)}</th><th scope="col">${esc(copy.aiToolsBuild)}</th><th scope="col">${esc(copy.totalCosts)}</th><th scope="col">${esc(copy.income)}</th></tr></thead><tbody>${rows}</tbody></table></div></section>
   </div>`;
   paintChart(); paintCover();
 }
@@ -133,11 +142,14 @@ if (FINANCES_PUBLISHED) fetchPublicStat('finances.json', parseFinances).then((fi
    readable file the planet stays unlit and the caption says what a supporter gets. ── */
 const canHover = matchMedia('(hover: hover)').matches;
 const planetCaption = (file) => {
-  if (!file.read) return 'Every supporter gets a permanent number and lights one dot.';
-  if (file.total === 0) return 'No supporters yet. The first dot waits at the edge.';
-  return `${file.total.toLocaleString('en-US')} ${file.total === 1 ? 'supporter' : 'supporters'} so far.${canHover ? ' Hover a lit dot to see who lit it.' : ''}`;
+  if (!file.read) return copy.planetUnknown;
+  if (file.total === 0) return copy.planetEmpty;
+  return [
+    substitute(plurals.select(file.total) === 'one' ? copy.planetOne : copy.planetOther, { count: number.format(file.total) }),
+    canHover ? copy.planetHover : '',
+  ].filter(Boolean).join(' ');
 };
-const planet = mountSupporterPlanet($('#supporters [data-supporter-planet]'), { caption: planetCaption });
+const planet = mountSupporterPlanet($('#supporters [data-supporter-planet]'), { caption: planetCaption, supporterLabel: (value) => substitute(copy.supporterNumber, { number: number.format(value) }) });
 fetchPublicStat('supporters.json', parseSupporters).then((file) => planet.show(file ? { ...file, read: true } : { total: 0, entries: [], read: false }));
 
 /* Published months: costs stacked true to scale, income as a gold rule at its height. Months ahead: a dotted column with
@@ -185,7 +197,7 @@ const litEls = $$('[data-lit]');
 function armLit() {
   if (reduced() || q.get('lit') === 'off') return;
   const words = [];
-  litEls.forEach((p) => { p.innerHTML = p.textContent.split(/( +)/).map((w) => (w.trim() ? `<span class="w">${w}</span>` : w)).join(''); words.push(...$$('.w', p)); });
+  litEls.forEach((p) => { p.innerHTML = segmentWords(p.textContent).map(({ text, joiner }) => `<span class="w">${esc(text)}</span>${joiner}`).join(''); words.push(...$$('.w', p)); });
   const host = $('.manifesto'); if (!host) return; let raf = 0, onscreen = true; const N = words.length; const prev = new Float32Array(N).fill(-1);
   const update = () => {
     raf = 0; const r = host.getBoundingClientRect(); const vh = innerHeight;

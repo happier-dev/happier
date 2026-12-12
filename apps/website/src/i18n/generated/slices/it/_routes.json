@@ -6,6 +6,14 @@
   "navigation",
   "pageProse"
  ],
+ "plans": [
+  "pageProse",
+  "plansCopy"
+ ],
+ "open": [
+  "openCopy",
+  "pageProse"
+ ],
  "agents": [
   "agents",
   "availability",

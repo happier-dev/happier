@@ -29,6 +29,8 @@ import * as enterprise from '../data/enterprise';
 import * as faq from '../data/faq';
 import * as features from '../data/features';
 import * as navigation from '../data/navigation';
+import * as openCopy from '../data/openCopy';
+import * as plansCopy from '../data/plansCopy';
 import * as pageProse from '../data/pageProse';
 import * as providers from '../data/providers';
 import * as security from '../data/security';
@@ -56,6 +58,8 @@ const MODULES = {
     features,
     navigation,
     pageProse,
+    openCopy,
+    plansCopy,
     providers,
     security,
     terminalFeature,

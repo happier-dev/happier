@@ -12,9 +12,9 @@ const SMILE = [0, 0.6, -0.8];
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
 /** The figure: the square art (canvas and hover tip) and its caption. `id` names the caption for aria-labelledby. */
-export function supporterPlanetHTML({ id = 'wp-cap', className = '' } = {}) {
+export function supporterPlanetHTML({ id = 'wp-cap', className = '', label = 'A planet of dots. Each supporter number lights one dot, starting at the lower edge, so the lit edge widens with every person.' } = {}) {
   return `<figure class="wp${className ? ` ${className}` : ''}" data-supporter-planet aria-labelledby="${id}">
-      <div class="wp__art"><canvas data-wp-canvas role="img" aria-label="A planet of dots. Each supporter number lights one dot, starting at the lower edge, so the lit edge widens with every person."></canvas><div class="dot-tip glass glass--strong" data-tip hidden></div></div>
+      <div class="wp__art"><canvas data-wp-canvas role="img" aria-label="${esc(label)}"></canvas><div class="dot-tip glass glass--strong" data-tip hidden></div></div>
       <figcaption id="${id}" data-wp-cap></figcaption>
     </figure>`;
 }
@@ -30,7 +30,7 @@ const defaultCaption = (file) =>
  */
 export function mountSupporterPlanet(
   figure,
-  { caption = defaultCaption } = {},
+  { caption = defaultCaption, supporterLabel } = {},
 ) {
   const cv = figure.querySelector('[data-wp-canvas]');
   const tip = figure.querySelector('[data-tip]');
@@ -244,7 +244,9 @@ export function mountSupporterPlanet(
       return;
     }
     tip.hidden = false;
-    tip.innerHTML = `<b>No. ${d.number}</b>${d.entry?.name ? esc(d.entry.name) : 'Name not shown'}`;
+    const label = supporterLabel?.(d.number) ?? `No. ${d.number}`;
+    const detail = d.entry?.name ?? (supporterLabel ? '' : 'Name not shown');
+    tip.innerHTML = `<b>${esc(label)}</b>${esc(detail)}`;
     const pad = 90;
     tip.style.left = `${Math.max(pad, Math.min(wp.S - pad, wp.cx + d.x))}px`;
     tip.style.top = `${wp.cy + d.y - wp.pitch * 1.4}px`;

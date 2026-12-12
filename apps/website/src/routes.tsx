@@ -662,7 +662,6 @@ const FEATURES_HUB: Route = {
 // /plans, /open, /supporters and /thanks: titles and descriptions are the 0.2 site's (owner, 2026-11-27).
 const PLANS: Route = {
     path: '/plans',
-    locales: ['en'],
     title: 'Plans & Supporter',
     description:
         'Compare free self-hosting, Happier Cloud plans, and the Supporter Pack.',
@@ -707,7 +706,6 @@ const CHANGELOG: Route = {
 
 const OPEN: Route = {
     path: '/open',
-    locales: ['en'],
     title: 'How Happier stays free',
     description:
         'Read what Happier promises, what it charges for and how it funds development, with monthly costs and income.',

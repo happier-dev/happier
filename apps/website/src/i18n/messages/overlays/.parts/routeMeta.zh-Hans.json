@@ -138,5 +138,19 @@
     "ogTitle": "自托管 Happier 的 relay，放在你自己的 SSO 之后",
     "ogDescription": "一个由你托管的 relay，锁定到你的 GitHub 组织或 OIDC 群组，带客户端证书、离职重新校验，以及由你选择的存储策略。全部 MIT 许可。",
     "ogImageAlt": "Happier 字标，下方写着：一个客户端，面向每一个 AI 编码智能体。"
+  },
+  "/plans": {
+    "title": "方案与定价 — Happier",
+    "description": "Happier 的全部软件均采用 MIT 许可证且完全免费。你只需为由 Happier Cloud 代为运行的服务按月付费，包括 Plus、Pro · Always-On、Team 与 Supporter Pack。",
+    "ogTitle": "Happier 方案 — 全部软件免费开源",
+    "ogDescription": "在自托管服务器上自由设定上限，或免费使用 Happier Cloud。按月方案覆盖更长云端历史、Always-On、服务器管理与监控以及 Happier Voice，随时可导出或自托管。",
+    "ogImageAlt": "带有关于“用一个客户端连接所有 AI 编程智能体”英文标语的 Happier 文字标志。"
+  },
+  "/open": {
+    "title": "开源理念与财务透明 — Happier",
+    "description": "了解 Happier 为何全栈采用 MIT 许可证、如何在不设功能付费墙的前提下维持长期开发，以及我们每月公开收支明细的开源财务承诺与支持方式。",
+    "ogTitle": "Happier 如何保持免费 — 开源理念",
+    "ogDescription": "没有企业版功能阉割的五项开源承诺、每月公开的成本与收入账目，以及通过托管服务、Supporter Pack 与 GitHub Sponsors 支持 Happier 的三种方式。",
+    "ogImageAlt": "带有关于“用一个客户端连接所有 AI 编程智能体”英文标语的 Happier 文字标志。"
   }
 }

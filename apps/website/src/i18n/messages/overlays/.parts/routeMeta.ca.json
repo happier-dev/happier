@@ -138,5 +138,19 @@
     "ogTitle": "Autoallotja el relay de Happier darrere el teu propi SSO",
     "ogDescription": "Un relay que allotges tu, restringit a la teva organització de GitHub o als teus grups d’OIDC, amb certificats de client, recomprovacions de baixa i una política d’emmagatzematge que tries tu. Tot amb llicència MIT.",
     "ogImageAlt": "El logotip de Happier sobre les paraules: Un sol client per a tots els agents de programació amb IA."
+  },
+  "/plans": {
+    "title": "Plans i preus — Happier",
+    "description": "Tot el programari de Happier és gratuït amb llicència MIT. Paga només pel que Happier Cloud opera per a tu: Plus, Pro · Always-On, Team i Supporter Pack.",
+    "ogTitle": "Plans de Happier — Tot el programari, gratuït",
+    "ogDescription": "Autoallotja amb els teus límits o fes servir Happier Cloud debades. Plans mensuals per a historial llarg, Always-On, servidors i Happier Voice.",
+    "ogImageAlt": "Logotip tipogràfic de Happier amb el lema en anglès sobre un sol client per a cada agent de programació amb IA."
+  },
+  "/open": {
+    "title": "Filosofia open source i finances — Happier",
+    "description": "Per què tot Happier fa servir llicència MIT, com es finança sense murs de pagament i on van els diners cada mes de manera pública.",
+    "ogTitle": "Com Happier continua sent gratuït — Open source",
+    "ogDescription": "Cinc promeses per mantenir el programari obert sense edició Enterprise, finances públiques mensuals i tres maneres de donar suport a Happier.",
+    "ogImageAlt": "Logotip tipogràfic de Happier amb el lema en anglès sobre un sol client per a cada agent de programació amb IA."
   }
 }
