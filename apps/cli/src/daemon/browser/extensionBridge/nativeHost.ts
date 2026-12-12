@@ -350,6 +350,8 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
     input.stdin.off('data', onStdinData);
     input.stdin.off('end', onStdinEnd);
     input.stdin.off('close', onStdinEnd);
+    // Chrome keeps its pipe open until this host exits. Stop reading when the daemon stream closes.
+    input.stdin.pause();
     eventsReq?.destroy();
     eventsReq = null;
     replyAgent.destroy();

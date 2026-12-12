@@ -144,8 +144,10 @@ describe('extensionBridge nativeHost framing & chunking', () => {
       expect(receivedBodies.map((b) => b.seq)).toEqual([1, 2, 3, 4]);
       expect(replySockets.size).toBe(1);
 
-      session.close();
+      events.response!.destroy();
       await session.closed;
+      expect(stdin.readableFlowing).toBe(false);
+      expect(stdin.destroyed).toBe(false);
     } finally {
       events.response?.end();
       await new Promise<void>((resolve) => server.close(() => resolve()));
