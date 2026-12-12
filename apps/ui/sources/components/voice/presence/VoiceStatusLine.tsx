@@ -10,7 +10,9 @@ import type { VoiceSurfaceState } from '@/components/voice/surface/resolveVoiceS
 
 import { t } from '@/text';
 
+import { resolveVoicePresenceCaption } from './resolveVoicePresenceCaption';
 import { VoiceStatusCell } from './VoiceStatusCell';
+import { VOICE_TOP_BAR_REASON_MAX_WIDTH } from './voicePresenceAnatomy';
 import { VOICE_STATUS_LINE_METRICS, type VoiceStatusLineSize } from './voiceStatusLineMetrics';
 export type { VoiceStatusLineSize } from './voiceStatusLineMetrics';
 
@@ -65,6 +67,8 @@ export const VoiceStatusLine = React.memo(function VoiceStatusLine(props: Readon
             ? theme.colors.state.warning.textForeground
             : theme.colors.text.primary;
     const hero = props.size === 'hero';
+    // The pill has no caption line: why a call failed, or the next step it waits on, rides the status line.
+    const failureReason = props.size === 'pill' && props.voice.tone === 'error' ? resolveVoicePresenceCaption(props.voice) : null;
     return (
         <View testID={props.testID ?? 'voice-status-line'} style={[styles.row, { gap: metrics.gap }]}>
             <Text
@@ -82,8 +86,13 @@ export const VoiceStatusLine = React.memo(function VoiceStatusLine(props: Readon
             {startedAt !== null && !hero ? (
                 <VoiceElapsed startedAt={startedAt} fontSize={metrics.fontSize} lineHeight={metrics.lineHeight} />
             ) : null}
+            {failureReason && failureReason !== props.voice.statusWord ? (
+                <Text numberOfLines={1} style={[styles.nextStep, styles.reason, { fontSize: metrics.fontSize, lineHeight: metrics.lineHeight }]}>
+                    {failureReason}
+                </Text>
+            ) : null}
             {props.size === 'pill' && props.voice.awaitingSend ? (
-                // The pill has no caption line, so the next step rides the status line; it gives way first.
+                // It gives way before the state word.
                 <Text numberOfLines={1} style={[styles.nextStep, { fontSize: metrics.fontSize, lineHeight: metrics.lineHeight }]}>
                     {t('voicePresence.captions.listeningSend')}
                 </Text>
@@ -140,6 +149,7 @@ const styles = StyleSheet.create((theme) => ({
         flexShrink: 1,
         minWidth: 0,
     },
+    reason: { maxWidth: VOICE_TOP_BAR_REASON_MAX_WIDTH },
     elapsed: {
         ...Typography.tabular(),
         ...Typography.variant('meta'),

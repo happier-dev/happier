@@ -306,6 +306,13 @@ describe('VoiceStatusLine', () => {
         }
     });
 
+    it('says why a failed attempt stopped beside its word on the pill, which has no caption line', async () => {
+        const voice = { ...projection('failed'), statusWord: 'Couldn’t connect', captionLabel: 'OpenAI Realtime isn’t set up on this device' };
+        screen = await renderScreen(<VoiceTopBarPresence voice={voice} />);
+        expect(screen.getTextContent()).toContain('Couldn’t connect');
+        expect(screen.getTextContent()).toContain('OpenAI Realtime isn’t set up on this device');
+    });
+
     it('exposes the full accessible status while rendering its compact word', async () => {
         const voice = { ...projection('failed'), statusWord: 'Blocked', statusLabel: 'Microphone permission is required' };
         screen = await renderScreen(<VoiceStatusLine voice={voice} size="island" />);
