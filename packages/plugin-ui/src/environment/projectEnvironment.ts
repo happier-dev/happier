@@ -24,6 +24,16 @@ function resolveTranslationResolver(translations: Readonly<Record<string, string
   return resolver;
 }
 
+export function projectHappierUiLocalization(
+  context: Pick<SurfaceContext, 'locale' | 'direction' | 'translations'>,
+): HappierUiLocalization {
+  return {
+    locale: context.locale,
+    direction: context.direction,
+    translate: resolveTranslationResolver(context.translations),
+  };
+}
+
 /** The one complete projection from public surface facts into presentation capabilities. */
 export function projectHappierUiEnvironment(
   context: Pick<SurfaceContext,
@@ -33,11 +43,7 @@ export function projectHappierUiEnvironment(
 ): HappierUiEnvironment {
   return {
     theme: context.theme,
-    localization: {
-      locale: context.locale,
-      direction: context.direction,
-      translate: resolveTranslationResolver(context.translations),
-    },
+    localization: projectHappierUiLocalization(context),
     accessibility: {
       textScale: context.textScale,
       reducedMotion: context.reducedMotion,

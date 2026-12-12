@@ -2,6 +2,7 @@ import { createContext, useContext, useMemo, type Context, type ReactNode } from
 import type { PluginUiThemeV1 } from '@happier-dev/plugin-sdk/ui';
 
 import { resolveHappierUiPalette } from './hostedRealmPalette.js';
+import { projectHappierUiLocalization } from './projectEnvironment.js';
 
 import type {
   HappierUiAccessibility,
@@ -127,26 +128,34 @@ export function resolveHappierUiPresentationTheme(
 }
 
 /**
- * Host-private presentation projection for the application root: whether anyone
- * can see the host at all (a hidden window, a background tab). Not part of the
- * author ABI; mounted surfaces narrow it further through their own environment.
+ * Host-private presentation facts for the application root. Mounted surfaces
+ * narrow presentation activity and supply their own localization below it.
  */
 type HappierUiPlatformProviderInternalProps = HappierUiPlatformProviderProps & Readonly<{
   presentationActive?: boolean;
+  localization?: Parameters<typeof projectHappierUiLocalization>[0];
 }>;
 
 export function HappierUiPlatformProvider(props: HappierUiPlatformProviderProps) {
   const { platform, children } = props;
-  const { presentationActive = true } = props as HappierUiPlatformProviderInternalProps;
+  const { presentationActive = true, localization } = props as HappierUiPlatformProviderInternalProps;
   const platformValue = useMemo(
     () => platform,
     [platform.platform, platform.colorScheme],
+  );
+  const localizationValue = useMemo(
+    () => localization === undefined ? null : projectHappierUiLocalization(localization),
+    [localization],
   );
 
   return (
     <HappierUiAnimationActivityProviderInternal active={presentationActive}>
       <HappierUiPlatformContext.Provider value={platformValue}>
-        {children}
+        {localizationValue === null ? children : (
+          <HappierUiLocalizationContext.Provider value={localizationValue}>
+            {children}
+          </HappierUiLocalizationContext.Provider>
+        )}
       </HappierUiPlatformContext.Provider>
     </HappierUiAnimationActivityProviderInternal>
   );

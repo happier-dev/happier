@@ -4,27 +4,32 @@ import {
     HappierUiThemeProvider,
     HappierUiTypographyProvider,
     HappierUiPaletteProvider,
+    type HappierUiLocalization,
     type HappierUiPlatformFacts,
 } from '@happier-dev/plugin-ui/environment';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { resolveLocalServicePreviewPlatform } from '@/sync/domains/local/services/preview/platform';
 import { readPluginUiHostTypography, usePluginUiHostPalette, usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { resolvePluginUiFrameworkTranslations } from '@/components/plugins/surfaces/pluginUiFrameworkTranslations';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
 /** The platform provider's host-private presentation projection; the author ABI stays unchanged. */
 const HostPlatformProvider: React.ComponentType<
-    React.ComponentProps<typeof HappierUiPlatformProvider> & Readonly<{ presentationActive: boolean }>
+    React.ComponentProps<typeof HappierUiPlatformProvider> & Readonly<{
+        presentationActive: boolean;
+        localization: Pick<HappierUiLocalization, 'locale' | 'direction'> & Readonly<{ translations: Readonly<Record<string, string>> }>;
+    }>
 > = HappierUiPlatformProvider;
 
 /**
- * The app-root adapter for the shared presentation platform and theme capabilities.
+ * The app-root adapter for shared presentation platform, theme, and localization.
  *
  * The platform resolver is the existing app owner for the shared four-platform
  * fact, and the plugin theme projector supplies the prepared native surface table.
- * This adapter deliberately supplies no locale, a11y, inset, or keyboard
- * state: those are independently-owned capabilities, and subscribing to them
- * here would turn a root platform fact into app-wide rerender churn.
+ * Core menus and property editors read the same framework translations as
+ * plugin surfaces. Locale changes update the localization context independently.
  *
  * It does supply whether anyone can see the host ({@link useHostActivelyViewed}),
  * so shared presentation motion (skeleton pulse, spinners, status dots) holds
@@ -34,11 +39,18 @@ const HostPlatformProvider: React.ComponentType<
 export function AppPresentationPlatformProvider(
     props: React.PropsWithChildren,
 ): React.ReactElement {
-    const { theme } = useUnistyles();
+    const { theme, rt } = useUnistyles();
     const projectedTheme = usePluginUiTheme(theme);
     const typography = readPluginUiHostTypography(theme);
     const palette = usePluginUiHostPalette(theme);
     const hostActivelyViewed = useHostActivelyViewed();
+    const locale = usePreferredLanguage();
+    const translations = React.useMemo(() => resolvePluginUiFrameworkTranslations(), [locale]);
+    const localization = React.useMemo(() => ({
+        locale,
+        direction: rt.rtl ? 'rtl' as const : 'ltr' as const,
+        translations,
+    }), [locale, rt.rtl, translations]);
     const platform = React.useMemo<HappierUiPlatformFacts>(() => ({
         platform: resolveLocalServicePreviewPlatform(),
         colorScheme: theme.dark ? 'dark' : 'light',
@@ -46,7 +58,7 @@ export function AppPresentationPlatformProvider(
 
     return (
         <HappierUiThemeProvider theme={projectedTheme}>
-            <HostPlatformProvider platform={platform} presentationActive={hostActivelyViewed}>
+            <HostPlatformProvider platform={platform} presentationActive={hostActivelyViewed} localization={localization}>
                 <HappierUiTypographyProvider typography={typography}>
                     <HappierUiPaletteProvider palette={palette}>
                         {props.children}

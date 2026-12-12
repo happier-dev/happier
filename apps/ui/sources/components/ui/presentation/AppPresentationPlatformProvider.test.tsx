@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { createLayoutChangeEvent } from '@/dev/testkit/fixtures/nativeEventFixtures';
 import { readHitArea } from '@/dev/testkit/harness/hitFrameReach';
+import { pressTestInstanceAsync } from '@/dev/testkit/render/renderScreen';
+import { PluginUiPresentationHostProviderInternal } from '../../../../../../packages/plugin-ui/src/presentationHost/context';
 
 const platformState = vi.hoisted(() => ({
     os: 'ios' as 'android' | 'ios' | 'web',
@@ -89,6 +91,38 @@ afterEach(() => {
 });
 
 describe('AppPresentationPlatformProvider', () => {
+    it('opens a shared agent menu and selects an agent in the core app environment', async () => {
+        const { Menu } = await import('@happier-dev/plugin-ui');
+        const items = [{ id: 'claude', label: 'Claude Code' }, { id: 'codex', label: 'Codex' }];
+
+        function AgentMenu() {
+            const [open, setOpen] = React.useState(false);
+            const [selected, setSelected] = React.useState(items[0]);
+            return <Menu testID="core-agent-menu" trigger={selected.label} triggerAccessibilityLabel={selected.label} open={open}
+                onOpenChange={setOpen} items={items} onSelect={id => {
+                    setSelected(items.find(item => item.id === id) ?? items[0]);
+                    setOpen(false);
+                }} />;
+        }
+
+        // The native renderer has no overlay geometry. Mount the real menu rows inline at that boundary.
+        const screen = await renderScreen(<AppPresentationPlatformProvider>
+            <PluginUiPresentationHostProviderInternal host={{
+                renderCodeBlock: () => null,
+                renderIcon: () => null,
+                renderMarkdown: () => null,
+                renderPopover: input => input.content({ maxHeight: 240, requestClose: input.onRequestClose }),
+            }}>
+                <AgentMenu />
+            </PluginUiPresentationHostProviderInternal>
+        </AppPresentationPlatformProvider>);
+        await screen.pressByTestIdAsync('core-agent-menu');
+        const codex = screen.findAllByProps({ accessibilityLabel: 'Codex', accessibilityRole: 'menuitem' })
+            .find(node => typeof node.props.onPress === 'function');
+        await pressTestInstanceAsync(codex, 'Codex menu row');
+        expect(screen.findHostByTestId('core-agent-menu')?.props.accessibilityLabel).toBe('Codex');
+    });
+
     it('gives shared choice rows host fonts and selection ink, retaining consumers across equal root updates', async () => {
         const { HappierRadioChoiceList, resolveHappierPageTextStyle } = await import('@happier-dev/plugin-ui/presentation');
         const { useHappierUiTheme, useOptionalHappierUiTypography, useOptionalHappierUiPalette } = await import('@happier-dev/plugin-ui/environment');
