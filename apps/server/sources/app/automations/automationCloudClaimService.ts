@@ -27,6 +27,9 @@ import { decideWorkflowMetricAlertObservation, type MetricAnomalyEvaluation } fr
 import { WorkflowAlertConditionStateV1Schema, type WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readHostedDataViewDeliveryBindingInTx } from '@/app/dataViews/hostedDataViewPublication';
 import { readCurrentHostedChannelsArmInTx, readCurrentPlainHostedDataViewDeliveryInTx, readPlainHostedDataViewDeliverySubject } from './automationArmingGrant';
+import { validateAutomationStoredContentEnvelopeOuterForMode } from './automationStoredContentRead';
+import { AutomationPluginEventOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, DeploymentReceiptChangedEventV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 
 import { CLOUD_AUTOMATION_LEASE_MS } from './cloudAutomationLease';
 export { CLOUD_AUTOMATION_LEASE_MS } from './cloudAutomationLease';
@@ -48,7 +51,8 @@ type ScheduledCloudCause = Readonly<{
 
 export type CloudAutomationClaim = CloudClaimBase & (
     Readonly<{ jobKind: 'seo_crawl'; siteId: string; placementRevision: number;
-        seoTarget: Extract<AutomationCloudGrowthTarget, { jobKind: 'seo_crawl' }>; schedule: ScheduledCloudCause | null }>
+        seoTarget: Extract<AutomationCloudGrowthTarget, { jobKind: 'seo_crawl' }>; schedule: ScheduledCloudCause | null;
+        deployment: ReturnType<typeof readCloudSeoDeployment> }>
     | (Readonly<{ causeScheduledFor: number; occurrenceKey: string; triggerRevision?: number; manual?: true }> &
     Readonly<{ jobKind: 'social_publish'; siteId: string; scheduledPostId: string | null;
         teamId: string | null; recoveryOnly?: true; mediaHandoffs: readonly StoredCloudMediaHandoff[] }>
@@ -66,8 +70,21 @@ const cloudRunSelect = {
     cloudDataViewId: true, cloudDataViewRevision: true,
     state: true, dueAt: true, leaseExpiresAt: true, claimedByWorkerId: true,
     attempt: true, revision: true, triggerId: true, causeTriggerRevision: true,
-    causeKind: true, causeTriggerKind: true, causeScheduledFor: true, occurrenceKey: true,
+    causeKind: true, causeTriggerKind: true, causeScheduledFor: true, occurrenceKey: true, triggerEvidenceEnvelope: true,
 } as const;
+
+function readCloudSeoDeployment(raw: string | null) {
+    const outer = validateAutomationStoredContentEnvelopeOuterForMode({ raw, mode: 'plain' });
+    if (outer.kind !== 'available' || outer.envelope.t !== 'plain') return null;
+    const evidence = AutomationPluginEventOccurrenceEvidenceV1Schema.safeParse(outer.envelope.v);
+    const source = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded;
+    if (!evidence.success || evidence.data.eventRef.pluginId !== source.pluginId || evidence.data.eventRef.localId !== source.localId) {
+        return null;
+    }
+    const deployment = DeploymentReceiptChangedEventV1Schema.safeParse(evidence.data.payload);
+    return deployment.success && deployment.data.state === 'succeeded' && deployment.data.operation === 'deploy'
+        ? deployment.data : null;
+}
 
 /** Serialize the Home-wide SQL admission count across Cloud workers. */
 async function lockHostedSqlAdmissionInTx(tx: Tx): Promise<void> {
@@ -227,7 +244,7 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                     ? run.cloudDataViewId === null || run.cloudDataViewRevision === null
                     : run.cloudSiteId === null || !isVerifiedCloudGrowthJobKind(run.cloudJobKind))
                 || run.automationId === null
-                || (scheduledCause === null && !manualSeo && !socialCause)
+                || (scheduledCause === null && !manualSeo && !deployedSeo && !socialCause)
                 || !((run.state === 'queued' && run.dueAt <= now)
                     || ((run.state === 'claimed' || run.state === 'running')
                         && run.leaseExpiresAt !== null && run.leaseExpiresAt <= now))) {
@@ -294,6 +311,8 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                     automationId: run.automationId }, select: { revision: true, enabled: true, deletedAt: true } })
                 : null;
             const handoffs = StoredCloudMediaHandoffsSchema.safeParse(run.cloudMediaHandoffs ?? []);
+            const deployedSeo = run?.cloudJobKind === 'seo_crawl' && run.causeKind === 'trigger'
+                && run.causeTriggerKind === 'pluginEvent' ? readCloudSeoDeployment(run.triggerEvidenceEnvelope) : null;
             const gscTarget = run.cloudJobKind === 'gsc_sync'
                 ? AutomationCloudGscTargetSchema.safeParse(run.cloudGrowthTarget) : null;
             const seoTarget = run.cloudJobKind === 'seo_crawl' ? readCloudSeoCrawlTarget(run.cloudGrowthTarget) : null;
@@ -315,7 +334,7 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                             ? seoTarget?.siteId === run.cloudSiteId && seoPlacement?.placement.kind === 'cloud'
                                 && run.cloudScheduledPostId === null && run.cloudTeamId === null && handoffs.data?.length === 0
                             : run.cloudSiteId === null && run.cloudGrowthTarget === null)
-                && (manualSeo || (trigger?.enabled === true && trigger.deletedAt === null
+                && (manualSeo || deployedSeo !== null || (trigger?.enabled === true && trigger.deletedAt === null
                     && trigger.revision === scheduledCause?.causeTriggerRevision)));
             const socialCurrent = run.cloudJobKind !== 'social_publish' || (socialCause !== null
                 && (!manualSocial || (manualSocialRow?.value.automationId === run.automationId
@@ -366,7 +385,7 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                 attempt: run.attempt + 1, leaseExpiresAt };
             const claim: CloudAutomationClaim = seoTarget && seoPlacement
                 ? { ...base, jobKind: 'seo_crawl', siteId: seoTarget.siteId, seoTarget,
-                    placementRevision: seoPlacement.revision, schedule: scheduledCause }
+                    placementRevision: seoPlacement.revision, schedule: scheduledCause, deployment: deployedSeo }
                 : run.cloudJobKind === 'social_publish'
                     ? { ...base, ...socialCause!, jobKind: 'social_publish', siteId: run.cloudSiteId!,
                         ...(scheduledCause ? { triggerRevision: scheduledCause.causeTriggerRevision } : {}),

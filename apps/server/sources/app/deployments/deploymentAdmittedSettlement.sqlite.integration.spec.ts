@@ -10,6 +10,9 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { auth } from '@/app/auth/auth';
+import { createHostedGrowthStore } from '@/app/growth/growthStore';
+import { claimNextCloudAutomationRun } from '@/app/automations/automationCloudClaimService';
+import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -109,6 +112,38 @@ describe('admitted deployment settlement', () => {
             expectedRevision: admitted.revision, expectedTargetLinkRevision: 2,
             requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID() }, 'deploy')))
             .toMatchObject({ ok: false, error: 'machine_unavailable' });
+    });
+
+    it('admits one Cloud Growth crawl from a successful deploy when the site has no Machine assignment', async () => {
+        const f = await fixture();
+        const siteId = crypto.randomUUID();
+        await expect(createHostedGrowthStore(f.requester.id).createPlacement(siteId, { kind: 'cloud' }))
+            .resolves.toMatchObject({ ok: true });
+        const event = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded;
+        const automation = await db.automation.create({ data: {
+            name: 'Crawl deployed site', accountId: f.requester.id, templateCiphertext: '{}',
+            deploymentEnvironmentId: f.environment.id, cloudSiteId: siteId, cloudJobKind: 'seo_crawl',
+            cloudGrowthTarget: { jobKind: 'seo_crawl', siteId, baseUrl: 'https://site.example', maxPages: 2 },
+            triggers: { create: { kind: 'pluginEvent', eventPluginId: event.pluginId, eventLocalId: event.localId,
+                sourceSelectorId: crypto.randomUUID(), sourceContractVersion: 1,
+                observationTransport: 'checkpointedPull', definitionEnvelope: '{}' } },
+        } });
+        const admitted = await f.create();
+        if (!admitted.ok || !('deploymentId' in admitted)) throw new Error('Missing receipt');
+        const body = { serverId, environmentId: f.environment.id, deploymentId: admitted.deploymentId,
+            actionOperationId: f.input.actionOperationId, machineId: f.machineId, installationId: f.installationId };
+        expect(await inTx(tx => transitionDeploymentInTx(tx, f.requester.id,
+            f.sign({ ...body, expectedRevision: 1, kind: 'stage', state: 'running' })))).toMatchObject({ ok: true });
+        expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(0);
+        const settlement = f.sign({ ...body, expectedRevision: 2, kind: 'settle', state: 'succeeded', expectedTargetLinkRevision: 1 });
+        const settle = () => inTx(tx => transitionDeploymentInTx(tx, f.requester.id, settlement));
+        await expect(settle()).resolves.toMatchObject({ ok: true, state: 'succeeded' });
+        await expect(settle()).resolves.toMatchObject({ ok: true, state: 'succeeded' });
+        expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
+        await expect(claimNextCloudAutomationRun({ workerId: crypto.randomUUID() })).resolves.toMatchObject({
+            automationId: automation.id, requesterAccountId: f.requester.id, jobKind: 'seo_crawl', siteId,
+            deployment: { environmentId: f.environment.id, deploymentId: admitted.deploymentId, receiptRevision: 3 },
+        });
     });
 
     it('resolves one audience for each create, cancellation and settling operation while publishing both facts', async () => {

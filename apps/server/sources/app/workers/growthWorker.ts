@@ -157,10 +157,12 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         });
                         attemptSignal.throwIfAborted();
                         const { cloudCrawlRows, createCrawlRecord } = await import('@happier-dev/plugins-seo/hosted');
+                        const deployment = claim.deployment;
                         const rows = cloudCrawlRows(createCrawlRecord(claim.runId, {
-                            servingUrl: baseUrl, trigger: claim.schedule ? 'schedule' : 'manual',
-                            environmentId: null, deploymentId: null, receiptRevision: null,
-                            deploymentObservedAt: null, commitSha: null, startedAt, finishedAt: Date.now(),
+                            servingUrl: baseUrl, trigger: deployment ? 'deploy' : claim.schedule ? 'schedule' : 'manual',
+                            environmentId: deployment?.environmentId ?? null, deploymentId: deployment?.deploymentId ?? null,
+                            receiptRevision: deployment?.receiptRevision ?? null, deploymentObservedAt: deployment?.observedAt ?? null,
+                            commitSha: null, startedAt, finishedAt: Date.now(),
                         }, value));
                         return { ok: true as const, value, rows };
                     } catch (error) {

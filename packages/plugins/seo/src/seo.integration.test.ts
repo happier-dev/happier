@@ -190,16 +190,18 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
                 expect(ref.localId).toBe('deployment-succeeded/setup');
                 expect(input).toMatchObject({ v: 1, environmentId: 'production' });
                 expect(options.expectedExecutionOrigin).toEqual(executionOrigin);
-                return { result: { v: 1, sourceContractVersion: 1, sourceInstanceId: 'environment:production', displayLabel: 'Production', sourceConfig: input },
+                return { result: { v: 1, sourceContractVersion: 1, sourceInstanceId: 'environment:production', displayLabel: 'Production',
+                    sourceConfig: { ...(input as Record<string, JsonValue>), observingSince: 1 } },
                     executionOrigin };
             },
             async execute(ref: string, input: JsonValue) {
                 if (ref === 'workflow.events.list') {
-                    expect(input).toEqual({ machineId: 'history', serverId: 'server' });
+                    expect(input).toMatchObject({ machineId: 'history' });
                     return { machineId: 'history', events: [{ event: { identity: deploymentEvent },
                         setupAction: { identity: { ...deploymentEvent, localId: 'deployment-succeeded/setup' } },
                         observationBinding: { executionOrigin, materializationRef } }] };
                 }
+                if (ref === 'deployments.environments.get') return { ok: true, environment: { projectSourceId: 'source' } };
                 if (ref === 'workflow.trigger.add') {
                     const parsed = WorkflowTriggerAddRequestV1Schema.safeParse(input);
                     if (!parsed.success) throw new PluginError({ code: 'fixture_trigger_input_invalid', message: parsed.error.message });
@@ -1512,6 +1514,20 @@ describe('SEO daemon Actions', () => {
         await action('sites/remove', { siteId: site.id });
         expect(triggers.size).toBe(0);
         expect(await action('sites/list')).toMatchObject({ items: [] });
+    });
+
+    it('saves the Cloud crawl with the Environment that supplies successful deployment receipts', async () => {
+        const { baseUrl } = await siteFixture();
+        const { site, action, triggers } = await hostFixture(baseUrl, { cloudPlacement: true });
+        const serverId = 'srv_' + 'e'.repeat(32);
+        await action('sites/save', { id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history',
+            serverId, environmentId: 'production', crawlAfterDeploy: true, sitemapPageLimit: 2,
+            workspaceTarget: { machineId: 'history', directory: '/workspace' } });
+        expect([...triggers.values()]).toEqual([expect.objectContaining({
+            deploymentEnvironment: { serverId, projectSourceId: 'source', environmentId: 'production' },
+            cloudGrowth: { jobKind: 'seo_crawl', siteId: site.id, baseUrl: baseUrl + '/', maxPages: 2 },
+            trigger: expect.objectContaining({ eventRef: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded }),
+        })]);
     });
 
     it('saves a Cloud Search Console daily trigger with the selected consented credential', async () => {

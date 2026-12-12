@@ -142,6 +142,8 @@ export type AutomationRunAdmissionRequest = Readonly<{
     /** Current V3 manual retry identity, projected to the canonical occurrence key. */
     manualIdempotencyKey?: string;
     expectedCloudSeoTarget?: NonNullable<ReturnType<typeof readCloudSeoCrawlTarget>>;
+    /** Set only by the Home deployment receipt publisher, never by an Event observer. */
+    homeDeploymentEnvironmentId?: string;
     replyHandoff?: AutomationRunReplyHandoffAdmission;
     /** Host-authenticated PR correspondence, revalidated after the existing scoped lock. */
     scopedConversationTrigger?: AutomationConversationScopedTriggerRefV1 | Omit<AutomationConversationScopedTriggerRefV1, 'pullRequest'>;
@@ -267,6 +269,7 @@ const automationAdmissionDefinitionSelect = {
     id: true,
     accountId: true,
     cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGrowthTarget: true,
+    deploymentEnvironmentId: true,
     cloudDataViewId: true, cloudDataViewRevision: true,
     enabled: true,
     scopeSessionId: true,
@@ -512,11 +515,14 @@ function prepareAutomationRunAdmission(params: Readonly<{
             const target = readCloudSeoCrawlTarget(automation.cloudGrowthTarget);
             const scheduled = cause.kind === 'trigger' && cause.triggerKind === 'schedule';
             const expected = params.request.expectedCloudSeoTarget;
+            const deployed = cause.kind === 'trigger' && cause.triggerKind === 'pluginEvent'
+                && params.request.homeDeploymentEnvironmentId !== undefined
+                && automation.deploymentEnvironmentId === params.request.homeDeploymentEnvironmentId;
             if (expected && (!target || target.siteId !== expected.siteId
                 || target.baseUrl !== expected.baseUrl || target.maxPages !== expected.maxPages)) {
                 return { kind: 'ineligible', reason: 'seo_crawl_definition_changed' };
             }
-            if (!(scheduled || cause.kind === 'manual') || !target || target.siteId !== automation.cloudSiteId
+            if (!(scheduled || deployed || cause.kind === 'manual') || !target || target.siteId !== automation.cloudSiteId
                 || automation.cloudScheduledPostId !== null || automation.cloudTeamId !== null
                 || automation.cloudDataViewId !== null || automation.cloudDataViewRevision !== null) {
                 return { kind: 'ineligible', reason: 'definitionInvalid' };

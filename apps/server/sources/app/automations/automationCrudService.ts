@@ -2,6 +2,7 @@ import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/tea
 import { z } from 'zod';
 import { AutomationSessionLifecycleTriggerSchema, projectAutomationSessionLifecycleStructuralTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { isCloudDeploymentReceiptTriggerV1, isSuccessfulDeploymentReceiptEventV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { decodeStoredText, encodeStoredText } from '@/storage/storedContent';
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import type { AutomationActionTrigger } from '@happier-dev/protocol/automations/automationActionTriggerV1';
@@ -5503,9 +5504,13 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             throw new AutomationValidationError('Cloud Growth site is unavailable');
         }
         const schedule = triggerInputs[0]?.trigger;
+        const deploymentEnvironment = currentUpsert?.executionRecipe?.v === 2 ? currentUpsert.executionRecipe.deploymentEnvironment : undefined;
+        const hostedDeployment = schedule?.kind === 'pluginEvent' && deploymentEnvironment !== undefined
+            && currentDefinition?.deploymentEnvironmentId === deploymentEnvironment.environmentId
+            && isCloudDeploymentReceiptTriggerV1(schedule, deploymentEnvironment);
         const validTriggers = cloudGrowth.jobKind === 'seo_crawl'
             ? readCloudSeoCrawlTarget(cloudGrowth) !== null
-                && (triggerInputs.length === 0 || (triggerInputs.length === 1 && schedule?.kind === 'schedule'))
+                && (triggerInputs.length === 0 || (triggerInputs.length === 1 && (schedule?.kind === 'schedule' || hostedDeployment)))
             : triggerInputs.length === 1 && schedule?.kind === 'schedule'
                 && (cloudGrowth.jobKind !== 'social_publish' || schedule.schedule.kind === 'once');
         if (!isVerifiedCloudGrowthJobKind(cloudGrowth.jobKind) || !validTriggers) {
@@ -6424,9 +6429,19 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             const schedule = authoredTrigger?.kind === 'schedule' ? authoredTrigger.schedule : null;
             const scheduledAt = schedule?.kind === 'once' ? schedule.scheduledAt
                 : trigger?.kind === 'schedule' && trigger.scheduleKind === 'once' ? trigger.scheduledAt?.getTime() : null;
+            const deploymentEnvironment = params.input.executionRecipe?.v === 2 ? params.input.executionRecipe.deploymentEnvironment : undefined;
+            const hostedDeployment = authoredTrigger?.kind === 'pluginEvent' && deploymentEnvironment !== undefined
+                && isCloudDeploymentReceiptTriggerV1(authoredTrigger, deploymentEnvironment);
+            const retainedHostedDeployment = authoredTrigger === undefined && trigger?.kind === 'pluginEvent'
+                && existing.cloudJobKind === 'seo_crawl' && existing.deploymentEnvironmentId !== null
+                && (params.input.executionRecipe === undefined || deploymentEnvironment?.environmentId === existing.deploymentEnvironmentId)
+                && trigger.eventPluginId !== null && trigger.eventLocalId !== null && trigger.sourceContractVersion !== null
+                && isSuccessfulDeploymentReceiptEventV1({ sourceContractVersion: trigger.sourceContractVersion,
+                    eventRef: { pluginId: trigger.eventPluginId, localId: trigger.eventLocalId } });
             const validTriggers = cloudGrowth.jobKind === 'seo_crawl'
                 ? readCloudSeoCrawlTarget(cloudGrowth) !== null && (params.input.triggers.length === 0
-                    || (params.input.triggers.length === 1 && (authoredTrigger ?? trigger)?.kind === 'schedule'))
+                    || (params.input.triggers.length === 1 && ((authoredTrigger ?? trigger)?.kind === 'schedule'
+                        || hostedDeployment || retainedHostedDeployment)))
                 : params.input.triggers.length === 1 && params.input.removedTriggers.length === 0;
             if (!isVerifiedCloudGrowthJobKind(cloudGrowth.jobKind)
                 || !validTriggers

@@ -8,6 +8,7 @@ import { HAPPIER_CLOUD_TERMS_VERSION } from '../../auth/hostedTermsAcceptance.js
 import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema } from '../../automations/automationApiV3.js';
 import type { AutomationDefinitionDetail, AutomationDefinitionReconcileRequest, AutomationTriggerDetail, AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
+import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '../../deployments/deploymentReceiptEventsV1.js';
 import { getWorkflowStarterExamplesV1 } from '../../workflows/builtins/examples.js';
 import { resolveWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionResolverV1.js';
 import { createWorkflowTriggerActions, type WorkflowTriggerActionsDependencies } from './workflowTriggerActions.js';
@@ -236,6 +237,23 @@ it('admits a Cloud Search Console interval without a Machine assignment', async 
     secret: { resourceId: 'saved-gsc', revision: 1 } } as const;
   await actions.add({ target: { kind: 'inline', definition }, project, cloudGrowth, trigger });
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ cloudGrowth, assignments: [] }), undefined, undefined);
+});
+
+it('accepts a Cloud SEO trigger for the same Environment that supplies the succeeded receipt', () => {
+  const { succeeded, failed } = DEPLOYMENT_RECEIPT_EVENT_REFS_V1;
+  const deploymentEnvironment = { serverId: `srv_${'e'.repeat(32)}`, projectSourceId: 'source', environmentId: 'production' };
+  const event = { ...deploymentEventTrigger, eventRef: succeeded,
+    sourceConfig: { v: 1, serverId: deploymentEnvironment.serverId, environmentId: deploymentEnvironment.environmentId, observingSince: 1 },
+    observationTransport: { ...deploymentEventTrigger.observationTransport,
+      watcherMaterializationRef: { ...deploymentEventTrigger.observationTransport.watcherMaterializationRef, pluginId: succeeded.pluginId } } };
+  const request = { target: { kind: 'inline', definition }, project, deploymentEnvironment,
+    cloudGrowth: { jobKind: 'seo_crawl', siteId: 'site-one', baseUrl: 'https://site.example', maxPages: 2 },
+    inputs: { serverId: deploymentEnvironment.serverId, environmentId: deploymentEnvironment.environmentId }, trigger: event };
+  expect(WorkflowTriggerAddRequestV1Schema.safeParse(request).success).toBe(true);
+  expect(WorkflowTriggerAddRequestV1Schema.safeParse({ ...request, trigger: { ...event, eventRef: failed } }).success).toBe(false);
+  expect(WorkflowTriggerAddRequestV1Schema.safeParse({ ...request, deploymentEnvironment: {
+    ...deploymentEnvironment, environmentId: 'staging',
+  } }).success).toBe(false);
 });
 
 const capturedBackup = () => WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {},

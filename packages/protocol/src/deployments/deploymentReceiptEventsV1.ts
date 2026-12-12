@@ -13,6 +13,7 @@ import { ActionInputIssueSchema } from '../actions/executor/actionInputValidatio
 import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
 import { DeploymentEnvironmentRefV1Schema } from './deploymentEnvironmentRefV1.js';
 import type { AutomationPluginEventTrigger } from '../automations/automationTriggerProjectionV1.js';
+import type { AutomationPluginEventDefinitionTrigger, AutomationPluginEventEncryptedDefinitionTrigger } from '../automations/automationTriggerDefinition.js';
 import type { HealthCheckSubjectV1 } from './healthCheckSubjectV1.js';
 import { AutomationEventFilterV1Schema } from '../automations/automationEventFilterV1.js';
 import { AutomationEventSourceInstanceIdV1Schema } from '../automations/automationEventJsonBoundsV1.js';
@@ -178,6 +179,25 @@ export type DeploymentReceiptEventSourceConfigV1 = z.infer<typeof DeploymentRece
 export function isDeploymentReceiptEventSourceV1(source: Pick<AutomationPluginEventTrigger, 'eventRef' | 'sourceContractVersion'>): boolean {
   return source.sourceContractVersion === 1 && Object.values(DEPLOYMENT_RECEIPT_EVENT_REFS_V1).some(ref =>
     ref.pluginId === source.eventRef.pluginId && ref.localId === source.eventRef.localId);
+}
+
+export function isSuccessfulDeploymentReceiptEventV1(source: Pick<AutomationPluginEventTrigger, 'eventRef' | 'sourceContractVersion'>): boolean {
+  const { succeeded } = DEPLOYMENT_RECEIPT_EVENT_REFS_V1;
+  return source.sourceContractVersion === 1 && source.eventRef.pluginId === succeeded.pluginId
+    && source.eventRef.localId === succeeded.localId;
+}
+
+export function isCloudDeploymentReceiptTriggerV1(
+  trigger: Pick<AutomationPluginEventDefinitionTrigger, 'eventRef' | 'sourceContractVersion' | 'sourceConfig' | 'filter' |
+    'maximumObservationAgeMs' | 'preflightFilter' | 'overlapPolicy'>
+    | Pick<AutomationPluginEventEncryptedDefinitionTrigger, 'eventRef' | 'sourceContractVersion' | 'triggerDefinitionEnvelope'>,
+  environment: { serverId: string; environmentId: string },
+): boolean {
+  if (!('sourceConfig' in trigger) || !isSuccessfulDeploymentReceiptEventV1(trigger) || trigger.filter !== null || trigger.preflightFilter != null
+    || trigger.maximumObservationAgeMs !== null || trigger.overlapPolicy != null) return false;
+  const source = DeploymentReceiptEventSourceConfigV1Schema.safeParse(trigger.sourceConfig);
+  return source.success && source.data.serverId === environment.serverId
+    && source.data.environmentId === environment.environmentId && source.data.previewChildren !== true;
 }
 
 /** A receipt Event's saved source names its subject; this is no execution or lifecycle binding. */

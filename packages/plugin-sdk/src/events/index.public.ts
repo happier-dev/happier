@@ -63,9 +63,10 @@ export { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, BackupOutcomeEventV1ProtocolSch
 export type { MachineServiceObservationV1, WorktreeRemovedEventV1, WorktreeCreatedEventV1, GuardStoppedEventV1, ConnectedServiceQuotaEventV1, ConnectedServiceCredentialHealthEventV1, ProjectSetupSettledEventV1 } from './machineServices.js';
 
 export { SCM_WORKTREE_CREATE_ACTION_ID_V1, SCM_WORKTREE_REMOVE_ACTION_ID_V1, PROJECT_PREPARE_ACTION_ID_V1 } from './machineServices.js';
-export { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_PROMOTE_ACTION_ID_V1 } from './deploymentReceipts.js';
 export { MACHINE_OUTCOME_SUMMARY_PREFIX, machineOutcomeSummaryAddress, MACHINE_RESOURCES_OUTCOMES_READ_ACTION_ID_V1 } from './machineServices.js';
 export type { MachineResourceOutcomeV1 } from './machineServices.js';
 export { MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1, PROJECT_SCRIPT_FAILED_HOST_EVENT_V1,
     ProjectScriptFailedEventV1ProtocolSchema, PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from './machineServices.js';
 export type { ProjectScriptFailedObservationV1 } from './machineServices.js';
+export { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
+  DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from './deploymentReceipts.js';

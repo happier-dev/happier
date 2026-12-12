@@ -2,25 +2,27 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type PluginActionInputById } from '@happier-dev/plugin-sdk/actions';
-import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, PluginEventAutomationSetupResultV1Schema } from '@happier-dev/plugin-sdk/events';
+import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_EVENT_REFS_V1,
+    PluginEventAutomationSetupResultV1Schema } from '@happier-dev/plugin-sdk/events';
 import { GSC_SERVICE, SEO_PLUGIN_ID } from './seoActionIds.js';
 import { httpUrl, mutateHistory, readHistoryPlacement, readSite, removeTrigger, saveSiteInput, siteCollection, SITE_PAGE_LIMIT,
     triggerKinds, type Site, type SiteTriggers, type TriggerKind } from './sites.js';
 import { crawlAfterDeploy, dailySearchSync } from './workflow.js';
 
-type AddTrigger = PluginActionInputById['workflow.trigger.add'];
+type AddTrigger = Exclude<PluginActionInputById['workflow.trigger.add'], { observationOnly: unknown }>;
 
 function wantsTrigger(site: Site, kind: TriggerKind) {
     return kind === 'deploy' ? site.crawlAfterDeploy : site.syncGscDaily;
 }
 
-function triggerScope(site: Site, kind: TriggerKind) {
-    return kind === 'deploy' ? [site.serverId, site.environmentId, Boolean(site.indexNowKey)]
+function triggerScope(site: Site, kind: TriggerKind, cloud: boolean) {
+    return kind === 'deploy' ? [site.serverId, site.environmentId, Boolean(site.indexNowKey),
+        ...(cloud ? [site.baseUrl, site.sitemapPageLimit ?? site.noSitemapPageLimit] : [])]
         : [site.gscConnectedAccountId, site.gscProperty, site.cloudGscSecret];
 }
 
 async function addTrigger(kind: TriggerKind, site: Site, project: NonNullable<Site['workspaceTarget']>,
-    context: PluginInvocationContext, dailyCloud: boolean) {
+    context: PluginInvocationContext, cloud: boolean) {
     const { actions } = context.services;
     const { signal } = context;
     let input: AddTrigger;
@@ -35,17 +37,30 @@ async function addTrigger(kind: TriggerKind, site: Site, project: NonNullable<Si
             { v: 1, serverId: site.serverId, environmentId: site.environmentId }, { signal, expectedExecutionOrigin: binding.executionOrigin });
         if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
         const { sourceInstanceId, sourceContractVersion, sourceConfig, displayLabel } = PluginEventAutomationSetupResultV1Schema.parse(result);
+        const environmentId = site.environmentId!;
+        let hosted: Pick<AddTrigger, 'deploymentEnvironment' | 'cloudGrowth'> = {};
+        if (cloud) {
+            const environment = await actions.execute(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
+                { serverId: site.serverId, environmentId }, { signal });
+            if (isPluginActionApprovalRequestCreated(environment)) throw new PluginError({ code: 'approval_required' });
+            if (!environment.ok) throw new PluginError({ code: environment.error });
+            hosted = {
+                deploymentEnvironment: { serverId: site.serverId, projectSourceId: environment.environment.projectSourceId, environmentId },
+                cloudGrowth: { jobKind: 'seo_crawl', siteId: site.id, baseUrl: site.baseUrl,
+                    maxPages: site.sitemapPageLimit ?? site.noSitemapPageLimit },
+            };
+        }
         input = {
             project, executionTarget: { kind: 'detached_run' },
             display: { name: `Crawl after deploy · ${site.displayName}`, description: null },
             target: { kind: 'inline', definition: crawlAfterDeploy.definition },
-            inputs: { siteId: site.id, environmentId: site.environmentId, indexNowEnabled: Boolean(site.indexNowKey) },
+            inputs: { siteId: site.id, serverId: site.serverId, environmentId, indexNowEnabled: Boolean(site.indexNowKey) },
+            ...hosted,
             trigger: { kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId, sourceContractVersion, sourceConfig, displayLabel,
                 observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: binding.materializationRef },
                 filter: null, maximumObservationAgeMs: null },
         };
     } else {
-        const cloud = dailyCloud;
         if (cloud && !site.cloudGscSecret) throw new PluginError({ code: 'cloud_credential_missing' });
         input = {
             project, executionTarget: { kind: 'detached_run' },
@@ -64,7 +79,7 @@ async function addTrigger(kind: TriggerKind, site: Site, project: NonNullable<Si
     if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
     if (!result.triggerId) throw new PluginError({ code: 'seo_trigger_id_unavailable' });
     return { automationId: result.set.automationId, triggerId: result.triggerId,
-        ...(kind === 'daily' ? { placementKind: dailyCloud ? 'cloud' as const : 'machine' as const } : {}) };
+        placementKind: cloud ? 'cloud' as const : 'machine' as const };
 }
 
 export function saveSite(input: ReturnType<typeof saveSiteInput.parse>, context: PluginInvocationContext) {
@@ -120,7 +135,7 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
     const refs: SiteTriggers = { ...old?.workflowTriggers };
     const placement = site.crawlAfterDeploy || site.syncGscDaily || refs.deploy || refs.daily
         ? (await readHistoryPlacement(site.id, context)).placement : null;
-    const dailyCloud = placement?.placement.kind === 'cloud';
+    const cloud = placement?.placement.kind === 'cloud';
     const store = siteCollection(context);
     const save = (value: Site) => store.put({ ...value, ...(Object.keys(refs).length || old?.workflowTriggers ? { workflowTriggers: refs } : {}), updatedAt: now },
         { expectedRevision: previous?.revision ?? 'absent', signal: context.signal });
@@ -129,8 +144,8 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
         const removals = triggerKinds.filter((kind) => {
             const ref = refs[kind];
             return Boolean(ref && (!wantsTrigger(site, kind) || !isDeepStrictEqual(old?.workspaceTarget, project)
-                || !isDeepStrictEqual(old && triggerScope(old, kind), triggerScope(site, kind))
-                || (kind === 'daily' && (ref.placementKind ?? 'machine') !== (dailyCloud ? 'cloud' : 'machine'))));
+                || !isDeepStrictEqual(old && triggerScope(old, kind, cloud), triggerScope(site, kind, cloud))
+                || (ref.placementKind ?? 'machine') !== (cloud ? 'cloud' : 'machine')));
         });
         const settledRemovals = await Promise.allSettled(removals.map(async (kind) => {
             await removeTrigger(refs[kind]!, context);
@@ -143,7 +158,7 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
         if (project) {
             const additions = triggerKinds.filter((kind) => wantsTrigger(site, kind) && !refs[kind]);
             const settledAdditions = await Promise.allSettled(additions.map(async (kind) => {
-                refs[kind] = await addTrigger(kind, site, project, context, dailyCloud);
+                refs[kind] = await addTrigger(kind, site, project, context, cloud);
             }));
             for (const outcome of settledAdditions) {
                 if (outcome.status === 'rejected') throw outcome.reason;

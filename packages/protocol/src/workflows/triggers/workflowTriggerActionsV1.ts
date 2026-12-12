@@ -5,6 +5,7 @@ import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.
 import { ActionRefusalDiagnosticV1Schema } from '../../actions/actionRefusalDiagnostic.js';
 import { DeploymentBackupRunInputV1Schema } from '../../deployments/deploymentBackupActionsV1.js';
 import { DeploymentEnvironmentRefV1Schema } from '../../deployments/deploymentEnvironmentRefV1.js';
+import { isCloudDeploymentReceiptTriggerV1 } from '../../deployments/deploymentReceiptEventsV1.js';
 import { WorkflowDefinitionSavedByV1Schema } from '../workflowDefinitionV1.js';
 import { ArtifactSavedByPersonV1Schema } from '../../artifacts/artifactBinaryV1.js';
 import { ArtifactCallerAccessV1Schema } from '../../artifacts/artifactAccessV1.js';
@@ -332,21 +333,25 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
   trigger: SessionTriggerDefinitionInputV1Schema,
   managedGithubRepositoryId: z.optional(ManagedGithubRepositoryIdV1Schema),
   deployment: z.optional(AutomationDeploymentTriggerFilterV1Schema),
-  /** Destination custody for the dedicated Environment Deploy on push setup. */
+  /** Scope of the Environment action or hosted deployment receipt trigger. */
   deploymentEnvironment: z.optional(z.omit(DeploymentEnvironmentRefV1Schema, { previewRole: true })),
   actionApproval: z.optional(z.enum(['automatic', 'ask'])),
 }).check(z.superRefine((value, ctx) => {
-  if (value.cloudGrowth && (value.trigger.kind !== 'schedule'
-    || (value.cloudGrowth.jobKind === 'social_publish' && value.trigger.schedule.kind !== 'once')
+  const environment = value.deploymentEnvironment;
+  const hostedDeployment = value.cloudGrowth?.jobKind === 'seo_crawl' && value.trigger.kind === 'pluginEvent'
+    && value.deployment === undefined && environment !== undefined && isCloudDeploymentReceiptTriggerV1(value.trigger, environment);
+  const cloudSchedule = value.trigger.kind === 'schedule'
+    && (value.cloudGrowth?.jobKind !== 'social_publish' || value.trigger.schedule.kind === 'once');
+  if (value.cloudGrowth && ((!cloudSchedule && !hostedDeployment)
     || value.target?.kind !== 'inline' || !value.project)) {
-    ctx.addIssue({ code: 'custom', path: ['cloudGrowth'], message: 'Cloud Growth requires an inline schedule and an authoring project' });
+    ctx.addIssue({ code: 'custom', path: ['cloudGrowth'], message: 'Cloud Growth requires an inline schedule or eligible deployment receipt and an authoring project' });
   }
   if (value.deploymentEnvironment && (value.target?.kind !== 'inline' || value.trigger.kind !== 'pluginEvent'
-    || value.deployment === undefined || value.deploymentPreview !== undefined || value.lifetimeSession !== undefined
+    || (!hostedDeployment && value.deployment === undefined) || value.deploymentPreview !== undefined || value.lifetimeSession !== undefined
     || value.inputs?.serverId !== value.deploymentEnvironment.serverId
     || value.inputs?.environmentId !== value.deploymentEnvironment.environmentId)) {
     ctx.addIssue({ code: 'custom', path: ['deploymentEnvironment'],
-      message: 'Choose the same Environment as the Deploy on push destination' });
+      message: 'Choose the Environment used by this trigger' });
   }
   const usesInvocationPlacement = (value.workflow !== undefined || value.target?.kind === 'workflow')
     && value.trigger.kind === 'action' && !('consentFor' in value.trigger)

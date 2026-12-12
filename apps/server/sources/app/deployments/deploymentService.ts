@@ -853,13 +853,19 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         await publishDeploymentChangesInTx(tx, loaded, loaded.row.id, loaded.row.revision, undefined, false, accountIds);
     }
     const deploymentRevision = input.expectedRevision + 1;
+    const completion = projectDeploymentReceiptCompletionV1(currentState,
+        { state: input.state, settledAt, cancelRequestedAt: row.cancelRequestedAt },
+        deploymentRevision, now.getTime());
+    if (row.operation === 'deploy' && completion?.state === 'succeeded' && row.requestedByAccountId) {
+        const { admitCloudSeoDeployInTx } = await import('@/app/automations/automationEventAdmissionService');
+        await admitCloudSeoDeployInTx({ tx, requesterAccountId: row.requestedByAccountId,
+            environmentId: row.environmentId, deploymentId: row.id, targetLinkId: row.targetLinkId,
+            receiptRevision: completion.revision, observedAt: completion.occurredAt, now });
+    }
     await publishDeploymentChangesInTx(tx, loaded, loaded.row.id, deploymentRevision, row.id,
         !isDeepStrictEqual(projectDeploymentReceiptActivityV1(currentState),
             projectDeploymentReceiptActivityV1(input.state)), accountIds,
-        projectDeploymentReceiptCompletionV1(currentState,
-            { state: input.state, settledAt, cancelRequestedAt: row.cancelRequestedAt },
-            deploymentRevision, now.getTime()),
-        row.requestedByAccountId);
+        completion, row.requestedByAccountId);
     return receiptResult({ id: row.id, environmentId: row.environmentId, revision: deploymentRevision, state: input.state },
         environmentRevision, removeEnvironment && completeTeardown);
 }

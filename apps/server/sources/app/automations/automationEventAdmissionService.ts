@@ -7,7 +7,7 @@ import { projectPluginAutomationSubjectsV1 } from '@happier-dev/protocol/automat
 import { automationSubjectMatchesV1, projectAdmittedEventWorkflowSubjectV1, type WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { AutomationOverlapPolicyV1 } from '@happier-dev/protocol/automations/automationTriggerDefinition';
-import { isDeploymentReceiptEventSourceV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
+import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, DeploymentReceiptChangedEventV1Schema, isDeploymentReceiptEventSourceV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1, type AutomationOccurrenceKeyV1, type AutomationPluginEventOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -75,6 +75,43 @@ import { resolveAutomationPresetPoolSelections, type AutomationPresetPoolSelecti
 
 function encodeExecutionTriggerEvidence(evidence: AutomationRunPluginEventTriggerEvidenceV1): string {
     return createCanonicalJsonSigningInput(AutomationStoredContentEnvelopeV1Schema.parse({ t: "plain", v: evidence }));
+}
+
+/** Home's settled deployment receipt is the source for Cloud SEO occurrences. */
+export async function admitCloudSeoDeployInTx(params: {
+    tx: Tx; requesterAccountId: string; environmentId: string; deploymentId: string;
+    targetLinkId: string; receiptRevision: number; observedAt: number; now: Date;
+}) {
+    const { tx, requesterAccountId: accountId, now, environmentId, deploymentId, targetLinkId, receiptRevision, observedAt } = params;
+    const eventRef = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded;
+    const triggers = await tx.automationTrigger.findMany({
+        where: { enabled: true, deletedAt: null, kind: 'pluginEvent',
+            eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId, sourceContractVersion: 1,
+            automation: { accountId, deploymentEnvironmentId: environmentId, cloudJobKind: 'seo_crawl', enabled: true, deletedAt: null } },
+        select: { id: true, automationId: true, revision: true, sourceSelectorId: true, kind: true,
+            eventPluginId: true, eventLocalId: true },
+    });
+    if (triggers.length === 0) return;
+    const payload = DeploymentReceiptChangedEventV1Schema.parse({
+        environmentId, deploymentId, targetLinkId, receiptRevision, observedAt, state: 'succeeded', operation: 'deploy',
+    });
+    const results = await admitAutomationRunsTx({ tx, accountId, admissions: triggers.map(trigger => {
+        const triggerId = AutomationTriggerIdSchema.parse(trigger.id);
+        const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
+            eventRef, sourceSelectorId: trigger.sourceSelectorId ?? '',
+            occurrenceId: deploymentId, occurredAt: observedAt, payload,
+        });
+        return { automationId: trigger.automationId, now, homeDeploymentEnvironmentId: environmentId,
+            triggerEvidenceEnvelope: encodePlainAutomationOccurrenceEvidence(evidence),
+            cause: { kind: 'trigger' as const, triggerId, triggerRevision: trigger.revision, triggerKind: 'pluginEvent' as const,
+                occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }), occurredAt: observedAt,
+                evidence: { eventRef, sourceSelectorId: evidence.sourceSelectorId } } };
+    }) });
+    const entries: AutomationTriggerDispositionWrite[] = [];
+    for (const [index, result] of results.entries()) {
+        if (result) collectTriggerRunDisposition(entries, triggers[index]!, result);
+    }
+    await appendAutomationTriggerDispositionsInTx(tx, { accountId, observedAt: now, entries });
 }
 
 /** Enter the same durable Event admission owner with Home-authored status metadata.
