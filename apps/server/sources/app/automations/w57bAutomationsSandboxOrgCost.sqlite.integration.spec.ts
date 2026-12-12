@@ -129,6 +129,7 @@ describe("W57-B Server Automations P2029, SandboxLedger N+1 & SessionOrg Re-read
             event: {
                 endpointId,
                 sourceIdentity: "repo-1",
+                routingSourceInstanceId: "repo-1",
                 eventId: `evt-${randomUUID()}`,
                 occurredAt: Date.now(),
                 observationReceivedAt: Date.now(),

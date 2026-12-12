@@ -1,5 +1,5 @@
 import { readIndexedBundledDeclarationManifest } from '../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import { createPluginHttpFixture } from "@happier-dev/plugin-sdk/testing";
@@ -73,10 +73,12 @@ import { readStoredPluginManifestV2 } from "@/app/plugins/availability/currentDe
 import { createPluginAvailabilityOperations } from "@/app/plugins/availability/operations";
 import { registerAutomationEventRoutes } from "@/app/api/routes/automations/registerAutomationEventRoutes";
 import { registerAutomationV3Routes } from "@/app/api/routes/automations/registerAutomationV3Routes";
+import { registerPluginWebhookIngressRoute } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { validateCurrentPluginWebhookInvocationReferenceTxV1 } from "@/app/plugins/webhooks/claimStore";
 import { retargetPluginWebhookEndpointV1 } from "@/app/plugins/webhooks/endpointStore";
+import { setupSep3415WebhookSubscriptionV1 } from "@/app/plugins/webhooks/sep3415WebhookIngress";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
@@ -1095,6 +1097,7 @@ describe("Automation Event admission", () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-automation-event-admission-",
             initAuth: false,
+            initEncrypt: true,
             env: { HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID },
         });
     }, 120_000);
@@ -4282,7 +4285,7 @@ describe("Automation Event admission", () => {
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(31);
     });
 
-    it("rejoins a polled SEP-3415 Event after Home commits and the Machine loses the response", async () => {
+    it("rejoins a polled SEP-3415 Event after a lost response and replay through a signed webhook", async () => {
         const [
             { cliRoot, declareMachineMcpEvents, createMcpClientSep3415Transport, createSep3415EventObserverManager },
             { Client }, { Server }, { InMemoryTransport },
@@ -4293,7 +4296,7 @@ describe("Automation Event admission", () => {
             import("@modelcontextprotocol/sdk/inMemory.js"),
         ]);
         const source = { serverId: "release-server", eventName: "release.ready", input: { tag: "v1" } };
-        const descriptor = { name: source.eventName, delivery: ["poll"] } satisfies McpEventDefinitionV1;
+        const descriptor = { name: source.eventName, delivery: ["poll", "webhook"] } satisfies McpEventDefinitionV1;
         const declaration = declareMachineMcpEvents({
             sources: [{ id: source.serverId, title: "Release server", descriptors: [descriptor] }],
             cliRoot, version: PLUGIN_VERSION,
@@ -4332,6 +4335,13 @@ describe("Automation Event admission", () => {
 
         const app = createAuthenticatedTestApp();
         registerAutomationEventRoutes(app as never);
+        registerPluginWebhookIngressRoute(app as never, {
+            env: {
+                HAPPIER_FEATURE_PLUGINS__ENABLED: "1",
+                HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+            },
+            distributedAdmission: null,
+        });
         const remote = new Server({ name: "SEP-3415 fixture", version: "1" },
             { capabilities: { experimental: { [MCP_EVENTS_EXTENSION_ID]: {} } } });
         const client = new Client({ name: "Machine observer", version: "1" });
@@ -4413,6 +4423,43 @@ describe("Automation Event admission", () => {
             expect(frozen.recipe.triggerEvidence).toMatchObject({ t: "plain", v: { payload: {
                 trust: "untrustedExternalEvent", eventId, data: externalData,
             } } });
+
+            let providerSigningKey: Buffer | undefined;
+            const subscription = await setupSep3415WebhookSubscriptionV1({
+                accountId: ACCOUNT_ID,
+                ...selector,
+                serverId: source.serverId,
+                eventName: source.eventName,
+                inputArgs: source.input,
+                publicBaseUrl: "https://home.happier.example",
+                subscribe: async ({ signingSecret }) => {
+                    expect(signingSecret).toMatch(/^whsec_/u);
+                    providerSigningKey = Buffer.from(signingSecret.slice("whsec_".length), "base64");
+                    return { subscription: { id: "release-subscription" }, requiresMachineOnlySecret: false };
+                },
+            });
+            if (!providerSigningKey) throw new Error("Missing signing key in provider subscription");
+            const deliveryId = "release-delivery-1";
+            const signedAt = String(Math.floor(Date.now() / 1_000));
+            const cursor = "after-webhook-replay";
+            const body = JSON.stringify({ eventId, name: source.eventName, timestamp, data: externalData, cursor });
+            const signature = createHmac("sha256", providerSigningKey).update(`${deliveryId}.${signedAt}.${body}`).digest("base64");
+            const delivery = await app.inject({
+                method: "POST",
+                url: new URL(subscription.callbackUrl).pathname,
+                headers: {
+                    "content-type": "application/json",
+                    "webhook-id": deliveryId,
+                    "webhook-timestamp": signedAt,
+                    "webhook-signature": `v1,${signature}`,
+                },
+                payload: body,
+            });
+            expect(delivery.statusCode).toBe(202);
+            expect(await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: subscription.endpointId } }))
+                .toHaveProperty("routingPolicy.sep3415ReplayCursor", cursor);
+            expect(await db.automationRun.findMany({ where: { automationId: AUTOMATION_ID }, select: { id: true } }))
+                .toEqual([{ id: run.id }]);
         } finally {
             firstResponseLost.resolve();
             await manager.dispose();

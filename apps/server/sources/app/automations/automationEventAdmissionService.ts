@@ -1316,6 +1316,7 @@ export type VerifiedSep3415WebhookEventInputV1 = Readonly<{
     endpointId?: string;
     triggerId?: string;
     sourceIdentity: string;
+    routingSourceInstanceId: string;
     eventId: string;
     occurredAt: number;
     observationReceivedAt: number;
@@ -1500,7 +1501,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
         }
         if (
             triggerDefinition.data.webhookRoutingSourceInstanceId !== undefined
-            && triggerDefinition.data.webhookRoutingSourceInstanceId !== event.sourceIdentity
+            && triggerDefinition.data.webhookRoutingSourceInstanceId !== event.routingSourceInstanceId
         ) {
             firstSkipReason ??= "observationTargetChanged";
             continue;

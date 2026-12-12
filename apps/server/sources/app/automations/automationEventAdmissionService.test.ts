@@ -127,6 +127,7 @@ describe("SEP3415 event admission overlap parity (P1 #8)", () => {
                 endpointId: "ep-1",
                 triggerId,
                 sourceIdentity: "source-1",
+                routingSourceInstanceId: "source-1",
                 eventId: "evt-new-1",
                 occurredAt: now - 1_000,
                 observationReceivedAt: now,

@@ -232,7 +232,8 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
             accountId: params.endpoint.accountId,
             event: {
                 endpointId: params.endpoint.endpointId,
-                sourceIdentity: params.endpoint.sourceInstanceId,
+                sourceIdentity: untrustedEvent.sourceIdentity,
+                routingSourceInstanceId: params.endpoint.sourceInstanceId,
                 eventId: untrustedEvent.eventId,
                 occurredAt: parseEventOccurredAtMs(untrustedEvent.timestamp, now),
                 observationReceivedAt: now.getTime(),
@@ -364,7 +365,8 @@ export async function admitSep3415StandardWebhookV1(params: Readonly<{
         accountId: params.accountId,
         event: {
             triggerId: params.triggerId,
-            sourceIdentity: params.sourceIdentity,
+            sourceIdentity: untrustedEvent.sourceIdentity,
+            routingSourceInstanceId: params.sourceIdentity,
             eventId: untrustedEvent.eventId,
             occurredAt: parseEventOccurredAtMs(untrustedEvent.timestamp, now),
             observationReceivedAt: now.getTime(),
