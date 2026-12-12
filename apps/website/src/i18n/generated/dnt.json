@@ -78,6 +78,13 @@
       "`codex`"
     ]
   },
+  "agents.AGENTS.codex.faq.5.a": {
+    "dnt": [
+      "`In Codex Cloud`",
+      "`Where`",
+      "`Open in Codex`"
+    ]
+  },
   "agents.AGENTS.opencode.lead.0": {
     "dnt": [
       "`opencode`"

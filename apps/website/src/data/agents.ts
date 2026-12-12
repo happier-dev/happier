@@ -552,6 +552,10 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
                 q: 'Where do I configure it?',
                 a: 'Codex’s own configuration stays where Codex keeps it. Everything Happier adds — engine and mode selection, permission defaults, MCP servers, connected services — is documented on the Codex page in the Happier docs.',
             },
+            {
+                q: 'Can I start a session in Codex Cloud?',
+                a: 'In 0.3 development builds, choose `In Codex Cloud` under `Where`. A paired machine with an eligible ChatGPT sign-in relays messages and progress. Choose a GitHub.com checkout for the default environment or enter a saved environment ID. For approvals or remote cancellation, use `Open in Codex` in the session header.',
+            },
         ],
     },
     {

@@ -37,6 +37,8 @@
   "agents.AGENTS.codex.faq.3.a": "Yes. Each agent is its own process; Happier lists their sessions side by side, collects their permission requests in one inbox, and routes a notification tap to the session that raised it.",
   "agents.AGENTS.codex.faq.4.q": "Where do I configure it?",
   "agents.AGENTS.codex.faq.4.a": "Codex’s own configuration stays where Codex keeps it. Everything Happier adds — engine and mode selection, permission defaults, MCP servers, connected services — is documented on the Codex page in the Happier docs.",
+  "agents.AGENTS.codex.faq.5.q": "Can I start a session in Codex Cloud?",
+  "agents.AGENTS.codex.faq.5.a": "In 0.3 development builds, choose `In Codex Cloud` under `Where`. A paired machine with an eligible ChatGPT sign-in relays messages and progress. Choose a GitHub.com checkout for the default environment or enter a saved environment ID. For approvals or remote cancellation, use `Open in Codex` in the session header.",
   "agents.AGENTS.opencode.h1": "Open-source app for OpenCode",
   "agents.AGENTS.opencode.standfirst": "OpenCode is open source. Happier is open source, MIT-licensed and self-hostable. Neither of them needs a server you do not control.",
   "agents.AGENTS.opencode.lead.0": "OpenCode reaches its own interface through its own attach flow, with no multiplexer in the picture and nothing to enable first — the session Happier started is the session `opencode` reattaches to, and the app keeps taking messages while a terminal is sitting on it.",
