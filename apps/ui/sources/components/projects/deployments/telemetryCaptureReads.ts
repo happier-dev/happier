@@ -357,6 +357,7 @@ export function createTelemetryCaptureReads(
   environment: TelemetryCaptureEnvironment,
   readReceipts?: TelemetryReceiptsRead,
 ) {
+  const address = { serverId: environment.serverIdentityId, environmentId: environment.environmentId };
   const call = async (
     actionId: TelemetryCaptureActionId,
     input: unknown,
@@ -391,6 +392,7 @@ export function createTelemetryCaptureReads(
   const window = (since: number, until: number) => ({ since, until });
   return {
     targetMachineId: environment.collectorMachineId,
+    analyticsViewSource: environment.worktree ? null : { scope: environment.scope, address },
     supportsProductPrivacyActions: !environment.worktree,
     analyticsLiveReference(): PluginUiTelemetryCaptureReadReferenceV1 | null {
       if (environment.worktree) return null;
@@ -583,8 +585,7 @@ export function createTelemetryCaptureReads(
      */
     async analytics<K extends TelemetryAnalyticsRead>(kind: K, input: TelemetryAnalyticsInput<K>, signal?: AbortSignal): Promise<TelemetryAnalyticsResult<K>> {
       if (environment.worktree) throw new HappyError('telemetry_unavailable', false, { code: 'telemetry_unavailable' });
-      const raw = await call(TELEMETRY_ANALYTICS_ACTION_IDS[kind],
-        { ...input, serverId: environment.serverIdentityId, environmentId: environment.environmentId }, signal);
+      const raw = await call(TELEMETRY_ANALYTICS_ACTION_IDS[kind], { ...input, ...address }, signal);
       const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1[kind].result.safeParse(raw);
       if (!parsed.success) throw new HappyError('telemetry_unavailable', false, { code: 'telemetry_unavailable' });
       return parsed.data as TelemetryAnalyticsResult<K>;
@@ -707,6 +708,7 @@ export function createHostedAnalyticsReads(
   }
   return {
     targetMachineId: '',
+    analyticsViewSource: { scope: environment.scope, address },
     supportsProductPrivacyActions: true,
     statusReference: () => null,
     listReference: () => null,

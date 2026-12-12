@@ -555,6 +555,9 @@ const ru: Shared_deploymentTelemetryTranslations.Copy = {
     reading: 'Чтение аналитики продукта',
     actions: {
       more: 'Другие действия аналитики',
+      createView: 'Создать представление данных',
+      viewCreated: 'Представление данных создано',
+      viewCreateFailed: 'Не удалось создать представление данных',
       exportEvents: 'Экспортировать события',
       exportTitle: 'Экспорт событий',
       exportComplete: ({ count }) => `Экспортировано: ${count} ${pluralRu(count, 'событие', 'события', 'событий')}.`,

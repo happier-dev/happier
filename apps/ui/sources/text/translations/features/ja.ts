@@ -547,6 +547,9 @@ const ja: Shared_deploymentTelemetryTranslations.Copy = {
     reading: 'プロダクト分析を読み込み中',
     actions: {
       more: 'その他の分析アクション',
+      createView: 'データビューを作成',
+      viewCreated: 'データビューを作成しました',
+      viewCreateFailed: 'データビューを作成できませんでした',
       exportEvents: 'イベントをエクスポート',
       exportTitle: 'イベントをエクスポート',
       exportComplete: ({ count }) => (count === 1 ? '1 件のイベントをエクスポートしました。' : `${count} 件のイベントをエクスポートしました。`),

@@ -1,8 +1,9 @@
 import * as React from 'react';
-import { SavedDatabaseQueryReadResultV1Schema, type SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
+import { SavedDatabaseQueryReadResultV1Schema, type AnalyticsViewDefinitionInputV1, type SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID, ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import {
   Action,
   Button,
@@ -477,6 +478,7 @@ export function SavedQueryMenu(
   props: Readonly<{ targetKey: string; onShare(): void; onEditDefaults(): void; onNew(): void }>,
 ) {
   const t = usePluginTranslation();
+  const host = usePluginHostApi();
   const instance = useWorkbenchInstance();
   const { saved, badge, adoptSaved } = useDatabaseSavedQuery(props.targetKey);
   const [open, setOpen] = React.useState(false);
@@ -488,6 +490,28 @@ export function SavedQueryMenu(
   const attests = canAttestSavedQuery(saved);
   const exact = badge !== 'edited';
   const input = projectNativeJsonValueForTransport(savedQueryRef(saved));
+  const viewInput = projectNativeJsonValueForTransport({
+    title: saved.label,
+    source: { kind: 'database-query', savedQuery: savedQueryRef(saved) },
+    presentation: { kind: 'table' },
+  } satisfies AnalyticsViewDefinitionInputV1);
+  const settleView = (value: PluginUiActionControlExecution) => {
+    const settled = projectPluginActionControlExecutionV1(value, t);
+    if (isPluginActionConfirmationDeclined(settled)) return;
+    if (settled.status !== 'success') {
+      setExecution(settled);
+      return;
+    }
+    const pending = isPluginActionApprovalRequestCreated(settled.result);
+    if (!pending && !ArtifactActionOutputSchemasV1['artifact.create'].safeParse(settled.result).success) {
+      setExecution(projectPluginActionRejectionV1(new TypeError('The Data View receipt was not readable.'), t));
+      return;
+    }
+    setOpen(false);
+    void host.notify(pending
+      ? t('plugins.database.savedQuery.viewApprovalPending', 'Sent for approval')
+      : t('plugins.database.savedQuery.viewCreated', 'Data View created')).catch(() => undefined);
+  };
   const settle = (value: PluginUiActionControlExecution) => {
     const settled = settleQuery(value, t);
     if (settled.kind === 'failed') {
@@ -512,6 +536,14 @@ export function SavedQueryMenu(
       sheet={{ title: saved.label }}
     >
       <Stack gap="small">
+        {exact ? (
+          <Action.Control
+            action={{ pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.create }}
+            variant="plain"
+            title={t('plugins.database.savedQuery.createView', 'Create Data View')}
+            controller={{ prepare: () => ({ input: viewInput }), onSettled: settleView }}
+          />
+        ) : null}
         {attests && exact && saved.status === 'draft' ? (
           <Action.Control
             action={SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1}

@@ -462,7 +462,7 @@ const dataViewsHTML = `<div class="dbv">
   <div class="dbv__text" data-quiet>
     <ul class="ed-spot__pts">
       <li>Save parameterized queries in Database Workbench and open them from the Databases rail. An editor with write access to the database can mark a reviewed revision <strong>Verified</strong>; any later edit creates a new <strong>Draft</strong> revision so unreviewed SQL never inherits the badge.</li>
-      <li>Publish a Verified query as a bounded Data View on a Work Board and allow agents to read that view through built-in Actions—no separate MCP server and no unrestricted database access.</li>
+      <li>Choose Create Data View from the saved query’s menu, add the View to a Work Board, and allow agents to read it through built-in Actions—no separate MCP server and no unrestricted database access.</li>
       <li>Schedule a Board digest on your Machine to deliver a readable snapshot of supported widgets with values and sources, or publish a consented read-only Cloud view for supported PostgreSQL, MySQL, or hosted Analytics sources.</li>
     </ul>
     <p class="dbv__links"><a class="ed-quiet" href="/features/boards#widgets">See Work Boards <span class="arrow" aria-hidden="true">→</span></a></p>

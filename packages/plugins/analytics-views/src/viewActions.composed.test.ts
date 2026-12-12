@@ -224,7 +224,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
         }
     });
 
-    it('chooses the owned Saved View for a Board and reads it under the viewer’s identity', async () => {
+    it('creates a Home-backed Saved View without a Machine and reads it under the viewer’s identity', async () => {
         const boardBoundary = createWorkBoardArtifactBoundary([createWorkBoardV1({ id: surface.owner.boardId, name: 'Product' })]);
         const boardStore = createWorkBoardArtifactPortV1({ ...boardBoundary.transport, ...boardBoundary.forAccount(surface.accountId) });
         const boards = createWorkBoardWidgetActionPortV1(boardStore);
@@ -296,6 +296,8 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
         }
         try {
             const owner = bindRequester(surface.accountId);
+            expect(registeredPlugin.manifest.contributes.actions?.find(action => action.id === ANALYTICS_VIEW_ACTION_IDS.create)?.execution)
+                .toMatchObject({ target: 'account', invokingUi: true });
             await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.create, {
                 title: 'Visits', source: productSource, presentation,
             }, owner)).resolves.toMatchObject({ artifactId });

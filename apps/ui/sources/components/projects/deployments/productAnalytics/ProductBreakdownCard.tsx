@@ -12,6 +12,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
+import { isProductViewBreakdown, type ProductViewBreakdown } from './productAnalyticsReads';
 import { showDeploymentSheet } from '../deploymentSheet';
 import { telemetryCaptureFailure } from '../telemetryCaptureReads';
 import {
@@ -126,6 +127,8 @@ export function ProductBreakdownCard(
     card: CardDefinition;
     breakdowns: ProductBreakdowns;
     readBreakdown?: ReadProductBreakdown;
+    onCreateView?: (segment: ProductViewBreakdown) => void;
+    createViewBusy?: boolean;
     filters: readonly ProductFilter[];
     onFilter: (filter: ProductFilter) => void;
     impact: Readonly<{
@@ -147,7 +150,7 @@ export function ProductBreakdownCard(
   );
   const { readBreakdown } = props;
   const compare = props.impact !== null;
-  const [loaded, setLoaded] = React.useState<{ segment: ProductBreakdownSegment; list: ProductBreakdownList } | null>(null);
+  const [loaded, setLoaded] = React.useState<{ read: ReadProductBreakdown; segment: ProductBreakdownSegment; list: ProductBreakdownList } | null>(null);
   const [failure, setFailure] = React.useState<{ segment: ProductBreakdownSegment; code: string } | null>(null);
   const [retry, setRetry] = React.useState<{ read: ReadProductBreakdown | undefined; segment: ProductBreakdownSegment } | null>(null);
   React.useEffect(() => {
@@ -155,7 +158,7 @@ export function ProductBreakdownCard(
     const controller = new AbortController();
     readBreakdown(segment, controller.signal, retry?.read === readBreakdown && retry.segment === segment)?.then((list) => {
       if (controller.signal.aborted) return;
-      setLoaded({ segment, list });
+      setLoaded({ read: readBreakdown, segment, list });
       setFailure(null);
     }, (error: unknown) => {
       if (!controller.signal.aborted) setFailure({ segment, code: telemetryCaptureFailure(error).code });
@@ -164,6 +167,10 @@ export function ProductBreakdownCard(
   }, [readBreakdown, compare, segment, retry]);
   const pending = readBreakdown && loaded?.segment !== segment && failure?.segment !== segment;
   const list = readBreakdown && loaded?.segment === segment ? loaded.list : card.list(props.breakdowns, segment);
+  const onCreateView = props.onCreateView;
+  const createView = onCreateView && !compare && isProductViewBreakdown(segment)
+    && loaded?.read === readBreakdown && loaded?.segment === segment && failure?.segment !== segment
+    ? () => onCreateView(segment) : undefined;
   const dimension = card.dimension(segment);
   const active = dimension
     ? (props.filters.find((filter) => filter.dimension === dimension) ?? null)
@@ -310,6 +317,16 @@ export function ProductBreakdownCard(
               ))}
       </View>
       <View style={styles.footer}>
+        {createView ? (
+          <TextLinkButton
+            testID={`${props.testID}.createView`}
+            tone="quiet"
+            size="meta"
+            disabled={props.createViewBusy}
+            onPress={createView}
+            label={t('deploymentTelemetry.product.actions.createView')}
+          />
+        ) : null}
         {!props.impact && (list.total === null || list.total > rowSlots) ? (
           <TextLinkButton
             testID={`${props.testID}.all`}
@@ -746,7 +763,7 @@ const styles = StyleSheet.create((theme) => ({
     fontVariant: ['tabular-nums'],
   },
   pillRegressed: { backgroundColor: theme.colors.state.warning.background },
-  footer: { minHeight: 24, justifyContent: 'center' },
+  footer: { minHeight: 24, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: theme.space.s8 },
   // One row slot less the card's gap above it, so the mix and a row are interchangeable; a legend that wraps (a phone's
   // before and after shares) takes the second line it needs.
   mix: { gap: theme.space.s6, minHeight: ROW_HEIGHT_PX - theme.space.s8, justifyContent: 'center' },

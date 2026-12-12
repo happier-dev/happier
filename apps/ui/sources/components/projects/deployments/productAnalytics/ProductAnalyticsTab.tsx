@@ -1,11 +1,16 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { createCoalescedScheduler, type CoalescedScheduler } from '@happier-dev/plugin-sdk/async';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
+import type { AnalyticsViewDefinitionInputV1 } from '@happier-dev/database-protocol/v1';
 
 import { useDestinationParamsSelector } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMachineServiceResource, type MachineResourceClientFactory } from '@/components/machines/resources/useMachineServiceResource';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { createFrontDoorUiActionExecutor, readActionApprovalRequestCreatedError } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { t } from '@/text';
 import { canDownloadWebFile, downloadWebFile } from '@/sync/runtime/files/downloadWebFile';
 import type { NativeCacheFileShareResult } from '@/sync/runtime/files/nativeCacheFileSink';
 import { formatActionFailureDetails } from '@/utils/errors/alertActionFailure';
@@ -31,6 +36,9 @@ import {
   deleteProductFunnel,
   exportProductEvents,
   projectProductLive,
+  productTrendInput,
+  productViewBreakdownInput,
+  type ProductViewChoice,
   readProductAnalytics,
   readProductBreakdown,
   readProductEventNames,
@@ -61,6 +69,7 @@ const RETENTION_READING: ProductRetentionState = Object.freeze({ kind: 'reading'
 const LIVE_PROJECTION = { decode: ({ bytes }: { bytes: Uint8Array }) => readProductLiveSnapshot(bytes) };
 
 type Read = Awaited<ReturnType<typeof readProductAnalytics>> & Readonly<{
+  source: TelemetryCaptureReads;
   selection: { now: number; windowMs: number; filters: readonly ProductFilter[] };
 }>;
 
@@ -200,7 +209,7 @@ export function ProductAnalyticsTab(
         ...query, lastEventAt, collectorReadiness: selection.collectorReadiness, signal,
       });
       if (signal.aborted) return;
-      setRead({ ...next, selection: query });
+      setRead({ ...next, source: reads, selection: query });
       setFailure(null);
     } catch (error) {
       if (!signal.aborted) {
@@ -311,6 +320,36 @@ export function ProductAnalyticsTab(
     },
     [reads],
   );
+  const authoringSource = reads.analyticsViewSource;
+  const currentSelection = read?.source === reads && read.selection.filters === filters
+    && read.selection.windowMs === windowMs ? read.selection : null;
+  const onCreateView = React.useCallback(async (choice: ProductViewChoice) => {
+    if (!currentSelection || !authoringSource || lifetime?.isCurrent() === false) return;
+    const { scope, address } = authoringSource;
+    const execute = createFrontDoorUiActionExecutor(undefined, { serverId: scope.serverId, expectedAccountId: scope.accountId });
+    const definition = {
+      title: choice.kind === 'trend' ? t(`deploymentTelemetry.product.metrics.${choice.metric}`)
+        : t(`deploymentTelemetry.product.cards.segments.${choice.segment}`),
+      source: {
+        kind: 'product-analytics',
+        ...(reads.targetMachineId ? { collectorMachineId: reads.targetMachineId } : {}),
+        query: choice.kind === 'trend'
+          ? { operation: 'trend', input: { ...productTrendInput(currentSelection, choice.metric), ...address } }
+          : { operation: 'breakdown', input: { ...productViewBreakdownInput(currentSelection, choice.segment), ...address } },
+      },
+      presentation: { kind: 'chart', measure: choice.kind === 'trend' && choice.metric === 'pageviews' ? 'events' : 'uniqueActors' },
+    } satisfies AnalyticsViewDefinitionInputV1;
+    try {
+      ArtifactActionOutputSchemasV1['artifact.create'].parse(await execute(ACTION_INVOKE_ACTION_ID_V1, {
+        action: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.create },
+        input: definition,
+      }));
+      return 'saved' as const;
+    } catch (error) {
+      if (readActionApprovalRequestCreatedError(error)) return 'approval' as const;
+      throw error;
+    }
+  }, [authoringSource, currentSelection, lifetime, reads.targetMachineId]);
   const kpis = React.useMemo(() => read && funnel ? [...read.data.kpis, funnel.kpi] : null, [read, funnel]);
   const liveNow = hasHostedUpdates ? hostedLive : live?.value ?? null;
   // One page object per real change: a Live now tick replaces only `live`, so the view's other inputs keep identity.
@@ -342,6 +381,7 @@ export function ProductAnalyticsTab(
       onSelectFunnel={onSelectFunnel}
       onExportEvents={reads.supportsProductPrivacyActions ? onExportEvents : null}
       onDeleteActor={canDeleteActor && reads.supportsProductPrivacyActions ? onDeleteActor : null}
+      onCreateView={authoringSource && currentSelection ? onCreateView : undefined}
       retention={retentionState}
       onRetentionRetry={onRetentionRetry}
       endpoint={props.endpoint}

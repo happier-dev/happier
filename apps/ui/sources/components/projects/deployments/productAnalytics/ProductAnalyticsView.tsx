@@ -32,6 +32,7 @@ import {
   ProductBreakdownCard,
   type ReadProductBreakdown,
 } from './ProductBreakdownCard';
+import type { ProductViewBreakdown, ProductViewChoice } from './productAnalyticsReads';
 import { formatProductWindow } from './productAnalyticsFormat';
 import {
   removeProductFilter,
@@ -88,6 +89,7 @@ export type ProductAnalyticsViewProps = Readonly<{
   now: number;
   filters: readonly ProductFilter[];
   onFiltersChange: (filters: readonly ProductFilter[]) => void;
+  onCreateView?: (choice: ProductViewChoice) => Promise<'saved' | 'approval' | undefined>;
   readBreakdown?: ReadProductBreakdown;
   /** `telemetry.events.names.list`, read on demand only when the Funnel editor opens. */
   readEventNames?: (signal: AbortSignal) => Promise<readonly string[]>;
@@ -149,13 +151,41 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
   const [moreOpen, setMoreOpen] = React.useState(false);
   const [actionBusy, setActionBusy] = React.useState(false);
   const actionBusyRef = React.useRef(false);
-  const { readImpact, onFiltersChange, filters, onOpenRelease, onExportEvents, onDeleteActor } = props;
+  const { readImpact, onFiltersChange, filters, onOpenRelease, onExportEvents, onDeleteActor, onCreateView } = props;
+  const viewMetric = impactState.kind === 'closed' && (metric === 'pageviews' || (metric === 'visitors' && props.data?.actorsAvailable))
+    ? metric : null;
 
-  const hasMoreActions = Boolean(onExportEvents || onDeleteActor);
+  const hasMoreActions = Boolean(onExportEvents || onDeleteActor || (onCreateView && viewMetric));
+  const createView = React.useCallback(async (choice: ProductViewChoice) => {
+    if (!onCreateView || actionBusyRef.current) return;
+    actionBusyRef.current = true;
+    setActionBusy(true);
+    try {
+      const result = await onCreateView(choice);
+      if (result === 'saved') Modal.alert(t('deploymentTelemetry.product.actions.viewCreated'));
+      if (result === 'approval') Modal.alert(t('approvalRequested.title'), t('approvalRequested.description'));
+    } catch (error) {
+      const { code } = telemetryCaptureFailure(error);
+      if (!isActionApprovalDeclinedErrorCode(code)) {
+        Modal.alert(t('deploymentTelemetry.product.actions.viewCreateFailed'), code);
+      }
+    } finally {
+      actionBusyRef.current = false;
+      setActionBusy(false);
+    }
+  }, [onCreateView]);
+  const createBreakdownView = React.useCallback(
+    (segment: ProductViewBreakdown) => createView({ kind: 'breakdown', segment }),
+    [createView],
+  );
   const onSelectMoreAction = React.useCallback(
     async (id: string) => {
       setMoreOpen(false);
       if (actionBusyRef.current) return;
+      if (id === 'create-view' && viewMetric) {
+        await createView({ kind: 'trend', metric: viewMetric });
+        return;
+      }
       if (id === 'export' && onExportEvents) {
         actionBusyRef.current = true;
         setActionBusy(true);
@@ -215,7 +245,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
         }
       }
     },
-    [onExportEvents, onDeleteActor],
+    [onExportEvents, onDeleteActor, createView, viewMetric],
   );
   const moreMenu = hasMoreActions ? (
     <View ref={moreAnchorRef} collapsable={false}>
@@ -232,6 +262,13 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
           open
           onOpenChange={setMoreOpen}
           items={[
+            ...(onCreateView && viewMetric
+              ? [{
+                  id: 'create-view',
+                  testID: `${testID}.more.createView`,
+                  title: t('deploymentTelemetry.product.actions.createView'),
+                } satisfies DropdownMenuItem]
+              : []),
             ...(onExportEvents
               ? [
                   {
@@ -689,6 +726,8 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
                 card={card}
                 breakdowns={ready.breakdowns}
                 readBreakdown={props.readBreakdown}
+                onCreateView={onCreateView && impactState.kind === 'closed' && ready.actorsAvailable ? createBreakdownView : undefined}
+                createViewBusy={actionBusy}
                 filters={filters}
                 onFilter={onFilter}
                 locale={locale}

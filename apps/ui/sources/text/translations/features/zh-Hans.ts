@@ -546,6 +546,9 @@ const zhHans: Shared_deploymentTelemetryTranslations.Copy = {
     reading: '正在读取产品分析',
     actions: {
       more: '更多分析操作',
+      createView: '创建数据视图',
+      viewCreated: '数据视图已创建',
+      viewCreateFailed: '无法创建数据视图',
       exportEvents: '导出事件',
       exportTitle: '导出事件',
       exportComplete: ({ count }) => (count === 1 ? '已导出 1 个事件。' : `已导出 ${count} 个事件。`),

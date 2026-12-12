@@ -169,6 +169,9 @@ type ProductCopy = Readonly<{
   reading: string;
   actions: Readonly<{
     more: string;
+    createView: string;
+    viewCreated: string;
+    viewCreateFailed: string;
     exportEvents: string;
     exportTitle: string;
     exportComplete: (p: Count) => string;
@@ -660,6 +663,9 @@ const en: Copy = {
     reading: 'Reading product analytics',
     actions: {
       more: 'More analytics actions',
+      createView: 'Create Data View',
+      viewCreated: 'Data View created',
+      viewCreateFailed: 'Couldn’t create Data View',
       exportEvents: 'Export events',
       exportTitle: 'Export events',
       exportComplete: ({ count }) => (count === 1 ? 'Exported 1 event.' : `Exported ${count} events.`),

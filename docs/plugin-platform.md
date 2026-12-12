@@ -2830,6 +2830,11 @@ unreleased 0.3 author-contract extension: matching Protocol, SDK, plugin and UI
 readers reload together; older strict development readers reject it. Omission
 retains the existing relay behavior. No wire epoch or persisted format changes.
 
+In 0.3 development, the Analytics Views Create Action uses this placement for
+Saved Queries and Product Analytics. It records the saved query revision or the
+Product query and its displayed selection through the existing Account Artifact
+Action. Creating a View of a Home source requires a reachable Home.
+
 Workflow Session Habits and Session Info read retained PR links through the
 Channels Account Action `session-pull-request-links-v1` in 0.3 development
 source. The invoking app reads the exact Session's bindings from the Home

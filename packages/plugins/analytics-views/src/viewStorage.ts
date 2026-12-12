@@ -20,7 +20,7 @@ import {
     ANALYTICS_VIEW_HOSTED_REQUIRES_VERIFIED_REVISION_V1,
     type AnalyticsViewHostedConsentResultV1Schema,
     isDatabaseQueryAnalyticsViewV1,
-    type AnalyticsViewDefinitionInputV1, type AnalyticsViewHostedConsentInputV1, type AnalyticsViewHostedTrustRefusalV1,
+    type AnalyticsViewHostedConsentInputV1, type AnalyticsViewHostedTrustRefusalV1,
     type AnalyticsViewUpdateInputV1, type AnalyticsViewUpdateResultV1,
 } from './viewContract.js';
 
@@ -28,13 +28,6 @@ type ViewStorageContext = Readonly<{
     services: Readonly<{ actions: Pick<ActionsService, 'execute'> }>;
     signal: AbortSignal;
 }>;
-
-export function createAnalyticsView(
-    context: ViewStorageContext,
-    definition: AnalyticsViewDefinitionInputV1,
-) {
-    return context.services.actions.execute('artifact.create', encodeAnalyticsViewArtifact(definition), { signal: context.signal });
-}
 
 export function listAnalyticsViews(context: ViewStorageContext, selection: Readonly<{
     audience?: 'received';

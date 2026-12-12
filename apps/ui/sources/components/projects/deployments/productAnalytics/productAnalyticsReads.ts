@@ -177,6 +177,14 @@ function analyticsSelection(input: ProductSelection) {
   };
 }
 
+export function productTrendInput(selection: ProductSelection, metric: 'visitors' | 'pageviews') {
+  return {
+    ...analyticsSelection(selection),
+    bucketMs: productBucketMs(selection.windowMs),
+    ...(metric === 'pageviews' ? { event: PAGEVIEW } : {}),
+  };
+}
+
 const EMPTY_BREAKDOWN: ProductBreakdownList = Object.freeze({ rows: [], total: 0 });
 const BREAKDOWN_DIMENSION = {
   top: { kind: 'path' },
@@ -190,6 +198,23 @@ const BREAKDOWN_DIMENSION = {
   browser: { kind: 'browser' },
   os: { kind: 'os' },
 } as const satisfies Record<ProductBreakdownSegment, Dimension | null>;
+
+export type ProductViewBreakdown = Exclude<ProductBreakdownSegment, 'events' | 'properties'>;
+export type ProductViewChoice =
+  | { kind: 'trend'; metric: 'visitors' | 'pageviews' }
+  | { kind: 'breakdown'; segment: ProductViewBreakdown };
+
+export function isProductViewBreakdown(segment: ProductBreakdownSegment): segment is ProductViewBreakdown {
+  return segment !== 'events' && segment !== 'properties';
+}
+
+function breakdownInput(input: ProductSelection, dimension: Dimension): TelemetryAnalyticsInput<'breakdown'> {
+  return { ...analyticsSelection(input), dimension, limit: ROWS + 1 };
+}
+
+export function productViewBreakdownInput(input: ProductSelection, segment: ProductViewBreakdown) {
+  return breakdownInput(input, BREAKDOWN_DIMENSION[segment]);
+}
 
 const EVENT_NAMES_LIMIT = Math.min(50, PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows - 1);
 
@@ -245,7 +270,7 @@ export async function readProductBreakdown(
   if (initial === null) {
     throw new HappyError('analytics_store_unavailable', false, { code: 'analytics_store_unavailable' });
   }
-  const result = initial ?? await reads.analytics('breakdown', { ...analyticsSelection(input), dimension, limit: ROWS + 1 }, signal);
+  const result = initial ?? await reads.analytics('breakdown', breakdownInput(input, dimension), signal);
   const list = listOf(result, visitors, segment === 'events' ? PAGEVIEW : undefined);
   if (segment !== 'events') return list;
   return {
@@ -275,12 +300,12 @@ export async function readProductAnalytics(
   visitors: number | null;
   initialBreakdowns?: InitialBreakdowns;
 }>> {
-  const bucketMs = productBucketMs(input.windowMs);
-  const selection = analyticsSelection(input);
+  const currentTrend = productTrendInput(input, 'visitors');
+  const { bucketMs, ...selection } = currentTrend;
   const { since } = selection;
   const { signal } = input;
   const overview = reads.productOverview
-    ? await reads.productOverview({ ...selection, bucketMs, limit: ROWS + 1 }, signal)
+    ? await reads.productOverview({ ...currentTrend, limit: ROWS + 1 }, signal)
     : undefined;
   const [
     trend,
@@ -291,7 +316,7 @@ export async function readProductAnalytics(
   ] = overview ? [
     overview.trend, overview.previous, overview.pageviews, overview.breakdowns.device, overview.breakdowns.service,
   ] as const : await Promise.all([
-    reads.analytics('trend', { ...selection, bucketMs }, signal),
+    reads.analytics('trend', currentTrend, signal),
     reads.analytics(
       'trend',
       {
@@ -304,7 +329,7 @@ export async function readProductAnalytics(
     ),
     reads.analytics(
       'trend',
-      { ...selection, bucketMs, event: PAGEVIEW },
+      productTrendInput(input, 'pageviews'),
       signal,
     ),
     reads.analytics('breakdown', { ...selection, limit: ROWS + 1, dimension: { kind: 'device' } }, signal),

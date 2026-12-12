@@ -28,6 +28,7 @@ import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/plugin-sdk/resources';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
 import { TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
 import {
@@ -204,6 +205,7 @@ async function mountConsole(
     teams?: readonly { id: string; name: string }[];
     showRail?: boolean;
     readRailPage?: (cursor?: string) => Promise<JsonValue>;
+    createAnalyticsView?: (input: JsonValue) => JsonValue;
   }>,
 ) {
   const remote = await daemon();
@@ -219,6 +221,10 @@ async function mountConsole(
   let mounted: WorkbenchInstance | null = null;
   const control = createPluginUiActionControlTestHost(
     async ({ action, input }) => {
+      if (typeof action === 'object' && action.pluginId === ANALYTICS_VIEWS_PLUGIN_ID
+        && action.localId === ANALYTICS_VIEW_ACTION_IDS.create && options.createAnalyticsView) {
+        return { ok: true as const, result: options.createAnalyticsView(input) };
+      }
       try {
         return {
           ok: true as const,
@@ -511,8 +517,10 @@ describe('saved queries in the Console', () => {
   });
 
   it('hides Verify and Deprecate for a verified revision the reader can only view', async () => {
+    const createAnalyticsView = vi.fn(() => ({ artifactId: 'data-view', revision: { headerVersion: 1, bodyVersion: 1 } }));
     const { page, control, instance, targetKey } = await mountConsole({
       sql: '',
+      createAnalyticsView,
     });
     const shared = {
       ownerAccountId: 'someone-else',
@@ -539,6 +547,11 @@ describe('saved queries in the Console', () => {
     expect(
       await page.queryByRole('button', { name: 'Share for viewing…' }),
     ).toBeUndefined();
+    await act(async () => control.press('Create Data View'));
+    expect(createAnalyticsView).toHaveBeenCalledExactlyOnceWith({
+      title: 'Team revenue', presentation: { kind: 'table' },
+      source: { kind: 'database-query', savedQuery: { ownerAccountId: 'someone-else', rowId: 'q:1', revision: 1 } },
+    });
   });
 
   it('shares a new revision view-only with the chosen Team after saving it', async () => {

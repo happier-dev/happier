@@ -21,7 +21,11 @@
       "types": "./dist/manifest.d.ts",
       "default": "./dist/manifest.js"
     },
-    "./happier-plugin-ui/saved-view-native": "./src/SavedViewSurface.tsx"
+    "./happier-plugin-ui/saved-view-native": "./src/SavedViewSurface.tsx",
+    "./happier-plugin-ui/view-authoring": {
+      "happier-source": "./src/viewAuthoringRuntime.ts",
+      "default": "./dist/viewAuthoringRuntime.js"
+    }
   },
   "files": [
     "src",

@@ -21,16 +21,17 @@ import {
     AnalyticsViewSeriesInputV1Schema, AnalyticsViewUpdateInputV1Schema, AnalyticsViewUpdateResultV1Schema,
     isDatabaseQueryAnalyticsViewV1,
     resolveAnalyticsViewDefinitionV1,
-    type AnalyticsViewDefinitionInputV1, type AnalyticsViewSeriesInputV1,
+    type AnalyticsViewSeriesInputV1,
     type AnalyticsViewHostedConsentInputV1, type AnalyticsViewUpdateInputV1,
 } from './viewContract.js';
 import { projectDatabaseViewChart } from './viewChart.js';
+import { createViewAction } from './createViewAction.js';
 import { analyticsViewInputFields, AnalyticsViewArtifactIdV1Schema } from './viewInput.js';
 import { readAnalyticsViewSeries, readAnalyticsViewSeriesDefinition } from './viewSeriesAction.js';
 import { readProductAnalyticsChart } from './viewProductAnalytics.js';
 import { observeAnalyticsView } from './viewObservation.js';
 import {
-    consentToHostedAnalyticsView, createAnalyticsView, listAnalyticsViews, readAnalyticsView, updateAnalyticsView,
+    consentToHostedAnalyticsView, listAnalyticsViews, readAnalyticsView, updateAnalyticsView,
 } from './viewStorage.js';
 
 type ActionContext = Pick<PluginInvocationContext, 'signal' | 'invokedAtMs'> & {
@@ -71,13 +72,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
     };
 
     return {
-        [ANALYTICS_VIEW_ACTION_IDS.create]: {
-            ...write, title: 'Create analytics view', confirmation: { title: 'Create this analytics view?' },
-            inputSchema: AnalyticsViewDefinitionInputV1Schema,
-            async run(input: AnalyticsViewDefinitionInputV1, context: ActionContext) {
-                return projectNativeJsonValueForTransport(await createAnalyticsView(context, input));
-            },
-        },
+        [ANALYTICS_VIEW_ACTION_IDS.create]: createViewAction,
         [ANALYTICS_VIEW_ACTION_IDS.list]: {
             ...readOnly, title: 'List analytics views', inputSchema: listInput,
             async run(input: ReturnType<typeof listInput.parse>, context: ActionContext) {

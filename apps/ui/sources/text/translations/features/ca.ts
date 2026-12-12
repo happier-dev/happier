@@ -547,6 +547,9 @@ const ca: Shared_deploymentTelemetryTranslations.Copy = {
     reading: 'Llegint l’analítica de producte',
     actions: {
       more: 'Més accions d’analítica',
+      createView: 'Crea una vista de dades',
+      viewCreated: 'Vista de dades creada',
+      viewCreateFailed: 'No s’ha pogut crear la vista de dades',
       exportEvents: 'Exporta els esdeveniments',
       exportTitle: 'Exporta els esdeveniments',
       exportComplete: ({ count }) => (count === 1 ? 'S’ha exportat 1 esdeveniment.' : `S’han exportat ${count} esdeveniments.`),

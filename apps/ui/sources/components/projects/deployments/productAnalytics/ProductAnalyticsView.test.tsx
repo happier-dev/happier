@@ -851,6 +851,64 @@ describe('ProductAnalyticsView', () => {
     }
   });
 
+  it.each(['pageviews', 'top pages'] as const)('creates a Data View from the displayed Home %s without a collector', async (source) => {
+    const trend = { totalEvents: 1, uniqueActors: 1, buckets: [{ at: DAY_START, events: 1, uniqueActors: 1 }] };
+    const breakdown = { rows: [], hasMore: false };
+    const reads = createHostedAnalyticsReads({
+      scope: { serverId: 'server-profile', accountId: 'account' },
+      serverIdentityId: 'hosted-home', environmentId: 'env', telemetryFunnel: null,
+    }, {
+      queryHostedAnalytics: async ({ operation }) => {
+        if (operation === 'overview') return { trend, previous: trend, pageviews: trend, breakdowns: {
+          device: breakdown, service: breakdown, path: breakdown, referrer: breakdown, event: breakdown, browser: breakdown,
+        } };
+        if (operation === 'retention') return {
+          cohorts: [], stickiness: { dau: 0, wau: 0, mau: 0, dauOverWau: null, dauOverMau: null, wauOverMau: null },
+        };
+        throw new Error(`Unexpected hosted analytics operation: ${operation}`);
+      },
+      readReceipts: async () => ({ ok: true, items: [], nextCursor: null }),
+    });
+    const frontDoor = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+    const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+    const { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS } = await import('@happier-dev/plugin-sdk/resources');
+    const invoke = vi.fn(async () => ({ artifactId: 'data-view', revision: { headerVersion: 1, bodyVersion: 1 } }));
+    const factory = vi.spyOn(frontDoor, 'createFrontDoorUiActionExecutor').mockReturnValue(invoke);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
+    const screen = await renderScreen(productTab(reads, null, false));
+    const root = 'project-deployments.telemetry.product';
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId(`${root}.trend`)).not.toBeNull());
+      if (source === 'pageviews') {
+        await screen.pressByTestIdAsync(`${root}.kpi.pageviews`);
+        await screen.pressByTestIdAsync(`${root}.more`);
+        await screen.pressByTestIdAsync(`${root}.more.createView`);
+      } else {
+        await vi.waitFor(() => expect(screen.findByTestId(`${root}.pages.createView`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${root}.pages.createView`);
+      }
+      const period = {
+        serverId: 'hosted-home', environmentId: 'env',
+        since: PRODUCT_ANALYTICS_NOW - 86_400_000, until: PRODUCT_ANALYTICS_NOW,
+      };
+      expect(invoke).toHaveBeenCalledExactlyOnceWith(ACTION_INVOKE_ACTION_ID_V1, {
+        action: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.create },
+        input: {
+          title: expect.any(String),
+          presentation: { kind: 'chart', measure: source === 'pageviews' ? 'events' : 'uniqueActors' },
+          source: { kind: 'product-analytics', query: source === 'pageviews'
+            ? { operation: 'trend', input: { ...period, bucketMs: 3_600_000, event: '$pageview' } }
+            : { operation: 'breakdown', input: { ...period, dimension: { kind: 'path' }, limit: expect.any(Number) } } },
+        },
+      });
+      expect(factory.mock.calls[0]?.[1]).toEqual({ serverId: 'server-profile', expectedAccountId: 'account' });
+    } finally {
+      await screen.unmount();
+      factory.mockRestore();
+      now.mockRestore();
+    }
+  });
+
   it('prompts for actorId and deletes actor events through TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1 only when manage is allowed', async () => {
     const { reads, calls } = productReads();
     const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
