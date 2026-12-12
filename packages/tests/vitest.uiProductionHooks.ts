@@ -232,6 +232,11 @@ export function createUiProductionHooksVitestConfig(): UserConfig {
           replacement: zustandRequire.resolve('use-sync-external-store/shim/with-selector'),
         },
         ...createVitestWorkletsAliases(uiRoot),
+        {
+          // Resolve the platform boundary even when a production hook imports before Vitest's UI mocks apply.
+          find: /^react-native-unistyles$/,
+          replacement: uiDev('reactNativeUnistylesStub.ts'),
+        },
         { find: /^react-native-reanimated(?:\/.*)?$/, replacement: uiDev('reactNativeReanimatedStub.ts') },
         { find: /(?:^|[\\/])node_modules[\\/]react-native-reanimated[\\/].*$/, replacement: uiDev('reactNativeReanimatedStub.ts') },
         { find: /^react-native-keyboard-controller(?:\/.*)?$/, replacement: uiDev('reactNativeKeyboardControllerStub.ts') },
