@@ -75,20 +75,17 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
   const embed: HappierEmbed = {
     async get(options) { return (await readParent(options)).config; },
     async createSession(input = {}, options) {
-      const [parentSettled, grantModSettled, permissionModSettled] = await Promise.allSettled([
-        readParent(options),
+      const { grant } = await readParent(options);
+      if (grant.create === null) refuse('create_not_granted');
+      const [
+        { isModelRefGrantedV1, resolveEffectiveApiTokenModelRefV1, resolveEffectiveApiTokenPermissionModeV1 },
+        permissionModes,
+      ] = await Promise.all([
         import('@happier-dev/protocol/auth/apiTokenGrant'),
         input.permissionMode === undefined
           ? Promise.resolve(null)
           : import('@happier-dev/protocol/sessions/metadata/permission-modes'),
       ]);
-      if (parentSettled.status === 'rejected') throw parentSettled.reason;
-      const { grant } = parentSettled.value;
-      if (grant.create === null) refuse('create_not_granted');
-      if (grantModSettled.status === 'rejected') throw grantModSettled.reason;
-      if (permissionModSettled.status === 'rejected') throw permissionModSettled.reason;
-      const { isModelRefGrantedV1, resolveEffectiveApiTokenModelRefV1, resolveEffectiveApiTokenPermissionModeV1 } = grantModSettled.value;
-      const permissionModes = permissionModSettled.value;
       const requested = input.permissionMode === undefined ? null : permissionModes!.parseSessionPermissionModeAlias(input.permissionMode);
       const permissionMode = resolveEffectiveApiTokenPermissionModeV1(grant, requested ?? undefined);
       if (permissionMode === null) refuse('permission_mode_not_granted');

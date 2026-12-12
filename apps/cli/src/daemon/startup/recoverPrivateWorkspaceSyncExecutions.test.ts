@@ -179,3 +179,20 @@ it('reads Project rows once per requester Account in one startup recovery and re
   expect(await f.recover()).toBe(true);
   expect(f.httpReads.mock.calls.filter(([url]) => url.endsWith('/list'))).toHaveLength(4);
 });
+
+it('retains the first recovered relationship if the next Account Project read fails', async () => {
+  const f = await fixture();
+  for (const accountId of ['bob', 'carol', 'dave']) await f.add(accountId, accountId);
+  f.httpReads
+    .mockImplementationOnce(f.httpReads.getMockImplementation()!)
+    .mockRejectedValueOnce(new Error('Project rows unavailable'));
+
+  await expect(f.recover()).rejects.toThrow();
+
+  const firstBearer = String(f.httpReads.mock.calls[0]?.[2]?.headers?.Authorization);
+  const firstAccount = firstBearer.replace('Bearer requester-', '');
+  expect(['bob', 'carol', 'dave']).toContain(firstAccount);
+  expect(f.adapter.resolvePrivateExecution?.({ relationshipId: firstAccount })?.execution.credentials.token)
+    .toBe(`requester-${firstAccount}`);
+  expect(f.httpReads).toHaveBeenCalledTimes(2);
+});

@@ -45,27 +45,27 @@ function resolvePluginCommandCompletionTarget(params: Readonly<{
   });
 }
 
-function collectPluginCommandStaticCompletion(params: Readonly<{
-  target: NonNullable<ReturnType<typeof resolvePluginCommandCompletionTarget>>;
+/**
+ * Completion for an exact available plugin command. The command contribution
+ * owns its path while the contributed Action owns fields, aliases, and static
+ * choices through the same helper used by first-party friendly commands.
+ */
+export function resolvePluginCommandCompletionCandidates(params: Readonly<{
+  registry: PluginCommandActionInputRegistry;
+  projection: PluginCommandProjection;
   committed: readonly string[];
   prefix: string;
   fallback: readonly string[];
-}>): Readonly<{
-  candidates: Set<string>;
-  actionCommitted: readonly string[] | null;
-}> {
-  const { command, actionInput } = params.target;
+}>): readonly string[] {
+  const target = resolvePluginCommandCompletionTarget(params);
+  if (!target) return Object.freeze([]);
+  const { command, actionInput } = target;
   if (!actionInput) {
-    return {
-      candidates: new Set(
-        command.path.length === params.committed.length
-          ? params.fallback.filter((candidate) => candidate.startsWith(params.prefix))
-          : [],
-      ),
-      actionCommitted: null,
-    };
+    return command.path.length === params.committed.length
+      ? Object.freeze(params.fallback.filter((candidate) => candidate.startsWith(params.prefix)))
+      : Object.freeze([]);
   }
-  if (actionInput.flagCollision) return { candidates: new Set(), actionCommitted: null };
+  if (actionInput.flagCollision) return Object.freeze([]);
 
   const actionCommitted = params.committed.slice(command.path.length);
   const candidates = new Set(resolveActionCliInputCompletionCandidates({
@@ -89,29 +89,6 @@ function collectPluginCommandStaticCompletion(params: Readonly<{
   ) {
     candidates.add('--input');
   }
-  return { candidates, actionCommitted };
-}
-
-/**
- * Completion for an exact available plugin command. The command contribution
- * owns its path while the contributed Action owns fields, aliases, and static
- * choices through the same helper used by first-party friendly commands.
- */
-export function resolvePluginCommandCompletionCandidates(params: Readonly<{
-  registry: PluginCommandActionInputRegistry;
-  projection: PluginCommandProjection;
-  committed: readonly string[];
-  prefix: string;
-  fallback: readonly string[];
-}>): readonly string[] {
-  const target = resolvePluginCommandCompletionTarget(params);
-  if (!target) return Object.freeze([]);
-  const { candidates } = collectPluginCommandStaticCompletion({
-    target,
-    committed: params.committed,
-    prefix: params.prefix,
-    fallback: params.fallback,
-  });
   return Object.freeze([...candidates].sort());
 }
 
@@ -124,23 +101,18 @@ export async function resolvePluginCommandCompletionCandidatesWithDynamicOptions
   fallback: readonly string[];
   resolveDynamicOptions: ActionCliDynamicOptionsResolver;
 }>): Promise<readonly string[]> {
+  const candidates = new Set(resolvePluginCommandCompletionCandidates(params));
   const target = resolvePluginCommandCompletionTarget(params);
-  if (!target) return Object.freeze([]);
+  if (!target) return Object.freeze([...candidates].sort());
   const { command, actionInput } = target;
-  const { candidates, actionCommitted } = collectPluginCommandStaticCompletion({
-    target,
-    committed: params.committed,
-    prefix: params.prefix,
-    fallback: params.fallback,
-  });
-  if (!actionInput || actionInput.flagCollision || !actionCommitted) {
-    return Object.freeze([...candidates].sort());
-  }
-  const normalizedCommitted = normalizePluginCommandActionInputTokens(actionCommitted);
+  if (!actionInput || actionInput.flagCollision) return Object.freeze([...candidates].sort());
+  const actionCommitted = normalizePluginCommandActionInputTokens(
+    params.committed.slice(command.path.length),
+  );
   for (const candidate of await resolveActionCliInputCompletionCandidatesWithDynamicOptions({
     target: { fields: actionInput.fields, positionals: [] },
     actionId: command.qualifiedActionId,
-    committed: normalizedCommitted,
+    committed: actionCommitted,
     prefix: params.prefix,
     resolveDynamicOptions: params.resolveDynamicOptions,
   })) {

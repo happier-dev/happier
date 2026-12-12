@@ -235,6 +235,35 @@ describe('importConnectedServiceSessionFiles', () => {
     expect(conflictEntries).toHaveLength(1);
   });
 
+  it('preserves a dangling destination symlink and writes the imported conflict sibling', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-session-import-dangling-destination-'));
+    try {
+      const sourceRoot = join(root, 'source');
+      const destinationRoot = join(root, 'destination');
+      await mkdir(sourceRoot);
+      await mkdir(destinationRoot);
+      await writeFile(join(sourceRoot, 'rollout.jsonl'), '{"id":"local"}\n');
+      const link = join(destinationRoot, 'rollout.jsonl');
+      const missingTarget = join(destinationRoot, 'missing.jsonl');
+      try {
+        await symlink(missingTarget, link, 'file');
+      } catch (error) {
+        if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return;
+        throw error;
+      }
+
+      const result = await importConnectedServiceSessionFiles({
+        roots: [{ sourceRoot, destinationRoot, includeFile: relativePath => relativePath.endsWith('.jsonl') }],
+      });
+
+      expect(result).toMatchObject({ imported: 0, conflicted: 1 });
+      await expect(filesystem.readlink(link)).resolves.toBe(missingTarget);
+      const conflict = (await readdir(destinationRoot)).find(entry => entry.startsWith('rollout.happier-import-'));
+      expect(conflict).toBeDefined();
+      await expect(readFile(join(destinationRoot, conflict!), 'utf8')).resolves.toBe('{"id":"local"}\n');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('skips a root entirely when the destination root is a symlink to the source root', async () => {
     // Shared-mode staged rebuild regression: `staged/projects` is symlinked to the shared store
     // before the import pass runs. The same-root guard must compare PHYSICAL roots so the pass

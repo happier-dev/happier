@@ -71,18 +71,6 @@ function assembleReviewedWorkspaceSyncResolution(
             NonNullable<WorkspaceSyncConflictInspectRpcResultV1['preservationOptions']>[number],
             { status: 'available' }
         >;
-        const availableOptionsBySourceId = new Map<string, AvailablePreservationOption[]>();
-        const options = inspection.preservationOptions;
-        if (options) {
-            for (let i = 0; i < options.length; i += 1) {
-                const option = options[i]!;
-                if (option.status !== 'available') continue;
-                const key = option.source.workspaceRefId;
-                const bucket = availableOptionsBySourceId.get(key);
-                if (bucket) bucket.push(option);
-                else availableOptionsBySourceId.set(key, [option]);
-            }
-        }
         const approvedAlternatives: Array<{
             source: AvailablePreservationOption['source'];
             destination: AvailablePreservationOption['destination'];
@@ -100,18 +88,11 @@ function assembleReviewedWorkspaceSyncResolution(
             }
             if (!matchesSelected) continue;
             if (version.entry.kind !== 'file') return null;
-            let matchedOption: AvailablePreservationOption | undefined;
-            for (let j = 0; j < endpointIds.length && matchedOption === undefined; j += 1) {
-                const bucket = availableOptionsBySourceId.get(endpointIds[j]!);
-                if (!bucket) continue;
-                for (let k = 0; k < bucket.length; k += 1) {
-                    const option = bucket[k]!;
-                    if (areWorkspaceSyncEntryExpectationsEqual(option.source.expected, version.entry)) {
-                        matchedOption = option;
-                        break;
-                    }
-                }
-            }
+            const matchedOption = inspection.preservationOptions?.find(
+                (option): option is AvailablePreservationOption => option.status === 'available'
+                    && endpointIds.includes(option.source.workspaceRefId)
+                    && areWorkspaceSyncEntryExpectationsEqual(option.source.expected, version.entry),
+            );
             if (!matchedOption) return null;
             approvedAlternatives.push({
                 source: matchedOption.source,

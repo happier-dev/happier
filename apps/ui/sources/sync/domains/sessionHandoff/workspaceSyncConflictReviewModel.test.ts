@@ -104,6 +104,40 @@ describe('workspace sync conflict review model', () => {
         });
     });
 
+    it('uses the first matching Keep both option in controller order', () => {
+        const available = (workspaceRefId: string, path: string) => ({
+            status: 'available',
+            source: { workspaceRefId, expected: b },
+            destination: { workspaceRefId: 'workspace-a', path, expected: { kind: 'missing' } },
+            consequence: { propagatingToWorkspaceRefIds: [] },
+        });
+        const inspection = WorkspaceSyncConflictInspectRpcResultV1Schema.parse({
+            controllerMachineId: 'machine-a', hubWorkspaceRefId: 'workspace-a', path: 'src/tool',
+            endpoints: [
+                { workspaceRefId: 'workspace-a', outcome: 'observed', observation: a, selections: [] },
+                { workspaceRefId: 'workspace-b', outcome: 'observed', observation: b, selections: [] },
+                { workspaceRefId: 'workspace-c', outcome: 'observed', observation: b, selections: [] },
+            ],
+            versions: [
+                { endpointWorkspaceRefIds: ['workspace-a'], entry: a },
+                { endpointWorkspaceRefIds: ['workspace-b', 'workspace-c'], entry: b },
+            ],
+            preservationOptions: [
+                available('workspace-c', 'src/tool.first'),
+                available('workspace-b', 'src/tool.second'),
+            ],
+            coverage: { complete: true },
+        });
+        const resolution = buildReviewedWorkspaceSyncResolution({
+            inspection, sourceWorkspaceRefId: 'workspace-a', selectedTargetWorkspaceRefIds: ['workspace-b'],
+            relationshipIds: ['a-b', 'a-c'], strategy: 'keep_both',
+        });
+        expect(resolution).toMatchObject({
+            strategy: 'keep_both',
+            alternatives: [{ source: { workspaceRefId: 'workspace-c' }, destination: { path: 'src/tool.first' } }],
+        });
+    });
+
     it('binds Keep both to the controller-observed surviving alternative and rejects unavailable alternatives', () => {
         const inspected = WorkspaceSyncConflictInspectRpcResultV1Schema.parse({
             controllerMachineId: 'machine-a', hubWorkspaceRefId: 'workspace-a', path: 'src/tool',

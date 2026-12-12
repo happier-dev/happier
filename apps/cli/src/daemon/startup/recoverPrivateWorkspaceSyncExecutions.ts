@@ -37,125 +37,41 @@ export async function recoverPrivateWorkspaceSyncExecutions(input: Readonly<{
   if (!installation || !input.boundary.isHomeCurrent()) return false;
   let matched = false;
   const accountSnapshots = new Map<string, Awaited<ReturnType<typeof input.readProjectRows>>>();
-  const endpointRoles = ['managed_target', undefined, 'source'] as const;
-  const listedSettleds = await Promise.allSettled(
-    endpointRoles.map(async (endpointRole) => await listRequesterSessionCredentialBindings({
-      happyHomeDir: input.happyHomeDir,
+  for (const endpointRole of ['managed_target', undefined, 'source'] as const) {
+    const listed = await listRequesterSessionCredentialBindings({ happyHomeDir: input.happyHomeDir,
       serverId: endpointRole ? input.localProfileId : input.serverId,
-      machineId: input.boundary.machineId,
-      installationId: installation.installationId,
+      machineId: input.boundary.machineId, installationId: installation.installationId,
       ...(input.relationshipId ? { sessionId: input.relationshipId } : {}),
-      scope: 'workspace_sync_relationship',
-      ...(endpointRole ? { endpointRole } : {}),
-    })),
-  );
-  for (const settled of listedSettleds) {
-    if (settled.status === 'rejected') throw settled.reason;
-  }
-  for (let roleIndex = 0; roleIndex < endpointRoles.length; roleIndex += 1) {
-    const endpointRole = endpointRoles[roleIndex];
-    const listed = (listedSettleds[roleIndex] as PromiseFulfilledResult<Awaited<ReturnType<typeof listRequesterSessionCredentialBindings>>>).value;
+      scope: 'workspace_sync_relationship', ...(endpointRole ? { endpointRole } : {}) });
     if (listed.status !== 'ready') throw Object.assign(new Error(listed.reason), { code: listed.reason });
-    const pendingBindings = listed.bindings.filter((binding) => {
-      matched = true;
-      return !input.adapter.resolvePrivateExecution?.({ relationshipId: binding.sessionId });
-    });
-    const custodySettleds = await Promise.allSettled(
-      pendingBindings.map(async (binding) => {
-        const relationshipId = binding.sessionId;
-        const scope = {
-          happyHomeDir: input.happyHomeDir,
-          relationshipId,
-          attribution: binding.attribution,
-          serverHttpBaseUrl: input.serverHttpBaseUrl,
-          machineAdmissionBoundary: input.boundary,
-          ...(input.boundary.signal ? { signal: input.boundary.signal } : {}),
-        };
-        let recovered: Readonly<{
-          credentials: StoredCredentials;
-          executionIdentity?: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>;
-          managedWorkspace?: ManagedWorkspaceRefV2;
-        }> | null;
-        let sourceAdmission: WorkspaceSyncSourceStandingAdmission | undefined;
-        if (binding.endpointRole === 'managed_target') {
-          const native = await resolveWorkspaceSyncManagedTargetCredentialCustody({ ...scope, workspace: binding.workspace });
-          recovered = native
-            ? {
-                credentials: native.credentials,
-                managedWorkspace: native.workspace,
-                ...(native.sourceExecutionIdentity ? { executionIdentity: native.sourceExecutionIdentity } : {}),
-              }
-            : null;
-        } else if (endpointRole === 'source') {
-          const source = await resolveWorkspaceSyncSourceCredentialCustody(scope);
-          recovered = source ? { credentials: source.credentials } : null;
-          sourceAdmission = source?.sourceAdmission;
-        } else {
-          recovered = await resolveWorkspaceSyncRelationshipCredentialCustody(scope);
-        }
-        return { binding, recovered, sourceAdmission };
-      }),
-    );
-    for (const settled of custodySettleds) {
-      if (settled.status === 'rejected') throw settled.reason;
-    }
-    const preparedEntries = custodySettleds.map((settled) => {
-      const { binding, recovered, sourceAdmission } = (settled as PromiseFulfilledResult<{
-        binding: (typeof pendingBindings)[number];
-        recovered: Readonly<{
-          credentials: StoredCredentials;
-          executionIdentity?: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>;
-          managedWorkspace?: ManagedWorkspaceRefV2;
-        }> | null;
-        sourceAdmission: WorkspaceSyncSourceStandingAdmission | undefined;
-      }>).value;
-      const state = { active: true };
-      const custody: ProjectAccountSessionCustody = {
-        serverId: input.serverId,
-        accountId: binding.attribution.accountId,
-        serverHttpBaseUrl: input.serverHttpBaseUrl,
-        isCurrent: async () => state.active && input.boundary.isHomeCurrent(),
-      };
-      return { binding, recovered, sourceAdmission, state, custody };
-    });
-    const accountsToFetch: Array<Readonly<{
-      accountId: string;
-      credentials: StoredCredentials;
-      custody: ProjectAccountSessionCustody;
-    }>> = [];
-    const queuedAccountIds = new Set<string>();
-    for (const entry of preparedEntries) {
-      if (!entry.recovered) continue;
-      const { accountId } = entry.binding.attribution;
-      if (accountSnapshots.has(accountId) || queuedAccountIds.has(accountId)) continue;
-      queuedAccountIds.add(accountId);
-      accountsToFetch.push({ accountId, credentials: entry.recovered.credentials, custody: entry.custody });
-    }
-    if (accountsToFetch.length > 0) {
-      const snapshotSettleds = await Promise.allSettled(
-        accountsToFetch.map(async ({ credentials, custody }) => await input.readProjectRows({
-          credentials,
-          sessionCustody: custody,
-          serverId: input.serverId,
-          selection: { kinds: ['workspace-ref', 'relationship-graph'] },
-        })),
-      );
-      for (const settled of snapshotSettleds) {
-        if (settled.status === 'rejected') throw settled.reason;
-      }
-      for (let i = 0; i < accountsToFetch.length; i += 1) {
-        accountSnapshots.set(
-          accountsToFetch[i]!.accountId,
-          (snapshotSettleds[i] as PromiseFulfilledResult<Awaited<ReturnType<typeof input.readProjectRows>>>).value,
-        );
-      }
-    }
-    for (const { binding, recovered, sourceAdmission, state, custody } of preparedEntries) {
+    for (const binding of listed.bindings) {
       const relationshipId = binding.sessionId;
+      matched = true;
       if (input.adapter.resolvePrivateExecution?.({ relationshipId })) continue;
+      const scope = { happyHomeDir: input.happyHomeDir, relationshipId, attribution: binding.attribution,
+        serverHttpBaseUrl: input.serverHttpBaseUrl, machineAdmissionBoundary: input.boundary,
+        ...(input.boundary.signal ? { signal: input.boundary.signal } : {}) };
+      let recovered: Readonly<{ credentials: StoredCredentials; executionIdentity?: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>;
+        managedWorkspace?: ManagedWorkspaceRefV2 }> | null;
+      let sourceAdmission: WorkspaceSyncSourceStandingAdmission | undefined;
+      if (binding.endpointRole === 'managed_target') {
+        const native = await resolveWorkspaceSyncManagedTargetCredentialCustody({ ...scope, workspace: binding.workspace });
+        recovered = native ? { credentials: native.credentials, managedWorkspace: native.workspace,
+          ...(native.sourceExecutionIdentity ? { executionIdentity: native.sourceExecutionIdentity } : {}) } : null;
+      } else if (endpointRole === 'source') {
+        const source = await resolveWorkspaceSyncSourceCredentialCustody(scope);
+        recovered = source ? { credentials: source.credentials } : null;
+        sourceAdmission = source?.sourceAdmission;
+      } else recovered = await resolveWorkspaceSyncRelationshipCredentialCustody(scope);
       if (!recovered) continue;
       const { credentials } = recovered;
-      let snapshot = accountSnapshots.get(binding.attribution.accountId)!;
+      let active = true;
+      const custody = { serverId: input.serverId, accountId: binding.attribution.accountId,
+        serverHttpBaseUrl: input.serverHttpBaseUrl, isCurrent: async () => active && input.boundary.isHomeCurrent() };
+      let snapshot = accountSnapshots.get(binding.attribution.accountId)
+        ?? await input.readProjectRows({ credentials, sessionCustody: custody, serverId: input.serverId,
+          selection: { kinds: ['workspace-ref', 'relationship-graph'] } });
+      accountSnapshots.set(binding.attribution.accountId, snapshot);
       const relationship = snapshot.relationships.find(value => value.relationshipId === relationshipId);
       if (!relationship) {
         await retireRequesterSessionCredentialCustody({ happyHomeDir: input.happyHomeDir, ...binding });
@@ -199,7 +115,7 @@ export async function recoverPrivateWorkspaceSyncExecutions(input: Readonly<{
           getSnapshot: () => snapshot, replaceSnapshot: async next => { snapshot = next; },
           ...(sourceAdmission && input.createSourceTargetPhaseCaller ? { callTargetPhase: input.createSourceTargetPhaseCaller({
             admission: sourceAdmission, verifyMachineAdmissionCurrent: verifySourceAdmissionCurrent }) } : {}),
-          release: async () => { state.active = false; } };
+          release: async () => { active = false; } };
       } else {
         const executionIdentity = recovered.executionIdentity;
         const privateCheckout = input.privateCheckout;
@@ -214,7 +130,7 @@ export async function recoverPrivateWorkspaceSyncExecutions(input: Readonly<{
             releaseNative = native.release;
             return native.native;
           },
-          release: async () => { state.active = false; await releaseNative?.(); } });
+          release: async () => { active = false; await releaseNative?.(); } });
       }
       input.adapter.retainPrivateExecution?.({ input: executionInput, execution, phase: 'relationship' });
       await input.adapter.bindPrivateExecutionRelationship?.(relationshipId, relationshipId);

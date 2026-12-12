@@ -74,59 +74,23 @@ buildApprovalPreview: async ({ actionId, input, context, defaultPreview, machine
         }
       }
       if (actionId === 'plugins.install') {
+        const [{ buildPluginInstallApprovalPreview }, { executePluginDevLoopAction }] = await Promise.all([
+          import('@/plugins/devLoop/installApprovalPreview'), import('@/plugins/devLoop/actions'),
+        ]);
         const installInput = readRecord(input);
         const requestedSource = readRecord(installInput.source);
         const developmentPathInstall = installInput.dev === true && installInput.dryRun !== true
           && installInput.kind !== 'archive' && installInput.kind !== 'npm'
           && requestedSource.kind !== 'marketplace' && requestedSource.kind !== 'installed';
+        // Development preparation and its retained daemon review never consult
+        // Session-relative trust policy, so avoid a Session metadata round trip.
+        const workspaceRoot = developmentPathInstall
+          ? undefined
+          : await resolvePluginInstallWorkspaceRoot(input, context.signal);
         const marketplaceInstall = pluginInstallUsesAccountRegistry(requestedSource);
-        // Overlap independent module imports with workspace-root and registry resolution.
-        // Settle all promises before rejecting in deterministic sequential order.
-        const [
-          previewModSettled,
-          actionsModSettled,
-          workspaceRootSettled,
-          registrySettled,
-          marketplaceServiceModSettled,
-        ] = await Promise.allSettled([
-          import('@/plugins/devLoop/installApprovalPreview'),
-          import('@/plugins/devLoop/actions'),
-          // Development preparation and its retained daemon review never consult
-          // Session-relative trust policy, so avoid a Session metadata round trip.
-          developmentPathInstall
-            ? Promise.resolve(undefined)
-            : resolvePluginInstallWorkspaceRoot(input, context.signal),
-          marketplaceInstall
-            ? resolvePluginInstallRegistry(context)
-            : Promise.resolve(null),
-          marketplaceInstall
-            ? import('@/plugins/store/marketplace/service')
-            : Promise.resolve(null),
-        ]);
-        if (previewModSettled.status === 'rejected') throw previewModSettled.reason;
-        if (actionsModSettled.status === 'rejected') throw actionsModSettled.reason;
-        if (workspaceRootSettled.status === 'rejected') throw workspaceRootSettled.reason;
-        if (registrySettled.status === 'rejected') throw registrySettled.reason;
-        const { buildPluginInstallApprovalPreview } = previewModSettled.value;
-        const { executePluginDevLoopAction } = actionsModSettled.value;
-        const workspaceRoot = workspaceRootSettled.value;
-        const registryResult = registrySettled.value;
+        const registryResult = marketplaceInstall ? await resolvePluginInstallRegistry(context) : null;
         if (registryResult && !registryResult.ok) return registryResult;
         const registry = registryResult?.registry ?? null;
-        if (registry && marketplaceServiceModSettled.status === 'rejected') {
-          throw marketplaceServiceModSettled.reason;
-        }
-        const marketplaceIndexService = registry
-          ? marketplaceServiceModSettled.status === 'fulfilled' && marketplaceServiceModSettled.value
-            ? marketplaceServiceModSettled.value.createMarketplaceIndexService({
-                happyHomeDir: params.happyHomeDir,
-                registryHost: registry,
-              })
-            : (await import('@/plugins/store/marketplace/service')).createMarketplaceIndexService({
-                happyHomeDir: params.happyHomeDir,
-                registryHost: registry,
-              })
-          : undefined;
         const evaluation = await executePluginDevLoopAction({
           actionId,
           input,
@@ -138,7 +102,10 @@ buildApprovalPreview: async ({ actionId, input, context, defaultPreview, machine
             ...(context.actionCaller ? { actionCaller: context.actionCaller } : {}) },
         }, {
           ...pluginInstallApprovalChangeServices,
-          ...(marketplaceIndexService ? { marketplaceIndexService } : {}),
+          ...(registry ? { marketplaceIndexService: (await import('@/plugins/store/marketplace/service')).createMarketplaceIndexService({
+            happyHomeDir: params.happyHomeDir,
+            registryHost: registry,
+          }) } : {}),
         });
         const daemonEvaluation = readPluginInstallApprovalPendingReview({
           pluginInstall: { pendingReview: readRecord(evaluation).pendingReview },
