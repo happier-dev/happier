@@ -140,9 +140,9 @@ export function buildAppRailPlacementItems(entries: AppRailEntries, updatesVisib
     const destinations = (items: readonly AppRailEntry[], group: AppRailPlacementItem['group']): AppRailPlacementItem[] =>
         items.map(entry => ({ kind: 'destination', id: entry.id, title: entry.title, icon: entry.icon, group,
             // A contextual page (owner Q3) waits in the customizer until the person pins it.
-            defaultPlacement: entry.visibility === 'hidden' || entry.contextual ? 'hidden'
+            defaultPlacement: entry.contextual ? 'hidden'
                 : resolveAppRailBand(entry) === 'work' || group === 'account' ? 'pinned' : 'overflow',
-            ...(entry.visibility === 'hidden' || entry.contextual ? null : arrival(entry.id)), entry }));
+            ...(entry.contextual ? null : arrival(entry.id)), entry }));
     const footer = (id: AppRailFooterItemId, title: string, icon: AppRailEntry['icon'], defaultPlacement: NavigationPlacement): AppRailPlacementItem =>
         ({ kind: 'footer', id, title, icon, group: 'account', defaultPlacement, destination: entries.footerDestinations[id], ...arrival(id) });
     return [
@@ -162,10 +162,9 @@ export function buildAppRailPlacementItems(entries: AppRailEntries, updatesVisib
  * twice on the rail and in its customizer.
  */
 export function buildAppRailEntries(catalog: readonly CompactAppDestination[], options?: Readonly<{
-    includeHidden?: boolean;
     botHomes?: readonly AppRailBotHome[];
 }>): AppRailEntries {
-    const region = (name: 'app' | 'plugins' | 'account') => selectAppDestinationsInPlacement(catalog, { kind: 'rail', region: name }, options)
+    const region = (name: 'app' | 'plugins' | 'account') => selectAppDestinationsInPlacement(catalog, { kind: 'rail', region: name })
         .filter(destination => !isRailControlDestination(destination));
     const account = region('account');
     const settings = account.find(entry => entry.id === 'settings');

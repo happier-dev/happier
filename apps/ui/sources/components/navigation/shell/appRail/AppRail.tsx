@@ -119,7 +119,7 @@ export function useAppRailModel() {
     const botHomes = useAppRailBotHomes();
     const botHomeIds = React.useMemo(() => botHomes.map(home => home.serverId), [botHomes]);
     useSessionListRailOrganizationAction(botHomeIds);
-    const entries = React.useMemo(() => buildAppRailEntries(catalog, { includeHidden: true, botHomes }), [botHomes, catalog]);
+    const entries = React.useMemo(() => buildAppRailEntries(catalog, { botHomes }), [botHomes, catalog]);
     const { preferences } = useNavigationSurfacePlacement('appRail');
     const updatesVisible = describeUpdatesEntry(useSharedUpdatesSummary()) !== null;
     const activate = useActivateAppDestination();

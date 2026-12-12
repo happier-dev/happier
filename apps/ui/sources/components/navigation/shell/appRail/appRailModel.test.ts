@@ -78,7 +78,7 @@ describe('app rail model', () => {
     });
 
     it('keeps a contextual plugin page off the rail until the person pins it, and lists it to pin (owner Q3)', () => {
-        const entries = buildAppRailEntries(catalog([page('review'), page('board', { kind: 'rail' })]), { includeHidden: true });
+        const entries = buildAppRailEntries(catalog([page('review'), page('board', { kind: 'rail' })]));
         const items = buildAppRailPlacementItems(entries, false);
         const placementOf = (id: string) => items.find(item => item.id === id)?.defaultPlacement;
         expect(placementOf('plugin:acme.review:review')).toBe('hidden');
@@ -86,6 +86,19 @@ describe('app rail model', () => {
         expect(ids(resolveNavigationPlacements(items).pinned)).not.toContain('plugin:acme.review:review');
         const pinned = resolveNavigationPlacements(items, { orderedIds: [], placements: { 'plugin:acme.review:review': 'pinned' } });
         expect(ids(pinned.pinned)).toContain('plugin:acme.review:review');
+    });
+
+    it('never offers a route-owned destination (an editor or flow page that needs its own context) in the customizer, and a saved pin of one stays inert', () => {
+        const destinations = catalog([]);
+        const routeOwned = destinations.filter(destination => !isCompactAppDestinationVisible(destination)).map(destination => destination.id);
+        // The catalog's own fact (visibility hidden) decides this, not a list of names: Bot template is one of them.
+        expect(routeOwned).toContain('bot-template');
+        const items = buildAppRailPlacementItems(buildAppRailEntries(destinations), false);
+        expect(ids(items).filter(id => routeOwned.includes(id))).toEqual([]);
+        // A pin saved while it was offered must not put a context-less editor page on the rail or break the rest.
+        const pinned = resolveNavigationPlacements(items, { orderedIds: ['bot-template'], placements: { 'bot-template': 'pinned', settings: 'pinned' } });
+        expect(ids(pinned.pinned)).not.toContain('bot-template');
+        expect(ids(pinned.pinned)).toContain('settings');
     });
 
     it('offers the Channels manifest destination in overflow by default and honors a saved placement', () => {
@@ -98,7 +111,7 @@ describe('app rail model', () => {
             pluginId: channelsManifest.id,
             routePath: `/plugins/${channelsManifest.id}/${view.id}`,
         };
-        const items = buildAppRailPlacementItems(buildAppRailEntries(catalog([channels]), { includeHidden: true }), false);
+        const items = buildAppRailPlacementItems(buildAppRailEntries(catalog([channels])), false);
         expect(resolveNavigationPlacements(items).effectivePlacements[id]).toBe('overflow');
 
         for (const placement of ['pinned', 'hidden'] as const) {
@@ -108,7 +121,7 @@ describe('app rail model', () => {
     });
 
     it('pins only the work essentials, Settings and Account on a fresh rail; the rest waits in More (owner 2026-11-10)', () => {
-        const entries = buildAppRailEntries(catalog([page('board', { kind: 'rail' })]), { includeHidden: true });
+        const entries = buildAppRailEntries(catalog([page('board', { kind: 'rail' })]));
         const items = buildAppRailPlacementItems(entries, true);
         const fresh = resolveNavigationPlacements(items);
         expect(ids(fresh.pinned)).toEqual(['sessions', 'search', 'inbox', 'projects', 'workflows',
@@ -124,7 +137,7 @@ describe('app rail model', () => {
 
     it('lists Machines once on the rail and in its customizer (its footer control), while the palette can open it', () => {
         const destinations = catalog([]);
-        const entries = buildAppRailEntries(destinations, { includeHidden: true });
+        const entries = buildAppRailEntries(destinations);
         expect(ids([...entries.app, ...entries.plugins, ...entries.account])).not.toContain('machines');
         const items = buildAppRailPlacementItems(entries, false);
         expect(items.filter(item => item.id === 'machines' || item.id === 'app-rail-machines').map(item => item.id))
@@ -321,7 +334,7 @@ it('offers Monitoring in the Library band right after Services, opening its own 
 
 // Owner 11-28 (servers IA, rail C): a destination joins the rail the first time the person has something there.
 it('lets Deployments, Monitoring and Machines join the rail once the person has something there; their own placement wins', () => {
-    const entries = buildAppRailEntries(catalog([]), { includeHidden: true });
+    const entries = buildAppRailEntries(catalog([]));
     const fresh = resolveNavigationPlacements(buildAppRailPlacementItems(entries, false));
     expect(ids(fresh.overflow)).toEqual(expect.arrayContaining(['deployments', 'monitoring', 'app-rail-machines']));
     const arrived = buildAppRailPlacementItems(entries, false, new Set(['deployments', 'monitoring', 'app-rail-machines']));

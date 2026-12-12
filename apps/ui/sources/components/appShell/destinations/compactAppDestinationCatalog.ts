@@ -844,12 +844,9 @@ export function commitCompactAppDestinationSources(source: CompactAppDestination
 export function selectAppDestinationsInPlacement(
     catalog: readonly CompactAppDestination[],
     placement: AppDestinationPlacement,
-    options?: Readonly<{ includeHidden?: boolean }>,
 ): readonly CompactAppDestination[] {
     const key = placementGroupKey(placement);
-    return catalog.filter((destination) => (
-        (options?.includeHidden === true || isCompactAppDestinationVisible(destination)) && placementGroupKey(destination.placement) === key
-    ));
+    return catalog.filter((destination) => isCompactAppDestinationVisible(destination) && placementGroupKey(destination.placement) === key);
 }
 
 function normalizePathname(pathname: string): string {

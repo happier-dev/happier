@@ -39,7 +39,7 @@ export function RailPlacementSpecimen(props: Readonly<{ frame?: string | null }>
     const [selected, setSelected] = React.useState('settings');
     const entries = React.useMemo(() => buildAppRailEntries(resolveCompactAppDestinations({
         builtins: { externalSessions: true, inbox: true, workflows: true, friends: false }, pages: PAGES,
-    }), { includeHidden: true }), []);
+    })), []);
     const items = React.useMemo(() => buildAppRailPlacementItems(entries, true), [entries]);
     const select = React.useCallback((id: string) => { setSelected(id); setCustomizing(false); }, []);
     const footer = React.useCallback((item: AppRailPlacementItem, renderTrigger?: SidebarFooterPopoverTrigger) =>

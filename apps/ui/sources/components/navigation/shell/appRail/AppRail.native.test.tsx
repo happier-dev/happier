@@ -27,7 +27,7 @@ describe('AppRail native customization recovery', () => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         const entries = buildAppRailEntries(resolveCompactAppDestinations({
             builtins: { externalSessions: true, inbox: true, workflows: true, friends: true }, pages: [],
-        }), { includeHidden: true });
+        }));
         const items = buildAppRailPlacementItems(entries, true);
         const customize = vi.fn();
         const screen = await renderScreen(<InjectedAuthProvider credentials={null}><AppRailSurface entries={entries} activeId={null} onOpen={() => {}}

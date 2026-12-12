@@ -211,11 +211,11 @@ describe('workspace route identity round trips', () => {
             expect(target && hrefForDestinationRef(catalog, target), href).toBe(href);
         }
     });
-    it('includes hidden contribution defaults for rail customization only', () => {
+    it('leaves a hidden (route-owned) destination out of every placement list', () => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
         const accountPlacement = { kind: 'rail', region: 'account' } as const;
+        expect(catalog.map(destination => destination.id)).toContain('personalize');
         expect(selectAppDestinationsInPlacement(catalog, accountPlacement).map(destination => destination.id)).not.toContain('personalize');
-        expect(selectAppDestinationsInPlacement(catalog, accountPlacement, { includeHidden: true }).map(destination => destination.id)).toContain('personalize');
     });
     it('names hidden Personalize tabs at every visited step while unknown destinations remain unavailable', () => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
