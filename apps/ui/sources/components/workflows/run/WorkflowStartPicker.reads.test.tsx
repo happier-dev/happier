@@ -127,7 +127,12 @@ describe('WorkflowStartPicker demanded saved definition reads', () => {
         const screen = await renderScreen(<WorkflowStartPicker maxHeight={600} onSelectReference={vi.fn()} onRequestClose={vi.fn()}
             repositorySessionId={id} accountLifetime={lifetime} />);
         const refusal = screen.findByTestId('workflow-start-picker.repository-refusal');
-        expect(refusal?.props.accessibilityRole).toBe('alert');
+        expect(refusal?.props).toMatchObject({
+            accessibilityRole: 'alert',
+            accessibilityLiveRegion: 'assertive',
+            role: 'alert',
+            'aria-live': 'assertive',
+        });
     });
 
     it('returns a saved reference from its header with zero chosen body reads', async () => {

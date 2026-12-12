@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { resolveHappierStateAnnouncement } from '@happier-dev/plugin-ui/presentation';
 import { BUILTIN_WORKFLOW_CATALOG_V1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -345,7 +346,8 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
             }} onRequestClose={props.onRequestClose} />
         {selectionFailure ? <Text accessibilityRole="alert" style={styles.previewBody}>{selectionFailure}</Text> : null}
         {repositoryPlacementProblem ? <Text testID="workflow-start-picker.repository-refusal"
-            accessibilityRole={repositoryPlacementProblem.accessibilitySemantics} style={styles.previewBody}>{repositoryPlacementProblem.message}</Text> : null}
+            {...resolveHappierStateAnnouncement(repositoryPlacementProblem.accessibilitySemantics)}
+            style={styles.previewBody}>{repositoryPlacementProblem.message}</Text> : null}
         {repositoryProject && repository.loading ? <Text style={styles.previewBody}>{t('common.loading')}</Text> : null}
         {repositoryProject && !repository.loading && !repository.failure && !repository.rows.length
             ? <Text style={styles.previewBody}>{t('workflows.destination.repository.empty')}</Text> : null}
