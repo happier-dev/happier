@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { optional } from 'zod/mini';
 import { HostedTermsAcceptanceSchema } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
-import { growthGscRowsV1Schema } from '@happier-dev/protocol/growth/gscRowsV1';
 import { growthCloudImportPageSchema, growthIndexNowResultSchema, growthIndexNowRetryInputSchema, growthPlacementAdmissionRefusalSchema, growthPlacementRevisionSchema,
     growthPlacementWriteResultSchema, growthRowKindSchema, growthSeoCrawlAdmissionSchema, growthSiteEraseResultSchema,
     growthSiteRowsCountSchema, growthSiteRowsPageSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
@@ -83,22 +82,6 @@ export function growthPlacementRoutes(app: Fastify): void {
             }
             throw error;
         }
-    });
-
-    app.get('/v1/growth/sites/:siteId/gsc-rows', {
-        preHandler: app.authenticate,
-        schema: {
-            params: z.strictObject({ siteId: z.string().min(1) }),
-            querystring: z.strictObject({ kind: z.enum(['gscDay', 'gscDimension']),
-                take: z.coerce.number().int().positive(), afterId: z.string().optional() }),
-            response: { 200: growthGscRowsV1Schema, 409: syncFailure },
-        },
-    }, async (request, reply) => {
-        const store = createHostedGrowthStore(request.userId);
-        const rows = await store.listPlacedSiteRows(request.params.siteId, request.query.kind,
-            { take: request.query.take, afterId: request.query.afterId });
-        if (rows === null) return reply.code(409).send({ ok: false, error: 'placement_conflict' });
-        return reply.code(200).send(growthGscRowsV1Schema.parse({ rows }));
     });
 
     app.post('/v1/growth/sites/:siteId/indexnow/retry', {

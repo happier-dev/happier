@@ -1042,7 +1042,7 @@ describe("external Action execution authorization", () => {
             }, { headers: { Authorization: `Bearer ${asToken}` }, validateStatus: () => true });
             const custodianToken = await auth.createToken(custodian.id, undefined,
                 { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
-            const foreignReportRows = await axios.get(`${serverHttpBaseUrl}/v1/growth/sites/${siteId}/gsc-rows?kind=gscDay&take=10`, {
+            const foreignReportRows = await axios.get(`${serverHttpBaseUrl}/v1/growth/sites/${siteId}/rows?kind=gscDay&take=10`, {
                 headers: { Authorization: `Bearer ${custodianToken}` }, validateStatus: () => true,
             });
             expect(foreignReportRows.status).toBe(409);

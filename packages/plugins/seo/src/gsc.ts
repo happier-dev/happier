@@ -417,7 +417,7 @@ async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>,
     const end = searchDate(input.endDate);
     if (start && end && start > end) throw new PluginError({ code: 'gsc_invalid_date' });
     const service = context.services.growthPlacement;
-    if (!service) throw new PluginError({ code: 'gsc_placement_unavailable' });
+    if (!service) throw new PluginError({ code: 'growth_placement_unavailable' });
     const [history, crawlHeaders] = await Promise.all([
         readCloudSearchHistory(service, site, 'gsc', context.signal),
         cloudCrawlHeaders(service, site.id, context.signal),

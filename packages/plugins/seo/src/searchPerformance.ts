@@ -2,7 +2,7 @@ import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-s
 import type { ActionContract, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolUnion,
-    growthPlacementHasCloudHistory, type GrowthGscRowV1 } from '@happier-dev/plugin-sdk/protocol';
+    growthGscRowV1Schema, growthPlacementHasCloudHistory, type GrowthGscRowV1 } from '@happier-dev/plugin-sdk/protocol';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabaseReadTransaction, type DaemonDatabaseTransaction } from '@happier-dev/plugin-sdk/storage';
 import { bingAccountRef, fetchBing } from './bing.js';
 import { listCloudHistory, transferPrefix } from './crawlRepository.js';
@@ -120,15 +120,12 @@ const transferDimension = defineProtocolObject({ ...transferFields, dimension: t
 const dimensionKey = (row: SearchDimension) => JSON.stringify([row.dimension, row.key, row.windowStart, row.windowEnd]);
 
 async function listNativeGscRows(service: GrowthPlacement, siteId: string, kind: GrowthGscRowV1['kind'], signal: AbortSignal) {
-    const rows: GrowthGscRowV1[] = [];
-    const take = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
-    let afterId: string | undefined;
-    for (;;) {
-        const page = await service.listGscRows(siteId, kind, { take, afterId }, { signal });
-        rows.push(...page);
-        if (page.length < take) return rows;
-        afterId = page.at(-1)?.id;
-    }
+    const rows = await listCloudHistory(service, siteId, kind, signal);
+    return rows.map(row => {
+        const parsed = growthGscRowV1Schema.safeParse(row);
+        if (!parsed.success) throw new PluginError({ code: 'gsc_invalid_response' });
+        return parsed.data;
+    });
 }
 
 /** Read the transferred observations and overlay native Cloud GSC observations by their storage identity. */

@@ -2,7 +2,6 @@ import type { LocalInferenceService } from './localInference.js';
 export type { LocalInferenceModel, LocalInferenceProgress, LocalInferenceRequest, LocalInferenceResult, LocalInferenceService, LocalInferenceStatus } from './localInference.js';
 import type { DatabaseTargetsListResultV1, DatabaseWorktreeTargetV1 } from '../database/index.js';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
-import type { GrowthGscRowV1 } from '@happier-dev/protocol/growth/gscRowsV1';
 import type { GrowthPlacementDestination, GrowthPlacementRecord, GrowthPlacementResult,
     GrowthPlacementTransfer, GrowthPlacementWriteResult, GrowthRow,
     GrowthIndexNowResult, GrowthIndexNowRetryInput, GrowthSeoCrawlResponse, GrowthSiteEraseResult } from '@happier-dev/protocol/growth/growthPlacementV1';
@@ -445,8 +444,6 @@ export type GrowthPlacementService = Readonly<{
         options?: Readonly<{ signal?: AbortSignal }>): Promise<readonly GrowthRow[]>;
     countSiteRows(siteId: string, kind: GrowthRow['kind'], idPrefix: string,
         options?: Readonly<{ signal?: AbortSignal }>): Promise<number>;
-    listGscRows(siteId: string, kind: GrowthGscRowV1['kind'], page: Readonly<{ take: number; afterId?: string }>,
-        options?: Readonly<{ signal?: AbortSignal }>): Promise<readonly GrowthGscRowV1[]>;
 }>;
 
 export interface PluginServices {

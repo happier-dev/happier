@@ -164,14 +164,14 @@ it('syncs Cloud Search Console through the admitted worker, reads stored rows, a
     const body = { gscProperty: 'sc-domain:example.com', connectedAccountId: 'service-account',
         secret: { resourceId, revision: 1 } };
     const sync = (target: string, accountId: string, payload = body) => scheduleGsc(accountId, target, payload);
-    const read = (bearer: string) => app.inject({ method: 'GET', url: `/v1/growth/sites/${siteId}/gsc-rows?kind=gscDay&take=10`,
+    const read = (bearer: string) => app.inject({ method: 'GET', url: `/v1/growth/sites/${siteId}/rows?kind=gscDay&take=10`,
         headers: { authorization: `Bearer ${bearer}` } });
     try {
         expect(await sync(siteId, stranger.id)).toBeNull();
         expect(await sync(siteId, owner.id)).toEqual({ state: 'succeeded', errorCode: null });
         expect((await read(token)).json()).toMatchObject({ rows: [{ kind: 'gscDay', value: { clicks: 4 } }] });
         const dimensions = () => app.inject({ method: 'GET',
-            url: `/v1/growth/sites/${siteId}/gsc-rows?kind=gscDimension&take=10`,
+            url: `/v1/growth/sites/${siteId}/rows?kind=gscDimension&take=10`,
             headers: { authorization: `Bearer ${token}` } });
         expect((await dimensions()).json().rows).toHaveLength(2);
         expect(await sync(siteId, owner.id)).toEqual({ state: 'succeeded', errorCode: null });

@@ -19,7 +19,6 @@ import type { ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-
 import type { ManagedBootstrapCredentialInvocationBinding } from '@happier-dev/protocol/actions/executor/types';
 import { createManagedBootstrapCredentialByteService, createManagedNativeObservationWait } from '@happier-dev/cli-common/machines/managed';
 import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
-import { growthGscRowsV1Schema } from '@happier-dev/protocol/growth/gscRowsV1';
 import { growthPlacementAdmissionRefusalSchema, growthPlacementRecordSchema, growthPlacementResultSchema, growthPlacementWriteResultSchema,
     growthSiteEraseResultSchema, growthSiteRowsCountSchema, growthSiteRowsPageSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
 
@@ -282,13 +281,13 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
                 if (refusal.success) throw new PluginError({ code: refusal.data.error });
             }
             if (response.status === 404) throw new PluginError({ code: 'machine_not_found' });
-            if (response.status !== 200 && response.status !== 409) throw new PluginError({ code: 'gsc_placement_unavailable' });
+            if (response.status !== 200 && response.status !== 409) throw new PluginError({ code: 'growth_placement_unavailable' });
             const result: unknown = await response.json();
             assertCurrent();
             return result;
         } catch (error) {
             if (error instanceof PluginError) throw error;
-            throw new PluginError({ code: 'gsc_placement_unavailable' });
+            throw new PluginError({ code: 'growth_placement_unavailable' });
         } finally { transport.dispose(); }
     }
     const growthPlacement: NonNullable<PluginAccountActionContext['services']['growthPlacement']> = {
@@ -298,18 +297,18 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
             try {
                 const response = await transport.request(`/v1/growth/sites/${encodeURIComponent(siteId)}/placement`,
                     { signal: options?.signal ?? invocation.signal }, { includeAuth: true });
-                if (!response.ok) throw new PluginError({ code: 'gsc_placement_unavailable' });
+                if (!response.ok) throw new PluginError({ code: 'growth_placement_unavailable' });
                 const body: unknown = await response.json();
-                if (!body || typeof body !== 'object' || !('placement' in body)) throw new PluginError({ code: 'gsc_placement_unavailable' });
+                if (!body || typeof body !== 'object' || !('placement' in body)) throw new PluginError({ code: 'growth_placement_unavailable' });
                 const value: unknown = body.placement;
                 if (value === null) return null;
                 const parsed = growthPlacementRecordSchema.safeParse(value);
-                if (!parsed.success) throw new PluginError({ code: 'gsc_placement_unavailable' });
+                if (!parsed.success) throw new PluginError({ code: 'growth_placement_unavailable' });
                 assertCurrent();
                 return parsed.data;
             } catch (error) {
                 if (error instanceof PluginError) throw error;
-                throw new PluginError({ code: 'gsc_placement_unavailable' });
+                throw new PluginError({ code: 'growth_placement_unavailable' });
             } finally { transport.dispose(); }
         },
         async eraseSite(siteId: string, options?: { signal?: AbortSignal }) {
@@ -327,7 +326,7 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
                 return parsed.data;
             } catch (error) {
                 if (error instanceof PluginError) throw error;
-                throw new PluginError({ code: 'gsc_placement_unavailable' });
+                throw new PluginError({ code: 'growth_placement_unavailable' });
             } finally { transport.dispose(); }
         },
         async create(siteId, destination, options) {
@@ -372,7 +371,7 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
                 return parsed.data.rows;
             } catch (error) {
                 if (error instanceof PluginError) throw error;
-                throw new PluginError({ code: 'gsc_placement_unavailable' });
+                throw new PluginError({ code: 'growth_placement_unavailable' });
             } finally { transport.dispose(); }
         },
         async countSiteRows(siteId, kind, idPrefix, options) {
@@ -389,27 +388,7 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
                 return parsed.data.count;
             } catch (error) {
                 if (error instanceof PluginError) throw error;
-                throw new PluginError({ code: 'gsc_placement_unavailable' });
-            } finally { transport.dispose(); }
-        },
-        async listGscRows(siteId, kind, page, options) {
-            assertCurrent();
-            const transport = await captureActionAccountTransport(input.accountLifetime.scope, options?.signal ?? invocation.signal);
-            try {
-                const query = new URLSearchParams({ kind, take: String(page.take),
-                    ...(page.afterId === undefined ? {} : { afterId: page.afterId }) });
-                const response = await transport.request(`/v1/growth/sites/${encodeURIComponent(siteId)}/gsc-rows?${query}`,
-                    { signal: options?.signal ?? invocation.signal }, { includeAuth: true });
-                if (response.status === 409) throw new PluginError({ code: 'placement_conflict' });
-                const parsed = growthGscRowsV1Schema.safeParse(await response.json());
-                if (!response.ok || !parsed.success || parsed.data.rows.some(row => row.kind !== kind)) {
-                    throw new PluginError({ code: 'gsc_invalid_response' });
-                }
-                assertCurrent();
-                return parsed.data.rows;
-            } catch (error) {
-                if (error instanceof PluginError) throw error;
-                throw new PluginError({ code: 'gsc_placement_unavailable' });
+                throw new PluginError({ code: 'growth_placement_unavailable' });
             } finally { transport.dispose(); }
         },
     };

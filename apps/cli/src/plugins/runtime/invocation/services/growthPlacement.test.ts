@@ -55,12 +55,12 @@ describe('Home placement host binding', () => {
             const row = { kind: 'gscDay', id: 'sc-domain:example.com:2026-12-05', value: {
                 property: 'sc-domain:example.com', date: '2026-12-05', clicks: 4, impressions: 50, ctr: 0.08, position: 11 } };
             get.mockResolvedValueOnce({ status: 200, data: { rows: [row] } });
-            await expect(available.growthPlacement?.listGscRows('site-one', 'gscDay', { take: 100 }, { signal }))
+            await expect(available.growthPlacement?.listSiteRows('site-one', 'gscDay', { take: 100 }, { signal }))
                 .resolves.toEqual([row]);
-            expect(get).toHaveBeenLastCalledWith('https://requester-home.example/v1/growth/sites/site-one/gsc-rows?kind=gscDay&take=100',
+            expect(get).toHaveBeenLastCalledWith('https://requester-home.example/v1/growth/sites/site-one/rows?kind=gscDay&take=100',
                 expect.objectContaining({ headers: { authorization: 'Bearer requester-token' }, signal }));
             get.mockResolvedValueOnce({ status: 409, data: { ok: false, error: 'placement_conflict' } });
-            await expect(available.growthPlacement?.listGscRows('site-one', 'gscDay', { take: 100 }, { signal }))
+            await expect(available.growthPlacement?.listSiteRows('site-one', 'gscDay', { take: 100 }, { signal }))
                 .rejects.toMatchObject({ code: 'placement_conflict' });
             await expect(available.growthPlacement?.move('site-one', 3,
                 { kind: 'machine', machineId: 'target-machine' }, undefined, { signal }))
@@ -73,6 +73,15 @@ describe('Home placement host binding', () => {
                 .resolves.toEqual({ ok: false, error: 'placement_conflict' });
             expect(post).toHaveBeenLastCalledWith('https://requester-home.example/v1/growth/sites/site-one/placement/cloud-import-page',
                 { revision: 4, rows: [] }, expect.objectContaining({ headers: { authorization: 'Bearer requester-token' }, signal }));
+            post.mockResolvedValueOnce({ status: 403, data: { ok: false, error: 'terms_acceptance_required' } });
+            await expect(available.growthPlacement?.move('site-one', 3, { kind: 'cloud' }, undefined, { signal }))
+                .rejects.toMatchObject({ code: 'terms_acceptance_required' });
+            post.mockResolvedValueOnce({ status: 404, data: { ok: false, error: 'machine_not_found' } });
+            await expect(available.growthPlacement?.create('site-one', { kind: 'machine', machineId: 'target-machine' }, { signal }))
+                .rejects.toMatchObject({ code: 'machine_not_found' });
+            get.mockRejectedValueOnce(new Error('Home unavailable'));
+            await expect(available.growthPlacement?.read('site-one', { signal }))
+                .rejects.toMatchObject({ code: 'growth_placement_unavailable' });
         } finally { get.mockRestore(); post.mockRestore(); }
     });
 });

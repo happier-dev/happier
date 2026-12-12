@@ -85,7 +85,7 @@ export async function readSite(siteId: string, context: SiteActionContext, onHom
 /** Home owns the site's history placement, including when its history remains on a Machine. */
 export async function readHistoryPlacement(siteId: string, context: SiteActionContext) {
     const service = context.services.growthPlacement;
-    if (!service) throw new PluginError({ code: 'gsc_placement_unavailable' });
+    if (!service) throw new PluginError({ code: 'growth_placement_unavailable' });
     return { service, placement: await service.read(siteId, { signal: context.signal }) };
 }
 

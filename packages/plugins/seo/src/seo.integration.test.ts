@@ -306,7 +306,6 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
             ...(options.cloudHistoryMoving ? { async read() { return { revision: 2, placement: {
                 kind: 'moving', from: { kind: 'cloud' }, to: { kind: 'machine', machineId: 'history' }, imported: false,
             } }; } } : {}),
-            async listGscRows() { return options.cloudRows; },
             async listSiteRows(_siteId: string, kind: GrowthRow['kind'], page: { take: number; afterId?: string; idPrefix?: string }) {
                 options.cloudHistoryReads?.push({ kind, ...(page.idPrefix === undefined ? {} : { idPrefix: page.idPrefix }),
                     ...(page.afterId === undefined ? {} : { afterId: page.afterId }) });
@@ -418,7 +417,6 @@ it('roundtrips retained SEO history through Cloud and reconciles the daily trigg
                         && (page.idPrefix === undefined || row.id.startsWith(page.idPrefix)))
                 .sort((a, b) => a.id.localeCompare(b.id)).slice(0, page.take);
         },
-        async listGscRows() { return []; },
     };
     const { site, host, action, sqlite, triggers, fail } = await hostFixture('https://move.example', {
         request, sitemapPageLimit: 1,
@@ -773,17 +771,18 @@ it('keeps Bing observation dates source-specific and inspects the exact URL incl
     }
     placementState.cloud = true;
     const execute = vi.fn(async () => { throw new PluginError({ code: 'machine_target_unavailable' }); });
-    const listGscRows: GrowthPlacementService['listGscRows'] = async (_siteId, kind) => kind === 'gscDay'
-        ? [{ kind, id: 'day', value: { property: fixtureOrigin, date: '2026-10-31', clicks: 4, impressions: 8, ctr: 0.5, position: 2 } }]
-        : [{ kind, id: 'page', value: { property: fixtureOrigin, dimension: 'page', key: fixtureOrigin + '/',
-            windowStart: '2026-10-24', windowEnd: '2026-10-31', clicks: 4, impressions: 8, ctr: 0.5, position: 2 } }];
+    rows.push(
+        { kind: 'gscDay', id: 'day', value: { property: fixtureOrigin, date: '2026-10-31', clicks: 4, impressions: 8, ctr: 0.5, position: 2 } },
+        { kind: 'gscDimension', id: 'page', value: { property: fixtureOrigin, dimension: 'page', key: fixtureOrigin + '/',
+            windowStart: '2026-10-24', windowEnd: '2026-10-31', clicks: 4, impressions: 8, ctr: 0.5, position: 2 } },
+    );
     const listSiteRows: GrowthPlacementService['listSiteRows'] = async (siteId, kind, page) => {
         expect(siteId).toBe(site.id);
         return rows.filter(row => row.kind === kind && (page.idPrefix === undefined || row.id.startsWith(page.idPrefix)));
     };
     const offline = { surface: 'ui' as const, requesterAccount: { accountId: 'requester' }, services: {
         actions: { execute }, growthPlacement: { async read() { return { revision: 3, placement: { kind: 'cloud' as const } }; },
-            listSiteRows, listGscRows },
+            listSiteRows },
     } as unknown as PluginTestServicesFixture };
     await expect(host.invokeAction(SEO_ACTION_IDS.searchReport, bingInput, offline)).resolves.toEqual(retained);
     await expect(host.invokeAction(SEO_ACTION_IDS.searchReport, { siteId: site.id, source: 'gsc', startDate: '2026-10-24' }, offline))
@@ -1565,33 +1564,33 @@ describe('SEO daemon Actions', () => {
             homeMachineId: 'history', serverId: 'server', gscProperty: baseUrl,
             gscConnectedAccountId: 'search', cloudGscSecret: { resourceId: 'gsc-secret', revision: 1 },
             workspaceTarget: { machineId: 'history', directory: '/workspace' }, syncGscDaily: true,
-        })).rejects.toMatchObject({ code: 'gsc_placement_unavailable' });
+        })).rejects.toMatchObject({ code: 'growth_placement_unavailable' });
         expect(triggers.size).toBe(0);
     });
 
     it('refuses Machine history reads and writes when Home placement is unreadable', async () => {
         const { baseUrl, requests } = await siteFixture();
         const { site, action } = await hostFixture(baseUrl, { placementUnavailable: true });
-        await expect(action('crawls/run', { siteId: site.id })).rejects.toMatchObject({ code: 'gsc_placement_unavailable' });
-        await expect(action('crawls/list', { siteId: site.id })).rejects.toMatchObject({ code: 'gsc_placement_unavailable' });
-        await expect(action('pages/list', { siteId: site.id, crawlId: 'missing' })).rejects.toMatchObject({ code: 'gsc_placement_unavailable' });
-        await expect(action('audit/run', { siteId: site.id })).rejects.toMatchObject({ code: 'gsc_placement_unavailable' });
+        await expect(action('crawls/run', { siteId: site.id })).rejects.toMatchObject({ code: 'growth_placement_unavailable' });
+        await expect(action('crawls/list', { siteId: site.id })).rejects.toMatchObject({ code: 'growth_placement_unavailable' });
+        await expect(action('pages/list', { siteId: site.id, crawlId: 'missing' })).rejects.toMatchObject({ code: 'growth_placement_unavailable' });
+        await expect(action('audit/run', { siteId: site.id })).rejects.toMatchObject({ code: 'growth_placement_unavailable' });
         expect(requests).toEqual([]);
     });
 
     it('refuses a saved Cloud site without placement authority before writing Machine history', async () => {
         const { baseUrl, requests } = await siteFixture();
         const { site, action } = await hostFixture(baseUrl, { cloudPlacement: true, placementUnavailable: true });
-        await expect(action('crawls/run', { siteId: site.id })).rejects.toMatchObject({ code: 'gsc_placement_unavailable' });
+        await expect(action('crawls/run', { siteId: site.id })).rejects.toMatchObject({ code: 'growth_placement_unavailable' });
         expect(requests).toEqual([]);
     });
 
     it('passes through the Home placement refusal for a saved Machine site', async () => {
         const { baseUrl, requests } = await siteFixture();
         const { site, action } = await hostFixture(baseUrl, { growthPlacementService: {
-            async read() { throw new PluginError({ code: 'gsc_placement_unavailable' }); },
+            async read() { throw new PluginError({ code: 'growth_placement_unavailable' }); },
         } as GrowthPlacementService });
-        await expect(action('crawls/run', { siteId: site.id })).rejects.toMatchObject({ code: 'gsc_placement_unavailable' });
+        await expect(action('crawls/run', { siteId: site.id })).rejects.toMatchObject({ code: 'growth_placement_unavailable' });
         expect(requests).toEqual([]);
     });
 

@@ -133,7 +133,10 @@ their original usage period.
 
 Search Console sync now starts only through scheduled Automation admission.
 The unused inline `POST /v1/growth/sites/:siteId/gsc-sync` endpoint is
-removed in unreleased 0.3. Existing Search Console row reads stay available.
+removed in unreleased 0.3. Search Console history uses the shared paged
+`GET /v1/growth/sites/:siteId/rows` endpoint and SDK `listSiteRows` service for
+both `gscDay` and `gscDimension`. Load matching Home, CLI and mounted clients
+with the bundled SEO plugin.
 
 ## Scheduled Cloud Social media keys (unreleased 0.3)
 
