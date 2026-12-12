@@ -303,7 +303,8 @@ export async function claudeLocalLauncher(
     } else {
         terminationSignal?.addEventListener('abort', onTermination, { once: true });
     }
-    let exitFuture = new Future<void>();
+    const exitFuture = new Future<LauncherResult | undefined>();
+    let outcome: LauncherResult | undefined;
     let syncLastPermissionModeFromMetadata: (() => void) | null = null;
     let deferredRemoteSwitch: { dispose: () => void } | null = null;
     let pendingQueueWatcher: { stop: () => void } | null = null;
@@ -342,8 +343,8 @@ export async function claudeLocalLauncher(
                 processAbortController.abort();
             }
 
-            // Await full exit
-            await exitFuture.promise;
+            // Await the confirmed launch outcome.
+            return await exitFuture.promise;
         }
 
         function canSwitchToLegacyRemote(): boolean {
@@ -370,8 +371,8 @@ export async function claudeLocalLauncher(
 
             session.queue.reset();
             if (switchToRemote) await ensureSessionInfoBeforeSwitch({ session });
-            await abort();
-            return true;
+            const result = await abort();
+            return switchToRemote ? result?.type === 'switch' : result?.type === 'exit' && result.code === 0;
         }
 
         async function doSwitch() {
@@ -386,8 +387,7 @@ export async function claudeLocalLauncher(
 
             // Abort
             await ensureSessionInfoBeforeSwitch({ session });
-            await abort();
-            return true;
+            return (await abort())?.type === 'switch';
         }
 
         const remoteSwitchController = createDeferredRemoteSwitchController({
@@ -453,7 +453,8 @@ export async function claudeLocalLauncher(
             }
 
             if (discardResult !== 'proceed') {
-                return exitReason ?? { type: 'switch' };
+                outcome = exitReason ?? { type: 'switch' };
+                return outcome;
             }
         }
 
@@ -479,10 +480,7 @@ export async function claudeLocalLauncher(
         let errorCount = 0;
         const maxRetries = 5;
         while (true) {
-            // If we already have an exit reason, return it
-            if (exitReason) {
-                return exitReason;
-            }
+            if (exitReason) break;
 
             const resumeIdentity = session.getResumableSessionIdentity();
             const resumeFromSessionId = resumeIdentity?.sessionId ?? null;
@@ -578,7 +576,7 @@ export async function claudeLocalLauncher(
                     restoreUnconfirmedFork();
                     break;
                 }
-                if (providerStopped === false && abortingForModeSwitch) {
+                if (providerStopped === false && (abortingForModeSwitch || terminationRequested)) {
                     throw new ClaudeNativeProviderExitUnverifiedError();
                 }
 
@@ -594,10 +592,10 @@ export async function claudeLocalLauncher(
                 }
             } catch (e) {
                 logger.debug('[local]: launch error', e);
-                const replacingInvocation = abortingForModeSwitch || (!exitReason && !(e instanceof ExitCodeError));
-                const launchError = providerStopped === false && replacingInvocation && !hasUnverifiedProviderTermination(e)
+                const requiresVerifiedProviderExit = abortingForModeSwitch || terminationRequested || (!exitReason && !(e instanceof ExitCodeError));
+                const launchError = providerStopped === false && requiresVerifiedProviderExit && !hasUnverifiedProviderTermination(e)
                     ? new AggregateError([e, new ClaudeNativeProviderExitUnverifiedError()],
-                        'Claude local replacement refused with unverified provider termination', { cause: e })
+                        'Claude local launcher could not verify provider termination', { cause: e })
                     : e;
                 if (hasUnverifiedProviderTermination(launchError)) {
                     restoreUnconfirmedFork();
@@ -605,6 +603,11 @@ export async function claudeLocalLauncher(
                     exitReason = { type: 'exit', code: 1 };
                     break;
                 }
+                const firstPromptUnconfirmed = firstPromptHandoff !== null
+                    && session.initialPrompt === undefined && !firstPromptTurnStarted;
+                const firstPromptNotice = firstPromptUnconfirmed
+                    ? 'Could not confirm Claude started the first prompt. Check the conversation before resending it.'
+                    : null;
                 // If Claude exited with non-zero exit code, propagate it
                 if (e instanceof ExitCodeError) {
                     // When switching modes, we abort the local Claude process (SIGTERM → exit code 143).
@@ -617,6 +620,7 @@ export async function claudeLocalLauncher(
                         logger.debug('[local]: Claude exited due to runner termination', { exitCode: e.exitCode });
                         break;
                     }
+                    if (firstPromptNotice) session.client.sendSessionEvent({ type: 'message', message: firstPromptNotice });
                     exitReason = { type: 'exit', code: e.exitCode };
                     break;
                 }
@@ -627,9 +631,10 @@ export async function claudeLocalLauncher(
                     if (providerStopped) releaseFirstPromptHandoff();
                     transcriptProjector.reset();
                     errorCount += 1;
+                    const failure = `Claude process error (${errorCount}/${maxRetries}): ${formatErrorForUi(e)}`;
                     session.client.sendSessionEvent({
                         type: 'message',
-                        message: `Claude process error (${errorCount}/${maxRetries}): ${formatErrorForUi(e)}`,
+                        message: firstPromptNotice ? `${failure}\n${firstPromptNotice}` : failure,
                     });
 
                     if (errorCount >= maxRetries) {
@@ -653,38 +658,46 @@ export async function claudeLocalLauncher(
                 }
             }
             logger.debug('[local]: launch done');
-	        }
-	    } finally {
-        terminationSignal?.removeEventListener('abort', onTermination);
-	        const clientEmitter = session.client as unknown as {
-	            off?: (event: string, listener: () => void) => void;
-	        };
-        if (clientEmitter && typeof clientEmitter.off === 'function' && syncLastPermissionModeFromMetadata) {
-            // Best-effort: some test stubs don't implement EventEmitter.
-            clientEmitter.off('metadata-updated', syncLastPermissionModeFromMetadata);
+        }
+        outcome = exitReason ?? { type: 'exit', code: 0 };
+    } finally {
+        try {
+            terminationSignal?.removeEventListener('abort', onTermination);
+            const clientEmitter = session.client as unknown as {
+                off?: (event: string, listener: () => void) => void;
+            };
+            if (clientEmitter && typeof clientEmitter.off === 'function' && syncLastPermissionModeFromMetadata) {
+                // Best-effort: some test stubs don't implement EventEmitter.
+                clientEmitter.off('metadata-updated', syncLastPermissionModeFromMetadata);
+            }
+
+            firstPromptHandoff?.resolve(undefined);
+
+            // Set handlers to no-op
+            session.client.rpcHandlerManager.registerHandler('abort', async () => { });
+            session.client.rpcHandlerManager.registerHandler('switch', async () => false);
+            session.queue.setOnMessage(null);
+
+            // Remove session found callback
+            session.removeSessionFoundCallback(scannerSessionCallback);
+            session.removeClaudeSessionHookCallback(lifecycleHookCallback);
+            pendingQueueWatcher?.stop();
+            deferredRemoteSwitch?.dispose();
+            turnLifecycle.dispose();
+
+            // This teardown is the OBSERVATION that the provider process is gone: resolve every
+            // shutdown-sensitive source the projector owns before the sources are drained and disposed.
+            // G-6 marks an active-but-unmet goal interrupted; RULING-14 resolves live workflow runs and
+            // their agents so they stop reading as "Working" forever.
+            transcriptProjector.finalizeInterruptedWorkOnShutdown();
+        } catch (error) {
+            outcome = undefined;
+            throw error;
+        } finally {
+            // Abort and switch acknowledge the process outcome before any network drain.
+            exitFuture.resolve(outcome);
         }
 
-        // Resolve future
-        exitFuture.resolve(undefined);
-        firstPromptHandoff?.resolve(undefined);
-
-        // Set handlers to no-op
-        session.client.rpcHandlerManager.registerHandler('abort', async () => { });
-        session.client.rpcHandlerManager.registerHandler('switch', async () => false);
-        session.queue.setOnMessage(null);
-        
-        // Remove session found callback
-        session.removeSessionFoundCallback(scannerSessionCallback);
-        session.removeClaudeSessionHookCallback(lifecycleHookCallback);
-        pendingQueueWatcher?.stop();
-        deferredRemoteSwitch?.dispose();
-        turnLifecycle.dispose();
-
-        // This teardown is the OBSERVATION that the provider process is gone: resolve every
-        // shutdown-sensitive source the projector owns before the sources are drained and disposed.
-        // G-6 marks an active-but-unmet goal interrupted; RULING-14 resolves live workflow runs and
-        // their agents so they stop reading as "Working" forever.
-        transcriptProjector.finalizeInterruptedWorkOnShutdown();
         // Drain any pending workflow-activity writes, then stop scheduling (dispose via reset()).
         await transcriptProjector.flushWorkflowActivity();
         transcriptProjector.reset();
@@ -695,6 +708,5 @@ export async function claudeLocalLauncher(
         await scanner.cleanup();
     }
 
-    // Return
-    return exitReason || { type: 'exit', code: 0 };
+    return outcome;
 }

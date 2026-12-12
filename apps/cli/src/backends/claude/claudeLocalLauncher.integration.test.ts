@@ -444,7 +444,7 @@ describe('claudeLocalLauncher', () => {
     const env = createEnvKeyScope(['HAPPIER_CLAUDE_PATH']);
     env.patch({ HAPPIER_CLAUDE_PATH: process.execPath });
     const stdinWasPaused = process.stdin.isPaused();
-    const { session } = createLocalHarness();
+    const { session, sendSessionEvent } = createLocalHarness();
     session.initialPrompt = 'Fix the tests';
     const inlineConfig = JSON.stringify({ mcpServers: { fixture: { command: 'fixture-provider' } } });
     session.claudeArgs = ['--mcp-config', 'existing.json', inlineConfig, '--', 'more details', '--literal tail'];
@@ -464,8 +464,12 @@ describe('claudeLocalLauncher', () => {
         captureLaunch(args);
         const child = new ChildProcess();
         queueMicrotask(() => {
-          if (failure === 'provider crashed') child.emit('exit', null, 'SIGKILL');
-          else child.emit('error', Object.assign(new Error('spawn failed'), { code: 'ENOENT' }));
+          if (failure === 'provider crashed') {
+            child.emit('spawn');
+            child.emit('exit', null, 'SIGKILL');
+          } else {
+            child.emit('error', Object.assign(new Error('spawn failed'), { code: 'ENOENT' }));
+          }
         });
         return child;
       })
@@ -488,10 +492,22 @@ describe('claudeLocalLauncher', () => {
       }
       if (failure === 'spawn failed') {
         expect(launches[1]).toContain(firstPrompt);
+        expect(sendSessionEvent).not.toHaveBeenCalledWith(expect.objectContaining({
+          type: 'message',
+          message: expect.stringContaining('Could not confirm Claude started the first prompt'),
+        }));
       } else {
         expect(launches[1]).not.toContain(firstPrompt);
         expect(launches[1]).not.toContain('more details');
         expect(launches[1]).not.toContain('--literal tail');
+        expect(sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
+          type: 'message',
+          message: expect.stringContaining('Could not confirm Claude started the first prompt'),
+        }));
+        expect(sendSessionEvent).not.toHaveBeenCalledWith(expect.objectContaining({
+          type: 'message',
+          message: expect.stringContaining(firstPrompt),
+        }));
       }
     } finally {
       env.restore();
@@ -976,16 +992,28 @@ describe('claudeLocalLauncher', () => {
     }
   });
 
-  it.each([{ providerStarted: false }, { providerStarted: true }])('honors Abort with a pending first prompt (provider started: $providerStarted)', async ({ providerStarted }) => {
+  it.each([
+    { phase: 'before spawn', isWrapper: false, errorReportingFails: false },
+    { phase: 'with a native child', isWrapper: false, errorReportingFails: false },
+    { phase: 'with an unverified wrapper', isWrapper: true, errorReportingFails: false },
+    { phase: 'when reporting an unverified wrapper exit fails', isWrapper: true, errorReportingFails: true },
+  ])('honors Abort with a pending first prompt $phase', async ({ phase, isWrapper, errorReportingFails }) => {
+    if (isWrapper) vi.resetModules(); // Executable discovery caches the preceding native launch.
     const env = createEnvKeyScope(['HAPPIER_CLAUDE_PATH']);
-    env.patch({ HAPPIER_CLAUDE_PATH: process.execPath });
+    env.patch({ HAPPIER_CLAUDE_PATH: isWrapper
+      ? join(import.meta.dirname, '../../../../../packages/tests/src/fixtures/fake-claude-code-cli.cjs')
+      : process.execPath });
     const stdinWasPaused = process.stdin.isPaused();
-    const { session, abortHandlerReady } = createLocalHarness();
+    const { session, abortHandlerReady, sendSessionEvent } = createLocalHarness();
     session.initialPrompt = 'Fix the tests';
     const actualLocal = await vi.importActual<typeof import('./claudeLocal')>('./claudeLocal');
     mockClaudeLocal.mockImplementation(async options => { await actualLocal.claudeLocal(options); });
     const child = new ChildProcess();
     Object.defineProperty(child, 'pid', { value: 123 });
+    if (isWrapper) {
+      // OS boundary: this wrapper exits without any native provider IPC evidence.
+      Object.defineProperty(child, 'stdio', { value: [null, null, null, null, null] });
+    }
     const spawning = createDeferred<void>();
     const stop = vi.spyOn(child, 'kill').mockImplementation(() => {
       queueMicrotask(() => child.emit('exit', 0, null));
@@ -1000,20 +1028,92 @@ describe('claudeLocalLauncher', () => {
       const { claudeLocalLauncher } = await import('./claudeLocalLauncher');
       const launch = claudeLocalLauncher(session);
       const abort = await abortHandlerReady;
-      if (providerStarted) {
-        await spawning.promise;
+      if (phase !== 'before spawn') await spawning.promise;
+      if (phase === 'with a native child') {
         child.emit('spawn');
         expect(session.initialPrompt).toBeUndefined();
       }
-      await expect(abort()).resolves.toBe(true);
-      await expect(launch).resolves.toEqual({ type: 'exit', code: 0 });
-      expect(spawn).toHaveBeenCalledTimes(providerStarted ? 1 : 0);
-      expect(stop).toHaveBeenCalledTimes(providerStarted ? 1 : 0);
+      if (isWrapper) expect(spawn.mock.calls[0]?.[2]).toMatchObject({
+        stdio: ['inherit', 'inherit', 'inherit', 'pipe', 'ipc'],
+      });
+      const reportError = new Error('session event transport failed');
+      if (errorReportingFails) {
+        sendSessionEvent.mockImplementationOnce(() => { throw reportError; });
+      }
+      await Promise.all([
+        expect(abort()).resolves.toBe(!isWrapper),
+        errorReportingFails
+          ? expect(launch).rejects.toBe(reportError)
+          : expect(launch).resolves.toEqual({ type: 'exit', code: isWrapper ? 1 : 0 }),
+      ]);
+      expect(spawn).toHaveBeenCalledTimes(phase === 'before spawn' ? 0 : 1);
+      expect(stop).toHaveBeenCalledTimes(phase === 'before spawn' ? 0 : 1);
+      if (isWrapper) {
+        expect(session.initialPrompt).toBe('Fix the tests');
+        expect(sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
+          type: 'message',
+          message: expect.stringContaining('termination'),
+        }));
+      }
     } finally {
       child.emit('exit', 0, null);
       spawn.mockReset();
       env.restore();
+      if (isWrapper) vi.resetModules();
       if (stdinWasPaused) process.stdin.pause();
+    }
+  });
+
+  it('acknowledges local Abort while the workflow shutdown record is still being written', async () => {
+    const { session, client, abortHandlerReady } = createLocalHarness();
+    session.initialPrompt = 'Fix the tests';
+    session.onSessionFound('claude-session-1');
+    let writePending = false;
+    const releaseWrite = createDeferred<void>();
+    let bufferShutdownWrite = false;
+    Object.assign(client, {
+      getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
+      upsertSessionSystemRecord: async () => {
+        if (bufferShutdownWrite) {
+          writePending = true;
+          await releaseWrite.promise;
+        }
+      },
+    });
+    const actual = await vi.importActual<typeof import('./workflows/createClaudeWorkflowActivitySourceForSession')>('./workflows/createClaudeWorkflowActivitySourceForSession');
+    let source: Awaited<ReturnType<typeof actual.createClaudeWorkflowActivitySourceForSession>> = null;
+    mockCreateClaudeWorkflowActivitySourceForSession.mockImplementationOnce(async params => {
+      source = await actual.createClaudeWorkflowActivitySourceForSession(params);
+      return source;
+    });
+    mockCreateSessionScanner.mockImplementationOnce(async opts => {
+      const launchRows = completedNativeChildTranscript().filter((_, index) => index % 3 !== 2);
+      for (const row of launchRows) opts.onRawJsonlValue?.(row, { historicalReplay: false });
+      await source?.flush();
+      return createSessionScannerStub();
+    });
+    const localStarted = createDeferred<void>();
+    mockClaudeLocal.mockImplementationOnce(async opts => {
+      session.onClaudeSessionHook({ hook_event_name: 'SubagentStart', agent_id: 'native-a', session_id: 'claude-session-1' });
+      await source?.flush();
+      localStarted.resolve(undefined);
+      await waitForAbort(opts.abort);
+      opts.onProcessExit?.({ providerStopped: true });
+    });
+
+    const { claudeLocalLauncher } = await import('./claudeLocalLauncher');
+    const launch = claudeLocalLauncher(session);
+    try {
+      const abort = await abortHandlerReady;
+      await localStarted.promise;
+      bufferShutdownWrite = true;
+      let acknowledged: unknown;
+      void Promise.resolve(abort()).then(result => { acknowledged = result; });
+      await vi.waitFor(() => expect(writePending).toBe(true));
+      await vi.waitFor(() => expect(acknowledged).toBe(true));
+    } finally {
+      releaseWrite.resolve(undefined);
+      await expect(launch).resolves.toEqual({ type: 'exit', code: 0 });
     }
   });
 
@@ -1789,6 +1889,28 @@ describe('claudeLocalLauncher', () => {
     expect(await switchHandler({ to: 'local' })).toBe(true);
     expect(await switchHandler({ to: 'remote' })).toBe(true);
     await expect(launcherPromise).resolves.toEqual({ type: 'switch' });
+  });
+
+  it('reports an unconfirmed first prompt on a terminal Claude exit without retrying', async () => {
+    const { session, sendSessionEvent } = createLocalHarness();
+    const prompt = 'PRIVATE_FIRST_PROMPT_MARKER';
+    session.initialPrompt = prompt;
+    const { ExitCodeError } = await import('./claudeLocal');
+    mockClaudeLocal.mockImplementationOnce(async opts => {
+      opts.onProviderStarted?.();
+      opts.onProcessExit?.({ providerStopped: true });
+      throw new ExitCodeError(2);
+    });
+
+    const { claudeLocalLauncher } = await import('./claudeLocalLauncher');
+    await expect(claudeLocalLauncher(session)).resolves.toEqual({ type: 'exit', code: 2 });
+    expect(mockClaudeLocal).toHaveBeenCalledOnce();
+    expect(session.initialPrompt).toBeUndefined();
+    expect(sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'message',
+      message: expect.stringContaining('Could not confirm Claude started the first prompt'),
+    }));
+    expect(JSON.stringify(sendSessionEvent.mock.calls)).not.toContain(prompt);
   });
 
   it('does not enter legacy remote mode when remote switching is disabled', async () => {

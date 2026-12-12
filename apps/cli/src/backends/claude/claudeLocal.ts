@@ -484,9 +484,11 @@ export async function claudeLocal(opts: {
             };
 
             let abortListenerAttached = false;
+            // `killed` only records signal delivery. The process can still need escalation.
+            const canSignalChild = () => child.pid && child.exitCode == null && child.signalCode == null;
             const abortListener = () => {
                 abortTeardownRequested = true;
-                if (!child.pid || child.killed) return;
+                if (!canSignalChild()) return;
                 try {
                     child.kill(abortFirstSignal);
                 } catch {
@@ -497,7 +499,7 @@ export async function claudeLocal(opts: {
 
                 if (abortEscalateAfterMs > 0) {
                     abortEscalateTimer = setTimeout(() => {
-                        if (!child.pid || child.killed) return;
+                        if (!canSignalChild()) return;
                         try {
                             child.kill(abortSecondSignal);
                         } catch {
@@ -509,7 +511,7 @@ export async function claudeLocal(opts: {
 
                 if (effectiveAbortKillAfterMs > 0) {
                     abortKillTimer = setTimeout(() => {
-                        if (!child.pid || child.killed) return;
+                        if (!canSignalChild()) return;
                         try {
                             child.kill(abortThirdSignal);
                         } catch {

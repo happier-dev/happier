@@ -4,6 +4,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
+import { ChildProcess } from 'node:child_process';
 import { logger } from '@/ui/logger';
 import { claudeLocal } from './claudeLocal';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -1048,6 +1049,40 @@ describe('claudeLocal --continue handling', () => {
         },
         2000,
     );
+
+    it('escalates Abort when the child accepts a signal without exiting', async () => {
+        vi.useFakeTimers();
+        mockResolveClaudeCliPath.mockReturnValue(process.execPath);
+        const controller = new AbortController();
+        const child = new ChildProcess();
+        Object.defineProperty(child, 'pid', { value: 4242 });
+        const kill = vi.spyOn(child, 'kill').mockImplementation(signal => {
+            // Node records successful signal delivery even while the child is alive.
+            Object.defineProperty(child, 'killed', { value: true, configurable: true });
+            if (signal === 'SIGKILL') child.emit('exit', null, signal);
+            return true;
+        });
+        let spawnReady = () => {};
+        const spawned = new Promise<void>(resolve => { spawnReady = resolve; });
+        mockSpawn.mockImplementationOnce(() => {
+            spawnReady();
+            return child;
+        });
+        const run = claudeLocal({ abort: controller.signal, sessionId: null, path: '/tmp', onSessionFound });
+
+        try {
+            await spawned;
+            controller.abort();
+            await vi.runAllTimersAsync();
+            const firstSignal = process.platform === 'win32' ? 'SIGTERM' : 'SIGINT';
+            expect(kill.mock.calls.map(([signal]) => signal)).toEqual([firstSignal, 'SIGTERM', 'SIGKILL']);
+            await expect(run).resolves.toBeTruthy();
+        } finally {
+            if (!kill.mock.calls.some(([signal]) => signal === 'SIGKILL')) child.emit('exit', 0, null);
+            await run.catch(() => {});
+            vi.useRealTimers();
+        }
+    });
 
     it('places positional prompts after flags (so Claude can parse flags correctly)', async () => {
         mockClaudeFindLastSession.mockReturnValue(null);
