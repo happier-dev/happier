@@ -144,8 +144,8 @@ describe("voiceRoutes (integration, sqlite)", () => {
         expect(conversations).toBe(0);
     });
 
-    it("mints a voice token via the account-scoped alias route without a sessionId", async () => {
-        const user = await db.account.create({ data: { publicKey: "pk-voice-alias-u1" }, select: { id: true } });
+    it("mints a voice token without a sessionId", async () => {
+        const user = await db.account.create({ data: { publicKey: "pk-voice-account-u1" }, select: { id: true } });
 
         const app = createTestApp();
         voiceRoutes(app as any, () => true);
@@ -153,7 +153,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
 
         const res = await app.inject({
             method: "POST",
-            url: "/v1/voice/lease/mint",
+            url: "/v1/voice/token",
             headers: { "content-type": "application/json", "x-test-user-id": user.id },
             payload: {},
         });

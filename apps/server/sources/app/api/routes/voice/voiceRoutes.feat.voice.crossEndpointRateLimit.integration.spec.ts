@@ -12,11 +12,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
-// The mint endpoints key the rate limit by verified user id with an IP
-// fallback. The unverifiable test bearer token falls back to the request IP,
-// which `app.inject` keeps constant — so both endpoints are keyed identically
-// for the single simulated caller. This isolates the question under test: do
-// /v1/voice/token and /v1/voice/lease/mint share ONE budget or two?
+// The synthetic bearer token falls back to the fixed app.inject IP.
 async function createTestApp(userId: string): Promise<any> {
     const app = Fastify();
     await app.register(fastifyRateLimit, resolveApiRateLimitPluginOptions(process.env));
@@ -33,7 +29,7 @@ async function createTestApp(userId: string): Promise<any> {
     return trackApp(typed);
 }
 
-describe("voiceRoutes (cross-endpoint rate limit, sqlite)", () => {
+describe("voiceRoutes (mint rate limit, sqlite)", () => {
     let harness: LightSqliteHarness;
 
     beforeAll(async () => {
@@ -79,26 +75,22 @@ describe("voiceRoutes (cross-endpoint rate limit, sqlite)", () => {
     }
 
     // A throttled mint returns 429 with the route's `{ allowed:false, reason }`
-    // contract from the canonical grouped request limiter.
+    // contract from the Fastify request limiter.
     function expectThrottled(res: { statusCode: number; json: () => unknown }) {
         expect(res.statusCode).toBe(429);
         expect(res.json()).toMatchObject({ allowed: false, reason: "too_many_sessions" });
     }
 
-    it("shares one rate-limit budget across /v1/voice/token and /v1/voice/lease/mint for a single user", async () => {
+    it("limits the canonical token route and leaves the retired alias unavailable", async () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-rl" }, select: { id: true } });
         const app = await createTestApp(user.id);
 
-        // Exhaust the shared budget (max=2) on the canonical mint endpoint.
+        // Exhaust the request budget (max=2).
         expect((await mint(app, "/v1/voice/token", user.id)).statusCode).toBe(200);
         expect((await mint(app, "/v1/voice/token", user.id)).statusCode).toBe(200);
         expectThrottled(await mint(app, "/v1/voice/token", user.id));
 
-        // The alias mints the SAME resource (a voice lease + token). With a
-        // shared per-user budget the alias must ALSO be throttled for this user.
-        // If it still minted (200) the budget would be per-endpoint and the user
-        // could mint 2x the intended tokens by alternating endpoints.
-        expectThrottled(await mint(app, "/v1/voice/lease/mint", user.id));
+        expect((await mint(app, "/v1/voice/lease/mint", user.id)).statusCode).toBe(404);
     });
 
     it("does not turn retained successful issuances into a second mint limiter after an API process restart", async () => {

@@ -13,7 +13,7 @@ import { parseIntEnv } from "@/config/env";
 import { createHostedRealtimeBridge, hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 import { isResolvedServerFeatureEnabledForGating, resolveServerFeaturesForGating } from "@/app/features/catalog/serverFeatureGate";
 import type { ServerRoleVoiceMint } from "@/app/workers/serverRoleWork";
-import type { VoiceMintRateLimitHandler } from "./voiceMintRateLimit";
+import { resolveVoiceMintRouteRateLimit } from "./voiceMintRateLimit";
 import { voiceSessionCorrelationIdSchema } from "./voiceSessionLifecycleSchemas";
 import { type Fastify } from "../../types";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
@@ -61,20 +61,12 @@ async function lockAccountForMint(tx: Tx, accountId: string): Promise<void> {
 
 export function registerVoiceMintRoute(
     app: Fastify,
-    path: "/v1/voice/token" | "/v1/voice/lease/mint",
-    mintRateLimit: VoiceMintRateLimitHandler | undefined,
     voiceBridgeCallbacksReady: ServerRoleVoiceMint["voiceBridgeCallbacksReady"],
     onLeaseCommitted?: () => void,
 ): void {
-    app.post(path, {
-        ...(mintRateLimit ? { onRequest: mintRateLimit } : null),
+    app.post("/v1/voice/token", {
         preHandler: app.authenticate,
-        config: {
-            // The shared handler is installed explicitly by `voiceRoutes`.
-            // Disable Fastify's automatic per-route limiter so these aliases
-            // cannot acquire separate child stores.
-            rateLimit: false,
-        },
+        config: { rateLimit: resolveVoiceMintRouteRateLimit(process.env) },
         schema: {
             body: z.looseObject({
                 sessionId: z.optional(voiceSessionCorrelationIdSchema),

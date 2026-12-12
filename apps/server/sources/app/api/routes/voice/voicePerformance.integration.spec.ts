@@ -50,10 +50,10 @@ describe("Voice database cost contracts", () => {
     afterEach(() => { releasePendingCleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); harness.resetEnv(); });
     afterAll(async () => { await harness?.close(); });
 
-    it.each(['/v1/voice/token', '/v1/voice/lease/mint'] as const)("mints %s while cleanup is pending and tolerates its rejection", async (path) => {
+    it("mints while cleanup is pending and tolerates its rejection", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const app = createAuthenticatedTestApp();
-        registerVoiceMintRoute(app, path, undefined, () => true);
+        registerVoiceMintRoute(app, () => true);
         let rejectPrune!: (error: Error) => void;
         let started!: () => void;
         const pruneStarted = new Promise<void>(resolve => { started = resolve; });
@@ -68,7 +68,7 @@ describe("Voice database cost contracts", () => {
         let pruneSettled = false;
         void pending.catch(() => { pruneSettled = true; });
         releasePendingCleanup = () => { rejectPrune(new Error("cleanup unavailable")); db.$transaction = transaction; };
-        const response = app.inject({ method: "POST", url: path, headers: { "x-test-user-id": account.id }, payload: {} })
+        const response = app.inject({ method: "POST", url: "/v1/voice/token", headers: { "x-test-user-id": account.id }, payload: {} })
             .then(result => result);
         try {
             await pruneStarted;
@@ -108,7 +108,7 @@ describe("Voice database cost contracts", () => {
     it("shares monthly minutes and sessions reads inside mint admission", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const app = createAuthenticatedTestApp();
-        registerVoiceMintRoute(app, "/v1/voice/token", undefined, () => true);
+        registerVoiceMintRoute(app, () => true);
         const observed = observeTransactions();
         try {
             const response = await app.inject({ method: "POST", url: "/v1/voice/token", headers: { "x-test-user-id": account.id }, payload: {} });

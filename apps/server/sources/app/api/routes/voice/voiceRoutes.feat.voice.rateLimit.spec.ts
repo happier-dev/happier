@@ -55,29 +55,12 @@ describe("voiceRoutes (rate limit)", () => {
         resetVoiceEnv();
     });
 
-    it("composes one Fastify request limiter for both mint aliases and disables their automatic route limiters", async () => {
+    it("registers the mint route with an authenticated Account rate limit by default", async () => {
         const app = createFakeRouteApp();
         voiceRoutes(app as any, () => true);
 
-        const tokenRoute = getRouteEntry(app, "POST", "/v1/voice/token").opts;
-        const leaseMintRoute = getRouteEntry(app, "POST", "/v1/voice/lease/mint").opts;
-        expect(app.rateLimit).toHaveBeenCalledTimes(1);
-        expect(app.rateLimit).toHaveBeenCalledWith(
-            expect.objectContaining({
-                max: 10,
-                timeWindow: "1 minute",
-            }),
-        );
-        const sharedHandler = app.rateLimit.mock.results[0]?.value;
-        expect(tokenRoute.config?.rateLimit).toBe(false);
-        expect(leaseMintRoute.config?.rateLimit).toBe(false);
-        expect(tokenRoute.onRequest).toBe(sharedHandler);
-        expect(leaseMintRoute.onRequest).toBe(sharedHandler);
-        expect(tokenRoute.preHandler).toBe(app.authenticate);
-        expect(leaseMintRoute.preHandler).toBe(app.authenticate);
-
-        const rateLimitOptions = app.rateLimit.mock.calls[0]?.[0];
-        expect(rateLimitOptions?.keyGenerator).toEqual(expect.any(Function));
+        const rateLimitOptions = getRouteEntry(app, "POST", "/v1/voice/token").opts.config?.rateLimit;
+        expect(rateLimitOptions).toMatchObject({ max: 10, timeWindow: "1 minute" });
         expect(await rateLimitOptions?.keyGenerator?.({ headers: { authorization: `Bearer ${accountToken}` }, ip: "203.0.113.9" })).toBe(
             "uid:user-1",
         );
@@ -121,7 +104,7 @@ describe("voiceRoutes (rate limit)", () => {
         const app = createFakeRouteApp();
         voiceRoutes(app as any, () => true);
 
-        const rateLimitOptions = app.rateLimit.mock.calls[0]?.[0];
+        const rateLimitOptions = getRouteEntry(app, "POST", "/v1/voice/token").opts.config?.rateLimit;
         expect(await rateLimitOptions?.keyGenerator?.({ headers: { authorization: `Bearer ${accountToken}` }, ip: "203.0.113.9" })).toBe(
             "ip:203.0.113.9",
         );
@@ -141,7 +124,7 @@ describe("voiceRoutes (rate limit)", () => {
         const app = createFakeRouteApp();
         voiceRoutes(app as any, () => true);
 
-        expect(app.rateLimit).toHaveBeenCalledWith(
+        expect(getRouteEntry(app, "POST", "/v1/voice/token").opts.config?.rateLimit).toEqual(
             expect.objectContaining({
                 max: 7,
                 timeWindow: "30 seconds",
@@ -149,7 +132,7 @@ describe("voiceRoutes (rate limit)", () => {
         );
     });
 
-    it("does not create a mint handler when API route rate limiting is disabled", async () => {
+    it("disables the mint route rate limit with the global API rate limit setting", async () => {
         resetVoiceEnv({
             NODE_ENV: "production",
             HAPPIER_FEATURE_VOICE__ENABLED: "1",
@@ -162,8 +145,6 @@ describe("voiceRoutes (rate limit)", () => {
         const app = createFakeRouteApp();
         voiceRoutes(app as any, () => true);
 
-        expect(app.rateLimit).not.toHaveBeenCalled();
-        expect(getRouteEntry(app, "POST", "/v1/voice/token").opts.onRequest).toBeUndefined();
-        expect(getRouteEntry(app, "POST", "/v1/voice/lease/mint").opts.onRequest).toBeUndefined();
+        expect(getRouteEntry(app, "POST", "/v1/voice/token").opts.config?.rateLimit).toBe(false);
     });
 });

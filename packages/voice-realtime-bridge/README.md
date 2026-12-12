@@ -58,8 +58,8 @@ configured offers, the balance reports `canPurchaseTopUp: false`.
   block mixed-content `ws://` upgrades. Plain `ws://127.0.0.1:<port>/v1/realtime`
   works only on loopback or plain-HTTP development origins.
 - **`503 misconfigured` on lease mint:** Home fails closed on `POST /v1/voice/token`
-  and `POST /v1/voice/lease/mint` until `VOICE_BRIDGE_INTERNAL_PORT` is set and
-  bound. Check Home startup logs for bind failures.
+  until `VOICE_BRIDGE_INTERNAL_PORT` is set and bound. Check Home startup logs
+  for bind failures.
 - **`404` on lease claim/heartbeat/close:** `VOICE_BRIDGE_SERVER_INTERNAL_URL`
   must point to Home's private `VOICE_BRIDGE_INTERNAL_PORT` listener, never
   Home's public API port (internal lease routes are not registered on public

@@ -49,7 +49,7 @@ it("admits and settles a hosted voice burst without replaying local writes", asy
         }
         const mint = (token: string, index: number) => app.inject({
             method: "POST",
-            url: index % 2 === 0 ? "/v1/voice/token" : "/v1/voice/lease/mint",
+            url: "/v1/voice/token",
             headers: { authorization: `Bearer ${token}` },
             payload: { purpose: index % 2 === 0 ? "conversation" : "dictation" },
         });

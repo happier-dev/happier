@@ -19,7 +19,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Voice mint Post
     it.each(["postgres", "pglite"])("holds the account advisory lock before minting with the %s profile", async backend => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const app = createAuthenticatedTestApp();
-        registerVoiceMintRoute(app, "/v1/voice/token", undefined, () => true);
+        registerVoiceMintRoute(app, () => true);
         const transaction = db.$transaction;
         const heldLocks: number[] = [];
         // Observe the real database at the lease write; the mint handler and advisory SQL stay real.

@@ -85,27 +85,25 @@ async function createMintAccount() {
     const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
     return {
         account,
-        mint: (baseUrl: string, path: string) => fetch(`${baseUrl}${path}`, { method: "POST", headers, body: "{}" }),
+        mint: (baseUrl: string) => fetch(`${baseUrl}/v1/voice/token`, { method: "POST", headers, body: "{}" }),
     };
 }
 
-it("refuses both hosted mint aliases without private callbacks and admits Voice once configured", async () => {
+it("refuses hosted mint without private callbacks and admits Voice once configured", async () => {
     const { account, mint } = await createMintAccount();
 
     harness.resetEnv({ VOICE_BRIDGE_INTERNAL_PORT: "0" });
     const configuredApp = await startRoleApi();
-    const admitted = await mint(configuredApp.listeningOrigin, "/v1/voice/token");
+    const admitted = await mint(configuredApp.listeningOrigin);
     expect(admitted.status).toBe(200);
     expect(await admitted.json()).toMatchObject({ allowed: true, leaseId: expect.any(String), token: expect.any(String) });
     await stopApi();
 
     harness.resetEnv();
     const unconfiguredApp = await startRoleApi();
-    for (const path of ["/v1/voice/token", "/v1/voice/lease/mint"]) {
-        const refused = await mint(unconfiguredApp.listeningOrigin, path);
-        expect(refused.status).toBe(503);
-        expect(await refused.json()).toEqual({ allowed: false, reason: "misconfigured" });
-    }
+    const refused = await mint(unconfiguredApp.listeningOrigin);
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toEqual({ allowed: false, reason: "misconfigured" });
     expect(await db.voiceSessionLease.count({ where: { accountId: account.id } })).toBe(1);
 });
 
@@ -120,7 +118,7 @@ it("keeps Home HTTP available and refuses minting when the private callback list
         harness.resetEnv({ VOICE_BRIDGE_INTERNAL_PORT: String(address.port) });
         const { account, mint } = await createMintAccount();
         const app = await startRoleApi();
-        const refused = await mint(app.listeningOrigin, "/v1/voice/lease/mint");
+        const refused = await mint(app.listeningOrigin);
         expect(refused.status).toBe(503);
         expect(await refused.json()).toEqual({ allowed: false, reason: "misconfigured" });
         expect(await db.voiceSessionLease.count({ where: { accountId: account.id } })).toBe(0);
@@ -190,7 +188,7 @@ it("sweeps once on startup, stays idle with no leases, and wakes for committed m
         await vi.advanceTimersByTimeAsync(4 * voiceHeartbeatIntervalMs);
         expect(leaseReads, "empty Home performs zero recurring lease reads").toBe(1);
 
-        const admitted = await mint(app.listeningOrigin, "/v1/voice/token");
+        const admitted = await mint(app.listeningOrigin);
         expect(admitted.status).toBe(200);
         const granted = await admitted.json() as { leaseId: string; expiresAtMs: number };
         expect(granted).toMatchObject({ allowed: true, leaseId: expect.any(String), expiresAtMs: expect.any(Number) });
@@ -246,7 +244,7 @@ it("sweeps once on startup, stays idle with no leases, and wakes for committed m
         await vi.advanceTimersByTimeAsync(4 * voiceHeartbeatIntervalMs);
         expect(leaseReads).toBe(readsAfterSettlement);
 
-        const finalMint = await mint(app.listeningOrigin, "/v1/voice/lease/mint");
+        const finalMint = await mint(app.listeningOrigin);
         expect(finalMint.status).toBe(200);
         await stopApi();
         const readsOnClose = leaseReads;
@@ -279,7 +277,7 @@ it.skipIf(process.platform === "win32")("keeps both API replicas free of worker 
         for (let i = 0; i < 2; i++) {
             const app = await startRoleApi();
             publicApis.push(app);
-            const refused = await mint(app.listeningOrigin, "/v1/voice/token");
+            const refused = await mint(app.listeningOrigin);
             expect(refused.status).toBe(503);
             expect(await refused.json()).toEqual({ allowed: false, reason: "misconfigured" });
         }
@@ -289,12 +287,12 @@ it.skipIf(process.platform === "win32")("keeps both API replicas free of worker 
             roles: new Set(["runtime_worker", "connection_worker"]) });
         stopWorker = await worker.start();
         await vi.waitFor(() => expect(owners).toEqual(new Set(["voice", "schedule", "reply"])));
-        const admitted = await mint(publicApis[1]!.listeningOrigin, "/v1/voice/lease/mint");
+        const admitted = await mint(publicApis[1]!.listeningOrigin);
         expect(admitted.status).toBe(200);
         expect(await admitted.json()).toMatchObject({ allowed: true, leaseId: expect.any(String) });
         await stopWorker();
         stopWorker = undefined;
-        const refusedAfterStop = await mint(publicApis[0]!.listeningOrigin, "/v1/voice/token");
+        const refusedAfterStop = await mint(publicApis[0]!.listeningOrigin);
         expect(refusedAfterStop.status).toBe(503);
         expect(await refusedAfterStop.json()).toEqual({ allowed: false, reason: "misconfigured" });
     } finally {

@@ -566,11 +566,11 @@ it.each([
             if (graceElapsed) subscription.current_period_end = new Date(Date.now() - 91 * 86_400_000).toISOString();
             await reconcile();
             if (graceElapsed) expect(await balance()).toMatchObject({ planId: null, packRemainingSeconds: 60 });
-            for (const url of ["/v1/voice/token", "/v1/voice/lease/mint"]) {
-                const refusal = await app.inject({ method: "POST", url, headers, payload: { purpose: "dictation" } });
-                expect(refusal.statusCode, refusal.body).toBe(403);
-                expect(refusal.json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
-            }
+            const refusal = await app.inject({
+                method: "POST", url: "/v1/voice/token", headers, payload: { purpose: "dictation" },
+            });
+            expect(refusal.statusCode, refusal.body).toBe(403);
+            expect(refusal.json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
             expect(await balance()).toMatchObject({ status: "depleted", remainingSeconds: 0, monthlyIncludedSeconds: 0,
                 packRemainingSeconds: 60, canPurchaseTopUp: false });
             expect(await db.voiceSessionLease.count({ where: { accountId: account.id } })).toBe(0);
@@ -881,7 +881,7 @@ it("requires a provider budget for a paid JSON catalog and enforces it across ac
         VOICE_BRIDGE_INTERNAL_SECRET: "test-internal",
     } });
     const app = createAuthenticatedTestApp();
-    registerVoiceMintRoute(app, "/v1/voice/token", undefined, () => true);
+    registerVoiceMintRoute(app, () => true);
     try {
         // Other PostgreSQL contract files share the disposable database.
         // Give this global census a UTC day of its own.
