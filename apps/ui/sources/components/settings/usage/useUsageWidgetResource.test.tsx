@@ -1144,7 +1144,7 @@ describe('Usage widget shared Resource selection', () => {
             amount = 2;
             held = createDeferred<Response>();
             activity.length = 0;
-            let refreshing: Promise<void> | undefined;
+            let refreshing: ReturnType<UsageWidgetBodyModel['refresh']> | undefined;
             await act(async () => { refreshing = selected!.refresh(); });
             await expect.poll(() => activity.includes(true)).toBe(true);
             await flushHookEffects({ cycles: 20 });
@@ -1183,7 +1183,7 @@ describe('Usage widget shared Resource selection', () => {
                 eventCount: 6_933, cost: { ...accounting.totals.cost, reportedUsd: amount } } }) : undefined);
         const query = normalizeUsageQuery({ metric: 'cost', period: { startMs: 1000, endMs: 2000 },
             includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false,
-            includeComparison: false, includeQuotaHistory: false });
+            includeComparison: false, includeQuota: false, includeQuotaHistory: false });
         const sibling = normalizeUsageQuery({ ...query, includeTranscriptEvidence: true });
         const bodyIds = Array.from({ length: 7 }, (_, index) => `body-${index}`);
         const makePlan = (expanded: boolean): UsageWidgetQueryPlan => ({ ...plan(query),
@@ -1793,7 +1793,7 @@ describe('Usage widget shared Resource selection', () => {
         // Quota, Work and How-you-work have no producer in this Home: their state belongs to their own lines.
         expect(hook.getCurrent().refreshing).toBe(false);
         held = true;
-        let refreshed: Promise<void> | undefined;
+        let refreshed: ReturnType<UsageWidgetBodyModel['refresh']> | undefined;
         await act(async () => { refreshed = hook.getCurrent().refresh(); });
         await flushHookEffects({ cycles: 5 });
         expect(hook.getCurrent().slice?.accounting).toMatchObject(accounting);

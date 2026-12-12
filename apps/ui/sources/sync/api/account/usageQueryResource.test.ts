@@ -44,7 +44,7 @@ import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { UsageAnalyticsQueryRequestSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { QualifiedConnectedAccountGroupV4Schema} from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryBatchResponseSchema, getUsageAnalyticsQueryRequestKey } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { readUsageAccountingReadAtMs, UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { readUsageAccountingReadAtMs, type UsageQueryBatchResult, UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainSessionWithDisplayRecordFixture as createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import { createMachineFixture, createMachineMetadataFixture, createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -3494,7 +3494,7 @@ describe('usage query captured Resource adapter', () => {
     });
     const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 }, includeSessionEvidence: false });
     const accounting = [{ query, value: { ...value, contributions: [workContribution] }, status: 'available' as const }];
-    const read = async (previous?: ReturnType<typeof resolveUsagePageAggregation>) => {
+    const read = async (previous?: UsageQueryBatchResult) => {
       const work = await collectUsageWorkSources({ queries: [query], accounting, now: () => nowMs, assertCurrent: () => {
         if (!captured.accountLifetime.isCurrent()) throw new Error('retired');
       }, resolveSession: async () => ({ machineId: 'work-machine', cwd: '/repo' }), readMachine: async (_machineId, input) => {
@@ -4361,7 +4361,7 @@ describe('usage query captured Resource adapter', () => {
   });
 
   it('revalidates a matching accounting change during the first Usage read', async () => {
-    const first = Promise.withResolvers<Response>();
+    const first = createDeferred<Response>();
     let reads = 0;
     const captured = await context(request => {
       if (request.path !== '/v2/usage/query') return undefined;
@@ -5929,7 +5929,10 @@ describe('usage query captured Resource adapter', () => {
     }));
     const read = () => decodeUsageQueryResource(entry.getSnapshot().value!).results[0]!;
     const quota = () => read().quota!;
-    const active = () => read().pools?.map(pool => pool.selection.value?.selection.selected?.profileId);
+    const active = () => read().pools?.map(pool => {
+      const reading = pool.selection.value;
+      return reading && 'selection' in reading ? reading.selection.selected?.profileId : undefined;
+    });
 
     try {
       await entry.refresh();
