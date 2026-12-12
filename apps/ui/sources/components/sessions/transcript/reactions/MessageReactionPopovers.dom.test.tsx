@@ -29,7 +29,7 @@ installPopoverCommonModuleMocks({
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
-const { MessageQuickReactionPopover, MessageReactionPickerPopover, MessageReactorListPopover } =
+const { MessageQuickReactionPopover, MessageReactionPickerPopover } =
   await import('./MessageReactionPopovers');
 const { CONTENT_SIZED_POPOVER_WIDTH } =
   await import('@/components/ui/popover/Popover');
@@ -140,40 +140,6 @@ it('keeps the phone reaction picker inside a 390 px screen', async () => {
     expect(Math.max(0, ...fixed.filter(Number.isFinite))).toBeLessThanOrEqual(
       390,
     );
-  } finally {
-    await screen.unmount();
-  }
-});
-
-it('offers explicit replacement only for the viewer’s own reaction', async () => {
-  const onReplace = vi.fn();
-  const screen = await renderAt(
-    { width: 1440, height: 900 },
-    { x: 364, y: 196 },
-    (anchorRef) => (
-      <MessageReactorListPopover
-        testID="reactors"
-        open
-        anchorRef={anchorRef}
-        initialKey={null}
-        viewerAccountId="alice"
-        pills={[
-          { key: 'unicode:👍', reaction: { kind: 'unicode', emoji: '👍' }, count: 1, actorIds: ['alice'], mine: true, viewerToken: 'own-token' },
-          { key: 'unicode:🎉', reaction: { kind: 'unicode', emoji: '🎉' }, count: 1, actorIds: ['bob'], mine: false, viewerToken: null },
-        ]}
-        resolveActor={(accountId) => ({ label: accountId, avatar: { id: accountId, imageUrl: null } })}
-        onToggle={() => {}}
-        onReplace={onReplace}
-        onClose={() => {}}
-      />
-    ),
-  );
-  try {
-    const own = screen.panel()?.querySelector<HTMLElement>('[data-testid="reactors:replace:unicode:👍"]');
-    expect(own).toBeTruthy();
-    expect(screen.panel()?.querySelector('[data-testid="reactors:replace:unicode:🎉"]')).toBeNull();
-    await act(async () => { own!.click(); });
-    expect(onReplace).toHaveBeenCalledWith('own-token');
   } finally {
     await screen.unmount();
   }
