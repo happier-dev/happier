@@ -2539,7 +2539,65 @@ describe('AppShellPluginUiProjectionProvider', () => {
         }));
     });
 
-    it.each(['originless', 'development'] as const)('keeps selected %s Voice descriptor-only until Start, then unwinds it offline until fresh re-description', async (custody) => {
+    it('starts the selected originless bundled Voice provider through the generated bridge on the fixed Machine', async () => {
+        const { createBuiltinVoiceAdapterAssembly } = await import('@/voice/adapters/registerBuiltinVoiceAdapters');
+        const { BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES } = await import('@/voice/registry/generatedBundledVoiceRuntimeEntries');
+        const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+        const { resolveVoiceExecutionMachineSelectionFromState } = await import('@/voice/settings/executionMachine');
+        const entry = BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES.find(
+            candidate => candidate.declaration.id === 'realtime-codex',
+        );
+        if (!entry?.loadActivate) throw new Error('Expected the generated Codex Voice module');
+        const loadActivate = entry.loadActivate;
+        const loading = createDeferred<void>();
+        const release = createDeferred<void>();
+        const assembly = createBuiltinVoiceAdapterAssembly({ bundledEntries: [{
+            ...entry,
+            async loadActivate() {
+                loading.resolve();
+                await release.promise;
+                return loadActivate();
+            },
+        }] });
+        const controller = createVoiceSessionLifecycleController({ activateProvider: assembly.activateProvider });
+        onTestFinished(async () => {
+            release.resolve();
+            await controller.dispose();
+            await assembly.dispose();
+        });
+        controller.setConfiguredProviderId(entry.providerId);
+        storageState.voiceExecutionMachine = { mode: 'fixed', machineId: 'machine-voice' };
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected an active Account lifetime');
+        const other = createLiveMachine('machine-newer');
+        const fixed = createLiveMachine('machine-voice');
+        await publishMachineInventoryForTest(lifetime.scope, [other]);
+        expect(resolveVoiceExecutionMachineSelectionFromState(persistentStorage.getState()))
+            .toEqual({ kind: 'selected_unreachable', machineId: fixed.id });
+        await controller.toggle(null);
+        expect(controller.getSnapshot()).toMatchObject({ status: 'error', canStop: false });
+        expect(getVoiceAdapterRegistry().get(entry.providerId)).toBeNull();
+
+        await publishMachineInventoryForTest(lifetime.scope, [other, fixed]);
+        expect(resolveVoiceExecutionMachineSelectionFromState(persistentStorage.getState()))
+            .toEqual({ kind: 'resolved', machineId: fixed.id });
+        expect(getVoiceAdapterRegistry().get(entry.providerId)).toBeNull();
+        let startSettled = false;
+        const start = controller.toggle(null).then(() => { startSettled = true; });
+        await loading.promise;
+        expect(startSettled).toBe(false);
+        expect(getVoiceAdapterRegistry().get(entry.providerId)).toBeNull();
+        await controller.stop('');
+        release.resolve();
+        await start;
+        expect(getVoiceAdapterRegistry().get(entry.providerId)?.id).toBe(entry.providerId);
+        expect(projectionDescribeSpy).not.toHaveBeenCalled();
+        expect(artifactByteRead).not.toHaveBeenCalled();
+        await assembly.dispose();
+        expect(getVoiceAdapterRegistry().get(entry.providerId)).toBeNull();
+    });
+
+    it('keeps selected development Voice descriptor-only until Start, then unwinds it offline until fresh re-description', async () => {
         const consoleErrors = vi.spyOn(console, 'error');
         onTestFinished(() => consoleErrors.mockRestore());
         // Two live machines deliberately disagree with the fixed Voice choice.
@@ -2602,19 +2660,19 @@ describe('AppShellPluginUiProjectionProvider', () => {
                 hostUiApiRange: '^1.0.0',
             }],
         });
-        const executionOrigin = custody === 'development' ? PluginMachineExecutionOriginV1Schema.parse({
+        const executionOrigin = PluginMachineExecutionOriginV1Schema.parse({
             serverIdentityId: APP_SCOPE_FIXTURE.serverIdentityId,
             sourceRef: { machineId: 'machine-voice', pluginId,
                 sourceCustody: { kind: 'development', registeredRootId: pluginId } },
-        }) : null;
+        });
         const rawProjection = PluginProjectionV2Schema.parse({
             v: 2,
             generation,
-            installedPackagesById: executionOrigin ? { [pluginId]: {
+            installedPackagesById: { [pluginId]: {
                 id: pluginId, displayName: pluginId, version: '1.0.0', enabled: true,
                 source: { kind: 'localPath', locator: pluginId }, executionOrigin,
                 occurrenceId: origin.materializationRef.materializationId,
-            } } : {},
+            } },
             agentsById: {},
             actionsById: {},
             resourcesById: {},
@@ -2643,7 +2701,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
                             contributionKind: 'reactNativeBundle',
                             contributionId: declaration.id,
                             generatedOwnerKind: 'voiceProvider',
-                            ...(executionOrigin ? { executionOrigin } : {}),
+                            executionOrigin,
                             artifactGraph,
                             runtime: {
                                 decision: { state: 'load' },
