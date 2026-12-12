@@ -11,6 +11,7 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import type { StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -102,7 +103,8 @@ it.each(['same key', 'changed key'] as const)('replays a PAT Session-target appr
         expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
         if (!created.ok || !created.result || typeof created.result !== 'object' || !('artifactId' in created.result)
           || typeof created.result.artifactId !== 'string') throw new Error('approval_artifact_required');
-        const proposal = await store.approvalsGet({ artifactId: created.result.artifactId, serverId });
+        const artifactId = created.result.artifactId;
+        const proposal = await store.approvalsGet({ artifactId, serverId });
         expect(proposal).toMatchObject({ v: 2, executionOriginV1: { accountId, serverIdentityId: homeId,
           machineId: 'source-machine', target, actionId: 'teams.members.remove', caller: { kind: 'host' },
           externalActionExecutionAuthorization: { token: authorization.token } } });
@@ -115,7 +117,7 @@ it.each(['same key', 'changed key'] as const)('replays a PAT Session-target appr
         const requestId = 'c5a4921b-2e93-48a5-b597-0182968b9829';
         const trace = vi.spyOn(logger, 'debug').mockImplementation(() => {});
         let phases: unknown[] = [];
-        const decided = await executor.execute('approval.request.decide', { artifactId: created.result.artifactId, decision: 'approve' },
+        const decided = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
           { surface: 'cli', authority: 'present_user', actionRequestId: requestId }).finally(() => {
             phases = trace.mock.calls.filter(([message]) => message === '[ActionApproval] origin phase');
             trace.mockRestore();
@@ -125,14 +127,14 @@ it.each(['same key', 'changed key'] as const)('replays a PAT Session-target appr
           ['[ActionApproval] origin phase', expect.objectContaining({ requestId, phase: 'approval.cli.execute', status: 'completed' })],
         ]));
         expect(machineReads).toBe(1);
-        const retained = await store.approvalsGet({ artifactId: created.result.artifactId, serverId });
+        const retained = await store.approvalsGet({ artifactId, serverId });
         if (scenario === 'same key') {
           expect(effectHeaders?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe('signed-invocation');
           expect(effectSignatureValid).toBe(true);
           expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed' } });
           expect(effects).toBe(1);
           const settlementUpdates = artifactUpdateHeaders
-            .filter(entry => entry.url === `/v1/artifacts/${created.result.artifactId}`)
+            .filter(entry => entry.url === `/v1/artifacts/${artifactId}`)
             .slice(1);
           expect(settlementUpdates.length).toBeGreaterThanOrEqual(2);
           for (const update of settlementUpdates) {
@@ -298,6 +300,7 @@ it('limits PAT approval_stale incumbent-store fallback to pre-claim credential_c
           permissionModes: null, create: null });
         const harness = createCliActionExecutorHarness({
           token: ownerCredentials.token, sessionId: 'cli-global',
+          mode: 'plain', ctx: null,
           credentials: ownerCredentials, serverId, serverIdentityId: homeId, serverHttpBaseUrl: home,
           externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: 'source-installation',
           resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }),
@@ -340,7 +343,7 @@ it('limits PAT approval_stale incumbent-store fallback to pre-claim credential_c
             ...(stored.automaticChecks ? { automaticChecks: { ...stored.automaticChecks, phase: 'passed' as const, humanDecision: decision } } : {}) };
           const approvedWrite = await store.approvalsUpdate({ artifactId, serverId, expectedStatus: 'open', request: approvedRequest });
           expect(approvedWrite, JSON.stringify(approvedWrite)).toMatchObject({ ok: true });
-          let baseRequest: typeof approvedRequest | (Omit<typeof approvedRequest, 'status'> & { status: 'executing' }) = approvedRequest;
+          let baseRequest: StoredApprovalRequestV2 = approvedRequest;
           if (status === 'executing') {
             const executingRequest = { ...approvedRequest, status: 'executing' as const, updatedAtMs: approvedRequest.updatedAtMs + 1 };
             const executingWrite = await store.approvalsUpdate({ artifactId, serverId, expectedStatus: 'approved', request: executingRequest });
