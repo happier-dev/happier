@@ -8200,6 +8200,7 @@ export const ru: TranslationStructure = {
     sessionHeldByManager: "Управляющий сеанс остановил этот сеанс. Сообщение ждёт, пока тот сеанс его не возобновит.",
     custodianOnly: "Здесь это может сделать только владелец этой машины.",
     actionTargetUnavailable: 'Выбранная цель недоступна.',
+    unreadableReply: 'Happier не смог прочитать полученный ответ. Повторите попытку.',
     workspaceUnavailableOnMachine: 'Папка проекта недоступна на этой машине. Проверьте, что папка всё ещё на месте, и повторите попытку.',
     serverError: "Произошла ошибка Home",
     unknownError: "Произошла неизвестная ошибка",

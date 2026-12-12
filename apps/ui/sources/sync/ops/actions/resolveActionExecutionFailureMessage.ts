@@ -421,6 +421,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // A Workflow start whose project folder the target Machine could not use (`workflow_workspace` refusal).
     if (targetDetails?.reason === 'workspace_unavailable') return t('errors.workspaceUnavailableOnMachine');
     if (code === 'target_unavailable') return t('errors.actionTargetUnavailable');
+    // A Home or Machine answer the reader could not parse; the code alone says nothing to a person.
+    if (code === 'invalid_response') return t('errors.unreadableReply');
     if (options?.closedCodesOnly) return null;
     // Error text that only repeats its code leaves the caller's fallback in place.
     // A runtime refusal's error is its reason code, not a sentence.

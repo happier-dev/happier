@@ -8761,6 +8761,7 @@ localTailscale: {
     sessionHeldByManager: "このセッションは管理元のセッションによって停止されました。そのセッションが再開するまでメッセージは待機します。",
     custodianOnly: "ここでこれを行えるのはこのマシンの所有者だけです。",
     actionTargetUnavailable: '選択した対象は利用できません。',
+    unreadableReply: 'Happier は受け取った応答を読み取れませんでした。もう一度お試しください。',
     workspaceUnavailableOnMachine: 'そのマシンではプロジェクトのフォルダを利用できません。フォルダがまだあるか確認してから、もう一度お試しください。',
     serverError: "Homeエラーが発生しました",
     unknownError: "不明なエラーが発生しました",

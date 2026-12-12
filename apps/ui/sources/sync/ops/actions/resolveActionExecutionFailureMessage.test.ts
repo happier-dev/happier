@@ -640,4 +640,10 @@ describe('Action failure presentation', () => {
             expect(resolveActionExecutionErrorMessage({ code: errorCode }, 'Operation failed')).toBe(t(key));
         }
     });
+    it('says that a reply Happier could not read was unreadable, never the raw code', () => {
+        // The exact-Home Session reader's typed cause reaches the person as the Action's own code.
+        const failure = { ok: false, errorCode: 'invalid_response', error: 'invalid_response' };
+        expect(resolveActionExecutionFailureMessage(failure, 'fallback')).toBe(t('errors.unreadableReply'));
+        expect(presentActionExecutionFailure(failure, 'Request failed', { closedCodesOnly: true }).reason).toBe(t('errors.unreadableReply'));
+    });
 });
