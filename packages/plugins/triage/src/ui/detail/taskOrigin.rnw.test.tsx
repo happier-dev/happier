@@ -2,7 +2,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiSemanticSurfaceMount, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { Button, defineUiSurface } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { testkitEntryRef } from '../../corpus/testkit/observations.test-support.js';
@@ -191,4 +191,97 @@ it('keeps a superseded origin relationship read quiet', async () => {
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Close task' })); });
   await act(async () => { failRead(new PluginError({ code: 'origin_read_unavailable', details: { requestId: 'old-read' } })); });
   expect(received).toEqual([]);
+});
+
+it('does not abort or re-issue tasks/origin-v1 when SurfaceContext translations update, and reads userMarks once per resource read', async () => {
+  const entryRef = testkitEntryRef({ kindId: 'issue', entryId: 'stable-origin-task' });
+  const originReview = { reviewId: 'review-1', findingIds: ['finding-1'] };
+  const originError = { entryRef: testkitEntryRef({ kindId: 'error', entryId: 'origin-err' }),
+    display: { title: 'Origin error', scopeLabel: 'Production' } };
+  const requester = createTestkitCorpusCollections();
+  const mark = { collections: requester.collections, entryRef, displayAtMark: { title: 'Task', scopeLabel: 'Tasks' }, nowMs: 1 };
+  await setTaskOriginReview({ ...mark, originReview });
+  await setTaskOriginError({ ...mark, originError });
+
+  const userMarkTagSpy = vi.spyOn(requester.collections.userMarks, 'identityTag');
+  const userMarkGetSpy = vi.spyOn(requester.collections.userMarks, 'get');
+  const accountStorage = { collection: (definition: { id: string }) => {
+    if (definition.id === 'source-instances') return requester.collections.sourceInstances;
+    if (definition.id === 'session-links') return requester.collections.sessionLinks;
+    if (definition.id === 'user-marks') return requester.collections.userMarks;
+    throw new Error(`Unexpected Collection ${definition.id}`);
+  } } as unknown as PluginAccountStorageScope;
+
+  let releaseFirstRead!: () => void;
+  const gate = new Promise<void>(resolve => { releaseFirstRead = resolve; });
+  let reads = 0;
+  let aborts = 0;
+  const adapter = createPluginUiRnwSemanticSurfaceAdapter();
+  let mount: PluginUiSemanticSurfaceMount | undefined;
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'origin-translation-stability', mountNonce: 'one' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(() => <TriageTaskOrigin entryRef={entryRef} />),
+    surfaceContext: createSurfaceContextFixture(),
+    adapter: {
+      mount: async input => {
+        mount = await adapter.mount(input);
+        return mount;
+      },
+    },
+    handlers: {
+      readResource: async ({ resource, input, signal }) => {
+        expect(resource).toBe('tasks/origin-v1');
+        reads += 1;
+        signal?.addEventListener('abort', () => { aborts += 1; }, { once: true });
+        await gate;
+        const declaration = Object.entries(TRIAGE_ACCOUNT_RESOURCES).find(([id]) => id === resource)?.[1];
+        if (!declaration) throw new Error('Task origin Resource is missing');
+        const content = await declaration.runtime.read(createTestResourceInvocationContext({
+          context: { kind: 'surface', mountInstanceKey: 'task-detail', target: { kind: 'app' }, launchInput: input ?? null },
+          signal, accountStorage,
+          readAction: () => { throw new Error('The Account Resource must read its storage directly'); },
+        }));
+        return { contentType: declaration.contentType, digest: `sha256:${'1'.repeat(64)}`,
+          bytes: typeof content === 'string' ? new TextEncoder().encode(content) : content };
+      },
+    },
+  });
+  mounted.push(fixture);
+  await vi.waitFor(() => expect(reads).toBe(1));
+
+  // Simulate 4 plugin UI translation bundle arrivals while the first read is in flight.
+  for (let i = 1; i <= 4; i += 1) {
+    await act(async () => {
+      await mount!.update({
+        ...fixture.context,
+        surface: {
+          ...fixture.context.surface,
+          translations: { ...fixture.context.surface.translations, [`plugin.dynamic.key.${i}`]: `Value ${i}` },
+        },
+      });
+    });
+  }
+  expect(aborts).toBe(0);
+  expect(reads).toBe(1);
+
+  await act(async () => { releaseFirstRead(); });
+  await fixture.findByRole('button', { name: 'From Review' });
+  await fixture.getByRole('button', { name: 'From error: Origin error' });
+
+  // Translation updates after settle also trigger 0 extra reads.
+  await act(async () => {
+    await mount!.update({
+      ...fixture.context,
+      surface: {
+        ...fixture.context.surface,
+        translations: { ...fixture.context.surface.translations, 'plugin.dynamic.after': 'After' },
+      },
+    });
+  });
+  expect(aborts).toBe(0);
+  expect(reads).toBe(1);
+  // Single userMarks read (1 identityTag + 1 get) for both originError and originReview.
+  expect(userMarkTagSpy).toHaveBeenCalledTimes(1);
+  expect(userMarkGetSpy).toHaveBeenCalledTimes(1);
 });

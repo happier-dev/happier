@@ -55,6 +55,7 @@ export function TriageTaskOrigin(props: Readonly<{ entryRef: TriageEntryRefV1; r
   const [failed, setFailed] = React.useState(false);
   const [retry, setRetry] = React.useState(0);
   const key = triageEntryRowKey(props.entryRef);
+  const presentFailure = React.useEffectEvent((error: unknown) => presentTriageMountedUiActionFailure(host, error, text));
   React.useEffect(() => {
     const controller = new AbortController();
     setOrigin(null);
@@ -69,10 +70,10 @@ export function TriageTaskOrigin(props: Readonly<{ entryRef: TriageEntryRefV1; r
       .catch(async (error: unknown) => {
         if (isHostCancellation(error, controller.signal)) return;
         setFailed(true);
-        await presentTriageMountedUiActionFailure(host, error, text);
+        await presentFailure(error);
       });
     return () => controller.abort();
-  }, [host, key, props.refreshGeneration, retry, text]);
+  }, [host, key, props.refreshGeneration, retry]);
   if (failed) return <Button variant="plain" size="small" title={text('plugins.triage.tasks.origin.retry', 'Retry origin link')}
     onPress={() => setRetry(value => value + 1)} />;
   if (origin === null && originReview === null) return null;

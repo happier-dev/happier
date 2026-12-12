@@ -200,12 +200,23 @@ export type CorpusSetFixPullRequestResultV1 =
     /** Another writer moved the mark first; the caller re-reads rather than forcing. */
     | Readonly<{ status: 'conflict' }>;
 
+/** Read both task origin backlinks from the entry's mark in one read. */
+export async function readTaskOrigin(input: Readonly<{
+    collections: MarkCollections; entryRef: TriageEntryRefV1; signal?: AbortSignal;
+}>): Promise<Readonly<{ originError: CorpusTaskOriginErrorV1 | null; originReview: TriageTaskOriginReviewV1 | null }>> {
+    const options = input.signal ? { signal: input.signal } : undefined;
+    const markTag = await deriveUserMarkTag(input.collections.userMarks, input.entryRef, options);
+    const value = (await readLiveMark(input.collections, markTag, options))?.value;
+    return {
+        originError: value?.originError ?? null,
+        originReview: value?.originReview ?? null,
+    };
+}
+
 export async function readTaskOriginError(input: Readonly<{
     collections: MarkCollections; entryRef: TriageEntryRefV1; signal?: AbortSignal;
 }>): Promise<CorpusTaskOriginErrorV1 | null> {
-    const options = input.signal ? { signal: input.signal } : undefined;
-    const markTag = await deriveUserMarkTag(input.collections.userMarks, input.entryRef, options);
-    return (await readLiveMark(input.collections, markTag, options))?.value.originError ?? null;
+    return (await readTaskOrigin(input)).originError;
 }
 
 /** The same mark writer preserves pin and fix-PR intent when changing an origin. */
@@ -321,9 +332,7 @@ export async function setFixPullRequest(input: Readonly<{
 export async function readTaskOriginReview(input: Readonly<{
     collections: MarkCollections; entryRef: TriageEntryRefV1; signal?: AbortSignal;
 }>): Promise<TriageTaskOriginReviewV1 | null> {
-    const options = input.signal ? { signal: input.signal } : undefined;
-    const markTag = await deriveUserMarkTag(input.collections.userMarks, input.entryRef, options);
-    return (await readLiveMark(input.collections, markTag, options))?.value.originReview ?? null;
+    return (await readTaskOrigin(input)).originReview;
 }
 
 /** Shares the mark writer so pin, origin-error and fix-PR intent always survive. */

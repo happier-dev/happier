@@ -244,6 +244,19 @@ describe('F4 + F5: triage detail read cost contracts', () => {
     });
     await expect(fixture.getByText('Notes v2')).resolves.toBeDefined();
     expect(reads).toBe(2);
+
+    // SurfaceContext translations update -> 0 aborts and 0 extra reads.
+    await act(async () => {
+      await mount!.update({
+        ...fixture.context,
+        surface: {
+          ...fixture.context.surface,
+          translations: { ...fixture.context.surface.translations, 'plugin.dynamic.key': 'Loaded' },
+        },
+        launchInput: makeDetailInput({ observedAtMs: 7_000, sourceUpdatedAtMs: 600, version: 2 }),
+      });
+    });
+    expect(reads).toBe(2);
   });
 
   it('F5: useTriageEntryDetail ignores N unchanged observedAtMs ticks and refreshes once on real sourceUpdatedAtMs or version advance', async () => {

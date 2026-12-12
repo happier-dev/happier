@@ -1,7 +1,7 @@
 import type { PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resources';
 
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
-import { readTaskOriginError, readTaskOriginReview } from '../corpus/marks/setPinned.js';
+import { readTaskOrigin } from '../corpus/marks/setPinned.js';
 import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
 import { TriageReadTaskOriginErrorInputV1Schema, type TriageTaskOriginResourceResultV1Schema } from './taskOriginProtocol.js';
 
@@ -14,8 +14,9 @@ export const TRIAGE_TASK_ORIGIN_RESOURCE_RUNTIME: PluginDynamicResourceRuntime =
         const collections = bindCorpusCollections(requireTriageAccountStorage({
             services: { storage: { account: options.accountStorage } },
         }));
-        const read = { entryRef: input.entryRef, collections, signal: options.signal };
-        const [originError, originReview] = await Promise.all([readTaskOriginError(read), readTaskOriginReview(read)]);
+        const { originError, originReview } = await readTaskOrigin({
+            entryRef: input.entryRef, collections, signal: options.signal,
+        });
         return JSON.stringify({ v: 1, originError, originReview } satisfies ReturnType<typeof TriageTaskOriginResourceResultV1Schema.parse>);
     },
     // The Task detail reads on open and explicit refresh, as before.

@@ -35,6 +35,7 @@ export function InternalTaskDetail(context: RenderContext): React.ReactElement {
   const sourceUpdatedAtMs = input?.observation.sourceUpdatedAtMs ?? null;
   const snapshotVersion = input?.observation.snapshot.version ?? null;
   const [read, setRead] = React.useState<Readonly<{ host: typeof host; taskKey: string; task: Task | null; failed: boolean; reason?: string }> | null>(null);
+  const presentFailure = React.useEffectEvent((error: unknown) => presentTriageMountedUiActionFailure(host, error, text));
   React.useEffect(() => {
     if (taskId === null || admittedDetail !== null) return;
     const controller = new AbortController();
@@ -50,10 +51,10 @@ export function InternalTaskDetail(context: RenderContext): React.ReactElement {
     }).catch(async (error: unknown) => {
       if (controller.signal.aborted) return;
       fail();
-      await presentTriageMountedUiActionFailure(host, error, text);
+      await presentFailure(error);
     });
     return () => controller.abort();
-  }, [admittedDetail, host, taskId, taskKey, ownerAccountId, sourceUpdatedAtMs, snapshotVersion, text]);
+  }, [admittedDetail, host, taskId, taskKey, ownerAccountId, sourceUpdatedAtMs, snapshotVersion]);
   // The Host API is Account-bound. Retained notes never cross a replacement authority.
   const currentRead = read?.host === host && read.taskKey === taskKey ? read : null;
   if (taskId === null || (admittedDetail === null && currentRead !== null && currentRead.task === null)) {

@@ -87,8 +87,12 @@ export function createTriageReadEntryDetailActionHandler(): TriageDataActionHand
 > {
     return async (input, context: TriageDataActionContext) => {
         const resolution = await resolveTriageCallerSources(context, { signal: context.signal }, input.entryRef.source);
-        if (resolution.kind !== 'sources'
-            || !resolution.callers[0]?.contribution.descriptor.kinds.some((kind) => kind.id === input.entryRef.kindId)) {
+        if (resolution.kind !== 'sources') {
+            if (input.forSessionPullRequest) throw disconnectedSourceError();
+            return UNAVAILABLE;
+        }
+        const kind = resolution.callers[0]?.contribution.descriptor.kinds.find((candidate) => candidate.id === input.entryRef.kindId);
+        if (kind === undefined) {
             if (input.forSessionPullRequest) throw disconnectedSourceError();
             return UNAVAILABLE;
         }
@@ -103,21 +107,24 @@ export function createTriageReadEntryDetailActionHandler(): TriageDataActionHand
             sourceRelations: createTriageSourceSessionRelations(context, { sourceInstances, sessionLinks }, {
                 entryRef: input.entryRef, sources, record,
             }),
-            readReviewOutcome: async (entryRef, readOptions) => {
-                const outcome = await readReviewOutcome({ collections: { userMarks }, entryRef,
-                    ...(readOptions?.signal ? { signal: readOptions.signal } : {}) });
-                const { admittedReview, ...remainingOutcome } = outcome;
-                if (admittedReview === undefined) return outcome;
-                try {
-                    await context.services.actions.execute('review.get', { reviewId: admittedReview.reviewId }, readOptions);
-                } catch (error) {
-                    context.signal.throwIfAborted();
-                    // Review reads own visibility. Keep the durable mark because the same refusal
-                    // also covers a Review the current requester cannot see.
-                    if (isPluginError(error) && error.code === 'review_not_found') return remainingOutcome;
-                }
-                return outcome;
-            },
+            // Only pull-request kinds carry PR review outcomes on userMarks; skip the userMarks read for tasks/issues/errors.
+            ...(kind.workflowSubject !== 'pullRequest' ? {} : {
+                readReviewOutcome: async (entryRef, readOptions) => {
+                    const outcome = await readReviewOutcome({ collections: { userMarks }, entryRef,
+                        ...(readOptions?.signal ? { signal: readOptions.signal } : {}) });
+                    const { admittedReview, ...remainingOutcome } = outcome;
+                    if (admittedReview === undefined) return outcome;
+                    try {
+                        await context.services.actions.execute('review.get', { reviewId: admittedReview.reviewId }, readOptions);
+                    } catch (error) {
+                        context.signal.throwIfAborted();
+                        // Review reads own visibility. Keep the durable mark because the same refusal
+                        // also covers a Review the current requester cannot see.
+                        if (isPluginError(error) && error.code === 'review_not_found') return remainingOutcome;
+                    }
+                    return outcome;
+                },
+            }),
             ...(context.signal ? { signal: context.signal } : {}),
         });
         if (input.forSessionPullRequest && detail.kind === 'unavailable') throw disconnectedSourceError();

@@ -585,4 +585,37 @@ describe('the entry detail read', () => {
         expect(userMarkGetSpy).toHaveBeenCalledTimes(1);
         expect(readReview).toHaveBeenCalledTimes(1);
     });
+
+    it('skips userMarks review-outcome reads for non-pullRequest kinds', async () => {
+        const { collections } = await seedTwoConnections();
+        const taskSource = {
+            contributor: { pluginId: SOURCE.pluginId, contributionId: SOURCE.localId },
+            descriptor: {
+                v: 1,
+                purpose: 'triage-source',
+                displayName: 'Example source',
+                kinds: [{ id: 'task', workflowSubject: 'task', task: true, displayName: 'Task' }],
+            },
+            operations: {},
+        } as unknown as TriageAdmittedSourceV1;
+        const taskRef: TriageEntryRefV1 = Object.freeze({
+            source: SOURCE,
+            kindId: 'task',
+            collisionScope: 'personal',
+            entryId: 'task-1',
+        });
+        const userMarkTagSpy = vi.spyOn(collections.userMarks, 'identityTag');
+        const userMarkGetSpy = vi.spyOn(collections.userMarks, 'get');
+        const handler = createTriageReadEntryDetailActionHandler();
+
+        const result = TriageReadEntryDetailResultV1Schema.parse(
+            await handler(
+                { v: 1, entryRef: taskRef, sourceInstanceId: INSTANCE_A },
+                createContext({ collections, sources: [taskSource] }),
+            ),
+        );
+        expect(result.kind).toBe('read');
+        expect(userMarkTagSpy).toHaveBeenCalledTimes(0);
+        expect(userMarkGetSpy).toHaveBeenCalledTimes(0);
+    });
 });
