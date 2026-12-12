@@ -8175,6 +8175,12 @@ caller; its durable projection does not persist a runtime occurrence or
 materialization. Existing exact-daemon replay revalidates source custody and
 domain admission rather than borrowing host authority.
 
+An Action spec can declare a direct approval default for an admitted effect of
+the plugin's own mounted UI. Discussion creation uses it for a canvas Artifact
+anchor with no initial participants, invitations or Session mentions. An
+explicit Ask still applies. The Home checks the actual canvas source and
+disclosure in the Discussion create transaction.
+
 In 0.3 development source, the catalog control client preserves the daemon's
 typed refusal code even when the HTTP response is service-unavailable.
 Inspector distinguishes a semantic `plugins.list` refusal from a successful

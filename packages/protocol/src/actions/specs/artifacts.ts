@@ -3,7 +3,7 @@ import type { PreNormalizedActionSpec } from './definition.js';
 import type { ActionExecutionPlacement, ActionSurfaces } from '../metadata.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { ARTIFACT_ACCESS_ACTION_IDS_V1, ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1, ArtifactAccessActionInputSchemasV1, ArtifactAccessActionOutputSchemasV1 } from '../../artifacts/artifactAccessV1.js';
-import { ARTIFACT_ACTION_IDS_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
+import { ARTIFACT_ACTION_IDS_V1, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, type ArtifactActionIdV1 } from '../../artifacts/artifactActionsV1.js';
 import { ARTIFACT_LIST_SORTS_V1, type ArtifactListSortV1 } from '../../artifacts/artifactListPageV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
@@ -130,15 +130,15 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
     ...(id === 'artifact.public_link.comments.list' ? { approvalPolicy: { agentDefault: 'egress' as const, uiConfirmation: 'direct' as const } } : {}),
     // Opening the share sheet reads the document's links; a present-user read is not confirmed.
     ...(id === 'artifact.public_link.list' || id === 'artifact.public_link.join' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
-    // Both create a new private Account document (artifactActionDeps#createDocument).
+    ...(id === ARTIFACT_CREATE_ACTION_ID_V1 || id === ARTIFACT_UPDATE_ACTION_ID_V1
+      ? { approvalPolicy: { uiConfirmation: 'direct' as const, mountedHostedUiDirect: true as const } } : {}),
+    // Publishing from a file creates a private Account document.
     // Public-link creation carries its own in-page network choice (owner ruling
     // 2026-10-16); revocation keeps its destructive confirmation.
-    ...(id === 'artifact.create' || id === 'artifact.publish_from_file' || id === 'artifact.public_link.create'
+    ...(id === 'artifact.publish_from_file' || id === 'artifact.public_link.create'
       ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
-    // Save is the person's direct UI decision. Automation keeps the danger default;
-    // notice transitions and document access remain enforced by their existing owners.
     // A person's Send or Hide on a link comment is the confirmation; Delete keeps its irreversible confirm.
-    ...(id === 'artifact.update' || id === 'artifact.public_link.update' || id === 'artifact.public_link.comments.reply'
+    ...(id === 'artifact.public_link.update' || id === 'artifact.public_link.comments.reply'
       || id === 'artifact.public_link.comments.set_hidden' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
     title: ARTIFACT_ACTION_COPY[id][0], description: id === 'artifact.export' || id === 'artifact.revisions.trim' || id === STORAGE_INVENTORY_READ_ACTION_ID_V1 ? ARTIFACT_ACTION_COPY[id][1]
       : 'Read, publish and manage ordinary Account Artifacts through their mode-aware store.',

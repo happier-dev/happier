@@ -35,7 +35,6 @@ import { MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1 } from './specs/machine/accessAct
 import { isApprovalRuleChangeActionId } from './actionPolicyActionIds.js';
 import { normalizeId } from './executor/inputReading.js';
 import { resolveSessionIdFromInput } from './executor/sessionScope.js';
-import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
 export { isSharedRequesterActionV1 } from './actionRequestAttributionV1.js';
 export { isAgentOrUnresolvedSurface } from './actionApprovalSurface.js';
 
@@ -86,10 +85,10 @@ type ApprovalInvocationContext = Pick<ActionExecutorContext,
   | 'externalActionCredential' | 'externalActionExecutionAuthorization' | 'rpcSessionAuthorization' | 'workflowTriggerMutationAdmission'
   | 'mountedHostedUiEffect' | 'sideChatUiRouteV1'>;
 
-function usesMountedHostedUiDirectDefault(spec: ActionSpec, ctx?: ApprovalInvocationContext | null): boolean {
-  return ctx?.surface === 'plugin' && ctx.mountedHostedUiEffect === true
-    && (spec.id === ARTIFACT_CREATE_ACTION_ID_V1 || spec.id === ARTIFACT_UPDATE_ACTION_ID_V1)
-    && spec.approvalPolicy?.uiConfirmation === 'direct';
+function usesMountedHostedUiDirectDefault(spec: ActionSpec, ctx: ApprovalInvocationContext | null | undefined, input: unknown): boolean {
+  if (ctx?.surface !== 'plugin' || ctx.mountedHostedUiEffect !== true || ctx.callerSurface === 'foreign_session_html') return false;
+  const direct = spec.approvalPolicy?.mountedHostedUiDirect;
+  return direct === true || direct?.(input) === true;
 }
 
 function isOwnUiInvocation(actionId: ActionSettingsActionId, ctx?: ApprovalInvocationContext | null): boolean {
@@ -220,15 +219,14 @@ export function isAgentInitiatedApprovalRequiredByDefault(actionId: ActionId): b
 }
 
 function requiresDefaultApprovalFloor(
-  actionId: ActionId,
-  ctx?: ApprovalInvocationContext | null,
-  defaultSafety?: ActionSpec['safety'],
-  input?: unknown,
-  resolvedSpec?: ActionSpec | null,
+  spec: ActionSpec,
+  ctx: ApprovalInvocationContext | null | undefined,
+  defaultSafety: ActionSpec['safety'] | undefined,
+  input: unknown,
+  mountedHostedUiDirect: boolean,
 ): boolean {
   const surface = resolveApprovalSurface(ctx);
-  const spec = resolvedSpec ?? getActionSpec(actionId);
-  const policy = spec.approvalPolicy;
+  const { id: actionId, approvalPolicy: policy } = spec;
   const safety = defaultSafety ?? spec.safetyForInput?.(input) ?? spec.safety;
   // The person's own UI press answers the automation approval floor. Product
   // confirmations are a separate fact consumed only by the UI host below.
@@ -237,7 +235,7 @@ function requiresDefaultApprovalFloor(
   // Permission answers share the Agent default on MCP too; persisted surface
   // waivers remain resolved by the same ActionsSettings owner above this floor.
   if (surface.kind !== 'ambiguous' && policy?.requiredSurfaces?.includes(surface.surface)) return true;
-  if (usesMountedHostedUiDirectDefault(spec, ctx)) return false;
+  if (mountedHostedUiDirect) return false;
   // Admitted Run cleanup retains its consent; the trigger owner restricts it
   // to the exact firing trigger (FIN 03 §5.7). Ordinary own/led Session access
   // authorizes execution but does not answer the dangerous Action's Ask default.
@@ -324,7 +322,8 @@ export function isApprovalRequiredByActionsSettings(
   const builtInActionId = asBuiltInActionId(actionId);
   const builtInSpec = builtInActionId !== null ? getActionSpec(builtInActionId) : null;
   const ignoreGlobalWaiver = builtInSpec?.approvalPolicy?.pluginCaptureWaiver === true;
-  if (ctx?.mountedHostedUiEffect && builtInSpec !== null && usesMountedHostedUiDirectDefault(builtInSpec, ctx)
+  const mountedHostedUiDirect = builtInSpec !== null && usesMountedHostedUiDirectDefault(builtInSpec, ctx, input);
+  if (mountedHostedUiDirect
     && readExplicitActionApprovalPreferenceFromSettingsV1(actionId, settings, { ...ctx, surface: 'ui' }, approvalScope, ignoreGlobalWaiver) === true) return true;
   const explicit = readExplicitActionApprovalPreferenceFromSettingsV1(actionId, settings, ctx, approvalScope, ignoreGlobalWaiver);
   if (explicit !== undefined) return explicit;
@@ -332,7 +331,7 @@ export function isApprovalRequiredByActionsSettings(
     return ctx?.surface !== 'plugin' || ctx.actionCaller?.kind !== 'plugin'
       || settings.pluginHostCaptureApprovalWaived?.includes(ctx.actionCaller.pluginId) !== true;
   }
-  if (builtInSpec !== null && defaultsPersonClassActionToAsk(ctx, builtInSpec, input)) return true;
+  if (builtInSpec !== null && !mountedHostedUiDirect && defaultsPersonClassActionToAsk(ctx, builtInSpec, input)) return true;
 
   // The receiving host has opened the current Run/step through its admitted
   // storage boundary. Only this exact effect receives the parent's consent;
@@ -348,8 +347,8 @@ export function isApprovalRequiredByActionsSettings(
     && isApiTokenDeploymentGrantV1(grant)
     && grant.targets?.environments?.[0] === readRecord(input).environmentId) return false;
 
-  return builtInActionId !== null
-    ? defaultConfirmation === true || requiresDefaultApprovalFloor(builtInActionId, ctx, defaultSafety, input, builtInSpec)
+  return builtInSpec !== null
+    ? defaultConfirmation === true || requiresDefaultApprovalFloor(builtInSpec, ctx, defaultSafety, input, mountedHostedUiDirect)
     : contributedApprovalDefault === true;
 }
 
@@ -376,11 +375,14 @@ export function readExplicitActionApprovalPreferenceV1(
  * default is applied in exactly one place. F7 (Runtime Unification v2 finalization).
  */
 function resolveUnwiredApprovalDefault(
-  actionId: ActionId,
+  spec: ActionSpec,
   context: ApprovalInvocationContext | null | undefined,
-  input?: unknown,
+  defaultSafety: ActionSpec['safety'] | undefined,
+  input: unknown,
 ): boolean {
-  return requiresDefaultApprovalFloor(actionId, context, undefined, input);
+  const mountedHostedUiDirect = usesMountedHostedUiDirectDefault(spec, context, input);
+  return (!mountedHostedUiDirect && defaultsPersonClassActionToAsk(context, spec, input))
+    || requiresDefaultApprovalFloor(spec, context, defaultSafety, input, mountedHostedUiDirect);
 }
 
 export function readSideChatUiApprovalRoute(
@@ -566,7 +568,6 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
         ?? (policy?.uiConfirmation === 'policy'
           || policy?.uiConfirmation !== 'direct' && args.spec.irreversible === true
           || args.defaultSafety === 'danger' || args.defaultConfirmation === true))));
-  const presentUserRequest = defaultsPersonClassActionToAsk(args.context, args.spec, args.input);
   const computerAction = args.spec.approvalPolicy?.computerConsent === true;
   const computerConsent = computerAction && args.computerConsentGranted === true
     && args.context?.authority !== 'present_user' && args.context?.bypassApprovals !== true;
@@ -588,9 +589,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     ? false
     : hasPolicyContext
       ? isApprovalRequiredByActionsSettings(policyActionId, settings ?? { v: 1, actions: {} }, args.context, args.defaultSafety, args.defaultConfirmation, args.input, args.defaultUiConfirmation, undefined, args.approvedOperation, args.approvalScope)
-      : presentUserRequest || (args.defaultSafety !== undefined || args.defaultUiConfirmation !== undefined
-        ? requiresDefaultApprovalFloor(args.actionId, args.context, args.defaultSafety, args.input)
-        : resolveUnwiredApprovalDefault(args.actionId, args.context, args.input));
+      : resolveUnwiredApprovalDefault(args.spec, args.context, args.defaultSafety, args.input);
   // Enforce ApprovalProfileV1 sessionAttention bounds once at the canonical approval router.
   const boundProfile = args.context?.approvalProfile?.profile;
   const sessionAttentionActionId = isSessionAttentionResponseActionId(args.actionId) ? args.actionId : undefined;

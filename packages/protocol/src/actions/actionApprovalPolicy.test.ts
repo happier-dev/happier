@@ -11,6 +11,7 @@ import {
   type ActionsSettingsV1,
 } from './actionSettings.js';
 import { getActionSpec } from './actionSpecs.js';
+import { prepareCanvasDiscussionMutationV1 } from '../artifacts/artifactCollaborationActionsV1.js';
 import { ApprovalProfileV1Schema } from './approvalProfiles.js';
 import { FILESYSTEM_ACTION_IDS } from './filesystemActionFamily.js';
 import { NOTIFICATION_CONFIGURATION_ACTION_IDS } from './notificationConfigurationActionIds.js';
@@ -25,6 +26,65 @@ import {
 } from './actionApprovalPolicy.js';
 
 const EMPTY_SETTINGS: ActionsSettingsV1 = { v: 1, actions: {} as any };
+
+describe('mounted Design Discussion approval', () => {
+  const creation = prepareCanvasDiscussionMutationV1({
+    target: { v: 1, ref: { serverId: 'home', artifactId: 'design' },
+      baseRevision: { headerVersion: 1, bodyVersion: 1 }, frameId: 'frame', frameRevision: 1, nodeId: 'button' },
+    localId: 'pin-comment',
+    content: { v: 1, parts: [{ t: 'text', text: 'Review the button' }] },
+  }, 'home');
+  if (creation.actionId !== 'discussion.create') throw new Error('Expected a new canvas Discussion');
+  const { actionId, input } = creation;
+  const mounted = { surface: 'plugin', authority: 'account_automation', mountedHostedUiEffect: true,
+    actionCaller: { kind: 'plugin', pluginId: 'happier.design' } } as const;
+  const route = (overrides?: Partial<Parameters<typeof resolveActionApprovalRouting>[0]>) =>
+    resolveActionApprovalRouting({ actionId, input, spec: getActionSpec(actionId), settings: EMPTY_SETTINGS,
+      context: mounted, ...overrides }).required;
+
+  it('creates a mounted canvas Discussion without asking, including when settings are unavailable', () => {
+    expect(route()).toBe(false);
+    expect(route({ settings: undefined })).toBe(false);
+  });
+
+  it('preserves explicit Ask for both the mounted plugin and its UI origin', () => {
+    for (const surface of ['plugin', 'ui'] as const) {
+      const settings = normalizeActionsSettingsV1({
+        v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [surface] } },
+      });
+      expect(route({ settings })).toBe(true);
+    }
+  });
+
+  it.each([
+    { kind: 'account', accountId: 'reviewer' },
+    { kind: 'session', sessionId: 'reviewer', answerPolicy: 'when_addressed' },
+  ])('asks when the mounted Discussion adds a $kind participant', participant => {
+    expect(route({ input: { ...input, participants: [participant] } })).toBe(true);
+  });
+
+  it('asks for Session mentions both in the message and in its addressing metadata', () => {
+    const message = input.firstMessage;
+    expect(route({ input: { ...input, firstMessage: { ...message, mentionedSessionIds: ['reviewer'] } } })).toBe(true);
+    const authored = message.content;
+    if (!('kind' in authored) || authored.kind !== 'canvas_node_comment') throw new Error('Expected a canvas comment');
+    expect(route({ input: { ...input, firstMessage: { ...message, content: {
+      ...authored, content: { ...authored.content, parts: [...authored.content.parts,
+        { t: 'mention', participant: { kind: 'session', sessionId: 'reviewer' } }] },
+    } } } })).toBe(true);
+  });
+
+  it('asks for an unanchored Discussion or a non-canvas anchor', () => {
+    const firstMessage = { localId: 'first', content: { v: 1, parts: [{ t: 'text', text: 'Review this' }] } };
+    expect(route({ input: { ...input, anchor: undefined, firstMessage } })).toBe(true);
+    expect(route({ input: { ...input, anchor: { kind: 'session', sessionId: 'session' }, firstMessage } })).toBe(true);
+  });
+
+  it('asks for a plugin without an admitted mount and for foreign Session HTML', () => {
+    expect(route({ context: { ...mounted, mountedHostedUiEffect: undefined } })).toBe(true);
+    expect(route({ context: { ...mounted, callerSurface: 'foreign_session_html' } })).toBe(true);
+  });
+});
 
 it.each([BROWSER_RECORDING_ACTION_IDS_V1, COMPUTER_RECORDING_ACTION_IDS_V1])(
   'asks before discarding $discard while keeping cancel direct',

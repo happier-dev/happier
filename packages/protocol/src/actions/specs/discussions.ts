@@ -3,10 +3,21 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { defineActionSpecs } from './definition.js';
 import type { ApprovalPresentationContext, PreNormalizedActionSpec } from './definition.js';
-import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1, type DiscussionActionInputSchemasV1, type DiscussionActionOutputSchemasV1 } from '../../discussions/actions.js';
+import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, type DiscussionActionInputSchemasV1, type DiscussionActionOutputSchemasV1 } from '../../discussions/actions.js';
 import type { DiscussionActionIdV1 } from '../../discussions/actionIds.js';
 import { DISCUSSION_HTTP_PATHS_V1 } from '../../discussions/api.js';
+import { readDiscussionMessagePartsV1 } from '../../discussions/content.js';
 import { DISCUSSION_ARCHIVE_CLI_PROJECTION, DISCUSSION_CREATE_CLI_PROJECTION, DISCUSSION_GET_CLI_PROJECTION, DISCUSSION_LIST_CLI_PROJECTION, DISCUSSION_POST_CLI_PROJECTION, DISCUSSION_READ_CLI_PROJECTION, DISCUSSION_READ_STATE_SET_CLI_PROJECTION, DISCUSSION_RENAME_CLI_PROJECTION, DISCUSSION_RESTORE_CLI_PROJECTION } from './discussionCli.js';
+
+function isMountedCanvasDiscussionWithoutInvitations(input: unknown): boolean {
+  const parsed = DiscussionCreateInputV1Schema.safeParse(input);
+  if (!parsed.success) return false;
+  const { anchor, participants, firstMessage } = parsed.data;
+  // The Home authorizes the canvas source and disclosure in the create transaction.
+  return anchor?.kind === 'canvas' && !participants?.length && !firstMessage.mentionedSessionIds?.length
+    && !readDiscussionMessagePartsV1(firstMessage.content)
+      .some(part => part.t === 'mention' && part.participant.kind === 'session');
+}
 
 function presentDiscussionReply(input: unknown, context?: ApprovalPresentationContext) {
   const value = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.reply'].parse(input);
@@ -227,7 +238,9 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
       positionals: ['discussionId', 'messageId', 'blobId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'discussion.create', executionPlacement: 'account', approvalPolicy: { uiConfirmation: 'direct' }, approval: {result: 'optional',flow: 'deferred'},
+    id: 'discussion.create', executionPlacement: 'account',
+    approvalPolicy: { uiConfirmation: 'direct', mountedHostedUiDirect: isMountedCanvasDiscussionWithoutInvitations },
+    approval: { result: 'optional', flow: 'deferred' },
     sessionTarget: { field: 'participants.*.sessionId', cardinality: 'one' },
     title: 'Start a Discussion',
     description: 'Start one human discussion with its title and first message in a single atomic write. Agent and MCP callers request present-user approval. To upload attachment leaves in firstMessage.content, supply attachmentSources as [{blobId,path}] with absolute file paths on the invoking Machine; the CLI host verifies the declared size and SHA-256 before upload.',

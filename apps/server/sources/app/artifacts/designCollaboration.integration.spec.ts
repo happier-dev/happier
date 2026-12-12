@@ -385,6 +385,11 @@ describe("Design collaboration", () => {
         expect(await createDiscussion({ authentication, actorAccountId: owner.id, request: request({
             ...target, ref: { ...ref, artifactId: crypto.randomUUID() },
         }) })).toMatchObject({ ok: false });
+        const outsider = await db.account.create({ data: { encryptionMode: "plain" } });
+        const forged = request(target);
+        expect(await createDiscussion({ authentication, actorAccountId: outsider.id, request: forged }))
+            .toEqual({ ok: false, error: "discussion_content_unavailable" });
+        expect(await db.discussion.count({ where: { ownerAccountId: outsider.id } })).toBe(0);
         const discussion = await createDiscussion({ authentication, actorAccountId: owner.id, request: request(target) });
         expect(discussion).toMatchObject({ ok: true, value: { discussion: { anchor: { kind: "canvas", canvas } } } });
         if (!discussion.ok) throw new Error(discussion.error);
