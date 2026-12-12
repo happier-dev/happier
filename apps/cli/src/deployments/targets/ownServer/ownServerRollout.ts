@@ -16,6 +16,7 @@ import { createActionExecuteFailureError, ActionExecuteFailureSchema, type Actio
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { readDeploymentUniformTargetLinkRevisionV1 } from '../../deploymentUniformProof';
 import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 
 export const OWN_SERVER_CANDIDATE_CLEANUP_STEP_ID = 'own-server-candidate-cleanup';
 export function recordOwnServerCandidateCleanup(row: DeploymentMachineResultV1, state: 'succeeded' | 'failed' | 'outcome_unknown'): DeploymentMachineResultV1 {
@@ -408,7 +409,11 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
                     }
                 }
                 const settled = await write('failed');
-                if (settled.ok && cleanupFailure) return cleanupFailure;
+                if (settled.ok && cleanupFailure) {
+                    await settleDeploymentCleanup('rollout_candidate_cleanup', () => {
+                        throw createActionExecuteFailureError(cleanupFailure);
+                    }, 'deployment.rollout.cleanup');
+                }
                 return settled.ok && !executed.ok && (backupRecovery || executed.errorCode === 'plan_changed'
                     || executed.errorCode === 'effect_in_progress') ? executed : settled;
             }

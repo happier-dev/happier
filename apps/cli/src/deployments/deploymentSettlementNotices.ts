@@ -59,12 +59,14 @@ export function createBackupSettlementNotices(host: BackupNoticeHost) {
     retryTarget?: DeploymentBackupTargetV1;
     missedSchedule?: Readonly<{ automationId: string; triggerId: string; dueAt: number }>;
     outcome: Parameters<NonNullable<DeploymentBackupRunInputV1['onSettled']>>[0];
+    degradedWriters?: readonly string[];
     delivery: Awaited<ReturnType<typeof readEnvironmentAlertDeliveryForHost>>;
   }>) => {
     const signal = host.signal ?? new AbortController().signal;
     if (!accountId || signal.aborted || input.outcome === 'cancelled') return;
     const { environment } = input;
-    const recovered = input.outcome === 'succeeded';
+    const degradedWriters = input.degradedWriters?.length ? [...new Set(input.degradedWriters)] : undefined;
+    const recovered = input.outcome === 'succeeded' && !degradedWriters;
     try {
       const committed = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => store.writeNotice({
         accountId, source: { kind: 'host', topic: 'service_health', subject: { kind: 'backup',
@@ -73,6 +75,7 @@ export function createBackupSettlementNotices(host: BackupNoticeHost) {
           environment: { serverId: host.serverId, projectSourceId: environment.environment.projectSourceId,
             environmentId: environment.environment.id } },
         title: `${environment.content?.name ?? environment.environment.id}: backup ${input.check} ${recovered ? 'recovered'
+          : degradedWriters ? 'completed with writer restart failure'
           : input.missedSchedule ? 'missed'
           : input.outcome === 'outcome_unknown' ? 'outcome unknown' : 'failed'}`,
         type: 'update', healthPhase: recovered ? 'recovered' : 'open', resolved: false,
@@ -82,6 +85,7 @@ export function createBackupSettlementNotices(host: BackupNoticeHost) {
             input: buildDeploymentBackupActionInputV1(DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, { ...input.retryTarget,
               expectedRevision: environment.environment.revision, configRevision: input.configRevision }) }] } : {}),
         body: [`Backup ${input.check}. Operation: ${input.operationId}. Outcome: ${input.outcome}.`,
+          ...(degradedWriters ? [`Backup completed, but failed to restart writer service(s): ${degradedWriters.join(', ')}.`] : []),
           ...(input.missedSchedule ? [`Missed scheduled backup: ${input.missedSchedule.automationId}/${input.missedSchedule.triggerId}, due at ${input.missedSchedule.dueAt}.`] : []),
           ...(input.configRevision === undefined ? [] : [`Configuration revision: ${input.configRevision}.`]),
           ...(input.delivery.kind === 'unavailable' ? [`Off-app alert settings are unavailable (${input.delivery.code}).`] : [])].join(' '), signal,

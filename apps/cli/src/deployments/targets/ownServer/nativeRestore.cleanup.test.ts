@@ -323,9 +323,127 @@ describe('restore and service recovery cleanup never replaces primary result', (
             expect.stringContaining('Cleanup failed'),
             expect.objectContaining({
                 step: 'volume_backup_writer_restart',
-                failureCause: expect.objectContaining({ phase: 'deployment.backup.cleanup', errorCode: 'native_service_control_unconfirmed' }),
+                failureCause: expect.objectContaining({ phase: 'deployment.backup.cleanup', errorCode: 'outcome_unknown' }),
             }),
         );
+    });
+
+    it('withOwnServerNativeBackup restarts all sibling writers independently, clears expected-down for all writers, and reports degraded writers when one writer restart fails', async () => {
+        const warnLocalFile = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+        const controller = new AbortController();
+        const settleNative = vi.fn().mockResolvedValue(undefined);
+        const execEnv = {
+            prepare: vi.fn().mockResolvedValue({ dispose: vi.fn() }),
+        };
+        const writer1Id = '1'.repeat(64);
+        const writer2Id = '2'.repeat(64);
+        const expectedDownHistory: string[][] = [];
+        const degradedWriters: string[] = [];
+        const startedContainers: string[] = [];
+        const stoppedById = new Set<string>();
+        const activation = {
+            composeArgs: ['compose', '--project-name', 'proj'],
+            authorizeServiceObserver: () => ({ command: 'docker', args: ['compose', '--project-name', 'proj'], cwd: '/tmp', env: {}, release: vi.fn() }),
+            nativeIdsForService: (name: string) => [name === 'writer-1' ? writer1Id : writer2Id],
+            nativeFactsForService: () => undefined,
+            isCurrent: () => true,
+            services: ['writer-1', 'writer-2'],
+        };
+        const io = {
+            run: vi.fn().mockImplementation(async (cmd: { args?: string[] }) => {
+                const args = cmd.args ?? [];
+                const targetId = args.includes(writer1Id) ? writer1Id : args.includes(writer2Id) ? writer2Id
+                    : args.some(arg => arg.includes('writer-1')) ? writer1Id : writer2Id;
+                const serviceName = targetId === writer1Id ? 'writer-1' : 'writer-2';
+                if (args.includes('inspect')) {
+                    return {
+                        exitCode: 0,
+                        stdout: JSON.stringify([{
+                            Id: targetId,
+                            State: { Status: stoppedById.has(targetId) ? 'exited' : 'running' },
+                            Config: { Labels: { 'com.docker.compose.project': 'proj', 'com.docker.compose.service': serviceName } },
+                            NetworkSettings: { Ports: {} },
+                        }]),
+                        stderr: '',
+                        timedOut: false,
+                        cancelled: false,
+                    };
+                }
+                if (args.includes('ps')) {
+                    return { exitCode: 0, stdout: `${targetId}\n`, stderr: '', timedOut: false, cancelled: false };
+                }
+                if (args.includes('stop')) {
+                    stoppedById.add(targetId);
+                    return { exitCode: 0, stdout: '', stderr: '', timedOut: false, cancelled: false };
+                }
+                if (args.includes('start')) {
+                    startedContainers.push(serviceName);
+                    if (serviceName === 'writer-1') {
+                        return { exitCode: 1, stdout: '', stderr: 'writer-1 start failed', timedOut: false, cancelled: false };
+                    }
+                    stoppedById.delete(targetId);
+                    return { exitCode: 0, stdout: '', stderr: '', timedOut: false, cancelled: false };
+                }
+                return { exitCode: 0, stdout: '', stderr: '', timedOut: false, cancelled: false };
+            }),
+        };
+        const resticOutput = JSON.stringify({ message_type: 'summary', snapshot_id: 'snap-two-writers' });
+        vi.spyOn(serviceCommandModule, 'executeAdmittedServiceCommand').mockResolvedValue({
+            kind: 'completed',
+            exitCode: 0,
+            stdout: resticOutput,
+            stdoutTruncated: false,
+        });
+        const project = {
+            settleNative,
+            admitResticCommand: vi.fn().mockResolvedValue({} as never),
+        };
+        const render = {
+            engineId: 'local',
+            keys: [{ kind: 'composeProject' as const, dockerEndpoint: 'local', projectName: 'proj' }],
+            namedVolumes: [{ volume: 'data', physicalName: 'proj_data' }],
+            review: {
+                services: [
+                    { name: 'writer-1', mounts: [{ type: 'volume' as const, source: 'data', target: '/data', readOnly: false }] },
+                    { name: 'writer-2', mounts: [{ type: 'volume' as const, source: 'data', target: '/data', readOnly: false }] },
+                ],
+            },
+        };
+
+        const result = await machineNativeEffectAdmission.run(
+            {
+                operation: { operationId: 'op-vol-backup-two-writers', kind: 'backup', signal: controller.signal },
+                keys: render.keys,
+                settleNative,
+            },
+            context => withOwnServerNativeBackup(
+                {
+                    project: project as never,
+                    activation: activation as never,
+                    io: io as never,
+                    render: render as never,
+                    context,
+                    execEnv: execEnv as never,
+                    runtimeImage: 'restic:latest',
+                    readAccess: () => ({ repository: 's3:test', readOnly: false } as never),
+                    readDatabaseUsername: vi.fn(),
+                    onExpectedDownServicesChanged: async services => { expectedDownHistory.push([...services]); },
+                    onWriterRestartFailed: services => { degradedWriters.push(...services); },
+                } as never,
+                [{ service: 'writer-1', volume: 'data' }],
+                ({ executeBackup }) => executeBackup({ argv: ['backup'] } as never, { kind: 'volume', service: 'writer-1', volume: 'data' }),
+            ),
+        );
+
+        // 1. Primary snapshot result is preserved.
+        expect(result).toMatchObject({ kind: 'completed', exitCode: 0, stdout: resticOutput });
+        // 2. writer-2 STILL received its restart attempt even though writer-1 failed!
+        expect(startedContainers).toEqual(['writer-1', 'writer-2']);
+        // 3. Expected-down was cleared for BOTH writers (final state is empty []).
+        expect(expectedDownHistory.at(-1)).toEqual([]);
+        // 4. Degraded writer-1 restart is reported beside the completed snapshot.
+        expect(degradedWriters).toEqual(['writer-1']);
+        expect(warnLocalFile).toHaveBeenCalled();
     });
 
     it('nativeSqliteRestore.backup preserves backup result when owned.dispose rejects and still disposes owned when settleNative rejects on error', async () => {

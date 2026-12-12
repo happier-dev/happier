@@ -549,6 +549,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         backupDelivery?: Awaited<ReturnType<typeof readEnvironmentAlertDeliveryForHost>>;
         context?: MachineNativeEffectContext; onStopPending?: () => void;
         onIncumbentServicesChanged?(services: readonly string[]): Promise<void>;
+        onWriterRestartFailed?(services: readonly string[]): void;
     }>, effect: (native: Readonly<{
         native: Omit<OwnServerNativeRestoreRecoveryInput, 'onStopPending' | 'operationProgress'>;
         createInput(capture: Pick<DeploymentRestoreResolvedCaptureV1, 'configuration' | 'repository'>): Promise<OwnServerNativeRestoreInput>;
@@ -618,7 +619,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         preparation: { ...recovery.runtime.secrets, environmentId: environment.environment.id,
                             machineId: host.machineId, installationId: input.installationId,
                             bindings: environment.content.bindings, assertCurrent: recovery.assertCurrent } }),
-                    onIncumbentServicesChanged: input.onIncumbentServicesChanged };
+                    onIncumbentServicesChanged: input.onIncumbentServicesChanged,
+                    onWriterRestartFailed: input.onWriterRestartFailed };
                 const createInput = async (capture: Pick<DeploymentRestoreResolvedCaptureV1, 'configuration' | 'repository'>): Promise<OwnServerNativeRestoreInput> => {
                     if (!recovery.runtime.openBackupDestination) refuse('unsupported_action');
                     const opened = await recovery.runtime.openBackupDestination!(capture.configuration);
@@ -807,7 +809,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 if (fastResult !== undefined) return fastResult;
             }
             return withNativeRestoreRuntime({ request: runtimeRequest, snapshot: { ...snapshot, content: generation.content,
-                deployment: generation.deployment }, generation, installationId: input.installationId, operationKind: request.actionId, operationId },
+                deployment: generation.deployment }, generation, installationId: input.installationId, operationKind: request.actionId, operationId,
+                onWriterRestartFailed: recordDegradedWriters },
             async ({ runtime, createBackupInput, createInput, prepareResticRuntime }) => {
                 if (capture) return executeOwnServerBackupForHost(admitted, await createInput(capture),
                     { configuration: capture.configuration }, operationId);
@@ -832,6 +835,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 }
             });
         };
+        const degradedWriters = new Set<string>();
+        const recordDegradedWriters = (services: readonly string[]) => {
+            for (const service of services) degradedWriters.add(service);
+        };
         const check: 'run' | 'verify' | 'prune' | null = request.actionId === DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 ? 'run'
             : request.actionId === DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1 ? 'verify'
             : request.actionId === DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1 ? 'prune' : null;
@@ -843,9 +850,11 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             ...(check === 'run' ? { retryTarget: { serverId: host.serverId, environmentId: input.environmentId,
                 targetLinkId: snapshot.link.id, deploymentId: executionDeploymentId, machineId: host.machineId,
                 installationId: input.installationId } } : {}) };
-        const dispatchSettlementNotice = (outcome: Parameters<typeof publishBackupSettlementNotice>[0]['outcome']) => {
+        const dispatchSettlementNotice = (outcome: Parameters<typeof publishBackupSettlementNotice>[0]['outcome'],
+            failedWriters?: readonly string[]) => {
             void deliveryPromise
-                .then(delivery => publishBackupSettlementNotice({ ...settlementBase, delivery, outcome }))
+                .then(delivery => publishBackupSettlementNotice({ ...settlementBase, delivery, outcome,
+                    ...(failedWriters?.length ? { degradedWriters: failedWriters } : {}) }))
                 .catch(noticeError => {
                     if (!deliverySignal.aborted) logger.warnLocalFile('[deploymentHealth] Backup settlement notice unavailable', {
                         failureCause: projectActionFailureCauseV1(noticeError, 'deployment.notice.backup_settlement', { allowUnknownErrorCode: false }),
@@ -854,7 +863,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         };
         try {
             const result = await execute();
-            dispatchSettlementNotice('succeeded');
+            dispatchSettlementNotice('succeeded', degradedWriters.size ? [...degradedWriters] : undefined);
             return result;
         } catch (error) {
             dispatchSettlementNotice(backupFailureOutcome(error, failureCode(error, snapshot.signal.aborted)));

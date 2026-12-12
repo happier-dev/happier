@@ -21,6 +21,7 @@ import { captureOwnServerDeploymentStageLog, openOwnServerDeploymentStageLog } f
 import { recordDeploymentSourceProgress } from './sourceOperationLog';
 import { captureOwnServerDeploymentSource, replaceOwnServerDeploymentSource } from './sourceProvenance';
 import type { OwnServerDeploymentReceipt, OwnServerDeploymentRequest, OwnServerDeploymentResult, OwnServerDeploymentTargetHostInput } from './ownServerDeploymentTarget';
+import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 
 type BuildSecretRevision = NonNullable<OwnServerDeploymentDetailsV1['buildSecretRevisions']>[number];
 function refuse(code: string): never { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); }
@@ -300,8 +301,8 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
             if (!written.ok) return written;
             throw error;
         } finally {
-            try { await stageOutput?.close(); }
-            finally { await runtime.release(); }
+            await settleDeploymentCleanup('build_stage_output', stageOutput ? () => stageOutput.close() : undefined, 'deployment.build.cleanup');
+            await settleDeploymentCleanup('build_runtime_release', () => runtime.release(), 'deployment.build.cleanup');
         }
     } catch (error) {
         const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'deployment_failed';

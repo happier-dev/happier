@@ -322,9 +322,7 @@ it.each([
         expect(operationStore.get(operationScope, receipt.deployment.actionOperationId)?.state).not.toBe('running');
     }
     const outcome = await executed;
-    expect(outcome).toMatchObject('cleanupFailure' in scenario && scenario.cleanupFailure
-        ? { ok: false, errorCode: scenario.cleanupFailure, error: expect.stringContaining(scenario.cleanupFailure) }
-        : 'restoreBackupId' in scenario || retryAfterEnvironmentEdit
+    expect(outcome).toMatchObject('restoreBackupId' in scenario || retryAfterEnvironmentEdit
         ? { ok: false, errorCode: failure } : { ok: true, state });
     expect(JSON.stringify(outcome)).not.toContain('private-native-error-sentinel');
     if ('serverCancellation' in scenario) {

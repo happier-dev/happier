@@ -9,6 +9,7 @@ import type { OwnServerDeploymentRuntime, OwnServerDeploymentTargetHostInput } f
 import { createOwnServerNativeImageAcquisition } from './nativeImageAcquisition';
 import { admitOwnServerDeploymentTargetLink } from './ownServerTargetAdmission';
 import { DEFAULT_DEPLOYMENT_ON_FAILURE_V1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 
 export const DEFAULT_OWN_SERVER_DEPLOYMENT_ON_FAILURE = DEFAULT_DEPLOYMENT_ON_FAILURE_V1;
 
@@ -66,11 +67,19 @@ export async function prepareOwnServerDeploymentCandidate(input: Readonly<{
                 return DeploymentOwnServerContentV1Schema.parse({ sourceIntent: intent, machines: link.machines,
                     ...(input.context.invocationServices?.deploymentPreviewDomain
                         ? { previewDomain: input.context.invocationServices.deploymentPreviewDomain } : {}),
+                    ...(input.context.invocationServices?.deploymentDomainUrlFacts
+                        ? { domainUrlFacts: input.context.invocationServices.deploymentDomainUrlFacts } : {}),
                     ...(input.services ? { services: input.services } : {}),
                     buildMachineId: environment.environment.buildMachineId,
                     ...(environment.content.ingress ? { ingress: environment.content.ingress } : {}),
                     onFailure: input.onFailure ?? DEFAULT_OWN_SERVER_DEPLOYMENT_ON_FAILURE, images, machineResults: input.machineResults ?? [], steps: [] });
-            } finally { await project.dispose(); }
-        } finally { await source.abort(); }
-    } finally { await runtime.release(); }
+            } finally {
+                await settleDeploymentCleanup('candidate_project', () => project.dispose(), 'deployment.candidate.cleanup');
+            }
+        } finally {
+            await settleDeploymentCleanup('candidate_source_abort', () => source.abort(), 'deployment.candidate.cleanup');
+        }
+    } finally {
+        await settleDeploymentCleanup('candidate_runtime_release', () => runtime.release(), 'deployment.candidate.cleanup');
+    }
 }

@@ -58,6 +58,8 @@ export type OwnServerNativeRestoreInput = Readonly<{
     /** Planned interruption, published before stop; actual custody remains separate. */
     onExpectedDownServicesChanged?(services: readonly string[]): Promise<void>;
     onIncumbentServicesChanged?(services: readonly string[]): Promise<void>;
+    /** Reported beside a completed backup/restore when one or more stopped writers fail to restart. */
+    onWriterRestartFailed?(services: readonly string[]): void;
     onNamedVolumeBindingsChanged?(bindings: NativeComposeProjectRender['namedVolumes'],
         activated: Readonly<{ project: NativeComposeActivatedProject; render: NativeComposeProjectRender }>): Promise<void>;
     operationProgress?: ActionExecutorContext['operationProgress'];
@@ -273,6 +275,7 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
     const attachment = 'execEnv' in input ? await input.execEnv.prepare({ backupDestination: { configKey: 'destination' } }, { signal }) : undefined;
     const services = restoreServices(input);
     const stoppedServices = new Set<string>();
+    const expectedDownServices = new Set<string>();
     const volumeProjects: NativeComposeEnvironmentProject[] = [];
     let hasPrimaryError = false;
     try {
@@ -353,29 +356,58 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                         const active = await project.activate({ render, context: input.context, signal,
                             volumeRebind: { ...reboundVolume, runningServices: request.destination.runningServices } });
                         await input.onNamedVolumeBindingsChanged?.(bindings, { project: active, render });
-                        for (const name of request.destination.writerServices) stoppedServices.delete(name);
+                        for (const name of request.destination.writerServices) {
+                            stoppedServices.delete(name);
+                            expectedDownServices.delete(name);
+                        }
                         await input.onIncumbentServicesChanged?.([...stoppedServices]);
-                        await input.onExpectedDownServicesChanged?.([...stoppedServices]);
+                        await input.onExpectedDownServicesChanged?.([...expectedDownServices]);
                         return { kind: 'health', status: active.health === 'healthy' || !request.destination.runningServices.length
                             ? 'healthy' : 'unknown' };
                     }
                     case 'writers': {
-                        if (request.operation === 'stop') await input.onExpectedDownServicesChanged?.(
-                            [...new Set([...stoppedServices, ...request.services])]);
-                        for (const name of request.services) {
-                            const lifecycle = nativeService(name);
-                            if (request.operation === 'stop') {
+                        if (request.operation === 'stop') {
+                            for (const name of request.services) expectedDownServices.add(name);
+                            await input.onExpectedDownServicesChanged?.([...expectedDownServices]);
+                            for (const name of request.services) {
+                                const lifecycle = nativeService(name);
                                 const result = await lifecycle.stop({ signal: input.context.operation.signal });
                                 if (!('status' in result) || result.status !== 'stopped') return { kind: 'outcome_unknown' };
                                 stoppedServices.add(name);
-                            } else {
-                                if (!lifecycle.start) return unsupported();
-                                const result = await lifecycle.start({ signal: input.context.operation.signal });
-                                if (result.phase !== 'running') return { kind: 'outcome_unknown' };
-                                stoppedServices.delete(name);
-                                await input.onExpectedDownServicesChanged?.([...stoppedServices]);
+                                await input.onIncumbentServicesChanged?.([...stoppedServices]);
                             }
-                            await input.onIncumbentServicesChanged?.([...stoppedServices]);
+                            return completedControl;
+                        }
+                        const failedWriters: string[] = [];
+                        for (const name of request.services) {
+                            let restarted = false;
+                            try {
+                                const lifecycle = nativeService(name);
+                                if (!lifecycle.start) {
+                                    failedWriters.push(name);
+                                } else {
+                                    const result = await lifecycle.start({ signal: input.context.operation.signal });
+                                    if (result.phase !== 'running') {
+                                        failedWriters.push(name);
+                                    } else {
+                                        restarted = true;
+                                        stoppedServices.delete(name);
+                                    }
+                                }
+                            } catch (error) {
+                                failedWriters.push(name);
+                                await settleDeploymentCleanup(`writer_restart:${name}`, () => { throw error; }, 'deployment.backup.cleanup');
+                            } finally {
+                                expectedDownServices.delete(name);
+                                await settleDeploymentCleanup('expected_down_clear', () => input.onExpectedDownServicesChanged?.([...expectedDownServices]), 'deployment.backup.cleanup');
+                                if (restarted) {
+                                    await settleDeploymentCleanup('incumbent_services_update', () => input.onIncumbentServicesChanged?.([...stoppedServices]), 'deployment.backup.cleanup');
+                                }
+                            }
+                        }
+                        if (failedWriters.length) {
+                            input.onWriterRestartFailed?.(failedWriters);
+                            return { kind: 'outcome_unknown' };
                         }
                         return completedControl;
                     }
