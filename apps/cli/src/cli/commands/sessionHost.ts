@@ -1,9 +1,10 @@
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { createSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
 import { observeEventLoopOperation, startEventLoopFreezeWatch } from '@/utils/diagnostics/eventLoopFreezeWatch';
 
-import type { CommandHandler } from '../commandRegistry';
+import type { CommandContext, CommandHandler } from '../commandRegistry';
 
 /**
  * `happier session-host`: the daemon's session host (internal; launched only by the daemon spawn
@@ -40,6 +41,15 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
           import('@/cli/parseArgs'),
         ]));
         const { args, terminalRuntime } = parseCliArgs([...argv]);
+        const dispatch = (sessionStart?: CommandContext['sessionStart']) => dispatchCli({
+          args, terminalRuntime, rawArgv: [...process.argv.slice(0, 2), ...argv],
+          ...(sessionStart ? { sessionStart } : {}),
+        });
+        const endWithAdmissionFailure = async (error: unknown) => {
+          const { reportSessionRunnerFailure } = await import('@/cli/resolveSessionRunnerFailureExitCode');
+          const { endSessionCommand } = await import('@/agent/runtime/lifecycle/runnerTerminationHandlers');
+          endSessionCommand(reportSessionRunnerFailure(error));
+        };
         // The daemon already admitted this Session's Account and Machine: its command re-derives neither.
         let credentials: Awaited<ReturnType<typeof credentialHold.resolve>> | null = null;
         if (launch.account) {
@@ -48,9 +58,7 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
             credentials = await observeEventLoopOperation('runner_account_admission', () => credentialHold.resolve(account));
           } catch (error) {
             // A Session admitted for another Account than the one signed in here: end it with its typed cause.
-            const { reportSessionRunnerFailure } = await import('@/cli/resolveSessionRunnerFailureExitCode');
-            const { endSessionCommand } = await import('@/agent/runtime/lifecycle/runnerTerminationHandlers');
-            endSessionCommand(reportSessionRunnerFailure(error));
+            await endWithAdmissionFailure(error);
             return;
           }
         }
@@ -61,9 +69,34 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
         const release = launch.account && credentials ? accountCurrentness.attach(launch.account, credentials) : undefined;
         try {
           await homeFeatures.run(configuration.activeServerId, resolveServerHttpBaseUrl(), () =>
-            accountCurrentness.withProtectedCustody(() =>
-              dispatchCli({ args, terminalRuntime, rawArgv: [...process.argv.slice(0, 2), ...argv],
-              ...(sessionStart ? { sessionStart } : {}) })));
+            accountCurrentness.withProtectedCustody(async () => {
+              const settings = launch.requesterSettings;
+              const isolated = launch.runnerBootstrap?.bootstrap.launch?.agentIsolationRuntimeHome;
+              if (!settings && !isolated) return await dispatch(sessionStart);
+              const { REQUESTER_SESSION_CREDENTIAL_FILE_ENV } = await import('@/daemon/sessionEncryption/requesterSessionCustody');
+              const hasRequesterCredential = sessionProcessEnvironment()[REQUESTER_SESSION_CREDENTIAL_FILE_ENV] !== undefined;
+              if (!settings && !hasRequesterCredential) return await dispatch(sessionStart);
+
+              const { createSessionLaunchSettingsStaleError, readSessionHostRequesterSettingsContext } =
+                await import('@/agent/runtime/lifecycle/sessionHostRequesterSettings');
+              if (!settings) return await endWithAdmissionFailure(createSessionLaunchSettingsStaleError());
+
+              const { readStoredCredentials } = await import('@/persistence');
+              const childCredentials = hasRequesterCredential ? await readStoredCredentials() : null;
+              const requester = childCredentials?.requesterSessionCredentialScope?.requesterSession;
+              if (!childCredentials || requester?.attribution.accountId !== settings.accountId
+                || requester.attribution.serverId !== settings.serverId || requester.sessionId !== settings.sessionId
+                || requester.homeServerIdentityId !== settings.homeServerIdentityId) {
+                const { SessionHostLaunchAccountChangedError } = await import('@/agent/runtime/lifecycle/sessionHostCredentialHold');
+                return await endWithAdmissionFailure(new SessionHostLaunchAccountChangedError());
+              }
+              const accountSettingsContext = readSessionHostRequesterSettingsContext(settings);
+              return await dispatch({
+                credentials: childCredentials, machineId: requester.attribution.machineId, daemonAdmitted: true,
+                settingsCustody: 'launch', accountSettingsVersionFloor: settings.versionFloor,
+                ...(accountSettingsContext ? { accountSettingsContext } : {}),
+              });
+            }));
         } finally {
           release?.();
         }

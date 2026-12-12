@@ -80,6 +80,8 @@ export type AccountSettingsRefreshMode = 'auto' | 'force';
 
 export type AccountSettingsContext = Readonly<{
   source: 'network' | 'cache' | 'none';
+  /** Preferences admitted for a hosted requester launch without a live Account snapshot. */
+  sessionHostLaunchOnly?: true;
   settings: AccountSettings;
   rawSettings?: Readonly<Record<string, unknown>>;
   settingsVersion: number;

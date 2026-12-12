@@ -185,6 +185,7 @@ import {
 import type { DaemonPluginChangeService } from '@/plugins/daemon/changeService';
 import { resolveRequesterLaunchAdmissionFailure } from '../lifecycle/requesterWorkAttribution';
 import { readStoredCredentialLaunchIdentity } from '@/agent/runtime/lifecycle/sessionHostCredentialHold';
+import { projectSessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import type { RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import { readRequesterAgentStartPolicyV1 } from '../sessionEncryption/requesterAgentStartPolicy';
 import { resolveSessionMemoryCeilingBytes } from '../platform/linux/sessionMemoryCeiling';
@@ -420,7 +421,8 @@ export async function executeSpawnSessionRequest(
         } else await refreshAccountSettingsForSpawn(params);
         recordPreparationPhase('account_settings');
 
-        let activeAccountSettingsSnapshot = requesterRuntime?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot();
+        const admittedRequesterSettings = requesterRuntime?.readAccountSettingsSnapshot();
+        let activeAccountSettingsSnapshot = admittedRequesterSettings ?? getActiveAccountSettingsSnapshot();
         const acpOperationContext = requesterRuntime?.bootstrap.savedSecretOperationContext;
         void params.checkRegistryUpdates?.()
             .catch(error => logger.warn('[DAEMON RUN] Registry update check failed before spawn', error));
@@ -2159,7 +2161,22 @@ export async function executeSpawnSessionRequest(
                     }),
                     subscribe: protectedBootstrap.subscribeEncryptionCurrentness,
                 } : undefined;
+            const requesterSettings = params.sessionHost && requesterRuntime && protectedSessionId
+                && protectedSessionId === launchExistingSessionId && launchOptions.requesterSessionCredentialFile
+                && ((protectedBootstrap?.accountEncryptionMode === 'e2ee' && protectedBootstrap.allowNativeAccountCredentials)
+                    || spawnLifecycle.runnerAgentSessionBootstrapAuthorization?.bootstrap?.launch?.agentIsolationRuntimeHome)
+                ? {
+                    accountId: requesterRuntime.bootstrap.attribution.accountId,
+                    serverId: requesterRuntime.bootstrap.attribution.serverId, sessionId: protectedSessionId,
+                    ...(requesterRuntime.bootstrap.homeServerIdentityId
+                        ? { homeServerIdentityId: requesterRuntime.bootstrap.homeServerIdentityId } : {}),
+                    versionFloor: Math.max(admittedRequesterSettings?.settingsVersion ?? 0, options.accountSettingsVersionHint ?? 0),
+                }
+                : undefined;
             let spawnResult = await routeSpawnModeAndWaitForWebhook({
+                ...(requesterSettings ? { sessionHostRequesterSettings: projectSessionHostRequesterSettings(
+                    requesterSettings, requesterRuntime?.readAccountSettingsSnapshot(), effectiveBackendTargetV2,
+                ) } : {}),
                 ...(sessionHostProtectedCurrentness ? { sessionHostProtectedCurrentness } : {}),
                 ...(birthAccountCheckpoint && committedLaunchSession?.created ? {
                     sessionHostAccountChangesCheckpoint: { ...birthAccountCheckpoint, sessionId: committedLaunchSession.sessionId },

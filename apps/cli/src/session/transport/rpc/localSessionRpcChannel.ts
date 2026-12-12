@@ -1,3 +1,4 @@
+import type { SessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import type { FeaturesResponse } from '@happier-dev/protocol';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { SessionLifecycleStateReasonSchema, type SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/control/sessionLifecycleStateReason';
@@ -849,12 +850,14 @@ export type SessionHostLaunchRecordV1 = Readonly<{
   /** `settingsVersion`: the Account Settings version the daemon admitted with, a floor for the Session (never the settings or their keys). */
   account?: Readonly<{ accountId: string; credentialEpoch: number; machineId: string; settingsVersion?: number }>;
   runnerBootstrap?: Readonly<{ path: string; bootstrap: AgentRuntimeRunnerBootstrapV1 }>;
+  /** Ephemeral launch values for an exact requester Session admitted by the daemon. */
+  requesterSettings?: SessionHostRequesterSettings;
 }>;
 
 async function parseSessionHostLaunchRecord(value: unknown): Promise<SessionHostLaunchRecordV1 | null> {
   if (value === undefined) return {};
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const { account, runnerBootstrap, ...rest } = value as Record<string, unknown>;
+  const { account, runnerBootstrap, requesterSettings, ...rest } = value as Record<string, unknown>;
   if (Object.keys(rest).length > 0) return null;
   let parsedAccount: SessionHostLaunchRecordV1['account'];
   if (account !== undefined) {
@@ -873,7 +876,16 @@ async function parseSessionHostLaunchRecord(value: unknown): Promise<SessionHost
     if (!parsed.success) return null;
     parsedBootstrap = { path, bootstrap: parsed.data };
   }
-  return { ...(parsedAccount ? { account: parsedAccount } : {}), ...(parsedBootstrap ? { runnerBootstrap: parsedBootstrap } : {}) };
+  let parsedRequesterSettings: SessionHostRequesterSettings | undefined;
+  if (requesterSettings !== undefined) {
+    if (parsedAccount) return null;
+    const { SessionHostRequesterSettingsSchema } = await import('@/agent/runtime/lifecycle/sessionHostRequesterSettings');
+    const parsed = SessionHostRequesterSettingsSchema.safeParse(requesterSettings);
+    if (!parsed.success) return null;
+    parsedRequesterSettings = parsed.data;
+  }
+  return { ...(parsedAccount ? { account: parsedAccount } : {}), ...(parsedBootstrap ? { runnerBootstrap: parsedBootstrap } : {}),
+    ...(parsedRequesterSettings ? { requesterSettings: parsedRequesterSettings } : {}) };
 }
 
 /** The host no longer admits Sessions (it is ending); the daemon starts a new host. */

@@ -55,6 +55,7 @@ export type CommandContext = Readonly<{
     selectedProfile?: import('@/settings/profiles/readProfilesFromAccountSettings').CliAiLaunchProfile;
     /** The Account Settings version the daemon admitted this launch with: Settings older than it are refreshed. */
     accountSettingsVersionFloor?: number;
+    settingsCustody?: 'launch';
   }>;
   /** Trusted explicit invocation provenance; contains neither credentials nor persistence authority. */
   explicitServerSelection?: EphemeralResolvedServerSelection;

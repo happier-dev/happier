@@ -8,6 +8,10 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
 import { z } from 'zod/mini';
+import tweetnacl from 'tweetnacl';
+import { decrypt, encrypt } from '@/api/encryption';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { SessionSpawnNewInputV2Schema, SessionSpawnNewActionResultV1Schema,
   projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -19,7 +23,7 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
-import { readDaemonState, writeCredentialsTokenOnly } from '@/persistence';
+import { readDaemonState, writeCredentialsDataKey, writeCredentialsTokenOnly } from '@/persistence';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { writeDaemonSettingsFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -27,6 +31,9 @@ import { createFirstConversationAgentFixture } from '@/daemon/testkit/firstConve
 import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuthorization';
 import { daemonPost } from '@/daemon/controlHttp';
 import { stopDaemonSession } from '@/daemon/controlClient';
+import { updateSessionMetadataForTarget } from '@/session/services/updateSessionMetadataForTarget';
+import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
+import { tryDecryptSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { CLI_API_TOKEN_ENV, CLI_API_TOKEN_HANDOFF_ENV } from '@/auth/cliApiToken';
 import { PROCESS_OWNER_ENV_KEY } from '@/processes/ownerTag';
@@ -73,16 +80,18 @@ const gateSettleMs = Number(process.env.HAPPIER_SESSION_HOST_GATE_SETTLE_MS ?? 0
 const gateInstallHome = process.env.HAPPIER_SESSION_HOST_GATE_INSTALL?.trim() || null;
 const gateInstallVersions = [process.env.HAPPIER_SESSION_HOST_GATE_VERSION_A, process.env.HAPPIER_SESSION_HOST_GATE_VERSION_B];
 const gatePhases = new Set((process.env.HAPPIER_SESSION_HOST_GATE_PHASES ?? 'open,crash,crash-exit,update').split(',').map(phase => phase.trim()));
+const freshEncryptedAccount = gatePhases.has('first-session-e2ee');
 const detachedBaseline = gatePhases.has('detached-baseline');
 const detachedCrash = gatePhases.has('detached-crash');
 const detachedPhaseOnly = gatePhases.size === 1 && (detachedBaseline || detachedCrash);
 
-function agentSource(stateDirectory: string): string {
+function agentSource(stateDirectory: string, holdFirstStart: boolean): string {
   return String.raw`
 import { appendFileSync, existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 const state = ${JSON.stringify(stateDirectory)};
+const holdFirstStart = ${holdFirstStart};
 appendFileSync(state + '/pids', process.pid + ' ' + process.cwd() + '\n');
 const record = message => JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n';
 const send = message => process.stdout.write(record(message));
@@ -108,11 +117,17 @@ const startMcp = servers => {
 };
 // Each Agent opens its own provider conversation (a shared id is one conversation in two Sessions,
 // which the daemon rightly refuses to respawn twice).
-createInterface({ input: process.stdin }).on('line', line => {
+createInterface({ input: process.stdin }).on('line', async line => {
   const request = JSON.parse(line);
   appendFileSync(state + '/methods', process.pid + ' ' + (request.method ?? 'response') + '\n');
   if (request.method === 'initialize') return send({ id: request.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
-  if (request.method === 'session/new') { startMcp(request.params?.mcpServers ?? []); return send({ id: request.id, result: { sessionId: 'acp-held-' + process.pid, modes } }); }
+  if (request.method === 'session/new') {
+    if (holdFirstStart) {
+      while (!existsSync(state + '/owner-edit-complete')) await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    startMcp(request.params?.mcpServers ?? []);
+    return send({ id: request.id, result: { sessionId: 'acp-held-' + process.pid, modes } });
+  }
   if (request.method === 'session/load') return send({ id: request.id, result: { modes } });
   if (request.method === 'session/set_mode') return send(request.params.modeId === 'default'
     ? { id: request.id, result: {} }
@@ -235,7 +250,20 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1')(
   reloadConfiguration();
   const installation = await readOrCreateInstallationIdentity();
   const machineId = randomUUID();
-  home = await server.startWorkflowApprovedOperationServer({ installedMachine: { machineId, installation, happyHomeDir: directory } });
+  const encryption = freshEncryptedAccount ? (() => {
+    const keys = tweetnacl.box.keyPair();
+    return { type: 'dataKey' as const, publicKey: keys.publicKey, machineKey: keys.secretKey,
+      contentRoot: tweetnacl.randomBytes(32) };
+  })() : null;
+  home = await server.startWorkflowApprovedOperationServer({ installedMachine: { machineId, installation, happyHomeDir: directory },
+    ...(encryption ? { requireE2ee: true, e2ee: { contentPublicKey: encryption.publicKey, accountScopedWriteV2At: new Date(),
+      settingsCiphertext: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+        material: { type: 'contentRoot', contentRoot: encryption.contentRoot },
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+        payload: { sessionPendingQueueDeliveryTiming: 'after_runtime_idle' }, randomBytes: tweetnacl.randomBytes }),
+      encodeMachine: (key, value) => encodeBase64(encrypt(key, 'dataKey', value)),
+      decodeMachine: (key, value) => decrypt(key, 'dataKey', decodeBase64(value)),
+    } } : {}) });
   const boundHome = home;
   if (!home.installedToken) throw new Error('Installed terminal credential was not minted');
   environment.patch({ DEBUG: '1', HAPPIER_SERVER_URL: home.baseUrl, HAPPIER_WEBAPP_URL: home.baseUrl,
@@ -251,14 +279,15 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1')(
     lastTokenSubByServerId: { [serverId]: home.accountId } });
   reloadConfiguration();
   await seedTestServerProfile({ id: serverId, homeId: home.homeId, serverUrl: home.baseUrl });
-  await writeCredentialsTokenOnly({ token: home.installedToken });
+  if (encryption) await writeCredentialsDataKey({ token: home.installedToken, ...encryption });
+  else await writeCredentialsTokenOnly({ token: home.installedToken });
   reloadConfiguration();
   // Runners deny path-only runtimes by name (bundle and source): run the fixture Agent through a renamed copy.
   const agentRuntime = join(directory, process.platform === 'win32' ? 'shgate-acp-agent.exe' : 'shgate-acp-agent');
   await cp(process.execPath, agentRuntime);
   const conversation = createFirstConversationAgentFixture('SHGATE', {
     fixedDefaultPermission: true,
-    nativeAcp: { source: agentSource(agentState), executablePath: agentRuntime, resumable: true, executionRuns: true },
+    nativeAcp: { source: agentSource(agentState, freshEncryptedAccount), executablePath: agentRuntime, resumable: true, executionRuns: true },
   });
   const agentIdentity = { pluginId: conversation.manifest.id, localId: conversation.manifest.contributes.agents[0]!.id };
   plugin = await runWithServerHttpBaseUrl(boundHome.baseUrl, () => createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir: directory,
@@ -324,7 +353,7 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1')(
     console.info('[shgate] daemon', label, daemon.pid, 'ready ms', Math.round(performance.now() - started));
     return { child: daemon, closed };
   };
-  const daemonA = detachedPhaseOnly && !gateInstallHome
+  const daemonA = (detachedPhaseOnly || freshEncryptedAccount) && !gateInstallHome
     ? await startGateDaemon('a-current', realEntry)
     : await startGateDaemon('a-old-version', oldEntry);
   // A source daemon refuses spawns until its Machine snapshot arrives (P03-Q6-PREFLIGHT: ~90 s); opt-in settle.
@@ -335,7 +364,7 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1')(
     const requestId = randomUUID();
     const send = (actionInput: unknown, presentUserConfirmation?: ExternalActionRequesterInvocationV1['presentUserConfirmation']) =>
       dispatchOriginalAccountAction({ actionId, input: actionInput, requestId, target,
-        credentials: { token: boundHome.token, encryption: null }, serverHttpBaseUrl: boundHome.baseUrl,
+        credentials: { token: boundHome.token, encryption }, serverHttpBaseUrl: boundHome.baseUrl,
         serverIdentityId: boundHome.homeId, authority: 'present_user',
         invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
           ...(presentUserConfirmation ? { presentUserConfirmation } : {}) },
@@ -392,14 +421,15 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1')(
 
   type GateSession = { sessionId: string; workspace: string; actionMs: number; listedMs: number; hostPid: number; agentPid?: number };
   let workspaceSeq = 0;
-  const openSession = async (text: string): Promise<GateSession> => {
+  const openSession = async (text?: string): Promise<GateSession> => {
     const sessionWorkspace = join(workspace, `ws-${++workspaceSeq}`);
     await mkdir(sessionWorkspace);
     const started = performance.now();
     const birth = await execute('session.spawn_new', projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
       creationKey: randomUUID(), executionTarget: { serverId, machineId }, directory: { kind: 'path', path: sessionWorkspace },
       organizationPlacement: { folderId: null, tagIds: [] }, agentTarget: { kind: 'agent', identity: agentIdentity },
-      connectedServices: { v: 2, bindingsByServiceId: {} }, initialInput: { text },
+      connectedServices: { v: 2, bindingsByServiceId: {} },
+      ...(text === undefined ? {} : { initialInput: { text } }),
     })), sessionWorkspace);
     if (!birth?.ok) throw new Error(`Session birth refused ${JSON.stringify(birth)}`);
     const created = SessionSpawnNewActionResultV1Schema.parse(birth.result);
@@ -511,6 +541,56 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1')(
   };
   const results: Record<string, unknown> = { runtime: gateRuntime, entry: bundleEntry ? 'bundle' : 'source', bun: gateRuntime === 'bun' ? gateBun : null, startedAt: new Date().toISOString() };
   const save = async () => await writeFile(join(gateDir, 'results.json'), JSON.stringify(results, null, 1));
+
+  if (freshEncryptedAccount) {
+    const settings = await fetch(`${boundHome.baseUrl}/v2/account/settings`, {
+      headers: { authorization: `Bearer ${boundHome.token}` },
+    });
+    expect(settings.status).toBe(200);
+    expect(await settings.json()).toMatchObject({ version: 1, content: { t: 'encrypted' } });
+    expect((await boundHome.readWorkflowSessionEffects()).sessions).toEqual([]);
+    const ownerCredentials = { token: boundHome.installedToken!, encryption };
+    const firstPending = openSession();
+    const providerOpening = waitFor(async () => {
+      const opening = (await readLines('methods')).find(line => line.endsWith(' session/new'));
+      return opening ? Number(opening.split(' ')[0]) : null;
+    }, 'native Session opening before owner edit');
+    let editedId: string;
+    let originalProviderPid: number;
+    try {
+      originalProviderPid = await Promise.race([providerOpening, firstPending.then(() => providerOpening)]);
+      await recordPid(originalProviderPid, 'first Agent');
+      const [created] = (await boundHome.readWorkflowSessionEffects()).sessions;
+      if (!created) throw new Error('Expected the committed Session before native open');
+      editedId = created.id;
+      const edit = await runWithServerHttpBaseUrl(boundHome.baseUrl, () => updateSessionMetadataForTarget({
+        credentials: ownerCredentials, idOrPrefix: editedId, expectedSessionId: editedId,
+        updater: metadata => ({ ...metadata, archiveReason: 'Owner client edit during Start' }),
+      }));
+      expect(edit).toMatchObject({ ok: true });
+    } finally {
+      await writeFile(join(agentState, 'owner-edit-complete'), '');
+    }
+    const first = await firstPending;
+    expect(first.sessionId).toBe(editedId);
+    expect(isSessionHostProcessCommand((await readProcs()).find(row => row.pid === first.hostPid)?.cmd ?? '')).toBe(true);
+    const readOwner = async () => {
+      const current = await runWithServerHttpBaseUrl(boundHome.baseUrl, () => resolveSessionTransportContext({
+        credentials: ownerCredentials, idOrPrefix: first.sessionId, exact: true, reason: 'startup-drain',
+      }));
+      if (!current.ok) throw new Error(`Session read refused ${current.code}`);
+      const owner = tryDecryptSessionOwnerMetadata({ credentials: ownerCredentials, rawSession: current.rawSession,
+        accountEncryptionMode: current.accountEncryptionCurrentness.mode });
+      expect(owner?.runtime?.archiveReason).toBe('Owner client edit during Start');
+    };
+    await readOwner();
+    const state = (await readDaemonState())!;
+    expect(await stopDaemonSession(first.sessionId, { target: state })).toMatchObject({ status: 'stopped' });
+    await waitFor(async () => !isAlive(originalProviderPid) || null, 'first provider process retired');
+    await readOwner();
+    completed = true;
+    return;
+  }
 
   if (gatePhases.has('warm')) {
     const loadAtStart = loadavg();

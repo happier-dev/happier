@@ -496,6 +496,25 @@ describe('session host launch', () => {
     harness.releaseAll();
     await issued.cleanupBootstrapFile();
   });
+  it('delivers the exact requester Settings version and values in the authenticated launch record', { timeout: 120_000 }, async () => {
+    const harness = await createHarness();
+    const requesterSettings = {
+      accountId: 'launch-requester', serverId: 'launch-home', sessionId: 'settings-session',
+      versionFloor: 7, admitted: { version: 7, loadedAtMs: 42, values: {
+        backendEnabledByTargetKey: { 'agent:happier.agent.claude/claude': true },
+        sessionPendingQueueDeliveryTiming: 'after_runtime_idle' as const,
+        notificationsSettingsV1: { readyIncludeMessageText: false },
+      } },
+    };
+    const added = await harness.sessionHost.addSession({
+      trackingKey: 'settings-session', argv: ['claude', '--started-by', 'daemon'], env: {}, cwd: testHome,
+      launch: { requesterSettings },
+    });
+    expect(added.status).toBe('added');
+    await vi.waitFor(() => expect(harness.hostedLaunches).toEqual([{ requesterSettings }]));
+    expect(harness.hostedEnvironments[0]).not.toHaveProperty('requesterSettings');
+    harness.releaseAll();
+  });
   it('launches the host with the daemon\'s Home and server identity, even when the daemon environment lacks them', { timeout: 120_000 }, async () => {
     const harness = await createHarness();
     const launchesBefore = census.hostLaunchEnvironments.length;

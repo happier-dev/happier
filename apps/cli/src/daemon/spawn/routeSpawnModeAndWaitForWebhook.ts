@@ -110,6 +110,7 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
   releaseHostHold?: () => void;
   /** The Machine Account this launch was admitted under, for the session host's launch record. */
   sessionHostLaunchAccount?: SessionHostLaunchRecordV1['account'];
+  sessionHostRequesterSettings?: SessionHostLaunchRecordV1['requesterSettings'];
   sessionHostProtectedCurrentness?: SessionHostAccountCurrentnessSource;
   sessionHostAccountChangesCheckpoint?: SessionAccountChangesCheckpoint;
 }>): Promise<SpawnSessionResult> {
@@ -184,7 +185,8 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
     args.push(...sessionControlArgs);
     return await spawnRegularProcessAndWaitForWebhook({
       ...(params.sessionHost ? { sessionHost: params.sessionHost, releaseHostHold: params.releaseHostHold,
-        sessionHostProtectedCurrentness: params.sessionHostProtectedCurrentness } : {}),
+        sessionHostProtectedCurrentness: params.sessionHostProtectedCurrentness,
+        sessionHostRequesterSettings: params.sessionHostRequesterSettings } : {}),
       ...(params.sessionHostAccountChangesCheckpoint ? { sessionHostAccountChangesCheckpoint: params.sessionHostAccountChangesCheckpoint } : {}),
       ...(params.sessionHost && params.sessionHostLaunchAccount ? { sessionHostLaunchAccount: params.sessionHostLaunchAccount } : {}),
       memoryHighBytes: params.memoryHighBytes,
@@ -428,7 +430,8 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
 
   return await spawnRegularProcessAndWaitForWebhook({
     ...(params.sessionHost ? { sessionHost: params.sessionHost, releaseHostHold: params.releaseHostHold,
-        sessionHostProtectedCurrentness: params.sessionHostProtectedCurrentness } : {}),
+        sessionHostProtectedCurrentness: params.sessionHostProtectedCurrentness,
+        sessionHostRequesterSettings: params.sessionHostRequesterSettings } : {}),
     ...(params.sessionHostAccountChangesCheckpoint ? { sessionHostAccountChangesCheckpoint: params.sessionHostAccountChangesCheckpoint } : {}),
     ...(params.sessionHost && params.sessionHostLaunchAccount ? { sessionHostLaunchAccount: params.sessionHostLaunchAccount } : {}),
     memoryHighBytes: params.memoryHighBytes,

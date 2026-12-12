@@ -2810,9 +2810,14 @@ async function runHostedSessionRuntime(
   const managedMcpExplicitlyEmpty = Object.keys(config.resolvedMcpServers ?? {}).length === 0
     && hasExplicitlyEmptyManagedMcpSelection(runtimeSessionMetadataSnapshot ?? runtimeMetadata);
   let mcpExecutionSource: ReturnType<typeof readMcpExecutionSource> | undefined;
+  // The protected Session credential already binds the requester, Session and
+  // Home. A launch preference projection supplies no live Account operation.
+  const mcpUsesAccountCurrentness = runtimeAuthority.accountCredentials !== null
+    && !(runtimeOpts.accountSettingsContext?.sessionHostLaunchOnly
+      && runtimeAuthority.sessionCredentials.requesterSessionCredentialScope?.requesterSession);
   const readSessionMcpExecutionSource = async (signal?: AbortSignal) => {
     signal?.throwIfAborted();
-    if (runtimeAuthority.accountCredentials && !isSessionOpenAccountCurrent()) {
+    if (mcpUsesAccountCurrentness && !isSessionOpenAccountCurrent()) {
       return refuseMcpExecutionSource('requester_authority_unavailable');
     }
     mcpExecutionSource ??= readMcpExecutionSource({ credentials: runtimeAuthority.sessionCredentials,
@@ -2825,7 +2830,7 @@ async function runHostedSessionRuntime(
       signal: startupRegistrationLifetime.signal });
     const source = await mcpExecutionSource;
     signal?.throwIfAborted();
-    if (runtimeAuthority.accountCredentials && !isSessionOpenAccountCurrent()) {
+    if (mcpUsesAccountCurrentness && !isSessionOpenAccountCurrent()) {
       return refuseMcpExecutionSource('requester_authority_unavailable');
     }
     return source;
@@ -3081,6 +3086,8 @@ async function runHostedSessionRuntime(
       accountSettings: effectiveRunnerMcpAccountSettings,
       accountSettingsSnapshot: activeRunnerMcpAccountSnapshot,
       operationContext: readSessionOpenAccountOperation(),
+      ...(runtimeOpts.accountSettingsContext?.sessionHostLaunchOnly
+        ? { persistCapabilityNoticeInOwnerMetadata: false } : {}),
       ...(config.runtimeActionSettingsProvider
         ? { actionsSettingsProvider: config.runtimeActionSettingsProvider }
         : {}),

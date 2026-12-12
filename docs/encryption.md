@@ -1229,6 +1229,13 @@ Follow rule sealing (`follow.set`), Follow personal
 receiver traversal/progress, and the requester Session admission Settings floor
 retain fresh authority reads.
 
+For a hosted same-Account E2EE or native Sandbox launch, the daemon passes the
+admitted launch preferences and Settings revision over the authenticated local
+Session host channel. The result belongs to the exact requester Account, Home
+and Session. The runner consumes it in memory and rejects a missing or below-floor
+admitted revision with `ACCOUNT_SETTINGS_STALE`. The handoff carries no Account
+root, Saved Secret or Settings read authority.
+
 A finite CLI requester Account admission takes one fresh observation for the
 binding's requester Account. Concurrent admissions each issue their own fresh
 read. The same full response supplies its Settings floor; the retained encryption

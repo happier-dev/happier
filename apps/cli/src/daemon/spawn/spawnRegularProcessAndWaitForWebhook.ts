@@ -99,6 +99,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
   releaseHostHold?: () => void;
   /** The Machine Account this launch was admitted under (session host launch record). */
   sessionHostLaunchAccount?: SessionHostLaunchRecordV1['account'];
+  sessionHostRequesterSettings?: SessionHostLaunchRecordV1['requesterSettings'];
   sessionHostProtectedCurrentness?: SessionHostAccountCurrentnessSource;
   sessionHostAccountChangesCheckpoint?: SessionAccountChangesCheckpoint;
 }>): Promise<SpawnSessionResult> {
@@ -129,6 +130,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
       // What this admission already decided, so the host re-derives none of it (no credential).
       launch: {
         ...(params.sessionHostLaunchAccount ? { account: params.sessionHostLaunchAccount } : {}),
+        ...(params.sessionHostRequesterSettings ? { requesterSettings: params.sessionHostRequesterSettings } : {}),
         ...(params.runnerAgentSessionBootstrapAuthorization?.bootstrap ? { runnerBootstrap: {
           path: params.runnerAgentSessionBootstrapAuthorization.bootstrapFilePath,
           bootstrap: params.runnerAgentSessionBootstrapAuthorization.bootstrap,

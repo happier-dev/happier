@@ -357,7 +357,16 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         ?? params.agentIdForDeprecatedAliases;
       const runtimeAuthorityAgentId = params.runtimeAuthorityAgentId;
 
-      if (!accountSettingsContext && (params.agentIdForAccountSettings || params.loadAccountSettings || profileQuery)) {
+      const requester = credentials.requesterSessionCredentialScope?.requesterSession;
+      const isHostedOwnEncryptedRequester = hostedScope && startedBy === 'daemon' && credentials.encryption && requester
+        && requester.machineAdmission?.custodianAccountId === requester.attribution.accountId;
+      if (params.context.sessionStart?.settingsCustody === 'launch' || isHostedOwnEncryptedRequester) {
+        const floor = params.context.sessionStart?.accountSettingsVersionFloor;
+        if (floor === undefined || !accountSettingsContext || accountSettingsContext.settingsVersion < floor || profileQuery) {
+          const { createSessionLaunchSettingsStaleError } = await import('@/agent/runtime/lifecycle/sessionHostRequesterSettings');
+          throw createSessionLaunchSettingsStaleError();
+        }
+      } else if (!accountSettingsContext && (params.agentIdForAccountSettings || params.loadAccountSettings || profileQuery)) {
         const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
         const accountSettingsBootstrapMode = profileQuery ? 'blocking' : 'fast';
         const snapshot = await bootstrapAccountSettingsContext({

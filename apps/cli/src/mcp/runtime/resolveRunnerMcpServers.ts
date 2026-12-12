@@ -196,6 +196,8 @@ type RunnerMcpServersParams = Readonly<{
   accountSettingsSnapshot?: ActiveAccountSettingsSnapshot | null;
   /** The existing invocation's Home/Account custody; never borrowed by Session authority. */
   operationContext?: SavedSecretOperationContextV1;
+  /** Whether this runtime can retain the private marker for a published Session notice. */
+  persistCapabilityNoticeInOwnerMetadata?: boolean;
   /** Exact runtime policy when ambient Account settings are intentionally unavailable. */
   actionsSettingsProvider?: RuntimeActionSettingsProvider;
   /** Exact caller-owned registry lease for daemonless scoped runtimes. */
@@ -407,11 +409,12 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     throw new McpServerCatalogUnavailableError('scope-retired');
   }
   const nativeDiscoveryNotices: SessionCapabilityNoticeV1['items'] = [];
+  let lastSessionNotice: SessionCapabilityNoticeV1 | undefined;
   const publishCapabilityNotice = async (items: SessionCapabilityNoticeV1['items']) => {
     const notice = SessionCapabilityNoticeV1Schema.parse({ v: 1, items: [...nativeDiscoveryNotices, ...items] });
     items = notice.items;
     const previous = SessionCapabilityNoticeV1Schema.safeParse(
-      (params.session.getMetadataSnapshot?.() ?? params.sessionMetadata)?.mcpCapabilityNoticeV1,
+      lastSessionNotice ?? (params.session.getMetadataSnapshot?.() ?? params.sessionMetadata)?.mcpCapabilityNoticeV1,
     );
     const facts = (value: SessionCapabilityNoticeV1) => JSON.stringify(value.items.map(item =>
       JSON.stringify([item.kind, item.itemId ?? null, item.name, item.code, item.detail ?? null])).sort());
@@ -431,6 +434,12 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     }
     // Retain only the last observed failure set in the Session's existing
     // private metadata. An empty set records recovery without inventing copy.
+    // The durable Session notice is already admitted. Exact Session custody
+    // cannot update the Account-encrypted deduplication marker.
+    if (params.persistCapabilityNoticeInOwnerMetadata === false) {
+      lastSessionNotice = notice;
+      return;
+    }
     await params.session.updateMetadata(metadata => ({ ...metadata, mcpCapabilityNoticeV1: notice }));
   };
   let mcpSettings: ReturnType<typeof readMcpServersSettingsFromAccountSettings> | null = null;

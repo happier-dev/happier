@@ -87,7 +87,7 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
     deploymentTeamOwned?: boolean;
     requireE2ee?: boolean;
     /** The owning client supplies codecs; Home stores only opaque Machine content. */
-    e2ee?: Readonly<{ contentPublicKey: Uint8Array;
+    e2ee?: Readonly<{ contentPublicKey: Uint8Array; accountScopedWriteV2At?: Date; settingsCiphertext?: string;
         encodeMachine(key: Uint8Array, value: unknown): string;
         decodeMachine(key: Uint8Array, value: string): unknown }>;
 }> = {}) {
@@ -208,7 +208,9 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                 }
             }) }) });
         const account = await db.account.create({ data: input.e2ee
-            ? { ...createSignedAccountContentBinding(input.e2ee.contentPublicKey), encryptionMode: 'e2ee' }
+            ? { ...createSignedAccountContentBinding(input.e2ee.contentPublicKey), encryptionMode: 'e2ee',
+                ...(input.e2ee.accountScopedWriteV2At ? { accountScopedWriteV2At: input.e2ee.accountScopedWriteV2At } : {}),
+                ...(input.e2ee.settingsCiphertext ? { settings: input.e2ee.settingsCiphertext, settingsVersion: 1 } : {}) }
             : { publicKey: null, encryptionMode: 'plain' } });
         const deploymentTeam = input.deploymentTeamOwned
             ? await db.team.create({ data: { name: 'Publish deployment admission' } }) : null;
